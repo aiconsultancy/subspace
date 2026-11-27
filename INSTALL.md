@@ -187,9 +187,11 @@ answer it now.
    For a local VM, **use an SSH tunnel if unsure**; it needs no extra network.
    For a cloud VM, plan a private route before creating it. If the user has
    no private network, offer [Tailscale or Cloudflare Zero Trust](#set-up-the-private-network)
-   for SSH. Ask whether they can sign in and approve the needed devices now.
-   If they cannot, offer a local VM or stop and leave the steps. For
-   self-hosted private access, offer Headscale (below).
+   for SSH. If they have no preference, use Tailscale: it needs no domain of
+   their own. Do the browser sign-in and device approval together before the
+   unattended run starts; if they cannot, do not create the cloud VM yet:
+   offer a local VM instead, or stop and leave them the steps. For self-hosted
+   private access, offer Headscale (below).
 
    Decide separately whether workstations should use the SSH tunnel or
    [direct private HTTPS and IRC](docs/private-access.md#an-existing-private-network).
@@ -200,6 +202,8 @@ answer it now.
    tunnel-only access to those services. **Keep SSH for administration**:
    `--access ssh|tailscale|cloudflare` and `--ssh-from` govern that route,
    not workstation sign-in. Do not open public inbound ports.
+   Also offer nginx with internal host names if they want browser-friendly
+   addresses.
 
    Offer [a dedicated Headscale coordinator](docs/headscale.md) if they want
    self-hosted private desktop access. Ask whether they have a second,
