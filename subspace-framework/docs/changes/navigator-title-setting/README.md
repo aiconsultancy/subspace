@@ -2,18 +2,19 @@
 
 ## Intent
 
-The navigator starts with the Space's name in the accent colour. The window
-title already names the Space, so some people and some apps want the
-navigator to start with its own contents instead. A product
-built on the Framework asked for a way to hide the title by default, and
-for people to choose for themselves.
+The navigator starts with the Space's name in the accent colour. The
+shell's Space navigation already shows which Space is open, so some people
+and some apps want the navigator to start with its own contents instead. A
+product built on the Framework asked for a way to hide the title by
+default, and for people to choose for themselves.
 
 ## Change
 
 - **Setting.** Settings › Layout has **Show the Space title in the
   navigator**, saved as `layout.navigator-title` (`"1"` or `"0"`) in the
-  state file. Like the other Layout settings it is a draft until Save. The
-  other Layout settings have no palette command, so this one has none.
+  state file. Like the other Layout settings it is a draft until Save. It
+  has no palette command: it is a choice made once, not a mode to switch
+  while working.
 - **App default.** `ProductBuild::navigator_title` sets the default for
   people who have not chosen. `ProductBuild::new` sets `true`, and the
   Subspace App sets `true` in its struct literal, so neither changes. A
@@ -60,6 +61,11 @@ for people to choose for themselves.
 - `pre_startup`: `ProductBuild::new` shows the title.
 - `toolbar_tests`: the Layout switch is a draft until Save, then saves
   `layout.navigator-title` as `"0"` and reopens with the switch off.
+- `organization_tests`: a click on the switch changes the draft and not the
+  live title; after Save and a reload of the state file the choice is `"0"`
+  and the title is hidden. Cancel writes nothing.
+- `snapshot_tests`: flipping the switch marks Settings as having unsaved
+  changes, and flipping it back clears them.
 
 ## Evidence
 
