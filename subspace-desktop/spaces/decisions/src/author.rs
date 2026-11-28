@@ -68,6 +68,10 @@ pub(crate) struct Editor {
 }
 
 impl Editor {
+    fn requires_new_review(&self, detail: &DecisionDetail) -> bool {
+        matches!(self.mode, Mode::Review { .. }) && detail.choices.is_some()
+    }
+
     fn target(&self) -> Option<&Target> {
         match &self.mode {
             Mode::Draft { target, .. } => target.as_ref(),
@@ -81,7 +85,7 @@ impl Editor {
             Mode::Review { target, review, .. } => {
                 return Ok(Job::Review {
                     target: target.clone(),
-                    review: *review,
+                    review: review.clone(),
                 });
             }
         };

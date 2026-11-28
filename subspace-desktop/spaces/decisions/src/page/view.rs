@@ -70,7 +70,8 @@ fn loaded(
         .into_iter()
         .collect();
     if board.history.snapshot().is_none() {
-        content.extend(reading(detail, tokens, cx));
+        let choices = super::choices::render(board, detail, tokens, cx);
+        content.extend(reading_with_options(detail, tokens, cx, choices));
     }
     content
 }
@@ -119,6 +120,15 @@ pub(crate) fn reading(
     tokens: &Tokens,
     cx: &mut Context<Decisions>,
 ) -> Vec<AnyElement> {
+    reading_with_options(detail, tokens, cx, None)
+}
+
+fn reading_with_options(
+    detail: &DecisionDetail,
+    tokens: &Tokens,
+    cx: &mut Context<Decisions>,
+    choices: Option<AnyElement>,
+) -> Vec<AnyElement> {
     let relations = peek::relations(detail);
     let mut parts = Vec::new();
     parts.extend(
@@ -134,6 +144,8 @@ pub(crate) fn reading(
             .map(|older| banner(Banner::Supersedes, older, tokens, cx)),
     );
     parts.push(heading(detail, tokens, cx));
+    parts.extend(choices);
+
     parts.extend(
         peek::prose(detail)
             .into_iter()

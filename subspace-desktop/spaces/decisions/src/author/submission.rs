@@ -137,7 +137,7 @@ impl Decisions {
         let Phase::Current(detail) = &editor.phase else {
             return;
         };
-        if !self.can_change(detail) {
+        if !self.can_change(detail) || editor.requires_new_review(detail) {
             return;
         }
         let Some(editor) = self.author.as_mut() else {

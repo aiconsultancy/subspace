@@ -1,6 +1,7 @@
 //! A decision opened as a page: its own tab beside the list, read in full
 //! from Subspace API, until it is closed.
 
+pub(crate) mod choices;
 pub(crate) mod controls;
 pub(crate) mod view;
 

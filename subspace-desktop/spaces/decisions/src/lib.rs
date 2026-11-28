@@ -72,6 +72,7 @@ pub struct Decisions {
     arrival: Option<ReturnPoint>,
     author: Option<author::Editor>,
     history: history::History,
+    option_selection: Option<page::choices::Selection>,
     #[cfg(test)]
     test_writer: Option<author::TestWriter>,
     /// Whether the pane shows the page rather than the list.

@@ -105,6 +105,15 @@ the list with that decision selected when the list still holds it. The
 account epoch in the key changes on every account change, so a Back to a
 place shown for a previous account does not return there.
 
+## Multiple-choice proposals
+
+A captain can ask a question that opens the same proposal in Channels and
+Decisions. **Approve recommendation** accepts the recommended option. To accept
+another option, select it and use **Confirm choice**. **Reject** records a
+rejection. Decisions displays the accepted option on the proposal. If the chat
+answer window has ended, use **Open decision** in Channels to answer in
+Decisions.
+
 ## Stored choices and privacy
 
 `state.json` keeps `decisions.view`, `decisions.maker`, `decisions.project`,

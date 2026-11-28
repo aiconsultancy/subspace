@@ -235,6 +235,14 @@ the tracker when the choice applies to the whole work stream.
   The default `status` is `proposed`. Use it while a choice needs approval,
   and use `accepted` when the authorised maker has decided. Record a
   rejection only when it was decided.
+- **Ask for a choice in chat.** For a decision that blocks work, the captain
+  records a proposal with `choices.options` (stable IDs, labels and optional
+  descriptions), `choices.recommendedOptionId` and `chatAnswerWindowMinutes: 15`.
+  Reuse a proposal you already recorded by updating its current version with
+  those fields. Start the chat reply with `Decision requested: D-00042-EXA`
+  using the actual reference. Include the recommendation, reason and choices
+  in plain text. Pause the work and read the decision when dispatch reports
+  its outcome. Keep the blocking decision open after the chat deadline.
 - **Record the actual maker.** The caller is the recorder. For a registered
   agent's own choice, omit the maker fields to use its registered identity,
   or set `madeByType: "agent"`, `madeByAgentName`, `madeByAgentRank` and
@@ -302,8 +310,13 @@ the human is answering. Ask for clarification if any outcome or version
 could be ambiguous. Acknowledgements and clarification answers do not grant
 approval.
 
-Before applying a verified outcome, the recording officer leaves a comment
-on the linked issue or tracker with the decision reference, version, outcome,
+For a structured proposal with options, the human must use the chat controls
+or open Decisions and choose an option there. If they answer in plain text,
+send the decision reference and ask them to record their answer in Decisions.
+
+For a proposal without options, the recording officer records a verified
+outcome on the linked issue or tracker before applying it. Include the
+decision reference, version, outcome,
 authenticated approver, original reply ID and time, and a short excerpt.
 Then call `subspace_set_decision_status` with the version the human saw. If it
 is stale, reread the record and ask again. The status update records the

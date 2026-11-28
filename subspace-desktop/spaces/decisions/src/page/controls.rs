@@ -51,7 +51,7 @@ fn detail_actions(
     bar.when(can_author, |bar| {
         bar.trailing(history_button(board.history.open, cx))
     })
-    .when(review, |bar| review_controls(bar, cx))
+    .when(review, |bar| review_controls(bar, detail.has_choices, cx))
     .when(!review, |bar| bar.trailing(crate::toolbar::refresh(cx)))
     .when(replace, |bar| bar.trailing(replacement_button(cx)))
 }
@@ -84,9 +84,12 @@ fn replacement_button(cx: &Context<Decisions>) -> IconButton {
     .on_click(cx.listener(|this, _, window, cx| this.new_decision(true, window, cx)))
 }
 
-fn review_controls(bar: Toolbar, cx: &Context<Decisions>) -> Toolbar {
+fn review_controls(bar: Toolbar, choices: bool, cx: &Context<Decisions>) -> Toolbar {
     let edit = icon_button("decision-edit", Intent::Quiet, IconName::Pencil, "Edit")
         .on_click(cx.listener(|this, _, window, cx| this.edit_decision(window, cx)));
+    if choices {
+        return bar.trailing(edit).trailing(crate::toolbar::refresh(cx));
+    }
     let reject = action_button(
         "decision-reject",
         Intent::Neutral,

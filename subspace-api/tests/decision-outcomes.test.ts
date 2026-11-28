@@ -64,7 +64,21 @@ test.skipIf(!testDatabase)(
         )
       ).rows;
 
-      api = await startApi(database.url, tenant.env, tenant.fetchRemote);
+      const relaySecret = "synthetic-credential-for-local-slack-tests";
+      api = await startApi(
+        database.url,
+        {
+          ...tenant.env,
+          SLACK_DECISION_RELAY: JSON.stringify({
+            secret: relaySecret,
+            organisationId: org,
+            workspace: "TTEST",
+            people: { UREVIEWER: owner },
+            captains: { UBOT: captain.id },
+          }),
+        },
+        tenant.fetchRemote,
+      );
       const ownerToken = await tenant.sign(ownerSubject);
       const path = `/api/v1/fleets/${ownFleet}/decision-outcomes`;
       const page = async (suffix = "") => {
@@ -110,6 +124,189 @@ test.skipIf(!testDatabase)(
       expect((await page()).items.map((item: { id: string }) => item.id)).toEqual([first.id]);
       await client.query("UPDATE users SET agent_rank = 'rearAdmiral' WHERE id = $1", [captain.id]);
       expect((await api.call(receipt, dispatcher.token, "POST")).status).toBe(204);
+
+      await client.query("UPDATE users SET agent_rank = 'captain' WHERE id = $1", [captain.id]);
+      await client.query("UPDATE projects SET next_decision_number = 5 WHERE id = $1", [project]);
+
+      async function proposeChoice() {
+        const response = await api!.call("/api/v1/decisions", captain.token, "POST", {
+          projectId: project,
+          title: "Where should we run the trial?",
+          decidedOn: "2026-01-01",
+          decision: "Choose the first trial site.",
+          chatAnswerWindowMinutes: 15,
+          choices: {
+            recommendedOptionId: "pilot",
+            options: [
+              { id: "pilot", label: "Use the pilot site" },
+              { id: "all", label: "Use all sites" },
+            ],
+          },
+        });
+        expect(response.status).toBe(201);
+        return response.json();
+      }
+
+      const choice = await proposeChoice();
+      expect(choice.recorderIrcAccount).toBe("Pioneer");
+      const choiceStatus = `/api/v1/decisions/${choice.id}/status`;
+      const evidence = { kind: "ircMessage", reference: "example/#pilot/msg42" };
+      const answer = {
+        status: "accepted",
+        version: 1,
+        selectedOptionId: "all",
+        chatAnswerSource: evidence,
+      };
+      expect((await api.call(choiceStatus, captain.token, "PUT", answer)).status).toBe(403);
+      const agentAnswer = await api.call(
+        "/mcp",
+        ownerToken,
+        "POST",
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "subspace_set_decision_status",
+            arguments: { decisionId: choice.id, ...answer },
+          },
+        },
+        { Accept: "application/json, text/event-stream" },
+      );
+      expect(agentAnswer.status).toBe(200);
+      expect((await agentAnswer.json()).result).toMatchObject({ isError: true });
+      expect(
+        await (await api.call(`/api/v1/decisions/${choice.id}`, ownerToken)).json(),
+      ).toMatchObject({ status: "proposed", version: 1 });
+      expect(
+        (await api.call(choiceStatus, ownerToken, "PUT", { ...answer, version: 42 })).status,
+      ).toBe(409);
+      expect(
+        (await api.call(choiceStatus, ownerToken, "PUT", { ...answer, selectedOptionId: "bad" }))
+          .status,
+      ).toBe(400);
+      const resolved = await api.call(choiceStatus, ownerToken, "PUT", answer);
+      expect(resolved.status).toBe(200);
+      expect(await resolved.json()).toMatchObject({
+        status: "accepted",
+        selectedOptionId: "all",
+        chatAnswerSource: evidence,
+        version: 2,
+        acceptedByUserId: owner,
+        madeByType: "human",
+        madeByUserId: owner,
+        recordedByUserId: captain.id,
+      });
+      expect((await api.call(choiceStatus, ownerToken, "PUT", answer)).status).toBe(409);
+      expect((await page()).items).toContainEqual(
+        expect.objectContaining({
+          id: choice.id,
+          status: "accepted",
+        }),
+      );
+
+      const expired = await proposeChoice();
+      await client.query("UPDATE project_decisions SET chat_expires_at = now() WHERE id = $1", [
+        expired.id,
+      ]);
+      const expiredStatus = `/api/v1/decisions/${expired.id}/status`;
+      expect((await api.call(expiredStatus, ownerToken, "PUT", answer)).status).toBe(409);
+      expect(
+        (
+          await api.call(expiredStatus, ownerToken, "PUT", {
+            status: "accepted",
+            version: 1,
+          })
+        ).status,
+      ).toBe(400);
+      const approved = await api.call(expiredStatus, ownerToken, "PUT", {
+        status: "accepted",
+        version: 1,
+        selectedOptionId: "pilot",
+      });
+      expect(approved.status).toBe(200);
+      expect(await approved.json()).toMatchObject({
+        status: "accepted",
+        selectedOptionId: "pilot",
+        chatAnswerSource: null,
+      });
+
+      const dismissed = await proposeChoice();
+      const rejected = await api.call(
+        `/api/v1/decisions/${dismissed.id}/status`,
+        ownerToken,
+        "PUT",
+        {
+          status: "rejected",
+          version: 1,
+          chatAnswerSource: evidence,
+        },
+      );
+      expect(rejected.status).toBe(200);
+      expect(await rejected.json()).toMatchObject({
+        status: "rejected",
+        selectedOptionId: null,
+        chatAnswerSource: evidence,
+      });
+
+      const slack = await proposeChoice();
+      const slackRoute = `/api/v1/integrations/slack/decision-questions/${slack.identifier}`;
+      const relayHeaders = { "x-subspace-slack-relay": relaySecret };
+      const actor = { team: "TTEST", bot: "UBOT", user: "UREVIEWER" };
+      const query = new URLSearchParams(actor);
+      expect((await api.call(`${slackRoute}?${query}`)).status).toBe(401);
+      expect(
+        (
+          await api.call(
+            `${slackRoute}?${new URLSearchParams({ ...actor, team: "TOTHER" })}`,
+            undefined,
+            "GET",
+            undefined,
+            relayHeaders,
+          )
+        ).status,
+      ).toBe(403);
+      const preview = await api.call(
+        `${slackRoute}?${query}`,
+        undefined,
+        "GET",
+        undefined,
+        relayHeaders,
+      );
+      expect(preview.status).toBe(200);
+      expect(await preview.json()).toMatchObject({
+        identifier: slack.identifier,
+        choices: slack.choices,
+      });
+      const direct = await api.call(`/api/v1/decisions/${slack.id}/status`, ownerToken, "PUT", {
+        ...answer,
+        chatAnswerSource: { ...evidence, kind: "slackMessage" },
+      });
+      expect(direct.status).toBe(403);
+      const answered = await api.call(
+        slackRoute,
+        undefined,
+        "POST",
+        {
+          ...actor,
+          channel: "CTEST",
+          message: "123.456789",
+          status: "accepted",
+          selectedOptionId: "all",
+          version: 1,
+        },
+        relayHeaders,
+      );
+      expect(answered.status).toBe(200);
+      expect(await answered.json()).toMatchObject({ status: "accepted", selectedOptionId: "all" });
+      const receiptInDecisions = await api.call(`/api/v1/decisions/${slack.id}`, ownerToken);
+      expect(await receiptInDecisions.json()).toMatchObject({
+        acceptedByUserId: owner,
+        chatAnswerSource: {
+          kind: "slackMessage",
+          reference: "https://app.slack.com/archives/CTEST/p123456789",
+        },
+      });
     } finally {
       await api?.close();
       await database.drop();

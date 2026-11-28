@@ -45,6 +45,7 @@ pub(crate) fn thread_message(
             column.child(body(entry, rendered.as_ref(), context, &tokens, cx))
         })
         .children(attachments(original, context, &tokens, cx))
+        .children(crate::decision_questions::view(entry, context, cx))
         .when(thread_only && show_status, |column| {
             column.children(thread_facts(entry, context, &tokens, cx))
         })

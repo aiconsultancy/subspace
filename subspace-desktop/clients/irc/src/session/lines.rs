@@ -71,10 +71,13 @@ pub(super) fn local_line(session: &Session, target: Target, kind: LineKind, text
 /// progress on a `NOTICE`, read by Channels.
 pub const PROGRESS_TAG: &str = "+stargate/progress";
 
+/// A captain's chat question references a durable tracker proposal.
+pub const DECISION_QUESTION_TAG: &str = "+stargate/decision-question";
+
 /// The client-only tags a line keeps, besides the reply reference that
 /// [`Line::reply_to`] holds: only those a Space reads. Any sender can add
 /// client-only tags, so the rest are dropped rather than held and stored.
-pub const KEPT_CLIENT_TAGS: &[&str] = &[PROGRESS_TAG];
+pub const KEPT_CLIENT_TAGS: &[&str] = &[PROGRESS_TAG, DECISION_QUESTION_TAG];
 
 /// The longest value a kept client-only tag may have, in bytes; a longer
 /// one is dropped. Progress values are a stage name and a short suffix.

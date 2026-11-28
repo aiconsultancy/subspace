@@ -29,7 +29,7 @@ pub(crate) fn render(board: &Decisions, cx: &mut Context<Decisions>) -> Option<A
         .children(progress(board, editor, &tokens, cx))
         .child(match &editor.mode {
             Mode::Draft { draft, .. } => super::form::render(draft, sending, cx),
-            Mode::Review { title, review, .. } => review_prompt(title, *review),
+            Mode::Review { title, review, .. } => review_prompt(title, review),
         });
     let frame = dialog::frame(&tokens, DialogWidth::D600, title)
         .id("decision-author-dialog")
@@ -98,6 +98,15 @@ fn words(mode: &Mode) -> (&'static str, &'static str, IconName, Intent) {
             Intent::Accept,
         ),
         Mode::Review {
+            review: DecisionReview::Choose { .. },
+            ..
+        } => (
+            "Confirm choice?",
+            "Confirm choice",
+            IconName::Check,
+            Intent::Accept,
+        ),
+        Mode::Review {
             review: DecisionReview::Reject,
             ..
         } => (
@@ -109,11 +118,12 @@ fn words(mode: &Mode) -> (&'static str, &'static str, IconName, Intent) {
     }
 }
 
-fn review_prompt(title: &str, review: DecisionReview) -> AnyElement {
+fn review_prompt(title: &str, review: &DecisionReview) -> AnyElement {
     let message = match review {
         DecisionReview::Accept => format!(
             "Accept “{title}”? If it replaces an accepted decision, that decision will be marked superseded."
         ),
+        DecisionReview::Choose { label, .. } => format!("Select “{label}” for “{title}”?"),
         DecisionReview::Reject => format!(
             "Reject “{title}”? The decision will stay in the log with its revision history."
         ),
@@ -142,7 +152,7 @@ fn progress(
             )
             .into_any_element(),
         ),
-        Phase::Current(detail) => Some(current(board, detail, tokens, cx)),
+        Phase::Current(detail) => Some(current(board, editor, detail, tokens, cx)),
         Phase::ReadFailed => Some(
             v_flex()
                 .gap_2()
@@ -172,12 +182,16 @@ fn progress(
 
 fn current(
     board: &Decisions,
+    editor: &Editor,
     detail: &DecisionDetail,
     tokens: &Tokens,
     cx: &mut Context<Decisions>,
 ) -> AnyElement {
     let can_edit = board.can_change(detail);
-    let intro = if can_edit {
+    let review_again = editor.requires_new_review(detail);
+    let intro = if can_edit && review_again {
+        "The options may have changed. Close this dialog and review the current proposal."
+    } else if can_edit {
         "The save was refused because the decision or its replacement changed. Your draft is still here. Review the current record before continuing."
     } else {
         "This decision is no longer editable. You can review the current record and copy your draft."
@@ -217,7 +231,7 @@ fn current(
             ))
         }))
         .children(sections)
-        .children(can_edit.then(|| h_flex().child(use_version)));
+        .children((can_edit && !review_again).then(|| h_flex().child(use_version)));
     body.into_any_element()
 }
 

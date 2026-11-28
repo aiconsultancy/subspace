@@ -42,6 +42,11 @@ import { reviewGroup, reviewHandlers } from "./reviews";
 import { cycleGroup, cycleHandlers } from "./cycles";
 import { decisionGroup, decisionHandlers } from "./decisions";
 import {
+  SlackDecisionRelay,
+  slackDecisionGroup,
+  slackDecisionHandlers,
+} from "./slack-decision-relay";
+import {
   acknowledgeDecisionOutcome,
   DecisionOutcome,
   listDecisionOutcomes,
@@ -385,6 +390,7 @@ const api = HttpApi.make("subspace")
     reviewGroup,
     githubGroup,
     githubEventGroup,
+    slackDecisionGroup,
     todoGroup,
     mcpGroup,
     agentGroup,
@@ -626,6 +632,7 @@ function resourceLayers(options: Config, store: (typeof Storage)["Service"]) {
       client: github,
     }),
     Layer.succeed(GithubPollState, githubPollState(options.github)),
+    Layer.succeed(SlackDecisionRelay, options.slackDecisionRelay),
     Layer.succeed(ReservedUsernames, options.reservedUsernames),
   );
   return { dbLayer, github, resources };
@@ -655,6 +662,7 @@ function handlerLayers(hiddenTools: ReadonlySet<string>) {
     HttpApiBuilder.group(api, "reviews", reviewHandlers),
     HttpApiBuilder.group(api, "github", githubHandlers),
     HttpApiBuilder.group(api, "githubWebhook", githubEventHandlers),
+    HttpApiBuilder.group(api, "slackDecisionRelay", slackDecisionHandlers),
     HttpApiBuilder.group(api, "todos", todoHandlers),
     HttpApiBuilder.group(api, "mcp", mcpHandlersWithout(hiddenTools)),
     HttpApiBuilder.group(api, "agents", agentHandlers),

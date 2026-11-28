@@ -48,6 +48,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Decisions>) -> Decisions
         arrival: None,
         author: None,
         history: Default::default(),
+        option_selection: None,
         #[cfg(test)]
         test_writer: None,
         showing_page: false,

@@ -513,6 +513,30 @@ status events contain the environment, commit and state. [GitHub deployment stat
 The API's polling App is a service identity. The fleet installer provisions
 individual agent Apps for Git and GitHub actions.
 
+## Decision questions
+
+A proposal can carry `choices` with two to ten options and a
+`recommendedOptionId`. Each option has a stable `id`, a `label` and an
+optional description. A captain opens a chat answer window by setting
+`chatAnswerWindowMinutes` when creating or updating their proposal. An
+authenticated person resolves the current version through Channels, Decisions
+or the Slack relay. An acceptance includes the ID of the selected option. Rejecting
+leaves the selection empty. An expired chat answer leaves the decision proposed
+and still available to resolve in Decisions. The usual decision-outcome feed
+notifies the captain who recorded it.
+
+Slack answering is optional. Set `SLACK_DECISION_RELAY` as a server-side
+secret containing a JSON object with `secret` (a random string of at least 32
+characters), `organisationId`, `workspace` (the Slack team ID), `people`
+(Slack user ID to Subspace member UUID) and `captains` (Slack bot user ID to
+Subspace captain UUID). Give the matching secret to the trusted Stargate
+gateway only. The relay checks the workspace and both mappings before reading
+or resolving a chat proposal belonging to that captain. Ordinary signed-in
+requests cannot send Slack answers through the status endpoint. The gateway
+must authenticate Slack interactions and keep the relay secret out of agent
+processes. On a version conflict it rereads the proposal before showing new
+controls.
+
 ## Fleets and ships
 
 Authenticated members can read `GET /api/v1/fleets` and look up a fleet by

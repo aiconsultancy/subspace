@@ -47,6 +47,7 @@ pub(crate) fn message(
     let below = thread_facts(entry, context, &tokens, cx)
         .into_iter()
         .chain(crate::tiles::row(entry, &refs, context, cx))
+        .chain(crate::decision_questions::view(entry, context, cx))
         .chain(attachments(original, context, &tokens, cx))
         .chain(crate::transcript::reactions::row(entry, context))
         .chain(marks::focus_card(entry, context))
