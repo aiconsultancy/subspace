@@ -132,7 +132,10 @@ nothing. Requesters must keep the external GitHub action available.
 (`ResolvePullRequests`) asks the PRs board for short summaries of at most 50
 canonical `owner/repo#number` keys. It answers with its current account from
 what it already loaded; any other key is `Pending` while one background read
-fetches it, and `github@1/changed` announces the landing. A pull request the
+fetches it, and `github@1/changed` announces the landing. A request can
+also revalidate its specific keys in the background while returning current
+summaries. Channels uses this for open threads about every 30 seconds.
+A pull request the
 account cannot read, or an issue with that number, is `Unavailable`; with no
 account or after a sign-out the answer is `SignedOut`. An account switch,
 sign-in or sign-out publishes `access-changed` so Channels discards its
