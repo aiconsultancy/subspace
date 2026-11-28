@@ -1,3 +1,4 @@
+import type { ChatAnswerSource, DecisionChoices } from "./decision-choices";
 import {
   bigint,
   boolean,
@@ -979,6 +980,10 @@ export const decisions = pgTable(
     why: text().notNull().default(""),
     implications: text().notNull().default(""),
     alternatives: text().notNull().default(""),
+    choices: jsonb().$type<typeof DecisionChoices.Type>(),
+    selectedOptionId: text("selected_option_id"),
+    chatExpiresAt: timestamp("chat_expires_at", { withTimezone: true }),
+    chatAnswerSource: jsonb("chat_answer_source").$type<typeof ChatAnswerSource.Type>(),
     tags: jsonb().$type<readonly string[]>().notNull().default([]),
     madeByType: text("made_by_type", { enum: ["human", "agent"] }).notNull(),
     madeByUserId: uuid("made_by_user_id"),

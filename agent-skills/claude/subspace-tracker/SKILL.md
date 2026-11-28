@@ -231,6 +231,14 @@ the tracker when the choice applies to the whole work stream.
   The default `status` is `proposed`. Use it while a choice needs approval,
   and use `accepted` when the authorised maker has decided. Record a
   rejection only when it was decided.
+- **Ask for a choice in chat.** For a decision that blocks work, the captain
+  records a proposal with `choices.options` (stable IDs, labels and optional
+  descriptions), `choices.recommendedOptionId` and `chatAnswerWindowMinutes: 15`.
+  Reuse a proposal you already recorded by updating its current version with
+  those fields. Start the chat reply with `Decision requested: D-00042-EXA`
+  using the actual reference. Include the recommendation, reason and choices
+  in plain text. Pause the work and read the decision when dispatch reports
+  its outcome. Keep the blocking decision open after the chat deadline.
 - **Record the actual maker.** The caller is the recorder. For a registered
   agent's own choice, omit the maker fields to use its registered identity,
   or set `madeByType: "agent"`, `madeByAgentName`, `madeByAgentRank` and

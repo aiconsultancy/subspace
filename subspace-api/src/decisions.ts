@@ -4,6 +4,13 @@ import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
+import {
+  ChatAnswerSource,
+  ChoiceResolutionFields,
+  DecisionChoices,
+  resolveChoice,
+  validateChoices,
+} from "./decision-choices";
 import { AgentRank, CurrentMember, memberKind, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { addActivity, lockIssues, readIssue } from "./issues";
@@ -80,6 +87,7 @@ const Decision = Schema.Struct({
   identifier: DecisionIdentifier,
   title: Line(200),
   status: Status,
+  hasChoices: Schema.optional(Schema.Boolean),
   decidedOn: DateOnly,
   projectId: Uuid,
   projectKey: Ref,
@@ -105,6 +113,11 @@ const Detail = Schema.Struct({
   why: Schema.String,
   implications: Schema.String,
   alternatives: Schema.String,
+  choices: Schema.optional(Schema.NullOr(DecisionChoices)),
+  selectedOptionId: Schema.optional(Schema.NullOr(Schema.String)),
+  chatExpiresAt: Schema.optional(Schema.NullOr(Timestamp)),
+  chatAnswerSource: Schema.optional(Schema.NullOr(ChatAnswerSource)),
+  recorderIrcAccount: Schema.optional(NullableString),
   acceptedAt: Schema.NullOr(Timestamp),
   acceptedByUserId: Schema.NullOr(Uuid),
   rejectedAt: Schema.NullOr(Timestamp),
@@ -156,6 +169,10 @@ export const NewDecision = Schema.Struct({
   why: Schema.optional(Paragraph(50_000)),
   implications: Schema.optional(Paragraph(50_000)),
   alternatives: Schema.optional(Paragraph(50_000)),
+  choices: Schema.optional(DecisionChoices),
+  chatAnswerWindowMinutes: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 60 })),
+  ),
   status: Schema.optional(Schema.Literals(["proposed", "accepted", "rejected"])),
   tags: Schema.optional(
     Schema.Array(Slug.check(Schema.isMaxLength(40))).check(Schema.isMaxLength(20)),
@@ -180,6 +197,8 @@ export const DecisionEdit = Schema.Struct({
   why: NewDecision.fields.why,
   implications: NewDecision.fields.implications,
   alternatives: NewDecision.fields.alternatives,
+  choices: NewDecision.fields.choices,
+  chatAnswerWindowMinutes: NewDecision.fields.chatAnswerWindowMinutes,
   tags: NewDecision.fields.tags,
   issueIds: NewDecision.fields.issueIds,
   supersedesId: NewDecision.fields.supersedesId,
@@ -187,6 +206,7 @@ export const DecisionEdit = Schema.Struct({
 });
 export const StatusChange = Schema.Struct({
   status: Schema.Literals(["accepted", "rejected"]),
+  ...ChoiceResolutionFields,
   version: Schema.optional(Version),
 });
 const RevisionMetadata = Schema.Struct({
@@ -319,6 +339,7 @@ export function decisionDto(
     title: record.title,
     decidedOn: record.decidedOn,
     status: record.status,
+    hasChoices: record.choices !== null,
     projectId: project.id,
     projectKey: project.key,
     project: { id: project.id, name: project.name, archived: project.archivedAt !== null },
@@ -339,6 +360,11 @@ export function decisionDto(
     why: record.why,
     implications: record.implications,
     alternatives: record.alternatives,
+    choices: record.choices,
+    selectedOptionId: record.selectedOptionId,
+    chatExpiresAt: dateTimeOrNull(record.chatExpiresAt),
+    chatAnswerSource: record.chatAnswerSource,
+    recorderIrcAccount: actor.agentIrcNick,
     acceptedAt: dateTimeOrNull(record.acceptedAt),
     rejectedAt: dateTimeOrNull(record.rejectedAt),
     acceptedByUserId: record.acceptedByUserId,
@@ -731,12 +757,23 @@ function resolveMaker(db: Db, member: Member, input: typeof NewDecision.Type) {
   });
 }
 
+function chatExpiry(member: Member, minutes: number | undefined, hasChoices: boolean) {
+  return Effect.gen(function* () {
+    if (!minutes) return undefined;
+    if (member.agentRank !== "captain")
+      return yield* Effect.fail(problem(403, "Only a captain can open a chat answer window."));
+    if (!hasChoices)
+      return yield* Effect.fail(problem(400, "A chat question needs selectable options."));
+    return new Date(Date.now() + minutes * 60_000);
+  });
+}
+
 export const createDecision = (member: Member, input: typeof NewDecision.Type) =>
   Effect.flatMap(Database, (db) =>
     db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
-        const { issueIds, ...fields } = input;
+        const { issueIds, chatAnswerWindowMinutes, ...fields } = input;
         const provenance = yield* resolveMaker(tx, member, input);
         const { project } = yield* readProject(tx, member, fields.projectId);
         if (project.archivedAt)
@@ -744,6 +781,12 @@ export const createDecision = (member: Member, input: typeof NewDecision.Type) =
             problem(409, "Unarchive the project before logging decisions."),
           );
         const status = fields.status ?? "proposed";
+        if (fields.choices) {
+          yield* validateChoices(fields.choices);
+          if (status !== "proposed")
+            return yield* Effect.fail(problem(400, "Create decisions with options as proposals."));
+        }
+        const chatExpiresAt = yield* chatExpiry(member, chatAnswerWindowMinutes, !!fields.choices);
         const target = yield* predecessor(tx, member, project.id, fields.supersedesId);
         const number = project.nextDecisionNumber;
         if (number === 2_147_483_647)
@@ -763,6 +806,7 @@ export const createDecision = (member: Member, input: typeof NewDecision.Type) =
             organisationId: member.organisationId,
             recordedById: member.id,
             identifier: `D-${String(number).padStart(5, "0")}-${project.key}`,
+            chatExpiresAt,
             tags: [...new Set(fields.tags)],
             status,
           })
@@ -783,6 +827,7 @@ export function changeDecision(
   member: Member,
   reference: string,
   input: typeof DecisionEdit.Type | typeof StatusChange.Type,
+  trustedChat?: "slack",
 ) {
   return Effect.flatMap(Database, (db) =>
     db.transaction((tx) =>
@@ -804,8 +849,46 @@ export function changeDecision(
               prior.version,
             ),
           );
+        if (
+          "chatAnswerSource" in input &&
+          input.chatAnswerSource?.kind === "slackMessage" &&
+          trustedChat !== "slack"
+        )
+          return yield* Effect.fail(problem(403, "Submit Slack answers through the Slack relay."));
         const status = "status" in input ? input.status : undefined;
-        const { version: _version, issueIds, ...fields } = input as typeof DecisionEdit.Type;
+        const resolution =
+          "status" in input
+            ? yield* resolveChoice(prior, input, memberKind(member) === "agent", new Date())
+            : {};
+        const {
+          version: _version,
+          issueIds,
+          chatAnswerWindowMinutes,
+          ...fields
+        } = "status" in input ? {} : input;
+        if (fields.choices) {
+          if (input.version !== prior.version)
+            return yield* Effect.fail(
+              problem(409, "Read the current proposal before editing its options.", prior.version),
+            );
+          yield* validateChoices(fields.choices);
+        }
+        if (
+          chatAnswerWindowMinutes &&
+          (prior.recordedById !== member.id || input.version !== prior.version)
+        )
+          return yield* Effect.fail(
+            problem(
+              409,
+              "Only the recording captain can open a current proposal in chat.",
+              prior.version,
+            ),
+          );
+        const chatExpiresAt = yield* chatExpiry(
+          member,
+          chatAnswerWindowMinutes,
+          !!(fields.choices ?? prior.choices),
+        );
         const changedFields = Object.keys(input).filter((key) => key !== "version");
         if (!changedFields.length)
           return yield* Effect.fail(problem(400, "Supply a decision field to change."));
@@ -822,7 +905,9 @@ export function changeDecision(
           .update(decisions)
           .set({
             ...fields,
-            ...(status ? statusFields(status, member.id) : {}),
+            ...(status ? { status, ...statusFields(status, member.id) } : {}),
+            ...resolution,
+            chatExpiresAt,
             tags: fields.tags ? [...new Set(fields.tags)] : undefined,
             version: prior.version + 1,
             updatedAt: sql`now()`,

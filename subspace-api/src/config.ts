@@ -3,6 +3,7 @@ import { Redacted } from "effect";
 import { databaseUrl } from "./db";
 import { canonicalName } from "./usernames";
 import { githubConfig } from "./github-app";
+import { slackDecisionRelayConfig } from "./slack-decision-relay";
 import { organisations } from "./schema";
 import { isUuid } from "./validation";
 
@@ -410,6 +411,7 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
       total: integerSetting(env, "SSE_MAX_STREAMS", 256, 1, 10_000),
     },
     github: githubConfig(env),
+    slackDecisionRelay: slackDecisionRelayConfig(env.SLACK_DECISION_RELAY),
     hostname,
     port,
     agent,

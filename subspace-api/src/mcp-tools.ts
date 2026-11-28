@@ -605,7 +605,7 @@ export const mcpTools = {
       Effect.flatMap(Database, (db) => getDecision(db, member, decisionId)),
   ),
   subspace_log_decision: tool(
-    "Record a project decision.",
+    "Record a project decision. For a multiple-choice proposal, supply choices with stable option IDs and a recommendation. To ask in chat, set chatAnswerWindowMinutes and publish the returned decision reference.",
     false,
     Schema.Struct({ ...project, ...decisionFields }),
     (member, { project, ...input }) =>
