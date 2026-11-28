@@ -153,6 +153,12 @@ as `terminal.placement`, `terminal.bottom-span` and `terminal.button-labels`
 and apply on Save. The buttons in the terminal's header change the same
 choices at once. See [Terminal layout](terminal.md#layout).
 
+**Settings > Layout** also has **Show the Space title in the navigator**, on
+by default. Turned off, a Space's navigator, the panel that lists its views
+at the left, no longer starts with the Space's name; a badge or buttons in
+the navigator's header stay. It is stored in the state file as
+`layout.navigator-title` and applies on Save, without a restart.
+
 **Settings > Layout** also controls the application toolbar at the top right:
 Chat, Terminal (in a build with the terminal), Search, Commands, Reload,
 Wrap, the theme designer, Settings, Help,

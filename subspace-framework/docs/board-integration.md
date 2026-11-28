@@ -187,13 +187,14 @@ and uses shared controls from the [UI component catalogue](ui-components.md).
 Every Space uses the same layout, built from `subspace_dashboard::workspace`.
 Panels tile to the window's edges and to each other, separated by hairlines;
 the room is inside each panel. A Space draws no heading of its own: its name
-is the navigator's title. The [design guide](design-guide.md) is the full
+is the navigator's title, which Settings › Layout can hide. The
+[design guide](design-guide.md) is the full
 statement of the layout, its rules and how reviewers check it; this section
 is the summary.
 
 | Zone | Build it with | It holds |
 | --- | --- | --- |
-| Navigator, the leading dock | `workspace::Navigator`, `workspace::nav_section` and `workspace::NavRow` | Where the person is looking: the Space's name in the header, then its views, projects, networks or repositories. |
+| Navigator, the leading dock | `workspace::Navigator`, `workspace::nav_section` and `workspace::NavRow` | Where the person is looking: the Space's name in the header, unless Settings › Layout hides it, then its views, projects, networks or repositories. |
 | Tab strip, at the top of the pane | `workspace::Pane::tabs` with a `tabs::pane_tab_bar` | What is open: the list, and an opened item beside it. A Space's views are navigator rows, not tabs. |
 | Toolbar, under the tab strip | `workspace::Toolbar` | Search and filters on the leading side, actions on the trailing side. |
 | Content | The children of `workspace::Pane` | Lists run the full width. Reading content, such as an issue's body or a conversation, is no wider than `workspace::READING_WIDTH_PX`. |
