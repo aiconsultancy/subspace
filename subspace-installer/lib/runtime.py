@@ -3418,7 +3418,7 @@ def render_irc(cfg, extra):
     if audit := cfg["irc"]["auditChannel"]:
         officers = {person["account"] for person in cfg["members"]}
         readers = set(cfg["irc"]["allowedAccounts"]) & passwords.keys()
-        channel_seeds.append({"name": audit, "topic": "Fleet Audit · Agent DMs and issue dispatch",
+        channel_seeds.append({"name": audit, "topic": "Fleet Audit · Agent activity",
                               "privateAccounts": sorted(officers | readers)})
     write(channel_path, json_text(channel_seeds), 0o440, ERGO_GID)
     environment = {

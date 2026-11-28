@@ -1129,9 +1129,12 @@ Capacity-aware assignment requests go to the captain's ship channel.
 
 For a new local IRC installation, the installer creates a private `#<slug>-audit` channel by default
 and configures every officer's Stargate registration to mirror incoming and
-outgoing DMs there. On a compatible Stargate, confirmed assignment requests
-also appear there when agent dispatch is enabled. Each entry links to the
-rear admiral's original ship-channel message without mentioning the captain.
+outgoing DMs there. When [ship-channel assignment requests](#agent-dispatch)
+are enabled, a Stargate version with [assignment auditing](https://github.com/aiconsultancy/stargate/pull/409)
+also posts confirmed requests there. Each entry links to the rear admiral's
+original ship-channel message without mentioning the captain. To use this
+before it reaches the default release, pass `--stargate-ref <full commit SHA>`
+for a merged Stargate revision that includes the change.
 The installer grants channel access to the fleet's officer accounts
 and to the allowlisted people seeded on that IRC server. Join the channel
 with one of those accounts to see the mirror. Channels shows it as **# fleet-audit**
