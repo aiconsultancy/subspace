@@ -210,13 +210,7 @@ impl Question {
         {
             self.selected = None;
         }
-        if detail.status != DecisionStatus::Proposed
-            || detail
-                .chat_expires_at
-                .is_some_and(|expiry| expiry <= Utc::now())
-        {
-            self.error = None;
-        }
+        self.error = None;
         if detail.status != DecisionStatus::Proposed {
             self._expiry = None;
         } else if detail.chat_expires_at
@@ -267,10 +261,7 @@ impl Question {
             _ = this.update(cx, |this, cx| {
                 this.sending = None;
                 match result {
-                    Ok(detail) => {
-                        this.apply(detail, cx);
-                        this.error = None;
-                    }
+                    Ok(detail) => this.apply(detail, cx),
                     Err(_)
                         if this
                             .detail

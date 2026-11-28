@@ -893,15 +893,20 @@ def update_decision(fixture, row, detail, payload, review, scenario):
     update = {}
     if review:
         status = payload.get('status')
-        allowed = {'status', 'selectedOptionId'} if detail.get('choices') else {'status'}
+        allowed = {'status', 'selectedOptionId', 'chatAnswerSource'} if detail.get('choices') else {'status'}
         if status not in ('accepted', 'rejected') or set(changed) - allowed:
             raise Problem(400, 'Accept or reject the decision.')
         if detail.get('choices'):
             choices = detail['choices']
-            option = payload.get('selectedOptionId', choices['recommendedOptionId'])
+            option = payload.get('selectedOptionId')
+            source = payload.get('chatAnswerSource')
+            if source and parse_instant(detail['chatExpiresAt']) <= datetime.now(timezone.utc):
+                raise Problem(409, 'Answer this question in Decisions.', dict(currentVersion=row['version']))
             if status == 'accepted' and not any(candidate['id'] == option for candidate in choices['options']):
                 raise Problem(400, 'Choose an option on the proposal.')
-            detail['selectedOptionId'] = option if status == 'accepted' else None
+            if status == 'rejected' and option is not None:
+                raise Problem(400, 'Reject the proposal without selecting an option.')
+            detail.update(selectedOptionId=option, chatAnswerSource=source)
         update['status'] = status
         if status == 'accepted':
             update.update(replacement(fixture, row, row.get('supersedesId')))
