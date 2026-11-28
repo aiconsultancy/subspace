@@ -136,6 +136,7 @@ struct Question {
     may_answer: bool,
     error: Option<&'static str>,
     _refresh: Task<()>,
+    _expiry: Option<Task<()>>,
     sending: Option<Task<()>>,
 }
 
@@ -152,15 +153,6 @@ impl Question {
                 if reader.account_changed() {
                     break;
                 }
-                _ = this.update(cx, |this, cx| {
-                    if this.detail.as_ref().is_some_and(|detail| {
-                        detail
-                            .chat_expires_at
-                            .is_some_and(|expiry| expiry <= Utc::now())
-                    }) {
-                        cx.notify();
-                    }
-                });
                 let client = reader.clone();
                 let id = reference.clone();
                 let detail = cx
@@ -169,9 +161,10 @@ impl Question {
                 let pending = this.update(cx, |this, cx| {
                     this.may_answer = human;
                     match detail {
-                        Ok(detail) if this.source.matches(&detail) => this.apply(detail),
+                        Ok(detail) if this.source.matches(&detail) => this.apply(detail, cx),
                         Ok(_) | Err(Error::NotFound | Error::Forbidden) => {
                             this.detail = None;
+                            this._expiry = None;
                             cx.notify();
                             return false;
                         }
@@ -185,10 +178,7 @@ impl Question {
                 if !matches!(pending, Ok(true)) {
                     break;
                 }
-                let wait = this.update(cx, |this, _| this.until_refresh());
-                cx.background_executor()
-                    .timer(wait.unwrap_or(REFRESH_INTERVAL))
-                    .await;
+                cx.background_executor().timer(REFRESH_INTERVAL).await;
             }
         });
         Self {
@@ -200,11 +190,12 @@ impl Question {
             may_answer: false,
             error: None,
             _refresh: refresh,
+            _expiry: None,
             sending: None,
         }
     }
 
-    fn apply(&mut self, detail: DecisionDetail) {
+    fn apply(&mut self, detail: DecisionDetail, cx: &mut Context<Self>) {
         if self
             .detail
             .as_ref()
@@ -226,16 +217,22 @@ impl Question {
         {
             self.error = None;
         }
+        if detail.status != DecisionStatus::Proposed {
+            self._expiry = None;
+        } else if detail.chat_expires_at
+            != self.detail.as_ref().and_then(|prior| prior.chat_expires_at)
+        {
+            self._expiry = detail
+                .chat_expires_at
+                .and_then(|expiry| (expiry - Utc::now()).to_std().ok())
+                .map(|wait| {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(wait).await;
+                        _ = this.update(cx, |_, cx| cx.notify());
+                    })
+                });
+        }
         self.detail = Some(Box::new(detail));
-    }
-
-    fn until_refresh(&self) -> Duration {
-        self.detail
-            .as_ref()
-            .and_then(|detail| detail.chat_expires_at)
-            .and_then(|expiry| (expiry - Utc::now()).to_std().ok())
-            .filter(|until| !until.is_zero())
-            .map_or(REFRESH_INTERVAL, |until| until.min(REFRESH_INTERVAL))
     }
 
     fn active(&self, detail: &DecisionDetail) -> bool {
@@ -271,7 +268,7 @@ impl Question {
                 this.sending = None;
                 match result {
                     Ok(detail) => {
-                        this.apply(detail);
+                        this.apply(detail, cx);
                         this.error = None;
                     }
                     Err(_)
