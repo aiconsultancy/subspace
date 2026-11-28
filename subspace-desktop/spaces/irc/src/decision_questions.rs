@@ -8,10 +8,10 @@ use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, IntoElement, T
 use subspace_api_client::decision_writes::DecisionReview;
 use subspace_api_client::model::{DecisionDetail, DecisionStatus};
 use subspace_api_client::{Client, Error};
-use subspace_client_irc::{DECISION_QUESTION_TAG, Target};
+use subspace_client_irc::{DECISION_QUESTION_TAG, Line, Target};
 
 use crate::conversation::{Conversation, ConversationEvent};
-use crate::fleet::Rank;
+use crate::fleet::{Rank, Roster};
 use crate::markup::Ref;
 use crate::state::Entry;
 use crate::transcript::RowContext;
@@ -31,14 +31,9 @@ struct Source {
 }
 
 impl Source {
-    fn from_entry(entry: &Entry, conversation: &Conversation) -> Option<Self> {
-        let line = &entry.line;
+    fn from_line(line: &Line, roster: &Roster) -> Option<Self> {
         let account = line.account.as_deref()?;
-        if conversation
-            .roster
-            .verified(line.from.as_deref()?, Some(account))
-            != Some(Rank::Captain)
-        {
+        if roster.verified(line.from.as_deref()?, Some(account)) != Some(Rank::Captain) {
             return None;
         }
         let decision = line
@@ -47,7 +42,7 @@ impl Source {
             .map(String::as_str)
             .or_else(|| plain_reference(&line.text))?;
         subspace_framework::contracts::decisions::link(decision)?;
-        let channel = match &conversation.buffer.target {
+        let channel = match &line.buffer.target {
             Target::Channel(channel) | Target::Query(channel) => channel,
             Target::Server => return None,
         };
@@ -94,7 +89,7 @@ pub(crate) fn follow(conversation: &mut Conversation, cx: &mut Context<Conversat
         .iter()
         .rev()
         .filter_map(|entry| {
-            Source::from_entry(entry, conversation).map(|source| (entry.seq, source))
+            Source::from_line(&entry.line, &conversation.roster).map(|source| (entry.seq, source))
         })
         .take(RECENT_QUESTIONS)
         .collect();
@@ -278,3 +273,6 @@ impl Question {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+mod tests;

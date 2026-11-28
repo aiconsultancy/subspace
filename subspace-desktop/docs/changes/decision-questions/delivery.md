@@ -16,3 +16,4 @@ from the same base as the feature branch. Both builds used the same fixture.
 - [Decisions before](evidence/before-decisions.png)
 - [Decisions with the recommendation and alternatives](evidence/after-decisions.png)
 - [Confirming an alternative](evidence/after-decisions-confirm.png)
+- [Channels after confirming an alternative](evidence/irc-choice-recorded.png)

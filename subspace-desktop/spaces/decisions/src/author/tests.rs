@@ -244,3 +244,41 @@ fn reviewing_a_proposal_requires_confirmation_and_removes_write_actions(cx: &mut
     assert!(!has(cx, "decision-reject"));
     assert!(has(cx, "decision-history"));
 }
+
+#[gpui_kit::test]
+fn only_a_person_can_review_the_displayed_version_of_an_option(cx: &mut TestAppContext) {
+    let (board, cx) = mount(cx);
+    board.update(cx, |board, cx| board.open_decision("d1", cx));
+    render(cx);
+    cx.update(|window, cx| {
+        board.update(cx, |board, cx| {
+            let mut detail = fixtures::detail("d1").unwrap();
+            detail.item.version = Some(2);
+            detail.item.has_choices = true;
+            board.page.as_mut().unwrap().state = crate::page::PageState::Loaded(Box::new(detail));
+            let review = DecisionReview::Choose {
+                id: "pilot".into(),
+                label: "Run a pilot".into(),
+            };
+            board.review_displayed("d1", 1, review.clone(), window, cx);
+            assert!(
+                board.author.is_none(),
+                "stale controls cannot open a review"
+            );
+
+            board.session.account.as_mut().unwrap().kind = "agent".into();
+            assert!(
+                board.review_item().is_none(),
+                "an agent cannot review options"
+            );
+            board.session.account.as_mut().unwrap().kind = "human".into();
+            board.review_displayed("d1", 2, review, window, cx);
+            let Some(Mode::Review { target, .. }) =
+                board.author.as_ref().map(|editor| &editor.mode)
+            else {
+                panic!("expected the displayed proposal's review");
+            };
+            assert_eq!(target.version, 2);
+        });
+    });
+}
