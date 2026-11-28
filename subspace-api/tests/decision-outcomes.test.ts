@@ -158,6 +158,26 @@ test.skipIf(!testDatabase)(
         chatAnswerSource: evidence,
       };
       expect((await api.call(choiceStatus, captain.token, "PUT", answer)).status).toBe(403);
+      const agentAnswer = await api.call(
+        "/mcp",
+        ownerToken,
+        "POST",
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "subspace_set_decision_status",
+            arguments: { decisionId: choice.id, ...answer },
+          },
+        },
+        { Accept: "application/json, text/event-stream" },
+      );
+      expect(agentAnswer.status).toBe(200);
+      expect((await agentAnswer.json()).result).toMatchObject({ isError: true });
+      expect(
+        await (await api.call(`/api/v1/decisions/${choice.id}`, ownerToken)).json(),
+      ).toMatchObject({ status: "proposed", version: 1 });
       expect(
         (await api.call(choiceStatus, ownerToken, "PUT", { ...answer, version: 42 })).status,
       ).toBe(409);

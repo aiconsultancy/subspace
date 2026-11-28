@@ -856,6 +856,10 @@ export function changeDecision(
         )
           return yield* Effect.fail(problem(403, "Submit Slack answers through the Slack relay."));
         const status = "status" in input ? input.status : undefined;
+        if (status && prior.choices && member.source === "mcp")
+          return yield* Effect.fail(
+            problem(403, "Answer this proposal from the chat controls or Decisions."),
+          );
         const resolution =
           "status" in input
             ? yield* resolveChoice(prior, input, memberKind(member) === "agent", new Date())

@@ -152,7 +152,7 @@ fn progress(
             )
             .into_any_element(),
         ),
-        Phase::Current(detail) => Some(current(board, detail, tokens, cx)),
+        Phase::Current(detail) => Some(current(board, editor, detail, tokens, cx)),
         Phase::ReadFailed => Some(
             v_flex()
                 .gap_2()
@@ -182,12 +182,16 @@ fn progress(
 
 fn current(
     board: &Decisions,
+    editor: &Editor,
     detail: &DecisionDetail,
     tokens: &Tokens,
     cx: &mut Context<Decisions>,
 ) -> AnyElement {
     let can_edit = board.can_change(detail);
-    let intro = if can_edit {
+    let review_again = editor.requires_new_review(detail);
+    let intro = if can_edit && review_again {
+        "The options may have changed. Close this dialog and review the current proposal."
+    } else if can_edit {
         "The save was refused because the decision or its replacement changed. Your draft is still here. Review the current record before continuing."
     } else {
         "This decision is no longer editable. You can review the current record and copy your draft."
@@ -227,7 +231,7 @@ fn current(
             ))
         }))
         .children(sections)
-        .children(can_edit.then(|| h_flex().child(use_version)));
+        .children((can_edit && !review_again).then(|| h_flex().child(use_version)));
     body.into_any_element()
 }
 
