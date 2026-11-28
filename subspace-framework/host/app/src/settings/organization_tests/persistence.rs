@@ -1,6 +1,7 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext, WindowHandle};
 use subspace_dashboard::prefs;
+use subspace_dashboard::workspace::navigator_title;
 
 use super::{Settings, click, open_settings, press};
 use crate::app::navigation::{COLLAPSED_KEY, NAVIGATION_KEY};
@@ -21,6 +22,7 @@ fn edit_drafts(settings: WindowHandle<Settings>, cx: &mut TestAppContext) {
     click(settings, "settings-app:layout", cx);
     click(settings, "board-order-down-future", cx);
     click(settings, "collapsed-board-navigation", cx);
+    click(settings, "navigator-title", cx);
     click(settings, ("toolbar-label", 0_usize), cx);
     select_previous(settings, "board-navigation-mode", cx);
     click(settings, "settings-app:general", cx);
@@ -39,6 +41,14 @@ fn layout_and_general_ui_drafts_save_to_the_existing_settings_keys(cx: &mut Test
             assert_eq!(prefs::get(cx, NAVIGATION_KEY), None);
             assert_eq!(prefs::get(cx, CHECK_UPDATES_KEY), None);
             assert!(
+                !settings.board_navigation.navigator_title,
+                "the switch edits the draft"
+            );
+            assert!(
+                navigator_title::shown(cx),
+                "a draft leaves the live title alone"
+            );
+            assert!(
                 !settings.save(window, cx).unwrap(),
                 "board order and layout preferences apply without restart"
             );
@@ -52,6 +62,11 @@ fn layout_and_general_ui_drafts_save_to_the_existing_settings_keys(cx: &mut Test
         prefs::init_file(Some(root.path().join("state.json")), cx);
         assert_eq!(prefs::get(cx, NAVIGATION_KEY).as_deref(), Some("vertical"));
         assert_eq!(prefs::get(cx, COLLAPSED_KEY).as_deref(), Some("1"));
+        assert_eq!(
+            prefs::get(cx, "layout.navigator-title").as_deref(),
+            Some("0")
+        );
+        assert!(!navigator_title::shown(cx));
         assert_eq!(prefs::get(cx, CHECK_UPDATES_KEY).as_deref(), Some("0"));
         assert_eq!(prefs::get(cx, CONFIRM_QUIT_KEY).as_deref(), Some("true"));
         assert!(ToolbarControl::Chat.shows_label(cx));

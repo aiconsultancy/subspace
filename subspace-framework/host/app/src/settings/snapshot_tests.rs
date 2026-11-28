@@ -118,18 +118,18 @@ fn layout_notifications_and_polling_are_net_changes(cx: &mut TestAppContext) {
                 choose(choice, &original, window, cx);
                 assert_dirty(settings, false, cx);
             }
-            settings.board_navigation.collapsed = !settings.board_navigation.collapsed;
-            assert_dirty(settings, true, cx);
-            settings.board_navigation.collapsed = !settings.board_navigation.collapsed;
-            settings.notifications.sound = !settings.notifications.sound;
-            assert_dirty(settings, true, cx);
-            settings.notifications.sound = !settings.notifications.sound;
-            settings.notifications.sounds = !settings.notifications.sounds;
-            assert_dirty(settings, true, cx);
-            settings.notifications.sounds = !settings.notifications.sounds;
-            settings.background_updates[0].enabled = !settings.background_updates[0].enabled;
-            assert_dirty(settings, true, cx);
-            settings.background_updates[0].enabled = !settings.background_updates[0].enabled;
+            let switches: [fn(&mut Settings) -> &mut bool; 5] = [
+                |settings| &mut settings.board_navigation.collapsed,
+                |settings| &mut settings.board_navigation.navigator_title,
+                |settings| &mut settings.notifications.sound,
+                |settings| &mut settings.notifications.sounds,
+                |settings| &mut settings.background_updates[0].enabled,
+            ];
+            for switch in switches {
+                *switch(settings) = !*switch(settings);
+                assert_dirty(settings, true, cx);
+                *switch(settings) = !*switch(settings);
+            }
             assert_dirty(settings, false, cx);
             // Changes elsewhere must neither dirty this untouched editor nor clean it.
             prefs::set(cx, super::CONFIRM_QUIT_KEY, "true");
