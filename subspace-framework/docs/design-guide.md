@@ -117,11 +117,10 @@ nothing to this control.
    no line of context above the content; the Space's name is the
    navigator's title. **Show the Space title in the navigator**
    (Settings › Layout, saved as `layout.navigator-title`) can hide it,
-   keeping any badge or header actions visible. The window title still
-   names the Space. An app sets the
-   default with `ProductBuild::navigator_title` (`true` in
-   `ProductBuild::new`); a saved choice wins. Always pass the title to
-   `Navigator::new`: it is the navigator tree's accessible name.
+   keeping any badge or header actions visible. An app sets the default
+   with `ProductBuild::navigator_title` (`true` in `ProductBuild::new`); a
+   saved choice wins. Always pass the title to `Navigator::new`: it is the
+   navigator tree's accessible name.
 8. **Selection shows through surface and text.** A selected row shows it
    through its own fill; a selected tab takes the surface it adjoins, with
    the stronger text colour at medium weight. Never an accent line on one

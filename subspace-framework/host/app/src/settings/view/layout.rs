@@ -109,7 +109,7 @@ fn navigator_title(settings: &Settings, tokens: &Tokens, cx: &mut Context<Settin
         ))
         .child(note(
             tokens,
-            "The navigator lists a Space's views at the left. With this off, it no longer shows the Space's name at its top; any badge or header buttons stay visible. The window title still names the Space.",
+            "The navigator lists a Space's views at the left. With this off, it no longer shows the Space's name at its top; any badge or header buttons stay visible.",
         ))
 }
 
