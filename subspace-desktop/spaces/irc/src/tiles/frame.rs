@@ -17,7 +17,7 @@ use subspace_framework::dashboard::{Tokens, Tone};
 
 /// Every tile's width at the reference text size; a narrow transcript caps
 /// it at the row's width.
-const WIDTH_REM: f32 = 340. / REFERENCE_REM;
+const WIDTH_REM: f32 = 368. / REFERENCE_REM;
 /// The title's line.
 const TITLE_LINE_REM: f32 = 17. / REFERENCE_REM;
 /// The facts' line: tall enough for a Large agent icon (16 px).

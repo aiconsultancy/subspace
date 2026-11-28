@@ -167,7 +167,10 @@ fn reference(word: &str, mentions: &Mentions, first: bool) -> Option<Piece> {
         Found::Ref(range, found) => (range, ref_url(&found), Some(found)),
     };
     let leading = &word[..range.start];
-    let label = label(&word[range.clone()]);
+    let label = match &found {
+        Some(Ref::Thread(channel, _)) => label(&format!("Thread in {channel}")),
+        _ => label(&word[range.clone()]),
+    };
     let piece = Piece::text(format!("{leading}[{label}]({target})"), &word[..range.end]);
     Some(Piece {
         formatted: matches!(found, Some(Ref::Thread(..))),

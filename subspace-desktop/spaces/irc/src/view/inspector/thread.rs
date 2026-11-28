@@ -10,7 +10,7 @@ mod steps;
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Entity, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
 };
 use subspace_client_irc::{BufferKey, Target};
@@ -31,7 +31,7 @@ pub(crate) const NO_REPLIES: &str = "No replies yet.";
 pub(in crate::view) fn in_inspector(
     mut inspector: workspace::Inspector,
     board: &Irc,
-    cx: &App,
+    cx: &mut Context<Irc>,
 ) -> workspace::Inspector {
     if let Some(scroll) = board
         .dock
@@ -49,7 +49,7 @@ pub(in crate::view) fn in_inspector(
 }
 
 /// The tab's body for the conversation in front.
-fn body(board: &Irc, cx: &App) -> AnyElement {
+fn body(board: &Irc, cx: &mut Context<Irc>) -> AnyElement {
     let Some(buffer) = board.dock.focused.as_ref() else {
         return prompt(cx);
     };
@@ -60,7 +60,10 @@ fn body(board: &Irc, cx: &App) -> AnyElement {
     let hub = view.hub.read(cx);
     let missing = view.reply_drafts.missing(buffer, &hub.state, cx);
     let body = match board.threads.shown(buffer) {
-        Some(thread) => content(&thread, (board, buffer), conversation, cx),
+        Some(thread) => {
+            crate::thread::references::schedule(board, buffer, &thread, cx);
+            content(&thread, (board, buffer), conversation, cx)
+        }
         None => prompt(cx),
     };
     v_flex()

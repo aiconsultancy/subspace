@@ -20,6 +20,8 @@
 
 mod chosen;
 mod model;
+pub(crate) mod permalink;
+pub(crate) mod references;
 #[cfg(test)]
 mod tests;
 

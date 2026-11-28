@@ -42,6 +42,10 @@ use subspace_client_irc::BufferKey;
 
 use crate::markup::Ref;
 
+/// Room for titles, branch names and the hover cards' metadata.
+pub(crate) const HOVER_WIDTH_REM: f32 =
+    400. / subspace_framework::dashboard::density::REFERENCE_REM;
+
 pub(crate) use frame::{Lead, Slot, loading, meter, slot, tile, unresolved};
 pub(crate) use row::row;
 

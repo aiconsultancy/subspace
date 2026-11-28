@@ -5,6 +5,8 @@ use subspace_client_irc::{Command, ConnectionStatus, Event};
 use super::{inject, mount, settings};
 use crate::fixtures::{channel, message};
 
+mod preview;
+
 #[gpui_kit::test]
 fn selecting_comms_opens_a_thread_without_reading_the_channel(cx: &mut TestAppContext) {
     let (_, hub, cx) = mount(cx, settings());

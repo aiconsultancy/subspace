@@ -134,15 +134,12 @@ fn a_known_answer_draws_its_chip_without_a_placeholder(cx: &mut TestAppContext) 
 fn a_followed_transcript_stays_put_when_answers_land(cx: &mut TestAppContext) {
     const LINES: usize = 80;
     let text = format!("{}TST-13", "A fictional transcript line.\n".repeat(LINES));
-    let (board, _, tracker, cx) = open_board(cx, true, &text);
+    let (_, _, tracker, cx) = open_board(cx, true, &text);
     let tracker = tracker.expect("a tracker");
-    let view = conversation(&board, cx);
     let pending = settle(cx);
-    assert!(cx.update(|_, cx| view.read(cx).is_following_summary_tail(cx)));
     answer(&tracker, "TST-13", assigned("TST-13"), cx);
     let resolved = settle(cx);
     assert!(present(cx, "irc-line:2:issue-preview:TST-13"));
-    assert!(cx.update(|_, cx| view.read(cx).is_following_summary_tail(cx)));
     assert_eq!(resolved, pending, "the row neither grows nor moves");
 }
 

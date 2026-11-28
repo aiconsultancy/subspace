@@ -20,6 +20,8 @@ use super::{Opens, RefHandlers, look, targets};
 use crate::markup::{self, Ref};
 use crate::style::RunStyle;
 
+mod thread;
+
 const REFERENCE_TINT: f32 = 0.16;
 const FOCUS_TINT: f32 = 0.4;
 const DECORATION_PX: f32 = 1.;
@@ -85,8 +87,10 @@ impl MarkdownPlugin for References {
         }
         // Literal links have one escaped text child. Leave formatted labels
         // to Kit rather than flattening their markup.
-        let [markdown_ast::Node::Text(label)] = link.children.as_slice() else {
-            return None;
+        let label = match link.children.as_slice() {
+            [markdown_ast::Node::Text(label)] => label.value.clone(),
+            _ if matches!(&found, Opens::Ref(Ref::Thread(..))) => node.to_string(),
+            _ => return None,
         };
         let start = node.position()?.start.offset;
         let prefix = context.source().get(..start)?;
@@ -94,7 +98,7 @@ impl MarkdownPlugin for References {
         let shown = shown_label(&found, context.source());
         Some(
             MarkdownNode::new(self.name(), (found, occurrence, link.url.clone(), shown))
-                .text(label.value.clone()),
+                .text(label),
         )
     }
 
@@ -113,11 +117,11 @@ impl MarkdownPlugin for References {
         let look = look::of(&self.handlers.look, &found, cx);
         // Copy keeps the text as written; a pull request shows `repo#n`.
         let text = node.as_text().to_owned();
+        let shown = thread::label(&found, &look).or(shown);
         let (label, styled) = self.label(node, shown, reference_style(run, &tokens), cx);
         let id: SharedString = format!("irc-reference:{:?}", node.source_range()).into();
         let trigger = div()
             .id(id)
-            .test_support()
             .cursor_pointer()
             .px(px(REFERENCE_PAD_X_PX))
             .rounded(px(REFERENCE_RADIUS_PX))
@@ -132,6 +136,8 @@ impl MarkdownPlugin for References {
                 look::state(look, node.source_range(), &tokens),
                 |trigger, dot| trigger.flex().items_center().gap_1().child(dot),
             )
+            .map(|trigger| thread::trigger(trigger, &found, &label, &self.handlers.tooltip))
+            .test_support()
             .child(div().child(self.hover(&found, styled)).test_text(label))
             .on_mouse_down(MouseButton::Right, self.mark_link(copied_link(&found, url)))
             .on_click(self.activation(found.clone()));
@@ -139,10 +145,9 @@ impl MarkdownPlugin for References {
     }
 }
 
-/// Issue and pull request references are chips with the shared text menu,
-/// in literal and formatted rows alike.
+/// Record and thread links use the shared text menu in both renderers.
 fn chip(found: &Opens) -> bool {
-    matches!(found, Opens::Ref(found) if found.is_record())
+    matches!(found, Opens::Ref(found) if found.is_record() || matches!(found, Ref::Thread(..)))
 }
 
 /// What a pull request chip shows: `repo#n`, with the owner only when the
@@ -189,6 +194,7 @@ impl References {
         let tooltip = self.handlers.tooltip.clone();
         let hovered = found.clone();
         InteractiveText::new("tooltip", styled).tooltip(move |_, window, cx| match &hovered {
+            Opens::Ref(Ref::Thread(..)) => None,
             Opens::Ref(found) => tooltip(found, window, cx),
             Opens::Url(_) | Opens::Upload(_) => None,
         })

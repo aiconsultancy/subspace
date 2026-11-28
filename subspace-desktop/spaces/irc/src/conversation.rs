@@ -13,7 +13,6 @@ mod keys;
 mod owners;
 mod panel;
 pub(crate) mod reacting;
-pub(crate) mod summaries;
 
 pub(crate) use keys::{KEYS, bind_keys, hover};
 #[cfg(test)]
@@ -69,7 +68,6 @@ pub(crate) struct Conversation {
     pub(crate) buffer: BufferKey,
     pub(crate) hub: Entity<Hub>,
     scroll: Scroller,
-    pub(crate) summaries: summaries::Summaries,
     replies: Rc<transcript::replies::Counts>,
     statuses: clock::Lines,
     /// Reactions on the held messages and what reacting waits to hear.
@@ -137,7 +135,6 @@ impl Conversation {
             buffer,
             hub,
             scroll: Scroller::new(cx),
-            summaries: Default::default(),
             replies: Rc::default(),
             statuses: clock::Lines::default(),
             reacting,
@@ -204,7 +201,6 @@ impl Conversation {
         self.refresh_statuses(cx);
         reacting::refresh(self, cx);
         clock::follow(self, cx);
-        self.prune_summaries(cx);
         crate::decision_questions::follow(self, cx);
         let (rows, ids) = self.current_rows(cx);
         self.tiles = Rc::default();
@@ -255,7 +251,6 @@ impl Conversation {
         self.refresh_statuses(cx);
         let reactions_before = reacting::refresh(self, cx);
         clock::follow(self, cx);
-        self.prune_summaries(cx);
         crate::decision_questions::follow(self, cx);
         let (rows, ids) = self.current_rows(cx);
         let changed = if ranks_changed {
@@ -472,7 +467,11 @@ impl Conversation {
                     let (prs, issues): (Vec<_>, Vec<_>) = issues
                         .into_iter()
                         .partition(|key| PullRequestLink::from_key(key).is_some());
+                    let (decisions, issues): (Vec<_>, _) = issues.into_iter().partition(|key| {
+                        subspace_framework::contracts::decisions::link(key).is_some()
+                    });
                     _ = hub.update(cx, |hub, cx| {
+                        crate::decision_references::want(hub, decisions, cx);
                         crate::issues::want(hub, issues, cx);
                         crate::pull_requests::want(hub, prs, cx);
                         crate::uploads::cache::want(hub, uploads, cx);
@@ -511,10 +510,13 @@ pub(crate) fn reply_in_thread(
 
 /// Who and which issues the buffer's messages may mention.
 pub(crate) fn mentions(this: &Conversation, cx: &App) -> Mentions {
-    let hub = this.hub.read(cx);
+    mentions_in(this.hub.read(cx), &this.buffer, cx)
+}
+
+pub(crate) fn mentions_in(hub: &Hub, buffer: &BufferKey, cx: &App) -> Mentions {
     let nicks = hub
         .state
-        .buffer(&this.buffer)
+        .buffer(buffer)
         .map(|held| Mentions::new(held.members.iter().map(|member| member.nick.as_str())))
         .unwrap_or_default();
     nicks

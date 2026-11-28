@@ -34,6 +34,7 @@ pub(crate) enum Look {
     Ring(Tone, SharedString),
     /// A pull request's status: its glyph in this tone.
     Tint(Tone),
+    ThreadTitle(String),
 }
 
 /// Reads a reference's look from the answers held now; `None` without one.
@@ -75,16 +76,22 @@ pub(super) fn of(look: &RefLook, found: &Opens, cx: &App) -> Option<Look> {
     }
 }
 
-/// A pull request chip's leading glyph, in its status's tone once known.
+/// The glyph identifying a pull request, decision or thread link.
 pub(super) fn glyph(found: &Opens, look: Option<Look>, tokens: &Tokens) -> Option<AnyElement> {
     let tint = tint(look).map_or(tokens.muted, |tone| tokens.tone(tone));
-    matches!(found, Opens::Ref(Ref::PullRequest(_))).then(|| {
+    let glyph = match found {
+        Opens::Ref(Ref::PullRequest(_)) => IconName::GitPullRequest,
+        Opens::Ref(Ref::Decision(_)) => IconName::Scale,
+        Opens::Ref(Ref::Thread(..)) => IconName::MessageSquare,
+        _ => return None,
+    };
+    Some(
         div()
             .flex()
             .text_color(tint)
-            .child(Icon::from(IconName::GitPullRequest).xsmall())
-            .into_any_element()
-    })
+            .child(Icon::from(glyph).xsmall())
+            .into_any_element(),
+    )
 }
 
 /// An answered issue reference's dot, identified by the reference's source
@@ -113,12 +120,11 @@ pub(super) fn state(
 fn name(look: &Look) -> Option<SharedString> {
     match look {
         Look::Dot(_, name) | Look::Ring(_, name) => Some(name.clone()),
-        Look::Tint(_) => None,
+        Look::Tint(_) | Look::ThreadTitle(_) => None,
     }
 }
 
-/// The dot or ring an issue's `state` leads with, as its inline reference
-/// shows it: the tile under a message leads with the same mark.
+/// The state dot or ring used by the Goings-on inspector.
 pub(crate) fn issue_mark(state: &IssueState, tokens: &Tokens) -> Option<AnyElement> {
     dot(issue(state), tokens)
 }
@@ -128,7 +134,7 @@ fn dot(look: Look, tokens: &Tokens) -> Option<AnyElement> {
     let (tone, filled) = match look {
         Look::Dot(tone, _) => (tone, true),
         Look::Ring(tone, _) => (tone, false),
-        Look::Tint(_) => return None,
+        Look::Tint(_) | Look::ThreadTitle(_) => return None,
     };
     let colour = tokens.tone(tone);
     Some(

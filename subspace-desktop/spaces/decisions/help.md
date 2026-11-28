@@ -100,7 +100,8 @@ Then come the title, the status and the date, and the sections **Decision**,
 that are empty, then **Evidence**. The text is no wider than a comfortable
 reading width. The detail toolbar puts Back and the decision reference on
 the left. **Revision history** is the clock button on the right, beside
-the actions available for the open decision.
+the actions available for the open decision. Right-click the decision
+number under its title and choose **Copy decision number** to copy it.
 
 Beside the page, the inspector shows the decision's facts: status, decided
 on, made by, recorded by, when and by whom it was accepted or rejected, the

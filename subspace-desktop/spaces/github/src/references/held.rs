@@ -30,6 +30,12 @@ pub(super) fn known(board: &Github, key: &str) -> Option<ResolutionState> {
         return Some(ResolutionState::Unavailable);
     }
     match loaded(board, key) {
+        Some(Loaded::Opened(..))
+            if super::access::reference_read_is_current(&board.references, &cached)
+                && matches!(read, Some(ResolutionState::Available(_))) =>
+        {
+            read.cloned()
+        }
         Some(Loaded::Opened(item, runs)) => Some(ResolutionState::Available(details(item, runs))),
         Some(Loaded::Listed(item)) => Some(ResolutionState::Available(listed(item, read, newer))),
         // A refusal a later success overtook answers nothing.

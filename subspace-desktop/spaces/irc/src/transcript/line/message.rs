@@ -281,6 +281,14 @@ fn identifiers(
         &context.mentions,
         rendered,
     ));
+    keys.extend(
+        markup::references(&entry.line.text, &context.mentions, rendered)
+            .into_iter()
+            .filter_map(|found| match found {
+                crate::markup::Ref::Decision(identifier) => Some(identifier),
+                _ => None,
+            }),
+    );
     keys.extend(subspace_api_client::chat_uploads::references(
         &entry.line.text,
     ));

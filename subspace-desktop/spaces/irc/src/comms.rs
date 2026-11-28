@@ -20,6 +20,7 @@ pub(crate) struct Summary {
     pub author: String,
     pub subject: String,
     pub preview: String,
+    pub preview_seq: i64,
     pub time: DateTime<Utc>,
     pub mentions: bool,
     pub replies: bool,
@@ -212,6 +213,7 @@ fn record_activity(
 ) {
     if entry.line.time >= row.time {
         row.preview = preview;
+        row.preview_seq = entry.seq;
         row.author = author;
         row.time = entry.line.time;
     }
@@ -231,6 +233,7 @@ fn summary(buffer: &BufferKey, root: &str, original: &Entry, entry: &Entry) -> S
         author: String::new(),
         subject: excerpt(original),
         preview: String::new(),
+        preview_seq: entry.seq,
         time: entry.line.time,
         mentions: false,
         replies: false,

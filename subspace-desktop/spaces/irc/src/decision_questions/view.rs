@@ -2,7 +2,7 @@
 
 use chrono::{Local, Utc};
 use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Window, div,
@@ -35,6 +35,18 @@ impl Question {
             .choices
             .as_ref()
             .filter(|_| self.active(detail) && self.error.is_none());
+        let body = match settings {
+            Some(choices) => self.options(choices, detail, open, tokens, cx),
+            None => v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_color(tokens.muted)
+                        .child(self.state_text(detail)),
+                )
+                .child(h_flex().child(open))
+                .into_any_element(),
+        };
         v_flex()
             .gap_2()
             .p_3()
@@ -45,17 +57,14 @@ impl Question {
             .border_1()
             .border_color(tokens.line)
             .child(
-                div()
+                h_flex()
+                    .gap_2()
+                    .min_w_0()
                     .text_color(tokens.fg_strong)
-                    .child(detail.title.clone()),
+                    .child(Icon::from(IconName::Scale).size(tokens.secondary_size()))
+                    .child(div().min_w_0().child(detail.title.clone())),
             )
-            .children(settings.map(|choices| self.options(choices, detail, tokens, cx)))
-            .children(settings.is_none().then(|| {
-                div()
-                    .text_color(tokens.muted)
-                    .child(self.state_text(detail))
-            }))
-            .child(h_flex().child(open))
+            .child(body)
             .into_any_element()
     }
 
@@ -121,11 +130,12 @@ impl Question {
         &self,
         choices: &DecisionChoices,
         detail: &DecisionDetail,
+        open: impl IntoElement,
         tokens: &Tokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(version) = detail.version else {
-            return div().into_any_element();
+            return h_flex().child(open).into_any_element();
         };
         let selected = self.selected.as_deref();
         let radios = self.radios(choices, version, cx);
@@ -133,7 +143,7 @@ impl Question {
             .filter(|id| *id != choices.recommended_option_id)
             .and_then(|id| detail.option(id));
         let Some(recommended) = detail.option(&choices.recommended_option_id) else {
-            return div().into_any_element();
+            return h_flex().child(open).into_any_element();
         };
         let (label, option) = alternate.map_or(("Approve recommendation", recommended), |option| {
             ("Confirm choice", option)
@@ -171,7 +181,8 @@ impl Question {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.answer(version, DecisionReview::Reject, cx)
                             })),
-                    ),
+                    )
+                    .child(open),
             )
             .into_any_element()
     }

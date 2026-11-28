@@ -34,6 +34,10 @@ pub(crate) fn tooltip(
     _: &mut Window,
     cx: &mut App,
 ) -> AnyView {
+    if let Some(hub) = hub.upgrade() {
+        let key = identifier.to_owned();
+        hub.update(cx, |hub, cx| super::want(hub, vec![key], cx));
+    }
     cx.new(|cx| IssueTooltip {
         identifier: identifier.to_owned(),
         _observation: hub
