@@ -69,16 +69,17 @@ default, and for people to choose for themselves.
 
 ## Evidence
 
-Fixture captures from `make capture` (PRs Space, fictional data), scaled to
-1600 px. `before` is `main` before this change; `title-shown` is this
-branch's default, the same view; `title-hidden` comes from turning the
-switch off in Settings › Layout and choosing Save in the same run.
+Fixture captures from `make capture` in Twilight Two (PRs Space, fictional
+data), scaled to 1600 px. `before` is `main` at `8017fd69`, before this
+change. The others are this branch on that `main`: `title-shown` is the
+default, the same view; `title-hidden` comes from turning the switch off in
+Settings › Layout and choosing Save in the same run.
 
-| View | Dark (Cupertino Dark) | Light (Cupertino Light) |
-| --- | --- | --- |
-| Before | ![Before, dark](evidence/prs-dark-before.png) | ![Before, light](evidence/prs-light-before.png) |
-| Title shown, the default | ![Shown, dark](evidence/prs-dark-title-shown.png) | ![Shown, light](evidence/prs-light-title-shown.png) |
-| Title hidden after Save | ![Hidden, dark](evidence/prs-dark-title-hidden.png) | ![Hidden, light](evidence/prs-light-title-hidden.png) |
+| View | Twilight Two |
+| --- | --- |
+| Before | ![Before](evidence/prs-before.png) |
+| Title shown, the default | ![Title shown](evidence/prs-title-shown.png) |
+| Title hidden after Save | ![Title hidden](evidence/prs-title-hidden.png) |
 
 The switch turned off before Save: the navigator behind the dialog still
 shows the title, as the choice is a draft until Save.
