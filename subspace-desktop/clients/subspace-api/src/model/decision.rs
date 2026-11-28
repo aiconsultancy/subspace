@@ -58,6 +58,8 @@ pub struct DecisionListItem {
     pub identifier: Option<String>,
     pub title: String,
     pub status: DecisionStatus,
+    #[serde(default)]
+    pub has_choices: bool,
     pub decided_on: String,
     pub project_id: String,
     pub project_key: String,
@@ -118,6 +120,11 @@ pub struct DecisionDetail {
     pub why: String,
     pub implications: String,
     pub alternatives: String,
+    pub choices: Option<DecisionChoices>,
+    pub selected_option_id: Option<String>,
+    pub chat_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub chat_answer_source: Option<DecisionChatSource>,
+    pub recorder_irc_account: Option<String>,
     #[serde(default)]
     pub accepted_at: Option<String>,
     #[serde(default)]
@@ -128,6 +135,40 @@ pub struct DecisionDetail {
     pub rejected_by_user_id: Option<String>,
     pub provenance: DecisionProvenance,
     pub recorded_by: DecisionMember,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionChoices {
+    pub options: Vec<DecisionOption>,
+    pub recommended_option_id: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct DecisionOption {
+    pub id: String,
+    pub label: String,
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct DecisionChatSource {
+    pub kind: String,
+    pub reference: String,
+}
+
+impl DecisionDetail {
+    pub fn selected_option(&self) -> Option<&DecisionOption> {
+        self.option(self.selected_option_id.as_deref()?)
+    }
+
+    pub fn option(&self, id: &str) -> Option<&DecisionOption> {
+        self.choices
+            .as_ref()?
+            .options
+            .iter()
+            .find(|option| option.id == id)
+    }
 }
 
 impl Deref for DecisionDetail {

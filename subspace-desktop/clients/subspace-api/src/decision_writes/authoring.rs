@@ -91,16 +91,17 @@ impl DecisionAttribution {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug)]
 pub enum DecisionReview {
     Accept,
+    Choose { id: String, label: String },
     Reject,
 }
 
 impl DecisionReview {
-    fn status(self) -> &'static str {
+    fn status(&self) -> &'static str {
         match self {
-            Self::Accept => "accepted",
+            Self::Accept | Self::Choose { .. } => "accepted",
             Self::Reject => "rejected",
         }
     }
@@ -182,7 +183,36 @@ impl Client {
         version: u32,
         review: DecisionReview,
     ) -> Result<DecisionDetail, DecisionWriteError> {
-        let body = json!({"version": version, "status": review.status()});
+        self.resolve_decision(id, version, review, None)
+    }
+
+    pub fn answer_irc_decision(
+        &self,
+        id: &str,
+        version: u32,
+        review: DecisionReview,
+        reference: &str,
+    ) -> Result<DecisionDetail, DecisionWriteError> {
+        self.resolve_decision(id, version, review, Some(reference))
+    }
+
+    fn resolve_decision(
+        &self,
+        id: &str,
+        version: u32,
+        review: DecisionReview,
+        irc_reference: Option<&str>,
+    ) -> Result<DecisionDetail, DecisionWriteError> {
+        if self.account_changed() {
+            return Err(DecisionWriteError::SignIn);
+        }
+        let mut body = json!({"version": version, "status": review.status()});
+        if let DecisionReview::Choose { id, .. } = review {
+            body["selectedOptionId"] = json!(id);
+        }
+        if let Some(reference) = irc_reference {
+            body["chatAnswerSource"] = json!({"kind": "ircMessage", "reference": reference});
+        }
         self.write_decision(&["decisions", id, "status"], &body, StatusCode::OK)
     }
 

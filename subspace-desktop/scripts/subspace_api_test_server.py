@@ -25,7 +25,7 @@ STATE_TYPES = ('triage', 'backlog', 'unstarted', 'started', 'completed', 'cancel
 TERMINAL = ('completed', 'canceled', 'duplicate')
 STATE_NAMES = ('Triage', 'Backlog', 'Todo', 'In progress', 'Done', 'Cancelled', 'Duplicate')
 DECISIONS_PATH = '/api/v1/decisions'
-DECISION_SCENARIOS = ('normal', 'missing', 'forbidden', 'unavailable', 'conflict', 'paging')
+DECISION_SCENARIOS = ('normal', 'missing', 'forbidden', 'unavailable', 'conflict', 'paging', 'choices', 'choices-expired')
 DECISION_TEXT = ('decision', 'context', 'why', 'implications', 'alternatives')
 
 
@@ -893,8 +893,15 @@ def update_decision(fixture, row, detail, payload, review, scenario):
     update = {}
     if review:
         status = payload.get('status')
-        if status not in ('accepted', 'rejected') or changed != ['status']:
+        allowed = {'status', 'selectedOptionId'} if detail.get('choices') else {'status'}
+        if status not in ('accepted', 'rejected') or set(changed) - allowed:
             raise Problem(400, 'Accept or reject the decision.')
+        if detail.get('choices'):
+            choices = detail['choices']
+            option = payload.get('selectedOptionId', choices['recommendedOptionId'])
+            if status == 'accepted' and not any(candidate['id'] == option for candidate in choices['options']):
+                raise Problem(400, 'Choose an option on the proposal.')
+            detail['selectedOptionId'] = option if status == 'accepted' else None
         update['status'] = status
         if status == 'accepted':
             update.update(replacement(fixture, row, row.get('supersedesId')))
@@ -1503,6 +1510,25 @@ class FixtureServer(ThreadingHTTPServer):
         self.decision_scenario = decision_scenario
         if decision_scenario == 'paging':
             seed_decision_pages(self.fixture)
+        if decision_scenario in ('choices', 'choices-expired'):
+            for row, detail in self.fixture.decisions.values():
+                if row['identifier'] == 'D-00003-SUB':
+                    row.update(title='How should we roll out the new search?', hasChoices=True)
+                    detail.update(
+                        decision='Choose the scope of the first rollout.',
+                        context='The new search is ready for testers.',
+                        why='A pilot gives us real feedback with an easy rollback.',
+                        alternatives='',
+                        recorderIrcAccount='aurora-lyra',
+                        chatExpiresAt=(datetime.now(timezone.utc) + timedelta(
+                            minutes=15 if decision_scenario == 'choices' else -1,
+                        )).isoformat(),
+                        choices=dict(recommendedOptionId='pilot', options=[
+                            dict(id='pilot', label='Pilot with one fleet', description='Gather feedback with an easy rollback.'),
+                            dict(id='all', label='Enable for all fleets', description='Make it available to every fleet this week.'),
+                            dict(id='hold', label='Hold until the next release', description='Keep the current search in place for now.'),
+                        ]),
+                    )
         self.fixture.decision_revisions = {}
         self.fixture.decision_conflicts = set()
         for row, detail in self.fixture.decisions.values():

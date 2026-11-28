@@ -49,7 +49,13 @@ impl Decisions {
         } else {
             self.selected_item()?
         };
-        self.can_change(item).then_some(item)
+        let human = self
+            .session
+            .account
+            .as_ref()
+            .is_some_and(|me| me.kind == "human");
+        let ready = !item.has_choices || (self.shown_page().is_some() && human);
+        (ready && self.can_change(item)).then_some(item)
     }
 
     pub(crate) fn can_replace(&self, detail: &DecisionDetail) -> bool {
@@ -142,6 +148,9 @@ impl Decisions {
         let Some(item) = self.review_item() else {
             return;
         };
+        if item.has_choices && matches!(review, DecisionReview::Accept) {
+            return;
+        }
         let Some(version) = item.version else {
             return;
         };

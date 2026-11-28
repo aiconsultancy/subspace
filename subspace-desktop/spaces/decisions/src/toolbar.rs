@@ -104,7 +104,7 @@ fn trailing_actions(
         toolbar = toolbar.trailing(new_decision(false, cx));
     }
     toolbar = toolbar.trailing(refresh(cx));
-    if can_review {
+    if this.review_item().is_some_and(|item| !item.has_choices) {
         return toolbar.trailing(
             main_action("decisions-accept", IconName::Check, "Accept").on_click(cx.listener(
                 |this, _, window, cx| {
@@ -113,7 +113,7 @@ fn trailing_actions(
             )),
         );
     }
-    if this.can_author() {
+    if !can_review && this.can_author() {
         toolbar = toolbar.trailing(new_decision(true, cx));
     }
     toolbar

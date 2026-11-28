@@ -81,7 +81,7 @@ impl Editor {
             Mode::Review { target, review, .. } => {
                 return Ok(Job::Review {
                     target: target.clone(),
-                    review: *review,
+                    review: review.clone(),
                 });
             }
         };

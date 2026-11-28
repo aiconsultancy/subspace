@@ -78,6 +78,7 @@ pub(crate) struct Conversation {
     pub(crate) roster: Rc<Roster>,
     /// Which message keeps each reference's tile, read before rows show.
     pub(crate) tiles: Rc<crate::tiles::Tiles>,
+    pub(crate) decision_questions: crate::decision_questions::Questions,
     pub(crate) draft: Draft,
     pub(crate) reply_drafts: compose::reply::Drafts,
     pub(crate) tray: crate::uploads::outgoing::Tray,
@@ -142,6 +143,7 @@ impl Conversation {
             reacting,
             roster: Rc::default(),
             tiles: Rc::default(),
+            decision_questions: Default::default(),
             draft,
             reply_drafts: Default::default(),
             tray: crate::uploads::outgoing::Tray::default(),
@@ -203,6 +205,7 @@ impl Conversation {
         reacting::refresh(self, cx);
         clock::follow(self, cx);
         self.prune_summaries(cx);
+        crate::decision_questions::follow(self, cx);
         let (rows, ids) = self.current_rows(cx);
         self.tiles = Rc::default();
         self.tiles = owners::follow(self, &rows, cx);
@@ -250,6 +253,7 @@ impl Conversation {
         let reactions_before = reacting::refresh(self, cx);
         clock::follow(self, cx);
         self.prune_summaries(cx);
+        crate::decision_questions::follow(self, cx);
         let (rows, ids) = self.current_rows(cx);
         let changed = if ranks_changed {
             (0..rows.len()).collect()

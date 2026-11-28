@@ -29,7 +29,7 @@ pub(crate) fn render(board: &Decisions, cx: &mut Context<Decisions>) -> Option<A
         .children(progress(board, editor, &tokens, cx))
         .child(match &editor.mode {
             Mode::Draft { draft, .. } => super::form::render(draft, sending, cx),
-            Mode::Review { title, review, .. } => review_prompt(title, *review),
+            Mode::Review { title, review, .. } => review_prompt(title, review),
         });
     let frame = dialog::frame(&tokens, DialogWidth::D600, title)
         .id("decision-author-dialog")
@@ -98,6 +98,15 @@ fn words(mode: &Mode) -> (&'static str, &'static str, IconName, Intent) {
             Intent::Accept,
         ),
         Mode::Review {
+            review: DecisionReview::Choose { .. },
+            ..
+        } => (
+            "Confirm choice?",
+            "Confirm choice",
+            IconName::Check,
+            Intent::Accept,
+        ),
+        Mode::Review {
             review: DecisionReview::Reject,
             ..
         } => (
@@ -109,11 +118,12 @@ fn words(mode: &Mode) -> (&'static str, &'static str, IconName, Intent) {
     }
 }
 
-fn review_prompt(title: &str, review: DecisionReview) -> AnyElement {
+fn review_prompt(title: &str, review: &DecisionReview) -> AnyElement {
     let message = match review {
         DecisionReview::Accept => format!(
             "Accept “{title}”? If it replaces an accepted decision, that decision will be marked superseded."
         ),
+        DecisionReview::Choose { label, .. } => format!("Select “{label}” for “{title}”?"),
         DecisionReview::Reject => format!(
             "Reject “{title}”? The decision will stay in the log with its revision history."
         ),

@@ -302,12 +302,15 @@ def main():
     parser.add_argument('--repeats', action='store_true', help='name NAV-1 and pull request 492 again')
     parser.add_argument('--thread', action='store_true', help='play two requests with progress and replies')
     parser.add_argument('--reactions', action='store_true', help='react to some lines, and to the running request')
+    parser.add_argument('--decision', action='store_true', help='post a recorded decision question')
     options = parser.parse_args()
     if not options.server.startswith('127.0.0.1:'):
         raise SystemExit('Use a loopback server, 127.0.0.1:<port>.')
     caps = {'aurora-lyra': ('draft/metadata-2',)} if options.status else {}
     tagged = ('message-tags', 'echo-message')
     taggers = SPEAKERS if options.reactions else ('mira', 'tavi', 'aurora-lyra') if options.thread else ()
+    if options.decision and 'aurora-lyra' not in taggers:
+        taggers += ('aurora-lyra',)
     for nick in taggers:
         caps[nick] = tuple(caps.get(nick, ())) + tagged
     socks = {nick: connect(options.server, nick, caps.get(nick, ())) for nick in SPEAKERS}
@@ -323,6 +326,10 @@ def main():
         socks[nick].sendall(f'PRIVMSG {CHANNEL} :{text}\r\n'.encode())
         ids.append(await_msgid(socks[nick], text) if options.reactions else None)
         time.sleep(1.2)
+    if options.decision:
+        socks['aurora-lyra'].sendall(
+            f'@+stargate/decision-question=D-00003-SUB PRIVMSG {CHANNEL} :Decision requested: D-00003-SUB\r\n'.encode(),
+        )
     print(f'posted the lines to {CHANNEL}', flush=True)
     for index, nick, reaction in REACTIONS if options.reactions else ():
         react(socks[nick], ids[index], reaction)

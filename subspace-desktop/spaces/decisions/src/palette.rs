@@ -72,18 +72,19 @@ fn author_commands(this: &Decisions) -> Vec<PaletteCommand> {
     commands
 }
 
-fn review_commands(this: &Decisions) -> [PaletteCommand; 3] {
-    [
-        callback(this, "Edit decision…", |this, window, cx| {
-            this.edit_decision(window, cx)
-        }),
-        callback(this, "Accept decision…", |this, window, cx| {
+fn review_commands(this: &Decisions) -> Vec<PaletteCommand> {
+    let mut commands = vec![callback(this, "Edit decision…", |this, window, cx| {
+        this.edit_decision(window, cx)
+    })];
+    if this.review_item().is_some_and(|item| !item.has_choices) {
+        commands.push(callback(this, "Accept decision…", |this, window, cx| {
             this.review_decision(DecisionReview::Accept, window, cx)
-        }),
-        callback(this, "Reject decision…", |this, window, cx| {
-            this.review_decision(DecisionReview::Reject, window, cx)
-        }),
-    ]
+        }));
+    }
+    commands.push(callback(this, "Reject decision…", |this, window, cx| {
+        this.review_decision(DecisionReview::Reject, window, cx)
+    }));
+    commands
 }
 
 /// Open or close the decision, then open its linked issues.

@@ -43,7 +43,7 @@ pub use input::{
     COMMANDS, CommandHelp, FirstArgument, private_recipients, private_tag_recipients, raw_reactions,
 };
 pub use isupport::Casemapping;
-pub use lines::{KEPT_CLIENT_TAGS, PROGRESS_TAG};
+pub use lines::{DECISION_QUESTION_TAG, KEPT_CLIENT_TAGS, PROGRESS_TAG};
 pub use metadata::status_text;
 pub(crate) use reactions::ended as reactions_ended;
 pub use send::{
