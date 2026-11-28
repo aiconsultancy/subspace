@@ -3,26 +3,20 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use chrono::{Local, Utc};
-use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Task, Window, div,
-};
+use chrono::Utc;
+use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, IntoElement, Task};
 use subspace_api_client::decision_writes::DecisionReview;
 use subspace_api_client::model::{DecisionDetail, DecisionStatus};
 use subspace_api_client::{Client, Error};
 use subspace_client_irc::{DECISION_QUESTION_TAG, Target};
-use subspace_framework::dashboard::Tokens;
-use subspace_framework::dashboard::action::{Intent, action_button, main_action};
-use subspace_framework::lucide::IconName;
 
 use crate::conversation::{Conversation, ConversationEvent};
 use crate::fleet::Rank;
 use crate::markup::Ref;
 use crate::state::Entry;
 use crate::transcript::RowContext;
+
+mod view;
 
 const RECENT_QUESTIONS: usize = 12;
 const REFRESH_INTERVAL: Duration = Duration::from_secs(20);
@@ -248,11 +242,12 @@ impl Question {
                 .is_none_or(|project| !project.archived)
     }
 
-    fn answer(&mut self, review: DecisionReview, cx: &mut Context<Self>) {
-        let Some(detail) = self.detail.as_ref().filter(|detail| self.active(detail)) else {
-            return;
-        };
-        let Some(version) = detail.version else {
+    fn answer(&mut self, version: u32, review: DecisionReview, cx: &mut Context<Self>) {
+        let Some(detail) = self
+            .detail
+            .as_ref()
+            .filter(|detail| detail.version == Some(version) && self.active(detail))
+        else {
             return;
         };
         let client = self.client.clone();
@@ -284,157 +279,5 @@ impl Question {
             });
         }));
         cx.notify();
-    }
-
-    fn content(
-        &self,
-        detail: &DecisionDetail,
-        tokens: &Tokens,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open = action_button(
-            "open-decision-question",
-            Intent::Quiet,
-            Some(IconName::Scale),
-            "Open decision",
-        )
-        .on_click(cx.listener(|this, _, _, cx| (this.open)(this.source.decision.clone(), cx)));
-        let settings = detail
-            .choices
-            .as_ref()
-            .filter(|_| self.active(detail) && self.error.is_none());
-        v_flex()
-            .gap_2()
-            .p_3()
-            .my_1()
-            .w_full()
-            .max_w(gpui_kit::rems(35.))
-            .rounded(tokens.control_radius)
-            .border_1()
-            .border_color(tokens.line)
-            .child(
-                div()
-                    .text_color(tokens.fg_strong)
-                    .child(detail.title.clone()),
-            )
-            .children(settings.map(|choices| self.options(choices, detail, tokens, cx)))
-            .children(settings.is_none().then(|| {
-                div()
-                    .text_color(tokens.muted)
-                    .child(self.state_text(detail))
-            }))
-            .child(h_flex().child(open))
-            .into_any_element()
-    }
-
-    fn state_text(&self, detail: &DecisionDetail) -> SharedString {
-        if self.sending.is_some() {
-            return "Saving answer…".into();
-        }
-        if let Some(error) = self.error {
-            return error.into();
-        }
-        match detail.status {
-            DecisionStatus::Proposed
-                if detail
-                    .chat_expires_at
-                    .is_some_and(|expiry| expiry <= Utc::now()) =>
-            {
-                "Chat answer window ended. This decision is still open.".into()
-            }
-            DecisionStatus::Accepted => detail.selected_option().map_or_else(
-                || "Decision accepted.".into(),
-                |option| format!("Accepted · {}", option.label).into(),
-            ),
-            DecisionStatus::Rejected => "Proposal rejected.".into(),
-            _ => "View the current proposal in Decisions.".into(),
-        }
-    }
-
-    fn options(
-        &self,
-        choices: &subspace_api_client::model::DecisionChoices,
-        detail: &DecisionDetail,
-        tokens: &Tokens,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let options = choices.options.clone();
-        let selected = self.selected.as_deref();
-        let radios = RadioGroup::vertical("question-options")
-            .selected_index(
-                choices
-                    .options
-                    .iter()
-                    .position(|option| Some(option.id.as_str()) == selected),
-            )
-            .children(choices.options.iter().map(|option| {
-                let label = if option.id == choices.recommended_option_id {
-                    format!("{} · Recommended", option.label)
-                } else {
-                    option.label.clone()
-                };
-                Radio::new(option.id.clone()).label(label)
-            }))
-            .on_change(cx.listener(move |this, index: &usize, _, cx| {
-                if let Some(option) = options.get(*index) {
-                    this.selected = Some(option.id.clone());
-                    cx.notify();
-                }
-            }));
-        let alternate = selected
-            .filter(|id| *id != choices.recommended_option_id)
-            .and_then(|id| detail.option(id));
-        let Some(recommended) = detail.option(&choices.recommended_option_id) else {
-            return div().into_any_element();
-        };
-        let (label, option) = alternate.map_or(("Approve recommendation", recommended), |option| {
-            ("Confirm choice", option)
-        });
-        let answer = DecisionReview::Choose {
-            id: option.id.clone(),
-            label: option.label.clone(),
-        };
-        v_flex()
-            .gap_2()
-            .child(radios)
-            .children(detail.chat_expires_at.map(|expiry| {
-                div().text_color(tokens.muted).child(format!(
-                    "Answer in chat until {}",
-                    expiry.with_timezone(&Local).format("%H:%M")
-                ))
-            }))
-            .children(
-                (!detail.why.is_empty())
-                    .then(|| div().text_color(tokens.muted).child(detail.why.clone())),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        main_action("answer-decision-question", IconName::Check, label).on_click(
-                            cx.listener(move |this, _, _, cx| this.answer(answer.clone(), cx)),
-                        ),
-                    )
-                    .child(
-                        action_button("reject-decision-question", Intent::Neutral, None, "Reject")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.answer(DecisionReview::Reject, cx)
-                            })),
-                    ),
-            )
-            .into_any_element()
-    }
-}
-
-impl Render for Question {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = Tokens::current(cx);
-        div().children(
-            self.detail
-                .as_ref()
-                .filter(|_| !self.client.account_changed())
-                .map(|detail| self.content(detail, &tokens, cx)),
-        )
     }
 }

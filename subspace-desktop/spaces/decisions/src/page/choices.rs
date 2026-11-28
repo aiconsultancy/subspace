@@ -4,7 +4,7 @@ use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _, div};
 use subspace_api_client::decision_writes::DecisionReview;
-use subspace_api_client::model::DecisionDetail;
+use subspace_api_client::model::{DecisionChoices, DecisionDetail};
 use subspace_framework::dashboard::Tokens;
 use subspace_framework::dashboard::action::{Intent, action_button, main_action};
 use subspace_framework::lucide::IconName;
@@ -35,11 +35,36 @@ pub(super) fn render(
             .flatten()
             .map(|choice| choice.option.as_str())
     });
+    let radios = radio_group(choices, detail, picked, tokens, cx).disabled(!can_answer);
+    let actions = can_answer
+        .then(|| answer_buttons(choices, detail, picked, cx))
+        .flatten();
+    Some(
+        v_flex()
+            .gap_2()
+            .child(div().text_color(tokens.fg_strong).child("Options"))
+            .child(radios)
+            .children(actions)
+            .children(
+                detail
+                    .selected_option()
+                    .map(|option| format!("Selected option · {}", option.label)),
+            )
+            .into_any_element(),
+    )
+}
+
+fn radio_group(
+    choices: &DecisionChoices,
+    detail: &DecisionDetail,
+    picked: Option<&str>,
+    tokens: &Tokens,
+    cx: &mut Context<Decisions>,
+) -> RadioGroup {
     let options = choices.options.clone();
     let decision = detail.id.clone();
     let version = detail.version;
-    let radios = RadioGroup::vertical(format!("decision-options:{}", detail.id))
-        .disabled(!can_answer)
+    RadioGroup::vertical(format!("decision-options:{}", detail.id))
         .selected_index(
             choices
                 .options
@@ -71,7 +96,18 @@ pub(super) fn render(
                 });
                 cx.notify();
             }
-        }));
+        }))
+}
+
+fn answer_buttons(
+    choices: &DecisionChoices,
+    detail: &DecisionDetail,
+    picked: Option<&str>,
+    cx: &mut Context<Decisions>,
+) -> Option<AnyElement> {
+    let version = detail.version?;
+    let approval_id = detail.id.clone();
+    let rejection_id = detail.id.clone();
     let alternate = picked
         .filter(|id| *id != choices.recommended_option_id)
         .and_then(|id| detail.option(id));
@@ -83,14 +119,14 @@ pub(super) fn render(
         id: option.id.clone(),
         label: option.label.clone(),
     };
-    let actions = can_answer.then(|| {
+    Some(
         h_flex()
             .flex_wrap()
             .gap_2()
             .child(
                 main_action("decision-confirm-option", IconName::Check, label).on_click(
                     cx.listener(move |board, _, window, cx| {
-                        board.review_decision(review.clone(), window, cx)
+                        board.review_displayed(&approval_id, version, review.clone(), window, cx)
                     }),
                 ),
             )
@@ -101,21 +137,15 @@ pub(super) fn render(
                     Some(IconName::X),
                     "Reject",
                 )
-                .on_click(cx.listener(|board, _, window, cx| {
-                    board.review_decision(DecisionReview::Reject, window, cx)
+                .on_click(cx.listener(move |board, _, window, cx| {
+                    board.review_displayed(
+                        &rejection_id,
+                        version,
+                        DecisionReview::Reject,
+                        window,
+                        cx,
+                    )
                 })),
-            )
-    });
-    Some(
-        v_flex()
-            .gap_2()
-            .child(div().text_color(tokens.fg_strong).child("Options"))
-            .child(radios)
-            .children(actions)
-            .children(
-                detail
-                    .selected_option()
-                    .map(|option| format!("Selected option · {}", option.label)),
             )
             .into_any_element(),
     )

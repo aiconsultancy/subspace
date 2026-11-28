@@ -136,6 +136,22 @@ impl Decisions {
         }
     }
 
+    pub(crate) fn review_displayed(
+        &mut self,
+        id: &str,
+        version: u32,
+        review: DecisionReview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .review_item()
+            .is_some_and(|item| item.id == id && item.version == Some(version))
+        {
+            self.review_decision(review, window, cx);
+        }
+    }
+
     pub(crate) fn review_decision(
         &mut self,
         review: DecisionReview,
