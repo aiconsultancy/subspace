@@ -1,7 +1,8 @@
 # Decision questions
 
-- A verified captain's IRC message with a decision reference opens a card for
-  that captain's proposal. The card shows the available options and identifies
+- A verified captain's IRC announcement opens a card for that captain's
+  proposal. Channels recognizes the decision announcement in plain text and
+  also accepts Stargate's IRCv3 decision tag. The card shows the available options and identifies
   the recommendation. A signed-in person can approve the recommendation,
   choose an alternative or reject the proposal.
 - Channels shows the answer deadline. After expiry it offers **Open decision**,

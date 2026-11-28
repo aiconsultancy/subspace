@@ -47,14 +47,18 @@ impl Source {
         {
             return None;
         }
-        let decision = line.client_tags.get(DECISION_QUESTION_TAG)?;
+        let decision = line
+            .client_tags
+            .get(DECISION_QUESTION_TAG)
+            .map(String::as_str)
+            .or_else(|| plain_reference(&line.text))?;
         subspace_framework::contracts::decisions::link(decision)?;
         let channel = match &conversation.buffer.target {
             Target::Channel(channel) | Target::Query(channel) => channel,
             Target::Server => return None,
         };
         Some(Self {
-            decision: decision.clone(),
+            decision: decision.to_owned(),
             account: account.to_owned(),
             message: format!("{channel}/{}", line.id.as_deref()?),
         })
@@ -72,6 +76,14 @@ impl Source {
             && detail.choices.is_some()
             && detail.chat_expires_at.is_some()
     }
+}
+
+fn plain_reference(text: &str) -> Option<&str> {
+    text.trim_start()
+        .lines()
+        .next()?
+        .strip_prefix("Decision requested: ")
+        .map(str::trim)
 }
 
 pub(crate) fn follow(conversation: &mut Conversation, cx: &mut Context<Conversation>) {
@@ -204,6 +216,13 @@ impl Question {
         {
             self.selected = None;
         }
+        if detail.status != DecisionStatus::Proposed
+            || detail
+                .chat_expires_at
+                .is_some_and(|expiry| expiry <= Utc::now())
+        {
+            self.error = None;
+        }
         self.detail = Some(Box::new(detail));
     }
 
@@ -251,9 +270,15 @@ impl Question {
                         this.apply(detail);
                         this.error = None;
                     }
-                    Err(_) => {
+                    Err(_)
+                        if this
+                            .detail
+                            .as_ref()
+                            .is_some_and(|detail| this.active(detail)) =>
+                    {
                         this.error = Some("The answer could not be confirmed. Check the decision.")
                     }
+                    Err(_) => {}
                 }
                 cx.notify();
             });
