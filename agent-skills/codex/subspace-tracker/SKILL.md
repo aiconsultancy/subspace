@@ -311,8 +311,13 @@ the human is answering. Ask for clarification if any outcome or version
 could be ambiguous. Acknowledgements and clarification answers do not grant
 approval.
 
-Before applying a verified outcome, the recording officer leaves a comment
-on the linked issue or tracker with the decision reference, version, outcome,
+For a structured proposal with options, the human must use the chat controls
+or open Decisions and choose an option there. If they answer in plain text,
+send the decision reference and ask them to record their answer in Decisions.
+
+For a proposal without options, the recording officer records a verified
+outcome on the linked issue or tracker before applying it. Include the
+decision reference, version, outcome,
 authenticated approver, original reply ID and time, and a short excerpt.
 Then call `subspace_set_decision_status` with the version the human saw. If it
 is stale, reread the record and ask again. The status update records the

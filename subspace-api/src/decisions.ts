@@ -889,7 +889,17 @@ export function changeDecision(
           chatAnswerWindowMinutes,
           !!(fields.choices ?? prior.choices),
         );
+        const attribution = resolution.selectedOptionId
+          ? {
+              madeByType: "human" as const,
+              madeByUserId: member.id,
+              madeByAgentName: null,
+              madeByAgentRank: null,
+              madeByAgentModel: null,
+            }
+          : {};
         const changedFields = Object.keys(input).filter((key) => key !== "version");
+        if (resolution.selectedOptionId) changedFields.push("madeBy");
         if (!changedFields.length)
           return yield* Effect.fail(problem(400, "Supply a decision field to change."));
         const targetId =
@@ -907,6 +917,7 @@ export function changeDecision(
             ...fields,
             ...(status ? { status, ...statusFields(status, member.id) } : {}),
             ...resolution,
+            ...attribution,
             chatExpiresAt,
             tags: fields.tags ? [...new Set(fields.tags)] : undefined,
             version: prior.version + 1,

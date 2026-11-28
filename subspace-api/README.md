@@ -520,7 +520,7 @@ A proposal can carry `choices` with two to ten options and a
 optional description. A captain opens a chat answer window by setting
 `chatAnswerWindowMinutes` when creating or updating their proposal. An
 authenticated person resolves the current version through the existing status
-route. Accepting with no selected option chooses the recommendation. Rejecting
+route. An acceptance includes the ID of the selected option. Rejecting
 leaves the selection empty. An expired chat answer leaves the decision proposed
 and still available to resolve in Decisions. The usual decision-outcome feed
 notifies the captain who recorded it.

@@ -65,7 +65,9 @@ export function resolveChoice(proposal: Proposal, answer: Resolution, isAgent: b
       return yield* Effect.fail(problem(409, "Answer this question in Decisions.", version));
     if (status === "rejected" && selectedOptionId)
       return yield* Effect.fail(problem(400, "Reject the proposal without selecting an option."));
-    const choice = status === "accepted" ? (selectedOptionId ?? choices.recommendedOptionId) : null;
+    if (status === "accepted" && !selectedOptionId)
+      return yield* Effect.fail(problem(400, "Choose an option to accept this proposal."));
+    const choice = selectedOptionId ?? null;
     if (choice && !choices.options.some(({ id }) => id === choice))
       return yield* Effect.fail(problem(400, "The selected option is not on this proposal."));
     return { selectedOptionId: choice, chatAnswerSource: chatAnswerSource ?? null };

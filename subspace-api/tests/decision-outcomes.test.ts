@@ -173,6 +173,9 @@ test.skipIf(!testDatabase)(
         chatAnswerSource: evidence,
         version: 2,
         acceptedByUserId: owner,
+        madeByType: "human",
+        madeByUserId: owner,
+        recordedByUserId: captain.id,
       });
       expect((await api.call(choiceStatus, ownerToken, "PUT", answer)).status).toBe(409);
       expect((await page()).items).toContainEqual(
@@ -188,9 +191,18 @@ test.skipIf(!testDatabase)(
       ]);
       const expiredStatus = `/api/v1/decisions/${expired.id}/status`;
       expect((await api.call(expiredStatus, ownerToken, "PUT", answer)).status).toBe(409);
+      expect(
+        (
+          await api.call(expiredStatus, ownerToken, "PUT", {
+            status: "accepted",
+            version: 1,
+          })
+        ).status,
+      ).toBe(400);
       const approved = await api.call(expiredStatus, ownerToken, "PUT", {
         status: "accepted",
         version: 1,
+        selectedOptionId: "pilot",
       });
       expect(approved.status).toBe(200);
       expect(await approved.json()).toMatchObject({
