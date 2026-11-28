@@ -84,7 +84,12 @@ impl Question {
         }
     }
 
-    fn radios(&self, choices: &DecisionChoices, cx: &mut Context<Self>) -> RadioGroup {
+    fn radios(
+        &self,
+        choices: &DecisionChoices,
+        version: u32,
+        cx: &mut Context<Self>,
+    ) -> RadioGroup {
         let options = choices.options.clone();
         let selected = self.selected.as_deref();
         RadioGroup::vertical("question-options")
@@ -103,7 +108,9 @@ impl Question {
                 Radio::new(option.id.clone()).label(label)
             }))
             .on_change(cx.listener(move |this, index: &usize, _, cx| {
-                if let Some(option) = options.get(*index) {
+                if this.detail.as_ref().and_then(|detail| detail.version) == Some(version)
+                    && let Some(option) = options.get(*index)
+                {
                     this.selected = Some(option.id.clone());
                     cx.notify();
                 }
@@ -121,7 +128,7 @@ impl Question {
             return div().into_any_element();
         };
         let selected = self.selected.as_deref();
-        let radios = self.radios(choices, cx);
+        let radios = self.radios(choices, version, cx);
         let alternate = selected
             .filter(|id| *id != choices.recommended_option_id)
             .and_then(|id| detail.option(id));

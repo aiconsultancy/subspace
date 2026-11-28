@@ -152,6 +152,15 @@ impl Question {
                 if reader.account_changed() {
                     break;
                 }
+                _ = this.update(cx, |this, cx| {
+                    if this.detail.as_ref().is_some_and(|detail| {
+                        detail
+                            .chat_expires_at
+                            .is_some_and(|expiry| expiry <= Utc::now())
+                    }) {
+                        cx.notify();
+                    }
+                });
                 let client = reader.clone();
                 let id = reference.clone();
                 let detail = cx

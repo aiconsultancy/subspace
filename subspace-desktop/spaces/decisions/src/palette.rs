@@ -80,10 +80,10 @@ fn review_commands(this: &Decisions) -> Vec<PaletteCommand> {
         commands.push(callback(this, "Accept decision…", |this, window, cx| {
             this.review_decision(DecisionReview::Accept, window, cx)
         }));
+        commands.push(callback(this, "Reject decision…", |this, window, cx| {
+            this.review_decision(DecisionReview::Reject, window, cx)
+        }));
     }
-    commands.push(callback(this, "Reject decision…", |this, window, cx| {
-        this.review_decision(DecisionReview::Reject, window, cx)
-    }));
     commands
 }
 
