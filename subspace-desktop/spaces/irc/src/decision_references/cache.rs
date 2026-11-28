@@ -11,6 +11,7 @@ use crate::hub::Hub;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_CARDS: usize = 256;
+const PRELOAD_CONCURRENCY: usize = 6;
 
 #[derive(Default)]
 pub(super) struct Cards(HashMap<String, Card>);
@@ -85,6 +86,22 @@ impl Cards {
 }
 
 pub(crate) fn want(hub: &mut Hub, keys: Vec<String>, cx: &mut Context<Hub>) {
+    let pending = hub
+        .decision_support
+        .cards
+        .0
+        .values()
+        .filter(|card| card.pending)
+        .count();
+    read(hub, keys, PRELOAD_CONCURRENCY.saturating_sub(pending), cx);
+}
+
+pub(super) fn read(
+    hub: &mut Hub,
+    keys: impl IntoIterator<Item = String>,
+    slots: usize,
+    cx: &mut Context<Hub>,
+) {
     let support = &mut hub.decision_support;
     let Some(client) = support.client().cloned() else {
         return;
@@ -97,20 +114,20 @@ pub(crate) fn want(hub: &mut Hub, keys: Vec<String>, cx: &mut Context<Hub>) {
         return;
     };
     let now = Instant::now();
-    let pending: Vec<_> = keys
+    // Only mark reads that can start. Hovering a later card can request it
+    // immediately while earlier background requests are still in flight.
+    for key in keys
         .into_iter()
         .filter(|id| support.cards.start(id, now))
-        .collect();
-    if pending.is_empty() {
-        return;
-    }
-    cx.spawn(async move |hub, cx| {
-        for key in pending {
+        .take(slots)
+    {
+        let client = client.clone();
+        cx.spawn(async move |hub, cx| {
             let (request_client, identifier) = (client.clone(), key.clone());
             let result = cx
                 .background_spawn(async move { read_preview(&request_client, &identifier) })
                 .await;
-            let landed = hub.update(cx, |hub, cx| {
+            _ = hub.update(cx, |hub, cx| {
                 let support = &mut hub.decision_support;
                 if client.account_changed()
                     || support
@@ -118,16 +135,12 @@ pub(crate) fn want(hub: &mut Hub, keys: Vec<String>, cx: &mut Context<Hub>) {
                         .as_ref()
                         .is_none_or(|current| current.checked != scope)
                 {
-                    return false;
+                    return;
                 }
                 support.cards.finish(&key, result);
                 cx.notify();
-                true
             });
-            if !matches!(landed, Ok(true)) {
-                return;
-            }
-        }
-    })
-    .detach();
+        })
+        .detach();
+    }
 }

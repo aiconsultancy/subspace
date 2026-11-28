@@ -138,7 +138,9 @@ struct Preview {
 pub(crate) fn tooltip(identifier: &str, hub: WeakEntity<Hub>, cx: &mut App) -> AnyView {
     let identifier = identifier.to_owned();
     if let Some(hub) = hub.upgrade() {
-        hub.update(cx, |hub, cx| want(hub, vec![identifier.clone()], cx));
+        hub.update(cx, |hub, cx| {
+            cache::read(hub, std::iter::once(identifier.clone()), 1, cx);
+        });
     }
     cx.new(|cx| Preview {
         identifier,
