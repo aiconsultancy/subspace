@@ -203,6 +203,7 @@ host for the organisation that owns the coordinator.
 | `HEADSCALE_COORDINATOR_URL` | The coordinator's HTTPS origin, also used by the Desktop profile |
 | `HEADSCALE_ORGANISATION_ID` | The Subspace organisation's UUID |
 | `HEADSCALE_WORKSTATION_USER` | The existing Headscale user for ordinary workstations |
+| `HEADSCALE_OPERATOR_USER` | Optional Headscale user for administrator devices when the private gateway requires an operator route |
 | `HEADSCALE_API_KEY_FILE` | A private server-side file containing a Headscale API key |
 
 Use [Headscale's API key tooling](https://headscale.net/stable/ref/api/) on
@@ -228,9 +229,11 @@ been used.
 Revoking one of these devices ends its API access immediately. The API
 then removes the enrolled node from Headscale and Desktop reports the
 result. For a device enrolled through a separate Headscale key, remove
-its node in Headscale as well. For an operator-only route, enrol the
-administrator on the Headscale operator policy as described in
+its node in Headscale as well. Configure the existing operator user when
+administrators need an operator-only route as described in
 [Optional operator HTTPS gateway](#optional-operator-https-gateway).
+The Headscale role is assigned when the invite is created. Revoke the
+device to withdraw its operator route after an administrator steps down.
 
 ### Coordinator QR code
 

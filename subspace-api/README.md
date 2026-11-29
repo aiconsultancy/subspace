@@ -294,6 +294,7 @@ links.
 | `AGENT_TOKEN_AUDIENCE`                                                                 | Public origin that [agent tokens](#agent-tokens) name in `aud`. Agent tokens are refused while unset.                |
 | `DEVICE_TOKEN_AUDIENCE`                                                                | Origin that [device tokens](#device-tokens) name in `aud`. Defaults to `AGENT_TOKEN_AUDIENCE`.                       |
 | `HEADSCALE_COORDINATOR_URL`, `HEADSCALE_ORGANISATION_ID`, `HEADSCALE_WORKSTATION_USER` | Optional [managed Headscale enrolment](../docs/headscale.md#invite-and-remove-devices-from-desktop) settings.        |
+| `HEADSCALE_OPERATOR_USER`                                                              | Optional Headscale user for administrator devices on a managed coordinator.                                          |
 | `HEADSCALE_API_KEY`, `HEADSCALE_API_KEY_FILE`                                          | Set one source for the operator's coordinator API key when managed enrolment is enabled.                             |
 | `FLEET_MANAGEMENT_FLEETS`                                                              | Comma-separated fleet UUIDs that allow [paired CLIProxyAPI management](../docs/headscale.md#cliproxyapi-management). |
 | `FLEET_MANAGEMENT_SESSION_SECRET`, `FLEET_MANAGEMENT_SESSION_SECRET_FILE`              | Set one source for the session signing secret. Use at least 32 random bytes.                                         |

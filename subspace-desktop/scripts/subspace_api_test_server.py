@@ -1504,10 +1504,11 @@ class FixtureServer(ThreadingHTTPServer):
 
     def __init__(self, port, access_jwt, fail_chat_uploads=None, updates_stream=True, change_after=None,
                  decision_scenario='normal', fleet=False, fleet_api_url=None, irc_credential=False,
-                 memberships=True, initiatives_delay=0.0):
+                 memberships=True, initiatives_delay=0.0, headscale_settings=False):
         if not access_jwt:
             raise ValueError('A non-empty fixture Access JWT is required.')
         self.access_jwt = access_jwt
+        self.headscale_settings = headscale_settings
         # Opt-in failure injection: (file-name prefix, HTTP status) or None.
         self.fail_chat_uploads = fail_chat_uploads
         self.fixture = Fixture(fleet)
@@ -1681,7 +1682,20 @@ class Handler(BaseHTTPRequestHandler):
         if method == 'GET' and path == '/api/v1/me':
             return 200, dict(userId=ADA['userId'], kind='human', displayName=ADA['displayName'],
                              username=IRC_ACCOUNT, email='ada@example.test', agentName=None, agentRank=None,
-                             fleet=None, ship=None)
+                             fleet=None, ship=None,
+                             **(dict(isAdmin=True) if self.server.headscale_settings else {}))
+        if method == 'GET' and self.server.headscale_settings:
+            if path == '/api/v1/pairing':
+                return 200, dict(enabled=True, headscaleCoordinator='https://headscale.example.test')
+            if path == '/api/v1/me/devices':
+                return 200, dict(items=[
+                    dict(id=uid('current-device'), label='Studio Mac', current=True, headscale='enrolled',
+                         createdAt='2026-10-12T14:00:00Z', lastUsedAt='2026-10-21T11:24:00Z'),
+                    dict(id=uid('other-device'), label='Travel laptop', current=False, headscale='enrolled',
+                         createdAt='2026-10-15T18:00:00Z', lastUsedAt='2026-10-20T16:40:00Z'),
+                    dict(id=uid('removed-device'), label='Previous workstation', current=False, headscale='removed',
+                         createdAt='2026-09-12T12:00:00Z', revokedAt='2026-10-21T09:00:00Z'),
+                ])
         if method == 'POST' and path == '/api/v1/me/irc-credential':
             return self.irc_credential()
         if method == 'GET' and path == '/api/v1/me/initiatives' and self.server.initiatives_delay:
@@ -2000,6 +2014,8 @@ def main():
                         help='Issue fictional IRC sign-ins at POST /api/v1/me/irc-credential (404 without it).')
     parser.add_argument('--no-memberships', action='store_true',
                         help='The fixture person belongs to no initiative: GET /api/v1/me/initiatives lists none.')
+    parser.add_argument('--headscale-settings', action='store_true',
+                        help='Serve fictional paired devices for the Headscale settings.')
     parser.add_argument('--initiatives-delay', type=float, default=0.0, metavar='SECONDS',
                         help='Wait this long before answering GET /api/v1/me/initiatives, as a waking API.')
     args = parser.parse_args()
@@ -2008,7 +2024,8 @@ def main():
                        decision_scenario=args.decision_scenario, fleet=args.fleet,
                        fleet_api_url=args.fleet_api_url, irc_credential=args.irc_credential,
                        memberships=not args.no_memberships,
-                       initiatives_delay=args.initiatives_delay) as server:
+                       initiatives_delay=args.initiatives_delay,
+                       headscale_settings=args.headscale_settings) as server:
         print(f'Subspace API fixture on {server.origin}', flush=True)
         print(f'SUBSPACE_API_URL={server.origin}/api', flush=True)
         server.serve_forever()

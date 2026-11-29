@@ -8,6 +8,7 @@ export type Coordinator = {
   readonly url: string;
   readonly key: Redacted.Redacted<string>;
   readonly user: string;
+  readonly operatorUser?: string;
   readonly organisationId: string;
 };
 
@@ -44,15 +45,16 @@ async function response<T>(
 }
 
 /** The plaintext pre-auth key is returned only to the person who requested it. */
-export function createNetworkInvite(config: Coordinator, expires: Date) {
+export function createNetworkInvite(config: Coordinator, expires: Date, administrator: boolean) {
   return Effect.tryPromise({
     try: async () => {
       const client = coordinatorRequest(config);
+      const name = (administrator && config.operatorUser) || config.user;
       const { users } = await response<{ users: { name: string; id: string }[] }>(
         client,
-        "user?name=" + encodeURIComponent(config.user),
+        "user?name=" + encodeURIComponent(name),
       );
-      const user = users.find((entry) => entry.name === config.user)?.id;
+      const user = users.find((entry) => entry.name === name)?.id;
       if (!validId(user)) throw new Error("The coordinator user was not found.");
       const { preAuthKey } = await response<{ preAuthKey: { id: string; key: string } }>(
         client,

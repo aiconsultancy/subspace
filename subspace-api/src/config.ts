@@ -182,8 +182,9 @@ function managedHeadscale(env: NodeJS.ProcessEnv, pairing: boolean) {
   const raw = env.HEADSCALE_COORDINATOR_URL?.trim();
   const secret = secretSetting(env, "HEADSCALE_API_KEY", 24);
   const user = env.HEADSCALE_WORKSTATION_USER?.trim();
+  const operatorUser = env.HEADSCALE_OPERATOR_USER?.trim();
   const organisationId = env.HEADSCALE_ORGANISATION_ID?.trim();
-  if (!raw && !secret && !user && !organisationId) return null;
+  if (!raw && !secret && !user && !operatorUser && !organisationId) return null;
   const url = raw && URL.canParse(raw) ? new URL(raw) : null;
   if (
     !pairing ||
@@ -207,6 +208,7 @@ function managedHeadscale(env: NodeJS.ProcessEnv, pairing: boolean) {
     url: url.origin,
     key: Redacted.make(secret),
     user,
+    operatorUser: operatorUser || undefined,
     organisationId: organisationId.toLowerCase(),
   };
 }

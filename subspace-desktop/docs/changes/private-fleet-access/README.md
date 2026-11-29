@@ -69,6 +69,11 @@ with the paired administrator identity. Its gateway verifies the session,
 then applies the management key locally. Existing Stargate and AgentsView
 read access still follows the initiative and its fleet.
 
+The Twilight Two [before capture](evidence/headscale-before.png) shows the
+previous Settings navigation. The [Headscale settings capture](evidence/headscale-devices.png)
+uses fixture devices and shows the administrator's account selector,
+device status, revocation and invite controls.
+
 - [x] Exercise paired administrator, member and device revocation checks
   against an isolated API database.
 - [x] Verify the gateway with fixture TLS, a valid and invalid session, a
@@ -77,7 +82,8 @@ read access still follows the initiative and its fleet.
   and confirm they reach the dashboard without asking for a management key.
 - [x] Enrol and remove a userspace client against an isolated Headscale
   coordinator using the supported release.
-- [ ] Capture the Headscale settings page with an isolated paired fixture.
+- [x] Capture the Headscale settings page with an isolated paired fixture.
+- [x] Verify separate workstation and operator invites against the coordinator.
 - [ ] Verify the signed build and gateway on the target deployment.
 
 ### Board checklist

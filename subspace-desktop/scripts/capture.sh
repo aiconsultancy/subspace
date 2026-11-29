@@ -34,6 +34,7 @@
 #   CAPTURE_DECISION_SCENARIO=<normal|missing|forbidden|unavailable|conflict|paging|choices>  Decisions fixture
 #   CAPTURE_IRC_CREDENTIAL=1   the Subspace API fixture issues fictional IRC sign-ins, so Channels
 #                              keeps a network for each server the fixture's fleets use
+#   CAPTURE_HEADSCALE_SETTINGS=1  show the Headscale settings with paired fixture devices
 #   CAPTURE_NO_MEMBERSHIPS=1   the Subspace API fixture's person belongs to no initiative
 #   CAPTURE_API_UNREACHABLE=1  the app's Subspace API address is a loopback port nothing listens on,
 #                              so every read finds the API unreachable
@@ -157,6 +158,7 @@ if [ -n "${CAPTURE_NO_UPDATES_STREAM:-}" ]; then api_args+=(--no-updates-stream)
 if [ -n "${CAPTURE_CHANGE_AFTER:-}" ]; then api_args+=(--change-after "$CAPTURE_CHANGE_AFTER"); fi
 if [ -n "${CAPTURE_DECISION_SCENARIO:-}" ]; then api_args+=(--decision-scenario "$CAPTURE_DECISION_SCENARIO"); fi
 if [ -n "${CAPTURE_IRC_CREDENTIAL:-}" ]; then api_args+=(--irc-credential); fi
+if [ -n "${CAPTURE_HEADSCALE_SETTINGS:-}" ]; then api_args+=(--headscale-settings); fi
 if [ -n "${CAPTURE_NO_MEMBERSHIPS:-}" ]; then api_args+=(--no-memberships); fi
 if [ -n "${CAPTURE_INITIATIVES_DELAY:-}" ]; then
     api_args+=(--initiatives-delay "$CAPTURE_INITIATIVES_DELAY")
@@ -303,6 +305,11 @@ if [ -z "${CAPTURE_NO_API:-}" ]; then
     app_env+=("SUBSPACE_API_URL=$subspace_api/api" "SUBSPACE_API_ACCESS_JWT_FILE=$fixture/access-jwt")
 fi
 if [ -n "${CAPTURE_MOVE_UNCONFIRMED:-}" ]; then app_env+=(SUBSPACE_CAPTURE_MOVE_UNCONFIRMED=1); fi
+if [ -n "${CAPTURE_HEADSCALE_SETTINGS:-}" ]; then
+    mkdir -p "$fixture/paired-profile"
+    printf '%s\n' '{"control_url":"https://headscale.example.test"}' >"$fixture/paired-profile/embedded-network.json"
+    app_env+=("SUBSPACE_CAPTURE_HEADSCALE_PROFILE=$fixture/paired-profile")
+fi
 if [ -n "${CAPTURE_UPLOAD_SCENARIO:-}" ]; then
     app_env+=("SUBSPACE_CAPTURE_UPLOAD_SCENARIO=$CAPTURE_UPLOAD_SCENARIO")
 fi

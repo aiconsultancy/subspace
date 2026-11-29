@@ -198,7 +198,15 @@ fn settings_extensions() -> &'static [subspace_framework::shell::SettingsExtensi
     static OFFERED: OnceLock<Vec<subspace_framework::shell::SettingsExtension>> = OnceLock::new();
     OFFERED.get_or_init(|| {
         let mut pages = surfaces::settings_extensions(identity::backend(), SETTINGS_EXTENSIONS);
-        if identity::uses_pairing() {
+        #[cfg(feature = "capture")]
+        let paired_fixture = capturing()
+            && std::env::var_os("SUBSPACE_CAPTURE_HEADSCALE_PROFILE").is_some_and(|profile| {
+                enrolment::use_profile(std::path::Path::new(&profile));
+                true
+            });
+        #[cfg(not(feature = "capture"))]
+        let paired_fixture = false;
+        if identity::uses_pairing() || paired_fixture {
             pages.push(pairing_settings::registration());
         }
         pages

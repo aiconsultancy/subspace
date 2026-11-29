@@ -13,7 +13,7 @@ import {
   managedPerson,
   memberNotFound,
 } from "./people";
-import { CurrentMember, issuerAuthorityOf } from "./identity";
+import { CurrentMember, effectiveRole, issuerAuthorityOf, otherSignInRoleSource } from "./identity";
 import { createNetworkInvite, type Coordinator } from "./headscale";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import {
@@ -167,7 +167,7 @@ const inviteeOf = (
 const issueAudited = (
   tx: Db,
   caller: ConfirmedCaller,
-  member: { id: string; created: boolean },
+  member: { id: string; created: boolean; administrator: boolean },
   lifetime: number | undefined,
   coordinator: Coordinator | null,
 ) =>
@@ -198,7 +198,9 @@ const issueAudited = (
           : "Issued a pairing invite.",
       ),
     );
-    const network = coordinator ? yield* createNetworkInvite(coordinator, invite.expiresAt) : null;
+    const network = coordinator
+      ? yield* createNetworkInvite(coordinator, invite.expiresAt, member.administrator)
+      : null;
     if (network && coordinator)
       yield* tx
         .update(pairingInvites)
@@ -250,7 +252,11 @@ const issuePairingInvite = (
         return yield* issueAudited(
           tx,
           confirmed,
-          { id: invitee.member.id, created: invitee.created },
+          {
+            id: invitee.member.id,
+            created: invitee.created,
+            administrator: effectiveRole(invitee.member, otherSignInRoleSource(policy)) === "admin",
+          },
           payload.expiresInSeconds,
           yield* inviteCoordinator(policy, confirmed, payload.headscaleCoordinator),
         );
@@ -278,7 +284,11 @@ const issueOwnPairingInvite = (
         return yield* issueAudited(
           tx,
           confirmed,
-          { id: self, created: false },
+          {
+            id: self,
+            created: false,
+            administrator: confirmed.provisionedRole === "admin" && confirmed.role === "admin",
+          },
           payload.expiresInSeconds,
           yield* inviteCoordinator(policy, confirmed, payload.headscaleCoordinator),
         );
