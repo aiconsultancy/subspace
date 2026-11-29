@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { Effect, Redacted } from "effect";
 import { Database } from "./db";
 import { problem } from "./problems";
@@ -110,8 +110,11 @@ async function expireNetworkInvite(config: Coordinator, keyId: string) {
  * including cascades from other devices and invites withdrawn or left unredeemed. Retry if the
  * coordinator is down. IDs are used only on the coordinator that created them.
  */
-export const reconcileHeadscale = (config: Coordinator | null) =>
-  Effect.gen(function* () {
+export function reconcileHeadscale(config: Coordinator | null) {
+  // Continue past failures and wrap at the end so a full batch is retried
+  // without preventing newer revocations from reaching the coordinator.
+  let after: string | undefined;
+  return Effect.gen(function* () {
     if (!config) return;
     const db = yield* Database;
     const invites = yield* db
@@ -124,6 +127,7 @@ export const reconcileHeadscale = (config: Coordinator | null) =>
           eq(pairingInvites.headscaleCoordinator, config.url),
           isNotNull(pairingInvites.headscaleKeyId),
           isNull(pairingInvites.headscaleRemovedAt),
+          after ? gt(pairingInvites.id, after) : undefined,
           or(
             isNotNull(agentCredentials.revokedAt),
             isNotNull(pairingInvites.revokedAt),
@@ -134,7 +138,9 @@ export const reconcileHeadscale = (config: Coordinator | null) =>
           ),
         ),
       )
+      .orderBy(asc(pairingInvites.id))
       .limit(limit);
+    after = invites.length === limit ? invites.at(-1)?.id : undefined;
     for (const row of invites) {
       if (!row.keyId) continue;
       const removed = yield* Effect.tryPromise({
@@ -151,3 +157,4 @@ export const reconcileHeadscale = (config: Coordinator | null) =>
           .where(eq(pairingInvites.id, row.id));
     }
   });
+}
