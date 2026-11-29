@@ -25,8 +25,8 @@ fn lists_and_revokes_the_chosen_members_device() {
     });
     let client = super::client(&server);
     let rows = client.paired_devices(Some(MEMBER)).unwrap();
-    assert_eq!(rows[0].id(), DEVICE);
-    assert!(!rows[0].revoked());
+    assert_eq!(rows[0].id, DEVICE);
+    assert!(rows[0].revoked_at.is_none());
     client.revoke_paired_device(Some(MEMBER), DEVICE).unwrap();
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
