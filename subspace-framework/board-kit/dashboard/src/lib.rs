@@ -65,6 +65,7 @@ pub mod refresh;
 pub mod repositories;
 pub mod retained;
 pub mod reveal;
+pub mod reveal_focus;
 pub mod rich;
 pub mod row_menu;
 pub mod search_adapter;
