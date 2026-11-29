@@ -9,7 +9,7 @@ use subspace_client_irc::Event;
 
 use super::super::{inject, remove::settle};
 use super::fleet::ship;
-use super::live::{live, set_fleet};
+use super::live::{live, set_fleet, set_snapshot};
 use crate::{fixtures::channel, view};
 
 mod paging;
@@ -136,7 +136,6 @@ fn crew_detail_explains_the_missing_token_even_without_a_roster(cx: &mut TestApp
 #[gpui_kit::test]
 fn an_expanded_roster_opens_the_thirtieth_member(cx: &mut TestAppContext) {
     const LAST: &str = "irc-inspector-crew:member-30";
-    const TOGGLE: &str = "irc-crew-toggle-roster";
     let (_, hub, cx) = ship(cx);
     let mut snapshot = crate::live::tests::snapshot();
     let members = &mut snapshot.ships.get_mut("aurora-lyra").unwrap().crew_members;
@@ -148,31 +147,9 @@ fn an_expanded_roster_opens_the_thirtieth_member(cx: &mut TestAppContext) {
             member
         })
         .collect();
-    hub.update(cx, |hub, cx| {
-        hub.fleets = [(
-            "aurora".to_owned(),
-            crate::live::FleetLive::new(live(), Some(&snapshot)),
-        )]
-        .into();
-        cx.notify();
-    });
-    settle(cx);
+    set_snapshot(&hub, live(), &snapshot, cx);
     install_fleet_api(cx);
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        let first = window.find("irc-inspector-crew:member-1");
-        assert!(first.path().contains(&"inspector-section:Crew".into()));
-        assert!(window.try_find(LAST).is_none());
-        assert_eq!(window.find(TOGGLE).label(), Some("Show all 30 members"));
-        window.click(TOGGLE, cx);
-        window.render_frame(cx);
-        window.scroll(
-            "workspace-inspector-body",
-            ScrollDelta::Pixels(point(px(0.), px(-1600.))),
-            cx,
-        );
-    });
-    settle(cx);
+    expand_and_scroll_roster(cx, LAST);
     cx.update(|window, cx| {
         assert_eq!(
             window.find(LAST).label(),
@@ -184,7 +161,41 @@ fn an_expanded_roster_opens_the_thirtieth_member(cx: &mut TestAppContext) {
         window.click(BACK, cx);
         assert_eq!(window.find(LAST).bounds(), position);
         assert_eq!(window.find(LAST).focused(), Some(true));
+        window.click(LAST, cx);
     });
+    let detail = snapshot.ships.get_mut("aurora-lyra").unwrap();
+    detail.crew_members[29].contexts =
+        serde_json::from_str(r#"[{"current":{"id":"task-chart","summary":"Chart the coast"}}]"#)
+            .unwrap();
+    set_snapshot(&hub, live(), &snapshot, cx);
+    cx.update(|window, cx| window.click(BACK, cx));
+    settle(cx);
+    cx.update(|window, _| {
+        let row = window.find(LAST);
+        let viewport = window.find("workspace-inspector-body").bounds();
+        assert_eq!(row.focused(), Some(true));
+        assert!(row.bounds().top() >= viewport.top());
+        assert!(row.bounds().bottom() <= viewport.bottom());
+    });
+}
+
+fn expand_and_scroll_roster(cx: &mut VisualTestContext, last: &'static str) {
+    const TOGGLE: &str = "irc-crew-toggle-roster";
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let first = window.find("irc-inspector-crew:member-1");
+        assert!(first.path().contains(&"inspector-section:Crew".into()));
+        assert!(window.try_find(last).is_none());
+        assert_eq!(window.find(TOGGLE).label(), Some("Show all 30 members"));
+        window.click(TOGGLE, cx);
+        window.render_frame(cx);
+        window.scroll(
+            "workspace-inspector-body",
+            ScrollDelta::Pixels(point(px(0.), px(-1600.))),
+            cx,
+        );
+    });
+    settle(cx);
 }
 
 fn partial_roster(cx: &mut TestAppContext, detail_stale: bool) -> &mut VisualTestContext {

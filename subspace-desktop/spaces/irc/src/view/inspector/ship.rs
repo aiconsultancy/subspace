@@ -44,7 +44,7 @@ pub(super) fn body(board: &Irc, front: &Front, captain: &str, cx: &mut Context<I
     let route = ShipRoute {
         fleet,
         captain,
-        focus: &board.inspector_crew_focus,
+        board,
     };
     v_flex()
         .w_full()
@@ -69,7 +69,7 @@ pub(super) fn body(board: &Irc, front: &Front, captain: &str, cx: &mut Context<I
 struct ShipRoute<'a> {
     fleet: Option<&'a str>,
     captain: &'a str,
-    focus: &'a crew::CrewFocus,
+    board: &'a Irc,
 }
 
 /// The card and the crew while the ship is live, else why not.
@@ -79,7 +79,7 @@ fn fleet_part(
     ShipRoute {
         fleet,
         captain,
-        focus,
+        board,
     }: ShipRoute<'_>,
     now: DateTime<Utc>,
     cx: &mut Context<Irc>,
@@ -91,7 +91,7 @@ fn fleet_part(
             .min_w_0()
             .gap_4()
             .child(card(ship, captain, cx))
-            .child(crew_section(ship, fleet, now, focus, cx))
+            .child(crew_section(ship, fleet, now, board, cx))
             .into_any_element(),
         (None, Some((title, sentence))) => reason::view(title, sentence, cx),
         (None, None) => {
@@ -197,7 +197,7 @@ fn crew_section(
     ship: &ShipLive,
     fleet: Option<&str>,
     now: DateTime<Utc>,
-    focus: &crew::CrewFocus,
+    board: &Irc,
     cx: &mut Context<Irc>,
 ) -> AnyElement {
     let tokens = Tokens::current(cx);
@@ -218,6 +218,7 @@ fn crew_section(
             .into_any_element();
     }
     let fleet = fleet.filter(|_| FleetApi::current(cx).is_some());
+    let focus = &board.inspector_crew_focus;
     let members = crew::list::visible_members(ship, focus.show_all);
     let toggle = (ship.members.len() > crate::live::ship::MAX_CREW).then(|| {
         let label = if focus.show_all {
@@ -236,7 +237,7 @@ fn crew_section(
         .children(toggle)
         .children(members.iter().map(|member| {
             let since = member.since.map(|at| age(at, now)).unwrap_or_default();
-            crew::list::row(focus, member, (ship, fleet), since, cx)
+            crew::list::row(board, member, (ship, fleet), since, cx)
         }))
         .into_any_element()
 }

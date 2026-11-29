@@ -1,5 +1,8 @@
 use serde_json::json;
-use subspace_client_fleet::{Error, model::PullRequest};
+use subspace_client_fleet::{
+    Error,
+    model::{CrewMember, PullRequest},
+};
 
 use super::super::state::Field;
 use super::{DetailState, Roster, member};

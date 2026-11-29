@@ -25,7 +25,7 @@ pub(super) fn set_fleet(hub: &Entity<Hub>, state: FleetState, cx: &mut VisualTes
     set_snapshot(hub, state, &tests::snapshot(), cx);
 }
 
-fn set_snapshot(
+pub(super) fn set_snapshot(
     hub: &Entity<Hub>,
     state: FleetState,
     snapshot: &FleetSnapshot,

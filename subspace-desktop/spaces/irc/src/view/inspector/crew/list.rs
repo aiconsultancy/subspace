@@ -6,7 +6,7 @@ use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, TestSupportExt as _, div,
 };
-use subspace_framework::dashboard::{Tokens, action::row_button, avatar, truncated};
+use subspace_framework::dashboard::{Tokens, action::row_button, avatar, reveal_focus, truncated};
 
 use crate::{
     Irc,
@@ -14,7 +14,6 @@ use crate::{
 };
 
 use super::super::ship::work;
-use super::CrewFocus;
 
 pub(in super::super) fn visible_members(ship: &ShipLive, show_all: bool) -> &[CrewLine] {
     let count = if show_all {
@@ -27,7 +26,7 @@ pub(in super::super) fn visible_members(ship: &ShipLive, show_all: bool) -> &[Cr
 
 /// One crew member: their dot, name, work and how long.
 pub(in super::super) fn row(
-    focus: &CrewFocus,
+    board: &Irc,
     member: &CrewLine,
     route: (&ShipLive, Option<&str>),
     since: String,
@@ -72,13 +71,14 @@ pub(in super::super) fn row(
         return row.id(id).test_support().into_any_element();
     };
     let target = (fleet.to_owned(), ship.id.clone(), member.id.clone());
-    row_button(id, format!("Open crew member {}", member.name), row)
+    let focus = &board.inspector_crew_focus;
+    let button = row_button(id.clone(), format!("Open crew member {}", member.name), row)
         .min_w_0()
         .when(focus.returned.as_deref() == Some(&member.id), |button| {
             button.track_focus(&focus.row)
         })
         .on_click(cx.listener(move |board, _, window, cx| {
             super::open(board, &target, window, cx);
-        }))
-        .into_any_element()
+        }));
+    reveal_focus::scope(id, &board.ship_panel.scroll, button).into_any_element()
 }
