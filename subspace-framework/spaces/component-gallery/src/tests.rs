@@ -10,6 +10,7 @@ use crate::catalog::{Library, SECTIONS, items};
 use crate::view::named;
 
 mod catalogue;
+mod inspector;
 
 #[test]
 fn every_item_has_a_unique_non_empty_name() {
@@ -155,26 +156,6 @@ fn copying_a_name_puts_the_exact_reference_on_the_clipboard(cx: &mut TestAppCont
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some(name));
     }
-}
-
-#[gpui_kit::test]
-fn the_inspector_sample_keeps_focus_after_redraw(cx: &mut TestAppContext) {
-    let (gallery, mut cx) = open_gallery(cx);
-    cx.update(|window, cx| {
-        gallery.update(cx, |gallery, cx| {
-            gallery.reveal("workspace::InspectorTab", window, cx);
-        });
-        window.render_frame(cx);
-        window.click("gallery-focus-thread", cx);
-        window.render_frame(cx);
-        assert_eq!(
-            window
-                .within("gallery-sample:inspector-tabs")
-                .find(("workspace-inspector-tab", 1usize))
-                .focused(),
-            Some(true)
-        );
-    });
 }
 
 #[gpui_kit::test]
