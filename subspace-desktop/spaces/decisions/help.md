@@ -204,11 +204,9 @@ the view, maker, project, tag or search to reach them. A decision shows at
 most the first fifty linked issues the API returns, with the number of the
 others.
 
-Decision content stays in memory. The Space has no agent tools, chat
-context, full-text index, notifications or background updates, and it keeps
-nothing on disk except the navigator choices and dock switches. Switching
-account or organisation, or signing out, drops what was read for the
-previous account without a reload.
+App-wide Search can index fetched decisions locally. Switching account or
+organisation, or signing out, hides the previous account’s decisions. The
+`decisions_read` MCP tool uses the signed-in desktop account.
 
 The offline fixture (`scripts/subspace_api_test_server.py`) serves three
 fictional decisions for local work.

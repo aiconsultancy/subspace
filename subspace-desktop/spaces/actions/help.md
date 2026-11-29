@@ -207,7 +207,7 @@ open the panel and focus that field.
 ### Search
 
 Press `/` to search the loaded records. The placeholder is **Search loaded
-Actions records**. The board does not keep a persistent full-text index.
+Actions records**. Use app-wide Search to include previously fetched records.
 
 ## Details
 
@@ -484,9 +484,9 @@ accepts a request.
   `Jobs are truncated; dependencies may be incomplete`.
 - A job log is limited to 1 MB. A workflow file is limited to 1 MB.
 - The graph shows up to 128 jobs.
-- Records stay in memory for the session. Subspace does not write a record
-  cache and does not index Actions content for full-text search.
+- The board shows live rows from GitHub. App-wide Search uses the local
+  cache, within its retention and storage limits.
 - Filters apply to loaded runs in the **Runs** view only.
 - Matrix jobs appear as separate nodes. Dependencies come from workflow text
   and can be unavailable.
-- The board has no agent tools and no notifications.
+- The `actions_read` MCP tool reads configured repositories using the work account.
