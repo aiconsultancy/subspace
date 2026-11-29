@@ -2,58 +2,31 @@
 
 mod connection;
 mod settings;
+mod state;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
 };
+use subspace_api_client::initiatives::Catalog;
 use subspace_framework::dashboard::{
-    Dashboard, DashboardEvent, Services, ThemeId, Tokens, feedback,
+    Dashboard, DashboardEvent, Services, ThemeId, Tokens,
+    action::{Intent, icon_button},
+    feedback, links,
     settings::{BoardSettings, SettingsEditorFactory},
     workspace,
 };
+use subspace_framework::lucide::IconName;
 
+use crate::fleet_sites::Service;
 use crate::page::{Page, PageEvent};
 pub(crate) use connection::Connection;
+pub(crate) use state::ConnectionEvent;
+use state::State;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ConnectionEvent {
-    Ready,
-    Rejected,
-    Unavailable,
-}
-
-impl ConnectionEvent {
-    pub(crate) fn parse(message: &str) -> Option<Self> {
-        match message {
-            "ready" => Some(Self::Ready),
-            "rejected" => Some(Self::Rejected),
-            "unavailable" => Some(Self::Unavailable),
-            _ => None,
-        }
-    }
-}
-
-enum State {
-    Setup,
-    Opening { page: Page, started: Instant },
-    Connected(Page),
-    KeyRequired,
-    Failed(&'static str),
-}
-
-impl State {
-    fn page(&self) -> Option<&Page> {
-        match self {
-            Self::Opening { page, .. } | Self::Connected(page) => Some(page),
-            _ => None,
-        }
-    }
-}
 
 pub struct AgentsView {
     focus: FocusHandle,
@@ -62,19 +35,35 @@ pub struct AgentsView {
     active: bool,
     covered: bool,
     _settings: Subscription,
+    _initiative: Subscription,
     _theme: Subscription,
     _poll: gpui_kit::Task<()>,
     mirror: crate::mirror::Mirror,
 }
 
 impl AgentsView {
-    fn connection(cx: &App) -> Result<Option<Connection>, &'static str> {
-        match cx
+    fn connection(catalogue: &Catalog, cx: &App) -> Result<Option<Connection>, &'static str> {
+        let saved = cx
             .try_global::<Services>()
-            .and_then(|services| services.config.board_settings.get(Self::ID))
-        {
-            Some(saved) => Connection::from_saved(saved),
-            None => Ok(None),
+            .and_then(|services| services.config.board_settings.get(Self::ID));
+        let empty = Default::default();
+        Connection::for_selection(
+            Service::AgentsView.selected(catalogue),
+            saved.unwrap_or(&empty),
+        )
+    }
+
+    fn apply_connection(
+        &mut self,
+        connection: Result<Option<Connection>, &'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.update_connection(connection) {
+            if self.active && !self.covered {
+                self.open(window, cx);
+            }
+            cx.notify();
         }
     }
 
@@ -89,13 +78,7 @@ impl AgentsView {
 
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state = match &self.connection {
-            Ok(Some(connection)) => match Page::open_agentsview(connection, window, cx) {
-                Ok(page) => State::Opening {
-                    page,
-                    started: Instant::now(),
-                },
-                Err(error) => State::Failed(error),
-            },
+            Ok(Some(connection)) => State::open(Page::open_agentsview(connection, window, cx)),
             Ok(None) => State::Setup,
             Err(error) => State::Failed(error),
         };
@@ -140,7 +123,18 @@ impl AgentsView {
                 }
             }
             ConnectionEvent::Rejected if self.state.page().is_some() => {
-                self.state = State::KeyRequired;
+                self.state = match &self.connection {
+                    Ok(Some(connection))
+                        if subspace_client_fleet::uses_headscale_service_auth(
+                            &connection.address,
+                        ) =>
+                    {
+                        State::Failed(
+                            "The fleet refused this connection. Check your device’s fleet access.",
+                        )
+                    }
+                    _ => State::KeyRequired,
+                };
             }
             ConnectionEvent::Unavailable if matches!(self.state, State::Opening { .. }) => {
                 self.state = State::Failed(
@@ -172,7 +166,7 @@ impl Render for AgentsView {
                 &tokens,
                 Self::ID,
                 "Connect to your fleet",
-                "Enter the AgentsView address and API key in Settings.",
+                "Select an initiative with AgentsView or enter its address in Settings.",
             )
             .into_any_element(),
             State::KeyRequired => feedback::configuration(
@@ -195,12 +189,32 @@ impl Render for AgentsView {
             )
             .into_any_element(),
         };
+        let pane = workspace::Pane::new("agentsview-pane").child(body);
+        let pane = if let Ok(Some(connection)) = &self.connection {
+            let address = connection.address.to_string();
+            pane.toolbar(
+                workspace::Toolbar::new("agentsview-toolbar").trailing(
+                    icon_button(
+                        "agentsview-open-browser",
+                        Intent::Quiet,
+                        IconName::ExternalLink,
+                        "Open in browser",
+                    )
+                    .label("Open in browser")
+                    .on_click(move |_, _, cx| {
+                        links::open(&address, cx);
+                    }),
+                ),
+            )
+        } else {
+            pane
+        };
         div()
             .id(Self::ID)
             .track_focus(&self.focus)
             .size_full()
             .flex()
-            .child(workspace::Pane::new("agentsview-pane").child(body))
+            .child(pane)
     }
 }
 
@@ -225,13 +239,17 @@ impl Dashboard for AgentsView {
     }
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let settings = cx.observe_global_in::<Services>(window, |board, window, cx| {
-            if board.update_connection(Self::connection(cx)) {
-                if board.active && !board.covered {
-                    board.open(window, cx);
-                }
-                cx.notify();
-            }
+        let catalogue = Catalog::shared(cx);
+        catalogue.update(cx, |catalogue, cx| catalogue.refresh(cx));
+        let observe_settings = catalogue.clone();
+        let settings = cx.observe_global_in::<Services>(window, move |board, window, cx| {
+            let catalogue = observe_settings.read(cx);
+            let connection = Self::connection(catalogue, cx);
+            board.apply_connection(connection, window, cx);
+        });
+        let initiative = cx.observe_in(&catalogue, window, |board, catalogue, window, cx| {
+            let connection = Self::connection(catalogue.read(cx), cx);
+            board.apply_connection(connection, window, cx);
         });
         let theme = cx.observe_global::<ThemeId>(|board, cx| {
             if let (Ok(Some(connection)), Some(page)) = (&board.connection, board.state.page()) {
@@ -248,11 +266,12 @@ impl Dashboard for AgentsView {
         });
         Self {
             focus: cx.focus_handle(),
-            connection: Self::connection(cx),
+            connection: Self::connection(catalogue.read(cx), cx),
             state: State::Setup,
             active: false,
             covered: false,
             _settings: settings,
+            _initiative: initiative,
             _theme: theme,
             _poll: poll,
             mirror: crate::mirror::Mirror::new(),

@@ -11,11 +11,17 @@ const settings = apiPath + "v1/settings";
 function start({ page = origin, status = 200, key = "example-key" } = {}) {
   const calls = [];
   const events = [];
+  const listeners = new Map();
   const nativeFetch = async (input, options) => {
     calls.push([input, options]);
     return new Response("{}", { status, headers: { "Content-Type": "application/json" } });
   };
-  const window = { location: { origin: page }, fetch: nativeFetch, ipc: { postMessage: event => events.push(event) } };
+  const window = {
+    location: { origin: page },
+    fetch: nativeFetch,
+    ipc: { postMessage: event => events.push(event) },
+    addEventListener: (name, listener) => listeners.set(name, listener),
+  };
   class PageRequest extends Request {
     constructor(input, options) {
       super(typeof input === "string" ? new URL(input, page) : input, options);
@@ -23,8 +29,16 @@ function start({ page = origin, status = 200, key = "example-key" } = {}) {
   }
   runInNewContext(script.replace("/*__SUBSPACE_AGENTSVIEW_CONFIG__*/", JSON.stringify({ origin, apiPath, key })),
     { window, document: { baseURI: page }, URL, Request: PageRequest });
-  return { fetch: window.fetch, events, calls };
+  return { fetch: window.fetch, events, calls, listeners };
 }
+
+test("document readiness verifies the scoped API before the web view is shown", async () => {
+  const view = start();
+  await view.listeners.get("DOMContentLoaded")();
+  assert.deepEqual(view.events, ["ready"]);
+  assert.equal(view.calls[0][0].url, origin + settings);
+  assert.equal(view.calls[0][0].headers.get("Authorization"), "Bearer example-key");
+});
 
 test("API requests get the saved key and never follow redirects", async () => {
   const view = start();

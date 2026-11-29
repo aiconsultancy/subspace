@@ -951,8 +951,9 @@ do_install() {
         if [ "$arg" = --dry-run ]; then dry_run=true; inputs=/root/subspace-setup-dry-run; fi
     done
     if "$local_demo"; then
-        [ "$KIND" = lima ] && ! "$hosted" ||
+        if [ "$KIND" != lima ] || "$hosted"; then
             die "--local-demo requires a local VM with its own API."
+        fi
         passthrough+=(--local-demo)
         if ! "$dry_run"; then check_local_demo_profile; fi
     elif [ -f "$state/local-demo-port" ]; then
@@ -1383,6 +1384,13 @@ case $command in
             write_agentsview; exit 0
         fi
         load_target
+        if [ -f "$state/local-demo-port" ]; then
+            [ -f "$state/local-demo-profile" ] ||
+                die "This demo needs its Desktop profile. Rerun the installer with --local-demo."
+            local_demo_forward
+            note "Paired Desktop profile: $(cat "$state/local-demo-profile")"
+            exit 0
+        fi
         if [ -n "$agentsview_url" ]; then read_summary; write_agentsview; fi
         if grep -q '^SUBSPACE_STARGATE_API=1' "$state/summary.env" 2>/dev/null && vm true 2>/dev/null; then
             fetch_private "$state/stargate-api.token" sudo -n subspace-setup stargate-token || true

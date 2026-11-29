@@ -22,7 +22,7 @@ export function nextPollAt(runtime, { landscape, interval = POLL_MS, hidden = fa
 function makeRuntime(entry, createClient, now) {
   const runtime = {
     entry,
-    client: entry.token ? createClient(entry) : null,
+    client: entry.headscale || entry.token ? createClient(entry) : null,
     state: initialFleetState(),
     connection: initialConnection(),
     live: null,
@@ -30,11 +30,11 @@ function makeRuntime(entry, createClient, now) {
     inflight: false,
     lastReadAt: null,
   };
-  if (!entry.token) runtime.connection = { ...initialConnection(), status: "signed-out", reason: "no-token", since: now };
+  if (!entry.headscale && !entry.token) runtime.connection = { ...initialConnection(), status: "signed-out", reason: "no-token", since: now };
   return runtime;
 }
 
-const sameSource = (a, b) => a.endpoint === b.endpoint && a.token === b.token;
+const sameSource = (a, b) => a.endpoint === b.endpoint && a.token === b.token && a.headscale === b.headscale;
 
 /**
  * @param {object} options

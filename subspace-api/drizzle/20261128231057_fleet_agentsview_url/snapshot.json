@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "aaa1bb4f-8a73-4c68-a776-5c8d97476e7c",
+  "prevIds": [
+    "a410231d-8333-4811-b44b-2cb914788a83"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "fleets",
+        "agents_view_url"
+      ],
+      "writes": [
+        "s|col|public.fleets.agents_view_url",
+        "n|col|public.fleets.agents_view_url",
+        "e|col|public.fleets.agents_view_url"
+      ],
+      "reads": [
+        "n|tbl|public.fleets",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "fleets",
+        "name": "agents_view_url",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

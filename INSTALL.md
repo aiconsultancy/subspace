@@ -717,7 +717,10 @@ loopback interface. Subspace verifies the demo certificates from the generated
 profile. Run `./install.sh start` if the VM was stopped.
 
 For a separate demo profile, set `SUBSPACE_DESKTOP_DIR` to a new directory for
-both the installer and the app.
+both the installer and the app. Choose a new directory when replacing a
+destroyed demo VM. Its previous profile holds its original paired identity.
+The demo workspace contains a fictional fleet and projects for exploring
+Desktop. Live officers have separate installer-managed fleet records.
 
 Windows, in PowerShell from the repository root:
 

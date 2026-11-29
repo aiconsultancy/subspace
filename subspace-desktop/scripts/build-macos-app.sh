@@ -39,13 +39,20 @@ scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 release_cargo_args "$target"
 generate_rust_licences "$scratch/THIRD_PARTY_LICENSES" "$target"
+# The notarized bundle holds the helper as separately signed nested code.
+unset SUBSPACE_EMBEDDED_NETWORK_HELPER SUBSPACE_BUILD_EMBEDDED_NETWORK
 python3 scripts/release-files.py build "$target_dir" "$binary_name" "$scratch" "${release_args[@]}"
 unset SUBSPACE_GITHUB_OAUTH_CLIENT_SECRET
+bash "$root/scripts/build-network-helper.sh" "$target" \
+    "$scratch/subspace-network" "$scratch/network-licenses" >&2
 
 app="$out_dir/$display_name.app"
 rm -rf "$app"
 create_bundle "$scratch/$binary_name" "$app" "$bundle_id" "$display_name"
 cp "${rust_std_notices[@]}" "$app/Contents/Resources/licenses/rust-std/"
 cp "$scratch/THIRD_PARTY_LICENSES" "$app/Contents/Resources/"
+mkdir "$app/Contents/Helpers"
+install -m 755 "$scratch/subspace-network" "$app/Contents/Helpers/subspace-network"
+cp -R "$scratch/network-licenses" "$app/Contents/Resources/licenses/network-helper"
 bash "$root/scripts/bundle-mise.sh" "$app" >&2
 echo "$app"

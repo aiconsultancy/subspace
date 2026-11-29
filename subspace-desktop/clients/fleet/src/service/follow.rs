@@ -35,7 +35,7 @@ pub(super) struct Followed {
     /// The client the feed was started with: a new token or address
     /// starts a new feed.
     address: FleetAddress,
-    token: Secret,
+    token: Option<Secret>,
     revision: u64,
     /// The feed's link as of the last check, so the service shows only a
     /// change it has told its observers about, never one the feed's
@@ -47,7 +47,7 @@ impl Followed {
     fn start(client: FleetClient) -> Self {
         Self {
             address: client.address().clone(),
-            token: client.token().clone(),
+            token: client.token().cloned(),
             feed: Feed::start(client),
             revision: u64::MAX,
             link: Link::Connecting,
@@ -55,7 +55,7 @@ impl Followed {
     }
 
     fn serves(&self, client: &FleetClient) -> bool {
-        client.address() == &self.address && client.token() == &self.token
+        client.address() == &self.address && client.token() == self.token.as_ref()
     }
 }
 

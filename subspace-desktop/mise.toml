@@ -20,6 +20,7 @@ windows-x64 = { checksum = "sha256:9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40
 
 [tasks.build]
 description = "Build every crate"
+env = { SUBSPACE_BUILD_EMBEDDED_NETWORK = "1" }
 run = "cargo build --workspace"
 
 [tasks.update-deps]
@@ -58,6 +59,10 @@ run = "bash scripts/prepare-onnx-runtime.sh"
 [tasks.script-test]
 description = "Test release, installation and packaging scripts with isolated fixtures"
 run = "bash scripts/test-scripts.sh"
+
+[tasks.network-helper-test]
+description = "Test the private network helper and operator gateway with the release toolchain"
+run = "bash scripts/build-network-helper.sh --test"
 
 [tasks.web-bridge-test]
 description = "Test the web Space JavaScript bridge without a browser"
@@ -151,7 +156,7 @@ exit "$status"
 
 [tasks.check]
 description = "Architecture, format check, lint, Rust tests and script fixtures"
-depends = ["architecture", "board-docs", "docs-index", "fmt-check", "licence-check", "lint", "test", "script-test", "web-bridge-test", "weather-space-test", "component-gallery-space-test", "fleet-console-space-test", "tsx-space-test"]
+depends = ["architecture", "board-docs", "docs-index", "fmt-check", "licence-check", "lint", "test", "script-test", "network-helper-test", "web-bridge-test", "weather-space-test", "component-gallery-space-test", "fleet-console-space-test", "tsx-space-test"]
 
 [tasks.licence-check]
 description = "Check the Rust licence policy for desktop release targets and verify copied notices"

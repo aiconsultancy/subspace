@@ -28,13 +28,26 @@ pub fn description(board: &WebBoard) -> String {
 /// The settings a web app board's manifest offers, and what the manifest
 /// says about the app. `None` for a web page or an app without a manifest.
 pub fn settings_fields(board: &WebBoard) -> Option<BoardFields> {
+    app_fields(board, None)
+}
+
+/// The built-in Fleet Console has its own Settings page. A managed
+/// connection takes its details from the selected initiative's fleet.
+pub fn fleet_console_settings_fields(board: &WebBoard, managed: bool) -> Option<BoardFields> {
+    app_fields(board, Some(managed))
+}
+
+fn app_fields(board: &WebBoard, fleet_console_managed: Option<bool>) -> Option<BoardFields> {
     let WebBoardSource::Folder(root) = &board.source else {
         return None;
     };
     let section = vec!["webBoards".to_owned(), board.id.clone()];
     Some(match manifest::read(root) {
         Ok(None) => return None,
-        Ok(Some(manifest)) => manifest_fields(section, &manifest, root),
+        Ok(Some(manifest)) => match fleet_console_managed {
+            Some(managed) => fleet_console_fields(section, &manifest, managed),
+            None => manifest_fields(section, &manifest, root),
+        },
         Err(error) => BoardFields::new(
             section,
             Vec::new(),
@@ -42,6 +55,25 @@ pub fn settings_fields(board: &WebBoard) -> Option<BoardFields> {
             Vec::new(),
         ),
     })
+}
+
+fn fleet_console_fields(section: Vec<String>, manifest: &Manifest, managed: bool) -> BoardFields {
+    let fields = manifest
+        .settings
+        .iter()
+        .filter(|field| match field.key.as_str() {
+            "motion" => true,
+            "endpoint" | "token" => !managed,
+            _ => false,
+        })
+        .cloned()
+        .collect();
+    let notes = if managed {
+        vec!["The selected initiative provides the fleet connection. See Settings › Fleets.".into()]
+    } else {
+        Vec::new()
+    };
+    BoardFields::new(section, fields, notes, Vec::new())
 }
 
 /// Board `id`'s raw entry in the config file, which records where it was
@@ -173,7 +205,9 @@ fn folder_problem(root: &Path) -> Option<String> {
 mod tests {
     use subspace_framework::core::config::web_boards::{WebBoard, WebBoardSource};
 
-    use super::{description, problem, settings_fields, start};
+    use crate::builtin::FLEET_CONSOLE_ID;
+
+    use super::{description, fleet_console_settings_fields, problem, settings_fields, start};
 
     fn board(source: WebBoardSource) -> WebBoard {
         WebBoard {
@@ -267,6 +301,44 @@ mod tests {
         assert_eq!(
             settings_fields(&board(WebBoardSource::Url("https://a.example".into()))),
             None
+        );
+    }
+
+    #[test]
+    fn the_builtin_console_shows_only_its_relevant_settings() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("subspace-board.json"),
+            include_str!("../../../web-spaces/fleet-console/subspace-board.json"),
+        )
+        .unwrap();
+        let mut app = board(WebBoardSource::Folder(root.path().into()));
+        app.id = FLEET_CONSOLE_ID.into();
+        for (managed, expected_keys) in [
+            (true, &["motion"][..]),
+            (false, &["endpoint", "token", "motion"][..]),
+        ] {
+            let fields = fleet_console_settings_fields(&app, managed).unwrap();
+            let keys: Vec<_> = fields
+                .fields
+                .iter()
+                .map(|field| field.key.as_str())
+                .collect();
+            assert_eq!(keys, expected_keys);
+            assert_eq!(fields.notes.len(), usize::from(managed));
+            assert!(fields.permissions.is_empty());
+            assert!(!fields.app_secrets);
+        }
+
+        let installed = settings_fields(&app).unwrap();
+        assert!(installed.notes[0].starts_with("Fleet Console "));
+        assert!(!installed.permissions.is_empty());
+        assert!(installed.app_secrets);
+        assert!(
+            installed
+                .fields
+                .iter()
+                .any(|field| field.key == "perfReadout")
         );
     }
 }

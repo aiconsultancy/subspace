@@ -7,6 +7,7 @@ use gpui_kit::{
     Subscription, Window,
 };
 use serde_json::{Map, Value, json};
+use subspace_api_client::initiatives::Catalog;
 use subspace_framework::dashboard::{
     Tokens,
     fields::{self, InputRole},
@@ -15,7 +16,8 @@ use subspace_framework::dashboard::{
 };
 use url::Url;
 
-use super::connection::{ADDRESS, Connection, KEY};
+use super::connection::{ADDRESS, Connection, FLEET_KEYS, KEY};
+use crate::fleet_sites::Service;
 
 const API_KEY: secret::SecretWords = secret::SecretWords {
     saved: "API key saved",
@@ -31,11 +33,16 @@ pub(super) fn editor(
     window: &mut Window,
     cx: &mut App,
 ) -> SettingsEditor {
-    SettingsEditor::new(cx.new(|cx| Draft::new(saved, enabled, window, cx)))
+    let fleet = Service::AgentsView
+        .selected(Catalog::shared(cx).read(cx))
+        .map(str::to_owned);
+    SettingsEditor::new(cx.new(|cx| Draft::new(saved, fleet, enabled, window, cx)))
 }
 
 struct Draft {
     saved: Option<Connection>,
+    values: Map<String, Value>,
+    fleet: Option<String>,
     address: Entity<InputState>,
     key: Entity<InputState>,
     clear: bool,
@@ -47,6 +54,7 @@ struct Draft {
 impl Draft {
     fn new(
         saved: Map<String, Value>,
+        fleet: Option<String>,
         enabled: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -54,7 +62,10 @@ impl Draft {
         let address = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("https://fleet.example.com");
             input.set_value(
-                saved.get(ADDRESS).and_then(Value::as_str).unwrap_or(""),
+                match fleet.as_deref() {
+                    Some(address) => address,
+                    None => saved.get(ADDRESS).and_then(Value::as_str).unwrap_or(""),
+                },
                 window,
                 cx,
             );
@@ -66,7 +77,12 @@ impl Draft {
             cx.subscribe(&key, |_, _, _: &InputEvent, cx| cx.notify()),
         ];
         Self {
-            saved: Connection::from_saved(&saved).ok().flatten(),
+            saved: match fleet.as_deref() {
+                Some(address) => Connection::from_fleet(address, &saved).ok().flatten(),
+                None => Connection::from_saved(&saved).ok().flatten(),
+            },
+            values: saved,
+            fleet,
             address,
             key,
             clear: false,
@@ -78,6 +94,14 @@ impl Draft {
 
     fn saved_key(&self) -> bool {
         self.saved.as_ref().is_some_and(|saved| saved.key.is_some())
+    }
+
+    fn headscale(&self) -> bool {
+        if let Some(fleet) = &self.fleet {
+            return Url::parse(fleet)
+                .is_ok_and(|url| subspace_client_fleet::uses_headscale_service_auth(&url));
+        }
+        subspace_client_fleet::headscale_service_auth_configured()
     }
 
     fn toggle_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -93,31 +117,43 @@ impl Render for Draft {
         let tokens = Tokens::current(cx);
         v_flex()
             .gap_3()
-            .child(fields::form_field("AgentsView address",
-                fields::input(&self.address, InputRole::Configuration, "AgentsView address")
-                    .disabled(!self.enabled),
+            .child(fields::form_field(
+                "AgentsView address",
+                fields::input(
+                    &self.address,
+                    InputRole::Configuration,
+                    "AgentsView address",
+                )
+                .disabled(!self.enabled || self.fleet.is_some()),
             ))
-            .child(secret::secret_field(
-                SecretField {
-                    id: "agentsview-key".into(),
-                    label: "API key".into(),
-                    input: &self.key,
-                    clear: self.clear,
-                    saved: self.saved_key(),
-                    locked: !self.enabled,
-                    hinted: self.hint,
-                    words: &API_KEY,
-                },
-                SecretActions {
-                    on_toggle: cx.listener(|draft, _, window, cx| draft.toggle_clear(window, cx)),
-                    on_hint: cx.listener(|draft, _, _, cx| {
-                        draft.hint = true;
-                        cx.notify();
-                    }),
-                },
-                &tokens,
-            ))
-            .child(fields::note(&tokens, "Use the address of your fleet’s AgentsView server. Leave the API key blank when the server uses an authenticated SSH tunnel and requires no key."))
+            .children((!self.headscale()).then(|| {
+                secret::secret_field(
+                    SecretField {
+                        id: "agentsview-key".into(),
+                        label: "API key".into(),
+                        input: &self.key,
+                        clear: self.clear,
+                        saved: self.saved_key(),
+                        locked: !self.enabled,
+                        hinted: self.hint,
+                        words: &API_KEY,
+                    },
+                    SecretActions {
+                        on_toggle: cx
+                            .listener(|draft, _, window, cx| draft.toggle_clear(window, cx)),
+                        on_hint: cx.listener(|draft, _, _, cx| {
+                            draft.hint = true;
+                            cx.notify();
+                        }),
+                    },
+                    &tokens,
+                )
+            }))
+            .children(
+                self.fleet
+                    .is_some()
+                    .then(|| fields::note(&tokens, "Address provided by the fleet.")),
+            )
     }
 }
 
@@ -132,23 +168,55 @@ impl BoardSettingsEditor for Draft {
 
     fn values(&self, cx: &App) -> Result<Map<String, Value>, String> {
         let address = self.address.read(cx).value();
+        let mut values = self.values.clone();
+        if self.headscale() {
+            if self.fleet.is_none() {
+                let connection = Connection::parse(address.as_str(), "")?;
+                values.insert(
+                    ADDRESS.into(),
+                    json!(connection.as_ref().map_or("", |c| c.address.as_str())),
+                );
+                values.remove(KEY);
+            }
+            return Ok(values);
+        }
         let typed = self.key.read(cx).value();
         let connection = Connection::parse(address.as_str(), typed.as_str())?;
         let kept = self.saved.as_ref().filter(|_| !self.clear);
         let key = kept_key(kept, connection.as_ref().map(|c| &c.address))?;
-        Ok(Map::from_iter([
-            (
-                ADDRESS.into(),
-                json!(connection.as_ref().map_or("", |c| c.address.as_str())),
-            ),
-            (
-                KEY.into(),
-                json!(
-                    key.or_else(|| connection.as_ref()?.key.as_ref().map(|key| key.expose()))
-                        .unwrap_or("")
-                ),
-            ),
-        ]))
+        let key = key
+            .or_else(|| connection.as_ref()?.key.as_ref().map(|key| key.expose()))
+            .unwrap_or("");
+        match self.fleet.as_deref() {
+            Some(address) => {
+                let mut keys = values
+                    .get(FLEET_KEYS)
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                keys.insert(address.into(), json!(key));
+                values.insert(FLEET_KEYS.into(), Value::Object(keys));
+                if key.is_empty()
+                    && Connection::from_saved(&values)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|legacy| {
+                            Some(&legacy.address)
+                                == connection.as_ref().map(|connection| &connection.address)
+                        })
+                {
+                    values.insert(KEY.into(), json!(""));
+                }
+            }
+            None => {
+                values.insert(
+                    ADDRESS.into(),
+                    json!(connection.as_ref().map_or("", |c| c.address.as_str())),
+                );
+                values.insert(KEY.into(), json!(key));
+            }
+        }
+        Ok(values)
     }
 
     fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -184,7 +252,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let saved = json!({"address": "https://fleet.example.com/", "apiKey": "example-key"});
         let (editor, cx) = cx.add_window_view(|window, cx| {
-            Draft::new(saved.as_object().unwrap().clone(), true, window, cx)
+            Draft::new(saved.as_object().unwrap().clone(), None, true, window, cx)
         });
         cx.update(|window, cx| {
             window.render_frame(cx);

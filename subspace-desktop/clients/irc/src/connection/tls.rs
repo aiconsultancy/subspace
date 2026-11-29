@@ -43,6 +43,17 @@ async fn server_verifier(
     config: &NetworkConfig,
     provider: &Arc<CryptoProvider>,
 ) -> Result<Arc<dyn ServerCertVerifier>, ConnectError> {
+    if let Some(ca) = super::proxy::local_ca(config) {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca).map_err(configuration)?;
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::clone(provider),
+        )
+        .build()
+        .map_err(configuration)?;
+        return Ok(verifier);
+    }
     if config.accept_invalid_certs {
         return Ok(Arc::new(UncheckedCertificate(Arc::clone(provider))));
     }

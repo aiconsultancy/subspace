@@ -65,16 +65,21 @@ for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
     bash "$fixture/scripts/package-release.sh" "$target" "$version"
     prefix="$binary-$version-$target"
     mkdir "$fixture/unpacked-$target"
+    executable="$fixture/unpacked-$target/$binary"
     if [[ "$target" == *windows* ]]; then
         unzip -q "$fixture/dist/$prefix.zip" -d "$fixture/unpacked-$target"
-        test -f "$fixture/unpacked-$target/$binary.exe"
+        executable="$executable.exe"
+        test -f "$executable"
         cmp "$native_metadata" "$fixture/unpacked-$target/product.json"
     else
         tar -xzf "$fixture/dist/$prefix.tar.gz" -C "$fixture/unpacked-$target"
-        test -x "$fixture/unpacked-$target/$binary"
+        test -x "$executable"
         cmp "$metadata" "$fixture/unpacked-$target/product.json"
     fi
     test -f "$fixture/unpacked-$target/README.md"
+    grep -Fxq "# embedded network helper for $target" "$executable"
+    grep -Fxq 'Fixture Go licence' "$fixture/unpacked-$target/licenses/network-helper/Go@1.27.4/LICENSE"
+    grep -Fxq 'Fixture Tailscale licence' "$fixture/unpacked-$target/licenses/network-helper/tailscale.com@v1.0.0/LICENSE"
     cmp "$root/licenses/charts/README.md" "$fixture/unpacked-$target/licenses/charts/README.md"
 done
 host_target=aarch64-apple-darwin
@@ -197,15 +202,24 @@ cmp "$native_metadata" "$app/Contents/Resources/product.json"
 cmp "$root/licenses/charts/README.md" "$app/Contents/Resources/licenses/charts/README.md"
 test "$(command -v codesign)" = "$fixture/bin/codesign"
 test -x "$app/Contents/Resources/bin/mise"
+test -x "$app/Contents/Helpers/subspace-network"
+grep -Fxq "network helper for $host_target" "$app/Contents/Helpers/subspace-network"
+grep -Fxq 'Fixture Tailscale licence' "$app/Contents/Resources/licenses/network-helper/tailscale.com@v1.0.0/LICENSE"
+if grep -q '^# embedded network helper' "$app/Contents/MacOS/$binary"; then
+    echo 'the signed app needs only one copy of the network helper' >&2
+    exit 1
+fi
 test -f "$app/Contents/Resources/licenses/mise/LICENSE"
 grep -Fxq "mise 2026.10.17 macos-arm64 (fixture)" <("$app/Contents/Resources/bin/mise")
 staged_app="$(sed -n 's/^bundle-mise //p' "$fixture/actions.log" | tail -1)"
 [[ "$staged_app" == "$fixture/dist/.subspace-macos."*"/$name.app" ]]
 mise_sign_line="$(grep -Fn -- "--sign fixture signing identity $staged_app/Contents/Resources/bin/mise" "$fixture/actions.log" | head -1 | cut -d: -f1)"
-app_sign_line="$(grep -Fn -- "--sign fixture signing identity $staged_app" "$fixture/actions.log" | grep -Fv '/Contents/Resources/bin/mise' | head -1 | cut -d: -f1)"
+network_sign_line="$(grep -Fn -- "--sign fixture signing identity $staged_app/Contents/Helpers/subspace-network" "$fixture/actions.log" | head -1 | cut -d: -f1)"
+app_sign_line="$(grep -Fnx -- "codesign --force --options runtime --timestamp --sign fixture signing identity $staged_app" "$fixture/actions.log" | head -1 | cut -d: -f1)"
 test -n "$mise_sign_line"
 test -n "$app_sign_line"
 test "$mise_sign_line" -lt "$app_sign_line"
+test "$network_sign_line" -lt "$app_sign_line"
 grep -Fq "codesign --force --options runtime --timestamp --sign fixture signing identity" "$fixture/actions.log"
 grep -Fq 'xcrun notarytool submit' "$fixture/actions.log"
 grep -Fq 'xcrun stapler validate' "$fixture/actions.log"
@@ -245,6 +259,7 @@ fi
 grep -Fxq terminal "$fixture/mise.log"
 installed="$fixture/home/Applications/$name.app"
 test -x "$installed/Contents/MacOS/$binary"
+test -x "$installed/Contents/Helpers/subspace-network"
 cmp "$native_metadata" "$installed/Contents/Resources/product.json"
 : >"$fixture/cargo.log"
 HOME="$fixture/home" make -f "$root/Makefile" install-macos \

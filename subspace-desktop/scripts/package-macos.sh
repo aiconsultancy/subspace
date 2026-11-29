@@ -72,13 +72,12 @@ if [[ -n "${SUBSPACE_MACOS_KEYCHAIN:-}" ]]; then
 	sign_args+=(--keychain "$SUBSPACE_MACOS_KEYCHAIN")
 	notary_args+=(--keychain "$SUBSPACE_MACOS_KEYCHAIN")
 fi
-# The Subspace app bundles a nested mise executable (see bundle-mise.sh). Sign
-# it before the enclosing bundle; codesign rejects an outer signature over an
-# unsigned nested executable.
+# Sign both bundled executables before the enclosing app.
 bundled_mise="$app/Contents/Resources/bin/mise"
 if [[ -f "$bundled_mise" ]]; then
 	codesign "${sign_args[@]}" "$bundled_mise"
 fi
+codesign "${sign_args[@]}" "$app/Contents/Helpers/subspace-network"
 codesign "${sign_args[@]}" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 

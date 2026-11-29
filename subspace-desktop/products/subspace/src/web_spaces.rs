@@ -3,6 +3,10 @@
 //! Each starts in the tab strip without an install, as a folder web board
 //! the app keeps up to date (see `subspace_web_board::builtin`).
 
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use subspace_framework::core::config::web_boards::WebBoard;
 use subspace_framework::product::ProductDescriptor;
 use subspace_web_board::builtin::BuiltIn;
 
@@ -18,6 +22,7 @@ pub(crate) const FLEET_CONSOLE: BuiltIn = BuiltIn {
 /// The folder beside the config file that holds the built-in Spaces' files,
 /// with the web Spaces users install.
 const STORE: &str = "web-board-apps";
+static CONFIG_FILE: OnceLock<PathBuf> = OnceLock::new();
 
 /// Adds the built-in web Spaces to the config file before the desktop reads
 /// it. Web Spaces need a native web view, which Linux builds do not have.
@@ -39,6 +44,14 @@ pub(crate) fn install(descriptor: &ProductDescriptor, version: &str) {
     if let Err(error) = subspace_web_board::builtin::install(&FLEET_CONSOLE, &config, &store) {
         eprintln!("{} was not added: {error}", FLEET_CONSOLE.title);
     }
+    CONFIG_FILE.get_or_init(|| config);
+}
+
+/// Check against the configuration file the product installs its Spaces in.
+pub(crate) fn is_fleet_console(board: &WebBoard) -> bool {
+    CONFIG_FILE
+        .get()
+        .is_some_and(|file| subspace_web_board::builtin::is_fleet_console(board, file))
 }
 
 #[cfg(test)]

@@ -29,4 +29,9 @@
     }
     return response;
   };
+  // The shell's own readiness check also works when the upstream app
+  // delays its first settings fetch until the view is visible.
+  window.addEventListener("DOMContentLoaded", () =>
+    window.fetch(new URL(apiPath + "v1/settings", origin), { cache: "no-store" }).catch(() => {}),
+  { once: true });
 })(/*__SUBSPACE_AGENTSVIEW_CONFIG__*/);

@@ -1,5 +1,6 @@
 //! Opens the transport for an IRC network.
 
+pub(crate) mod proxy;
 mod tls;
 
 use std::{io, net::IpAddr, time::Duration};
@@ -56,25 +57,21 @@ pub async fn connect(
     connect_to(config, timeouts).await.map(|(stream, _)| stream)
 }
 
-/// The transport for `config` and the address it reached, after any TLS
-/// handshake has verified the server.
+/// The transport for `config` and its TCP peer, after any TLS handshake
+/// has verified the server. The private proxy always requires TLS.
 pub async fn connect_to(
     config: &NetworkConfig,
     timeouts: Timeouts,
 ) -> Result<(BoxStream, IpAddr), ConnectError> {
-    let tcp = timeout(
-        timeouts.tcp,
-        TcpStream::connect((config.host.as_str(), config.port)),
-    )
-    .await
-    .map_err(|_| ConnectError::Timeout {
-        step: "Connecting",
-        secs: timeouts.tcp.as_secs(),
-    })??;
-    tcp.set_nodelay(true)?;
-    let peer = tcp.peer_addr()?.ip().to_canonical();
+    let (tcp, peer) =
+        timeout(timeouts.tcp, open(config))
+            .await
+            .map_err(|_| ConnectError::Timeout {
+                step: "Connecting",
+                secs: timeouts.tcp.as_secs(),
+            })??;
     if !config.tls {
-        return Ok((Box::new(tcp), peer));
+        return Ok((tcp, peer));
     }
     let (connector, name) = tls::prepare(config).await?;
     let stream = timeout(timeouts.tls, connector.connect(name, tcp))
@@ -85,4 +82,29 @@ pub async fn connect_to(
         })?
         .map_err(ConnectError::Handshake)?;
     Ok((Box::new(stream), peer))
+}
+
+async fn open(config: &NetworkConfig) -> Result<(BoxStream, IpAddr), ConnectError> {
+    let proxy = proxy::configured_for(config);
+    let tcp = match &proxy {
+        Some(_) if !config.tls => {
+            return Err(ConnectError::Configuration(
+                "Embedded IRC networking requires TLS".into(),
+            ));
+        }
+        Some((proxy, _)) => TcpStream::connect(proxy.address).await?,
+        None if proxy::required_for(config) => {
+            return Err(ConnectError::Configuration(
+                "This fleet has no private IRC route in this profile".into(),
+            ));
+        }
+        None => TcpStream::connect((config.host.as_str(), config.port)).await?,
+    };
+    tcp.set_nodelay(true)?;
+    let peer = tcp.peer_addr()?.ip().to_canonical();
+    let stream: BoxStream = match proxy {
+        Some((proxy, authority)) => Box::new(proxy.connect(tcp, &authority).await?),
+        None => Box::new(tcp),
+    };
+    Ok((stream, peer))
 }

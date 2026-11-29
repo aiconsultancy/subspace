@@ -16,6 +16,8 @@ mod agentsview;
 #[cfg(target_os = "macos")]
 mod cookies;
 #[cfg(target_os = "macos")]
+mod operator_proxy;
+#[cfg(target_os = "macos")]
 mod session;
 mod view;
 
@@ -63,9 +65,11 @@ impl Events {
 impl Page {
     /// Create a board's web view as a child of `window`, loading `start`,
     /// with the board's own site data store.
+    // qual:allow(iosp) reason: "The native renderer selects the origin's transport before creating its isolated view."
     pub(crate) fn open<T: 'static>(
         start: &Start,
         profile: &Profile,
+        fleet_console: bool,
         window: &mut Window,
         cx: &mut Context<T>,
     ) -> Result<Self, String> {
@@ -83,11 +87,22 @@ impl Page {
             devtools: cfg!(debug_assertions),
         };
         let (events, inbox) = channel();
+        #[cfg(windows)]
+        let transport = (fleet_console
+            && subspace_client_fleet::configured_operator_proxy().is_some())
+            || url::Url::parse(&start.url)
+                .is_ok_and(|url| subspace_client_fleet::operator_proxy(&url).is_some());
         #[cfg(target_os = "macos")]
         let (raw, store) = {
             use wry::WebViewBuilderExtDarwin as _;
             let id = crate::policy::data_store_id(&profile.product, &profile.board);
             let builder = wry::WebViewBuilder::new().with_data_store_identifier(id);
+            let builder = if fleet_console {
+                operator_proxy::configure_fleet_console(builder, id)?
+            } else {
+                // An HTTPS origin can name a different server in another profile.
+                operator_proxy::configure(builder, &start.url, None)?
+            };
             let raw = view(builder).build(events, window);
             (
                 raw.map_err(|error| format!("Cannot open the web view: {error}"))?,
@@ -97,6 +112,9 @@ impl Page {
         #[cfg(windows)]
         let (raw, store) = {
             use wry::WebViewBuilderExtWindows as _;
+            if transport {
+                return Err("Embedded private web views require macOS.".into());
+            }
             let mut context = web_context(profile)?;
             // An app origin must be a secure context, as on macOS.
             let builder =

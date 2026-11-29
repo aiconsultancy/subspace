@@ -24,11 +24,11 @@ pub(crate) const API_RESOURCE: &str = "subspace-api";
 // the provider needs the shell's keychain namespace, known only later.
 pub(crate) fn check(launch: &Launch) -> Result<(), String> {
     match launch.provider.as_str() {
-        "" | "dev" => Ok(()),
+        "" | "dev" | "pairing" => Ok(()),
         "workos" => workos_config(launch).map(drop),
         "entra" => entra_config(launch).and_then(|_| entra_scope(launch)),
         other => Err(format!(
-            "The identity provider (identity_provider or {PROVIDER}) must be dev, workos, entra or empty, not \"{other}\"."
+            "The identity provider (identity_provider or {PROVIDER}) must be dev, workos, entra, pairing or empty, not \"{other}\"."
         )),
     }
 }

@@ -12,6 +12,7 @@ mod bridge;
 #[cfg(target_os = "macos")]
 mod browser_session;
 pub mod builtin;
+pub mod fleet_sites;
 pub mod install;
 pub mod manager;
 mod manifest;
@@ -33,6 +34,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Window, div,
 };
+use subspace_api_client::initiatives::Catalog;
 use subspace_framework::core::config::web_boards::{WebBoard as WebBoardConfig, WebBoardSource};
 use subspace_framework::dashboard::{
     Dashboard, DashboardEvent, DashboardHandle, KeyHelp, Tokens, contracts, feedback, workspace,
@@ -45,7 +47,7 @@ pub use browser_session::{
 };
 use page::{Page, Profile, Start};
 use pages::{PageSource, Placeholder};
-pub use source::{configuration, description, settings_fields};
+pub use source::{configuration, description, fleet_console_settings_fields, settings_fields};
 use state::PageState;
 use toolbar::{Navigation, PageMove};
 
@@ -57,6 +59,36 @@ const INSTANCE: &str = "web-board";
 pub fn create(board: &WebBoardConfig, _window: &mut Window, cx: &mut App) -> DashboardHandle {
     let config = board.clone();
     DashboardHandle::from_entity(cx.new(|cx| WebBoard::with_config(config, cx)))
+}
+
+/// A fleet service follows the selected initiative and owns a fresh view for each origin.
+pub fn create_fleet_site(
+    service: fleet_sites::Service,
+    window: &mut Window,
+    cx: &mut App,
+) -> DashboardHandle {
+    let catalogue = Catalog::shared(cx);
+    catalogue.update(cx, |catalogue, cx| catalogue.refresh(cx));
+    DashboardHandle::from_entity(cx.new(|cx| {
+        let config = WebBoardConfig {
+            id: service.id().to_owned(),
+            title: service.title().to_owned(),
+            source: WebBoardSource::Url(String::new()),
+            settings: Default::default(),
+            secrets: Default::default(),
+            permissions: Default::default(),
+        };
+        let mut board = WebBoard::with_config(config, cx);
+        board.fleet_site = Some(service);
+        let address = service.selected(catalogue.read(cx)).map(str::to_owned);
+        board.select_site(address.as_deref(), window, cx);
+        cx.observe_in(&catalogue, window, move |board, catalogue, window, cx| {
+            let address = service.selected(catalogue.read(cx)).map(str::to_owned);
+            board.select_site(address.as_deref(), window, cx);
+        })
+        .detach();
+        board
+    }))
 }
 
 pub struct WebBoard {
@@ -77,6 +109,7 @@ pub struct WebBoard {
     /// Where the page comes from: the config file, or a product's native
     /// session.
     source: PageSource,
+    fleet_site: Option<fleet_sites::Service>,
 }
 
 impl WebBoard {
@@ -102,12 +135,34 @@ impl WebBoard {
             follow: page_bridge::Follow::new(cx),
             mirror: mirror::Mirror::new(),
             source,
+            fleet_site: None,
         }
+    }
+
+    fn select_site(&mut self, address: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let address = address.unwrap_or_default();
+        if self.start.url == address {
+            return;
+        }
+        self.page = None;
+        self.state = PageState::default();
+        self.error = None;
+        self.mirror = mirror::Mirror::new();
+        self.config.source = WebBoardSource::Url(address.to_owned());
+        self.start = self.source.start(&self.config);
+        if self.active {
+            self.open_configured(window, cx);
+            self.sync_shown(cx);
+        }
+        cx.notify();
     }
 
     /// Opens the page the config file names, unless it is open or failed.
     fn open_configured(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page.is_some() || self.error.is_some() {
+        if self.page.is_some()
+            || self.error.is_some()
+            || (self.fleet_site.is_some() && self.start.url.is_empty())
+        {
             return;
         }
         let opened = self.open_page(window, cx);
@@ -134,7 +189,11 @@ impl WebBoard {
             return Err(problem);
         }
         let profile = Profile::for_board(&self.config.id, cx);
-        Page::open(&self.start, &profile, window, cx)
+        let fleet_console = self
+            .bridge
+            .as_ref()
+            .is_some_and(|bridge| bridge.shares_fleets());
+        Page::open(&self.start, &profile, fleet_console, window, cx)
     }
 
     fn watch(cx: &mut Context<Self>) {
@@ -221,7 +280,7 @@ impl WebBoard {
         let now = Instant::now();
         if policy::may_open_externally(self.last_external, now) {
             self.last_external = Some(now);
-            cx.open_url(url);
+            subspace_framework::dashboard::links::open(url, cx);
         }
     }
 
@@ -261,7 +320,7 @@ impl WebBoard {
 
     fn open_in_browser(&self, cx: &mut Context<Self>) {
         if let Some(url) = self.browser_target(cx) {
-            cx.open_url(&url);
+            subspace_framework::dashboard::links::open(&url, cx);
         }
     }
 
@@ -269,6 +328,15 @@ impl WebBoard {
     /// none yet.
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = Tokens::current(cx);
+        if self.fleet_site.is_some() && self.start.url.is_empty() {
+            return feedback::empty(
+                &tokens,
+                INSTANCE,
+                format!("{} is unavailable", self.config.title),
+                "Select an initiative whose fleet offers this service.",
+            )
+            .into_any_element();
+        }
         if let Some(page) = &self.page {
             return mirror::view(self, page.view().into_any_element(), cx);
         }

@@ -6,6 +6,7 @@
 
 use gpui_kit::component::Theme;
 use gpui_kit::{Context, Subscription};
+use subspace_api_client::initiatives::Catalog;
 use subspace_client_fleet::FleetApi;
 use subspace_framework::contracts::issues::Changed;
 use subspace_framework::dashboard::{ThemeId, contracts};
@@ -20,6 +21,7 @@ pub(crate) struct Follow {
     /// The app's fleet service, followed for the built-in Fleet Console,
     /// with the fleet list's revision last pushed.
     fleets: Option<(Subscription, u64)>,
+    initiative: Option<Subscription>,
     _theme: [Subscription; 2],
 }
 
@@ -30,6 +32,7 @@ impl Follow {
         Self {
             issues: false,
             fleets: None,
+            initiative: None,
             _theme: [
                 cx.observe_global::<Theme>(theme_changed),
                 cx.observe_global::<ThemeId>(theme_changed),
@@ -86,6 +89,23 @@ pub(crate) fn attach_fleets(board: &mut WebBoard, cx: &mut Context<WebBoard>) {
         }
     });
     board.follow.fleets = Some((subscription, seen));
+    if crate::fleet_sites::follows_fleet() {
+        let catalogue = Catalog::shared(cx);
+        let mut last_fleet = catalogue
+            .read(cx)
+            .selected()
+            .and_then(|initiative| initiative.fleet_id.clone());
+        board.follow.initiative = Some(cx.observe(&catalogue, move |board, catalogue, cx| {
+            let fleet = catalogue
+                .read(cx)
+                .selected()
+                .and_then(|initiative| initiative.fleet_id.as_deref());
+            if last_fleet.as_deref() != fleet {
+                last_fleet = fleet.map(str::to_owned);
+                fleets_changed(board, cx);
+            }
+        }));
+    }
 }
 
 fn fleets_changed(board: &WebBoard, cx: &mut Context<WebBoard>) {

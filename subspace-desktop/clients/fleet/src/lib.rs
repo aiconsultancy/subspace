@@ -17,6 +17,7 @@ mod error;
 mod events;
 mod feed;
 pub mod model;
+mod operator_network;
 mod service;
 pub mod settings;
 mod stream;
@@ -28,6 +29,10 @@ pub use directory::{FleetRecord, FleetState, SharedFleet, fleets_of};
 pub use error::Error;
 pub use events::FleetEvent;
 pub use feed::{Feed, FleetSnapshot, Link, MAX_ACTIVITY};
+pub use operator_network::{
+    OperatorProxy, configure_operator_proxy, configured_operator_proxy,
+    headscale_service_auth_configured, operator_proxy, uses_headscale_service_auth,
+};
 pub use service::{FleetApi, FleetFollow, FleetInfo, TokenError};
 pub use tokens::{SavedToken, StoreError, TOKEN_FILE, TokenMismatch, TokenStore};
 

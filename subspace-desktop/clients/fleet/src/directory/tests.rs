@@ -49,7 +49,7 @@ fn a_token_is_only_used_for_the_address_it_was_saved_for() {
     let token = saved_for("https://fleet.example.com");
     let client = ready_client(&home, &token).ok().unwrap();
     assert_eq!(client.address().as_str(), "https://fleet.example.com");
-    assert_eq!(client.token().expose(), "fixture-fleet");
+    assert_eq!(client.token().unwrap().expose(), "fixture-fleet");
 
     // The API now records another address: the token is not handed out.
     let moved = record(Some("https://elsewhere.example.com"));

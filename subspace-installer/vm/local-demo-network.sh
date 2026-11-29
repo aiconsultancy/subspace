@@ -260,7 +260,9 @@ ProtectSystem=strict
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now subspace-local-headscale.service subspace-local-overlay.service subspace-local-gateway.service
+services=(subspace-local-headscale.service subspace-local-overlay.service subspace-local-gateway.service)
+systemctl enable "${services[@]}"
+systemctl restart "${services[@]}"
 for (( attempt=1; attempt<=30; attempt++ )); do
     curl --noproxy '*' --silent --fail --cacert "$dir/control.crt" "$control_url/health" >/dev/null && break
     sleep 1
