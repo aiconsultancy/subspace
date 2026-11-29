@@ -37,7 +37,7 @@ impl SelectItem for Member {
 struct Page {
     people: Entity<SelectState<SearchableVec<Member>>>,
     admin: bool,
-    coordinator: Option<String>,
+    invite_network: InviteNetwork,
     selected: Option<Uuid>,
     devices: Vec<Device>,
     loading: bool,
@@ -45,6 +45,12 @@ struct Page {
     unavailable: bool,
     message: Option<String>,
     _selection: Subscription,
+}
+
+enum InviteNetwork {
+    Unavailable,
+    Separate,
+    Managed(String),
 }
 
 impl Page {
@@ -63,10 +69,10 @@ impl Page {
                     this.load_devices(window, cx);
                 }
             });
-        let page = Self {
+        let mut page = Self {
             people,
             admin: false,
-            coordinator: None,
+            invite_network: InviteNetwork::Unavailable,
             selected: None,
             devices: Vec::new(),
             loading: true,
@@ -79,34 +85,48 @@ impl Page {
         page
     }
 
-    fn load_members(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn load_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.loading = true;
+        self.invite_network = InviteNetwork::Unavailable;
+        cx.notify();
         cx.spawn_in(window, async move |page, cx| {
             let result = cx
                 .background_spawn(async move {
                     let api = Client::new()?;
                     let me = api.me()?;
                     let people = me.is_admin.then(|| member_choices(&api, &me.user_id));
-                    let coordinator = crate::enrolment::coordinator().filter(|origin| {
-                        api.headscale_coordinator().unwrap_or_default().as_ref() == Some(origin)
-                    });
-                    Ok::<_, Error>((people, coordinator))
+                    let invite_network = match api.headscale_coordinator() {
+                        Ok(Some(origin))
+                            if crate::enrolment::coordinator().as_ref() == Some(&origin) =>
+                        {
+                            InviteNetwork::Managed(origin)
+                        }
+                        Ok(None) => InviteNetwork::Separate,
+                        Ok(Some(_)) | Err(_) => InviteNetwork::Unavailable,
+                    };
+                    Ok::<_, Error>((people, invite_network))
                 })
                 .await;
             _ = page.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok((Some(Ok(choices)), coordinator)) => {
-                        this.coordinator = coordinator;
+                    Ok((Some(Ok(choices)), invite_network)) => {
+                        this.invite_network = invite_network;
                         this.admin = true;
+                        let selected = this.selected;
                         this.people.update(cx, |state, cx| {
                             state.set_items(SearchableVec::new(choices), window, cx);
-                            state.set_selected_value(&None, window, cx);
+                            state.set_selected_value(&selected, window, cx);
                         });
                     }
-                    Ok((Some(Err(_)), coordinator)) => {
-                        this.coordinator = coordinator;
+                    Ok((Some(Err(_)), invite_network)) => {
+                        this.invite_network = invite_network;
                         this.message = Some("Could not load fleet members.".into());
                     }
-                    Ok((None, coordinator)) => this.coordinator = coordinator,
+                    Ok((None, invite_network)) => {
+                        this.invite_network = invite_network;
+                        this.admin = false;
+                        this.selected = None;
+                    }
                     Err(error) => this.message = Some(error_message(error)),
                 }
                 this.load_devices(window, cx);
@@ -150,7 +170,11 @@ impl Page {
             return;
         }
         let target = self.selected;
-        let coordinator = self.coordinator.clone();
+        let coordinator = match &self.invite_network {
+            InviteNetwork::Unavailable => return,
+            InviteNetwork::Separate => None,
+            InviteNetwork::Managed(origin) => Some(origin.clone()),
+        };
         self.message = None;
         self.working = true;
         let name = if coordinator.is_some() {

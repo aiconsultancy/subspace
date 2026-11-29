@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { createHash, createPublicKey, X509Certificate } from "node:crypto";
-import { Effect } from "effect";
+import { Effect, Redacted } from "effect";
 import { OpenApi } from "effect/http-api";
 import { jwtVerify } from "jose";
 import pg from "pg";
@@ -8,6 +8,7 @@ import { parseCertificate } from "../src/agent-keys";
 import { documentedApi } from "../src/api";
 import { config, deviceTokenAudience } from "../src/config";
 import { databaseLayer } from "../src/db";
+import { reconcileHeadscale } from "../src/headscale";
 import { problemTypes } from "../src/problems";
 import { mintPairingInvite, pairingInvitePrefix, readPairingInvite } from "../src/pairing-invites";
 import { bootstrapOwner, BootstrapRefused, deviceChoice } from "../src/pairing-owner";
@@ -948,6 +949,48 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     });
     expect(refused.status).toBe(404);
     expect((await redeem(invite, agentKey())).status).toBe(201);
+  });
+
+  test("Headscale cleanup claims expired and withdrawn invites without touching redeemed devices", async () => {
+    const { key, owner, invite } = await pairDevice();
+    const path = "/api/v1/me/pairing/invites";
+    const response = await api.call(path, await deviceToken(key, deviceAudience), "POST", {});
+    expect(response.status).toBe(201);
+    const { inviteId } = (await response.json()) as { inviteId: string };
+    const coordinator = "https://127.0.0.1:9";
+    const result = await database.client.query<{ organisation_id: string }>(
+      `UPDATE pairing_invites SET headscale_coordinator = $1, headscale_key_id = '1',
+           expires_at = created_at + interval '1 second'
+       WHERE id = $2 RETURNING organisation_id`,
+      [coordinator, invite.id],
+    );
+    await database.client.query(
+      `UPDATE pairing_invites SET headscale_coordinator = $1, headscale_key_id = '2',
+           headscale_operator = TRUE WHERE id = $2`,
+      [coordinator, inviteId],
+    );
+    await database.client.query("UPDATE users SET role = 'member' WHERE id = $1", [owner.id]);
+    try {
+      await Effect.runPromise(
+        reconcileHeadscale(
+          {
+            url: coordinator,
+            key: Redacted.make("example coordinator credential"),
+            user: "workstation",
+            organisationId: result.rows[0]!.organisation_id,
+          },
+          false,
+        ).pipe(Effect.provide(databaseLayer(database.url, 2))),
+      );
+      const { rows } = await database.client.query(
+        "SELECT id, revoked_at FROM pairing_invites WHERE id IN ($1, $2)",
+        [invite.id, inviteId],
+      );
+      expect(rows.find(({ id }) => id === invite.id)?.revoked_at).toBeNull();
+      expect(rows.find(({ id }) => id === inviteId)?.revoked_at).toBeInstanceOf(Date);
+    } finally {
+      await database.client.query("UPDATE users SET role = 'admin' WHERE id = $1", [owner.id]);
+    }
   });
 
   test("fleet management sessions require a paired administrator and end on device revocation", async () => {

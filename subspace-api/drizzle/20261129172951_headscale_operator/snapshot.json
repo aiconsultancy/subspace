@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "c2fccac3-3a52-49f6-bd8a-84a3a55feeff",
+  "prevIds": [
+    "1903e6b8-326a-4b8b-9376-ea7408a648ea"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "pairing_invites",
+        "headscale_operator"
+      ],
+      "writes": [
+        "s|col|public.pairing_invites.headscale_operator",
+        "n|col|public.pairing_invites.headscale_operator",
+        "e|col|public.pairing_invites.headscale_operator"
+      ],
+      "reads": [
+        "n|tbl|public.pairing_invites",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_invites",
+        "name": "headscale_operator",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-use super::Page;
+use super::{InviteNetwork, Page};
 use gpui_kit::component::{Disableable as _, h_flex, select::Select, v_flex};
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window,
@@ -20,6 +20,10 @@ impl Render for Page {
             .min_w_0()
             .gap_4()
             .child(fields::heading("Paired devices", cx))
+            .child(fields::note(
+                &tokens,
+                "Device changes take effect immediately.",
+            ))
             .children(self.admin.then(|| Select::new(&self.people).disabled(busy)))
             .children(
                 self.loading
@@ -51,26 +55,30 @@ impl Render for Page {
 impl Page {
     fn invite_section(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let available = !self.working && !self.loading;
+        let managed = matches!(self.invite_network, InviteNetwork::Managed(_));
+        let unavailable = matches!(self.invite_network, InviteNetwork::Unavailable);
         let create = action_button(
             "create-device-invite",
             Intent::Primary,
             None,
-            if self.coordinator.is_some() {
+            if managed {
                 "Create device invite…"
             } else {
                 "Create sign-in invite…"
             },
         )
-        .disabled(!available)
+        .disabled(!available || unavailable)
         .on_click(cx.listener(|this, _, window, cx| this.create_invite(window, cx)));
         let refresh = action_button("refresh-devices", Intent::Quiet, None, "Refresh devices")
             .disabled(!available)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.message = None;
-                this.load_devices(window, cx);
+                this.load_members(window, cx);
             }));
         v_flex().gap_2()
-            .child(fields::note(tokens, if self.coordinator.is_some() {
+            .child(fields::note(tokens, if unavailable {
+                "Could not verify the Headscale coordinator. Refresh before creating an invite."
+            } else if managed {
                 "A device invite joins Headscale and pairs Subspace once. Creating a new invite replaces any pending invite for that person."
             } else {
                 "This fleet supplies Headscale enrolment keys separately. Creating a sign-in invite replaces any pending invite for that person."

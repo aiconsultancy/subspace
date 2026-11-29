@@ -23,7 +23,7 @@ import { deviceTokenIssuer, externalClockTolerance } from "./auth";
 import { type Provider } from "./config";
 import { Database } from "./db";
 import { hasConstraint } from "./fleets";
-import { type Member } from "./identity";
+import { effectiveRole, type Member, otherSignInRoleSource } from "./identity";
 import { handleDb, versionedApi } from "./middleware";
 import { sameHash } from "./one-time-tokens";
 import { issuerRefusal, pairingInvitePrefix, readPairingInvite, signsIn } from "./pairing-invites";
@@ -190,6 +190,20 @@ const redeem = (policy: PairingPolicy, payload: typeof Redemption.Type) =>
         const { invite } = locked;
         const reason = spent(invite, locked.expired);
         if (reason) return yield* unusable(reason);
+        const [row] = yield* tx
+          .select({ member: users, provider: organisations.provider })
+          .from(users)
+          .innerJoin(organisations, eq(organisations.id, users.organisationId))
+          .where(and(eq(users.organisationId, invite.organisationId), eq(users.id, invite.userId)))
+          .for("share", { of: users });
+        if (!row || row.member.agentRank || !row.member.active) return yield* unusable("member");
+        if (!policy.providers.has(row.provider)) return yield* unusable("organisation");
+        if (
+          invite.headscaleOperator &&
+          effectiveRole(row.member, otherSignInRoleSource(policy)) !== "admin"
+        ) {
+          return yield* unusable("operator role withdrawn");
+        }
         if (
           invite.headscaleKeyId &&
           invite.headscaleCoordinator &&
@@ -200,14 +214,6 @@ const redeem = (policy: PairingPolicy, payload: typeof Redemption.Type) =>
           ))
         )
           return yield* unusable("network not enrolled");
-        const [row] = yield* tx
-          .select({ member: users, provider: organisations.provider })
-          .from(users)
-          .innerJoin(organisations, eq(organisations.id, users.organisationId))
-          .where(and(eq(users.organisationId, invite.organisationId), eq(users.id, invite.userId)))
-          .for("share", { of: users });
-        if (!row || row.member.agentRank || !row.member.active) return yield* unusable("member");
-        if (!policy.providers.has(row.provider)) return yield* unusable("organisation");
         const withdrawn = yield* issuerRefusal(tx, invite, policy.entraAdminRole);
         if (withdrawn) return yield* unusable(withdrawn);
         if (

@@ -207,6 +207,7 @@ const issueAudited = (
         .set({
           headscaleKeyId: network.id,
           headscaleCoordinator: coordinator.url,
+          headscaleOperator: Boolean(coordinator.operatorUser && member.administrator),
         })
         .where(eq(pairingInvites.id, invite.id));
     return {

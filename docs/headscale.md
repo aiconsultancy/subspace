@@ -232,8 +232,9 @@ result. For a device enrolled through a separate Headscale key, remove
 its node in Headscale as well. Configure the existing operator user when
 administrators need an operator-only route as described in
 [Optional operator HTTPS gateway](#optional-operator-https-gateway).
-The Headscale role is assigned when the invite is created. Revoke the
-device to withdraw its operator route after an administrator steps down.
+The Headscale role is assigned when the invite is created. Losing the
+administrator role withdraws pending operator invites. Revoke an already
+paired device to remove its enrolled operator route after the role changes.
 
 ### Coordinator QR code
 
