@@ -1,7 +1,9 @@
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { Effect, Redacted } from "effect";
 import { lockOrganisation } from "./agent-credentials";
 import { Database } from "./db";
+import { effectiveRole, otherSignInRoleSource } from "./identity";
+import { issuerRefusal, signsIn } from "./pairing-invites";
 import { problem } from "./problems";
 import { agentCredentials, pairingInvites, users } from "./schema";
 
@@ -113,7 +115,13 @@ async function expireNetworkInvite(config: Coordinator, keyId: string) {
  * including cascades from other devices and invites withdrawn or left unredeemed. Retry if the
  * coordinator is down. IDs are used only on the coordinator that created them.
  */
-export function reconcileHeadscale(config: Coordinator | null, useEntraRole: boolean) {
+export function reconcileHeadscale(
+  config: Coordinator | null,
+  policy: {
+    readonly entraAdminRole: string | null;
+    readonly workosSignInDisabled: boolean;
+  },
+) {
   // Continue past failures and wrap at the end so a full batch is retried
   // without preventing newer revocations from reaching the coordinator.
   let after: string | undefined;
@@ -127,10 +135,10 @@ export function reconcileHeadscale(config: Coordinator | null, useEntraRole: boo
         yield* lockOrganisation(tx, config.organisationId);
         const candidates = yield* tx
           .select({
-            id: pairingInvites.id,
-            keyId: pairingInvites.headscaleKeyId,
-            redeemedAt: pairingInvites.redeemedAt,
-            revokedAt: pairingInvites.revokedAt,
+            invite: pairingInvites,
+            member: users,
+            deviceRevoked: sql<boolean>`${agentCredentials.revokedAt} IS NOT NULL`,
+            expired: sql<boolean>`${pairingInvites.expiresAt} <= clock_timestamp()`,
           })
           .from(pairingInvites)
           .innerJoin(
@@ -151,41 +159,52 @@ export function reconcileHeadscale(config: Coordinator | null, useEntraRole: boo
               or(
                 isNotNull(agentCredentials.revokedAt),
                 isNotNull(pairingInvites.revokedAt),
-                and(
-                  isNull(pairingInvites.redeemedAt),
-                  or(
-                    lte(pairingInvites.expiresAt, sql`clock_timestamp()`),
-                    and(
-                      eq(pairingInvites.headscaleOperator, true),
-                      or(
-                        ne(users.role, "admin"),
-                        eq(users.active, false),
-                        useEntraRole ? eq(users.tokenRole, "member") : undefined,
-                      ),
-                    ),
-                  ),
-                ),
+                isNull(pairingInvites.redeemedAt),
               ),
             ),
           )
           .orderBy(asc(pairingInvites.id))
           .limit(limit);
-        const withdraw = candidates
-          .filter((invite) => !invite.redeemedAt && !invite.revokedAt)
-          .map((invite) => invite.id);
-        if (withdraw.length)
+        const withdrawals: string[] = [];
+        const removals: { id: string; keyId: string }[] = [];
+        const roleSource = otherSignInRoleSource(policy);
+        for (const { invite, member, deviceRevoked, expired } of candidates) {
+          const keyId = invite.headscaleKeyId;
+          if (!keyId) continue;
+          if (invite.revokedAt || deviceRevoked) {
+            removals.push({ id: invite.id, keyId });
+            continue;
+          }
+          if (invite.redeemedAt) continue;
+          const withdrawn =
+            expired ||
+            !member.active ||
+            member.agentRank !== null ||
+            (invite.headscaleOperator && effectiveRole(member, roleSource) !== "admin") ||
+            (yield* issuerRefusal(tx, invite, policy.entraAdminRole)) ||
+            (invite.createdById !== null &&
+              invite.createdById !== invite.userId &&
+              (yield* signsIn(tx, member, policy.workosSignInDisabled)));
+          if (withdrawn) {
+            withdrawals.push(invite.id);
+            removals.push({ id: invite.id, keyId });
+          }
+        }
+        if (withdrawals.length)
           yield* tx
             .update(pairingInvites)
             .set({ revokedAt: new Date() })
-            .where(inArray(pairingInvites.id, withdraw));
-        return candidates;
+            .where(inArray(pairingInvites.id, withdrawals));
+        return {
+          after: candidates.length === limit ? candidates.at(-1)?.invite.id : undefined,
+          removals,
+        };
       }),
     );
-    after = invites.length === limit ? invites.at(-1)?.id : undefined;
-    for (const row of invites) {
-      if (!row.keyId) continue;
+    after = invites.after;
+    for (const row of invites.removals) {
       const removed = yield* Effect.tryPromise({
-        try: () => expireNetworkInvite(config, row.keyId!),
+        try: () => expireNetworkInvite(config, row.keyId),
         catch: unavailable,
       }).pipe(
         Effect.as(true),

@@ -393,6 +393,13 @@ const lifetimes = `The invite begins ${pairingInvitePrefix} and expires after ex
 /** Pairing invites issued through the API, on the main listener only. */
 export const inviteGroup = HttpApiGroup.make("invites")
   .add(
+    HttpApiEndpoint.get("pairingInviteOptions", "/me/pairing", {
+      success: Schema.Struct({ headscaleCoordinator: Schema.optional(Schema.String) }),
+      error: endpointErrors,
+    }).annotate(
+      OpenApi.Description,
+      "Managed device enrolment options for the signed-in organisation.",
+    ),
     HttpApiEndpoint.post("issuePairingInvite", "/pairing/invites", {
       payload: NewPairingInvite,
       success: issued,
@@ -434,6 +441,13 @@ export const inviteHandlers =
   (policy: InvitePolicy) =>
   (handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof inviteGroup>) =>
     handlers
+      .handle("pairingInviteOptions", () =>
+        Effect.map(CurrentMember, (caller) =>
+          policy.headscale?.organisationId === caller.organisationId && !caller.agentRank
+            ? { headscaleCoordinator: policy.headscale.url }
+            : {},
+        ),
+      )
       .handle("issuePairingInvite", ({ payload }) =>
         handleDb(
           Effect.flatMap(CurrentMember, (caller) => issuePairingInvite(caller, payload, policy)),

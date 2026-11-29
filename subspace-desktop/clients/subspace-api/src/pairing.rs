@@ -85,8 +85,12 @@ struct DeviceList {
 impl Client {
     pub fn headscale_coordinator(&self) -> Result<Option<String>, Error> {
         self.pairing_available()?;
-        let capabilities: PairingCapabilities = self.get(&["pairing"], &[])?;
-        Ok(capabilities.headscale_coordinator)
+        match self.get::<PairingCapabilities>(&["me", "pairing"], &[]) {
+            Ok(capabilities) => Ok(capabilities.headscale_coordinator),
+            // Older pairing APIs issue sign-in invites without enrolling a device in Headscale.
+            Err(Error::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Lists the caller's devices, or an existing member's devices as an administrator.

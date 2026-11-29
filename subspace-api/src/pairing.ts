@@ -95,7 +95,6 @@ const PairingCapabilities = Schema.Struct({
   inviteVersion: Schema.Literal("spair1"),
   redeemPath: Schema.Literal(redeemPath),
   deviceToken: Schema.NullOr(DeviceTokenProfile),
-  headscaleCoordinator: Schema.optional(Schema.String),
 }).annotate({ identifier: "PairingCapabilities" });
 
 const maxInviteLength = 256;
@@ -356,7 +355,6 @@ export const pairingHandlers =
           inviteVersion: "spair1" as const,
           redeemPath,
           deviceToken: policy.audience ? deviceTokenProfile(policy.audience) : null,
-          ...(policy.headscale ? { headscaleCoordinator: policy.headscale.url } : {}),
         }),
       )
       .handle("redeemPairingInvite", ({ payload }) =>

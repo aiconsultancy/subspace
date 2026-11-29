@@ -951,12 +951,68 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     expect((await redeem(invite, agentKey())).status).toBe(201);
   });
 
+  test("the coordinator is advertised only to signed-in members of its organisation", async () => {
+    const { key, owner } = await pairDevice();
+    const [{ organisation_id: organisationId }] = (
+      await database.client.query("SELECT organisation_id FROM users WHERE id = $1", [owner.id])
+    ).rows;
+    const outsider = await Effect.runPromise(
+      bootstrapOwner({
+        externalOrganisation: "another-example",
+        displayName: "Another Owner",
+        lifetime: 3600,
+        devices: deviceChoice({}),
+        reserved: new Set(),
+      }).pipe(Effect.provide(databaseLayer(database.url, 2))),
+    );
+    const outsiderKey = agentKey();
+    expect((await redeem(outsider.invite.token, outsiderKey)).status).toBe(201);
+    const coordinator = "https://coordinator.example.test";
+    const managed = await startApi(
+      database.url,
+      {
+        ...tenant.env,
+        AUTH_PROVIDERS: "entra,pairing",
+        DEVICE_TOKEN_AUDIENCE: deviceAudience,
+        AGENT_TOKEN_AUDIENCE: agentAudience,
+        HEADSCALE_COORDINATOR_URL: coordinator,
+        HEADSCALE_API_KEY: "an example coordinator credential of at least 24 bytes",
+        HEADSCALE_WORKSTATION_USER: "workstation",
+        HEADSCALE_ORGANISATION_ID: organisationId,
+      },
+      tenant.fetchRemote,
+    );
+    try {
+      expect(await (await managed.call("/api/v1/pairing")).json()).not.toHaveProperty(
+        "headscaleCoordinator",
+      );
+      const path = "/api/v1/me/pairing";
+      expect((await managed.call(path)).status).toBe(401);
+      const own = await managed.call(path, await deviceToken(key, deviceAudience));
+      expect(await own.json()).toEqual({ headscaleCoordinator: coordinator });
+      const outside = await managed.call(path, await deviceToken(outsiderKey, deviceAudience));
+      expect(await outside.json()).toEqual({});
+    } finally {
+      await managed.close();
+    }
+  });
+
   test("Headscale cleanup claims expired and withdrawn invites without touching redeemed devices", async () => {
     const { key, owner, invite } = await pairDevice();
     const path = "/api/v1/me/pairing/invites";
     const response = await api.call(path, await deviceToken(key, deviceAudience), "POST", {});
     expect(response.status).toBe(201);
     const { inviteId } = (await response.json()) as { inviteId: string };
+    const another = await api.call(
+      "/api/v1/pairing/invites",
+      await deviceToken(key, deviceAudience),
+      "POST",
+      {
+        displayName: "Fictional Invite Recipient",
+      },
+    );
+    expect(another.status).toBe(201);
+    const { inviteId: anotherId } = (await another.json()) as { inviteId: string };
     const coordinator = "https://127.0.0.1:9";
     const result = await database.client.query<{ organisation_id: string }>(
       `UPDATE pairing_invites SET headscale_coordinator = $1, headscale_key_id = '1',
@@ -969,6 +1025,10 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
            headscale_operator = TRUE WHERE id = $2`,
       [coordinator, inviteId],
     );
+    await database.client.query(
+      "UPDATE pairing_invites SET headscale_coordinator = $1, headscale_key_id = '3' WHERE id = $2",
+      [coordinator, anotherId],
+    );
     await database.client.query("UPDATE users SET role = 'member' WHERE id = $1", [owner.id]);
     try {
       await Effect.runPromise(
@@ -979,15 +1039,16 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
             user: "workstation",
             organisationId: result.rows[0]!.organisation_id,
           },
-          false,
+          { entraAdminRole: null, workosSignInDisabled: false },
         ).pipe(Effect.provide(databaseLayer(database.url, 2))),
       );
       const { rows } = await database.client.query(
-        "SELECT id, revoked_at FROM pairing_invites WHERE id IN ($1, $2)",
-        [invite.id, inviteId],
+        "SELECT id, revoked_at FROM pairing_invites WHERE id IN ($1, $2, $3)",
+        [invite.id, inviteId, anotherId],
       );
       expect(rows.find(({ id }) => id === invite.id)?.revoked_at).toBeNull();
       expect(rows.find(({ id }) => id === inviteId)?.revoked_at).toBeInstanceOf(Date);
+      expect(rows.find(({ id }) => id === anotherId)?.revoked_at).toBeInstanceOf(Date);
     } finally {
       await database.client.query("UPDATE users SET role = 'admin' WHERE id = $1", [owner.id]);
     }

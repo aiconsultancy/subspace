@@ -209,7 +209,8 @@ host for the organisation that owns the coordinator.
 
 Use [Headscale's API key tooling](https://headscale.net/stable/ref/api/) on
 the coordinator. Keep the key off workstations. This API configuration
-manages one coordinator for one organisation. The API must be able to reach
+manages one coordinator for one organisation. Desktop learns the managed
+coordinator after signing in to that organisation. The API must be able to reach
 the coordinator over HTTPS. Enrol a first owner with the deployment's
 bootstrap procedure. Use its paired profile to issue enrolment files.
 

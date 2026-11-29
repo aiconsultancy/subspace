@@ -838,7 +838,10 @@ export function routes(
   const ircHook = ircAuthenticateLayer(options.irc).pipe(HttpRouter.provideRequest(resources));
   const headscaleCleanup = options.headscale
     ? Layer.effectDiscard(
-        reconcileHeadscale(options.headscale, (options.entra?.adminRole ?? null) !== null).pipe(
+        reconcileHeadscale(options.headscale, {
+          entraAdminRole: options.entra?.adminRole ?? null,
+          workosSignInDisabled,
+        }).pipe(
           Effect.catch(() => Effect.logWarning("Headscale device cleanup could not complete.")),
           Effect.repeat(Schedule.spaced("20 seconds")),
           Effect.forkScoped,
