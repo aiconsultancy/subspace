@@ -111,8 +111,10 @@ fn issue(identifier: &str, project: &str, ship: Option<&str>) -> Value {
 fn polls_report_merges_and_each_deployment_transition_in_order() {
     let server = Mock::new(github);
     let config = Config {
-        github: GitHub {
-            token: Some(Secret::new("fixture-token")),
+        github: {
+            let mut github = GitHub::default();
+            github.token = Some(Secret::new("fixture-token"));
+            github
         },
         ..Default::default()
     };

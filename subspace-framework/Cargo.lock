@@ -8554,7 +8554,9 @@ dependencies = [
 name = "subspace-client-github"
 version = "0.12.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
+ "libc",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -8563,6 +8565,7 @@ dependencies = [
  "subspace-core",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

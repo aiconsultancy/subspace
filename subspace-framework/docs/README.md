@@ -94,6 +94,8 @@ If you want to build a Space or know what the Framework offers one, read
 - [A start-up failure people can see](changes/startup-failure-window/README.md):
   `shell::report_startup_failure`, the window an app shows when its own
   start-up checks fail.
+- [Web Space installs from large repositories](changes/web-large-repo-install/README.md):
+  the download cap and the pinned sparse checkout.
 - [WorkOS sign-in quality gate](changes/workos-sign-in-quality/README.md):
   the Framework refactor that restores the gate after device authorisation.
 - [Agent identity components](changes/agent-identity-components/README.md):

@@ -17,6 +17,7 @@ use crate::{
 };
 mod acp;
 mod board_files;
+mod github;
 mod mcp;
 mod notice;
 mod parser;
@@ -24,6 +25,7 @@ pub mod web_boards;
 
 pub use acp::{AcpAgent, AcpConfig};
 pub use board_files::board_file;
+pub use github::{DEFAULT_PACKAGE_DOWNLOAD_LIMIT_MIB, GitHub, MAX_PACKAGE_DOWNLOAD_LIMIT_MIB};
 pub use mcp::{McpFieldError, McpSettings};
 pub use notice::{Notice, NoticeKind};
 
@@ -115,11 +117,6 @@ pub struct WebConfig {
 pub struct WebSearchConfig {
     pub provider: Option<String>,
     pub endpoint: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct GitHub {
-    pub token: Option<Secret>,
 }
 
 impl Config {
@@ -289,6 +286,8 @@ fn show(value: &Value) -> String {
     value.to_string().chars().take(MAX_NOTICE_CHARS).collect()
 }
 
+#[cfg(test)]
+mod package_download_tests;
 #[cfg(test)]
 mod tests {
     use std::path::Path;

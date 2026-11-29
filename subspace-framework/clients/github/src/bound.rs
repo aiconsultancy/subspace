@@ -18,12 +18,14 @@ pub use packages::{
 };
 
 /// A verified principal and one in-memory credential. Never serialized or Debug.
+#[derive(Clone)]
 pub struct BoundRead {
     pub(super) credential: Credential,
     credentials: Arc<Credentials>,
     endpoint: String,
     account: String,
     account_id: String,
+    package_download_limit_mib: u64,
 }
 
 impl BoundRead {
@@ -36,6 +38,7 @@ impl BoundRead {
             endpoint: client.api_url.clone(),
             account: login.to_owned(),
             account_id: String::new(),
+            package_download_limit_mib: subspace_core::config::DEFAULT_PACKAGE_DOWNLOAD_LIMIT_MIB,
         };
         let data = bound.graphql(BOUND_VIEWER_QUERY, json!({}))?;
         let actual = data["viewer"]["login"]

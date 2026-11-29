@@ -97,7 +97,7 @@ fn weather_form_validates_downloads_stages_and_confirms_only_selected_board(
             manager.update(cx, |manager, cx| manager.begin(cx)),
         )
     });
-    let pending = super::prepare(
+    let pending = prepare(
         preparation,
         &root.path().join("store"),
         client,
@@ -170,7 +170,7 @@ fn remote_source_failure_reaches_manager_without_replacing_installed_files(
     let client = cx.update(|cx| {
         Client::new(cx.global::<Services>().credentials.clone()).with_api_url(&server.url)
     });
-    let error = super::prepare(preparation, &store, client, Some(LOGIN.into()), 0)
+    let error = prepare(preparation, &store, client, Some(LOGIN.into()), 0)
         .err()
         .unwrap();
     assert!(
@@ -212,7 +212,7 @@ fn repository_board_errors_identify_the_selected_directory_without_leaking_conte
                 Client::new(cx.global::<Services>().credentials.clone()).with_api_url(&server.url),
             )
         });
-        let error = super::prepare(
+        let error = prepare(
             preparation,
             &root.path().join("store"),
             client,
@@ -240,6 +240,27 @@ fn repository_board_errors_identify_the_selected_directory_without_leaking_conte
 }
 
 type InvalidBoard = (Vec<(&'static str, &'static [u8])>, &'static str);
+
+fn prepare(
+    preparation: super::Preparation,
+    store: &std::path::Path,
+    client: Client,
+    account: Option<String>,
+    ticket: u64,
+) -> Result<super::Pending, String> {
+    crate::install::git_test_support::without_git(|| {
+        super::prepare(
+            preparation,
+            store,
+            super::PreparationAccess {
+                client,
+                account,
+                ticket,
+                limit_mib: Config::default().github.package_download_limit_mib,
+            },
+        )
+    })
+}
 
 fn invalid_boards() -> Vec<InvalidBoard> {
     vec![

@@ -11,11 +11,12 @@ pub(super) fn prepare(
     request: ImportRequest,
     store: &Path,
     bound: Option<&BoundRead>,
+    limit: super::limit::DownloadLimit,
 ) -> Result<PreparedImport, String> {
     let owned = private_stage(store)?;
     let destination = owned.path().join("app");
     std::fs::create_dir(&destination).map_err(|_| "Cannot create app staging folder.")?;
-    let (root, metadata) = populate(request, &destination, bound)?;
+    let (root, metadata) = populate(request, &destination, bound, limit)?;
     let summary = validate(&root)?;
     readonly(&root)?;
     Ok(PreparedImport {
@@ -40,14 +41,16 @@ fn populate(
     request: ImportRequest,
     destination: &Path,
     bound: Option<&BoundRead>,
+    limit: super::limit::DownloadLimit,
 ) -> Result<(PathBuf, ManagedSource), String> {
     match request {
         ImportRequest::Folder { path } => folder(&path, destination),
-        ImportRequest::Zip { path } => local_zip(&path, destination),
+        ImportRequest::Zip { path } => local_zip(&path, destination, limit),
         request => github::populate(
             request,
             destination,
             bound.ok_or("Sign in to GitHub with an eligible organization account.")?,
+            limit,
         ),
     }
 }
@@ -70,9 +73,13 @@ fn folder(path: &Path, destination: &Path) -> Result<(PathBuf, ManagedSource), S
     ))
 }
 
-fn local_zip(path: &Path, destination: &Path) -> Result<(PathBuf, ManagedSource), String> {
-    let bytes = files::read_zip(path)?;
-    archive::extract(&bytes, destination)?;
+fn local_zip(
+    path: &Path,
+    destination: &Path,
+    limit: super::limit::DownloadLimit,
+) -> Result<(PathBuf, ManagedSource), String> {
+    let bytes = files::read_zip(path, limit)?;
+    archive::extract_with_limit(&bytes, destination, limit)?;
     let root = package_root(destination)?;
     let content = files::fingerprint(&root)?;
     let original = path

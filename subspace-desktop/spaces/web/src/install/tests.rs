@@ -4,6 +4,7 @@ use std::{io::Write, path::Path};
 use super::{ImportRequest, prepare};
 
 mod github;
+mod limits;
 
 fn board(root: &Path) {
     std::fs::create_dir_all(root).unwrap();
@@ -18,8 +19,12 @@ fn board(root: &Path) {
 fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, body) in entries {
-        zip.start_file(*name, zip::write::SimpleFileOptions::default())
-            .unwrap();
+        zip.start_file(
+            *name,
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
         zip.write_all(body).unwrap();
     }
     zip.finish().unwrap().into_inner()

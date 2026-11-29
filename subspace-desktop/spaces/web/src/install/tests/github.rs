@@ -110,16 +110,15 @@ fn repository(reference: RepositoryRef) -> ManagedSource {
 }
 
 #[test]
-fn branch_checks_only_offer_and_prepare_pins_commit_without_installing_siblings() {
+fn branch_checks_only_offer_and_root_zip_preparation_pins_commit() {
     let downloaded = Arc::new(AtomicUsize::new(0));
     let seen = downloaded.clone();
     let archive = super::archive(&[
-        ("repo/apps/board/index.html", b"<p>test</p>"),
+        ("repo/index.html", b"<p>test</p>"),
         (
-            "repo/apps/board/subspace-board.json",
+            "repo/subspace-board.json",
             br#"{"name":"Test","version":"2"}"#,
         ),
-        ("repo/private-sibling.txt", b"not installed"),
     ]);
     let bound = binding(Arc::new(move |line, _| {
         if line.contains("/zipball/") {
@@ -133,9 +132,11 @@ fn branch_checks_only_offer_and_prepare_pins_commit_without_installing_siblings(
         });
         (200, serde_json::to_vec(&body).unwrap())
     }));
-    let offer = check_update(&repository(RepositoryRef::Branch("trunk".into())), &bound)
-        .unwrap()
-        .unwrap();
+    let mut source = repository(RepositoryRef::Branch("trunk".into()));
+    if let ManagedSource::Repository { board_path, .. } = &mut source {
+        board_path.clear();
+    }
+    let offer = check_update(&source, &bound).unwrap().unwrap();
     assert_eq!(downloaded.load(Ordering::SeqCst), 0);
     assert_eq!(offer.installed(), "a".repeat(40));
     assert_eq!(offer.available(), "b".repeat(40));
@@ -148,7 +149,7 @@ fn branch_checks_only_offer_and_prepare_pins_commit_without_installing_siblings(
         panic!("folder");
     };
     assert!(root.join("index.html").exists());
-    assert!(!root.join("private-sibling.txt").exists());
+    assert!(!root.join(".git").exists());
     assert_eq!(
         std::fs::read_dir(root.parent().unwrap()).unwrap().count(),
         1
@@ -181,4 +182,36 @@ fn pinned_tags_and_commits_never_become_branch_updates() {
                 .is_none()
         );
     }
+}
+
+#[test]
+fn explicit_limit_reaches_bound_repository_downloads() {
+    let bound = binding(Arc::new(move |line, _| {
+        if line.contains("/zipball/") {
+            return (200, vec![0; 1024 * 1024 + 1]);
+        }
+        let body = authorized(line).unwrap_or_else(|| {
+            assert!(line.contains("/commits/"));
+            json!({"sha":"b".repeat(40)})
+        });
+        (200, serde_json::to_vec(&body).unwrap())
+    }));
+    let store = tempfile::tempdir().unwrap();
+    let error = super::super::prepare_with_limit(
+        super::super::ImportRequest::Repository {
+            repository: "acme/board".into(),
+            reference: RepositoryRef::DefaultBranch,
+            board_path: String::new(),
+        },
+        store.path(),
+        Some(&bound),
+        1,
+    )
+    .err()
+    .unwrap();
+    assert!(
+        error.contains("1 MiB") && error.contains("github.packageDownloadLimitMiB"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_dir(store.path()).unwrap().count(), 0);
 }

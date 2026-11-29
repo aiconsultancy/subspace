@@ -127,7 +127,7 @@ fn organization_repository_and_release_discovery_stay_bound_to_one_credential() 
     );
 }
 
-fn discovery_reply(line: &str) -> serde_json::Value {
+pub(super) fn discovery_reply(line: &str) -> serde_json::Value {
     let path = line
         .split_whitespace()
         .nth(1)

@@ -7,6 +7,7 @@ use crate::features;
 
 mod acp;
 mod application;
+mod github;
 mod mcp;
 mod web;
 mod web_boards;
@@ -66,8 +67,7 @@ impl Parser<'_> {
         config.board_order = self.board_order(root.get("boardOrder"));
         config.auto_refresh = self.auto_refresh(root.get("autoRefresh"));
 
-        let github = self.section(&root, "github");
-        config.github.token = self.token(github, "github");
+        config.github = github::parse(self, &root);
         config.repos = self.tracked_repos(root.get("repos"));
         config.boards = self.boards(root.get("boards"));
         config.features = self.features(root.get("features"));

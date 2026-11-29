@@ -10,7 +10,6 @@ use super::{
     paths::{self, Names},
 };
 
-pub(super) const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 pub(super) const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 pub(super) const MAX_ENTRIES: usize = 10_000;
 const MAX_EXPANDED_BYTES: u64 = 256 * 1024 * 1024;
@@ -99,21 +98,16 @@ fn same_file(before: &Metadata, after: &Metadata) -> bool {
         && before.modified().ok() == after.modified().ok()
 }
 
-pub(super) fn read_zip(path: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn read_zip(path: &Path, limit: super::limit::DownloadLimit) -> Result<Vec<u8>, String> {
+    let file = regular(path)?;
+    let size = file.metadata().map_err(|_| "Cannot inspect ZIP.")?.len();
+    limit.check(size)?;
     let mut bytes = Vec::new();
-    regular(path)?
-        .take(MAX_ARCHIVE_BYTES + 1)
+    file.take(limit.bytes() + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "Cannot read ZIP.")?;
-    check_zip_size(bytes.len() as u64)?;
+    limit.check(bytes.len() as u64)?;
     Ok(bytes)
-}
-
-fn check_zip_size(size: u64) -> Result<(), String> {
-    if size > MAX_ARCHIVE_BYTES {
-        return Err("ZIP exceeds 64 MiB.".into());
-    }
-    Ok(())
 }
 
 pub(super) fn copy(source: &Path, destination: &Path) -> Result<(), String> {
