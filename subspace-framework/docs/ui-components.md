@@ -258,6 +258,7 @@ must exist.
 | `prefs` | No visual component: stored choices and caches. |
 | `refresh` | No visual component: automatic refresh timing. |
 | `retained` | No visual component: retained-content permits. |
+| `reveal_focus` | A layout-only helper that scrolls an existing control into view when it gains focus. |
 | `search_adapter` | No visual component: full-text search helpers. |
 | `settings` | No visual component: settings descriptors; the shell draws them, see `shell::settings_dialog`. |
 | `subspace-chat` | A host crate boards cannot depend on; see the shell surface `shell::chat_panel`. |
