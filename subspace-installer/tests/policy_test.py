@@ -1495,6 +1495,22 @@ class AgentDispatchTests(unittest.TestCase):
             self.assertIsNone(block["assignmentRequests"])
             self.assertTrue(block["enabled"])
 
+    def test_ship_requests_and_fleet_audit_are_configured_together_for_local_irc(self):
+        self.enable()
+        self.config["irc"] = {"mode": "local", "allowedAccounts": ["operator"],
+                              "compose": {"operator": "ircop", "ref": "0" * 40}}
+        self.secrets["ircOperatorPassword"] = "fixture-operator-password"
+        cfg = validate(self.config, self.secrets)
+        rear, captain = cfg["members"]
+        with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
+            block, _ = runtime.agent_dispatch_settings(cfg)
+        registration = runtime.irc_officer(
+            cfg, rear, {"id": rear["id"], "account": rear["account"], "backend": {"directory": "/workspace"}},
+        )
+        self.assertEqual(block["messaging"]["registration"], registration["id"])
+        self.assertEqual(block["assignmentRequests"]["shipChannels"], {captain["account"]: captain["channel"]})
+        self.assertEqual(registration["audit"], {"channel": "#example-fleet-audit"})
+
     def test_hosted_dispatch_uses_the_existing_rear_admiral_signing_socket(self):
         self.config["api"]["enrolment"] = True
         self.config["agentDispatch"] = {"enabled": True, "readyOffers": False}
