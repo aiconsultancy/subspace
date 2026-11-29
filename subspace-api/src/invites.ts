@@ -73,6 +73,7 @@ const NewPairingInvite = Schema.Union([
     displayName: Line(120),
     email: Schema.optional(Schema.NullOr(Email)),
     role: Schema.optional(Schema.Literals(["admin", "member"])),
+    requestId: Schema.optional(Uuid),
     expiresInSeconds: Schema.optional(Lifetime),
     headscaleCoordinator: Schema.optional(Schema.String),
   }),
@@ -167,7 +168,7 @@ const inviteeOf = (
 const issueAudited = (
   tx: Db,
   caller: ConfirmedCaller,
-  member: { id: string; created: boolean; administrator: boolean },
+  member: { id: string; created: boolean; administrator: boolean; requestId?: string },
   lifetime: number | undefined,
   coordinator: Coordinator | null,
 ) =>
@@ -175,6 +176,7 @@ const issueAudited = (
     const { invite, token, revokedInvites } = yield* issueInvite(tx, {
       organisationId: caller.organisationId,
       userId: member.id,
+      id: member.requestId,
       lifetime: lifetime ?? defaultInviteLifetime,
       createdById: caller.id,
       createdByCredentialId: caller.keyCredential?.id ?? null,
@@ -230,6 +232,23 @@ const inviteCoordinator = (policy: InvitePolicy, caller: Caller, requested: stri
     : Effect.fail(problem(404, "Managed Headscale enrolment is unavailable."));
 };
 
+const checkMemberInviteRequest = (tx: Db, caller: Caller, requestId: string) =>
+  Effect.gen(function* () {
+    const [previous] = yield* tx
+      .select({ id: pairingInvites.id })
+      .from(pairingInvites)
+      .where(
+        and(
+          eq(pairingInvites.organisationId, caller.organisationId),
+          eq(pairingInvites.id, requestId),
+        ),
+      );
+    if (previous)
+      return yield* Effect.fail(
+        problem(409, "A new member was already created by this invite request."),
+      );
+  });
+
 /**
  * An administrator issues a pairing invite (see `inviteeOf`), in one transaction under the
  * organisation's lock, in which their role and the device that signed the request are checked
@@ -249,6 +268,8 @@ const issuePairingInvite = (
         yield* lockOrganisation(tx, caller.organisationId);
         const confirmed = yield* confirmCaller(tx, caller);
         yield* adminOnly(confirmed);
+        const requestId = "requestId" in payload ? payload.requestId : undefined;
+        if (requestId) yield* checkMemberInviteRequest(tx, confirmed, requestId);
         const invitee = yield* inviteeOf(tx, confirmed, payload, policy);
         return yield* issueAudited(
           tx,
@@ -256,6 +277,7 @@ const issuePairingInvite = (
           {
             id: invitee.member.id,
             created: invitee.created,
+            requestId,
             administrator: effectiveRole(invitee.member, otherSignInRoleSource(policy)) === "admin",
           },
           payload.expiresInSeconds,
@@ -394,7 +416,10 @@ const lifetimes = `The invite begins ${pairingInvitePrefix} and expires after ex
 export const inviteGroup = HttpApiGroup.make("invites")
   .add(
     HttpApiEndpoint.get("pairingInviteOptions", "/me/pairing", {
-      success: Schema.Struct({ headscaleCoordinator: Schema.optional(Schema.String) }),
+      success: Schema.Struct({
+        headscaleCoordinator: Schema.optional(Schema.String),
+        memberInviteRequests: Schema.optional(Schema.Literal(true)),
+      }),
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
@@ -406,7 +431,7 @@ export const inviteGroup = HttpApiGroup.make("invites")
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
-      `An organisation administrator issues a single-use pairing invite for a new person named by displayName (with an optional email and role, member by default), who is created and signs in only with paired devices until they link a provider account, or for an active person named by memberId who has no other way to sign in: no provider account and no device that was never revoked (201). ${lifetimes} 404 when this API does not pair devices or the member is not a person of the organisation; 409 for a deactivated member, and for a person who signs in, who pairs another device from /me/pairing/invites. Unlike redemption's, only two of these problems carry a type: ${problemTypes.pairingUnavailable} (404) when this API does not pair devices, and ${problemTypes.memberSignsIn} (409) for a person who signs in. The others, including 400 for a malformed body, are about:blank.`,
+      `An organisation administrator issues a single-use pairing invite for a new person named by displayName (with an optional email and role, member by default), who is created and signs in only with paired devices until they link a provider account, or for an active person named by memberId who has no other way to sign in: no provider account and no device that was never revoked (201). Set requestId to a fresh UUID for a new person and reuse it on retry. A repeat of a committed request returns 409 without creating another person or revealing the earlier invite. ${lifetimes} 404 when this API does not pair devices or the member is not a person of the organisation; 409 also covers a deactivated member or a person who signs in and can pair another device from /me/pairing/invites. Unlike redemption's, only two of these problems carry a type: ${problemTypes.pairingUnavailable} (404) when this API does not pair devices, and ${problemTypes.memberSignsIn} (409) for a person who signs in. The others, including 400 for a malformed body, are about:blank.`,
     ),
     HttpApiEndpoint.post("issueOwnPairingInvite", "/me/pairing/invites", {
       payload: NewOwnPairingInvite,
@@ -442,11 +467,14 @@ export const inviteHandlers =
   (handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof inviteGroup>) =>
     handlers
       .handle("pairingInviteOptions", () =>
-        Effect.map(CurrentMember, (caller) =>
-          policy.headscale?.organisationId === caller.organisationId && !caller.agentRank
+        Effect.map(CurrentMember, (caller) => ({
+          ...(policy.headscale?.organisationId === caller.organisationId && !caller.agentRank
             ? { headscaleCoordinator: policy.headscale.url }
-            : {},
-        ),
+            : {}),
+          ...(policy.audience && caller.role === "admin" && !caller.agentRank
+            ? { memberInviteRequests: true as const }
+            : {}),
+        })),
       )
       .handle("issuePairingInvite", ({ payload }) =>
         handleDb(

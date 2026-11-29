@@ -111,6 +111,7 @@ export const issueInvite = (
     createdById?: string | null;
     createdByCredentialId?: string | null;
     issuerAuthority?: IssuerAuthority | null;
+    id?: string;
     now?: Date;
   },
 ) =>
@@ -130,7 +131,7 @@ export const issueInvite = (
         ),
       )
       .returning({ id: pairingInvites.id });
-    const id = randomUUID();
+    const id = values.id ?? randomUUID();
     const { token, hash } = mintPairingInvite(id);
     const [invite] = yield* tx
       .insert(pairingInvites)

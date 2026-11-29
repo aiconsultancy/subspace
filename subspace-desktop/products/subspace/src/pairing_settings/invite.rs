@@ -8,11 +8,16 @@ use uuid::Uuid;
 
 pub(super) enum Recipient {
     Device(Option<Uuid>),
-    NewMember { name: String, email: Option<String> },
+    NewMember {
+        request: Uuid,
+        name: String,
+        email: Option<String>,
+    },
 }
 
 enum SaveFailure {
     Retry(String),
+    Uncertain,
     CheckMembers(&'static str),
 }
 
@@ -26,6 +31,9 @@ impl SaveFailure {
     fn message(self) -> String {
         match self {
             Self::Retry(message) => message,
+            Self::Uncertain => {
+                "Could not confirm the invite. Save again to retry this request.".into()
+            }
             Self::CheckMembers(message) => message.into(),
         }
     }
@@ -44,7 +52,7 @@ impl Page {
     ) {
         if self.working
             || self.loading
-            || (matches!(target, Recipient::NewMember { .. }) && !self.admin)
+            || (matches!(target, Recipient::NewMember { .. }) && !self.member_invites)
         {
             return;
         }
@@ -56,9 +64,6 @@ impl Page {
         };
         self.message = None;
         self.working = true;
-        if new_member && let Some(draft) = &self.new_member {
-            draft.set_disabled(true, cx);
-        }
         let name = if coordinator.is_some() {
             "subspace-enrolment.json"
         } else {
@@ -93,12 +98,13 @@ impl Page {
     ) {
         self.working = false;
         let check_members = matches!(&result, Some(Ok(_) | Err(SaveFailure::CheckMembers(_))));
+        let uncertain = matches!(&result, Some(Err(SaveFailure::Uncertain)));
         self.message = result.map(|result| result.unwrap_or_else(SaveFailure::message));
         if new_member && check_members {
             self.new_member = None;
             self.load_members(window, cx);
-        } else if new_member && let Some(draft) = &self.new_member {
-            draft.set_disabled(false, cx);
+        } else if uncertain && let Some(draft) = &mut self.new_member {
+            draft.uncertain = true;
         }
         cx.notify();
     }
@@ -147,18 +153,21 @@ fn issue_invite(
             Some(coordinator) => api.issue_headscale_invite(*member, coordinator),
             None => api.issue_device_invite(*member),
         },
-        Recipient::NewMember { name, email } => {
-            api.issue_member_invite(name, email.as_deref(), coordinator)
-        }
+        Recipient::NewMember {
+            request,
+            name,
+            email,
+        } => api.issue_member_invite(*request, name, email.as_deref(), coordinator),
     }
     .map_err(|error| match (error, target) {
         (Error::UnexpectedStatus(400), Recipient::NewMember { .. }) => {
             "Enter a valid display name and optional email address.".into()
         }
+        (Error::UnexpectedStatus(409), Recipient::NewMember { .. }) => SaveFailure::CheckMembers(
+            "The member was already added. Create a recovery invite for that member.",
+        ),
         (error, Recipient::NewMember { .. }) if creation_may_have_succeeded(error) => {
-            SaveFailure::CheckMembers(
-                "Could not confirm the invite. Check the member list before trying again.",
-            )
+            SaveFailure::Uncertain
         }
         (Error::UnexpectedStatus(409), Recipient::Device(Some(_))) => {
             "This member can already sign in. They can create an invite for their next device."

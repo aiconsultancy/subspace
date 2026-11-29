@@ -38,6 +38,7 @@ impl SelectItem for Member {
 struct Page {
     people: Entity<SelectState<SearchableVec<Member>>>,
     admin: bool,
+    member_invites: bool,
     new_member: Option<member_invite::Draft>,
     invite_network: InviteNetwork,
     selected: Option<Uuid>,
@@ -74,6 +75,7 @@ impl Page {
         let mut page = Self {
             people,
             admin: false,
+            member_invites: false,
             new_member: None,
             invite_network: InviteNetwork::Unavailable,
             selected: None,
@@ -98,7 +100,11 @@ impl Page {
                     let api = Client::new()?;
                     let me = api.me()?;
                     let people = me.is_admin.then(|| member_choices(&api, &me.user_id));
-                    let invite_network = match api.headscale_coordinator() {
+                    let options = api.pairing_invite_options();
+                    let member_invites = options
+                        .as_ref()
+                        .is_ok_and(|opts| opts.member_invite_requests);
+                    let invite_network = match options.map(|opts| opts.headscale_coordinator) {
                         Ok(Some(origin))
                             if crate::enrolment::coordinator().as_ref() == Some(&origin) =>
                         {
@@ -107,27 +113,29 @@ impl Page {
                         Ok(None) => InviteNetwork::Separate,
                         Ok(Some(_)) | Err(_) => InviteNetwork::Unavailable,
                     };
-                    Ok::<_, Error>((people, invite_network))
+                    Ok::<_, Error>((people, invite_network, member_invites))
                 })
                 .await;
             _ = page.update_in(cx, |this, window, cx| {
                 this.admin = false;
+                this.member_invites = false;
                 match result {
-                    Ok((Some(Ok(choices)), invite_network)) => {
+                    Ok((Some(Ok(choices)), invite_network, member_invites)) => {
                         this.invite_network = invite_network;
                         this.admin = true;
+                        this.member_invites = member_invites;
                         let selected = this.selected;
                         this.people.update(cx, |state, cx| {
                             state.set_items(SearchableVec::new(choices), window, cx);
                             state.set_selected_value(&selected, window, cx);
                         });
                     }
-                    Ok((Some(Err(_)), invite_network)) => {
+                    Ok((Some(Err(_)), invite_network, _)) => {
                         this.invite_network = invite_network;
                         this.message
                             .get_or_insert_with(|| "Could not load fleet members.".into());
                     }
-                    Ok((None, invite_network)) => {
+                    Ok((None, invite_network, _)) => {
                         this.invite_network = invite_network;
                     }
                     Err(error) => {

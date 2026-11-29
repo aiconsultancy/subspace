@@ -1688,7 +1688,8 @@ class Handler(BaseHTTPRequestHandler):
                              **(dict(isAdmin=True) if self.server.headscale_settings else {}))
         if method == 'GET' and self.server.headscale_settings:
             if path == '/api/v1/me/pairing':
-                return 200, dict(headscaleCoordinator='https://headscale.example.test')
+                return 200, dict(headscaleCoordinator='https://headscale.example.test',
+                                 memberInviteRequests=True)
             if path == f"/api/v1/members/{GRACE['userId']}/devices":
                 return 200, dict(items=[])
             if path == '/api/v1/me/devices':

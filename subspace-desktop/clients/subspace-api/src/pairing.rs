@@ -69,11 +69,13 @@ impl Invite {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PairingCapabilities {
+pub struct InviteOptions {
     #[serde(default)]
-    headscale_coordinator: Option<String>,
+    pub headscale_coordinator: Option<String>,
+    #[serde(default)]
+    pub member_invite_requests: bool,
 }
 
 #[derive(Deserialize)]
@@ -83,13 +85,12 @@ struct DeviceList {
 
 // qual:allow(coupling, oi) reason: "Pairing routes share account validation, authenticated transport and typed responses."
 impl Client {
-    pub fn headscale_coordinator(&self) -> Result<Option<String>, Error> {
+    pub fn pairing_invite_options(&self) -> Result<InviteOptions, Error> {
         self.pairing_available()?;
-        match self.get::<PairingCapabilities>(&["me", "pairing"], &[]) {
-            Ok(capabilities) => Ok(capabilities.headscale_coordinator),
+        match self.get(&["me", "pairing"], &[]) {
             // Older pairing APIs issue sign-in invites without enrolling a device in Headscale.
-            Err(Error::NotFound) => Ok(None),
-            Err(error) => Err(error),
+            Err(Error::NotFound) => Ok(InviteOptions::default()),
+            result => result,
         }
     }
 
@@ -119,13 +120,14 @@ impl Client {
     /// An administrator creates a member and issues their first device invite.
     pub fn issue_member_invite(
         &self,
+        request: Uuid,
         display_name: &str,
         email: Option<&str>,
         coordinator: Option<&str>,
     ) -> Result<Invite, Error> {
         self.request_invite(
             &["pairing", "invites"],
-            json!({ "displayName": display_name, "email": email }),
+            json!({ "requestId": request, "displayName": display_name, "email": email }),
             coordinator,
         )
     }

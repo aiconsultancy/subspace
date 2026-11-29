@@ -116,8 +116,10 @@ fn a_new_member_invite_uses_the_admin_route() {
         )
     });
     let client = super::client(&server);
+    let request = Uuid::new_v4();
     let invite = client
         .issue_member_invite(
+            request,
             "Example Member",
             Some("new@example.test"),
             Some(COORDINATOR),
@@ -131,6 +133,7 @@ fn a_new_member_invite_uses_the_admin_route() {
     assert_eq!(
         serde_json::from_str::<Value>(&requests[0].body).unwrap(),
         json!({
+            "requestId": request,
             "displayName": "Example Member",
             "email": "new@example.test",
             "headscaleCoordinator": COORDINATOR

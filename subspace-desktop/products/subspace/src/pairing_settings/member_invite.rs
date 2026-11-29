@@ -10,12 +10,14 @@ use gpui_kit::{
     Window,
 };
 use subspace_framework::dashboard::{
-    Tokens,
     action::{Intent, action_button},
-    fields::{self, FieldLayout, LabelledInput},
+    fields::{self, InputRole},
 };
+use uuid::Uuid;
 
 pub(super) struct Draft {
+    request: Uuid,
+    pub(super) uncertain: bool,
     name: Entity<InputState>,
     email: Entity<InputState>,
     _subscriptions: [Subscription; 2],
@@ -30,15 +32,11 @@ impl Draft {
             cx.subscribe(&email, |_, _, _: &InputEvent, cx| cx.notify()),
         ];
         Self {
+            request: Uuid::new_v4(),
+            uncertain: false,
             name,
             email,
             _subscriptions: subscriptions,
-        }
-    }
-
-    pub(super) fn set_disabled(&self, disabled: bool, cx: &mut Context<Page>) {
-        for input in [&self.name, &self.email] {
-            input.update(cx, |state, cx| state.set_disabled(disabled, cx));
         }
     }
 
@@ -48,6 +46,7 @@ impl Draft {
         let email = self.email.read(cx).value();
         let email = email.trim();
         (!name.is_empty()).then(|| Recipient::NewMember {
+            request: self.request,
             name: name.to_owned(),
             email: (!email.is_empty()).then(|| email.to_owned()),
         })
@@ -55,15 +54,11 @@ impl Draft {
 }
 
 impl Page {
-    pub(super) fn new_member_section(
-        &self,
-        tokens: &Tokens,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::AnyElement {
+    pub(super) fn new_member_section(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let busy = self.working || self.loading;
         let available = !busy && !matches!(self.invite_network, InviteNetwork::Unavailable);
         if let Some(draft) = &self.new_member {
-            return member_form(draft, tokens, available, busy, cx).into_any_element();
+            return member_form(draft, available, busy, cx).into_any_element();
         }
         let open = action_button(
             "invite-new-member",
@@ -82,7 +77,6 @@ impl Page {
 
 fn member_form(
     draft: &Draft,
-    tokens: &Tokens,
     available: bool,
     busy: bool,
     cx: &mut Context<Page>,
@@ -112,9 +106,10 @@ fn member_form(
                 (&draft.email, "Email (optional)"),
             ]
             .map(|(state, label)| {
-                fields::labelled_input(
-                    LabelledInput::new(state, label, FieldLayout::Stacked),
-                    tokens,
+                fields::form_field(
+                    label,
+                    fields::input(state, InputRole::Configuration, label)
+                        .disabled(busy || draft.uncertain),
                 )
             }),
         )

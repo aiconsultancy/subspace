@@ -24,7 +24,7 @@ impl Render for Page {
                 &tokens,
                 "Device changes take effect immediately.",
             ))
-            .children(self.admin.then(|| self.new_member_section(&tokens, cx)))
+            .children(self.member_invites.then(|| self.new_member_section(cx)))
             .children(
                 self.message
                     .as_ref()
