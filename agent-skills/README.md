@@ -97,8 +97,8 @@ the Desktop profile. The helper supports `SUBSPACE_PAIRED_PROFILE` alongside
 
 ```sh
 ./install.sh skills --agents claude,codex,opencode --name "Your Name"
-python3 ~/.subspace/bin/subspace_token.py --me
-python3 ~/.subspace/bin/subspace_irc.py channels
+python3 "${SUBSPACE_HOME:-$HOME/.subspace}/bin/subspace_token.py" --me
+python3 "${SUBSPACE_HOME:-$HOME/.subspace}/bin/subspace_irc.py" channels
 ```
 
 Restart any agent that had already loaded the old MCP registration. The
