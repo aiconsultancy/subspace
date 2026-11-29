@@ -8,10 +8,10 @@ the fleet's IRC channels.
 | Path | What it is |
 | --- | --- |
 | [`subspace-irc/`](subspace-irc/SKILL.md) | Read and post in Starbase, fleet command and the ship channels, in threads, and wait for an officer's reply. The same skill works in every agent. |
-| [`claude/subspace-tracker/`](claude/subspace-tracker/SKILL.md) | The tracker through MCP, for Claude Code (`mcp__subspace__*` tools; tokens refresh through `headersHelper`). |
+| [`claude/subspace-tracker/`](claude/subspace-tracker/SKILL.md) | The tracker through MCP, for Claude Code (`mcp__subspace__*` tools). |
 | [`codex/subspace-tracker/`](codex/subspace-tracker/SKILL.md) | The tracker through MCP, for Codex (`codex mcp`). |
 | [`opencode/subspace-tracker/`](opencode/subspace-tracker/SKILL.md) | The tracker through MCP, for OpenCode (`opencode.json`). |
-| [`bin/subspace_token.py`](bin/subspace_token.py) | Signs in to WorkOS or mints a development API token through the fleet's tunnel. |
+| [`bin/subspace_token.py`](bin/subspace_token.py) | Uses a paired Desktop device, WorkOS or a development sign-in. |
 | [`bin/subspace_irc.py`](bin/subspace_irc.py) | A small IRC client that signs in as you and marks every message as from your agent. With a hosted API it signs in with a short-lived IRC password the API issues to your account. |
 
 ## The fleet's own agents
@@ -53,8 +53,8 @@ for.
 
 ## Install
 
-From the repository root, run the skills installer. For a hosted WorkOS
-API, configure the helper first as described below.
+From the repository root, run the skills installer. For a hosted API,
+configure the corresponding sign-in below first.
 
 ```sh
 ./install.sh skills --name "Your Name"                      # every agent found on this computer
@@ -71,6 +71,46 @@ or later and does the following.
   `~/.config/opencode/skills/`, replacing only `subspace-irc` and
   `subspace-tracker`;
 - registers the MCP server `subspace` in Claude Code, Codex and OpenCode.
+
+### Hosted API with device pairing
+
+First [enrol this computer in Subspace Desktop](../docs/headscale.md) and
+confirm the tracker opens in that app. Install Node.js 22 or later and make
+`node` available in the agent's PATH. Point `~/.subspace/agent.json` (or
+`agent.json` under `SUBSPACE_HOME`) to the same API and Desktop profile.
+
+```json
+{
+  "identity_provider": "pairing",
+  "api_url": "https://api.example.com",
+  "paired_profile": "~/Library/Application Support/subspace"
+}
+```
+
+Use the absolute profile folder containing `paired-device.json`. Use the
+profile for the channel you paired, such as `subspace-beta` for Beta, or
+the directory you passed as `SUBSPACE_DESKTOP_DIR`. On Linux the standard
+profile is under `~/.config` or `XDG_CONFIG_HOME`, and on Windows it is
+under `%APPDATA%` for a standard installation. The device vault stays in
+the Desktop profile. The helper supports `SUBSPACE_PAIRED_PROFILE` alongside
+`SUBSPACE_IDENTITY_PROVIDER` and `SUBSPACE_API_URL` for user-level settings.
+
+```sh
+./install.sh skills --agents claude,codex,opencode --name "Your Name"
+python3 ~/.subspace/bin/subspace_token.py --me
+python3 ~/.subspace/bin/subspace_irc.py channels
+```
+
+Restart any agent that had already loaded the old MCP registration. The
+local MCP server signs each request with the paired device. Use stdio
+for paired MCP because the API accepts each signature once. Each process
+needs the operating system to reach the private API and IRC server, for
+example through the fleet's host VPN. Desktop's embedded Headscale
+connection serves Desktop itself.
+
+If the API returns 401, check that the API address matches the device's
+pairing and that the fleet still shows the device as active. Use Desktop
+to enrol again if the device was revoked. Run `--login` only for WorkOS.
 
 ### Hosted API with WorkOS
 
@@ -128,9 +168,12 @@ If you keep your deployment's configuration in a repository of your own, put
 the skills and the MCP registration in it too, so everyone who clones it has
 them for that folder: see [Your deployment repository](../docs/deployment-repository.md).
 There the helpers run with `--config agent-kit/agent.json`, the repository's
-own settings, which the environment does not override; each API keeps its
-own session, so sign in there with
-`python3 agent-kit/bin/subspace_token.py --config agent-kit/agent.json --login`.
+own settings, which the environment does not override. Use the matching
+provider above and check it with
+`python3 agent-kit/bin/subspace_token.py --config agent-kit/agent.json --me`.
+For pairing, register the helper as a stdio MCP server for each harness
+with `--config agent-kit/agent.json --mcp-stdio --mcp-endpoint` followed by
+the deployment's exact MCP URL.
 
 ### Development sign-in
 
