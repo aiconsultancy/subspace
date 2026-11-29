@@ -14,6 +14,8 @@ use super::{BOARD, Store};
 #[derive(Default)]
 struct Visibility {
     turn: u64,
+    live: bool,
+    preferred: Option<String>,
     scope: Option<Scope>,
     repos: Vec<String>,
     signed_out: HashSet<String>,
@@ -31,7 +33,7 @@ pub(crate) fn register(environment: &ToolEnvironment) {
 }
 
 struct Watch {
-    _subscription: Subscription,
+    _sign_in: Option<Subscription>,
 }
 
 struct Background {
@@ -41,19 +43,24 @@ impl Global for Background {}
 
 pub(crate) fn start(cx: &mut App) {
     rebind(cx);
-    if let Some(sign_in) = github_sign_in::shared(cx) {
-        let watch = cx.new(|cx| Watch {
-            _subscription: cx.subscribe(&sign_in, |_: &mut Watch, _, event: &SignInEvent, cx| {
+    let watch = cx.new(|cx| Watch {
+        _sign_in: github_sign_in::shared(cx).map(|sign_in| {
+            cx.subscribe(&sign_in, |_: &mut Watch, _, event: &SignInEvent, cx| {
                 note_account_event(event);
                 rebind(cx);
-            }),
-        });
-        cx.set_global(Background { _watch: watch });
-    }
+            })
+        }),
+    });
+    cx.set_global(Background { _watch: watch });
 }
 
 pub(crate) fn stop(cx: &mut App) {
-    reset(&[]);
+    if let Ok(mut active) = ACTIVE.lock()
+        && let Some(visibility) = active.as_mut()
+    {
+        visibility.live = false;
+        visibility.rebind(&[]);
+    }
     if cx.has_global::<Background>() {
         cx.remove_global::<Background>();
     }
@@ -72,11 +79,11 @@ fn note_account_event(event: &SignInEvent) {
 
 fn rebind(cx: &mut App) {
     use subspace_framework::dashboard::{full_text_service, repositories, services};
-    let turn = reset(&repositories::favourites(cx));
+    let chosen = crate::load::saved_account(cx);
+    let turn = select_account(chosen.clone(), &repositories::favourites(cx));
     let (Some(source), Some(services)) = (full_text_service(cx), services(cx)) else {
         return;
     };
-    let chosen = crate::load::saved_account(cx);
     let client = Client::new(services.credentials.clone());
     cx.background_executor()
         .spawn(async move {
@@ -103,11 +110,51 @@ pub(crate) fn reset(repos: &[String]) -> u64 {
     let Ok(mut active) = ACTIVE.lock() else {
         return 0;
     };
-    let old = active.get_or_insert_with(Visibility::default);
-    old.turn = old.turn.wrapping_add(1);
-    old.scope = None;
-    old.repos = repos.to_vec();
-    old.turn
+    active.get_or_insert_with(Visibility::default).rebind(repos)
+}
+
+pub(crate) fn select_account(chosen: Option<String>, repos: &[String]) -> u64 {
+    let Ok(mut active) = ACTIVE.lock() else {
+        return 0;
+    };
+    let visibility = active.get_or_insert_with(Visibility::default);
+    visibility.live = true;
+    visibility.preferred = chosen;
+    visibility.rebind(repos)
+}
+
+const UNAVAILABLE: &str = "The Actions account has changed or is unavailable.";
+
+pub(crate) fn tool_account() -> Result<(u64, Option<String>), String> {
+    let active = ACTIVE.lock().map_err(|_| UNAVAILABLE)?;
+    active
+        .as_ref()
+        .filter(|current| current.live)
+        .map(|current| (current.turn, current.preferred.clone()))
+        .ok_or_else(|| UNAVAILABLE.into())
+}
+
+pub(crate) fn check_tool_account(turn: u64, login: &str) -> Result<(), String> {
+    let active = ACTIVE.lock().map_err(|_| UNAVAILABLE)?;
+    let current = active.as_ref().is_some_and(|current| {
+        current.live
+            && current.turn == turn
+            && !current.signed_out.contains(&login.to_lowercase())
+            && current
+                .preferred
+                .as_ref()
+                .is_none_or(|preferred| preferred.eq_ignore_ascii_case(login))
+    });
+    current.then_some(()).ok_or_else(|| UNAVAILABLE.into())
+}
+
+impl Visibility {
+    fn rebind(&mut self, repos: &[String]) -> u64 {
+        self.turn = self.turn.wrapping_add(1);
+        self.scope = None;
+        self.repos = repos.to_vec();
+        self.turn
+    }
 }
 
 pub(super) fn visible(scope: &Scope, document: &Document) -> bool {

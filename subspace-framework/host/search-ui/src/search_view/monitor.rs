@@ -98,11 +98,7 @@ impl SearchView {
         self.observe_model(observation.model, cx);
         let sources = observation.sources;
         if identities(&sources) != identities(&self.sources) {
-            self.refresh_sources(window, cx);
-            self.notice = Some(
-                "Search sources changed. Search again to use the current account and settings."
-                    .into(),
-            );
+            self.sources_changed(&sources, window, cx);
         } else if !observation.valid {
             self.refresh_invalid_results(window, cx);
         } else if self
@@ -115,6 +111,25 @@ impl SearchView {
             cx.notify();
         }
         self.sources = sources;
+    }
+
+    fn sources_changed(
+        &mut self,
+        sources: &[SourceStatus],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let first_binding = binds_new_accounts(&self.sources, sources);
+        let submitted = self.response.is_some() || self.loading;
+        self.refresh_sources(window, cx);
+        if first_binding && submitted && !self.managing && !self.busy {
+            self.submit(window, cx);
+        } else {
+            self.notice = Some(
+                "Search sources changed. Search again to use the current account and settings."
+                    .into(),
+            );
+        }
     }
 
     fn refresh_invalid_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -146,6 +161,19 @@ fn identities(sources: &[SourceStatus]) -> BTreeSet<(&str, bool, Option<&str>)> 
             )
         })
         .collect()
+}
+
+/// First-time bindings can fill a previously empty source. Account
+/// changes and policy changes still retire the submitted query.
+fn binds_new_accounts(previous: &[SourceStatus], current: &[SourceStatus]) -> bool {
+    previous.len() == current.len()
+        && previous.iter().all(|old| {
+            current.iter().any(|new| {
+                old.board == new.board
+                    && old.enabled == new.enabled
+                    && (old.account.is_none() || old.account == new.account)
+            })
+        })
 }
 
 fn usage(sources: &[SourceStatus]) -> BTreeSet<(&str, u64, u64, &str)> {

@@ -37,7 +37,7 @@ use gpui_kit::{Context, Entity, FocusHandle, Pixels, Task, WeakEntity};
 use subspace_framework::client_github::Client;
 use subspace_framework::core::task_state::PollBackoff;
 use subspace_framework::dashboard::list::{GroupNote, ListState, LoadStatus};
-use subspace_framework::dashboard::{ItemSearch, SearchDoc, Tokens, prefs};
+use subspace_framework::dashboard::{DashboardEvent, ItemSearch, SearchDoc, Toast, Tokens, prefs};
 
 use index::RecordIndex;
 use model::{Filters, Record, Snapshot, View};
@@ -239,6 +239,11 @@ impl Actions {
     }
 
     fn credentials_changed(&mut self, cx: &mut Context<Self>) {
+        if self.pending.take().is_some_and(|pending| pending.busy) {
+            cx.emit(DashboardEvent::Toast(Toast::info(
+                "The GitHub account changed. Check GitHub for the previous request’s status.",
+            )));
+        }
         self.retire_account();
         self.login = None;
         self.data.clear();
@@ -254,7 +259,7 @@ impl Actions {
             return;
         }
         self.retire_account();
-        search_cache::reset(&self.repos);
+        search_cache::select_account(Some(login.clone()), &self.repos);
         self.login = Some(login.clone());
         prefs::set(cx, "actions.account", login);
         self.graph = panel::new_graph(cx);
@@ -265,6 +270,8 @@ impl Actions {
         self.generation = self.generation.wrapping_add(1);
         self.search_pending = None;
         self.fetch = Fetch::Idle;
+        self.loaded_at = None;
+        self.last_full_load_started_at = None;
         self.queued_repos.clear();
         self.detail = Default::default();
         self.open = None;

@@ -15,7 +15,9 @@ use crate::load::RepoResult;
 use crate::model::{Record, View};
 
 mod access;
-pub(crate) use access::{register, reset, start, stop, turn};
+pub(crate) use access::{
+    check_tool_account, register, reset, select_account, start, stop, tool_account, turn,
+};
 
 const BOARD: &str = "actions";
 const BATCH_SIZE: usize = 8;
@@ -172,13 +174,16 @@ fn show_outside_list(target: Target, cx: &mut Context<Actions>) {
         return;
     };
     cx.spawn(async move |this, cx| {
-        let read = cx
-            .background_spawn(async move { service.read_fenced(&target) })
+        let (scope, read) = cx
+            .background_spawn(async move {
+                let read = service.read_fenced(&target);
+                (target.scope, read)
+            })
             .await;
         _ = this.update(cx, |_, cx| {
             let toast = Toast::info("This cached item is outside the current Actions list");
             let url = read.ok().flatten().and_then(|read| {
-                if read.permit.valid() {
+                if read.permit.valid() && access::visible(&scope, &read.document) {
                     read.document.url
                 } else {
                     None

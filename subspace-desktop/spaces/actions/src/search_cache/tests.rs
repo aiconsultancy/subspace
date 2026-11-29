@@ -40,7 +40,10 @@ fn search_shows_only_records_for_the_bound_account_and_repository() {
         limit: 10,
         ranking: Ranking::Bm25,
     };
-    let turn = access::reset(std::slice::from_ref(&run.repo));
+    let repos = std::slice::from_ref(&run.repo);
+    let turn = access::select_account(Some("fixture".into()), repos);
+    let (tool_turn, selected) = access::tool_account().unwrap();
+    assert_eq!((tool_turn, selected.as_deref()), (turn, Some("fixture")));
     assert!(service.search(&query).unwrap().hits.is_empty());
     access::confirm(turn, "fixture", &scope).unwrap();
     let hits = service.search(&query).unwrap().hits;
@@ -48,7 +51,11 @@ fn search_shows_only_records_for_the_bound_account_and_repository() {
     assert_eq!(hits[0].document.navigation, run.key);
     assert!(service.shows(&hits[0]));
 
-    access::reset(&[]);
+    // Selection takes effect for app tools before any preferences are written.
+    let next_turn = access::select_account(Some("other".into()), repos);
+    assert!(access::check_tool_account(turn, "fixture").is_err());
+    assert!(access::check_tool_account(next_turn, "fixture").is_err());
+    assert!(access::check_tool_account(next_turn, "other").is_ok());
     assert!(!service.shows(&hits[0]));
     assert!(service.search(&query).unwrap().hits.is_empty());
 }

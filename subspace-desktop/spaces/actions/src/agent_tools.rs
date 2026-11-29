@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use subspace_framework::agent_tools::schema::{action, flat, text};
 use subspace_framework::agent_tools::{
-    Access, AgentTool, ApprovalPolicy, ReadService, ReadTool, ToolEnvironment, ToolSpec,
+    Access, AgentTool, ApprovalPolicy, ReadService, ReadTool, ToolEnvironment, ToolHost, ToolSpec,
     configured_repo,
 };
 use subspace_framework::client_github::{
@@ -14,6 +14,8 @@ use subspace_framework::client_github::{
     actions::{Page, WorkflowRun},
 };
 use subspace_framework::dashboard::search_adapter::bounded_text;
+
+use crate::search_cache::{check_tool_account, tool_account};
 
 const PAGE_LIMIT: usize = 50;
 
@@ -39,6 +41,7 @@ pub(crate) fn tools(environment: &ToolEnvironment) -> Vec<Arc<dyn AgentTool>> {
         Arc::new(Actions {
             client: Client::new(environment.credentials.clone()),
             config: environment.config.clone(),
+            host: environment.host,
         }),
     ))]
 }
@@ -50,6 +53,7 @@ fn id() -> Value {
 struct Actions {
     client: Client,
     config: Arc<subspace_framework::core::config::Config>,
+    host: ToolHost,
 }
 
 #[derive(Deserialize)]
@@ -80,12 +84,34 @@ impl ReadService for Actions {
     fn read(&self, request: Read) -> Result<Value, String> {
         let repo = request.repo();
         configured_repo(&self.config, repo)?;
-        let preferred = saved_account();
+        let (turn, preferred) = match self.host {
+            ToolHost::App => {
+                let (turn, preferred) = tool_account()?;
+                (Some(turn), preferred)
+            }
+            ToolHost::Headless => (None, saved_account()),
+        };
         let work = self
             .client
             .pin_work_for(preferred.as_deref())
             .map_err(|error| error.to_string())?;
-        let result = match request {
+        if let Some(turn) = turn {
+            check_tool_account(turn, work.login())?;
+        }
+        let result = read_actions(&work, &request);
+        if let Some(turn) = turn {
+            check_tool_account(turn, work.login())?;
+        }
+        result
+    }
+}
+
+fn read_actions(
+    work: &subspace_framework::client_github::PinnedWork<'_>,
+    request: &Read,
+) -> Result<Value, String> {
+    let repo = request.repo();
+    let result = match *request {
             Read::Runs { .. } => work.recent_action_runs(repo)
                 .map(|page| rows(page, run_record)),
             Read::Run { run_id, .. } => work.action_run(repo, run_id).map(run_record),
@@ -106,8 +132,7 @@ impl ReadService for Actions {
                     "draft": release.draft, "prerelease": release.prerelease, "url": release.html_url
                 }))),
         };
-        result.map_err(|error| error.to_string())
-    }
+    result.map_err(|error| error.to_string())
 }
 
 fn saved_account() -> Option<String> {
@@ -155,6 +180,7 @@ mod tests {
         let tools = Actions {
             client: Client::new(environment.credentials),
             config: environment.config,
+            host: environment.host,
         };
         let error = tools
             .read(Read::Runs {

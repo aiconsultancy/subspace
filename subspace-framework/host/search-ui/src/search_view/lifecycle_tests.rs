@@ -251,3 +251,22 @@ fn a_cache_write_refreshes_the_submitted_query_and_keeps_its_selected_target(
         );
     });
 }
+
+#[gpui_kit::test]
+fn a_source_first_binding_fills_the_submitted_query(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (service, scope) = populated(root.path());
+    service.begin_transition("irc").unwrap();
+    let (view, cx) = open(cx, service.clone());
+    search(&view, cx);
+    view.read_with(cx, |view, _| {
+        assert!(view.response.as_ref().unwrap().hits.is_empty())
+    });
+
+    service.activate(&scope).unwrap();
+    cx.executor().advance_clock(Duration::from_secs(4));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.response.as_ref().unwrap().hits.len(), 1)
+    });
+}
