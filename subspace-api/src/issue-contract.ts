@@ -167,6 +167,11 @@ export const NewIssue = Schema.Struct({
   title: Line(200),
   summary: Line(300),
 });
+export const IdempotentIssue = Schema.Struct({
+  ...NewIssue.fields,
+  idempotencyKey: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/)),
+}).annotate({ identifier: "IdempotentIssue" });
+
 export const EditIssue = Schema.Struct({
   relations: Schema.optional(
     Schema.Struct({

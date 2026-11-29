@@ -883,12 +883,29 @@ export function datesForState(state: StateRow["type"], existing?: IssueRow) {
   };
 }
 
-export const createIssue = (member: Member, payload: typeof NewIssue.Type) =>
+export const createIssue = (
+  member: Member,
+  payload: typeof NewIssue.Type,
+  idempotencyKey?: string,
+) =>
   Effect.gen(function* () {
     const db = yield* Database;
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
+        if (idempotencyKey !== undefined) {
+          const [existing] = yield* tx
+            .select({ id: issues.id })
+            .from(issues)
+            .where(
+              and(
+                inOrg(member),
+                eq(issues.createdById, member.id),
+                eq(issues.idempotencyKey, idempotencyKey),
+              ),
+            );
+          if (existing) return yield* detailFrom(tx, member, existing.id);
+        }
         const { projectId, labelIds, parentId, relations, ...editable } = payload;
         const actor = yield* withCrew(member, payload.relayedCrew);
         const { project } = yield* readProject(tx, member, projectId);
@@ -932,6 +949,7 @@ export const createIssue = (member: Member, payload: typeof NewIssue.Type) =>
             parentId: parent,
             cycleJoinedAt: editable.cycleId ? new Date() : null,
             createdById: member.id,
+            idempotencyKey,
           })
           .returning();
         if (!issue) return yield* Effect.fail(problem(500, "The issue could not be created."));
