@@ -10,6 +10,7 @@ use subspace_framework::core::Secret;
 use ureq::Body;
 use ureq::http::{Response, StatusCode};
 
+use crate::crew::CrewDetail;
 use crate::model::{FleetOverview, ShipDetail};
 use crate::{Error, FleetAddress};
 
@@ -18,7 +19,28 @@ pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(20);
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A fleet with many ships and crew stays far below this.
 const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
+// Per project context: current, last outcome, five queued and eight recent
+// tasks, each with a summary and progress.
+const CREW_DETAIL_TASKS_PER_CONTEXT: u64 = 1 + 1 + 5 + 8;
+const CREW_TASK_TEXT_FIELDS: u64 = 2;
+const CREW_TASK_TEXT_CODE_POINTS: u64 = 64_000;
+const JSON_BYTES_PER_CODE_POINT: u64 = 6;
+const CREW_CONTEXT_TEXT_BYTES: u64 = CREW_DETAIL_TASKS_PER_CONTEXT
+    * CREW_TASK_TEXT_FIELDS
+    * CREW_TASK_TEXT_CODE_POINTS
+    * JSON_BYTES_PER_CODE_POINT;
+// Stargate v0.52.0: at most eight additional projects, plus the default context.
+// https://github.com/aiconsultancy/stargate/blob/dd89f0b67211482cc9243fbac4691453fc532671/src/coordination/crew/input/project-options.ts#L27-L48
+// https://github.com/aiconsultancy/stargate/blob/dd89f0b67211482cc9243fbac4691453fc532671/src/coordination/crew/workspace/projects.ts#L86-L96
+const STARGATE_MAX_CREW_CONTEXTS: usize = 9;
 pub(crate) const USER_AGENT: &str = concat!("Subspace/", env!("CARGO_PKG_VERSION"));
+
+/// The crew route's JSON byte limit for a given roster context count.
+pub fn crew_detail_json_limit(roster_contexts: usize) -> u64 {
+    // Round up to leave room for metadata and the JSON envelope.
+    (CREW_CONTEXT_TEXT_BYTES * roster_contexts.clamp(1, STARGATE_MAX_CREW_CONTEXTS) as u64)
+        .next_power_of_two()
+}
 
 /// A fleet's address and the token saved for it. Deliberately has no
 /// `Debug` that could print the token.
@@ -55,15 +77,52 @@ impl FleetClient {
 
     /// `GET /api/v1/fleet`: the fleet, its rear admiral, ships and host.
     pub fn fleet(&self) -> Result<FleetOverview, Error> {
-        self.get(&["fleet"])
+        self.get(&["fleet"], MAX_JSON_BYTES, Error::InvalidResponse)
     }
 
     /// `GET /api/v1/ships/{id}`: one ship with its crew and their work.
     pub fn ship(&self, id: &str) -> Result<ShipDetail, Error> {
-        self.get(&["ships", id])
+        self.get(&["ships", id], MAX_JSON_BYTES, Error::InvalidResponse)
     }
 
-    fn get<T: DeserializeOwned>(&self, segments: &[&str]) -> Result<T, Error> {
+    /// `GET /api/v1/ships/{ship}/crew/{member}`. Run in the background.
+    /// Give the member's context count from the most recent roster to size
+    /// the read. A partial roster only gives a lower bound, so an over-limit
+    /// read can retry once at the pinned gateway's maximum. `NotFound` can
+    /// mean an absent member or an older gateway.
+    pub fn crew(
+        &self,
+        ship: &str,
+        member: &str,
+        roster_contexts: usize,
+        roster_partial: bool,
+    ) -> Result<CrewDetail, Error> {
+        let route = ["ships", ship, "crew", member];
+        let limit = crew_detail_json_limit(roster_contexts);
+        let maximum = crew_detail_json_limit(STARGATE_MAX_CREW_CONTEXTS);
+        let limit_error = if limit == maximum {
+            Error::CrewDetailTooLarge
+        } else {
+            Error::CrewDetailOverRosterLimit
+        };
+        let read = |limit, limit_error| {
+            self.get::<CrewDetail>(&route, limit, limit_error)?
+                .confirm_read(ship, member, limit)
+        };
+        match read(limit, limit_error) {
+            Err(Error::CrewDetailOverRosterLimit) if roster_partial => {
+                read(maximum, Error::CrewDetailTooLarge)
+            }
+            result => result,
+        }
+    }
+
+    fn get<T: DeserializeOwned>(
+        &self,
+        segments: &[&str],
+        limit: u64,
+        limit_error: Error,
+    ) -> Result<T, Error> {
         let url = self.address.url(segments)?;
         let mut request = agent(&url)?
             .get(url.as_str())
@@ -72,7 +131,7 @@ impl FleetClient {
             request = request.header("Authorization", format!("Bearer {}", token.expose()));
         }
         let response = request.call().map_err(|_| Error::Unreachable)?;
-        read_json(check_status(response)?)
+        read_json(check_status(response)?, limit, limit_error)
     }
 }
 
@@ -140,20 +199,50 @@ fn check_status(response: Response<Body>) -> Result<Response<Body>, Error> {
     }
 }
 
-fn read_json<T: DeserializeOwned>(mut response: Response<Body>) -> Result<T, Error> {
+fn read_json<T: DeserializeOwned>(
+    mut response: Response<Body>,
+    limit: u64,
+    limit_error: Error,
+) -> Result<T, Error> {
     let text = response
         .body_mut()
         .with_config()
-        .limit(MAX_JSON_BYTES)
-        .read_to_string()
-        .map_err(|_| Error::InvalidResponse)?;
-    serde_json::from_str(&text).map_err(|_| Error::InvalidResponse)
+        .limit(limit)
+        .read_to_vec()
+        .map_err(|error| match error {
+            ureq::Error::BodyExceedsLimit(_) => limit_error,
+            _ => Error::InvalidResponse,
+        })?;
+    serde_json::from_slice(&text).map_err(|_| Error::InvalidResponse)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{retry_after, status_error};
+    use super::{
+        CREW_DETAIL_TASKS_PER_CONTEXT, CREW_TASK_TEXT_CODE_POINTS, CREW_TASK_TEXT_FIELDS,
+        JSON_BYTES_PER_CODE_POINT, MAX_JSON_BYTES, STARGATE_MAX_CREW_CONTEXTS,
+        crew_detail_json_limit, retry_after, status_error,
+    };
     use crate::Error;
+
+    #[test]
+    fn crew_detail_cap_covers_every_roster_context_with_headroom() {
+        let bound = CREW_DETAIL_TASKS_PER_CONTEXT
+            * CREW_TASK_TEXT_FIELDS
+            * CREW_TASK_TEXT_CODE_POINTS
+            * JSON_BYTES_PER_CODE_POINT;
+        assert_eq!(bound, 11_520_000);
+        for (contexts, mib) in [(0, 16), (1, 16), (2, 32), (3, 64), (8, 128), (9, 128)] {
+            assert_eq!(
+                crew_detail_json_limit(contexts),
+                (bound * contexts.max(1) as u64).next_power_of_two()
+            );
+            assert_eq!(crew_detail_json_limit(contexts), mib * 1024 * 1024);
+        }
+        assert_eq!(crew_detail_json_limit(usize::MAX), 128 << 20);
+        assert_eq!(STARGATE_MAX_CREW_CONTEXTS, 9);
+        assert_eq!(MAX_JSON_BYTES, 8 * 1024 * 1024);
+    }
 
     #[test]
     fn statuses_keep_their_meaning() {

@@ -10,6 +10,7 @@ use crate::catalog::{Library, SECTIONS, items};
 use crate::view::named;
 
 mod catalogue;
+mod inspector;
 
 #[test]
 fn every_item_has_a_unique_non_empty_name() {

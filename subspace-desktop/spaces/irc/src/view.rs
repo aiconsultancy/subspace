@@ -19,7 +19,7 @@ mod details;
 mod empty;
 mod frame;
 mod hosting;
-mod inspector;
+pub(crate) mod inspector;
 mod navigator;
 
 pub(crate) use comms::Comms;
@@ -59,6 +59,8 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
         inspector_tab: Default::default(),
         ship_panel: Default::default(),
         comms: Default::default(),
+        inspector_crew: None,
+        inspector_crew_focus: inspector::crew::CrewFocus::new(cx),
         threads: Default::default(),
         seen_groups: Default::default(),
         selection_group: None,
@@ -156,6 +158,7 @@ fn close_join_while_closed(board: &mut Irc, cx: &mut Context<Irc>) {
 /// the user is reading, so it reads as it arrives, and which conversations
 /// are on screen, which raise no notification.
 pub(crate) fn publish_visible(board: &mut Irc, cx: &mut Context<Irc>) {
+    inspector::crew::visibility_changed(board, cx);
     let front = board.active && board.window_active && !board.comms.active;
     let visible = front.then(|| board.dock.focused.clone()).flatten();
     let shown = if front {
