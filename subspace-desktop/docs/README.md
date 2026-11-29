@@ -182,6 +182,9 @@ shared quick-start fragments live in `subspace/includes/`.
 
 ## Change records
 
+- [Pull-through search](changes/pull-through-search/spec.md) records local
+  Search coverage, API toolbar queries, MCP reads and ONNX setup.
+
 - [Channels composers and replies](changes/irc-thread-composer/README.md)
   records the separate thread editor and the compact channel composer.
 
