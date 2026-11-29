@@ -143,7 +143,7 @@ mod tests {
 
     use super::{FIRST_SWEEP_DELAY, initialize, provision_missing_model};
     use crate::product::ProductFiles;
-    use crate::registry::{BoardRegistration, RegistrationSets};
+    use crate::registry::BoardRegistration;
 
     fn context(root: &Path) -> ProductContext {
         let known = fixture::products().unwrap();

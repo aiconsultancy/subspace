@@ -4,10 +4,8 @@ use subspace_framework::core::credentials::GITHUB_ACCOUNT_KEY;
 use subspace_framework::dashboard::full_text::{Policy, Query, Ranking, Scope, Service};
 use subspace_framework::dashboard::prefs;
 
-#[gpui_kit::test]
-fn search_shows_only_records_for_the_bound_account_and_repository(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let service = Service::open(dir.path().into(), "test".into(), vec!["actions".into()]).unwrap();
+fn cached_run(root: &std::path::Path) -> (Service, Scope, crate::model::Record) {
+    let service = Service::open(root.into(), "test".into(), vec!["actions".into()]).unwrap();
     service
         .offer_default(
             "actions",
@@ -37,6 +35,13 @@ fn search_shows_only_records_for_the_bound_account_and_repository(cx: &mut TestA
         ..stored
     };
     service.upsert(&scope, &[stored]).unwrap();
+    (service, scope, run)
+}
+
+#[gpui_kit::test]
+fn search_shows_only_records_for_the_bound_account_and_repository(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (service, scope, run) = cached_run(dir.path());
     let query = Query {
         text: "simulator".into(),
         boards: Vec::new(),

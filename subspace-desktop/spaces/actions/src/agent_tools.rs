@@ -10,7 +10,7 @@ use subspace_framework::agent_tools::{
     configured_repo,
 };
 use subspace_framework::client_github::{
-    Client,
+    Client, PinnedWork,
     actions::{Page, WorkflowRun},
 };
 use subspace_framework::dashboard::search_adapter::bounded_text;
@@ -85,58 +85,52 @@ impl ReadService for Actions {
         let repo = request.repo();
         configured_repo(&self.config, repo)?;
         let (turn, work) = self.pin_account()?;
-        if let Some(turn) = turn {
-            check_tool_account(turn, work.login())?;
-        }
+        verify_turn(turn, work.login())?;
         let result = read_actions(&work, &request);
-        if let Some(turn) = turn {
-            check_tool_account(turn, work.login())?;
-        }
+        verify_turn(turn, work.login())?;
         result
     }
 }
 
+fn verify_turn(turn: Option<u64>, login: &str) -> Result<(), String> {
+    turn.map_or(Ok(()), |turn| check_tool_account(turn, login))
+}
+
 impl Actions {
-    fn pin_account(
-        &self,
-    ) -> Result<
-        (
-            Option<u64>,
-            subspace_framework::client_github::PinnedWork<'_>,
-        ),
-        String,
-    > {
+    fn pin_account(&self) -> Result<(Option<u64>, PinnedWork<'_>), String> {
         match self.host {
-            ToolHost::App => {
-                let (turn, preferred) = tool_account()?;
-                let login = match preferred {
-                    Some(login) => login,
-                    None => self
-                        .client
-                        .accounts()
-                        .map_err(|error| error.to_string())?
-                        .pick(None)
-                        .ok_or("No GitHub account is configured for Actions.")?,
-                };
-                check_tool_account(turn, &login)?;
-                self.client
-                    .pin_account(&login)
-                    .map(|work| (Some(turn), work))
-                    .map_err(|error| error.to_string())
-            }
-            ToolHost::Headless => self
-                .client
-                .pin_work_for(saved_account().as_deref())
-                .map(|work| (None, work))
-                .map_err(|error| error.to_string()),
+            ToolHost::App => self.pin_desktop_account(),
+            ToolHost::Headless => self.pin_headless_account(),
         }
+    }
+
+    fn pin_desktop_account(&self) -> Result<(Option<u64>, PinnedWork<'_>), String> {
+        let (turn, preferred) = tool_account()?;
+        let login = preferred.map_or_else(|| self.default_login(), Ok)?;
+        check_tool_account(turn, &login)?;
+        self.client
+            .pin_account(&login)
+            .map(|work| (Some(turn), work))
+            .map_err(|error| error.to_string())
+    }
+
+    fn default_login(&self) -> Result<String, String> {
+        self.client
+            .accounts()
+            .map_err(|error| error.to_string())?
+            .pick(None)
+            .ok_or_else(|| "No GitHub account is configured for Actions.".into())
+    }
+
+    fn pin_headless_account(&self) -> Result<(Option<u64>, PinnedWork<'_>), String> {
+        self.client
+            .pin_work_for(saved_account().as_deref())
+            .map(|work| (None, work))
+            .map_err(|error| error.to_string())
     }
 }
 
-fn read_actions(
-    work: &subspace_framework::client_github::PinnedWork<'_>,
-    request: &Read,
-) -> Result<Value, String> {
+fn read_actions(work: &PinnedWork<'_>, request: &Read) -> Result<Value, String> {
     let repo = request.repo();
     let result = match *request {
             Read::Runs { .. } => work.recent_action_runs(repo)
