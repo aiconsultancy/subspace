@@ -2,6 +2,7 @@
 //! sections and the facts beside it.
 
 use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt as _;
 use subspace_framework::dashboard::Dashboard as _;
 
 use crate::tests::{click, double_click_row, has, label, mount, press, rows, select, selected};
@@ -82,6 +83,25 @@ fn a_decision_that_is_gone_says_so(cx: &mut TestAppContext) {
     board.update(cx, |board, cx| board.open_decision("missing", cx));
     crate::tests::render(cx);
     assert!(has(cx, "decisions-page-gone"));
+}
+
+#[gpui_kit::test]
+fn header_menu_copies_the_decision_number_and_preserves_the_page(cx: &mut TestAppContext) {
+    let (board, cx) = mount(cx);
+    board.update(cx, |board, cx| board.open_decision("d2", cx));
+    crate::tests::render(cx);
+    cx.update(|window, cx| window.right_click("decisions-page-reference", cx));
+    crate::tests::render(cx);
+    cx.update(|window, cx| {
+        let mut menu = window.within("popup-menu");
+        assert_eq!(menu.find(0usize).label(), Some("Copy decision number"));
+        menu.click(0usize, cx);
+    });
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("D-00002-NAV".into())
+    );
+    assert!(has(cx, "decisions-page"));
 }
 
 #[gpui_kit::test]

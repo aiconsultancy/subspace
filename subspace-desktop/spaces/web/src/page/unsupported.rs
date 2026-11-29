@@ -9,6 +9,7 @@ impl Page {
     pub(crate) fn open<T: 'static>(
         _start: &Start,
         _profile: &Profile,
+        _fleet_console: bool,
         _window: &mut Window,
         _cx: &mut Context<T>,
     ) -> Result<Self, String> {

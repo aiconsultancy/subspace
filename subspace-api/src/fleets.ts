@@ -64,10 +64,16 @@ export const FleetApiUrl = Schema.String.check(
       "an absolute https URL, or http on localhost, 127.0.0.1 or [::1], without credentials, query or fragment",
   }),
 );
-const normaliseFields = <T extends { fleetApiUrl?: string | null }>(fields: T): T =>
-  typeof fields.fleetApiUrl === "string"
-    ? { ...fields, fleetApiUrl: normaliseFleetApiUrl(fields.fleetApiUrl) ?? fields.fleetApiUrl }
-    : fields;
+const normaliseFields = <T extends { fleetApiUrl?: string | null; agentsViewUrl?: string | null }>(
+  fields: T,
+): T => {
+  const output = { ...fields };
+  for (const field of ["fleetApiUrl", "agentsViewUrl"] as const) {
+    const value = fields[field];
+    if (typeof value === "string") output[field] = normaliseFleetApiUrl(value) ?? value;
+  }
+  return output;
+};
 const editable = {
   slug: Slug.check(Schema.makeFilter((slug) => !isUuid(slug), { expected: "a slug, not a UUID" })),
   name: Name,
@@ -79,6 +85,7 @@ const editable = {
   starbaseChannel: Schema.optional(Schema.NullOr(IrcChannel)),
   commandChannel: Schema.optional(Schema.NullOr(IrcChannel)),
   fleetApiUrl: Schema.optional(Schema.NullOr(FleetApiUrl)),
+  agentsViewUrl: Schema.optional(Schema.NullOr(FleetApiUrl)),
 };
 export const CreateFleet = Schema.Struct(editable).annotate({
   parseOptions: { onExcessProperty: "error" },
@@ -94,6 +101,7 @@ export const UpdateFleet = Schema.Struct({
   starbaseChannel: editable.starbaseChannel,
   commandChannel: editable.commandChannel,
   fleetApiUrl: editable.fleetApiUrl,
+  agentsViewUrl: editable.agentsViewUrl,
   version: Schema.optional(Version),
 });
 export const ShipName = Line(64);
@@ -135,6 +143,7 @@ export const Fleet = Schema.Struct({
   starbaseChannel: Schema.NullOr(Schema.String),
   commandChannel: Schema.NullOr(Schema.String),
   fleetApiUrl: Schema.NullOr(Schema.String),
+  agentsViewUrl: Schema.NullOr(Schema.String),
   rearAdmiralName: Schema.NullOr(Schema.String),
   captainNames: Schema.Array(Schema.String),
   irc: Schema.Struct({
@@ -235,6 +244,7 @@ export function loadFleetDtos(db: Db, organisationId: string, rows: FleetRow[]) 
             starbaseChannel: row.starbaseChannel,
             commandChannel: row.commandChannel,
             fleetApiUrl: row.fleetApiUrl,
+            agentsViewUrl: row.agentsViewUrl,
             rearAdmiralName: roster.find(({ rank }) => rank === "rearAdmiral")?.name ?? null,
             captainNames: roster.filter(({ rank }) => rank === "captain").map(({ name }) => name),
             irc: {

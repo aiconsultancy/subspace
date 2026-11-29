@@ -5,11 +5,14 @@ umask 077
 
 usage() {
     cat <<'USAGE'
-Usage: ./install.sh headscale [--dry-run] HEADSCALE_FQDN PUBLIC_IPV4 API_IPV4 IRC_IPV4 [OPERATOR_GATEWAY_IPV4]
+Usage: ./install.sh headscale [--dry-run] HEADSCALE_FQDN COORDINATOR_IPV4 API_IPV4 IRC_IPV4 [OPERATOR_GATEWAY_IPV4]
+       ./install.sh headscale [--dry-run] --private-cidr CLIENT_CIDR --tls-cert FILE --tls-key FILE HEADSCALE_FQDN COORDINATOR_IPV4 API_IPV4 IRC_IPV4 [OPERATOR_GATEWAY_IPV4]
 
 Set up a dedicated Ubuntu 24.04 Headscale VM via the provider's management
-channel. The host firewall allows public TCP 443 and closes SSH. API_IPV4
-and IRC_IPV4 are the private IPv4 addresses that the fleet router can reach.
+channel. By default the host firewall allows public TCP 443 and closes SSH.
+For an existing private network, supply a private bind address, the source
+CIDR seen by this host and an HTTPS certificate trusted by the clients.
+API_IPV4 and IRC_IPV4 are private IPv4 addresses the fleet router can reach.
 The optional gateway grants HTTPS to enrolled operator devices only.
 USAGE
 }
@@ -17,13 +20,23 @@ USAGE
 die() { printf 'headscale setup: %s\n' "$*" >&2; exit 1; }
 
 dry_run=false
-case ${1:-} in
-    --help|-h) usage; exit 0 ;;
-    --dry-run) dry_run=true; shift ;;
-esac
+private_cidr=
+tls_cert=
+tls_key=
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --help|-h) usage; exit 0 ;;
+        --dry-run) dry_run=true; shift ;;
+        --private-cidr) private_cidr=${2:?--private-cidr requires an IPv4 CIDR}; shift 2 ;;
+        --tls-cert) tls_cert=${2:?--tls-cert requires a file}; shift 2 ;;
+        --tls-key) tls_key=${2:?--tls-key requires a file}; shift 2 ;;
+        --*) die "unknown option: $1" ;;
+        *) break ;;
+    esac
+done
 [[ $# == 4 || $# == 5 ]] || { usage >&2; exit 2; }
 hostname=$1
-public_ip=$2
+coordinator_ip=$2
 api_ip=$3
 irc_ip=$4
 operator_ip=${5:-}
@@ -40,7 +53,7 @@ validate_ipv4() {
 
 [[ ${#hostname} -le 253 && $hostname =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] ||
     die 'use a fully qualified lowercase DNS name'
-for address in "$public_ip" "$api_ip" "$irc_ip"; do
+for address in "$coordinator_ip" "$api_ip" "$irc_ip"; do
     validate_ipv4 "$address"
 done
 
@@ -56,14 +69,37 @@ if [[ -n $operator_ip ]]; then
         die 'the operator gateway needs a distinct private IPv4 address'
     fi
 fi
-if private_ipv4 "$public_ip" || [[ $public_ip =~ ^(0\.|127\.|169\.254\.) ]]; then
-    die 'the coordinator requires a public IPv4 address'
+listen_ip=0.0.0.0
+if [[ -n $private_cidr ]]; then
+    [[ $private_cidr =~ ^([0-9.]+)/(8|9|[12][0-9]|3[0-2])$ ]] || die 'use a private IPv4 client CIDR with prefix length 8 to 32'
+    client_ip=${BASH_REMATCH[1]}
+    client_prefix=${BASH_REMATCH[2]}
+    validate_ipv4 "$client_ip"
+    if ! private_ipv4 "$coordinator_ip" || ! private_ipv4 "$client_ip"; then
+        die 'private mode requires private coordinator and client addresses'
+    fi
+    # An RFC 1918 address alone does not make an entire CIDR private.
+    case $client_ip in
+        172.*) (( client_prefix >= 12 )) || die 'client CIDR must stay within the private IPv4 range' ;;
+        192.*) (( client_prefix >= 16 )) || die 'client CIDR must stay within the private IPv4 range' ;;
+    esac
+    [[ -n $tls_cert && -n $tls_key ]] || die 'private mode requires --tls-cert and --tls-key'
+    listen_ip=$coordinator_ip
+    ingress="ip saddr $private_cidr ip daddr $coordinator_ip tcp dport 443 accept"
+    exposure="private TCP 443 from $private_cidr only"
+else
+    [[ -z $tls_cert && -z $tls_key ]] || die 'use --private-cidr with a supplied certificate and key'
+    if private_ipv4 "$coordinator_ip" || [[ $coordinator_ip =~ ^(0\.|127\.|169\.254\.) ]]; then
+        die 'public mode requires a public coordinator IPv4 address'
+    fi
+    ingress='meta nfproto ipv4 tcp dport 443 accept'
+    exposure='public TCP 443 only'
 fi
 
 version=0.29.8
 if $dry_run; then
     printf '%s\n' \
-        "Coordinator: https://$hostname at $public_ip, TCP 443 only" \
+        "Coordinator: https://$hostname at $coordinator_ip, $exposure" \
         "Headscale $version with verified-member DERP" \
         "Workstation access: TCP $api_ip:443 and $irc_ip:6697 only" \
         'Ubuntu package upgrades, unattended security updates, default-drop host firewall and no SSH ingress'
@@ -92,9 +128,12 @@ trap 'rm -r -- "$staging"' EXIT
 state=/var/lib/subspace-headscale
 config=/etc/subspace-headscale
 settings=$config/install-settings
-printf '%s\n' "$hostname" "$public_ip" "$api_ip" "$irc_ip" >"$staging/install-settings"
+printf '%s\n' "$hostname" "$coordinator_ip" "$api_ip" "$irc_ip" >"$staging/install-settings"
 if [[ -n $operator_ip ]]; then
     printf '%s\n' "$operator_ip" >>"$staging/install-settings"
+fi
+if [[ -n $private_cidr ]]; then
+    printf 'private %s\n' "$private_cidr" >>"$staging/install-settings"
 fi
 if [[ -f $settings ]]; then
     cmp -s "$staging/install-settings" "$settings" ||
@@ -105,6 +144,19 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt_get() { apt-get -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confold "$@"; }
+if [[ -n $private_cidr ]]; then
+    [[ -f $tls_cert && -f $tls_key ]] || die 'the supplied certificate or key file does not exist'
+    command -v openssl >/dev/null || die 'install openssl to validate the supplied certificate'
+    openssl x509 -in "$tls_cert" -checkend 0 -noout >/dev/null ||
+        die 'the coordinator certificate has expired or cannot be read'
+    cert_name=$(openssl x509 -in "$tls_cert" -noout -checkhost "$hostname")
+    [[ $cert_name == *' does match certificate' ]] || die 'the coordinator certificate does not match its name'
+    cert_public=$(openssl x509 -in "$tls_cert" -noout -pubkey)
+    key_public=$(openssl pkey -in "$tls_key" -passin pass: -pubout)
+    [[ -n $cert_public && $cert_public == "$key_public" ]] || die 'the supplied key does not match the certificate'
+    install -m 0600 "$tls_cert" "$staging/tls.crt"
+    install -m 0600 "$tls_key" "$staging/tls.key"
+fi
 apt_get update
 apt_get install -y ca-certificates curl jq nftables unattended-upgrades
 apt_get upgrade --with-new-pkgs -y
@@ -120,7 +172,7 @@ if [[ ! -f $settings ]]; then
 fi
 
 # Own one table. Loading the rules atomically preserves any provider-managed rules.
-install -m 0600 /dev/stdin "$config/firewall.nft" <<'NFT'
+install -m 0600 /dev/stdin "$config/firewall.nft" <<NFT
 add table inet subspace_headscale
 flush table inet subspace_headscale
 table inet subspace_headscale {
@@ -132,7 +184,7 @@ table inet subspace_headscale {
         ip protocol icmp accept
         ip6 nexthdr ipv6-icmp accept
         udp sport 67 udp dport 68 accept
-        meta nfproto ipv4 tcp dport 443 accept
+        $ingress
     }
     chain forward {
         type filter hook forward priority 10; policy drop;
@@ -167,6 +219,13 @@ if ! getent passwd subspace-headscale >/dev/null; then
 fi
 install -d -m 0700 -o subspace-headscale -g subspace-headscale "$state"
 install -d -m 0750 -o root -g subspace-headscale "$config"
+if [[ -n $private_cidr ]]; then
+    install -m 0640 -g subspace-headscale "$staging/tls.crt" "$config/tls.crt"
+    install -m 0640 -g subspace-headscale "$staging/tls.key" "$config/tls.key"
+    tls_settings=$(printf 'tls_cert_path: %s/tls.crt\ntls_key_path: %s/tls.key\n' "$config" "$config")
+else
+    tls_settings=$(printf 'tls_letsencrypt_hostname: %s\ntls_letsencrypt_challenge_type: TLS-ALPN-01\ntls_letsencrypt_cache_dir: %s/acme\n' "$hostname" "$state")
+fi
 
 asset=headscale_${version}_linux_$arch
 curl --fail --silent --show-error --location --retry 3 --max-time 180 \
@@ -196,13 +255,11 @@ fi
 
 install -m 0640 -g subspace-headscale /dev/stdin "$config/config.yaml" <<CONFIG
 server_url: https://$hostname
-listen_addr: 0.0.0.0:443
+listen_addr: $listen_ip:443
 metrics_listen_addr: ""
 grpc_listen_addr: 127.0.0.1:50443
 grpc_allow_insecure: false
-tls_letsencrypt_hostname: $hostname
-tls_letsencrypt_challenge_type: TLS-ALPN-01
-tls_letsencrypt_cache_dir: $state/acme
+$tls_settings
 noise:
   private_key_path: $state/noise.key
 prefixes:
@@ -219,7 +276,7 @@ derp:
     stun_listen_addr: "127.0.0.1:13478"
     private_key_path: $state/derp.key
     automatically_add_embedded_derp_region: true
-    ipv4: $public_ip
+    ipv4: $coordinator_ip
     ipv6: none
   urls: []
   paths: []

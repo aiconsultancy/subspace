@@ -405,7 +405,7 @@ impl SubspaceApp {
         ];
         let first_row = self.first_row(tokens, children, window, cx);
         let busy_element = busy.then(|| busy_bar(tokens).into_any_element());
-        let bar = super::titlebar::draggable(v_flex().id("app-toolbar"), window, cx);
+        let bar = super::titlebar::draggable(v_flex().id("app-toolbar"));
         toolbar_view(bar, tokens, first_row, below_group, busy_element)
     }
 }

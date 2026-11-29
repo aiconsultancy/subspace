@@ -16,6 +16,7 @@ mod session;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
+pub use connection::proxy::{configure_embedded_proxy, configure_embedded_proxy_with_ca};
 pub use model::{
     Anchor, BufferKey, Casemapping, Command, ConnectionStatus, CredentialSource, Event,
     IssuedLogin, IssuedPassword, Line, LineKind, ListedChannel, Member, NetworkConfig, NetworkId,

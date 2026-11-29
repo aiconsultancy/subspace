@@ -15,6 +15,7 @@ identifier="$(jq -r .bundle_id "$metadata")"
 SUBSPACE_GITHUB_OAUTH_CLIENT_SECRET=fixture-build-secret ASSERT_OAUTH_SECRET_UNSET=1 \
     bash "$fixture/scripts/run-app.sh"
 grep -Fq 'oauth secret' "$fixture/cargo.log"
+grep -Fxq 'build network helper' "$fixture/cargo.log"
 app="$fixture/dist/dev/$name.app"
 test -x "$app/Contents/MacOS/$binary"
 test -f "$app/Contents/Resources/product.json"

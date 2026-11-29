@@ -38,6 +38,7 @@ fn appearance_script(connection: &Connection, cx: &App) -> String {
 }
 
 impl Page {
+    // qual:allow(iosp) reason: "Native view construction selects platform transport, data store and navigation together."
     pub(crate) fn open_agentsview<T: 'static>(
         connection: &Connection,
         window: &mut Window,
@@ -57,6 +58,10 @@ impl Page {
         #[cfg(target_os = "macos")]
         let (builder, store) = (wry::WebViewBuilder::new(), ());
         #[cfg(windows)]
+        if subspace_client_fleet::operator_proxy(address).is_some() {
+            return Err("Embedded private AgentsView requires macOS.");
+        }
+        #[cfg(windows)]
         let mut store = super::web_context(&crate::page::Profile::for_board(
             crate::agentsview::AgentsView::ID,
             cx,
@@ -64,6 +69,9 @@ impl Page {
         .map_err(|_| "Subspace could not create its web view profile.")?;
         #[cfg(windows)]
         let builder = wry::WebViewBuilder::new_with_web_context(&mut store);
+        #[cfg(target_os = "macos")]
+        let builder = super::operator_proxy::configure(builder, address.as_str(), None)?
+            .with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled);
         let builder = builder
             .with_incognito(true)
             .with_initialization_script_for_main_only(script, true)

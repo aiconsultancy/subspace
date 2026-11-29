@@ -78,6 +78,47 @@ fn an_issue_named_again_shows_its_tile_only_under_the_first_message(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn issue_and_pull_request_tiles_have_the_same_width_without_a_disclosure(cx: &mut TestAppContext) {
+    use super::super::pull_requests::{KEY, details};
+    use subspace_framework::contracts::github::Resolution;
+
+    let (_, hub, _tracker, cx) = super::open_board(cx, true, "TST-12 and [PR:octo-org/api#421]");
+    hub.update(cx, |hub, cx| {
+        hub.pull_requests
+            .record(vec![Resolution::new(KEY, PrState::Available(details()))]);
+        cx.notify();
+    });
+    tall(cx);
+    let issue = "irc-line:2:issue-preview:TST-12:open";
+    let pr = format!("irc-line:2:pr-tile:{KEY}:open");
+    assert_eq!(bounds(cx, issue).size, bounds(cx, &pr).size);
+    assert!(!present(cx, "irc-line:2:issue-summary:TST-12:toggle"));
+}
+
+#[gpui_kit::test]
+fn selecting_a_thread_preloads_an_issue_named_only_in_its_reply(cx: &mut TestAppContext) {
+    let (board, hub, _tracker, cx) = super::open_board(cx, true, "Earlier message");
+    let room = channel("#subspace");
+    let mut root = message(&room, "mira", "What is ready?", 4);
+    root.id = Some("request".into());
+    let mut reply = message(&room, "lee", "**Ready** for review on TST-18.", 5);
+    reply.id = Some("reply".into());
+    reply.reply_to = root.id.clone();
+    inject(&hub, vec![Event::Line(root), Event::Line(reply)], cx);
+    let root_id = "request".to_owned();
+    board.update_in(cx, |board, window, cx| {
+        crate::thread::open(board, &room, root_id, window, cx)
+    });
+    settle(cx);
+    hub.read_with(cx, |hub, _| {
+        assert!(matches!(
+            hub.issues.state("TST-18"),
+            Some(ResolutionState::Available(_))
+        ));
+    });
+}
+
+#[gpui_kit::test]
 fn history_loaded_above_leaves_the_tile_where_it_was(cx: &mut TestAppContext) {
     // The tracker stays alive: a dropped responder withdraws the scope.
     let (_, hub, _tracker, cx) = super::open_board(cx, true, "TST-12 is the gate");

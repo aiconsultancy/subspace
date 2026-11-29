@@ -23,8 +23,9 @@ use crate::model::FleetOverview;
 use crate::{FleetApi, FleetFollow, FleetInfo, FleetState, TokenError};
 
 /// The page's introduction.
+const PRIVATE_INTRO: &str = "Fleets come from your initiatives. Your enrolled device connects to fleet services over Headscale.";
 pub const INTRODUCTION: &str = "Fleets come from your initiatives in the Subspace API, which records each fleet's Fleet API address. Paste each fleet's token once: Subspace keeps it on this computer, in the system keychain, and sends it only to the address it was saved for. Every Space that shows a fleet, including Fleet Console, uses it. Saving or clearing a token applies at once; Settings' Save and Cancel do not undo it.";
-const NO_FLEETS: &str = "None of your initiatives is assigned to a fleet yet. Sign in under Settings › Account to list your initiatives.";
+const NO_FLEETS: &str = "None of your initiatives is assigned to a fleet yet.";
 
 /// Creates the retained page for the product's Settings extension.
 // qual:api - the product constructs this view through SettingsExtension.
@@ -242,7 +243,14 @@ impl Render for FleetSettings {
             .id("fleet-settings")
             .min_w_0()
             .gap_4()
-            .child(fields::note(&tokens, INTRODUCTION))
+            .child(fields::note(
+                &tokens,
+                if crate::headscale_service_auth_configured() {
+                    PRIVATE_INTRO
+                } else {
+                    INTRODUCTION
+                },
+            ))
             .children(fleets.is_empty().then(|| fields::note(&tokens, NO_FLEETS)))
             .children(fleets.iter().map(|fleet| self.fleet(fleet, &tokens, cx)))
     }
@@ -269,12 +277,13 @@ impl FleetSettings {
                 fields::note(tokens, address),
             ))
             .child(status(&fleet.state, tokens))
-            .children(
-                fleet
-                    .address
-                    .is_some()
-                    .then(|| Self::token_controls(fleet, row, cx)),
-            )
+            .children(fleet.address.as_ref().map(|address| {
+                if crate::directory::headscale_managed(address) {
+                    fields::note(tokens, "Access provided by Headscale.")
+                } else {
+                    Self::token_controls(fleet, row, cx)
+                }
+            }))
             .children(
                 row.outcome
                     .as_ref()

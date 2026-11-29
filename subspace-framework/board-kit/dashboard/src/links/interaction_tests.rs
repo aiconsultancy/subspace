@@ -7,6 +7,10 @@ use gpui_kit::{
     Role, Styled as _, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions,
     accesskit, canvas, div, px, size,
 };
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{cell::RefCell, rc::Rc};
 
 const WEB_URL: &str = "https://example.com/releases?product=subspace";
@@ -172,6 +176,28 @@ fn enter_opens_a_keyboard_focused_external_link(cx: &mut TestAppContext) {
         window.press("enter", cx);
     });
     assert_eq!(cx.opened_url().as_deref(), Some(WEB_URL));
+}
+
+#[gpui_kit::test]
+fn a_product_opener_handles_private_links(cx: &mut TestAppContext) {
+    const PRIVATE_URL: &str = "https://example.invalid/product-opener-fixture";
+    let opened = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&opened);
+    assert!(super::configure_external_opener(move |url| {
+        if url != PRIVATE_URL {
+            return false;
+        }
+        observed.store(true, Ordering::Relaxed);
+        true
+    }));
+
+    let mut cx = mount(cx, PRIVATE_URL);
+    cx.update(|window, cx| {
+        window.press("tab", cx);
+        window.press("enter", cx);
+    });
+    assert!(opened.load(Ordering::Relaxed));
+    assert_eq!(cx.opened_url(), None);
 }
 
 #[gpui_kit::test]

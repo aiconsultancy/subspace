@@ -16,8 +16,6 @@ use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::reference_card::{self, Treatment};
 use subspace_framework::dashboard::{Tokens, Tone};
 
-/// The hover card's width: 320 px at the reference text size.
-pub(crate) const CARD_WIDTH_REM: f32 = 320. / subspace_framework::dashboard::density::REFERENCE_REM;
 const TITLE_REM: f32 = 14. / subspace_framework::dashboard::density::REFERENCE_REM;
 const TITLE_LINES: usize = 2;
 
@@ -81,7 +79,8 @@ pub(super) fn hover_card(
             card.child(line)
         })
         .child(footer(details, now, tokens));
-    reference_card::frame(content, Treatment::Outline, tokens, cx).w(rems(CARD_WIDTH_REM))
+    reference_card::frame(content, Treatment::Outline, tokens, cx)
+        .w(rems(crate::tiles::HOVER_WIDTH_REM))
 }
 
 fn header(details: &PullRequestDetails, label: &str, tokens: &Tokens, cx: &App) -> Div {

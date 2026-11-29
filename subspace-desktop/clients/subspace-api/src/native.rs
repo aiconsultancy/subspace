@@ -218,14 +218,17 @@ pub(crate) fn agent(lease: Option<u64>) -> ureq::Agent {
 
 /// The native agent, with NETT's flow control when `nett`.
 fn agent_with(lease: Option<u64>, nett: bool) -> ureq::Agent {
+    let proxy = (!nett).then(crate::embedded_proxy::blocking).flatten();
     ureq::Agent::config_builder()
-        .tls_config(
+        .tls_config(if proxy.is_some() {
+            crate::embedded_proxy::tls()
+        } else {
             subspace_framework::core::http::agent()
                 .config()
                 .tls_config()
-                .clone(),
-        )
-        .proxy(None)
+                .clone()
+        })
+        .proxy(proxy)
         .https_only(origin().is_some_and(|base| base.scheme() == "https"))
         .http_status_as_error(false)
         .max_redirects(0)

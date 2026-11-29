@@ -7,6 +7,7 @@
 
 use gpui_kit::App;
 use serde_json::{Map, Value, json};
+use subspace_api_client::initiatives::Catalog;
 use subspace_client_fleet::{FleetApi, SharedFleet};
 use subspace_framework::core::config::web_boards::{WebBoard, WebBoardSource};
 
@@ -33,7 +34,33 @@ pub(crate) fn current(retry: bool, cx: &mut App) -> Value {
         service.update(cx, |service, cx| service.reload_unreadable(cx));
     }
     let fleets = service.read(cx).shared_fleets();
-    Value::Array(fleets.iter().map(fleet_json).collect())
+    let selected = crate::fleet_sites::follows_fleet()
+        .then(|| Catalog::shared(cx))
+        .and_then(|catalogue| catalogue.read(cx).selected()?.fleet_id.clone());
+    Value::Array(
+        fleets
+            .iter()
+            .map(|fleet| {
+                let mut entry = fleet_json(fleet);
+                if subspace_client_fleet::configured_operator_proxy().is_some()
+                    && fleet
+                        .endpoint
+                        .as_deref()
+                        .and_then(|address| url::Url::parse(address).ok())
+                        .is_some_and(|origin| {
+                            subspace_client_fleet::operator_proxy(&origin).is_none()
+                        })
+                {
+                    entry["token"] = Value::Null;
+                    entry["problem"] = Value::String("no-private-route".into());
+                }
+                if selected.as_deref() == Some(fleet.id.as_str()) {
+                    entry["selected"] = Value::Bool(true);
+                }
+                entry
+            })
+            .collect(),
+    )
 }
 
 /// One fleet: `{id, name, endpoint, token, problem}`, with `token` only
@@ -45,6 +72,7 @@ pub(crate) fn fleet_json(fleet: &SharedFleet) -> Value {
         "endpoint": fleet.endpoint,
         "token": fleet.token.as_ref().map(|token| token.expose()),
         "problem": fleet.problem,
+        "headscale": fleet.headscale,
     })
 }
 

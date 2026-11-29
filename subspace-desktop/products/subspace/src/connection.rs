@@ -143,6 +143,10 @@ fn names(message: &str, name: &str) -> bool {
 /// None when the config folder cannot be found, so the app never reads a
 /// file from wherever it was started.
 pub(crate) fn locate(descriptor: &ProductDescriptor, version: &str) -> Option<PathBuf> {
+    if let Some(directory) = std::env::var_os("SUBSPACE_DESKTOP_DIR") {
+        let directory = PathBuf::from(directory);
+        return directory.is_absolute().then(|| directory.join(FILE_NAME));
+    }
     subspace_framework::shell::prepare_context(descriptor.clone(), version)
         .ok()
         .map(|context| subspace_framework::shell::config_file(&context).with_file_name(FILE_NAME))

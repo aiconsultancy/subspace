@@ -162,6 +162,11 @@ pub(crate) fn address_of(record: &FleetRecord) -> Result<FleetAddress, FleetStat
     FleetAddress::parse(raw).map_err(|_| FleetState::InvalidAddress)
 }
 
+pub(crate) fn headscale_managed(address: &FleetAddress) -> bool {
+    url::Url::parse(address.as_str())
+        .is_ok_and(|url| crate::operator_network::uses_headscale_service_auth(&url))
+}
+
 /// The client for `record` with its saved token, only when the token was
 /// saved for the address the API records now.
 pub(crate) fn ready_client(
@@ -169,6 +174,9 @@ pub(crate) fn ready_client(
     token: &TokenLoad,
 ) -> Result<FleetClient, FleetState> {
     let address = address_of(record)?;
+    if headscale_managed(&address) {
+        return Ok(FleetClient::via_headscale(address));
+    }
     let saved = match token {
         TokenLoad::Loading => return Err(FleetState::Checking),
         TokenLoad::Missing => return Err(FleetState::NoToken),
@@ -204,6 +212,7 @@ pub struct SharedFleet {
     pub endpoint: Option<String>,
     /// The token, only when saved for `endpoint`.
     pub token: Option<Secret>,
+    pub headscale: bool,
     /// Why there is no token or endpoint, in the Fleet Console's words:
     /// `no-endpoint`, `bad-endpoint`, `no-token`, `token-address`,
     /// `token-checking` (still being read) or `token-store` (the keychain
@@ -215,15 +224,16 @@ pub(crate) fn shared_fleet(record: &FleetRecord, token: &TokenLoad) -> SharedFle
     let endpoint = address_of(record)
         .ok()
         .map(|address| address.as_str().to_owned());
-    let (token, problem) = match ready_client(record, token) {
-        Ok(client) => (Some(client.token().clone()), None),
-        Err(state) => (None, Some(problem_code(&state))),
+    let (token, headscale, problem) = match ready_client(record, token) {
+        Ok(client) => (client.token().cloned(), client.token().is_none(), None),
+        Err(state) => (None, false, Some(problem_code(&state))),
     };
     SharedFleet {
         id: record.id.clone(),
         name: record.name.clone(),
         endpoint,
         token,
+        headscale,
         problem,
     }
 }
@@ -244,10 +254,12 @@ pub(crate) fn retain_tokens(
     tokens: &mut BTreeMap<String, TokenLoad>,
     fleets: &[FleetRecord],
 ) -> Vec<String> {
-    tokens.retain(|id, _| fleets.iter().any(|fleet| &fleet.id == id));
+    let legacy =
+        |fleet: &FleetRecord| !address_of(fleet).is_ok_and(|address| headscale_managed(&address));
+    tokens.retain(|id, _| fleets.iter().any(|fleet| &fleet.id == id && legacy(fleet)));
     let new: Vec<String> = fleets
         .iter()
-        .filter(|fleet| !tokens.contains_key(&fleet.id))
+        .filter(|fleet| legacy(fleet) && !tokens.contains_key(&fleet.id))
         .map(|fleet| fleet.id.clone())
         .collect();
     for id in &new {

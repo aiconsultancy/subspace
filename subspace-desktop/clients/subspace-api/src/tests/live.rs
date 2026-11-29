@@ -40,7 +40,7 @@ fn client(server: &Server) -> Client {
 
 async fn connect(server: &Server) -> Result<crate::live::EventStream, LiveError> {
     let client = client(server);
-    let http = live::http_client()?;
+    let http = live::http_client(&client)?;
     live::connect(&http, &client, &BTreeSet::from(["SUB".into()])).await
 }
 

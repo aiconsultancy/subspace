@@ -17,6 +17,7 @@
 #   irc-server    create or connect a host and run a shared IRC server on it
 #   headscale     configure a dedicated Ubuntu VM as a Headscale coordinator
 #   headscale-router  connect a private host as a Headscale fleet router
+#   headscale-qr  show a QR code for the Headscale coordinator URL
 #   tunnel        forward the fleet's ports to 127.0.0.1 here (--background to detach)
 #   providers     show the model provider accounts; `providers login P` signs
 #                 one in (codex-device, codex, claude, ...). Agents need one.
@@ -32,6 +33,7 @@
 # Options:
 #   --local              create a local VM: Lima with Apple Virtualization on
 #                        macOS, Lima with QEMU/KVM on Linux
+#   --local-demo         seed a one-VM demo with private Headscale and owner pairing
 #   --remote USER@HOST   use an existing Ubuntu 24.04 or Debian 12 VM over SSH
 #   --target NAME        this installer's name for the VM (default subspace-fleet,
 #                        or subspace-irc for irc-server)
@@ -127,6 +129,7 @@ agentsview_key_file=
 agentsview_clear_key=0
 assume_yes=false
 background=false
+local_demo=false
 passthrough=()
 transient=()
 
@@ -154,6 +157,9 @@ case ${1:-} in
     headscale|headscale-router)
         command=$1; shift
         exec bash "$root/subspace-installer/vm/$command.sh" "$@" ;;
+    headscale-qr)
+        shift
+        exec bash "$root/subspace-installer/lib/headscale-qr.sh" "$@" ;;
     install|irc-server|tunnel|providers|skills|desktop|ssh|status|audit|stop|start|destroy) command=$1; shift ;;
 esac
 while [ $# -gt 0 ]; do
@@ -163,6 +169,7 @@ while [ $# -gt 0 ]; do
     fi
     case $1 in
         --local) mode=local; shift ;;
+        --local-demo) local_demo=true; shift ;;
         --remote) mode=remote; remote=${2:?--remote needs USER@HOST}; shift 2 ;;
         --target) target=${2:?}; shift 2 ;;
         --identity) identity=${2:?}; shift 2 ;;
@@ -883,6 +890,15 @@ PY
 # Commands -------------------------------------------------------------------
 
 do_install() {
+    if "$local_demo"; then
+        [ "$mode" != remote ] && [ -z "$irc_target$api_target$database_url_file" ] ||
+            die "--local-demo requires a local VM with its own API, database and IRC."
+        if [ -f "$state/target.env" ]; then
+            load_target
+            [ "$KIND" = lima ] || die "This target is a remote VM. Choose a new --target for the local demo."
+        fi
+        mode=local
+    fi
     if [ -z "$mode" ]; then
         if [ -f "$state/target.env" ]; then
             load_target
@@ -935,6 +951,15 @@ do_install() {
     for arg in ${passthrough[@]+"${passthrough[@]}"}; do
         if [ "$arg" = --dry-run ]; then dry_run=true; inputs=/root/subspace-setup-dry-run; fi
     done
+    if "$local_demo"; then
+        if [ "$KIND" != lima ] || "$hosted"; then
+            die "--local-demo requires a local VM with its own API."
+        fi
+        passthrough+=(--local-demo)
+        if ! "$dry_run"; then check_local_demo_profile; fi
+    elif [ -f "$state/local-demo-port" ]; then
+        die "Rerun this target with --local-demo."
+    fi
     # Directories on the VM that hold this run's own copies (a dry run's files, the IRC operator's passwords),
     # removed when the run ends, however it ends.
     transient=()
@@ -1036,6 +1061,10 @@ do_install() {
     fetch_private "$state/summary.env" sudo -n cat /root/fleet/summary.env
     read_summary
     require_private
+    if "$local_demo"; then
+        finish_local_demo
+        return
+    fi
     if [ "$SUBSPACE_IRC_MODE" = local ]; then
         fetch_private "$state/irc.password" sudo -n subspace-setup secret irc-admin
     elif [ -n "$irc_target" ]; then
@@ -1100,6 +1129,7 @@ do_irc_server() {
 
 do_tunnel() {
     load_target
+    [ ! -f "$state/local-demo-port" ] || die "This demo's services are available through its Headscale connection."
     read_summary
     local -a forwards=()
     local port busy=
@@ -1122,6 +1152,100 @@ do_tunnel() {
     [ "$background" = true ] && extra+=(-f)
     exec ssh -N ${extra[@]+"${extra[@]}"} -o ExitOnForwardFailure=yes -o ControlMaster=no -o ControlPath=none \
         -o ServerAliveInterval=30 "${forwards[@]}" "${ssh_args[@]}"
+}
+
+check_local_demo_profile() {
+    have_python || die "Python 3 is required to save the local Headscale profile."
+    local dir
+    dir=$(desktop_dir)
+    if [ -f "$dir/connection.json" ] || [ -f "$dir/embedded-network.json" ]; then
+        [ -f "$state/local-demo-profile" ] && [ "$(cat "$state/local-demo-profile")" = "$dir" ] ||
+            die "The desktop profile is already in use. Set SUBSPACE_DESKTOP_DIR to a new folder for this demo."
+    fi
+}
+
+local_demo_forward() {
+    local port
+    port=$(cat "$state/local-demo-port")
+    # Reuse Lima's managed, host-key-verified SSH master. It forwards only
+    # coordinator HTTPS and DERP. API and IRC TCP stay on the overlay.
+    ssh_opts
+    if ! curl --noproxy '*' --silent --fail --max-time 3 --cacert "$state/control.crt" \
+        "https://127.0.0.1:$port/health" >/dev/null; then
+        ssh -O forward -o ExitOnForwardFailure=yes -L "127.0.0.1:$port:127.0.0.1:$port" "${ssh_args[@]}"
+    fi
+    curl --noproxy '*' --fail --silent --show-error --max-time 10 --retry 5 --retry-connrefused --retry-delay 1 \
+        --cacert "$state/control.crt" \
+        "https://127.0.0.1:$port/health" >/dev/null
+}
+
+finish_local_demo() {
+    local dir port address setup
+    dir=$(desktop_dir)
+    install -d -m 0700 "$dir"
+    if [ ! -f "$state/local-demo-port" ]; then
+        python3 - "$state/local-demo-port" <<'PY'
+import socket
+import sys
+
+while True:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        if 20000 <= port <= 59999:
+            with open(sys.argv[1], "x") as saved:
+                saved.write(f"{port}\n")
+            break
+PY
+    fi
+    port=$(cat "$state/local-demo-port")
+    setup=$payload_dir/subspace-installer/vm/local-demo-network.sh
+    say "Setting up loopback Headscale and seeding the paired demo workspace."
+    vm sudo -n bash "$setup" install "$port"
+    fetch_private "$state/control.crt" sudo -n cat /etc/subspace-local-network/control.crt
+    fetch_private "$state/api.crt" sudo -n cat /etc/subspace-local-network/api.crt
+    fetch_private "$state/irc.crt" sudo -n cat /root/fleet/irc-tls/cert.pem
+    address=$(vm sudo -n bash "$setup" address "$port")
+    local_demo_forward
+    if [ ! -f "$dir/embedded-network.json" ] || [ -f "$dir/embedded-network.key" ]; then
+        fetch_private "$dir/embedded-network.key" sudo -n bash "$setup" desktop-key "$port"
+    fi
+    if [ ! -f "$dir/embedded-network.json" ] || [ -f "$dir/owner-invite" ]; then
+        fetch_private "$dir/owner-invite" sudo -n bash "$setup" owner-invite "$port"
+    fi
+    printf '%s\n' "$dir" > "$state/local-demo-profile"
+    python3 - "$dir" "$state" "$port" "$address" <<'PY'
+import ipaddress
+import json
+import sys
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+profile, state, port, raw_address = sys.argv[1:]
+profile, state = Path(profile), Path(state)
+address = str(ipaddress.IPv4Address(raw_address))
+
+def write(name, payload):
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=profile, delete=False) as output:
+        json.dump(payload, output, indent=2)
+        output.write("\n")
+    Path(output.name).replace(profile / name)
+
+write("embedded-network.json", {
+    "control_url": f"https://127.0.0.1:{port}",
+    "control_ca_pem": (state / "control.crt").read_text(encoding="utf-8"),
+    "api_ca_pem": (state / "api.crt").read_text(encoding="utf-8"),
+    "irc_ca_pem": (state / "irc.crt").read_text(encoding="utf-8"),
+    "api_address": address,
+    "irc_host": "127.0.0.1",
+    "irc_port": 6697,
+    "irc_address": address,
+    "owner_invite_file": "owner-invite",
+})
+write("connection.json", {"api_url": "https://api.subspace.test", "identity_provider": "pairing"})
+PY
+    say "The local demo is ready. Start Subspace to pair the owner and open the demo workspace."
+    note "Desktop profile: $dir"
 }
 
 do_providers() {
@@ -1261,6 +1385,13 @@ case $command in
             write_agentsview; exit 0
         fi
         load_target
+        if [ -f "$state/local-demo-port" ]; then
+            [ -f "$state/local-demo-profile" ] ||
+                die "This demo needs its Desktop profile. Rerun the installer with --local-demo."
+            local_demo_forward
+            note "Paired Desktop profile: $(cat "$state/local-demo-profile")"
+            exit 0
+        fi
         if [ -n "$agentsview_url" ]; then read_summary; write_agentsview; fi
         if grep -q '^SUBSPACE_STARGATE_API=1' "$state/summary.env" 2>/dev/null && vm true 2>/dev/null; then
             fetch_private "$state/stargate-api.token" sudo -n subspace-setup stargate-token || true
@@ -1276,7 +1407,8 @@ case $command in
     stop|start)
         load_target
         [ "$KIND" = lima ] || die "Only local VMs can be stopped or started here."
-        limactl "$command" "$VM" ;;
+        limactl "$command" "$VM"
+        if [ "$command" = start ] && [ -f "$state/local-demo-port" ]; then local_demo_forward; fi ;;
     destroy)
         load_target
         [ "$KIND" = lima ] || die "Delete remote VMs with your cloud provider. This only removes local VMs."

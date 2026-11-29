@@ -77,7 +77,7 @@ fn start_stream(weak: &Weak<Shared>) {
 }
 
 async fn run(weak: &Weak<Shared>, client: &crate::Client) {
-    let Ok(http) = live::http_client() else {
+    let Ok(http) = live::http_client(client) else {
         set_status(weak, LiveStatus::Polling, None);
         return;
     };

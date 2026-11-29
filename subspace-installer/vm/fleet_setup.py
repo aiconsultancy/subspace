@@ -100,6 +100,7 @@ JWT = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 VAULT = re.compile(r"[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]")
 GATEWAY_USER = "ss-fleet-gateway"  # The fleet installer's shared Stargate gateway user (runtime.GATEWAY).
+LOCAL_DEMO_GATEWAY_USER = "subspace-local-gateway"
 LINUX_USER = re.compile(r"[a-z_][a-z0-9_.-]{0,31}")
 # Development sign-in is only the default: an operator who switches the API to WorkOS or Entra keeps it.
 DEV_AUTH = {"AUTH_PROVIDERS": "dev", "ENABLE_DEV_AUTH": "true", "NODE_ENV": "development"}
@@ -292,6 +293,7 @@ def parse_args(argv):
     parser.add_argument("--agent-listener", action=argparse.BooleanOptionalAction,
                         help="use the legacy loopback agent listener; --no-agent-listener selects signed access")
     parser.add_argument("--shared-api-target", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--local-demo", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--database-url-file", help="run the API on this VM against an existing PostgreSQL, with no "
                         "PostgreSQL container here: absolute path to a root-only file (mode 0600) holding its "
                         "postgresql://user:password@host:5432/database?sslmode=verify-full URL. Kept on later runs")
@@ -652,8 +654,19 @@ def gather(args, saved):
         answers["demo"] = False  # Fictional data never goes into a database the installer did not create.
     if args.demo is not None:
         answers["demo"] = args.demo
+    elif args.local_demo:
+        answers["demo"] = True
     elif "demo" not in answers:
         answers["demo"] = yes_no("Seed fictional demo data so you can look around straight away?", True, interactive)
+    if args.local_demo:
+        require(fresh or answers.get("localDemo"), "Use a new --target for the local demo.")
+        require(answers["api"] and not answers.get("apiUrl") and not answers.get("databaseUrlFile")
+                and answers["irc"] == "local" and answers.get("ircAuth") == "certificate"
+                and answers["demo"] and args.agent_listener is not True,
+                "The local demo requires its own API, database and TLS IRC with signed agent access.")
+        answers["localDemo"] = True
+    elif answers.get("localDemo"):
+        raise SetupError("Rerun this local demo through the workstation's install.sh --local-demo.")
     if args.agent_dispatch is not None:
         answers["agentDispatch"] = args.agent_dispatch
     elif "agentDispatch" not in answers:
@@ -1910,7 +1923,7 @@ def irc_source():
             shutil.rmtree(work, ignore_errors=True)
 
 
-def local_irc_tls():
+def local_irc_tls(leaf=False):
     """Keep a server certificate for the TLS loopback listener and trust it in Stargate."""
     target = INPUTS / "irc-tls"
     if target.exists():
@@ -1920,8 +1933,9 @@ def local_irc_tls():
     with tempfile.TemporaryDirectory(prefix="irc-tls-", dir=INPUTS) as scratch:
         source = Path(scratch) / "tls"
         source.mkdir(mode=0o700)
+        extensions = ["-addext", "basicConstraints=critical,CA:FALSE"] if leaf else []
         run("openssl", "req", "-x509", "-newkey", "rsa:3072", "-nodes", "-sha256", "-days", "3650",
-            "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+            "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", *extensions,
             "-out", source / "cert.pem", "-keyout", source / "key.pem", capture=True)
         (source / "key.pem").chmod(0o600)
         source.rename(target)
@@ -2652,6 +2666,9 @@ def api_environment(answers, environment, external=False):
         # prefer to the local database and the image would migrate on start.
         kept.pop("DATABASE_URL", None)
     merged = {**environment, **DEV_AUTH, "AGENT_PORT": "", **kept}
+    if answers.get("localDemo"):
+        merged.update(AUTH_PROVIDERS="dev,pairing", ENABLE_DEV_AUTH="true", NODE_ENV="development",
+                      DEVICE_TOKEN_AUDIENCE="https://api.subspace.test")
     requested = answers.get("agentListener")
     if requested is True:
         require(dev_sign_in(merged) and merged.get("NODE_ENV") != "production",
@@ -2796,12 +2813,12 @@ def api_irc_hook(answers, environment, secret_store):
     file_settings = {"IRC_CREDENTIAL_SECRET_FILE": "credential-secret", "IRC_AUTH_HOOK_TOKEN_FILE": "hook-token"}
     managed = {
         **{setting: f"{API_IRC_MOUNT}/{name}" for setting, name in file_settings.items()},
-        "IRC_AUTH_ORGANISATION": f"dev:{answers['organisation']}",
+        "IRC_AUTH_ORGANISATION": f"{'pairing' if answers.get('localDemo') else 'dev'}:{answers['organisation']}",
         "IRC_AUTH_SERVERS": f"{LOOPBACK}:{IRC_PLAIN},{LOOPBACK}:{IRC_TLS}",
     }
     configured = {key: environment[key] for key in API_IRC_HOOK_SETTINGS if environment.get(key)}
     if answers.get("irc") == "local" and dev_sign_in(environment):
-        if not configured:
+        if not configured or answers.get("localDemo"):
             environment.update(managed)
     elif configured == managed:
         for key in managed:
@@ -3754,7 +3771,7 @@ def configure(args):
                              "rename-officers' gives them plain names") + "): "
         + ", ".join(person["account"] for person in members))
     if local_irc and answers.get("ircAuth") == "certificate":
-        local_irc_tls()
+        local_irc_tls(leaf=answers.get("localDemo", False))
     elif answers.get("ircAuth") == "certificate":
         operator = irc_operator(args)
         certificates = officer_certificates(members, generate=not args.dry_run)
@@ -3823,6 +3840,12 @@ def configure(args):
     # same PostgreSQL (a second database), so the fleet installer runs once with both.
     # Keep the agents away from operator-only ports and cloud metadata before any service starts.
     # This never blocks the operator, so it applies at once and is never rolled back.
+    if answers.get("localDemo"):
+        try:
+            pwd.getpwnam(LOCAL_DEMO_GATEWAY_USER)
+        except KeyError:
+            run("useradd", "--system", "--user-group", "--home-dir", f"/var/lib/{LOCAL_DEMO_GATEWAY_USER}",
+                "--shell", "/usr/sbin/nologin", LOCAL_DEMO_GATEWAY_USER)
     run(HERE / "lockdown.sh", "isolate", *isolation_args(answers, ingress))
     api_block, token, history = None, "", None
     if answers["api"]:
@@ -3844,7 +3867,7 @@ def configure(args):
             adopt = bool(args.initiative)
             if adopt and not initiative_row(token, answers["initiativeId"]):
                 unknown_initiative(answers, saved)
-            if answers["demo"]:
+            if answers["demo"] and not answers.get("localDemo"):
                 seed_demo(answers)
             initiative = fleet_initiative(token, answers["name"], answers["slug"], answers.get("initiativeId"),
                                           adopt=adopt, hint=", or setup with --initiative "
@@ -3949,7 +3972,7 @@ def configure(args):
     print()
     say(f"fleet {values['SUBSPACE_FLEET_NAME']} ({values['SUBSPACE_FLEET_SLUG']}) is set up.")
     say(f"Starbase is {channels[0]}; fleet command is {channels[1]}; ship channels: {' '.join(channels[2:])}.")
-    if api_block and stargate_api:
+    if api_block and stargate_api and not answers.get("localDemo"):
         address = answers.get("fleetApiUrl") or f"http://{LOOPBACK}:{STARGATE_API_PORT}"
         say(f"the Subspace API records the fleet's Stargate Fleet API at {address}; the desktop app asks for the "
             "fleet's token once.")
@@ -3967,7 +3990,8 @@ def configure(args):
             "(installer README, 'Agent dispatch').")
     if not local_irc:
         say(remote_irc_next_step(answers, operator))
-    say(f"forward these loopback ports to reach it: {values['SUBSPACE_PORTS']}")
+    if not answers.get("localDemo"):
+        say(f"forward these loopback ports to reach it: {values['SUBSPACE_PORTS']}")
     # The VM's memory, each engine's limits and why, limits set by hand, and swap, for the operator and their agent
     # (installer README, 'Memory limits and swap'). --captain-memory, --rear-admiral-memory and --swap change them.
     run(FLEET_APP / "lib/runtime.py", "memory-summary", check=False)
@@ -4000,6 +4024,8 @@ def isolation_args(answers, ingress=None):
         # The API (development sign-in) and PostgreSQL, also through their container addresses,
         # and still after a switch to --no-api in case stopping them failed.
         args += ["--operator-only-port", str(API_PORT)]
+        if answers.get("localDemo"):
+            args += ["--port-user", f"{API_PORT}:{LOCAL_DEMO_GATEWAY_USER}"]
         if ingress:
             args += ingress.isolation_args
         if not answers.get("databaseUrlFile"):

@@ -68,6 +68,12 @@ pub(crate) fn configure_backend(
     Ok(())
 }
 
+pub(crate) fn uses_pairing() -> bool {
+    LAUNCH
+        .get()
+        .is_some_and(|launch| launch.provider == "pairing")
+}
+
 /// The native account the shell offers, when the config names a provider.
 pub(crate) fn registration() -> Option<AccountRegistration> {
     registration_for(LAUNCH.get()?)
@@ -81,7 +87,8 @@ pub(crate) fn registration() -> Option<AccountRegistration> {
 /// sign-in with an API on another computer, offers none either: no Account
 /// page, no sign-in cover, and the Spaces say why.
 fn registration_for(launch: &Launch) -> Option<AccountRegistration> {
-    if launch.provider.is_empty() || sign_in::unavailable(launch).is_some() {
+    if matches!(launch.provider.as_str(), "" | "pairing") || sign_in::unavailable(launch).is_some()
+    {
         return None;
     }
     Some(if launch.backend == ApiBackend::Nett {

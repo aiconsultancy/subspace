@@ -815,6 +815,21 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "agentsViewUrl": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 2048,
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/?#@\\\\]+(?:\\/[^\\s?#\\\\]*)?$"
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -1186,6 +1201,21 @@
                     ]
                   },
                   "fleetApiUrl": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 2048,
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s/?#@\\\\]+(?:\\/[^\\s?#\\\\]*)?$"
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "agentsViewUrl": {
                     "anyOf": [
                       {
                         "type": "string",
@@ -45809,6 +45839,16 @@
               }
             ]
           },
+          "agentsViewUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "rearAdmiralName": {
             "anyOf": [
               {
@@ -46018,6 +46058,7 @@
           "starbaseChannel",
           "commandChannel",
           "fleetApiUrl",
+          "agentsViewUrl",
           "rearAdmiralName",
           "captainNames",
           "irc",

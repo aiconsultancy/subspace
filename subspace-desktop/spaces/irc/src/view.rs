@@ -55,6 +55,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
         people: Default::default(),
         captions: Default::default(),
         watch: Default::default(),
+        thread_references: Default::default(),
         inspector_tab: Default::default(),
         ship_panel: Default::default(),
         comms: Default::default(),

@@ -230,6 +230,7 @@ case "$1" in
         if [ "${FAKE_BUILD_FAIL:-0}" = 1 ]; then exit 23; fi
         # Record whether the build saw the OAuth secret, never its value.
         if [ -n "${SUBSPACE_GITHUB_OAUTH_CLIENT_SECRET:-}" ]; then echo 'oauth secret' >>"$FIXTURE/cargo.log"; fi
+        if [ "${SUBSPACE_BUILD_EMBEDDED_NETWORK:-}" = 1 ]; then echo 'build network helper' >>"$FIXTURE/cargo.log"; fi
         if [ "${ASSERT_SIGNING_SECRETS_UNSET:-0}" = 1 ]; then
             for name in MACOS_CERTIFICATE_BASE64 MACOS_CERTIFICATE_PASSWORD MACOS_SIGNING_IDENTITY \
                 APPLE_API_KEY_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
@@ -267,6 +268,9 @@ if [ "${1:-}" = __product_metadata ]; then
 fi
 BINARY
         printf '# features: %s\n' "$features" >>"$directory/$package$exe"
+        if [ -n "${SUBSPACE_EMBEDDED_NETWORK_HELPER:-}" ]; then
+            printf '# embedded %s\n' "$(cat "$SUBSPACE_EMBEDDED_NETWORK_HELPER")" >>"$directory/$package$exe"
+        fi
         chmod 755 "$directory/$package$exe"
         # A real build compiles the OAuth secret in; FAKE_DROP_OAUTH_SECRET
         # stands for a stale build cache that did not.
@@ -373,6 +377,16 @@ mkdir -p "$app/Contents/Resources/licenses/mise"
 printf 'fixture mise license notice\n' >"$app/Contents/Resources/licenses/mise/LICENSE"
 EOF
     chmod 755 "$fixture/scripts/bundle-mise.sh"
+    # Use a synthetic helper and notices to exercise release staging offline.
+    cat >"$fixture/scripts/build-network-helper.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "$(dirname "$2")" "$3/Go@1.27.4" "$3/tailscale.com@v1.0.0"
+printf 'network helper for %s\n' "$1" >"$2"
+chmod 755 "$2"
+printf 'Fixture Go licence\n' >"$3/Go@1.27.4/LICENSE"
+printf 'Fixture Tailscale licence\n' >"$3/tailscale.com@v1.0.0/LICENSE"
+EOF
     cat >"$fixture/bin/pgrep" <<'EOF'
 #!/usr/bin/env bash
 case "${2:-}" in

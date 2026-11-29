@@ -1608,7 +1608,7 @@ IRC shows issue references through the `issues` contract
   [fixes carried to the next one](changes/channels-fleet-live/README.md).
 - **Issue tiles** (`issues/preview.rs`, `issues/tile/compact.rs`,
   `tiles/frame.rs`) use the same batched lookup as the hover card. A tile
-  leads with the inline reference's state dot and the key, then the title,
+  leads with a checklist glyph tinted by state and the key, then the title,
   then one line of what the summary carries: **Ready for agents** (when
   `ready_for_agents` is true), **Tracker**, **Archived**, the state's name,
   the assignee (an agent captain's or rear admiral's icon before the name,
@@ -1632,7 +1632,7 @@ IRC shows issue references through the `issues` contract
   Activity within an hour has a success dot. Missing or malformed optional
   dates are omitted. See the [change record](changes/subspace-api-accounts/README.md).
 - **Reserved tiles** (`tiles/frame.rs`): every tile, loaded, loading or
-  unresolved, has the same fixed width (340 px at the reference text size,
+  unresolved, has the same fixed width (368 px at the reference text size,
   capped at the row's width) and two-line height, so an answer never changes
   how tiles wrap or how tall the message is, and nothing above or below it
   moves. The slot is drawn from the message's first frame. With no answer
@@ -1715,7 +1715,7 @@ GitHub client or the PRs board.
   Nothing reaches IRC's store,
   search, state file or logs.
 - **Hover tile** (`pull_requests/tooltip.rs`, `pull_requests/tile.rs`): a
-  passive 320 px outlined `reference_card` with a coloured state pill,
+  passive 400 px outlined `reference_card` with a coloured state pill,
   `repo#n`, title, branches and changed lines when known, author, review and
   check marks and the time since update from `hub.now`. Every other state is
   a note: `Loading repo#n…` while pending, otherwise **Details unavailable**.
@@ -2012,27 +2012,8 @@ messages after its anchor.
   open, Tab completes a bare nick before the cursor (`compose/complete.rs`),
   adding `: ` at the start of the line.
 
-## Inline issue summaries
+## Issue tile previews
 
-Each available issue tile has a separate compact shared `IconButton` chevron.
-Its accessible name is **Show summary of SUB-2** or **Hide summary of SUB-2**,
-and Kit receives expanded state. Activation stops propagation; the tile’s
-other button still navigates to Issues. Hover cards A and B show a supplied
-summary below the title in muted text, clamped to three lines; null is omitted.
-
-`Conversation::summaries` retains one selection per message, keyed by message
-sequence and issue identifier. Redraws keep the selection. The panel sits under
-the wrapping tile row; null uses **No summary yet**. The dashboard kit’s
-`animated_collapsible::AnimatedCollapsible` composes a GPUI animation clock and
-standard GPUI layout. `DISCLOSURE_DURATION` is 200 ms with `ease_in_out`;
-height and opacity follow the same progress in both directions. The animation ID
-includes the message, issue and transition revision. The owner retains the
-measured and sampled geometry, so a reversal starts at the current height.
-Content height changes, including switching to a different summary, animate
-from that height to the newly measured target.
-
-Progress changes defer remeasurement of the message’s virtual row until the
-scroller releases its list borrow. Kit’s tail-following state keeps a transcript
-at the bottom anchored while the row changes height. `App::reduce_motion()`
-uses the endpoint immediately. The gallery has collapsed, mid-way, open and
-interactive examples. See the [change record](changes/subspace-api-accounts/README.md).
+Hover over an issue tile to see its summary and state. The card shows up to
+three lines of the summary when one is available. Click the tile to open the
+issue.

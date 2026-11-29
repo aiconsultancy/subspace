@@ -4,6 +4,7 @@
   const { origin, apiPath, key } = config;
   if (window.location.origin !== origin) return;
 
+  const settingsPath = apiPath + "v1/settings";
   const fetchPage = window.fetch.bind(window);
   const report = window.ipc.postMessage.bind(window.ipc);
   window.fetch = async (input, options) => {
@@ -11,7 +12,7 @@
     if (url.origin !== origin || !url.pathname.startsWith(apiPath)) {
       return fetchPage(input, options);
     }
-    const settings = url.pathname === apiPath + "v1/settings";
+    const settings = url.pathname === settingsPath;
     const request = new Request(input, options);
     if (key) request.headers.set("Authorization", "Bearer " + key);
     const response = await fetchPage(request, { redirect: "error" }).catch(error => {
@@ -29,4 +30,6 @@
     }
     return response;
   };
+  // Check the API before page scripts finish loading or the view is shown.
+  void window.fetch(new URL(settingsPath, origin), { cache: "no-store" }).catch(() => {});
 })(/*__SUBSPACE_AGENTSVIEW_CONFIG__*/);

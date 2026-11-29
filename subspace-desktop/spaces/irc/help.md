@@ -697,14 +697,24 @@ messages or searchable.
 
 Open **Comms** at the top of the Channels navigator. It shows one row per
 thread with a mention or an unread reply. It also keeps activity from
-threads you have taken part in. The count is unread
-activity, and **@** marks unread mentions. Use **Mentions**, **Replies**, or
-**Unread only** to narrow the list.
+threads you have taken part in. Unread rows have an accent tint. The
+right-hand column counts unread activity, and **@** marks unread mentions.
+Hover over a row to read the latest message with its formatting. Scroll
+inside the preview when the message is long. Use **Mentions**, **Replies**,
+or **Unread only** to narrow the list.
 
 Choose a row to read and reply in the **Thread** inspector. **Jump to
 message** opens the original in its channel. Choose **Mark all read** to
 clear the Comms count for the current session. Comms uses IRC message IDs
 to group activity and open threads.
+
+### Open a linked thread
+
+A thread link uses a conversation icon and a short title from the original
+message, when that message is loaded. Hover to read the original and the
+latest loaded reply. Choose the link to open the thread. If the original
+is outside loaded history, the link names the channel while Channels
+loads the thread on open.
 
 ### Follow a thread
 

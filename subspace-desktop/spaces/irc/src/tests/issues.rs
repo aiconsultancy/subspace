@@ -6,7 +6,6 @@ mod hover;
 mod interaction;
 mod previews;
 mod reserved;
-mod summaries;
 mod tiles;
 mod tracker;
 

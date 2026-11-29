@@ -19,8 +19,9 @@ dest="$HOME/Applications"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 app="$(bash "$root/scripts/build-macos-app.sh" "$stage" "$@")"
+codesign --force --sign - "$app/Contents/Helpers/subspace-network"
 codesign --force --sign - "$app"
-codesign --verify --strict "$app"
+codesign --verify --deep --strict "$app"
 
 # Match the installed bundle only: debug builds from worktrees share the name.
 if pgrep -f "^$dest/$display_name.app/Contents/MacOS/$binary_name" >/dev/null; then

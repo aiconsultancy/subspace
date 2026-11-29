@@ -175,6 +175,32 @@ test("resolving: sample without a usable fleet, live with any fleet that has a t
   assert.equal(resolveFleets({ ...base, allowed: { ...allowedAll, saveSecrets: false } }).canStore, false, "storing needs save-secrets");
 });
 
+test("a Headscale fleet opens without using a saved token", () => {
+  const endpoint = "https://gateway.example.com";
+  const managed = apiFleets([{ id: "fleet", endpoint, headscale: true, token: "old-secret" }], normalizeEndpoint);
+  assert.equal(managed[0].token, null);
+  assert.equal(managed[0].headscale, true);
+  const config = resolveFleets({
+    present: true, allowed: { settings: true, secrets: true, saveSecrets: true },
+    capabilities: { secretsSet: true }, settings: {}, secrets: {},
+    list: [], api: [{ id: "fleet", endpoint, headscale: true }], normalizeEndpoint,
+  });
+  assert.equal(config.mode, "live");
+  assert.equal(config.canStore, false);
+});
+
+test("the initiative selects the same Stargate endpoint when settings already list that fleet", () => {
+  const base = { present: true, allowed: allowedAll, capabilities: caps, settings: {}, secrets: {}, list: [], normalizeEndpoint };
+  const api = [
+    { id: "aurora", endpoint: "https://aurora.example.com", token: "example-a" },
+    { id: "borealis", endpoint: "https://borealis.example.com/", token: "example-b", selected: true },
+  ];
+  assert.equal(resolveFleets({ ...base, api }).selectedFleet, "api_borealis");
+  const saved = { ...base, settings: { endpoint: "https://borealis.example.com" }, secrets: { token: "example-b" } };
+  assert.equal(resolveFleets({ ...saved, api }).selectedFleet, DEFAULT_FLEET_ID);
+  assert.equal(resolveFleets({ ...base, api: [{ ...api[0], selected: true }] }).selectedFleet, "api_aurora");
+});
+
 test("resolving reads the frame-time readout setting in either mode", () => {
   const base = { present: true, allowed: allowedAll, capabilities: caps, settings: {}, secrets: {}, list: [], normalizeEndpoint };
   assert.equal(resolveFleets(base).perfReadout, false, "Off by default");

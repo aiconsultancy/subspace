@@ -99,10 +99,10 @@ canvas.
 
 The frame-time readout shows median and p95 frame time, CPU time, GPU time
 where the engine exposes timer queries (Chromium does, WebKit does not), the
-frame rate, label redraws and the quality level. Inside Subspace, set
-**Frame-time readout** to **On** in Settings › Spaces › Fleet Console, or
-press Shift+P with the map focused; Shift+P flips it until the setting next
-changes. In a browser, `?perf=1` also turns it on.
+frame rate, label redraws and the quality level. Press Shift+P with the map
+focused to show or hide it. If you installed Fleet Console separately,
+**Frame-time readout** in the Space's settings sets the initial display.
+In a browser, `?perf=1` also turns it on.
 
 ## What it reads
 
@@ -177,27 +177,14 @@ as that script does, on a link, a special file or a name that is not portable;
 it does not apply the script's size limits. At each start the app
 writes them to `web-board-apps/fleet-console` beside its config file and keeps
 a `webBoards.fleet-console` entry pointing at them, marked `"builtIn": true`.
-It is in the tab strip from the first start, in sample mode until it has an
-address and a token. Being part of the app, it starts with every permission
-its manifest asks for allowed.
+It is in the tab strip from the first start and starts with the permissions
+declared by its package.
 
-Open **Settings > Spaces > Fleet Console** and:
-
-1. Enter the **Stargate API address** and the **API token**. `./install.sh`
-   writes both for the fleet it installs when the desktop is on the same
-   machine.
-2. Check the permissions: **read its settings** and **read its saved
-   secrets** (the token) are needed for a live fleet; without either it shows
-   the sample fleets, unless you add fleets in the page. **Save its own
-   secrets** lets you add more fleets in the page; **read and open issues**
-   gives issue tiles and badges, from the board that answers the issues
-   contract; **show a badge on its tab** counts uncertain crew plus
-   unavailable ships; **share context with chat** shares the selected crew
-   member's ship, task, phase, branch, pull request and issue identifiers,
-   never the address or token; **show notifications** tells you when a crew
-   task becomes uncertain or a ship becomes unavailable, at most one every
-   five seconds and never for what was already true when it opened.
-3. Save.
+In a Headscale-managed profile, select an initiative to use its fleet
+connection. For a fleet that still uses a bearer token,
+enter the **Stargate API address** and **API token** in **Settings > Spaces >
+Fleet Console**, then choose **Save**. `./install.sh` supplies these when
+the desktop is on the same machine as the fleet it installs.
 
 Turn it off in Settings to hide it. Removing it under **Settings >
 Application > Web Spaces** only resets it: the app adds it again at the next
@@ -209,8 +196,7 @@ every permission off, like any installed web Space.
 
 **Motion** set to **Reduced**, or the system's reduce-motion setting,
 replaces the warp with a short crossfade and stops orbits, the radar sweep
-and blinking. **Frame-time readout** (Off by default) shows frame times over
-the map; see Performance.
+and blinking.
 
 ## Sample mode
 

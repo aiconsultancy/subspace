@@ -1,10 +1,8 @@
 //! An issue's tile under the message that keeps it, its size reserved from
-//! the first frame, and one controlled summary panel within the viewer's
-//! scope.
-mod disclosure;
+//! the first frame.
 use super::{tile, tooltip};
 use crate::{markup::Ref, state::Entry, transcript::RowContext};
-use gpui_kit::component::{Disableable as _, h_flex};
+use gpui_kit::component::Disableable as _;
 use gpui_kit::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
@@ -25,26 +23,6 @@ pub(crate) fn slot(entry: &Entry, identifier: &str, context: &RowContext, cx: &A
         Some(ResolutionState::Available(summary)) => chip(entry, summary, context, cx),
         state => reserved(entry, identifier, state, context, cx),
     }
-}
-
-/// The summary panel a tile's disclosure opened, under the tiles of
-/// `entry`, which shows `identifiers`.
-pub(crate) fn panel(
-    entry: &Entry,
-    identifiers: &[&str],
-    context: &RowContext,
-    cx: &App,
-) -> Option<AnyElement> {
-    let hub = context.hub.upgrade()?;
-    let issues = &hub.read(cx).issues;
-    let cards: Vec<&IssueSummary> = identifiers
-        .iter()
-        .filter_map(|id| match issues.state(id) {
-            Some(ResolutionState::Available(summary)) => Some(summary),
-            _ => None,
-        })
-        .collect();
-    disclosure::panel(entry, &cards, context, cx)
 }
 
 /// A slot without a summary: loading until the answer comes, then the reason
@@ -101,7 +79,7 @@ fn hoverable(
     div()
         .id(id)
         .test_support()
-        .flex_1()
+        .w_full()
         .min_w_0()
         .tooltip(move |window, cx| tooltip::tooltip(&identifier, hub.clone(), window, cx))
         .child(surface)
@@ -125,18 +103,11 @@ fn chip(entry: &Entry, summary: &IssueSummary, context: &RowContext, cx: &App) -
     )
     .min_w_0()
     .on_click(move |_, window, cx| claim(&reference, window, cx));
-    crate::tiles::slot(
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .gap_0p5()
-            .child(hoverable(
-                id,
-                &summary.identifier,
-                context,
-                reference_card::surface(button, reference_card::Treatment::Outline, &tokens, cx),
-            ))
-            .child(disclosure::toggle(entry, &summary.identifier, context, cx)),
-    )
+    crate::tiles::slot(hoverable(
+        id,
+        &summary.identifier,
+        context,
+        reference_card::surface(button, reference_card::Treatment::Outline, &tokens, cx),
+    ))
     .into_any_element()
 }

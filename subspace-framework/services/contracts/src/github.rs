@@ -68,6 +68,7 @@ impl Event for AccessChanged {
 #[derive(Clone, PartialEq, Eq)]
 pub struct ResolvePullRequests {
     keys: Vec<String>,
+    refresh: bool,
 }
 
 impl ResolvePullRequests {
@@ -87,7 +88,23 @@ impl ResolvePullRequests {
                 distinct.push(key);
             }
         }
-        Self { keys: distinct }
+        Self {
+            keys: distinct,
+            refresh: false,
+        }
+    }
+
+    /// Revalidate these specific keys in the background while returning any
+    /// current answers. The responder retains its normal read deduplication.
+    // qual:api - The Channels Space sets this when revalidating the open thread.
+    pub fn refresh(mut self) -> Self {
+        self.refresh = true;
+        self
+    }
+
+    // qual:api - The PRs Space uses this to start a background read.
+    pub fn refresh_requested(&self) -> bool {
+        self.refresh
     }
 
     pub fn keys(&self) -> &[String] {
