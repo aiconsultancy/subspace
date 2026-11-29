@@ -210,6 +210,9 @@ impl Conversation {
         self.tiles = Rc::default();
         self.tiles = owners::follow(self, &rows, cx);
         self.scroll.reset(rows, ids, cx);
+        _ = self
+            .scroll
+            .sent_echo(self.hub.read(cx).state.buffer(&self.buffer));
     }
 
     /// Scrolls to the line numbered `seq` and selects it, as opening a
@@ -271,6 +274,14 @@ impl Conversation {
         self.tiles = owners::follow(self, &rows, cx);
         self.scroll.replace(rows, ids, cx);
         self.scroll.remeasure(&changed, cx);
+        if self
+            .scroll
+            .sent_echo(self.hub.read(cx).state.buffer(&self.buffer))
+        {
+            self.scroll
+                .state
+                .update(cx, |state, cx| state.scroll_to_end(cx));
+        }
         if find_changed {
             cx.emit(ConversationEvent::FindScopeChanged);
         }

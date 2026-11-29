@@ -14,6 +14,8 @@ use crate::fixtures::{at, channel, member, message};
 use crate::hub::{self, Hub};
 use crate::{Irc, view};
 
+mod sent;
+
 fn open_channel(
     cx: &mut TestAppContext,
     events: Vec<Event>,

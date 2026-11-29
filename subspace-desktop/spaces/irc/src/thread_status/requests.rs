@@ -19,11 +19,11 @@ use crate::state::HISTORY_MAX;
 /// covers every held request and as many that are no longer held.
 pub(crate) const REMEMBERED: usize = 2 * HISTORY_MAX;
 
-/// A held request: its message ID and the nick it asks in ASCII lower case.
+/// A held request: its message ID and addressed nicks in ASCII lower case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Asked {
     pub id: String,
-    pub nick: String,
+    pub nicks: Vec<String>,
 }
 
 /// How and when a request ended, as far as is known: an ending stored
@@ -103,8 +103,8 @@ impl Recent {
 /// One buffer's requests.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Requests {
-    /// The held requests, by message ID, with the nick each asks.
-    held: HashMap<String, String>,
+    /// The addressed nicks of each held request, by message ID.
+    held: HashMap<String, Vec<String>>,
     /// The folded notices of each held request, by its message ID.
     notices: HashMap<String, Vec<i64>>,
     /// The held progress notices that did not fold, by the request ID they
@@ -124,19 +124,30 @@ impl Requests {
         self.ended.get(id)
     }
 
-    /// The nick held request `id` asks, in ASCII lower case.
+    /// The sole addressee of a single-agent request, as used by its
+    /// persisted ending and thread timeline.
     pub(crate) fn asked(&self, id: &str) -> Option<&str> {
-        self.held.get(id).map(String::as_str)
+        match self.held.get(id)?.as_slice() {
+            [nick] => Some(nick),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_group(&self, id: &str) -> bool {
+        self.held.get(id).is_some_and(|nicks| nicks.len() > 1)
     }
 
     /// Whether `notice` folds: its request is held, and its server account
     /// is the nick that request asks.
     pub(crate) fn trusts(&self, notice: &Notice) -> bool {
-        let asked = self.held.get(&notice.request);
-        matches!(
-            (notice.account.as_deref(), asked),
-            (Some(account), Some(nick)) if account.eq_ignore_ascii_case(nick)
-        )
+        let Some((account, asked)) = notice
+            .account
+            .as_deref()
+            .zip(self.held.get(&notice.request))
+        else {
+            return false;
+        };
+        asked.iter().any(|nick| account.eq_ignore_ascii_case(nick))
     }
 
     /// Holds a request. True when it is newly held and held progress names
@@ -144,7 +155,7 @@ impl Requests {
     pub(crate) fn hold(&mut self, asked: &Asked) -> bool {
         let fresh = self
             .held
-            .insert(asked.id.clone(), asked.nick.clone())
+            .insert(asked.id.clone(), asked.nicks.clone())
             .is_none();
         fresh && self.unfolded.contains_key(&asked.id)
     }
@@ -164,7 +175,11 @@ impl Requests {
             .entry(notice.request.clone())
             .or_default()
             .push(notice.seq);
+        // Group statuses are derived per agent from the held notices.
+        // The stored ending describes a single turn, so a group's first
+        // completion must not settle the other agents.
         if let Some(ending) = notice.ending
+            && self.asked(&notice.request).is_some()
             && self.ended.insert(&notice.request, ending)
         {
             self.changed.insert(notice.request.clone());

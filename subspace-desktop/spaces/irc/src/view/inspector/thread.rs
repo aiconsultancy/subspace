@@ -18,8 +18,6 @@ use subspace_framework::dashboard::action::{Intent, action_button, icon_button};
 use subspace_framework::dashboard::{Tokens, feedback, truncated, workspace};
 use subspace_framework::lucide::IconName;
 
-pub(in crate::view) use footer::footer;
-
 use crate::Irc;
 use crate::thread::Thread;
 use crate::transcript::{RowContext, thread_message};
@@ -29,8 +27,29 @@ pub(crate) const PROMPT: &str = "Select a message to preview its thread.";
 /// What the tab says for a thread with no replies yet.
 pub(crate) const NO_REPLIES: &str = "No replies yet.";
 
+/// Attach the thread's retained scroll state to the inspector that shows it.
+pub(in crate::view) fn in_inspector(
+    mut inspector: workspace::Inspector,
+    board: &Irc,
+    cx: &App,
+) -> workspace::Inspector {
+    if let Some(scroll) = board
+        .dock
+        .focused
+        .as_ref()
+        .and_then(|buffer| board.threads.scroll(buffer))
+    {
+        inspector = inspector.track_scroll(scroll);
+    }
+    let inspector = inspector.child(body(board, cx));
+    match footer::footer(board, cx) {
+        Some(footer) => inspector.footer(footer),
+        None => inspector,
+    }
+}
+
 /// The tab's body for the conversation in front.
-pub(in crate::view) fn body(board: &Irc, cx: &App) -> AnyElement {
+fn body(board: &Irc, cx: &App) -> AnyElement {
     let Some(buffer) = board.dock.focused.as_ref() else {
         return prompt(cx);
     };
@@ -87,7 +106,23 @@ fn content(
                 .min_w_0()
                 .gap_2()
                 .child(origin(thread, (board, buffer), conversation, cx))
-                .child(thread_message(&thread.root, (false, false), &context, cx)),
+                .child(thread_message(&thread.root, (false, false), &context, cx))
+                .children(
+                    thread
+                        .timeline
+                        .is_none()
+                        .then(|| {
+                            let tokens = Tokens::current(cx);
+                            crate::transcript::status::line(
+                                &thread.root,
+                                (&context.statuses, None),
+                                context.now,
+                                &tokens,
+                                cx,
+                            )
+                        })
+                        .flatten(),
+                ),
         )
         .children(
             thread

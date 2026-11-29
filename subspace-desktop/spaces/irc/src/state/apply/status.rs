@@ -44,7 +44,7 @@ pub(super) fn apply(
             .and_then(|buffer| buffer.entries.back())
             .is_some_and(|entry| entry.line.kind == LineKind::Error && entry.line.text == error);
         if !repeated {
-            append(state, local_error(key, error, now));
+            append(state, local_error(key, error, now), false);
         }
     }
 }

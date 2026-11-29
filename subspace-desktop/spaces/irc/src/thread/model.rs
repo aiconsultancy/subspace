@@ -134,6 +134,9 @@ fn is_reply<'a>(held: &Buffer, roots: &ThreadRoots<'a>, entry: &'a Entry, root: 
 /// The request's timeline, when `root` is a request.
 fn timeline(held: &Buffer, root_entry: &Entry, root: &str) -> Option<Timeline> {
     let asked = held.requests.asked(root);
+    if held.requests.is_group(root) {
+        return None;
+    }
     let ending = held.requests.ending(root);
     if asked.is_none() && ending.is_none() {
         return None;

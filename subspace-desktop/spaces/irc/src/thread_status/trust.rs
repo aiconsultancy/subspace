@@ -4,8 +4,8 @@
 //! server vouches for who sent it. It must be a recognised progress notice
 //! ([`super::marker`]) that replies to a request this buffer holds: a
 //! message or action, and in a private conversation our own. The request
-//! names the agent it asks: a channel request leads with `@nick` or has
-//! one distinct `@nick` elsewhere. Leading `nick:` and `nick,` also work.
+//! names the accounts it asks with `@nick` mentions, or a leading `nick:`
+//! or `nick,` address.
 //! A private conversation's request names its partner. The
 //! notice's `account` tag, which only the server sets, must equal that
 //! nick, ignoring ASCII case. A request that asks its own sender, by nick
@@ -32,25 +32,14 @@ pub(crate) fn arrival(state: &IrcState, line: &Line, seq: i64) -> Arrival {
             .is_some_and(|held| held.requests.trusts(&notice));
         return Arrival::Progress { notice, trusted };
     }
-    request(line).map_or(Arrival::Other, |(id, nick)| {
-        Arrival::Request(Asked {
-            id: id.to_owned(),
-            nick,
-        })
-    })
+    request(line).map_or(Arrival::Other, Arrival::Request)
 }
 
 /// Every request `held` holds.
 pub(crate) fn asked(held: &Buffer) -> Vec<Asked> {
     held.entries
         .iter()
-        .filter_map(|entry| {
-            let (id, nick) = request(&entry.line)?;
-            Some(Asked {
-                id: id.to_owned(),
-                nick,
-            })
-        })
+        .filter_map(|entry| request(&entry.line))
         .collect()
 }
 
@@ -83,62 +72,104 @@ fn notice(line: &Line, seq: i64) -> Option<Notice> {
 /// `line` as a request: a message or action with a message ID that asks
 /// an agent other than its sender, by nick or by the sender's account. Its
 /// ID, and the nick it asks in ASCII lower case.
-fn request(line: &Line) -> Option<(&str, String)> {
+fn request(line: &Line) -> Option<Asked> {
     let eligible = matches!(line.kind, LineKind::Privmsg | LineKind::Action);
     let id = line.id.as_deref().filter(|id| eligible && !id.is_empty())?;
-    let nick = addressee(line)?.to_ascii_lowercase();
-    let own = [line.from.as_deref(), line.account.as_deref()]
-        .into_iter()
-        .flatten()
-        .any(|sender| sender.eq_ignore_ascii_case(&nick));
-    (!own).then_some((id, nick))
-}
-
-/// Whom `request` asks: the partner of a private conversation, for our own
-/// request there, or the nick addressed in a channel message.
-fn addressee(request: &Line) -> Option<String> {
-    match &request.buffer.target {
-        Target::Query(partner) => request.own.then(|| partner.clone()),
-        Target::Channel(_) => {
-            let plain = subspace_client_irc::format::strip(&request.text);
-            channel_addressee(&plain).map(str::to_owned)
-        }
-        Target::Server => None,
-    }
-}
-
-/// A leading address wins. An explicit mention immediately after an
-/// introductory comma, as in "Thanks, @pilot", addresses the request too.
-fn channel_addressee(text: &str) -> Option<&str> {
-    let text = text.trim_start();
-    let first = text.split_whitespace().next()?;
-    let leading = first
-        .strip_prefix('@')
-        .and_then(|rest| {
-            rest.split(|character| character != '@' && !is_nick_char(character))
-                .next()
-        })
-        .filter(|nick| is_nick(nick))
-        .or_else(|| first.strip_suffix(':').filter(|nick| is_nick(nick)));
-    leading.or_else(|| {
-        let comma = first.strip_suffix(',').filter(|nick| is_nick(nick));
-        if text[first.len()..].trim_start().starts_with('@') {
-            inline_addressee(text).or(comma)
-        } else {
-            comma.or_else(|| inline_addressee(text))
-        }
+    let mut nicks = addressees(line);
+    nicks.retain(|nick| {
+        ![line.from.as_deref(), line.account.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|sender| sender.eq_ignore_ascii_case(nick))
+    });
+    (!nicks.is_empty()).then(|| Asked {
+        id: id.to_owned(),
+        nicks,
     })
 }
 
-/// One request timeline cannot describe two different agents' turns.
-fn inline_addressee(text: &str) -> Option<&str> {
-    let mut mentions = text
-        .split_whitespace()
+/// A query addresses its partner. A channel message addresses the people
+/// it mentions and any leading bare nick address.
+fn addressees(request: &Line) -> Vec<String> {
+    match &request.buffer.target {
+        Target::Query(partner) if request.own => vec![partner.to_ascii_lowercase()],
+        Target::Channel(_) => {
+            let plain = subspace_client_irc::format::strip(&request.text);
+            channel_addressees(&plain)
+        }
+        Target::Query(_) | Target::Server => Vec::new(),
+    }
+}
+
+fn channel_addressees(text: &str) -> Vec<String> {
+    let text = without_attribution(text.trim_start());
+    let leading = leading_mentions(text);
+    if !leading.is_empty() {
+        return leading;
+    }
+    if let Some(nick) = leading_nick(text) {
+        return vec![nick.to_ascii_lowercase()];
+    }
+    distinct(mentions(text))
+}
+
+/// Recognise a list such as `@one @two` or `@one and @two` before prose.
+fn leading_mentions(text: &str) -> Vec<String> {
+    let mut words = text.split_whitespace();
+    let Some(first) = words.next().and_then(leading_mention) else {
+        return Vec::new();
+    };
+    let rest = std::iter::from_fn(|| {
+        let word = words.next()?;
+        let mention = if word.eq_ignore_ascii_case("and") {
+            words.next()?
+        } else {
+            word
+        };
+        leading_mention(mention)
+    });
+    distinct(std::iter::once(first).chain(rest))
+}
+
+fn without_attribution(text: &str) -> &str {
+    text.strip_prefix("[on behalf of ")
+        .and_then(|attribution| attribution.split_once(']'))
+        .map_or(text, |(_, body)| body.trim_start())
+}
+
+fn distinct<'a>(nicks: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut distinct = Vec::new();
+    for nick in nicks.map(str::to_ascii_lowercase) {
+        if !distinct.contains(&nick) {
+            distinct.push(nick);
+        }
+    }
+    distinct
+}
+
+fn leading_mention(word: &str) -> Option<&str> {
+    word.strip_prefix('@')?
+        .split(|character| character != '@' && !is_nick_char(character))
+        .next()
+        .filter(|nick| is_nick(nick))
+}
+
+/// A leading bare `nick:` or `nick,` is also an address. The comma
+/// before an explicit mention may just end a greeting, as in `Thanks, @nick`.
+fn leading_nick(text: &str) -> Option<&str> {
+    let first = text.split_whitespace().next()?;
+    let comma = !text[first.len()..].trim_start().starts_with('@');
+    first
+        .strip_suffix(':')
+        .or_else(|| comma.then(|| first.strip_suffix(',')).flatten())
+        .filter(|nick| is_nick(nick))
+}
+
+/// Explicit tagged addressees, including a list after an attribution or
+/// in the body, as Stargate receives them. Skip URLs and email addresses.
+fn mentions(text: &str) -> impl Iterator<Item = &str> {
+    text.split_whitespace()
         .filter(|word| !word.contains("://"))
         .flat_map(|word| word.split(|character| character != '@' && !is_nick_char(character)))
-        .filter_map(|word| word.strip_prefix('@').filter(|nick| is_nick(nick)));
-    let first = mentions.next()?;
-    mentions
-        .all(|nick| nick.eq_ignore_ascii_case(first))
-        .then_some(first)
+        .filter_map(|word| word.strip_prefix('@').filter(|nick| is_nick(nick)))
 }

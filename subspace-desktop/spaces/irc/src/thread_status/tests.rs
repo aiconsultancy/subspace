@@ -147,7 +147,10 @@ fn shown_line(state: &IrcState, buffer: &BufferKey, request: &str) -> Option<Sho
         .iter()
         .find(|entry| entry.line.id.as_deref() == Some(request))?
         .seq;
-    statuses(held, connected.as_ref()).get(&seq).cloned()
+    match statuses(held, connected.as_ref()).get(&seq)? {
+        super::RequestStatus::Single(shown) => Some(shown.clone()),
+        super::RequestStatus::Group(_) => None,
+    }
 }
 
 /// The running line's label under `request`; `None` once it settled.

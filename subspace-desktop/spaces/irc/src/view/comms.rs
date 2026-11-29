@@ -241,9 +241,5 @@ pub(super) fn inspector(board: &Irc, cx: &mut Context<Irc>) -> workspace::Inspec
             "Select a notification to open its thread.",
         ));
     }
-    let inspector = inspector.child(super::inspector::thread::body(board, cx));
-    match super::inspector::thread::footer(board, cx) {
-        Some(footer) => inspector.footer(footer),
-        None => inspector,
-    }
+    super::inspector::thread::in_inspector(inspector, board, cx)
 }

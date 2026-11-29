@@ -200,8 +200,10 @@ replies, and choosing the line opens the request's thread.
 
 The line comes from progress notices that the agent's gateway marks for that
 request. Channels uses them only when the IRC server confirms they come from
-the account of the agent your request addresses: start the request with the
-agent's nick, as `astra:` or `@astra`.
+the account of an agent your request addresses. Start with the agent's nick,
+as `astra:` or mention one or more agents, as `@astra @nova`. A shared request shows each agent's current status together
+beneath the message, including in its thread. These progress notices update
+the status without adding to reply or unread counts or notifying in Comms.
 Those notices are then not shown as messages, counted as replies or unread,
 or notified. Questions, answer instructions, final replies, ordinary notices
 and any notice from another account stay as messages, as before.
@@ -386,7 +388,8 @@ disconnects, and when your own connection drops. The empty input reads
    `Shift+Enter` (`Shift+Return`) adds a new line without sending, as the
    hint in the empty input says; a multi-line message is sent as
    `draft/multiline` batches (one when it fits the server’s limits), or in
-   separate messages on other connections.
+   separate messages on other connections. The conversation follows your
+   sent message when it appears.
 
 Drafts over 4,096 UTF-8 bytes, or over the line limit, stay in the composer.
 The limit is 100 lines on a server that takes a multi-line message as one batch
@@ -713,7 +716,7 @@ also opens the thread. With the keyboard, focus a message that has either
 and press `Enter`.
 
 The tab shows the message you chose, with its author, time and references.
-For a request it then lists **Status**: each step the agent reported, such as
+For a request to one agent it then lists **Status**: each step the agent reported, such as
 **Accepted**, **Working**, **Writing the reply** and **Done**, with when it
 began and how long it took, the last with how long the whole request took.
 These come only from the agent's own progress notices, the ones that also
@@ -742,7 +745,7 @@ keeps its draft, and each thread keeps its own draft when you switch threads,
 switch channels or hide the inspector. Choose **Thread draft** in the
 channel composer to return to the last open thread with a draft.
 
-Use **Reply** or **Enter** to send. The reply appears in the inspector.
+Use **Reply** or **Enter** to send. The inspector follows your reply when it appears.
 Commands and attachments use the channel input. If the connection is down or the server lacks
 `message-tags`, the tab explains why sending is unavailable. When the
 original message drops out of loaded history, the inspector keeps the text

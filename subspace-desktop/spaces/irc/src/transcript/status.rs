@@ -3,35 +3,38 @@
 //! request and an activity mark; once it ends, a quiet line such as
 //! `Done in 42 m`. The warning pill identifies an out-of-date status.
 
-use chrono::{DateTime, Local, TimeDelta, Utc};
+use chrono::{DateTime, Local, Utc};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::marker::{Marker, MarkerContent, MarkerIcon};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
+    AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _, TestSupportExt as _, div, px,
 };
 use subspace_framework::dashboard::activity_mark::ActivityMark;
 use subspace_framework::dashboard::badge::{Pill, PillTone};
 use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::{Tokens, Tone};
 
-use std::rc::Rc;
+mod frame;
+mod group;
+mod time;
 
-use super::replies::{ThreadLink, replies_text};
+use time::clock;
+pub(crate) use time::duration;
+
+use super::replies::ThreadLink;
 use crate::state::Entry;
-use crate::thread_status::{Outcome, Settled, Shown, Stage, Statuses};
+use crate::thread_status::{Outcome, RequestStatus, Settled, Shown, Stage, Statuses};
+use frame::frame;
 
-/// Seconds in a minute and an hour, for the clock and durations.
-const MINUTE: i64 = 60;
-const HOUR: i64 = 60 * MINUTE;
 const ACTIVITY_SIZE: f32 = 14.;
 
 /// The status line under `entry`, aligned with the message body, when it is
 /// a request with progress or an ending. `now` sets a running line's clock.
 /// With a thread `link` the line opens the request's thread and ends with
 /// its reply count, when it has replies; without one it is read-only.
-pub(super) fn line(
+pub(crate) fn line(
     entry: &Entry,
     (statuses, link): (&Statuses, Option<&ThreadLink>),
     now: DateTime<Utc>,
@@ -41,9 +44,12 @@ pub(super) fn line(
     let shown = statuses.get(&entry.seq)?;
     let request = entry.line.id.as_deref()?;
     let id = format!("irc-status:{request}");
-    let (spoken, marker) = match shown.settled {
-        Some(settled) => settled_line(shown, settled, tokens),
-        None => status_line(&id, shown, now, tokens, cx),
+    let (spoken, marker) = match shown {
+        RequestStatus::Single(single) => match single.settled {
+            Some(settled) => settled_line(single, settled, tokens),
+            None => status_line(&id, single, now, tokens, cx),
+        },
+        RequestStatus::Group(agents) => group::group(&id, agents, tokens),
     };
     Some(frame(&id, spoken, marker, (link, tokens)))
 }
@@ -103,62 +109,6 @@ fn settled_spoken(agent: &str, text: &str) -> String {
     }
 }
 
-/// The line's frame around `marker`: a status region named `spoken`, or,
-/// with a thread `link`, a button that opens the thread, ending with its
-/// reply count when it has replies.
-fn frame(
-    id: &str,
-    spoken: String,
-    marker: Marker,
-    (link, tokens): (Option<&ThreadLink>, &Tokens),
-) -> AnyElement {
-    let frame = div()
-        .id(SharedString::from(id.to_owned()))
-        .test_support()
-        .py_1();
-    let Some(link) = link else {
-        return frame
-            .role(Role::Status)
-            .aria_label(spoken)
-            .child(marker)
-            .into_any_element();
-    };
-    let count = (link.count > 0).then(|| replies_text(link.count));
-    let open = Rc::clone(&link.open);
-    let button = frame
-        .role(Role::Button)
-        .aria_label(linked_spoken(&spoken, count.as_deref()))
-        .cursor_pointer()
-        .on_click(move |_, window, cx| open(window, cx))
-        .child(marker.children(count.map(|count| {
-            div()
-                .id(SharedString::from(format!("{id}:replies")))
-                .test_support()
-                .text_color(tokens.muted)
-                .child(format!("· {count} ›"))
-        })));
-    // The line is also a status beside the button, not inside it, so its
-    // stage and clock are announced however nested roles are flattened.
-    // It takes no room: the button draws the line.
-    let live = div()
-        .id(SharedString::from(format!("{id}:live")))
-        .test_support()
-        .role(Role::Status)
-        .aria_label(spoken)
-        .size_0()
-        .overflow_hidden();
-    div().child(button).child(live).into_any_element()
-}
-
-/// A linked line's accessible name: the line, its reply count when it has
-/// replies, and what choosing it does.
-fn linked_spoken(spoken: &str, count: Option<&str>) -> String {
-    match count {
-        Some(count) => format!("{spoken} · {count}. Opens the thread"),
-        None => format!("{spoken}. Opens the thread"),
-    }
-}
-
 /// `Done in 42 m`, `Failed after 3 m`, or without a duration when the
 /// ending's time is unknown; `Ended` when how it ended is unknown, as for an
 /// ending stored before outcomes were kept, which never claims success.
@@ -171,29 +121,6 @@ pub(crate) fn settled_text(settled: Settled) -> String {
     match settled.took.map(duration) {
         Some(took) => format!("{word} {joint} {took}"),
         None => word.to_owned(),
-    }
-}
-
-/// A finished request's duration, coarse as the line is quiet: `35 s`,
-/// `42 m`, or `2 h 5 m`.
-pub(crate) fn duration(took: TimeDelta) -> String {
-    let seconds = took.num_seconds().max(0);
-    match seconds {
-        0..MINUTE => format!("{seconds} s"),
-        MINUTE..HOUR => format!("{} m", seconds / MINUTE),
-        _ => format!("{} h {} m", seconds / HOUR, seconds % HOUR / MINUTE),
-    }
-}
-
-/// A running request's clock since it was sent: `0:35`, `12:04`, or
-/// `1:02:03` past an hour.
-pub(crate) fn clock(elapsed: TimeDelta) -> String {
-    let seconds = elapsed.num_seconds().max(0);
-    let (hours, minutes, rest) = (seconds / HOUR, seconds % HOUR / MINUTE, seconds % MINUTE);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{rest:02}")
-    } else {
-        format!("{minutes}:{rest:02}")
     }
 }
 

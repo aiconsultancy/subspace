@@ -19,6 +19,8 @@ use crate::thread_status::PROGRESS_TAG;
 use crate::view::InspectorTab;
 use crate::{Irc, view};
 
+mod status_and_send;
+
 mod composing;
 mod live;
 mod selection;

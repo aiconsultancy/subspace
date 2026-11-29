@@ -27,10 +27,10 @@ fn dispatch(state: &mut IrcState, event: Event, now: DateTime<Utc>) -> Option<At
             nick,
             status,
         } => nick_status(state, &network, &nick, status.as_deref()),
-        Event::Line(line) => return append(state, line),
+        Event::Line(line) => return append(state, line, true),
         // A bouncer's replay counts for the badges but is not news.
         Event::Replayed(line) => {
-            append(state, line);
+            append(state, line, false);
         }
         Event::Status { network, status } => status::apply(state, &network, status, now),
         Event::History {
@@ -222,7 +222,7 @@ fn typing(
 
 /// A live line: appended, counted, and reported when it may need attention.
 /// Trusted progress folds into its request's status line and never counts.
-fn append(state: &mut IrcState, line: Line) -> Option<Attention> {
+fn append(state: &mut IrcState, line: Line, live: bool) -> Option<Attention> {
     if super::merge::known(state, &line) {
         return None;
     }
@@ -240,6 +240,9 @@ fn append(state: &mut IrcState, line: Line) -> Option<Attention> {
     }
     if matches!(line.kind, LineKind::Join) && line.own {
         buffer.joined = true;
+    }
+    if live && line.own && super::is_message(line.kind) {
+        buffer.sent_echoes.insert(seq);
     }
     let entry = Entry {
         seq,

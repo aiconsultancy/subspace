@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use gpui_kit::ScrollHandle;
 use subspace_client_irc::BufferKey;
 
 use super::model::{Thread, build};
@@ -28,6 +29,7 @@ struct Chosen {
     /// The buffer as it was when the thread was last built.
     seen: Option<Fingerprint>,
     shown_limit: usize,
+    scroll: ScrollHandle,
 }
 
 /// What changes whenever a held line arrives, goes, folds or unfolds, or a
@@ -37,6 +39,7 @@ struct Fingerprint {
     len: usize,
     first: Option<i64>,
     last: Option<i64>,
+    last_echo: Option<i64>,
     folded: usize,
     ended: bool,
 }
@@ -47,6 +50,7 @@ impl Fingerprint {
             len: held.entries.len(),
             first: held.entries.front().map(|entry| entry.seq),
             last: held.entries.back().map(|entry| entry.seq),
+            last_echo: held.sent_echoes.last().copied(),
             folded: held.folded.len(),
             ended: held.requests.ending(root).is_some(),
         }
@@ -72,6 +76,7 @@ impl Threads {
                 shown: None,
                 seen: None,
                 shown_limit: super::MAX_REPLIES,
+                scroll: ScrollHandle::new(),
             },
         );
     }
@@ -95,6 +100,10 @@ impl Threads {
     /// `buffer`'s chosen thread as last built.
     pub(crate) fn shown(&self, buffer: &BufferKey) -> Option<Rc<Thread>> {
         self.chosen.get(buffer)?.shown.clone()
+    }
+
+    pub(crate) fn scroll(&self, buffer: &BufferKey) -> Option<&ScrollHandle> {
+        self.chosen.get(buffer).map(|chosen| &chosen.scroll)
     }
 
     pub(crate) fn visible_replies(&self, buffer: &BufferKey) -> usize {
@@ -135,8 +144,19 @@ impl Chosen {
         if self.seen == Some(now) {
             return self.shown.is_some();
         }
-        self.seen = Some(now);
-        self.shown = build(buffer, held, &self.root).map(Rc::new);
+        let before = self.seen.replace(now);
+        let shown = build(buffer, held, &self.root);
+        if let (Some(previous), Some(thread)) = (before, &shown)
+            && now.last_echo > previous.last_echo
+            && thread
+                .replies
+                .iter()
+                .any(|entry| crate::state::sent_after(held, entry.seq, previous.last_echo))
+        {
+            // GPUI resolves the tail after the reply's height is laid out.
+            self.scroll.scroll_to_bottom();
+        }
+        self.shown = shown.map(Rc::new);
         self.shown.is_some()
     }
 }

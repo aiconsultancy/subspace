@@ -105,7 +105,10 @@ fn agent_message(
         None => answered_request(sources.held, ids, entry)?,
     };
     sources.roster.agent(asked)?;
-    sources.statuses.get(&request).map(|shown| AgentMessage {
+    let crate::thread_status::RequestStatus::Single(shown) = sources.statuses.get(&request)? else {
+        return None;
+    };
+    Some(AgentMessage {
         ship: shown.agent.clone(),
         running: shown.ticking(),
     })
