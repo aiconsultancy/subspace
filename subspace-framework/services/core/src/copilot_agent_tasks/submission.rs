@@ -68,6 +68,16 @@ impl Submission {
     pub fn expire(&self) -> SubmissionTimeout {
         expire(&mut self.stage.lock().unwrap_or_else(|p| p.into_inner()))
     }
+
+    /// Whether dispatch began, even if this attempt later expired with an
+    /// unknown outcome. `true` is not proof that GitHub created a task.
+    // qual:api - App submission controllers consume this state through the facade.
+    pub fn was_dispatched(&self) -> bool {
+        matches!(
+            *self.stage.lock().unwrap_or_else(|p| p.into_inner()),
+            Stage::Dispatched | Stage::Expired(SubmissionTimeout::Unknown)
+        )
+    }
 }
 
 fn budget(deadline: Instant, stage: &mut Stage) -> Result<Duration, SubmissionTimeout> {
@@ -99,11 +109,15 @@ mod tests {
     fn expiry_blocks_late_dispatch_and_preserves_an_already_admitted_outcome() {
         let before = Submission::default();
         let copy = before.clone();
+        assert!(!copy.was_dispatched());
         assert_eq!(before.expire(), SubmissionTimeout::NotSent);
+        assert!(!copy.was_dispatched());
         assert_eq!(copy.begin_dispatch(), Err(SubmissionTimeout::NotSent));
         let after = Submission::default();
         assert!(after.begin_dispatch().is_ok());
+        assert!(after.clone().was_dispatched());
         assert_eq!(after.expire(), SubmissionTimeout::Unknown);
+        assert!(after.was_dispatched());
         assert_eq!(after.begin_dispatch(), Err(SubmissionTimeout::Unknown));
     }
 

@@ -20,7 +20,10 @@ pub fn validate_task_id(task_id: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn validate_subject(subject: &Subject) -> Result<(), Error> {
+pub fn validate_subject<K: AsRef<str>>(subject: &Subject<K>) -> Result<(), Error> {
+    if !subspace_core::copilot_agent_tasks::is_registered_subject_kind(subject.kind.as_ref()) {
+        return Err(invalid("subject kind is not registered."));
+    }
     if subject.id.is_empty()
         || subject.id.len() > MAX_SUBJECT_ID_CHARS
         || !subject
@@ -67,7 +70,10 @@ pub fn validate_prompt(prompt: &str) -> Result<(), Error> {
     }
     Ok(())
 }
-pub fn validate_start(input: &StartTask, scope: &TaskScope) -> Result<String, Error> {
+pub fn validate_start<K: AsRef<str>>(
+    input: &StartTask<K>,
+    scope: &TaskScope,
+) -> Result<String, Error> {
     validate_prompt(&input.prompt)?;
     let (owner, name) = check_repo(&input.repo)?;
     let repo = scope
@@ -92,4 +98,27 @@ pub fn validate_start(input: &StartTask, scope: &TaskScope) -> Result<String, Er
         validate_subject(subject)?;
     }
     Ok(repo)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_subject;
+    use crate::copilot_agents::Subject;
+    use subspace_core::copilot_agent_tasks::register_subject_kind;
+
+    #[test]
+    fn string_subjects_keep_the_wire_kind_and_reject_unregistered_kinds() {
+        register_subject_kind("example-finding").unwrap();
+        let fixture = r#"{"kind":"example-finding","id":"issue-7"}"#;
+        let subject: Subject<String> = serde_json::from_str(fixture).unwrap();
+        assert!(validate_subject(&subject).is_ok());
+        assert_eq!(serde_json::to_string(&subject).unwrap(), fixture);
+        assert!(
+            validate_subject(&Subject {
+                kind: "unregistered-finding".to_owned(),
+                id: "issue-7".into(),
+            })
+            .is_err()
+        );
+    }
 }

@@ -285,6 +285,40 @@ pub struct FileResponse {
     pub text: String,
 }
 
+/// One open pull request, with the repository spelling returned by GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OpenPr {
+    pub repo: String,
+    pub number: u32,
+    pub url: String,
+    pub draft: bool,
+}
+
+/// Open pull requests grouped by lower-case repository name.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct OpenPullRequests {
+    pub by_repo: std::collections::BTreeMap<String, Vec<OpenPr>>,
+    pub truncated: bool,
+}
+
+impl OpenPullRequests {
+    pub(crate) fn insert(&mut self, pr: OpenPr) {
+        let list = self.by_repo.entry(pr.repo.to_lowercase()).or_default();
+        if !list.iter().any(|known| known.number == pr.number) {
+            list.push(pr);
+        }
+    }
+
+    /// Open pull requests of `repo`, compared without regard to case.
+    pub fn repo(&self, repo: &str) -> &[OpenPr] {
+        self.by_repo
+            .get(&repo.to_lowercase())
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

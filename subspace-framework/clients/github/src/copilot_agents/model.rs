@@ -11,19 +11,32 @@ pub enum SubjectKind {
     Chat,
     Other,
 }
+
+impl AsRef<str> for SubjectKind {
+    fn as_ref(&self) -> &str {
+        match self {
+            Self::Chat => "chat",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// A local task subject. The default kind preserves the built-in client API.
+/// Apps may use a string or their own serialisable kind enum implementing
+/// `AsRef<str>`, and register its names in core before submission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Subject {
-    pub kind: SubjectKind,
+pub struct Subject<K = SubjectKind> {
+    pub kind: K,
     pub id: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StartTask {
+pub struct StartTask<K = SubjectKind> {
     pub repo: String,
     pub prompt: String,
     pub model: Option<String>,
     pub base_ref: Option<String>,
     pub create_pull_request: bool,
-    pub subject: Option<Subject>,
+    pub subject: Option<Subject<K>>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequestArtifact {
@@ -32,7 +45,7 @@ pub struct PullRequestArtifact {
     pub state: PrState,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Task {
+pub struct Task<K = SubjectKind> {
     pub id: String,
     pub repo: String,
     pub name: String,
@@ -41,7 +54,25 @@ pub struct Task {
     pub created_at: String,
     pub updated_at: String,
     pub pull_request: Option<PullRequestArtifact>,
-    pub subject: Option<Subject>,
+    pub subject: Option<Subject<K>>,
+}
+
+impl<K> Task<K> {
+    /// Attach the app's local subject to a fetched task without changing its
+    /// GitHub state or artifacts. Subjects are not sent to GitHub.
+    pub fn with_subject<S>(self, subject: Option<Subject<S>>) -> Task<S> {
+        Task {
+            id: self.id,
+            repo: self.repo,
+            name: self.name,
+            state: self.state,
+            html_url: self.html_url,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            pull_request: self.pull_request,
+            subject,
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskScope {

@@ -68,6 +68,8 @@ If you want to build a Space or know what the Framework offers one, read
 
 - [Agent chat](agent-chat.md): the chat pane, engines, sessions, approvals and
   canvases.
+- [Copilot cloud tasks](copilot-cloud-tasks.md): app-owned subject kinds,
+  private task references, dispatch state and GitHub evidence reads.
 - [Pi chat engine](pi-chat.md): setup, tool permissions and limits.
 - [ACP agent chat engine](acp-chat.md): OpenCode, Claude Code, Codex, Gemini CLI
   and custom agents over ACP.
@@ -90,6 +92,8 @@ If you want to build a Space or know what the Framework offers one, read
   family wins.
 - [Selectable text in find in page](changes/gpui-text-patch/README.md): native
   range highlights, reveal and Markdown link context actions.
+- [App-owned Copilot task subjects](changes/copilot-task-subjects/README.md):
+  registered subject kinds and tasks started for them.
 - [Restart after an update](changes/restart-after-update/README.md): About and Settings restart routing and regression coverage.
 - [A start-up failure people can see](changes/startup-failure-window/README.md):
   `shell::report_startup_failure`, the window an app shows when its own
