@@ -27,6 +27,8 @@ use subspace_framework::github_auth::OAuthClient;
 use subspace_framework::product::{BuildInfo, BuildKind};
 use subspace_framework::shell::BoardRegistration;
 
+use web_spaces::web_boards;
+
 const SETTINGS_EXTENSIONS: &[subspace_framework::shell::SettingsExtension] = &[
     subspace_framework::shell::SettingsExtension::new(
         "web-boards",
@@ -64,20 +66,11 @@ fn main() -> ExitCode {
     if let [command, file] = args.as_slice()
         && command == "--import-enrolment"
     {
-        return match enrolment::import(
+        return enrolment::run_import(
             std::path::Path::new(file),
             &descriptor,
             env!("CARGO_PKG_VERSION"),
-        ) {
-            Ok(()) => {
-                println!("Enrolment installed. Open Subspace to pair this device.");
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                eprintln!("{error}");
-                ExitCode::FAILURE
-            }
-        };
+        );
     }
     let desktop = args.is_empty();
     let check_demo = args == ["--check-local-demo"];
@@ -312,70 +305,6 @@ fn all_board_registrations() -> Vec<BoardRegistration> {
     .into_iter()
     .map(surfaces::order)
     .collect()
-}
-
-/// One board per `webBoards` entry in the config file: a web page or a
-/// local web app.
-fn web_boards(config: &subspace_framework::core::config::Config) -> Vec<BoardRegistration> {
-    let mut boards: Vec<_> = config
-        .web_boards
-        .iter()
-        .map(|board| {
-            let page = board.clone();
-            let mut registration = BoardRegistration::configured::<subspace_web_board::WebBoard>(
-                &board.id,
-                &board.title,
-                &subspace_web_board::description(board),
-                move |window, cx| subspace_web_board::create(&page, window, cx),
-            );
-            let fleet_console = web_spaces::is_fleet_console(board);
-            if fleet_console {
-                registration.settings.description = "View fleet activity and agent status.";
-            }
-            let settings = board.clone();
-            surfaces::order(registration)
-                .with_configuration(subspace_web_board::configuration(board))
-                .with_field_source(move || {
-                    if fleet_console {
-                        subspace_web_board::fleet_console_settings_fields(
-                            &settings,
-                            subspace_client_fleet::headscale_service_auth_configured(),
-                        )
-                    } else {
-                        subspace_web_board::settings_fields(&settings)
-                    }
-                })
-        })
-        .collect();
-    #[cfg(target_os = "macos")]
-    {
-        use subspace_web_board::fleet_sites::Service;
-        for service in [Service::CliProxyApi, Service::Previews] {
-            if service.available()
-                && config
-                    .web_boards
-                    .iter()
-                    .all(|board| board.id != service.id())
-            {
-                boards.push(
-                    BoardRegistration::configured::<subspace_web_board::WebBoard>(
-                        service.id(),
-                        service.title(),
-                        "A private service on the selected initiative’s fleet",
-                        move |window, cx| {
-                            subspace_web_board::create_fleet_site(
-                                service,
-                                cli_proxy::management,
-                                window,
-                                cx,
-                            )
-                        },
-                    ),
-                );
-            }
-        }
-    }
-    boards
 }
 
 #[cfg(test)]

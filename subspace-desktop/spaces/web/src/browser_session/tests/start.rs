@@ -30,9 +30,9 @@ pub(super) fn page() -> Option<String> {
 fn a_new_view_starts_where_the_product_routes_it() {
     let now = Now::current();
     let mut session = Session::new(scope(), "Desk");
-    assert_eq!(session.start(), HOME);
+    assert_eq!(session.start, HOME);
     assert_eq!(session.route(Some("?team=blue"), page()), [], "no view yet");
-    assert_eq!(session.start(), BLUE);
+    assert_eq!(session.start, BLUE);
     session.account(Some(1));
     assert_eq!(session.tick(now, true, None), [Effect::Acquire(1)]);
     session.acquired(1, Ok(grant(now)), now);
@@ -148,7 +148,7 @@ fn a_route_outside_the_scope_is_logged_and_starts_at_the_home() {
         session.route(Some("../other/"), page()),
         [Effect::Log(OUTSIDE)]
     );
-    assert_eq!(session.start(), HOME);
+    assert_eq!(session.start, HOME);
 
     let now = Now::current();
     let mut session = live(now, grant(now));
@@ -163,7 +163,7 @@ fn a_route_outside_the_scope_is_logged_and_starts_at_the_home() {
             [Effect::Log(OUTSIDE)],
             "{refused}: still the home"
         );
-        assert_eq!(session.start(), HOME, "{refused}");
+        assert_eq!(session.start, HOME, "{refused}");
     }
 }
 

@@ -7,16 +7,18 @@ use uuid::Uuid;
 
 use crate::{Backend, Client, Error, transport};
 
+const INVITE_CODE_LENGTH: usize = 64;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
-    id: Uuid,
-    label: Option<String>,
-    created_at: DateTime<Utc>,
-    last_used_at: Option<DateTime<Utc>>,
-    revoked_at: Option<DateTime<Utc>>,
-    current: bool,
-    headscale: Option<HeadscaleState>,
+    pub id: Uuid,
+    pub label: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub current: bool,
+    pub headscale: Option<HeadscaleState>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -25,30 +27,6 @@ pub enum HeadscaleState {
     Enrolled,
     Removing,
     Removed,
-}
-
-impl Device {
-    pub fn id(&self) -> Uuid {
-        self.id
-    }
-    pub fn label(&self) -> &str {
-        self.label.as_deref().unwrap_or("Unnamed device")
-    }
-    pub fn added(&self) -> DateTime<Utc> {
-        self.created_at
-    }
-    pub fn last_used(&self) -> Option<DateTime<Utc>> {
-        self.last_used_at
-    }
-    pub fn revoked(&self) -> bool {
-        self.revoked_at.is_some()
-    }
-    pub fn current(&self) -> bool {
-        self.current
-    }
-    pub fn headscale(&self) -> Option<HeadscaleState> {
-        self.headscale
-    }
 }
 
 #[derive(Deserialize)]
@@ -103,6 +81,7 @@ struct DeviceList {
     items: Vec<Device>,
 }
 
+// qual:allow(coupling, oi) reason: "Pairing routes share account validation, authenticated transport and typed responses."
 impl Client {
     pub fn headscale_coordinator(&self) -> Result<Option<String>, Error> {
         self.pairing_available()?;
@@ -155,7 +134,7 @@ impl Client {
             .expose()
             .strip_prefix("spair1.")
             .is_some_and(|code| {
-                code.len() == 64
+                code.len() == INVITE_CODE_LENGTH
                     && code
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
@@ -187,12 +166,12 @@ impl Client {
         let response =
             transport::delete(self, &url, transport::READ_TIMEOUT).map_err(|_| Error::Network)?;
         let device: Device = self.read(transport::check_response(response)?)?;
-        (device.id() == id && device.revoked())
+        (device.id == id && device.revoked_at.is_some())
             .then_some(())
             .ok_or(Error::InvalidResponse)
     }
 
-    fn pairing_available(&self) -> Result<(), Error> {
+    pub(super) fn pairing_available(&self) -> Result<(), Error> {
         self.current()?;
         if self.backend != Backend::Subspace {
             return Err(Error::NotFound);

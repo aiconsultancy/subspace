@@ -46,7 +46,7 @@ fn send_json(
         .header("Accept", "application/json")
         .header("Content-Type", "application/json");
     if let Some(jwt) = &client.access_jwt {
-        request = request.header("Authorization", format!("Bearer {}", jwt.expose()));
+        request = request.header("Authorization", super::bearer_value(jwt));
     }
     request
         .config()

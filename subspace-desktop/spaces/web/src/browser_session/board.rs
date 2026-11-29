@@ -160,7 +160,7 @@ impl WebBoard {
             return;
         };
         session.staged = None;
-        let (scope, window) = (session.machine.scope().clone(), session.window);
+        let (scope, window) = (session.machine.scope.clone(), session.window);
         cx.spawn(async move |board, cx| {
             let opened = window.update(cx, |_, window, cx| {
                 board.update(cx, |board, cx| {
@@ -195,15 +195,15 @@ impl WebBoard {
     }
 
     fn view_failed(&mut self, attempt: u64, error: &str, cx: &mut Context<Self>) {
-        if !self
+        let Some(_) = self
             .source
             .session()
-            .is_some_and(|session| session.machine.opening(attempt))
-        {
+            .filter(|session| session.machine.opening(attempt))
+        else {
             return;
-        }
-        log(&self.config.id, "The session's view could not open.");
-        self.state.notice = Some(error.to_owned());
+        };
+        self.apply(Effect::Log("The session's view could not open."), cx);
+        self.apply(Effect::Notice(error.to_owned()), cx);
         Self::await_store(attempt, async { false }, cx);
     }
 

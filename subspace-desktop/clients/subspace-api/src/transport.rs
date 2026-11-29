@@ -114,6 +114,10 @@ pub(crate) fn get<T: DeserializeOwned>(
     send_get(agent, url, jwt, READ_TIMEOUT, None)
 }
 
+fn bearer_value(jwt: &Secret) -> String {
+    format!("Bearer {}", jwt.expose())
+}
+
 pub(crate) fn delete(
     client: &crate::Client,
     url: &Url,
@@ -126,7 +130,7 @@ pub(crate) fn delete(
         .header("User-Agent", USER_AGENT)
         .header("Accept", "application/json");
     if let Some(jwt) = &client.access_jwt {
-        request = request.header("Authorization", format!("Bearer {}", jwt.expose()));
+        request = request.header("Authorization", bearer_value(jwt));
     }
     request
         .config()
@@ -164,7 +168,7 @@ fn send_get<T: DeserializeOwned>(
         .header("User-Agent", USER_AGENT)
         .header("Accept", "application/json");
     if let Some(jwt) = jwt {
-        request = request.header("Authorization", format!("Bearer {}", jwt.expose()));
+        request = request.header("Authorization", bearer_value(jwt));
     }
     if let Some(deadline) = deadline {
         request = request.extension(crate::nett::flow::Deadline(deadline));
@@ -214,7 +218,7 @@ pub(crate) fn get_bytes_with_timeout(
         .header("User-Agent", USER_AGENT)
         .header("Accept", mime);
     if let Some(jwt) = jwt {
-        request = request.header("Authorization", format!("Bearer {}", jwt.expose()));
+        request = request.header("Authorization", bearer_value(jwt));
     }
     let response = request
         .config()

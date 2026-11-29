@@ -87,7 +87,6 @@ impl NativeSession {
     /// once, and a session showing none starts there; Go to the start page
     /// goes there too. A route that leaves the scope, or names the signal
     /// or a reserved route, is logged and counts as the home.
-    // qual:api — a product follows its own state; the Space's tests cover it.
     #[must_use]
     pub fn with_start(mut self, route: impl Fn(&App) -> Option<String> + 'static) -> Self {
         self.route = Box::new(route);
@@ -200,19 +199,19 @@ impl SessionPage {
         attempt: u64,
     ) -> Self {
         let mut page = Self::new(session, title, window);
-        page.machine.continue_attempts_after(attempt);
+        page.machine.attempts = attempt;
         page
     }
 
     pub(super) fn last_attempt(&self) -> u64 {
-        self.machine.last_attempt()
+        self.machine.attempts
     }
 
     /// Where the view starts: the scope's home or the product's start
     /// under it, not the board's address, with no app.
     pub(crate) fn start(&self) -> Start {
         Start {
-            url: self.machine.start().to_owned(),
+            url: self.machine.start.clone(),
             app: None,
         }
     }
@@ -243,7 +242,7 @@ impl SessionPage {
 
     /// The view's address `url`, when it is a page in the scope.
     fn place(&self, url: Option<String>) -> Here {
-        url.filter(|url| url != "about:blank" && self.machine.scope().admit(url) == Admission::Load)
+        url.filter(|url| url != "about:blank" && self.machine.scope.admit(url) == Admission::Load)
     }
 
     /// The view opened for `attempt`, if it is the one staged.

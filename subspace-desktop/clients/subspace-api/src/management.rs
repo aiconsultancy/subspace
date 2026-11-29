@@ -3,7 +3,7 @@ use serde::Deserialize;
 use std::time::Duration;
 use subspace_framework::core::Secret;
 
-use crate::{Backend, Client, Error, transport};
+use crate::{Client, Error, transport};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,12 +18,10 @@ impl ManagementSession {
     }
 }
 
+// qual:allow(coupling, oi) reason: "This signed HTTP boundary composes the account lease, single management request and typed response."
 impl Client {
     pub fn management_session(&self, fleet: uuid::Uuid) -> Result<ManagementSession, Error> {
-        self.current()?;
-        if self.backend != Backend::Subspace {
-            return Err(Error::NotFound);
-        }
+        self.pairing_available()?;
         let url = self.endpoint(&["fleets", &fleet.to_string(), "management-session"], &[])?;
         let response =
             transport::post_json(self, &url, &serde_json::json!({}), transport::READ_TIMEOUT)

@@ -2,6 +2,7 @@
 use std::fs;
 use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,11 @@ use url::Url;
 static TEMPLATE: OnceLock<Value> = OnceLock::new();
 
 const MAX_BYTES: usize = 256 * 1024;
+const MIN_HEADSCALE_KEY_LENGTH: usize = 12;
+const MAX_HEADSCALE_KEY_LENGTH: usize = 512;
+const PAIRING_CODE_LENGTH: usize = 64;
+#[cfg(unix)]
+const OTHER_PERMISSION_BITS: u32 = 0o077;
 const PAIRING_FILE: &str = "device-invite";
 const NETWORK_FILE: &str = "embedded-network.json";
 const NETWORK_KEY: &str = "embedded-network.key";
@@ -75,12 +81,21 @@ pub(crate) fn export(invite: &Invite, output: &mut impl Write) -> Result<(), Str
     serde_json::to_writer(output, &bundle).map_err(|_| "Could not save the issued invite.".into())
 }
 
+pub(crate) fn run_import(path: &Path, descriptor: &ProductDescriptor, version: &str) -> ExitCode {
+    match import(path, descriptor, version) {
+        Ok(()) => {
+            println!("Enrolment installed. Open Subspace to pair this device.");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Imports into a fresh profile. Refuse to replace an existing pairing or connection.
-pub(crate) fn import(
-    path: &Path,
-    descriptor: &ProductDescriptor,
-    version: &str,
-) -> Result<(), String> {
+fn import(path: &Path, descriptor: &ProductDescriptor, version: &str) -> Result<(), String> {
     let connection = crate::connection::locate(descriptor, version)
         .ok_or("The product profile could not be located.")?;
     let profile = connection
@@ -110,11 +125,15 @@ fn read_bundle(path: &Path) -> Result<Bundle, String> {
             .and_then(Value::as_str)
             .and_then(origin)
             .is_none()
-        || !credential(&bundle.headscale_key, 12, 512)
+        || !credential(
+            &bundle.headscale_key,
+            MIN_HEADSCALE_KEY_LENGTH,
+            MAX_HEADSCALE_KEY_LENGTH,
+        )
         || !bundle
             .device_invite
             .strip_prefix("spair1.")
-            .is_some_and(|secret| credential(secret, 64, 64))
+            .is_some_and(|secret| credential(secret, PAIRING_CODE_LENGTH, PAIRING_CODE_LENGTH))
     {
         return Err(invalid());
     }
@@ -183,7 +202,7 @@ fn contents_match(path: &Path, info: &fs::Metadata, text: &str) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        if info.permissions().mode() & 0o077 != 0 {
+        if info.permissions().mode() & OTHER_PERMISSION_BITS != 0 {
             return false;
         }
     }

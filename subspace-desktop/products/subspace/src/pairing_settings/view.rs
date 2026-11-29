@@ -96,20 +96,22 @@ fn device_row(
     busy: bool,
     cx: &mut Context<Page>,
 ) -> impl IntoElement + use<> {
-    let status = if matches!(device.headscale(), Some(HeadscaleState::Removing)) {
+    let revoked = device.revoked_at.is_some();
+    let status = if matches!(device.headscale, Some(HeadscaleState::Removing)) {
         "Sign-in revoked · Headscale removal pending"
-    } else if matches!(device.headscale(), Some(HeadscaleState::Removed)) {
+    } else if matches!(device.headscale, Some(HeadscaleState::Removed)) {
         "Sign-in revoked · Removed from Headscale"
-    } else if device.revoked() {
+    } else if revoked {
         "Sign-in revoked"
-    } else if device.current() {
+    } else if device.current {
         "This device"
     } else {
         "Paired"
     };
-    let id = device.id();
-    let added = device.added().format("%d %b %Y");
-    let details = device.last_used().map_or_else(
+    let id = device.id;
+    let label = device.label.as_deref().unwrap_or("Unnamed device");
+    let added = device.created_at.format("%d %b %Y");
+    let details = device.last_used_at.map_or_else(
         || format!("{status} · Added {added}"),
         |time| {
             format!(
@@ -126,10 +128,10 @@ fn device_row(
         .child(
             v_flex()
                 .min_w_0()
-                .child(div().child(device.label().to_owned()))
+                .child(div().child(label.to_owned()))
                 .child(fields::note(tokens, details)),
         )
-        .children((!device.current() && !device.revoked()).then(|| {
+        .children((!device.current && !revoked).then(|| {
             action_button(
                 format!("revoke-device-{id}"),
                 Intent::Quiet,

@@ -1,9 +1,9 @@
 //! Settings for Subspace sign-in on a Headscale-connected fleet.
+mod invite;
 mod view;
 
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
 use gpui_kit::{AppContext as _, Context, Entity, PromptLevel, SharedString, Subscription, Window};
-use std::{io::Write as _, path::Path};
 use subspace_api_client::issue_writes::{ChoiceSource, IssueSaveError};
 use subspace_api_client::{Client, Error, pairing::Device};
 use subspace_framework::{lucide::IconName, shell::SettingsExtension};
@@ -165,56 +165,17 @@ impl Page {
         .detach();
     }
 
-    fn create_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.working || self.loading {
-            return;
-        }
-        let target = self.selected;
-        let coordinator = match &self.invite_network {
-            InviteNetwork::Unavailable => return,
-            InviteNetwork::Separate => None,
-            InviteNetwork::Managed(origin) => Some(origin.clone()),
-        };
-        self.message = None;
-        self.working = true;
-        let name = if coordinator.is_some() {
-            "subspace-enrolment.json"
-        } else {
-            "device-invite"
-        };
-        let picker = cx.prompt_for_new_path(Path::new("."), Some(name));
-        cx.notify();
-        cx.spawn_in(window, async move |page, cx| {
-            let message = match picker.await {
-                Ok(Ok(Some(path))) => Some(
-                    cx.background_spawn(async move {
-                        create_invite_file(&path, target, coordinator.as_deref())
-                            .unwrap_or_else(|message| message)
-                    })
-                    .await,
-                ),
-                Ok(Ok(None)) => None,
-                _ => Some("Could not open the save dialog. Try again.".into()),
-            };
-            _ = page.update_in(cx, |this, _, cx| {
-                this.working = false;
-                this.message = message;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn confirm_removal(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(device) = self
             .devices
             .iter()
-            .find(|device| device.id() == id && !device.revoked() && !device.current())
+            .find(|device| device.id == id && device.revoked_at.is_none() && !device.current)
         else {
             return;
         };
-        let title = format!("Revoke sign-in for {}?", device.label());
-        let detail = if device.headscale().is_some() {
+        let label = device.label.as_deref().unwrap_or("Unnamed device");
+        let title = format!("Revoke sign-in for {label}?");
+        let detail = if device.headscale.is_some() {
             "This revokes sign-in, removes the device from Headscale and withdraws invites and devices issued through it."
         } else {
             "This revokes sign-in and withdraws invites and devices issued through it. Remove its node from Headscale separately to end network access."
@@ -283,52 +244,6 @@ fn member_choices(api: &Client, current: &str) -> Result<Vec<Member>, IssueSaveE
         },
     );
     Ok(rows)
-}
-
-/// The invite is issued only after selecting a destination and opening a private file.
-fn create_invite_file(
-    path: &Path,
-    member: Option<Uuid>,
-    coordinator: Option<&str>,
-) -> Result<String, String> {
-    match path.symlink_metadata() {
-        Ok(_) => return Err("A file already exists there. Choose another location.".into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err("Could not open the chosen location. Try another folder.".into()),
-    }
-    let parent = path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|_| "Could not open the chosen folder. Try another location.")?;
-    let api = Client::new().map_err(error_message)?;
-    let invite = if let Some(coordinator) = coordinator {
-        api.issue_headscale_invite(member, coordinator)
-    } else {
-        api.issue_device_invite(member)
-    }
-    .map_err(|error| match error {
-        Error::UnexpectedStatus(409) if member.is_some() => {
-            "This member can already sign in. They can create an invite for their next device."
-                .into()
-        }
-        _ => error_message(error),
-    })?;
-    // Keep the invite out of view state and reject a destination created during the request.
-    const SAVE_ERROR: &str =
-        "Could not save the issued invite. Choose another location and create a new invite.";
-    if coordinator.is_some() {
-        crate::enrolment::export(&invite, &mut file)?;
-    } else {
-        writeln!(file, "{}", invite.code().expose()).map_err(|_| SAVE_ERROR)?;
-    }
-    file.as_file().sync_all().map_err(|_| SAVE_ERROR)?;
-    file.persist_noclobber(path).map_err(|_| SAVE_ERROR)?;
-    Ok(format!(
-        "Invite saved. Share it privately before it expires on {}.",
-        invite.expires_at().format("%d %b at %H:%M UTC")
-    ))
 }
 
 fn error_message(error: Error) -> String {
