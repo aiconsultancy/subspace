@@ -1,6 +1,7 @@
 //! The client and the feed against the loopback Fleet API fixture, and
 //! against raw loopback servers for what the fixture cannot show.
 
+mod crew_limit;
 mod fixture;
 
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -44,6 +45,81 @@ fn reads_the_fleet_and_a_ship_with_its_crew() {
             .all(|member| !member.contexts.is_empty())
     );
     assert_eq!(client.ship("missing").err(), Some(Error::NotFound));
+}
+
+#[test]
+fn reads_the_selected_member_and_its_projects() {
+    let (address, server) = answer_once(concat!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
+        r#"{"ship":"lyra","member":{"id":"wren","contexts":[{"project":null,"git":null},{"project":"maps","current":{"progress":"Two checks left"},"git":{"branch":"feat/maps","changedFiles":0},"pullRequest":{"number":3,"url":"https://example.com/maps/pull/3"}}]}}"#
+    ));
+    let detail = FleetClient::new(address, Secret::new(TOKEN))
+        .crew("lyra", "wren", 2, false)
+        .unwrap();
+    assert_eq!(detail.json_limit(), Some(32 << 20));
+    assert!(
+        !detail.has_full_task_text(),
+        "legacy HTTP 200 does not confirm completeness"
+    );
+    let head = server.join().unwrap();
+    assert_eq!(
+        head.lines().next().unwrap(),
+        "GET /stargate/api/v1/ships/lyra/crew/wren HTTP/1.1"
+    );
+    assert!(
+        head.lines()
+            .any(|line| line.eq_ignore_ascii_case(&format!("authorization: Bearer {TOKEN}")))
+    );
+    let projects = &detail.member.contexts;
+    assert_eq!(projects.len(), 2);
+    assert!(projects[0].project.is_none() && projects[0].git.is_none());
+    assert_eq!(
+        projects[1].current.as_ref().unwrap().progress,
+        "Two checks left"
+    );
+    assert_eq!(projects[1].git.as_ref().unwrap().changed_files, Some(0));
+    assert_eq!(projects[1].pull_request.as_ref().unwrap().number, 3);
+}
+
+#[test]
+fn only_an_explicit_full_marker_confirms_crew_task_text() {
+    for (marker, full) in [
+        (serde_json::json!("full"), true),
+        (serde_json::json!("preview"), false),
+        (serde_json::json!("future-value"), false),
+        (serde_json::Value::Null, false),
+        (serde_json::json!(true), false),
+    ] {
+        let detail: crate::CrewDetail = serde_json::from_value(serde_json::json!({
+            "ship": "lyra", "member": {"id": "wren"}, "taskText": marker,
+        }))
+        .unwrap();
+        assert_eq!(detail.has_full_task_text(), full, "{marker}");
+    }
+}
+
+#[test]
+fn a_crew_read_reports_missing_or_mismatched_members() {
+    for (reply, error) in [
+        (
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            Error::NotFound,
+        ),
+        (
+            concat!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+                r#"{"ship":"lyra","member":{"id":"other"}}"#
+            ),
+            Error::InvalidResponse,
+        ),
+    ] {
+        let (address, server) = answer_once(reply);
+        assert_eq!(
+            FleetClient::new(address, Secret::new(TOKEN)).crew("lyra", "wren", 0, false),
+            Err(error)
+        );
+        server.join().unwrap();
+    }
 }
 
 #[test]

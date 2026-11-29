@@ -107,11 +107,10 @@ pub(crate) fn open(
     cx: &mut Context<Irc>,
 ) {
     select(board, buffer, root, window, cx);
-    board.inspector_tab = crate::view::InspectorTab::Thread;
+    crate::view::inspector::select_tab(board, crate::view::InspectorTab::Thread, cx);
     if !board.dock.members_open() {
         crate::dock::toggle_members(board, cx);
     }
-    cx.notify();
 }
 
 /// Follow row selection only when Thread is showing and the user has not pinned it.

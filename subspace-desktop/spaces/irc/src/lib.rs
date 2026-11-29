@@ -96,6 +96,9 @@ pub struct Irc {
     inspector_tab: view::InspectorTab,
     ship_panel: view::ShipPanel,
     comms: view::Comms,
+    /// The member selected within the Ship tab of the focused conversation.
+    inspector_crew: Option<view::inspector::crew::Selection>,
+    inspector_crew_focus: view::inspector::crew::CrewFocus,
     /// The thread chosen in each conversation, for the inspector's Thread
     /// tab.
     threads: thread::Threads,
@@ -414,6 +417,7 @@ impl Dashboard for Irc {
     /// Reconnects every network that is not connected.
     fn reload(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         initiatives::refresh(self, cx);
+        view::inspector::crew::retry(self, cx);
         let Some(hub) = self.hub.clone() else {
             return;
         };

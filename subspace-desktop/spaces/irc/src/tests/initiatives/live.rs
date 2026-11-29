@@ -25,7 +25,7 @@ pub(super) fn set_fleet(hub: &Entity<Hub>, state: FleetState, cx: &mut VisualTes
     set_snapshot(hub, state, &tests::snapshot(), cx);
 }
 
-fn set_snapshot(
+pub(super) fn set_snapshot(
     hub: &Entity<Hub>,
     state: FleetState,
     snapshot: &FleetSnapshot,
@@ -60,7 +60,9 @@ pub(super) fn live() -> FleetState {
 fn a_live_ship_channel_s_inspector_has_ship_thread_and_people_tabs(cx: &mut TestAppContext) {
     let (board, hub, cx) = ship(cx);
     set_fleet(&hub, live(), cx);
-    cx.update(|window, _| {
+    super::crew::install_fleet_api(cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
         let tabs = window.find("workspace-inspector-tabs");
         assert_eq!(tabs.label(), Some("#aurora-lyra details"));
         let tabs = window.within("workspace-inspector-tabs");
@@ -77,16 +79,21 @@ fn a_live_ship_channel_s_inspector_has_ship_thread_and_people_tabs(cx: &mut Test
     cx.update(|window, _| {
         for id in [
             "irc-inspector-state",
-            "irc-inspector-crew:0",
-            "irc-inspector-crew:3",
+            "irc-inspector-crew:wren",
+            "irc-inspector-crew:talon",
         ] {
             assert!(window.find(id).visible(), "{id}");
         }
+        assert_eq!(
+            window.find("irc-inspector-crew:wren").label(),
+            Some("Open crew member Wren")
+        );
         assert!(
             window.try_find("irc-member:mira").is_none(),
             "no member list here"
         );
     });
+    super::crew::round_trip(cx);
     cx.update(|window, cx| window.click(("workspace-inspector-tab", 2usize), cx));
     settle(cx);
     board.read_with(cx, |board, _| {
@@ -141,7 +148,7 @@ fn a_fleet_that_is_not_live_says_why_and_shows_no_figure(cx: &mut TestAppContext
                 "{state:?}: no card"
             );
             assert!(
-                window.try_find("irc-inspector-crew:0").is_none(),
+                window.try_find("irc-inspector-crew:wren").is_none(),
                 "{state:?}: no crew"
             );
             window

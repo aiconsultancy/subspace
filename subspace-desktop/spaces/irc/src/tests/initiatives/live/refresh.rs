@@ -68,7 +68,7 @@ fn ship_rows(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
         assert!(window.try_find("irc-inspector-reason").is_none());
         [
             "irc-inspector-ship",
-            "irc-inspector-crew:0",
+            "irc-inspector-crew:wren",
             "irc-inspector-play:acme/web#492",
         ]
         .map(|id| window.find(id).bounds())

@@ -163,7 +163,76 @@ class FleetFixtureTests(unittest.TestCase):
                 self.assertLessEqual(CONTEXT_FIELDS, set(context))
         ines = self.get('/api/v1/ships/aurora-orion/crew/ines')[1]
         self.assertEqual(ines['ship'], 'aurora-orion')
+        self.assertEqual(ines['taskText'], 'full')
         self.assertEqual([context['project'] for context in ines['member']['contexts']], ['sector-atlas', 'relay-handover'])
+
+    def test_quills_paged_progress_is_only_full_on_the_crew_route(self):
+        lyra = self.get('/api/v1/ships/aurora-lyra')[1]
+        preview = next(member for member in lyra['crewMembers'] if member['id'] == 'quill')
+        full = self.get('/api/v1/ships/aurora-lyra/crew/quill')[1]['member']
+        progress = full['contexts'][0]['current']['progress']
+        self.assertGreater(len(progress), 512)
+        self.assertEqual(preview['contexts'][0]['current']['progress'], progress[-400:])
+
+    def test_legacy_detail_is_successful_but_does_not_confirm_text(self):
+        with self.server.lock:
+            self.server.tick = 0
+            self.server.fleet = FIXTURE.Fleet(crew_detail_mode='old-200')
+        status, detail, _ = self.get('/api/v1/ships/aurora-lyra/crew/quill')
+        self.assertEqual(status, 200)
+        self.assertNotIn('taskText', detail)
+        self.assertEqual(detail['member']['contexts'][0]['current']['progress'], FIXTURE.QUILL_PREVIEW)
+
+    def test_missing_crew_detail_route_keeps_the_ship_available(self):
+        with self.server.lock:
+            self.server.fleet = FIXTURE.Fleet(crew_detail_mode='not-found')
+        self.assertEqual(self.get('/api/v1/ships/aurora-lyra/crew/quill')[0], 404)
+        self.assertTrue(self.get('/api/v1/ships/aurora-lyra')[1]['available'])
+
+    def test_over_cap_mode_delivers_twenty_members_and_pads_only_quills_reply(self):
+        with self.server.lock:
+            self.server.tick = 0
+            self.server.fleet = FIXTURE.Fleet(crew_detail_mode='over-cap')
+        path = '/api/v1/ships/aurora-lyra'
+        lyra = self.get(path)[1]
+        self.assertTrue(lyra['crew']['partial'])
+        self.assertEqual((lyra['crew']['people'], len(lyra['crewMembers'])), (20, 20))
+        self.assertEqual(self.get(path + '/crew/wren')[1]['taskText'], 'full')
+        with self.open(path + '/crew/quill') as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(int(response.headers['Content-Length']), (128 << 20) + 1)
+            self.assertEqual(json.loads(response.read(256)), {'ship': 'aurora-lyra', 'member': {'id': 'quill'}})
+
+    def test_checkout_mode_reveals_maps_once_and_rejects_the_refresh(self):
+        with self.server.lock:
+            self.server.tick = 0
+            self.server.fleet = FIXTURE.Fleet(crew_detail_mode='checkout-update')
+        path = '/api/v1/ships/aurora-lyra'
+        before = self.get(path)[1]
+        quill = next(who for who in before['crewMembers'] if who['id'] == 'quill')
+        self.assertTrue(before['crew']['partial'])
+        self.assertEqual([row['project'] for row in quill['contexts']], ['navigation-console'])
+        inbox = self.server.subscribe()
+        self.addCleanup(self.server.unsubscribe, inbox)
+        self.assertEqual(self.get(path + '/crew/quill', method='HEAD')[:2], (200, None))
+        status, held, _ = self.get(path + '/crew/quill')
+        old = held['member']['contexts'][1]
+        self.assertEqual((status, held['ship'], held['taskText']), (200, 'aurora-lyra', 'full'))
+        self.assertEqual((old['project'], old['git']['branch'], old['pullRequest']['number']),
+                         ('maps', 'old-soundings', 41))
+
+        event, body, *_ = inbox.get(timeout=5).splitlines()
+        self.assertEqual(event, b'event: ship')
+        updated = json.loads(body.removeprefix(b'data: '))
+        quill = next(who for who in updated['crewMembers'] if who['id'] == 'quill')
+        new = quill['contexts'][1]
+        self.assertTrue(updated['crew']['partial'])
+        self.assertEqual((new['project'], new['git']['branch'], new['pullRequest']), ('maps', 'new-soundings', None))
+        self.assertGreater(new['git']['checkedAt'], old['git']['checkedAt'])
+        status, rejected, _ = self.get(path + '/crew/quill')
+        self.assertEqual((status, rejected['ship']), (200, 'wrong-ship'))
+        with self.server.lock:
+            self.assertEqual(self.server.fleet.reveal_quill_checkout(), [])
 
     def test_only_subspace_origins_get_cors_headers(self):
         with self.open('/api/v1/fleet', token=None, method='OPTIONS', origin='subspace://fleet-console') as response:

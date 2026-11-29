@@ -21,6 +21,7 @@ use crate::live::{self, FleetLive};
 use crate::members::MemberList;
 use crate::{Irc, dock};
 
+pub(crate) mod crew;
 mod panel;
 mod play;
 mod reason;
@@ -152,6 +153,13 @@ pub(crate) fn want_in_play(board: &Irc, cx: &mut Context<Irc>) {
     play::want(board, cx);
 }
 
+pub(crate) fn select_tab(board: &mut Irc, tab: InspectorTab, cx: &mut Context<Irc>) {
+    board.inspector_tab = tab;
+    crew::visibility_changed(board, cx);
+    want_in_play(board, cx);
+    cx.notify();
+}
+
 /// The inspector: a fleet channel and its people under tabs; else the focused channel's members under their count, or a hint
 /// for a buffer that has none.
 pub(super) fn inspector(board: &Irc, cx: &mut Context<Irc>) -> workspace::Inspector {
@@ -209,20 +217,27 @@ fn tabbed(board: &Irc, cx: &mut Context<Irc>) -> Option<workspace::Inspector> {
             board.inspector_tab.index(),
             move |index, _, _, cx| {
                 _ = board_entity.update(cx, |board, cx| {
-                    board.inspector_tab = InspectorTab::at(index);
-                    // Shown now: ask for what In play here lists.
-                    want_in_play(board, cx);
-                    cx.notify();
+                    select_tab(board, InspectorTab::at(index), cx);
                 });
             },
         )
         .on_close("Close inspector", cx.listener(close_tabbed));
+    let inspector = if matches!(front.subject, Subject::Ship { .. }) {
+        inspector.track_tab(
+            InspectorTab::Subject.index(),
+            &board.inspector_crew_focus.ship_tab,
+        )
+    } else {
+        inspector
+    };
     Some(match board.inspector_tab {
         InspectorTab::People => inspector.child(people(members, cx)),
         InspectorTab::Thread => thread::in_inspector(inspector, board, cx),
         InspectorTab::Subject => {
-            let inspector = if matches!(front.subject, Subject::Ship { .. }) {
-                inspector.track_scroll(&board.ship_panel.scroll)
+            let inspector = if let Subject::Ship { captain } = &front.subject {
+                let selection = crew::selected_on_ship(board, front.fleet_id.as_deref(), captain);
+                let scroll = selection.map_or(&board.ship_panel.scroll, |detail| &detail.scroll);
+                inspector.track_scroll(scroll)
             } else {
                 inspector
             };
@@ -263,7 +278,7 @@ fn people(members: Option<Entity<MemberList>>, cx: &App) -> AnyElement {
 
 /// The channel tab. Like every tab, it starts
 /// at the inspector body's own text edge, with no inset of its own.
-fn subject_body(board: &Irc, front: &Front, cx: &Context<Irc>) -> AnyElement {
+fn subject_body(board: &Irc, front: &Front, cx: &mut Context<Irc>) -> AnyElement {
     let content = match &front.subject {
         Subject::Ship { captain } => ship::body(board, front, captain, cx),
         Subject::Starbase => starbase::body(front, cx),
