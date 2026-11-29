@@ -8,12 +8,17 @@
 //! captions above its ships and its people.
 
 use gpui_kit::{
-    App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Render, SharedString, Window,
+    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
+    SharedString, Window,
 };
+use subspace_dashboard::action::Intent;
 use subspace_dashboard::list::{
-    self, Detail, Group, GroupCaption, GroupNote, ListDashboard, ListState, Row,
+    self, Detail, Group, GroupCaption, GroupNote, ListDashboard, ListState, LoadStatus, Row,
 };
-use subspace_dashboard::{Dashboard, DashboardEvent, Glyph, Tone};
+use subspace_dashboard::{Dashboard, DashboardEvent, Glyph, Tokens, Tone, feedback};
+use subspace_lucide::IconName;
+
+use super::super::ignore_click;
 
 /// The muted row: a click selects it and a double click activates it.
 const MUTED_ROW: &str = "gallery-row-4";
@@ -142,9 +147,27 @@ pub(crate) struct FixtureList {
     list: ListState,
     notes: Vec<(SharedString, GroupNote)>,
     captions: Vec<GroupCaption>,
+    recovery: bool,
 }
 
 impl FixtureList {
+    /// The fixture list with a load failure over retained rows, its recovery
+    /// actions and a progress note.
+    pub(crate) fn with_failure(cx: &mut Context<Self>) -> Self {
+        let mut list = ListState::new(groups());
+        list.set_status(LoadStatus::Failed {
+            title: "Could not sign in".into(),
+            message: "The example CLI sign-in expired.".into(),
+        });
+        Self {
+            focus: cx.focus_handle(),
+            list,
+            notes: Vec::new(),
+            captions: Vec::new(),
+            recovery: true,
+        }
+    }
+
     /// The fixture list with a loading and an empty group note.
     pub(crate) fn with_notes(cx: &mut Context<Self>) -> Self {
         let (groups, notes) = note_groups();
@@ -153,6 +176,7 @@ impl FixtureList {
             list: ListState::new(groups),
             notes,
             captions: Vec::new(),
+            recovery: false,
         }
     }
 
@@ -165,6 +189,7 @@ impl FixtureList {
             list: ListState::new(groups),
             notes: Vec::new(),
             captions,
+            recovery: false,
         }
     }
 }
@@ -193,6 +218,7 @@ impl Dashboard for FixtureList {
             list: ListState::new(groups()),
             notes: Vec::new(),
             captions: Vec::new(),
+            recovery: false,
         }
     }
 
@@ -227,5 +253,40 @@ impl ListDashboard for FixtureList {
 
     fn group_captions(&self, _: &Group, _: &App) -> Vec<GroupCaption> {
         self.captions.clone()
+    }
+
+    fn failed_actions(&self, _: &mut Context<Self>) -> Vec<AnyElement> {
+        if !self.recovery {
+            return Vec::new();
+        }
+        vec![
+            feedback::recovery_action(
+                "gallery-list-failed-sign-in",
+                Intent::Primary,
+                IconName::LogIn,
+                "Sign in with CLI",
+                ignore_click,
+            )
+            .into_any_element(),
+            feedback::recovery_action(
+                "gallery-list-failed-copy",
+                Intent::Neutral,
+                IconName::Copy,
+                "Copy sign-in command",
+                ignore_click,
+            )
+            .into_any_element(),
+        ]
+    }
+
+    fn failed_note(&self, tokens: &Tokens, _: &mut Context<Self>) -> Option<AnyElement> {
+        self.recovery.then(|| {
+            feedback::loading_line(
+                tokens,
+                "gallery-list-failed-note",
+                "Waiting for the CLI sign-in to finish…",
+            )
+            .into_any_element()
+        })
     }
 }

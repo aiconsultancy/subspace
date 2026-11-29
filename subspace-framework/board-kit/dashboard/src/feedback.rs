@@ -12,8 +12,9 @@ use crate::row_menu::MenuChat;
 use crate::tokens::Tokens;
 use subspace_lucide::IconName;
 
+mod banner;
+
 const RETRY_MARGIN_PX: f32 = 8.;
-const BANNER_VERTICAL_PADDING_PX: f32 = 6.;
 const STATE_TOP_PADDING_PX: f32 = 120.;
 const STATE_SIDE_PADDING_PX: f32 = 16.;
 const STATE_MESSAGE_MAX_WIDTH_PX: f32 = 520.;
@@ -310,35 +311,16 @@ pub fn error_banner_with_actions(
     error_banner_words(tokens, instance, Words::new(title, message), actions)
 }
 
-/// A compact load failure, its words' chat choice kept.
+/// A compact load failure, its words' chat choice kept. Several recovery
+/// controls move to a wrapping row under the words, so each stays reachable
+/// in a narrow pane.
 pub fn error_banner_words(
     tokens: &Tokens,
     instance: &'static str,
     words: Words,
     actions: impl IntoIterator<Item = impl gpui_kit::IntoElement>,
 ) -> Div {
-    let title_key = text_key(instance, "banner", "title", &words.title);
-    let message_key = text_key(instance, "banner", "message", &words.title);
-    h_flex()
-        .w_full()
-        .gap_2()
-        .px(tokens.pad_x)
-        .py(px(BANNER_VERTICAL_PADDING_PX))
-        .border_b_1()
-        .border_color(tokens.red)
-        .text_size(tokens.row_font)
-        .child(div().text_color(tokens.red).child(rich::plain_text_with(
-            title_key,
-            &words.title,
-            words.chat,
-        )))
-        .child(
-            rich::plain_text_with(message_key, &words.message, words.chat)
-                .flex_1()
-                .min_w_0()
-                .text_color(tokens.muted),
-        )
-        .children(actions)
+    banner::words(tokens, instance, words, actions)
 }
 
 /// The standard Retry action used by error boxes, banners and inline errors.
