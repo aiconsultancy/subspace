@@ -1,5 +1,5 @@
 //! The one sending rule on the real transcript: a new ✋ or 🛑 of ours goes
-//! only from the labelled **Stop <ship>** item, whatever path asks and
+//! only from the **Stop** action, whatever path asks and
 //! whether or not the app recognises the message as an agent's.
 
 use gpui_kit::test::TestWindowExt as _;
@@ -56,7 +56,7 @@ fn a_stop_in_the_overflow_of_a_running_request_is_never_sent(cx: &mut TestAppCon
     cx.run_until_parked();
     assert_eq!(sent(&hub, cx), before, "nothing sent");
     assert!(
-        notice(cx).contains("Stop astra"),
+        notice(cx).contains("ask astra to stop, use Stop in the message actions"),
         "the item was chosen and explained"
     );
 }

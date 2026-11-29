@@ -798,7 +798,8 @@ The ordinary reaction menu, other people's ✋ and 🛑 pills, and **+N** cannot
 send either stop signal. You can still take back a ✋ or 🛑 of your own.
 Taking it back does not undo a stop.
 
-The inspector's **Thread** tab shows the same pills, read-only.
+The root in **Thread** shows read-only pills. Replies that only appear in
+Thread can take ordinary reactions.
 
 ### Act on the tracker
 

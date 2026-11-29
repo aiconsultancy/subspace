@@ -80,7 +80,8 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--ring); out
 .button-primary { background: var(--primary-background); color: var(--primary-foreground); border-color: transparent; }
 .button-primary:not(:disabled):hover { background: var(--primary-hover-background); }
 .button-primary:not(:disabled):active { background: var(--primary-active-background); }
-.button-primary:disabled { background: var(--fixture-disabled-button-fill); color: color-mix(in srgb, var(--muted-foreground) 50%, transparent); }
+.button-primary:disabled { background: var(--fixture-disabled-button-fill); }
+.button-primary:disabled, .button-ghost:disabled { color: color-mix(in srgb, var(--muted-foreground) 50%, transparent); }
 .button-accept { background: var(--fixture-accept-fill); color: var(--success-background); border-color: transparent; }
 .button-reject { background: var(--fixture-reject-fill); color: var(--danger-background); border: 1px solid var(--fixture-reject-border); }
 .button-caution { background: var(--fixture-caution-fill); color: var(--warning-background); border-color: transparent; }

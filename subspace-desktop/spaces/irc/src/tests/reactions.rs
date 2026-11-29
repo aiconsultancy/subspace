@@ -202,7 +202,10 @@ fn a_stop_pill_on_a_running_request_says_what_it_asked_and_sends_nothing(cx: &mu
     });
     cx.update(|window, _| {
         let notice = label(window, "irc-reaction-notice").unwrap_or_default();
-        assert!(notice.contains("Stop astra"), "{notice}");
+        assert!(
+            notice.contains("ask astra to stop, use Stop in the message actions"),
+            "{notice}"
+        );
     });
     let m1 = seq(&hub, "m1", cx);
     receive(&hub, vec![reaction("m1", "\u{270B}", "bob")], cx);

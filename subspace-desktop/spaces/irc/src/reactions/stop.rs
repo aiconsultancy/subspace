@@ -136,8 +136,8 @@ pub(crate) fn stop_sent(ship: &str) -> String {
 pub(crate) fn explanation(ship: Option<&str>) -> String {
     match ship {
         Some(ship) => format!(
-            "To ask {ship} to stop, use Stop {ship} in the message actions, while its turn is running."
+            "To ask {ship} to stop, use Stop in the message actions while its turn is running."
         ),
-        None => "\u{270B} and \u{1F6D1} can stop an agent's turn, so Subspace sends them only from Stop in the message actions on a running request to a fleet agent.".to_owned(),
+        None => "\u{270B} and \u{1F6D1} can stop an agent's turn. A stop signal is sent only from Stop in the message actions of a running request to a fleet agent.".to_owned(),
     }
 }

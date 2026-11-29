@@ -112,6 +112,9 @@ test('small native monospace labels retain fractional font advances', async () =
     assert.equal(await stop.count(), 2);
     assert.equal(await stop.first().isEnabled(), true);
     assert.equal(await stop.last().isDisabled(), true);
+    const [enabledColour, disabledColour] = await stop.evaluateAll(buttons =>
+      buttons.map(button => getComputedStyle(button).color));
+    assert.notEqual(disabledColour, enabledColour, 'disabled Stop is visibly muted');
   } finally {
     await page.close();
   }
