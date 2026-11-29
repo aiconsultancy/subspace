@@ -704,7 +704,7 @@ export const mcpTools = {
     listLabels,
   ),
   subspace_list_issues: tool(
-    'List issues with optional filters and cursor paging. Filters combine. With no stateType filter it returns every state, open and closed; archived issues appear only with includeArchived true. Search here before creating an issue or tracker: q for words, includeArchived true, and type "tracker" for trackers; use stateType only to narrow on purpose. parent lists a tracker\'s children.',
+    'List issues with optional filters and cursor paging. Filters combine. Use assignee ["me"] with includeOwned true to find issues you own or are assigned to. With no assignee filter, includeOwned true finds your owned issues. With no stateType filter it returns every state, open and closed; archived issues appear only with includeArchived true. Search here before creating an issue or tracker: q for words, includeArchived true, and type "tracker" for trackers; use stateType only to narrow on purpose. parent lists a tracker\'s children.',
     true,
     Schema.Struct({ filters: Schema.optional(IssueQuery) }),
     (member, args) => listIssues(member, args.filters ?? {}),

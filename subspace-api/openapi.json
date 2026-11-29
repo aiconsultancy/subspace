@@ -17096,6 +17096,18 @@
             "required": false
           },
           {
+            "name": "includeOwned",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "required": false
+          },
+          {
             "name": "assigneeKind",
             "in": "query",
             "schema": {
@@ -17961,6 +17973,18 @@
                 "maxLength": 120,
                 "minLength": 1
               }
+            },
+            "required": false
+          },
+          {
+            "name": "includeOwned",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
             },
             "required": false
           },

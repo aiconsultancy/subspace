@@ -1476,8 +1476,10 @@ result carries the field.
 
 For a personal list, use `assignee=me&includeOwned=true` on either endpoint.
 The filter includes issues owned by the signed-in member alongside issues
-assigned to them. An issue with both roles appears once. Other filters, such
-as project, search text and state, still apply.
+assigned to them. With no assignee filter, `includeOwned=true` returns their
+owned issues. An issue with both roles appears once. Other filters, such as
+project, search text and state, still apply. The MCP tool
+`subspace_list_issues` accepts the same filters.
 
 ## Fleet ownership
 
