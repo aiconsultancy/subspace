@@ -39999,10 +39999,10 @@
               }
             ]
           },
-          "headscale": {
+          "headscaleCoordinator": {
             "anyOf": [
               {
-                "type": "boolean"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -40034,10 +40034,10 @@
                   }
                 ]
               },
-              "headscale": {
+              "headscaleCoordinator": {
                 "anyOf": [
                   {
-                    "type": "boolean"
+                    "type": "string"
                   },
                   {
                     "type": "null"
@@ -40099,10 +40099,10 @@
                   }
                 ]
               },
-              "headscale": {
+              "headscaleCoordinator": {
                 "anyOf": [
                   {
-                    "type": "boolean"
+                    "type": "string"
                   },
                   {
                     "type": "null"
@@ -40424,10 +40424,10 @@
               }
             ]
           },
-          "headscaleManaged": {
+          "headscaleCoordinator": {
             "anyOf": [
               {
-                "type": "boolean"
+                "type": "string"
               },
               {
                 "type": "null"

@@ -937,6 +937,19 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     expect(logged.some((line) => line.includes(pairingInvitePrefix))).toBe(false);
   });
 
+  test("an unavailable managed coordinator does not replace an existing invite", async () => {
+    const { key } = await pairDevice();
+    const path = "/api/v1/me/pairing/invites";
+    const first = await api.call(path, await deviceToken(key, deviceAudience), "POST", {});
+    expect(first.status).toBe(201);
+    const { invite } = (await first.json()) as { invite: string };
+    const refused = await api.call(path, await deviceToken(key, deviceAudience), "POST", {
+      headscaleCoordinator: "https://another-coordinator.example.com",
+    });
+    expect(refused.status).toBe(404);
+    expect((await redeem(invite, agentKey())).status).toBe(201);
+  });
+
   test("fleet management sessions require a paired administrator and end on device revocation", async () => {
     const { key, owner } = await pairDevice();
     await database.client.query(

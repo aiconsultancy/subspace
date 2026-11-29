@@ -76,11 +76,8 @@ export function createNetworkInvite(config: Coordinator, expires: Date) {
 }
 
 type Node = { id: string; preAuthKey?: { id?: string } };
-async function nodesForInvite(config: Coordinator, client: CoordinatorRequest, keyId: string) {
-  const { nodes } = await response<{ nodes: Node[] }>(
-    client,
-    "node?user=" + encodeURIComponent(config.user),
-  );
+async function nodesForInvite(client: CoordinatorRequest, keyId: string) {
+  const { nodes } = await response<{ nodes: Node[] }>(client, "node");
   return (nodes ?? []).filter((node) => node.preAuthKey?.id === keyId && validId(node.id));
 }
 
@@ -88,7 +85,7 @@ async function nodesForInvite(config: Coordinator, client: CoordinatorRequest, k
 export function networkInviteUsed(config: Coordinator | null, url: string, keyId: string) {
   if (!config || config.url !== url || !validId(keyId)) return Effect.fail(unavailable());
   return Effect.tryPromise({
-    try: async () => (await nodesForInvite(config, coordinatorRequest(config), keyId)).length === 1,
+    try: async () => (await nodesForInvite(coordinatorRequest(config), keyId)).length === 1,
     catch: unavailable,
   });
 }
@@ -101,7 +98,7 @@ async function expireNetworkInvite(config: Coordinator, keyId: string) {
     body: JSON.stringify({ id: keyId }),
   });
   if (!expiry.ok && expiry.status !== 404) throw new Error("Could not expire the enrolment key.");
-  const nodes = await nodesForInvite(config, client, keyId);
+  const nodes = await nodesForInvite(client, keyId);
   for (const node of nodes) {
     const result = await client(`node/${node.id}`, { method: "DELETE" });
     if (!result.ok && result.status !== 404) throw new Error("Could not remove the enrolled node.");

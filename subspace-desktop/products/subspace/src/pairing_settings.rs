@@ -37,7 +37,7 @@ impl SelectItem for Member {
 struct Page {
     people: Entity<SelectState<SearchableVec<Member>>>,
     admin: bool,
-    managed: bool,
+    coordinator: Option<String>,
     selected: Option<Uuid>,
     devices: Vec<Device>,
     loading: bool,
@@ -66,7 +66,7 @@ impl Page {
         let page = Self {
             people,
             admin: false,
-            managed: false,
+            coordinator: None,
             selected: None,
             devices: Vec::new(),
             loading: true,
@@ -86,26 +86,27 @@ impl Page {
                     let api = Client::new()?;
                     let me = api.me()?;
                     let people = me.is_admin.then(|| member_choices(&api, &me.user_id));
-                    let managed = crate::enrolment::can_export()
-                        && api.manages_headscale().unwrap_or_default();
-                    Ok::<_, Error>((people, managed))
+                    let coordinator = crate::enrolment::coordinator().filter(|origin| {
+                        api.headscale_coordinator().unwrap_or_default().as_ref() == Some(origin)
+                    });
+                    Ok::<_, Error>((people, coordinator))
                 })
                 .await;
             _ = page.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok((Some(Ok(choices)), managed)) => {
-                        this.managed = managed;
+                    Ok((Some(Ok(choices)), coordinator)) => {
+                        this.coordinator = coordinator;
                         this.admin = true;
                         this.people.update(cx, |state, cx| {
                             state.set_items(SearchableVec::new(choices), window, cx);
                             state.set_selected_value(&None, window, cx);
                         });
                     }
-                    Ok((Some(Err(_)), managed)) => {
-                        this.managed = managed;
+                    Ok((Some(Err(_)), coordinator)) => {
+                        this.coordinator = coordinator;
                         this.message = Some("Could not load fleet members.".into());
                     }
-                    Ok((None, managed)) => this.managed = managed,
+                    Ok((None, coordinator)) => this.coordinator = coordinator,
                     Err(error) => this.message = Some(error_message(error)),
                 }
                 this.load_devices(window, cx);
@@ -149,10 +150,10 @@ impl Page {
             return;
         }
         let target = self.selected;
-        let managed = self.managed;
+        let coordinator = self.coordinator.clone();
         self.message = None;
         self.working = true;
-        let name = if managed {
+        let name = if coordinator.is_some() {
             "subspace-enrolment.json"
         } else {
             "device-invite"
@@ -163,7 +164,8 @@ impl Page {
             let message = match picker.await {
                 Ok(Ok(Some(path))) => Some(
                     cx.background_spawn(async move {
-                        create_invite_file(&path, target, managed).unwrap_or_else(|message| message)
+                        create_invite_file(&path, target, coordinator.as_deref())
+                            .unwrap_or_else(|message| message)
                     })
                     .await,
                 ),
@@ -260,7 +262,11 @@ fn member_choices(api: &Client, current: &str) -> Result<Vec<Member>, IssueSaveE
 }
 
 /// The invite is issued only after selecting a destination and opening a private file.
-fn create_invite_file(path: &Path, member: Option<Uuid>, managed: bool) -> Result<String, String> {
+fn create_invite_file(
+    path: &Path,
+    member: Option<Uuid>,
+    coordinator: Option<&str>,
+) -> Result<String, String> {
     match path.symlink_metadata() {
         Ok(_) => return Err("A file already exists there. Choose another location.".into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -273,8 +279,8 @@ fn create_invite_file(path: &Path, member: Option<Uuid>, managed: bool) -> Resul
     let mut file = tempfile::NamedTempFile::new_in(parent)
         .map_err(|_| "Could not open the chosen folder. Try another location.")?;
     let api = Client::new().map_err(error_message)?;
-    let invite = if managed {
-        api.issue_headscale_invite(member)
+    let invite = if let Some(coordinator) = coordinator {
+        api.issue_headscale_invite(member, coordinator)
     } else {
         api.issue_device_invite(member)
     }
@@ -288,7 +294,7 @@ fn create_invite_file(path: &Path, member: Option<Uuid>, managed: bool) -> Resul
     // Keep the invite out of view state and reject a destination created during the request.
     const SAVE_ERROR: &str =
         "Could not save the issued invite. Choose another location and create a new invite.";
-    if managed {
+    if coordinator.is_some() {
         crate::enrolment::export(&invite, &mut file)?;
     } else {
         writeln!(file, "{}", invite.code().expose()).map_err(|_| SAVE_ERROR)?;

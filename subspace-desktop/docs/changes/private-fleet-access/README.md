@@ -73,8 +73,11 @@ read access still follows the initiative and its fleet.
   against an isolated API database.
 - [x] Verify the gateway with fixture TLS, a valid and invalid session, a
   same-origin management change and a rejected cross-origin change.
+- [x] Open the deployed panel's web assets against the isolated gateway
+  and confirm they reach the dashboard without asking for a management key.
+- [x] Enrol and remove a userspace client against an isolated Headscale
+  coordinator using the supported release.
 - [ ] Capture the Headscale settings page with an isolated paired fixture.
-- [ ] Verify managed network enrolment and removal with a live coordinator.
 - [ ] Verify the signed build and gateway on the target deployment.
 
 ### Board checklist

@@ -10,11 +10,16 @@ from uuid import UUID
 
 
 def origin(value: str) -> str:
-    url = urlsplit(value)
+    try:
+        url = urlsplit(value)
+        port = url.port
+    except ValueError:
+        raise argparse.ArgumentTypeError("Use an HTTPS origin with a DNS name.") from None
     if (url.scheme != "https" or not re.fullmatch(r"[a-zA-Z0-9.-]+(?::[0-9]+)?", url.netloc)
-            or not url.hostname or url.path not in ("", "/") or url.query or url.fragment):
+            or not url.hostname or port == 0 or url.path not in ("", "/") or url.query or url.fragment):
         raise argparse.ArgumentTypeError("Use an HTTPS origin with a DNS name.")
-    return f"https://{url.netloc.lower()}"
+    suffix = f":{port}" if port not in (None, 443) else ""
+    return f"https://{url.hostname}{suffix}"
 
 
 def absolute_path(value: str) -> Path:

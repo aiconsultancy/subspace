@@ -67,20 +67,20 @@ const NewPairingInvite = Schema.Union([
   Schema.Struct({
     memberId: Uuid,
     expiresInSeconds: Schema.optional(Lifetime),
-    headscale: Schema.optional(Schema.Boolean),
+    headscaleCoordinator: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     displayName: Line(120),
     email: Schema.optional(Schema.NullOr(Email)),
     role: Schema.optional(Schema.Literals(["admin", "member"])),
     expiresInSeconds: Schema.optional(Lifetime),
-    headscale: Schema.optional(Schema.Boolean),
+    headscaleCoordinator: Schema.optional(Schema.String),
   }),
 ]).annotate({ identifier: "NewPairingInvite" });
 
 const NewOwnPairingInvite = Schema.Struct({
   expiresInSeconds: Schema.optional(Lifetime),
-  headscale: Schema.optional(Schema.Boolean),
+  headscaleCoordinator: Schema.optional(Schema.String),
 }).annotate({ identifier: "NewOwnPairingInvite" });
 
 const PairingInviteIssued = Schema.Struct({
@@ -219,14 +219,10 @@ const issueAudited = (
     };
   });
 
-const inviteCoordinator = (
-  policy: InvitePolicy,
-  caller: Caller,
-  requested: boolean | undefined,
-) => {
-  if (!requested) return Effect.succeed(null);
+const inviteCoordinator = (policy: InvitePolicy, caller: Caller, requested: string | undefined) => {
+  if (requested === undefined) return Effect.succeed(null);
   const config = policy.headscale;
-  return config?.organisationId === caller.organisationId
+  return config?.organisationId === caller.organisationId && config.url === requested
     ? Effect.succeed(config)
     : Effect.fail(problem(404, "Managed Headscale enrolment is unavailable."));
 };
@@ -256,7 +252,7 @@ const issuePairingInvite = (
           confirmed,
           { id: invitee.member.id, created: invitee.created },
           payload.expiresInSeconds,
-          yield* inviteCoordinator(policy, confirmed, payload.headscale),
+          yield* inviteCoordinator(policy, confirmed, payload.headscaleCoordinator),
         );
       }),
     );
@@ -284,7 +280,7 @@ const issueOwnPairingInvite = (
           confirmed,
           { id: self, created: false },
           payload.expiresInSeconds,
-          yield* inviteCoordinator(policy, confirmed, payload.headscale),
+          yield* inviteCoordinator(policy, confirmed, payload.headscaleCoordinator),
         );
       }),
     );

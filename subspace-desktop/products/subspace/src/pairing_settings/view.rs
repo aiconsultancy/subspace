@@ -55,7 +55,7 @@ impl Page {
             "create-device-invite",
             Intent::Primary,
             None,
-            if self.managed {
+            if self.coordinator.is_some() {
                 "Create device invite…"
             } else {
                 "Create sign-in invite…"
@@ -70,7 +70,7 @@ impl Page {
                 this.load_devices(window, cx);
             }));
         v_flex().gap_2()
-            .child(fields::note(tokens, if self.managed {
+            .child(fields::note(tokens, if self.coordinator.is_some() {
                 "A device invite joins Headscale and pairs Subspace once. Creating a new invite replaces any pending invite for that person."
             } else {
                 "This fleet supplies Headscale enrolment keys separately. Creating a sign-in invite replaces any pending invite for that person."

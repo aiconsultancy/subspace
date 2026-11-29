@@ -95,7 +95,7 @@ impl Invite {
 #[serde(rename_all = "camelCase")]
 struct PairingCapabilities {
     #[serde(default)]
-    headscale_managed: bool,
+    headscale_coordinator: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -104,10 +104,10 @@ struct DeviceList {
 }
 
 impl Client {
-    pub fn manages_headscale(&self) -> Result<bool, Error> {
+    pub fn headscale_coordinator(&self) -> Result<Option<String>, Error> {
         self.pairing_available()?;
         let capabilities: PairingCapabilities = self.get(&["pairing"], &[])?;
-        Ok(capabilities.headscale_managed)
+        Ok(capabilities.headscale_coordinator)
     }
 
     /// Lists the caller's devices, or an existing member's devices as an administrator.
@@ -122,25 +122,29 @@ impl Client {
 
     /// Issues a sign-in invite once. Only the issuing response contains its code.
     pub fn issue_device_invite(&self, member: Option<Uuid>) -> Result<Invite, Error> {
-        self.request_device_invite(member, false)
+        self.request_device_invite(member, None)
     }
 
-    pub fn issue_headscale_invite(&self, member: Option<Uuid>) -> Result<Invite, Error> {
-        self.request_device_invite(member, true)
+    pub fn issue_headscale_invite(
+        &self,
+        member: Option<Uuid>,
+        coordinator: &str,
+    ) -> Result<Invite, Error> {
+        self.request_device_invite(member, Some(coordinator))
     }
 
     fn request_device_invite(
         &self,
         member: Option<Uuid>,
-        headscale: bool,
+        coordinator: Option<&str>,
     ) -> Result<Invite, Error> {
         self.pairing_available()?;
         let (path, mut body) = match member {
             Some(id) => (&["pairing", "invites"][..], json!({ "memberId": id })),
             None => (&["me", "pairing", "invites"][..], json!({})),
         };
-        if headscale {
-            body["headscale"] = json!(true);
+        if let Some(coordinator) = coordinator {
+            body["headscaleCoordinator"] = json!(coordinator);
         }
         let url = self.endpoint(path, &[])?;
         let response = transport::post_json(self, &url, &body, transport::READ_TIMEOUT)
@@ -156,7 +160,14 @@ impl Client {
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
             });
-        if !valid || invite.is_expired() || (headscale && invite.network.is_none()) {
+        if !valid
+            || invite.is_expired()
+            || (coordinator.is_some_and(|coordinator| {
+                invite
+                    .network()
+                    .is_none_or(|grant| grant.coordinator() != coordinator)
+            }))
+        {
             return Err(Error::InvalidResponse);
         }
         Ok(invite)

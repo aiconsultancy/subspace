@@ -37,8 +37,8 @@ pub(crate) fn use_profile(profile: &Path) {
     }
 }
 
-pub(crate) fn can_export() -> bool {
-    TEMPLATE.get().is_some()
+pub(crate) fn coordinator() -> Option<String> {
+    TEMPLATE.get()?["control_url"].as_str().and_then(origin)
 }
 
 fn origin(raw: &str) -> Option<String> {
