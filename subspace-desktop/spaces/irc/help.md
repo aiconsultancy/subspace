@@ -784,9 +784,9 @@ take one.
 
 **Stop an agent.** Choose **Stop** in the message toolbar or beside the
 request or its reply in **Thread**. The toolbar shows Stop on fleet channel
-messages. The button is enabled only when the message is a running request
-to a verified fleet agent or that agent's verified reply, and the network
-can send reactions.
+messages. The button is enabled for a running request to one verified
+fleet agent or that agent's verified reply, when the network can send
+reactions.
 
 Stop sends Stargate's default 🛑 signal in one click. The note above the
 input confirms the request was sent. The request's status line shows

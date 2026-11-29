@@ -939,9 +939,9 @@ growing moves nothing else; tiles keep their fixed box.
   a queued turn before a status line arrives. Users can still take back
   their own stop reactions.
 - **Stop** (`reactions/stop.rs`): the fleet message toolbar shows a
-  direct Stop action. It is enabled on a running request to a verified
+  direct Stop action. It is enabled on a running request to one verified
   fleet agent or that agent's verified reply when reactions are available.
-  Thread offers the same action once the request has a trusted status. The
+  Thread offers Stop when a single-agent request has a trusted status. The
   click rechecks the held message, roster, live request status and current
   reaction capability, then sends Stargate's default 🛑 signal once.
   Pending stops are matched against the client's live echo for the exact
