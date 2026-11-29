@@ -1,7 +1,7 @@
 //! Cached Actions records follow the verified GitHub account and repositories
 //! selected by the running Space. Job logs stay in the live detail view.
 
-use gpui_kit::Context;
+use gpui_kit::{AppContext as _, Context};
 
 use subspace_framework::client_github::Client;
 use subspace_framework::dashboard::full_text::{
