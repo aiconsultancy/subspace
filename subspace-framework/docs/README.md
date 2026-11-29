@@ -85,6 +85,8 @@ If you want to build a Space or know what the Framework offers one, read
 - [Embedded fonts](changes/bundled-fonts/README.md): `ProductBuild::fonts`,
   registration before the theme, and automatic choices that keep the
   platform's fonts.
+- [Product mark colours and size](changes/product-logo/README.md):
+  `ProductBuild::logo`, `ProductLogo` and `LogoStyle`.
 - [Font role family lists](changes/font-role-family-lists/README.md): a
   theme's font role names a comma-separated list, and the first installed
   family wins.

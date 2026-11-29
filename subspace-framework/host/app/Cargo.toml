@@ -36,6 +36,7 @@ subspace-report-issue = { workspace = true, optional = true }
 subspace-client-github.workspace = true
 gpui-kit.workspace = true
 image.workspace = true
+usvg = { version = "0.46", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
