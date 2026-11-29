@@ -11,6 +11,16 @@ impl SearchView {
         }
         self.invalidate(cx);
         self.notice = None;
+        self.query(false, window, cx);
+    }
+
+    pub(super) fn refresh_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy && !self.loading && !self.managing && self.response.is_some() {
+            self.query(true, window, cx);
+        }
+    }
+
+    fn query(&mut self, keep_selection: bool, window: &mut Window, cx: &mut Context<Self>) {
         let query = match policy::query(
             &self.input.read(cx).value(),
             &self.current,
@@ -28,24 +38,40 @@ impl SearchView {
         self.loading = true;
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move { service.search(&query) })
+                .background_spawn(async move {
+                    let stamp = service.change_stamp();
+                    (stamp, service.search(&query))
+                })
                 .await;
             _ = this.update_in(cx, |this, _, cx| {
                 if generation != this.generation {
                     return;
                 }
                 this.loading = false;
+                let (stamp, result) = result;
+                this.result_stamp = Some(stamp);
                 match result {
-                    Ok(response) => {
-                        this.selected = None;
-                        this.response = Some(response);
-                    }
+                    Ok(response) => this.show_response(response, keep_selection),
                     Err(error) => this.error = Some(error),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn show_response(&mut self, response: crate::full_text::SearchResponse, keep_selection: bool) {
+        let previous = self
+            .selected
+            .and_then(|index| self.response.as_ref()?.hits.get(index));
+        self.selected = previous.filter(|_| keep_selection).and_then(|hit| {
+            response
+                .hits
+                .iter()
+                .position(|next| next.target == hit.target)
+        });
+        self.error = None;
+        self.response = Some(response);
     }
 
     /// Refresh after external policy/account changes. Invalidates visible results immediately.

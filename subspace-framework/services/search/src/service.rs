@@ -62,6 +62,15 @@ impl Service {
         })
     }
 
+    /// A cheap change marker for consumers displaying the results of an
+    /// already submitted query. Each board's counter advances on writes.
+    pub fn change_stamp(&self) -> u64 {
+        self.inner
+            .revisions
+            .values()
+            .fold(0, |stamp, revision| stamp.wrapping_add(revision.observed()))
+    }
+
     pub fn app_id(&self) -> &str {
         &self.inner.app
     }
