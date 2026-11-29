@@ -1,7 +1,7 @@
 //! The board's view of every network and buffer, built only by applying the
 //! runtime's [`Event`]s in order. Pure data: no GPUI, no sockets.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ops::Range;
 
 use chrono::{DateTime, Duration, Utc};
@@ -92,6 +92,8 @@ pub(crate) enum HistoryState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Buffer {
     pub entries: VecDeque<Entry>,
+    /// Live outgoing message echoes, by sequence, while their lines are held.
+    pub sent_echoes: BTreeSet<i64>,
     pub topic: Option<Topic>,
     pub members: Vec<Member>,
     /// Nick to the time their typing notice expires.
@@ -549,6 +551,11 @@ fn newest_received(buffer: &Buffer) -> Option<DateTime<Utc>> {
         .filter(|entry| !entry.line.own && is_message(entry.line.kind))
         .map(|entry| entry.line.time)
         .max()
+}
+
+/// Whether this sequence belongs to a newly echoed outgoing message.
+pub(crate) fn sent_after(held: &Buffer, seq: i64, previous: Option<i64>) -> bool {
+    Some(seq) > previous && held.sent_echoes.contains(&seq)
 }
 
 /// Lines that count as unread conversation, not membership noise.

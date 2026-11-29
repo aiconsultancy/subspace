@@ -90,21 +90,23 @@ fn a_request_without_an_addressee_or_a_notice_without_an_account_folds_nothing()
 }
 
 #[test]
-fn inline_mentions_fold_only_for_one_distinct_addressed_account() {
-    for (text, folds) in [
-        ("Could you check this, @ASTRA?", true),
-        ("Thanks, @astra. Could you check this?", true),
-        ("@astra. Please ask @nova to confirm.", true),
-        ("astra: Please ask @nova to confirm.", true),
-        ("astra, please ask @nova to confirm.", true),
+fn explicit_mentions_and_bare_leading_nicks_address_their_accounts() {
+    for (text, astra, nova) in [
+        ("Could you check this, @ASTRA?", true, false),
+        ("Thanks, @astra. Could you check this?", true, false),
+        ("@astra. Please ask @nova to confirm.", true, false),
+        ("astra: Please ask @nova to confirm.", true, false),
+        ("astra, please ask @nova to confirm.", true, false),
         (
             "Could you check https://social.example.com/@nova, @astra?",
             true,
+            false,
         ),
-        ("See https://social.example.com/@astra.", false),
-        ("Ask (@astra) or wait for @ASTRA.", true),
-        ("Compare @astra and @nova.", false),
-        ("Contact pilot@astra.example.", false),
+        ("See https://social.example.com/@astra.", false, false),
+        ("Ask (@astra) or wait for @ASTRA.", true, false),
+        ("Compare @astra and @nova.", true, true),
+        ("@astra and @nova, please check the release.", true, true),
+        ("Contact pilot@astra.example.", false, false),
     ] {
         let mut state = joined(vec![ship(), member("nova", "")]);
         let mut line = request(&room(), "first", 1);
@@ -117,9 +119,54 @@ fn inline_mentions_fold_only_for_one_distinct_addressed_account() {
                 notice_from(("nova", Some("nova")), &room(), "first", "completed", 3),
             ],
         );
-        assert_eq!(is_folded(&state, &room(), "astra-first-2"), folds, "{text}");
-        assert!(!is_folded(&state, &room(), "nova-first-3"), "{text}");
+        assert_eq!(is_folded(&state, &room(), "astra-first-2"), astra, "{text}");
+        assert_eq!(is_folded(&state, &room(), "nova-first-3"), nova, "{text}");
     }
+}
+
+#[test]
+fn a_multi_agent_request_folds_only_the_addressed_accounts() {
+    let mut state = joined(vec![ship(), member("nova", "")]);
+    let mut asked = request(&room(), "team", 1);
+    asked.text =
+        "[on behalf of Sam (Local Agent)] @astra @Nova @ASTRA please check the release".into();
+    asked.own = true;
+    live(&mut state, [asked]);
+    let progress = [
+        progress(&room(), "team", "tool", 2),
+        notice_from(("nova", Some("nova")), &room(), "team", "completed", 3),
+        notice_from(("nova", Some("NOVA")), &room(), "team", "reasoning", 4),
+    ];
+    for notice in progress {
+        assert_eq!(state.apply(Event::Line(notice), at(30)), None);
+    }
+    let held = state.buffer(&room()).unwrap();
+    assert_eq!(held.unread, 0);
+    assert_eq!(held.folded.len(), 3);
+    let states = crate::thread_status::statuses(held, Some(&(0..0)));
+    let crate::thread_status::RequestStatus::Group(agents) = &states[&0] else {
+        panic!("shared request must have grouped status");
+    };
+    assert_eq!(
+        agents
+            .iter()
+            .map(|shown| (shown.agent.as_str(), shown.label))
+            .collect::<Vec<_>>(),
+        [("astra", "Using a tool"), ("nova", "Done")]
+    );
+    let mut comms = crate::comms::Inbox::default();
+    comms.refresh(&state);
+    assert!(comms.summaries().is_empty());
+    assert_eq!(comms.unread(), (0, false));
+
+    live(
+        &mut state,
+        [super::said(&room(), Some("team"), "answer", 5)],
+    );
+    comms.refresh(&state);
+    assert_eq!(state.buffer(&room()).unwrap().unread, 1);
+    assert_eq!(comms.unread(), (1, false));
+    assert_eq!(comms.summaries()[0].preview, "Visible text.");
 }
 
 #[test]

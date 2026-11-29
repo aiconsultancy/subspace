@@ -16,7 +16,6 @@ use gpui_kit::{
     TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use subspace_framework::dashboard::badge::{Pill, PillTone};
-use subspace_framework::dashboard::workspace::READING_WIDTH_PX;
 use subspace_framework::dashboard::{Tokens, Tone, avatar, chat_bubble};
 
 mod marks;
@@ -217,10 +216,7 @@ fn body(
         )),
         cx,
     )
-    // Message text keeps a readable line length in a wide pane; the row's
-    // fill still runs the pane's width.
     .w_full()
-    .max_w(px(READING_WIDTH_PX))
     .min_w_0()
     .text_size(tokens.row_font)
     .text_color(tokens.tone(view.base))
@@ -278,7 +274,6 @@ fn compact(
         .child(
             div()
                 .flex_1()
-                .max_w(px(READING_WIDTH_PX))
                 .min_w_0()
                 .text_size(tokens.secondary_size())
                 .child(content),

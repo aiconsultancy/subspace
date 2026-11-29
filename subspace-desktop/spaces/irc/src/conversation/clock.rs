@@ -9,7 +9,7 @@ use std::time::Duration;
 use gpui_kit::{AsyncApp, Context, Task, WeakEntity};
 
 use super::Conversation;
-use crate::thread_status::{Shown, Statuses};
+use crate::thread_status::{RequestStatus, Statuses};
 
 /// How often a running request's clock redraws.
 const TICK: Duration = Duration::from_secs(1);
@@ -24,7 +24,7 @@ pub(super) struct Lines {
 impl Lines {
     /// Whether a line is running and current, so its clock ticks.
     fn running(&self) -> bool {
-        self.shown.values().any(Shown::ticking)
+        self.shown.values().any(RequestStatus::ticking)
     }
 
     /// Drops the timer once no line runs. True when one runs and no timer

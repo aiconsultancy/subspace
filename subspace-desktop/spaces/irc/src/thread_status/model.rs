@@ -12,12 +12,25 @@ use chrono::{DateTime, TimeDelta, Utc};
 use subspace_client_irc::Line;
 
 use super::requests::Ending;
-use super::{Marker, Outcome, Stage, marker};
+use super::{Marker, Outcome, Phase, Stage, marker};
 use crate::state::{Buffer, Entry};
 
 /// The status line under each request that has trusted progress or has
 /// ended, by the request line's sequence.
-pub(crate) type Statuses = BTreeMap<i64, Shown>;
+pub(crate) type Statuses = BTreeMap<i64, RequestStatus>;
+
+/// A shared request keeps its own presentation from the first report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RequestStatus {
+    Single(Shown),
+    Group(Vec<Shown>),
+}
+
+impl RequestStatus {
+    pub(crate) fn ticking(&self) -> bool {
+        matches!(self, Self::Single(shown) if shown.ticking())
+    }
+}
 
 /// The most characters of the agent's nick a status line shows. The nick
 /// comes from the network, so the line bounds it rather than trusting the
@@ -73,13 +86,8 @@ struct Observation {
     seq: i64,
 }
 
-/// What the folded progress says, by request message ID.
-#[derive(Default)]
-struct Progress<'a> {
-    /// The newest observation of each request by server time; of two at the
-    /// same time, the later in the buffer.
-    latest: BTreeMap<&'a str, Observation>,
-}
+/// The newest observation for each vouched account on each request.
+type Progress<'a> = BTreeMap<&'a str, BTreeMap<String, Observation>>;
 
 /// The status line of every request in `held` that is in progress or has
 /// ended. `connected` holds the sequences already held when the network's
@@ -96,20 +104,27 @@ pub(crate) fn statuses(held: &Buffer, connected: Option<&Range<i64>>) -> Statuse
 
 /// The folded notices of `held`, each against the request it answers.
 fn progress(held: &Buffer) -> Progress<'_> {
-    held.entries
+    let mut progress = Progress::new();
+    for (request, account, observation) in held
+        .entries
         .iter()
         .filter(|entry| held.folded.contains(&entry.seq))
         .filter_map(observation)
-        .fold(Progress::default(), record)
+    {
+        record(progress.entry(request).or_default(), account, observation);
+    }
+    progress
 }
 
 /// `entry`'s marker, with the message ID of the request it answers.
-fn observation(entry: &Entry) -> Option<(&str, Observation)> {
+fn observation(entry: &Entry) -> Option<(&str, String, Observation)> {
     let marker = marker(&entry.line)?;
     let request = entry.line.reply_to.as_deref()?;
-    let agent = agent_name(entry.line.from.as_deref()?);
+    let account = entry.line.account.as_deref()?;
+    let agent = agent_name(entry.line.from.as_deref().unwrap_or(account));
     Some((
         request,
+        account.to_ascii_lowercase(),
         Observation {
             agent,
             marker,
@@ -151,42 +166,77 @@ pub(crate) fn invisible(c: char) -> bool {
     )
 }
 
-/// Keeps each request's newest observation by server time, so an older
-/// replay never replaces a newer stage.
-fn record<'a>(
-    mut progress: Progress<'a>,
-    (request, observation): (&'a str, Observation),
-) -> Progress<'a> {
-    let newer = progress
-        .latest
-        .get(request)
-        .is_none_or(|held| observation.time >= held.time);
+/// An ended agent stays settled. Otherwise the newest observation wins.
+fn record(agents: &mut BTreeMap<String, Observation>, account: String, observation: Observation) {
+    let selected = agents.entry(account).or_insert_with(|| observation.clone());
+    let newer = match (selected.ending(), observation.ending()) {
+        (Some(_), Some(_)) => observation.time < selected.time,
+        (Some(_), None) => false,
+        (None, Some(_)) => true,
+        (None, None) => observation.time >= selected.time,
+    };
     if newer {
-        progress.latest.insert(request, observation);
+        *selected = observation;
     }
-    progress
 }
 
-/// The status line under `entry`, when it is a request that ended or has
-/// trusted progress.
+impl Observation {
+    fn ending(&self) -> Option<Ending> {
+        match self.marker.phase {
+            Phase::Finished(outcome) => Some(Ending {
+                outcome: Some(outcome),
+                at: Some(self.time),
+            }),
+            _ => None,
+        }
+    }
+
+    fn shown(&self, entry: &Entry, connected: Option<&Range<i64>>) -> Option<Shown> {
+        match self.ending() {
+            Some(ending) => Some(settled_line(entry, self.agent.clone(), &ending)),
+            None => live_line(entry, self, connected),
+        }
+    }
+}
+
+/// The statuses below a request, with any stored single-agent ending.
 fn request_line(
     held: &Buffer,
     entry: &Entry,
     progress: &Progress<'_>,
     connected: Option<&Range<i64>>,
-) -> Option<(i64, Shown)> {
+) -> Option<(i64, RequestStatus)> {
     let id = entry.line.id.as_deref()?;
-    let latest = progress.latest.get(id);
-    let shown = match held.requests.ending(id) {
-        Some(ending) => {
-            let agent = latest
-                .map(|observation| observation.agent.clone())
-                .or_else(|| held.requests.asked(id).map(agent_name));
-            settled_line(entry, agent.unwrap_or_default(), ending)
-        }
-        None => live_line(entry, latest?, connected)?,
+    let mut observations = progress.get(id).into_iter().flat_map(BTreeMap::values);
+    let status = if held.requests.is_group(id) {
+        let agents: Vec<_> = observations
+            .filter_map(|observation| observation.shown(entry, connected))
+            .collect();
+        (!agents.is_empty()).then_some(RequestStatus::Group(agents))?
+    } else {
+        RequestStatus::Single(single_line(
+            entry,
+            held,
+            id,
+            (observations.next(), connected),
+        )?)
     };
-    Some((entry.seq, shown))
+    Some((entry.seq, status))
+}
+
+fn single_line(
+    entry: &Entry,
+    held: &Buffer,
+    id: &str,
+    (observation, connected): (Option<&Observation>, Option<&Range<i64>>),
+) -> Option<Shown> {
+    let Some(ending) = held.requests.ending(id) else {
+        return observation?.shown(entry, connected);
+    };
+    let agent = observation
+        .map(|observation| observation.agent.clone())
+        .or_else(|| held.requests.asked(id).map(agent_name));
+    Some(settled_line(entry, agent.unwrap_or_default(), ending))
 }
 
 /// The line of a request in progress, from its newest observation.

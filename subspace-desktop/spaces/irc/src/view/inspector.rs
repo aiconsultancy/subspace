@@ -164,12 +164,8 @@ pub(super) fn inspector(board: &Irc, cx: &mut Context<Irc>) -> workspace::Inspec
                 .is_some_and(|buffer| board.threads.shown(buffer).is_some());
         if thread_open {
             let inspector = workspace::Inspector::new("irc-inspector", "Thread")
-                .on_close("Close inspector", cx.listener(close_tabbed))
-                .child(thread::body(board, cx));
-            match thread::footer(board, cx) {
-                Some(footer) => inspector.footer(footer),
-                None => inspector,
-            }
+                .on_close("Close inspector", cx.listener(close_tabbed));
+            thread::in_inspector(inspector, board, cx)
         } else {
             members_only(board, cx)
         }
@@ -206,15 +202,6 @@ fn tabbed(board: &Irc, cx: &mut Context<Irc>) -> Option<workspace::Inspector> {
     let members = dock::focused_members(board);
     let count = members.as_ref().map(|list| list.read(cx).count(cx));
     let board_entity = cx.entity().downgrade();
-    let body = match board.inspector_tab {
-        InspectorTab::People => people(members, cx),
-        InspectorTab::Thread => thread::body(board, cx),
-        InspectorTab::Subject => subject_body(board, &front, cx),
-    };
-    let footer = match board.inspector_tab {
-        InspectorTab::Thread => thread::footer(board, cx),
-        _ => None,
-    };
     let title = format!("{} details", front.channel);
     let inspector = workspace::Inspector::new("irc-inspector", title)
         .tabs(
@@ -229,11 +216,11 @@ fn tabbed(board: &Irc, cx: &mut Context<Irc>) -> Option<workspace::Inspector> {
                 });
             },
         )
-        .on_close("Close inspector", cx.listener(close_tabbed))
-        .child(body);
-    Some(match footer {
-        Some(footer) => inspector.footer(footer),
-        None => inspector,
+        .on_close("Close inspector", cx.listener(close_tabbed));
+    Some(match board.inspector_tab {
+        InspectorTab::People => inspector.child(people(members, cx)),
+        InspectorTab::Thread => thread::in_inspector(inspector, board, cx),
+        InspectorTab::Subject => inspector.child(subject_body(board, &front, cx)),
     })
 }
 

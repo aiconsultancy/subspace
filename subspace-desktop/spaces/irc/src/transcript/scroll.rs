@@ -10,7 +10,7 @@ use subspace_client_irc::BufferKey;
 
 use crate::hub::Hub;
 use crate::lines::{self, Item};
-use crate::state::Entry;
+use crate::state::{Buffer, Entry};
 use crate::view::HISTORY_PAGE;
 
 /// One scroller row.
@@ -31,6 +31,7 @@ pub(crate) struct Scroller {
     pub state: Entity<MessageScrollerState>,
     rows: Vec<Row>,
     ids: Vec<String>,
+    last_echo: Option<i64>,
 }
 
 impl Scroller {
@@ -39,6 +40,7 @@ impl Scroller {
             state: cx.new(|cx| MessageScrollerState::new(0, cx)),
             rows: Vec::new(),
             ids: Vec::new(),
+            last_echo: None,
         }
     }
 
@@ -48,6 +50,26 @@ impl Scroller {
 
     pub fn row(&self, index: usize) -> Option<Row> {
         self.rows.get(index).copied()
+    }
+
+    /// Advance the watermark, then check whether a new echo is in this view.
+    pub fn sent_echo(&mut self, held: Option<&Buffer>) -> bool {
+        let newest = held.and_then(|held| held.sent_echoes.last().copied());
+        let previous = std::mem::replace(&mut self.last_echo, newest);
+        newest > previous && held.is_some_and(|held| self.has_sent_after(held, previous))
+    }
+
+    /// An outgoing line newly visible in this transcript, including an IRC
+    /// server echo or the client's fallback echo.
+    fn has_sent_after(&self, held: &Buffer, previous: Option<i64>) -> bool {
+        self.rows
+            .iter()
+            .rev()
+            .filter_map(|row| match row {
+                Row::Item(Item::Message { at, .. }) => held.entries.get(*at),
+                _ => None,
+            })
+            .any(|entry| crate::state::sent_after(held, entry.seq, previous))
     }
 
     /// Metadata can change a surviving row's height without replacing it.
