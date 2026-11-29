@@ -82,7 +82,7 @@ pub(crate) struct RowContext {
     pub stops: Rc<crate::reactions::stop::Stops>,
     /// The network can react now, so pills toggle and Add reaction shows.
     pub can_react: bool,
-    /// Where the keyboard, reaction and Stop menus open.
+    /// Where the keyboard and toolbar reaction menus open.
     pub react_anchors: crate::conversation::reacting::Anchors,
     /// The message under the pointer, whose toolbar shows.
     pub hovered: Option<i64>,

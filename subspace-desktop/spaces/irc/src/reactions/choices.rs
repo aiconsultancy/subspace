@@ -1,8 +1,7 @@
-//! The short, fixed set of reactions a message offers, and the stop group
-//! a running request offers apart from them. No full emoji picker.
+//! The short, fixed set of reactions offered by the reaction menu.
 
 use subspace_client_irc::reactions::ReactionSummary;
-use subspace_client_irc::reactions::agent_stop::{AGENT_STOP_REACTIONS, reaction_key};
+use subspace_client_irc::reactions::agent_stop::reaction_key;
 
 /// The common reactions, each with a plain name for its menu item.
 pub(crate) const COMMON: &[(&str, &str)] = &[
@@ -14,9 +13,6 @@ pub(crate) const COMMON: &[(&str, &str)] = &[
     ("\u{2705}", "Done"),
     ("\u{1F64F}", "Thank you"),
 ];
-
-/// Plain names for Stargate's default stop reactions.
-const STOP_NAMES: &[&str] = &["Raised hand", "Stop sign"];
 
 /// One reaction to choose, and whether ours is already on the message, so
 /// choosing it again takes ours back.
@@ -49,32 +45,8 @@ impl Choice {
     }
 }
 
-/// The stop reactions offered apart, under `Stop <ship>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StopGroup {
-    pub ship: String,
-    pub choices: Vec<Choice>,
-}
-
-impl StopGroup {
-    /// The group's plain label.
-    pub fn label(&self) -> String {
-        format!("Stop {}", self.ship)
-    }
-}
-
-/// What a message's reaction menu offers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Choices {
-    pub common: Vec<Choice>,
-    /// Only on a running request to a verified agent, or that agent's
-    /// reply to it ([`super::stop::target`]).
-    pub stop: Option<StopGroup>,
-}
-
-/// The choices for a message showing `summaries`; `ship` names the agent
-/// a stop would ask to stop, when the stop group belongs.
-pub(crate) fn choices(summaries: &[ReactionSummary], ship: Option<&str>) -> Choices {
+/// The ordinary choices and the exact values the user can take back.
+pub(crate) fn choices(summaries: &[ReactionSummary]) -> Vec<Choice> {
     let own = |reaction: &str| {
         let key = reaction_key(reaction);
         summaries
@@ -92,16 +64,5 @@ pub(crate) fn choices(summaries: &[ReactionSummary], ship: Option<&str>) -> Choi
             own,
         }
     };
-    Choices {
-        common: COMMON.iter().copied().map(choice).collect(),
-        stop: ship.map(|ship| StopGroup {
-            ship: ship.to_owned(),
-            choices: AGENT_STOP_REACTIONS
-                .iter()
-                .copied()
-                .zip(STOP_NAMES.iter().copied())
-                .map(choice)
-                .collect(),
-        }),
-    }
+    COMMON.iter().copied().map(choice).collect()
 }

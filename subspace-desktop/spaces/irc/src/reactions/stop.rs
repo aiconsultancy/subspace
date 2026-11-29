@@ -1,9 +1,9 @@
-//! When a message's reaction choices carry the stop group.
+//! Which messages have an eligible Stop action.
 //!
 //! Stargate (`main` at `d4842b8`: `routeIrcStop` in `src/irc/routing.ts`
 //! and its caller in `src/irc/ship.ts`) stops an agent's active turn when
 //! a signed-in person reacts with one of its stop reactions to the request
-//! or to an agent message answering it. The app offers the stop group only
+//! or to an agent message answering it. The app enables Stop only
 //! where the conditions it can see hold:
 //!
 //! - the conversation is a channel (nothing here sends a private message);
@@ -35,8 +35,7 @@ use crate::thread_status::Statuses;
 pub(crate) struct AgentMessage {
     /// The agent, as the request's status line names it.
     pub ship: String,
-    /// The status line says the turn is still running and current, so the
-    /// stop group belongs in the message's choices.
+    /// The status line says the turn is still running and current, so Stop is available.
     pub running: bool,
 }
 
@@ -129,10 +128,8 @@ fn answered_request<'a>(
 }
 
 /// What is known once a stop reaction was sent: only that it was.
-pub(crate) fn stop_sent(reaction: &str, ship: &str) -> String {
-    format!(
-        "Sent {reaction} to ask {ship} to stop. The status line shows the result when Stargate reports it."
-    )
+pub(crate) fn stop_sent(ship: &str) -> String {
+    format!("Asked {ship} to stop. The request status shows whether it stopped.")
 }
 
 /// Why a stop reaction was not sent, and where the deliberate one is.

@@ -11,9 +11,9 @@
 //!   no one is known not to be an agent, so a private conversation sends
 //!   no reaction then either, also when that read failed. Reactions between people
 //!   in private are ordinary.
-//! - **A stop is sent only from its labelled item.** A new ✋ or 🛑 of ours
+//! - **A stop is sent only from its labelled action.** A new ✋ or 🛑 of ours
 //!   (Stargate's stop keys, skin tones and the variation selector folded)
-//!   goes out only from **Stop \<ship\>** in a channel's menu. Anywhere
+//!   goes out only from **Stop \<ship\>** in a channel. Anywhere
 //!   else, whatever the app knows of the message, it is explained instead:
 //!   Stargate stops a queued turn before any status line exists, so not
 //!   recognising a request yet is no reason to send one. Taking back our
@@ -30,7 +30,7 @@ use crate::fleet::Roster;
 pub(crate) enum Gate {
     /// Send it (or take ours back).
     Send,
-    /// A stop reaction not chosen from its labelled item: say where the
+    /// A stop reaction not chosen from its labelled action: say where the
     /// deliberate stop is, and send nothing.
     Explain,
     /// Nothing is sent here, for the reason given.
@@ -42,7 +42,7 @@ pub(crate) enum Gate {
 pub(crate) enum Via {
     /// A pill, the `+N` menu or a common choice.
     Ordinary,
-    /// The labelled **Stop \<ship\>** item.
+    /// The labelled **Stop \<ship\>** action.
     LabelledStop,
 }
 

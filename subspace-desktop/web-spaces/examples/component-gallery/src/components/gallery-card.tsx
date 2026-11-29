@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo, useState, type ReactNode, type ComponentType } from 'react';
-import { Check, Copy, Eye, EyeOff, Play, RotateCw, Save, TriangleAlert, X } from 'lucide-react';
+import { Check, Copy, Eye, EyeOff, Play, RotateCw, Save, Square, TriangleAlert, X } from 'lucide-react';
 import { cards, type CardId } from '@/catalogue';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,6 +21,8 @@ function ActionButtons() {
     <Sample caption="Disabled"><Button disabled><Save />Save</Button></Sample>
     <Sample caption="Selected"><Button variant="selected"><Eye />Viewed</Button></Sample>
     <Sample caption="Selected and toggled"><Button variant="selected" aria-pressed="true"><Eye />Viewed</Button></Sample>
+    <Sample caption="Running request"><Button variant="ghost"><Square aria-hidden="true" />Stop</Button></Sample>
+    <Sample caption="No running request"><Button variant="ghost" disabled><Square aria-hidden="true" />Stop</Button></Sample>
   </div>;
 }
 

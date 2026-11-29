@@ -38,6 +38,14 @@ Native captures use the Twilight Two theme and the loopback fixture services.
 
 ![The reaction menu opens beside its trigger and includes Thank you](evidence/reaction-menu.png)
 
-![The separate Stop menu for a running request](evidence/stop-menu.png)
+![Previous Stop menu for a running request](evidence/stop-menu.png)
 
-![Stop opens beside a verified reply in the Thread inspector](evidence/thread-stop-menu.png)
+![Previous Stop menu beside a verified reply in the Thread inspector](evidence/thread-stop-menu.png)
+
+## Direct Stop
+
+![Stop disabled on a finished request](evidence/direct-stop-disabled.png)
+
+![Stop enabled in the running request's message toolbar](evidence/direct-stop-running.png)
+
+![The direct Stop action on a running request and its verified reply in Thread](evidence/direct-stop-thread.png)
