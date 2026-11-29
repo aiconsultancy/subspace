@@ -1,5 +1,8 @@
 use std::time::Instant;
 
+use gpui_kit::{Context, Window};
+
+use super::AgentsView;
 use crate::page::Page;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,18 +25,29 @@ impl ConnectionEvent {
 
 pub(super) enum State {
     Setup,
-    Opening { page: Page, started: Instant },
+    Opening {
+        page: Page,
+        started: Instant,
+        attempt: Attempt,
+    },
     Connected(Page),
     KeyRequired,
     Failed(&'static str),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Attempt {
+    Initial,
+    Retry,
+}
+
 impl State {
-    pub(super) fn open(result: Result<Page, &'static str>) -> Self {
+    fn open(result: Result<Page, &'static str>, attempt: Attempt) -> Self {
         match result {
             Ok(page) => Self::Opening {
                 page,
                 started: Instant::now(),
+                attempt,
             },
             Err(error) => Self::Failed(error),
         }
@@ -44,5 +58,37 @@ impl State {
             Self::Opening { page, .. } | Self::Connected(page) => Some(page),
             _ => None,
         }
+    }
+}
+
+impl AgentsView {
+    pub(super) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start(window, cx, Attempt::Initial);
+    }
+
+    pub(super) fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !matches!(
+            self.state,
+            State::Opening {
+                attempt: Attempt::Initial,
+                ..
+            }
+        ) {
+            return false;
+        }
+        self.start(window, cx, Attempt::Retry);
+        true
+    }
+
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>, attempt: Attempt) {
+        self.state = match &self.connection {
+            Ok(Some(connection)) => {
+                State::open(Page::open_agentsview(connection, window, cx), attempt)
+            }
+            Ok(None) => State::Setup,
+            Err(error) => State::Failed(error),
+        };
+        self.mirror = crate::mirror::Mirror::new();
+        cx.notify();
     }
 }

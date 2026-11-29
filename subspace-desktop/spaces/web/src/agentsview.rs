@@ -21,7 +21,7 @@ use subspace_framework::dashboard::{
 use subspace_framework::lucide::IconName;
 
 use crate::fleet_sites::Service;
-use crate::page::{Page, PageEvent};
+use crate::page::PageEvent;
 pub(crate) use connection::Connection;
 pub(crate) use state::ConnectionEvent;
 use state::State;
@@ -76,28 +76,23 @@ impl AgentsView {
         true
     }
 
-    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.state = match &self.connection {
-            Ok(Some(connection)) => State::open(Page::open_agentsview(connection, window, cx)),
-            Ok(None) => State::Setup,
-            Err(error) => State::Failed(error),
-        };
-        self.mirror = crate::mirror::Mirror::new();
-        cx.notify();
-    }
-
-    fn poll(&mut self, cx: &mut Context<Self>) {
+    fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.state.page() else {
             return;
         };
         for event in page.take_events().0 {
             if let PageEvent::AgentsView(event) = event {
+                if event == ConnectionEvent::Unavailable && self.retry(window, cx) {
+                    // Any remaining events came from the discarded view.
+                    return;
+                }
                 self.connection_event(event);
                 self.sync_shown(cx);
                 cx.notify();
             }
         }
         if matches!(&self.state, State::Opening { started, .. } if started.elapsed() >= CONNECT_TIMEOUT)
+            && !self.retry(window, cx)
         {
             self.state = State::Failed(
                 "The server did not answer. Check the address and your connection to the fleet.",
@@ -256,10 +251,10 @@ impl Dashboard for AgentsView {
                 page.update_agentsview_appearance(connection, cx);
             }
         });
-        let poll = cx.spawn(async |this, cx| {
+        let poll = cx.spawn_in(window, async |this, cx| {
             loop {
                 cx.background_executor().timer(crate::POLL_INTERVAL).await;
-                if this.update(cx, Self::poll).is_err() {
+                if this.update_in(cx, Self::poll).is_err() {
                     break;
                 }
             }
