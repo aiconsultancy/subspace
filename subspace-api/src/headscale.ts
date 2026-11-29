@@ -1,0 +1,156 @@
+import { and, eq, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { Effect, Redacted } from "effect";
+import { Database } from "./db";
+import { problem } from "./problems";
+import { agentCredentials, pairingInvites } from "./schema";
+
+export type Coordinator = {
+  readonly url: string;
+  readonly key: Redacted.Redacted<string>;
+  readonly user: string;
+  readonly organisationId: string;
+};
+
+const limit = 25;
+const unavailable = () => problem(503, "The Headscale coordinator is unavailable. Try again.");
+
+type CoordinatorRequest = (path: string, options?: RequestInit) => Promise<Response>;
+
+function coordinatorRequest(config: Coordinator): CoordinatorRequest {
+  return (path, options) =>
+    fetch(config.url + "/api/v1/" + path, {
+      ...options,
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+      headers: {
+        Authorization: "Bearer " + Redacted.value(config.key),
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+    });
+}
+
+const validId = (value: unknown): value is string =>
+  typeof value === "string" && /^[1-9]\d{0,19}$/u.test(value);
+
+async function response<T>(
+  client: CoordinatorRequest,
+  path: string,
+  options?: RequestInit,
+): Promise<T> {
+  const result = await client(path, options);
+  if (!result.ok) throw new Error("The coordinator refused the request.");
+  return result.json() as Promise<T>;
+}
+
+/** The plaintext pre-auth key is returned only to the person who requested it. */
+export function createNetworkInvite(config: Coordinator, expires: Date) {
+  return Effect.tryPromise({
+    try: async () => {
+      const client = coordinatorRequest(config);
+      const { users } = await response<{ users: { name: string; id: string }[] }>(
+        client,
+        "user?name=" + encodeURIComponent(config.user),
+      );
+      const user = users.find((entry) => entry.name === config.user)?.id;
+      if (!validId(user)) throw new Error("The coordinator user was not found.");
+      const { preAuthKey } = await response<{ preAuthKey: { id: string; key: string } }>(
+        client,
+        "preauthkey",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            user,
+            expiration: expires.toISOString(),
+            reusable: false,
+            ephemeral: false,
+          }),
+        },
+      );
+      if (!validId(preAuthKey.id) || !/^[A-Za-z0-9_-]{12,512}$/u.test(preAuthKey.key))
+        throw new Error("The coordinator did not issue an enrolment key.");
+      return preAuthKey;
+    },
+    catch: unavailable,
+  });
+}
+
+type Node = { id: string; preAuthKey?: { id?: string } };
+async function nodesForInvite(config: Coordinator, client: CoordinatorRequest, keyId: string) {
+  const { nodes } = await response<{ nodes: Node[] }>(
+    client,
+    "node?user=" + encodeURIComponent(config.user),
+  );
+  return (nodes ?? []).filter((node) => node.preAuthKey?.id === keyId && validId(node.id));
+}
+
+/** Redemption follows enrolment. A single-use key identifies the exact node rather than its name. */
+export function networkInviteUsed(config: Coordinator | null, url: string, keyId: string) {
+  if (!config || config.url !== url || !validId(keyId)) return Effect.fail(unavailable());
+  return Effect.tryPromise({
+    try: async () => (await nodesForInvite(config, coordinatorRequest(config), keyId)).length === 1,
+    catch: unavailable,
+  });
+}
+
+async function expireNetworkInvite(config: Coordinator, keyId: string) {
+  if (!validId(keyId)) throw new Error("Invalid coordinator key reference.");
+  const client = coordinatorRequest(config);
+  const expiry = await client("preauthkey/expire", {
+    method: "POST",
+    body: JSON.stringify({ id: keyId }),
+  });
+  if (!expiry.ok && expiry.status !== 404) throw new Error("Could not expire the enrolment key.");
+  const nodes = await nodesForInvite(config, client, keyId);
+  for (const node of nodes) {
+    const result = await client(`node/${node.id}`, { method: "DELETE" });
+    if (!result.ok && result.status !== 404) throw new Error("Could not remove the enrolled node.");
+  }
+}
+
+/**
+ * An API revocation takes effect immediately. Reconcile its coordinator side after the commit,
+ * including cascades from other devices and invites withdrawn or left unredeemed. Retry if the
+ * coordinator is down. IDs are used only on the coordinator that created them.
+ */
+export const reconcileHeadscale = (config: Coordinator | null) =>
+  Effect.gen(function* () {
+    if (!config) return;
+    const db = yield* Database;
+    const invites = yield* db
+      .select({ id: pairingInvites.id, keyId: pairingInvites.headscaleKeyId })
+      .from(pairingInvites)
+      .leftJoin(agentCredentials, eq(agentCredentials.pairingInviteId, pairingInvites.id))
+      .where(
+        and(
+          eq(pairingInvites.organisationId, config.organisationId),
+          eq(pairingInvites.headscaleCoordinator, config.url),
+          isNotNull(pairingInvites.headscaleKeyId),
+          isNull(pairingInvites.headscaleRemovedAt),
+          or(
+            isNotNull(agentCredentials.revokedAt),
+            isNotNull(pairingInvites.revokedAt),
+            and(
+              isNull(pairingInvites.redeemedAt),
+              lte(pairingInvites.expiresAt, sql`clock_timestamp()`),
+            ),
+          ),
+        ),
+      )
+      .limit(limit);
+    for (const row of invites) {
+      if (!row.keyId) continue;
+      const removed = yield* Effect.tryPromise({
+        try: () => expireNetworkInvite(config, row.keyId!),
+        catch: unavailable,
+      }).pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false)),
+      );
+      if (removed)
+        yield* db
+          .update(pairingInvites)
+          .set({ headscaleRemovedAt: new Date() })
+          .where(eq(pairingInvites.id, row.id));
+    }
+  });

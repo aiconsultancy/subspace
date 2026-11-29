@@ -57,6 +57,26 @@ also hidden when the fleet supplies a Headscale-managed route.
 - [x] Route fleet operator services and use fleet-supplied settings.
 - [x] Verify local owner pairing, seeded data and IRC after restart.
 
+## Paired management and device settings
+
+Headscale settings show paired devices, export one-use enrolment files
+and revoke access. Subspace denies a revoked device immediately. On a
+deployment with managed Headscale, the API also removes its enrolled node.
+Enrolment files combine an API pairing invite and a single-use network key.
+
+The CLIProxyAPI Space requests a short-lived session for the selected fleet
+with the paired administrator identity. Its gateway verifies the session,
+then applies the management key locally. Existing Stargate and AgentsView
+read access still follows the initiative and its fleet.
+
+- [x] Exercise paired administrator, member and device revocation checks
+  against an isolated API database.
+- [x] Verify the gateway with fixture TLS, a valid and invalid session, a
+  same-origin management change and a rejected cross-origin change.
+- [ ] Capture the Headscale settings page with an isolated paired fixture.
+- [ ] Verify managed network enrolment and removal with a live coordinator.
+- [ ] Verify the signed build and gateway on the target deployment.
+
 ### Board checklist
 
 Fleet Console and AgentsView retain their existing identity, layout, artwork,

@@ -52,6 +52,8 @@ import {
   listDecisionOutcomes,
 } from "./decision-outcomes";
 import { Database, databaseLayer } from "./db";
+import { managementCheck, managementGroup, managementHandlers } from "./fleet-management";
+import { reconcileHeadscale } from "./headscale";
 import {
   CreateFleet,
   CreateShip,
@@ -401,6 +403,7 @@ const api = HttpApi.make("subspace")
     deviceGroup,
     inviteGroup,
     linkedIdentityGroup,
+    managementGroup,
     auditGroup,
     notificationsGroup,
   )
@@ -774,6 +777,7 @@ export function routes(
         providers: options.providers,
         workosSignInDisabled,
         entraAdminRole: options.entra?.adminRole ?? null,
+        headscale: options.headscale,
       }),
     ),
     HttpApiBuilder.group(api, "devices", deviceHandlers),
@@ -785,9 +789,11 @@ export function routes(
         reservedUsernames: options.reservedUsernames,
         workosSignInDisabled,
         entraAdminRole: options.entra?.adminRole ?? null,
+        headscale: options.headscale,
       }),
     ),
     HttpApiBuilder.group(api, "linkedIdentities", linkedIdentityHandlers(verify)),
+    HttpApiBuilder.group(api, "fleetManagement", managementHandlers(options.fleetManagement)),
   );
   const services = Layer.mergeAll(
     auth,
@@ -830,9 +836,20 @@ export function routes(
   // Ergo's auth hook: outside the HttpApi, so outside the OpenAPI document and the bearer
   // middleware, and on this listener only.
   const ircHook = ircAuthenticateLayer(options.irc).pipe(HttpRouter.provideRequest(resources));
+  const headscaleCleanup = options.headscale
+    ? Layer.effectDiscard(
+        reconcileHeadscale(options.headscale).pipe(
+          Effect.catch(() => Effect.logWarning("Headscale device cleanup could not complete.")),
+          Effect.repeat(Schedule.spaced("20 seconds")),
+          Effect.forkScoped,
+        ),
+      ).pipe(Layer.provide(resources))
+    : Layer.empty;
   return Layer.mergeAll(
     endpoints,
     ircHook,
+    headscaleCleanup,
+    managementCheck(options.fleetManagement).pipe(HttpRouter.provideRequest(resources)),
     cleanup,
     tokenCleanup,
     polling,

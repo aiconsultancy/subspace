@@ -267,41 +267,45 @@ links.
 
 ### Configuration
 
-| Variable                                                              | Meaning                                                                                                         |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `GITHUB_WEBHOOK_SECRET`                                               | Optional signature secret for pull request and deployment status webhooks.                                      |
-| `GITHUB_ORGANISATION_ID`                                              | Internal organisation UUID. Required for GitHub App or webhook credentials.                                     |
-| `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`                         | Optional GitHub App used to reconcile mapped pull requests.                                                     |
-| `GITHUB_APP_PRIVATE_KEY_FILE`, `GITHUB_APP_PRIVATE_KEY`               | Private RSA PEM mounted as a file or supplied in the environment. Configure one key source.                     |
-| `GITHUB_POLL_INTERVAL_SECONDS`                                        | Poll interval, defaulting to 120 seconds.                                                                       |
-| `DATABASE_POOL_SIZE`                                                  | PostgreSQL connections per API process. Defaults to 10, with one reserved for updates.                          |
-| `SSE_MAX_STREAMS_PER_USER`, `SSE_MAX_STREAMS`                         | Concurrent update streams per user and per process. Default to 16 and 256.                                      |
-| `DATABASE_URL`                                                        | PostgreSQL connection URL. Required outside Compose.                                                            |
-| `HOST`, `PORT`                                                        | Server listener, defaulting to `127.0.0.1:3000` outside the container.                                          |
-| `API_PORT`, `POSTGRES_PORT`, `POSTGRES_PASSWORD`                      | Compose host ports and local PostgreSQL password.                                                               |
-| `AUTH_PROVIDERS`                                                      | Comma-separated `workos`, `entra`, `pairing` ([workstation pairing](#workstation-pairing)) or `dev`.            |
-| `ENABLE_DEV_AUTH`                                                     | Explicit development sign-in opt-in. Local Compose sets this to `true`.                                         |
-| `WORKOS_CLIENT_ID`, `WORKOS_ISSUER`, `WORKOS_JWKS_URL`                | AuthKit client, issuer (default `https://api.workos.com/`) and optional JWKS override.                          |
-| `WORKOS_AUDIENCE`                                                     | Optional exact audience for AuthKit deployments that set an audience claim.                                     |
-| `WORKOS_API_KEY`                                                      | Optional profile lookup credential for the membership CLI.                                                      |
-| `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_AUDIENCE`, `ENTRA_SCOPE` | Entra tenant, authorised client, API audience and delegated scope (default `API.Access`).                       |
-| `AUTO_REGISTER`                                                       | Providers that register a person at [first sign-in](#first-sign-in), only `entra`. Off unless set.              |
-| `ENTRA_REGISTER_GUESTS`                                               | `true` lets first sign-in register guests of the tenant. Defaults to `false`.                                   |
-| `ENTRA_ADMIN_ROLE`                                                    | Optional Entra app role whose holders are administrators, checked on every request.                             |
-| `RESERVED_USERNAMES`                                                  | Comma-separated operator names that no person or agent may take as a [username](#usernames).                    |
-| `RESERVED_USERNAMES_FILE`                                             | File of further reserved names, such as the IRC server's existing accounts, by line, comma or space.            |
-| `AGENT_PORT`, `AGENT_HOST`, `AGENT_ORGANISATION`                      | Optional [agent listener](#the-agent-listener): port (off when unset), address and `<provider>:<organisation>`. |
-| `AGENT_TOKEN_AUDIENCE`                                                | Public origin that [agent tokens](#agent-tokens) name in `aud`. Agent tokens are refused while unset.           |
-| `DEVICE_TOKEN_AUDIENCE`                                               | Origin that [device tokens](#device-tokens) name in `aud`. Defaults to `AGENT_TOKEN_AUDIENCE`.                  |
-| `DEV_KEY_PATH`                                                        | Private development signing key file, defaulting to `.data/dev-signing-key`.                                    |
-| `DEV_CHANNELS`, `DEV_IRC_HOST`, `DEV_IRC_PORT`                        | Channel text and IRC endpoint for newly created dev organisations.                                              |
-| `STORAGE_DRIVER`, `STORAGE_PATH`                                      | Defaults to `local` and `.data/blobs`. Use `s3` for a private S3-compatible bucket.                             |
-| `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION`                               | S3 bucket, optional custom endpoint and region.                                                                 |
-| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_SESSION_TOKEN`        | Credentials and optional session token supplied to Bun's S3 client.                                             |
-| `IRC_CREDENTIAL_SECRET`, `IRC_CREDENTIAL_SECRET_FILE`                 | Secret of at least 32 bytes that signs [IRC credentials](#irc-sign-in). Set one source; unset is off.           |
-| `IRC_AUTH_HOOK_TOKEN`, `IRC_AUTH_HOOK_TOKEN_FILE`                     | Bearer token of at least 32 printable bytes for Ergo's auth-script. Set one source.                             |
-| `IRC_AUTH_ORGANISATION`                                               | `<provider>:<organisation>` whose people the IRC server signs in, such as `entra:<tenant UUID>`.                |
-| `IRC_AUTH_SERVERS`                                                    | Comma-separated `host` or `host:port` of this IRC server, which credentials are bound to.                       |
+| Variable                                                                               | Meaning                                                                                                              |
+| -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `GITHUB_WEBHOOK_SECRET`                                                                | Optional signature secret for pull request and deployment status webhooks.                                           |
+| `GITHUB_ORGANISATION_ID`                                                               | Internal organisation UUID. Required for GitHub App or webhook credentials.                                          |
+| `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`                                          | Optional GitHub App used to reconcile mapped pull requests.                                                          |
+| `GITHUB_APP_PRIVATE_KEY_FILE`, `GITHUB_APP_PRIVATE_KEY`                                | Private RSA PEM mounted as a file or supplied in the environment. Configure one key source.                          |
+| `GITHUB_POLL_INTERVAL_SECONDS`                                                         | Poll interval, defaulting to 120 seconds.                                                                            |
+| `DATABASE_POOL_SIZE`                                                                   | PostgreSQL connections per API process. Defaults to 10, with one reserved for updates.                               |
+| `SSE_MAX_STREAMS_PER_USER`, `SSE_MAX_STREAMS`                                          | Concurrent update streams per user and per process. Default to 16 and 256.                                           |
+| `DATABASE_URL`                                                                         | PostgreSQL connection URL. Required outside Compose.                                                                 |
+| `HOST`, `PORT`                                                                         | Server listener, defaulting to `127.0.0.1:3000` outside the container.                                               |
+| `API_PORT`, `POSTGRES_PORT`, `POSTGRES_PASSWORD`                                       | Compose host ports and local PostgreSQL password.                                                                    |
+| `AUTH_PROVIDERS`                                                                       | Comma-separated `workos`, `entra`, `pairing` ([workstation pairing](#workstation-pairing)) or `dev`.                 |
+| `ENABLE_DEV_AUTH`                                                                      | Explicit development sign-in opt-in. Local Compose sets this to `true`.                                              |
+| `WORKOS_CLIENT_ID`, `WORKOS_ISSUER`, `WORKOS_JWKS_URL`                                 | AuthKit client, issuer (default `https://api.workos.com/`) and optional JWKS override.                               |
+| `WORKOS_AUDIENCE`                                                                      | Optional exact audience for AuthKit deployments that set an audience claim.                                          |
+| `WORKOS_API_KEY`                                                                       | Optional profile lookup credential for the membership CLI.                                                           |
+| `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_AUDIENCE`, `ENTRA_SCOPE`                  | Entra tenant, authorised client, API audience and delegated scope (default `API.Access`).                            |
+| `AUTO_REGISTER`                                                                        | Providers that register a person at [first sign-in](#first-sign-in), only `entra`. Off unless set.                   |
+| `ENTRA_REGISTER_GUESTS`                                                                | `true` lets first sign-in register guests of the tenant. Defaults to `false`.                                        |
+| `ENTRA_ADMIN_ROLE`                                                                     | Optional Entra app role whose holders are administrators, checked on every request.                                  |
+| `RESERVED_USERNAMES`                                                                   | Comma-separated operator names that no person or agent may take as a [username](#usernames).                         |
+| `RESERVED_USERNAMES_FILE`                                                              | File of further reserved names, such as the IRC server's existing accounts, by line, comma or space.                 |
+| `AGENT_PORT`, `AGENT_HOST`, `AGENT_ORGANISATION`                                       | Optional [agent listener](#the-agent-listener): port (off when unset), address and `<provider>:<organisation>`.      |
+| `AGENT_TOKEN_AUDIENCE`                                                                 | Public origin that [agent tokens](#agent-tokens) name in `aud`. Agent tokens are refused while unset.                |
+| `DEVICE_TOKEN_AUDIENCE`                                                                | Origin that [device tokens](#device-tokens) name in `aud`. Defaults to `AGENT_TOKEN_AUDIENCE`.                       |
+| `HEADSCALE_COORDINATOR_URL`, `HEADSCALE_ORGANISATION_ID`, `HEADSCALE_WORKSTATION_USER` | Optional [managed Headscale enrolment](../docs/headscale.md#invite-and-remove-devices-from-desktop) settings.        |
+| `HEADSCALE_API_KEY`, `HEADSCALE_API_KEY_FILE`                                          | Set one source for the operator's coordinator API key when managed enrolment is enabled.                             |
+| `FLEET_MANAGEMENT_FLEETS`                                                              | Comma-separated fleet UUIDs that allow [paired CLIProxyAPI management](../docs/headscale.md#cliproxyapi-management). |
+| `FLEET_MANAGEMENT_SESSION_SECRET`, `FLEET_MANAGEMENT_SESSION_SECRET_FILE`              | Set one source for the session signing secret. Use at least 32 random bytes.                                         |
+| `DEV_KEY_PATH`                                                                         | Private development signing key file, defaulting to `.data/dev-signing-key`.                                         |
+| `DEV_CHANNELS`, `DEV_IRC_HOST`, `DEV_IRC_PORT`                                         | Channel text and IRC endpoint for newly created dev organisations.                                                   |
+| `STORAGE_DRIVER`, `STORAGE_PATH`                                                       | Defaults to `local` and `.data/blobs`. Use `s3` for a private S3-compatible bucket.                                  |
+| `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION`                                                | S3 bucket, optional custom endpoint and region.                                                                      |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_SESSION_TOKEN`                         | Credentials and optional session token supplied to Bun's S3 client.                                                  |
+| `IRC_CREDENTIAL_SECRET`, `IRC_CREDENTIAL_SECRET_FILE`                                  | Secret of at least 32 bytes that signs [IRC credentials](#irc-sign-in). Set one source; unset is off.                |
+| `IRC_AUTH_HOOK_TOKEN`, `IRC_AUTH_HOOK_TOKEN_FILE`                                      | Bearer token of at least 32 printable bytes for Ergo's auth-script. Set one source.                                  |
+| `IRC_AUTH_ORGANISATION`                                                                | `<provider>:<organisation>` whose people the IRC server signs in, such as `entra:<tenant UUID>`.                     |
+| `IRC_AUTH_SERVERS`                                                                     | Comma-separated `host` or `host:port` of this IRC server, which credentials are bound to.                            |
 
 Compose passes every setting above through from the environment or `.env`. A
 `_FILE` setting names a path inside the container, so mount the file there with a

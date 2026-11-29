@@ -18,6 +18,8 @@ pub enum Service {
 pub struct Sites {
     agentsview: Option<String>,
     cli_proxy_api: Option<String>,
+    #[serde(default)]
+    cli_proxy_session: bool,
     previews: Option<String>,
 }
 
@@ -73,6 +75,15 @@ impl Service {
             _ => None,
         }
     }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn managed(self, fleet: &str) -> bool {
+        matches!(self, Self::CliProxyApi)
+            && FLEETS
+                .get()
+                .and_then(|fleets| fleets.get(fleet))
+                .is_some_and(|sites| sites.cli_proxy_session)
+    }
 }
 
 pub(crate) fn follows_fleet() -> bool {
@@ -96,6 +107,9 @@ pub fn configure(fleets: BTreeMap<String, Sites>) -> Result<(), &'static str> {
 fn validate(fleet: &str, sites: &Sites) -> Result<(), &'static str> {
     if fleet.is_empty() || fleet.len() > MAX_FLEET_ID_BYTES {
         return Err("Invalid fleet identifier in the private service settings.");
+    }
+    if sites.cli_proxy_session && sites.cli_proxy_api.is_none() {
+        return Err("A CLIProxyAPI session requires a panel URL.");
     }
     for service in [Service::AgentsView, Service::CliProxyApi, Service::Previews] {
         if let Some(address) = sites.url(service) {

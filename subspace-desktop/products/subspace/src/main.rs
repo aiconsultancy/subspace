@@ -1,12 +1,16 @@
 //! Full Subspace composition. The shared shell owns all startup and window code.
 
+#[cfg(target_os = "macos")]
+mod cli_proxy;
 mod connection;
 mod embedded_network;
+mod enrolment;
 mod fonts;
 mod identity;
 mod launch;
 mod new_install;
 mod pairing;
+mod pairing_settings;
 #[path = "../build/settings.rs"]
 mod settings;
 mod sign_in;
@@ -57,6 +61,24 @@ fn main() -> ExitCode {
     let mut descriptor = subspace_descriptor::subspace_descriptor();
     identity::adjust_descriptor(&mut descriptor);
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [command, file] = args.as_slice()
+        && command == "--import-enrolment"
+    {
+        return match enrolment::import(
+            std::path::Path::new(file),
+            &descriptor,
+            env!("CARGO_PKG_VERSION"),
+        ) {
+            Ok(()) => {
+                println!("Enrolment installed. Open Subspace to pair this device.");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let desktop = args.is_empty();
     let check_demo = args == ["--check-local-demo"];
     // About, --version and upgrade read no settings, so a broken connection
@@ -160,6 +182,7 @@ fn configure(
         })?;
         pairing::start(profile, network.owner_invite_file.as_deref())
             .map_err(|message| launch::Failure::File(file.to_owned(), message))?;
+        enrolment::use_profile(profile);
     }
     Ok(network)
 }
@@ -173,7 +196,13 @@ fn capturing() -> bool {
 /// The Settings extensions this build's backend offers.
 fn settings_extensions() -> &'static [subspace_framework::shell::SettingsExtension] {
     static OFFERED: OnceLock<Vec<subspace_framework::shell::SettingsExtension>> = OnceLock::new();
-    OFFERED.get_or_init(|| surfaces::settings_extensions(identity::backend(), SETTINGS_EXTENSIONS))
+    OFFERED.get_or_init(|| {
+        let mut pages = surfaces::settings_extensions(identity::backend(), SETTINGS_EXTENSIONS);
+        if identity::uses_pairing() {
+            pages.push(pairing_settings::registration());
+        }
+        pages
+    })
 }
 
 /// The OAuth App `build/config.rs` set, with the client secret from the
@@ -310,7 +339,8 @@ fn web_boards(config: &subspace_framework::core::config::Config) -> Vec<BoardReg
                 })
         })
         .collect();
-    if cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    {
         use subspace_web_board::fleet_sites::Service;
         for service in [Service::CliProxyApi, Service::Previews] {
             if service.available()
@@ -325,7 +355,12 @@ fn web_boards(config: &subspace_framework::core::config::Config) -> Vec<BoardReg
                         service.title(),
                         "A private service on the selected initiative’s fleet",
                         move |window, cx| {
-                            subspace_web_board::create_fleet_site(service, window, cx)
+                            subspace_web_board::create_fleet_site(
+                                service,
+                                cli_proxy::management,
+                                window,
+                                cx,
+                            )
                         },
                     ),
                 );

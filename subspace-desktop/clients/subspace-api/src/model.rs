@@ -265,6 +265,8 @@ pub struct Me {
     pub user_id: String,
     pub kind: String,
     pub display_name: String,
+    #[serde(default)]
+    pub is_admin: bool,
     /// The person's username, which is also their IRC account name. `None`
     /// from an API that does not allocate usernames.
     #[serde(default)]

@@ -15,11 +15,13 @@ pub mod issue_moves;
 pub mod issue_writes;
 mod list;
 mod live;
+mod management;
 pub mod media;
 pub mod model;
 mod native;
 pub mod nett;
 mod pacing;
+pub mod pairing;
 mod parent_search;
 pub mod projects;
 mod query;
@@ -43,6 +45,7 @@ pub use embedded_proxy::{
 pub use fixture::fixture_from_env;
 pub use irc_credential::IrcCredential;
 pub use list::{ListQuery, ListTab};
+pub use management::ManagementSession;
 pub use native::{
     api_base, configure_api_origin, configure_nett_origin, configured_api_origin,
     signed_in_generation, use_native_account, use_token_renewal,

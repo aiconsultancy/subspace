@@ -150,6 +150,10 @@ struct RevokeOnQuit;
 
 impl Global for RevokeOnQuit {}
 
+pub(super) fn register_revocation(cx: &mut App) {
+    revoke_on_quit(cx, &REVOCATIONS);
+}
+
 fn revoke_on_quit(cx: &mut App, revocations: &'static Revocations) {
     if cx.has_global::<RevokeOnQuit>() {
         return;
@@ -187,6 +191,21 @@ impl SessionPage {
             window,
             staged: None,
         }
+    }
+
+    pub(super) fn after(
+        session: NativeSession,
+        title: &str,
+        window: AnyWindowHandle,
+        attempt: u64,
+    ) -> Self {
+        let mut page = Self::new(session, title, window);
+        page.machine.continue_attempts_after(attempt);
+        page
+    }
+
+    pub(super) fn last_attempt(&self) -> u64 {
+        self.machine.last_attempt()
     }
 
     /// Where the view starts: the scope's home or the product's start

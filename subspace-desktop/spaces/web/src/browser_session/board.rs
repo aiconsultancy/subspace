@@ -80,6 +80,9 @@ impl WebBoard {
     /// The board's own address, when it is a web page: what Open in
     /// browser opens for a session, whose pages work only in the view.
     pub(crate) fn board_page(&self) -> Option<String> {
+        if self.fleet_site.is_some() && matches!(&self.source, PageSource::Session(_)) {
+            return None;
+        }
         match &self.config.source {
             WebBoardSource::Url(url) => crate::policy::browser_url(url),
             WebBoardSource::Folder(_) => None,
@@ -192,6 +195,13 @@ impl WebBoard {
     }
 
     fn view_failed(&mut self, attempt: u64, error: &str, cx: &mut Context<Self>) {
+        if !self
+            .source
+            .session()
+            .is_some_and(|session| session.machine.opening(attempt))
+        {
+            return;
+        }
         log(&self.config.id, "The session's view could not open.");
         self.state.notice = Some(error.to_owned());
         Self::await_store(attempt, async { false }, cx);

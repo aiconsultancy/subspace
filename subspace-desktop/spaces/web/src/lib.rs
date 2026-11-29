@@ -34,6 +34,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Window, div,
 };
+#[cfg(target_os = "macos")]
 use subspace_api_client::initiatives::Catalog;
 use subspace_framework::core::config::web_boards::{WebBoard as WebBoardConfig, WebBoardSource};
 use subspace_framework::dashboard::{
@@ -62,8 +63,10 @@ pub fn create(board: &WebBoardConfig, _window: &mut Window, cx: &mut App) -> Das
 }
 
 /// A fleet service follows the selected initiative and owns a fresh view for each origin.
+#[cfg(target_os = "macos")]
 pub fn create_fleet_site(
     service: fleet_sites::Service,
+    managed_session: fn(&str, &str) -> Option<NativeSession>,
     window: &mut Window,
     cx: &mut App,
 ) -> DashboardHandle {
@@ -80,15 +83,26 @@ pub fn create_fleet_site(
         };
         let mut board = WebBoard::with_config(config, cx);
         board.fleet_site = Some(service);
-        let address = service.selected(catalogue.read(cx)).map(str::to_owned);
-        board.select_site(address.as_deref(), window, cx);
+        let selected = fleet_site_selection(service, catalogue.read(cx));
+        board.select_fleet_site(service, selected, managed_session, window, cx);
         cx.observe_in(&catalogue, window, move |board, catalogue, window, cx| {
-            let address = service.selected(catalogue.read(cx)).map(str::to_owned);
-            board.select_site(address.as_deref(), window, cx);
+            let selected = fleet_site_selection(service, catalogue.read(cx));
+            board.select_fleet_site(service, selected, managed_session, window, cx);
         })
         .detach();
         board
     }))
+}
+
+#[cfg(target_os = "macos")]
+fn fleet_site_selection(
+    service: fleet_sites::Service,
+    catalogue: &Catalog,
+) -> Option<(String, String)> {
+    Some((
+        catalogue.selected()?.fleet_id.clone()?,
+        service.selected(catalogue)?.to_owned(),
+    ))
 }
 
 pub struct WebBoard {
@@ -110,6 +124,10 @@ pub struct WebBoard {
     /// session.
     source: PageSource,
     fleet_site: Option<fleet_sites::Service>,
+    #[cfg(target_os = "macos")]
+    selected_fleet: Option<String>,
+    #[cfg(target_os = "macos")]
+    last_session_attempt: u64,
 }
 
 impl WebBoard {
@@ -136,20 +154,56 @@ impl WebBoard {
             mirror: mirror::Mirror::new(),
             source,
             fleet_site: None,
+            #[cfg(target_os = "macos")]
+            selected_fleet: None,
+            #[cfg(target_os = "macos")]
+            last_session_attempt: 0,
         }
     }
 
-    fn select_site(&mut self, address: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        let address = address.unwrap_or_default();
-        if self.start.url == address {
+    #[cfg(target_os = "macos")]
+    fn select_fleet_site(
+        &mut self,
+        service: fleet_sites::Service,
+        selected: Option<(String, String)>,
+        managed_session: fn(&str, &str) -> Option<NativeSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (fleet, address) = selected.as_ref().map_or((None, ""), |(fleet, address)| {
+            (Some(fleet.as_str()), address.as_str())
+        });
+        if self.selected_fleet.as_deref() == fleet
+            && matches!(&self.config.source, WebBoardSource::Url(previous) if previous == address)
+        {
             return;
         }
+        if let Some(session) = self.source.session() {
+            self.last_session_attempt = session.last_attempt();
+        }
+        self.selected_fleet = fleet.map(str::to_owned);
         self.page = None;
         self.state = PageState::default();
         self.error = None;
         self.mirror = mirror::Mirror::new();
         self.config.source = WebBoardSource::Url(address.to_owned());
+        let managed = fleet.filter(|fleet| service.managed(fleet) && !address.is_empty());
+        self.source = match managed.and_then(|fleet| managed_session(fleet, address)) {
+            Some(session) => {
+                browser_session::register_revocation(cx);
+                PageSource::Session(Box::new(browser_session::SessionPage::after(
+                    session,
+                    &self.config.title,
+                    window.window_handle(),
+                    self.last_session_attempt,
+                )))
+            }
+            None => PageSource::Config,
+        };
         self.start = self.source.start(&self.config);
+        if managed.is_some() && self.source.session().is_none() {
+            self.error = Some("The paired management session is unavailable.".into());
+        }
         if self.active {
             self.open_configured(window, cx);
             self.sync_shown(cx);
@@ -159,6 +213,10 @@ impl WebBoard {
 
     /// Opens the page the config file names, unless it is open or failed.
     fn open_configured(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        if self.source.session().is_some() {
+            return;
+        }
         if self.page.is_some()
             || self.error.is_some()
             || (self.fleet_site.is_some() && self.start.url.is_empty())

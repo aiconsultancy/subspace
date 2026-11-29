@@ -43,6 +43,7 @@ export const Device = Schema.Struct({
   revokedByUserId: Schema.NullOr(Uuid),
   /** Whether this device signed the request that lists it. */
   current: Schema.Boolean,
+  headscale: Schema.optional(Schema.Literals(["enrolled", "removing", "removed"])),
 }).annotate({ identifier: "Device" });
 
 /** Devices with who issued the invite that paired each one. */
@@ -52,6 +53,8 @@ const deviceRows = (db: Db, where: SQL | undefined) =>
       device: agentCredentials,
       invitedByUserId: pairingInvites.createdById,
       invitedByDeviceId: pairingInvites.createdByCredentialId,
+      headscaleKeyId: pairingInvites.headscaleKeyId,
+      headscaleRemovedAt: pairingInvites.headscaleRemovedAt,
     })
     .from(agentCredentials)
     .leftJoin(pairingInvites, eq(agentCredentials.pairingInviteId, pairingInvites.id))
@@ -61,9 +64,14 @@ type DeviceRow = {
   device: typeof agentCredentials.$inferSelect;
   invitedByUserId: string | null;
   invitedByDeviceId: string | null;
+  headscaleKeyId: string | null;
+  headscaleRemovedAt: Date | null;
 };
 
-const deviceDto = ({ device, invitedByUserId, invitedByDeviceId }: DeviceRow, caller: Caller) => ({
+const deviceDto = (
+  { device, invitedByUserId, invitedByDeviceId, headscaleKeyId, headscaleRemovedAt }: DeviceRow,
+  caller: Caller,
+) => ({
   id: device.id,
   memberId: device.userId,
   fingerprint: device.fingerprint,
@@ -78,6 +86,15 @@ const deviceDto = ({ device, invitedByUserId, invitedByDeviceId }: DeviceRow, ca
   revokedAt: dateTimeOrNull(device.revokedAt),
   revokedByUserId: device.revokedById,
   current: caller.keyCredential?.id === device.id,
+  ...(headscaleKeyId
+    ? {
+        headscale: headscaleRemovedAt
+          ? ("removed" as const)
+          : device.revokedAt
+            ? ("removing" as const)
+            : ("enrolled" as const),
+      }
+    : {}),
 });
 
 const listDevices = (caller: Caller, memberId: string | null) =>

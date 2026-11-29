@@ -619,6 +619,9 @@ these routes; follow it rather than improvising.
   coordinator, configure a private listener or set up a dedicated public
   coordinator. Enrol the private fleet router and workstations.
   Use the existing private SSH path for operator commands and fleet setup.
+  After pairing the first owner, configure
+  [managed device invites](docs/headscale.md#invite-and-remove-devices-from-desktop)
+  if the owner should enrol and remove other devices in Desktop.
 - **Tailscale.** The user, in their browser: signs in to Tailscale, adds
   `tag:fleet` to the tailnet policy as Private access shows, signs this
   computer in to the tailnet, and creates a one-off, pre-approved auth key

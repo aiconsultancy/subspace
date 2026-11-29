@@ -14,6 +14,7 @@ import {
   memberNotFound,
 } from "./people";
 import { CurrentMember, issuerAuthorityOf } from "./identity";
+import { createNetworkInvite, type Coordinator } from "./headscale";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import {
   defaultInviteLifetime,
@@ -55,6 +56,7 @@ export interface InvitePolicy {
   readonly workosSignInDisabled: boolean;
   /** The Entra app role that makes a person an administrator, or null (ENTRA_ADMIN_ROLE). */
   readonly entraAdminRole: string | null;
+  readonly headscale?: Coordinator | null;
 }
 
 const Lifetime = Schema.Int.check(
@@ -62,17 +64,23 @@ const Lifetime = Schema.Int.check(
 );
 
 const NewPairingInvite = Schema.Union([
-  Schema.Struct({ memberId: Uuid, expiresInSeconds: Schema.optional(Lifetime) }),
+  Schema.Struct({
+    memberId: Uuid,
+    expiresInSeconds: Schema.optional(Lifetime),
+    headscale: Schema.optional(Schema.Boolean),
+  }),
   Schema.Struct({
     displayName: Line(120),
     email: Schema.optional(Schema.NullOr(Email)),
     role: Schema.optional(Schema.Literals(["admin", "member"])),
     expiresInSeconds: Schema.optional(Lifetime),
+    headscale: Schema.optional(Schema.Boolean),
   }),
 ]).annotate({ identifier: "NewPairingInvite" });
 
 const NewOwnPairingInvite = Schema.Struct({
   expiresInSeconds: Schema.optional(Lifetime),
+  headscale: Schema.optional(Schema.Boolean),
 }).annotate({ identifier: "NewOwnPairingInvite" });
 
 const PairingInviteIssued = Schema.Struct({
@@ -81,6 +89,7 @@ const PairingInviteIssued = Schema.Struct({
   memberCreated: Schema.Boolean,
   invite: Schema.String,
   expiresAt: Timestamp,
+  network: Schema.optional(Schema.Struct({ coordinator: Schema.String, key: Schema.String })),
 }).annotate({ identifier: "PairingInviteIssued" });
 
 /** An invite's record, never its text, which only the answer that issued it shows. */
@@ -160,6 +169,7 @@ const issueAudited = (
   caller: ConfirmedCaller,
   member: { id: string; created: boolean },
   lifetime: number | undefined,
+  coordinator: Coordinator | null,
 ) =>
   Effect.gen(function* () {
     const { invite, token, revokedInvites } = yield* issueInvite(tx, {
@@ -188,14 +198,38 @@ const issueAudited = (
           : "Issued a pairing invite.",
       ),
     );
+    const network = coordinator ? yield* createNetworkInvite(coordinator, invite.expiresAt) : null;
+    if (network && coordinator)
+      yield* tx
+        .update(pairingInvites)
+        .set({
+          headscaleKeyId: network.id,
+          headscaleCoordinator: coordinator.url,
+        })
+        .where(eq(pairingInvites.id, invite.id));
     return {
       inviteId: invite.id,
       memberId: member.id,
       memberCreated: member.created,
       invite: token,
       expiresAt: dateTime(invite.expiresAt),
+      ...(network && coordinator
+        ? { network: { key: network.key, coordinator: coordinator.url } }
+        : {}),
     };
   });
+
+const inviteCoordinator = (
+  policy: InvitePolicy,
+  caller: Caller,
+  requested: boolean | undefined,
+) => {
+  if (!requested) return Effect.succeed(null);
+  const config = policy.headscale;
+  return config?.organisationId === caller.organisationId
+    ? Effect.succeed(config)
+    : Effect.fail(problem(404, "Managed Headscale enrolment is unavailable."));
+};
 
 /**
  * An administrator issues a pairing invite (see `inviteeOf`), in one transaction under the
@@ -222,6 +256,7 @@ const issuePairingInvite = (
           confirmed,
           { id: invitee.member.id, created: invitee.created },
           payload.expiresInSeconds,
+          yield* inviteCoordinator(policy, confirmed, payload.headscale),
         );
       }),
     );
@@ -249,6 +284,7 @@ const issueOwnPairingInvite = (
           confirmed,
           { id: self, created: false },
           payload.expiresInSeconds,
+          yield* inviteCoordinator(policy, confirmed, payload.headscale),
         );
       }),
     );

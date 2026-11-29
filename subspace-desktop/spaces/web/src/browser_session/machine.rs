@@ -126,6 +126,14 @@ impl Session {
         &self.start
     }
 
+    pub(super) fn last_attempt(&self) -> u64 {
+        self.attempts
+    }
+
+    pub(super) fn continue_attempts_after(&mut self, last: u64) {
+        self.attempts = last;
+    }
+
     /// Runs `transition` at `now`, with the view at `here`.
     pub(crate) fn step(
         &mut self,

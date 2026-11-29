@@ -13,6 +13,10 @@ use url::Url;
 use self::device::{Device, Signer};
 use self::profile::{invite_path, lock_profile, read_invite};
 
+pub(crate) fn lock_enrolment(profile: &Path) -> Result<fs::File, String> {
+    lock_profile(profile)
+}
+
 /// Redeems once and keeps the device key in this installation's private vault.
 /// The same pending key survives a lost response or interrupted first launch.
 pub(crate) fn start(profile: &Path, invite_file: Option<&str>) -> Result<(), String> {

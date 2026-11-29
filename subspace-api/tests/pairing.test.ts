@@ -154,6 +154,7 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
   let api: Awaited<ReturnType<typeof startApi>>;
   let unpairing: Awaited<ReturnType<typeof startApi>>;
   const organisation = "example";
+  const managedFleet = "3291e7b8-ae6e-4fce-abe1-1fbd16a359dd";
   const logged: string[] = [];
   const restore: (() => void)[] = [];
 
@@ -182,6 +183,8 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
         DEVICE_TOKEN_AUDIENCE: deviceAudience,
         IRC_CREDENTIAL_SECRET: "an example credential secret of at least 32 bytes",
         IRC_AUTH_SERVERS: "irc.example.com:6697",
+        FLEET_MANAGEMENT_FLEETS: managedFleet,
+        FLEET_MANAGEMENT_SESSION_SECRET: "an example fleet session secret of at least 32 bytes",
       },
       tenant.fetchRemote,
     );
@@ -932,5 +935,41 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     // The capture works: the API's own lines, such as its listening line, were seen.
     expect(logged.some((line) => line.includes("Listening on"))).toBe(true);
     expect(logged.some((line) => line.includes(pairingInvitePrefix))).toBe(false);
+  });
+
+  test("fleet management sessions require a paired administrator and end on device revocation", async () => {
+    const { key, owner } = await pairDevice();
+    await database.client.query(
+      `INSERT INTO fleets (id, organisation_id, slug, name)
+       SELECT $1, organisation_id, 'managed', 'Managed Fleet' FROM users WHERE id = $2`,
+      [managedFleet, owner.id],
+    );
+    const path = `/api/v1/fleets/${managedFleet}/management-session`;
+    expect((await api.call(path, undefined, "POST")).status).toBe(401);
+    const issued = await api.call(path, await deviceToken(key, deviceAudience), "POST");
+    expect(issued.status).toBe(200);
+    const { session, expiresIn } = (await issued.json()) as { session: string; expiresIn: number };
+    expect(expiresIn).toBe(300);
+    expect((await api.call(`${path}/check`, session)).status).toBe(204);
+    const [payload, signature] = session.split(".");
+    const changed = payload!.startsWith("A") ? "B" : "A";
+    expect(
+      (await api.call(`${path}/check`, changed + payload!.slice(1) + "." + signature)).status,
+    ).toBe(401);
+
+    await database.client.query("UPDATE users SET role = 'member' WHERE id = $1", [owner.id]);
+    try {
+      expect((await api.call(`${path}/check`, session)).status).toBe(403);
+      expect((await api.call(path, await deviceToken(key, deviceAudience), "POST")).status).toBe(
+        403,
+      );
+    } finally {
+      await database.client.query("UPDATE users SET role = 'admin' WHERE id = $1", [owner.id]);
+    }
+    await database.client.query(
+      "UPDATE agent_credentials SET revoked_at = now() WHERE fingerprint = $1",
+      [key.fingerprint],
+    );
+    expect((await api.call(`${path}/check`, session)).status).toBe(403);
   });
 });

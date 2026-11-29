@@ -39,6 +39,7 @@ import {
   Unauthorised,
 } from "./problems";
 import { organisations, pairingInvites, users } from "./schema";
+import { networkInviteUsed, type Coordinator } from "./headscale";
 import { Line, Uuid } from "./validation";
 
 /**
@@ -65,6 +66,7 @@ export interface PairingPolicy {
   readonly workosSignInDisabled: boolean;
   /** The Entra app role that makes a person an administrator, or null (ENTRA_ADMIN_ROLE). */
   readonly entraAdminRole: string | null;
+  readonly headscale?: Coordinator | null;
 }
 
 /** What a device signs its tokens with, so that a client need not hard-code it. */
@@ -93,6 +95,7 @@ const PairingCapabilities = Schema.Struct({
   inviteVersion: Schema.Literal("spair1"),
   redeemPath: Schema.Literal(redeemPath),
   deviceToken: Schema.NullOr(DeviceTokenProfile),
+  headscaleManaged: Schema.optional(Schema.Boolean),
 }).annotate({ identifier: "PairingCapabilities" });
 
 const maxInviteLength = 256;
@@ -187,6 +190,16 @@ const redeem = (policy: PairingPolicy, payload: typeof Redemption.Type) =>
         const { invite } = locked;
         const reason = spent(invite, locked.expired);
         if (reason) return yield* unusable(reason);
+        if (
+          invite.headscaleKeyId &&
+          invite.headscaleCoordinator &&
+          !(yield* networkInviteUsed(
+            policy.headscale ?? null,
+            invite.headscaleCoordinator,
+            invite.headscaleKeyId,
+          ))
+        )
+          return yield* unusable("network not enrolled");
         const [row] = yield* tx
           .select({ member: users, provider: organisations.provider })
           .from(users)
@@ -337,6 +350,7 @@ export const pairingHandlers =
           inviteVersion: "spair1" as const,
           redeemPath,
           deviceToken: policy.audience ? deviceTokenProfile(policy.audience) : null,
+          ...(policy.headscale ? { headscaleManaged: true } : {}),
         }),
       )
       .handle("redeemPairingInvite", ({ payload }) =>

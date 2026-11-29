@@ -188,6 +188,50 @@ Use distinct TLS names for destinations reached through different
 coordinators. Configure a shared API and IRC once on the network that
 reaches them.
 
+### Invite and remove devices from Desktop
+
+Open **Settings › Headscale** on a paired device. You can see and revoke
+your own devices and invite another one. Fleet administrators can also
+issue recovery invites for existing members who have lost access.
+
+To let Desktop issue a single enrolment file for a new device, enable
+managed Headscale on the Subspace API. Configure the following on the API
+host for the organisation that owns the coordinator.
+
+| Setting | Value |
+| --- | --- |
+| `HEADSCALE_COORDINATOR_URL` | The coordinator's HTTPS origin, also used by the Desktop profile |
+| `HEADSCALE_ORGANISATION_ID` | The Subspace organisation's UUID |
+| `HEADSCALE_WORKSTATION_USER` | The existing Headscale user for ordinary workstations |
+| `HEADSCALE_API_KEY_FILE` | A private server-side file containing a Headscale API key |
+
+Use [Headscale's API key tooling](https://headscale.net/stable/ref/api/) on
+the coordinator. Keep the key off workstations. This API configuration
+manages one coordinator for one organisation. The API must be able to reach
+the coordinator over HTTPS. Enrol a first owner with the deployment's
+bootstrap procedure. Use its paired profile to issue enrolment files.
+
+Send each enrolment file privately to its intended recipient. It contains
+two single-use credentials and the network profile. On the recipient's
+machine, with Desktop closed, import it into a fresh profile. For example,
+on macOS Beta, run:
+
+```sh
+"/Applications/Subspace (Beta).app/Contents/MacOS/subspace" \
+  --import-enrolment ~/Downloads/subspace-enrolment.json
+```
+
+Use the executable for your installed channel. Open Desktop and verify
+that it reaches the API and IRC. Delete the enrolment file once it has
+been used.
+
+Revoking one of these devices ends its API access immediately. The API
+then removes the enrolled node from Headscale and Desktop reports the
+result. For a device enrolled through a separate Headscale key, remove
+its node in Headscale as well. For an operator-only route, enrol the
+administrator on the Headscale operator policy as described in
+[Optional operator HTTPS gateway](#optional-operator-https-gateway).
+
 ### Coordinator QR code
 
 With `qrencode` installed, print or export the connection address locally:
@@ -253,3 +297,35 @@ In the Desktop profile, list both origins in `operator_https` and
 upstream credential. Both service routes admit read requests. For Subspace
 API traffic, the paired device authenticates as a specific member with a
 fresh signature on each request.
+
+### CLIProxyAPI management
+
+CLIProxyAPI is optional. To enable paired administration in Desktop,
+configure the private CLIProxyAPI HTTPS listener and opt in its fleet ID
+using `FLEET_MANAGEMENT_FLEETS` on the Subspace API. Provide the API a
+private random signing secret of at least 32 bytes through
+`FLEET_MANAGEMENT_SESSION_SECRET_FILE`.
+
+Run CLIProxyAPI on loopback. On the fleet VM, put the existing management
+key in a root-owned file with mode 0600. Generate an Nginx include for the
+dedicated private HTTPS virtual host.
+
+```sh
+sudo ./install.sh cliproxy-management \
+  --fleet FLEET_UUID --api https://api.example.com \
+  --panel https://proxy.fleet.example.com \
+  --key-file /run/secrets/cliproxy-management \
+  --output /etc/nginx/subspace-cli-proxy
+```
+
+Include `gateway.conf` inside that fleet's HTTPS server block, replacing
+any existing management API location that overlaps it. Keep the host
+private. Test the configuration with `nginx -t` before reloading.
+
+In the Desktop network profile for this fleet, set `cli_proxy_api` to
+`https://proxy.fleet.example.com/paired-management.html` and set
+`cli_proxy_session` to `true`. Include the origin in the operator HTTPS
+allowlist. A paired fleet administrator can then open the Space. The
+gateway checks the session with Subspace and supplies the management
+key to CLIProxyAPI locally. Browser administration at the standard
+management URL still uses CLIProxyAPI's own sign-in.

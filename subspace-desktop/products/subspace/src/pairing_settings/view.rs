@@ -1,0 +1,131 @@
+use super::Page;
+use gpui_kit::component::{Disableable as _, h_flex, select::Select, v_flex};
+use gpui_kit::{
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window,
+    div,
+};
+use subspace_api_client::pairing::{Device, HeadscaleState};
+use subspace_framework::dashboard::{
+    Tokens,
+    action::{Intent, action_button},
+    fields,
+};
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = Tokens::current(cx);
+        let busy = self.working || self.loading;
+        v_flex()
+            .id("headscale-settings")
+            .min_w_0()
+            .gap_4()
+            .child(fields::heading("Paired devices", cx))
+            .children(self.admin.then(|| Select::new(&self.people).disabled(busy)))
+            .children(
+                self.loading
+                    .then(|| fields::note(&tokens, "Loading devices…")),
+            )
+            .children(
+                (!self.loading
+                    && !self.unavailable
+                    && self.devices.is_empty()
+                    && self.message.is_none())
+                .then(|| fields::note(&tokens, "No devices have been paired.")),
+            )
+            .children(
+                self.devices
+                    .iter()
+                    .map(|device| device_row(device, &tokens, busy, cx)),
+            )
+            .children(
+                (!self.unavailable && !self.loading).then(|| self.invite_section(&tokens, cx)),
+            )
+            .children(
+                self.message
+                    .as_ref()
+                    .map(|message| fields::note(&tokens, message.clone())),
+            )
+    }
+}
+
+impl Page {
+    fn invite_section(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let available = !self.working && !self.loading;
+        let create = action_button(
+            "create-device-invite",
+            Intent::Primary,
+            None,
+            if self.managed {
+                "Create device invite…"
+            } else {
+                "Create sign-in invite…"
+            },
+        )
+        .disabled(!available)
+        .on_click(cx.listener(|this, _, window, cx| this.create_invite(window, cx)));
+        let refresh = action_button("refresh-devices", Intent::Quiet, None, "Refresh devices")
+            .disabled(!available)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.message = None;
+                this.load_devices(window, cx);
+            }));
+        v_flex().gap_2()
+            .child(fields::note(tokens, if self.managed {
+                "A device invite joins Headscale and pairs Subspace once. Creating a new invite replaces any pending invite for that person."
+            } else {
+                "This fleet supplies Headscale enrolment keys separately. Creating a sign-in invite replaces any pending invite for that person."
+            }))
+            .child(h_flex().gap_2().child(create).child(refresh))
+    }
+}
+
+fn device_row(
+    device: &Device,
+    tokens: &Tokens,
+    busy: bool,
+    cx: &mut Context<Page>,
+) -> impl IntoElement + use<> {
+    let status = if matches!(device.headscale(), Some(HeadscaleState::Removing)) {
+        "Sign-in revoked · Headscale removal pending"
+    } else if matches!(device.headscale(), Some(HeadscaleState::Removed)) {
+        "Sign-in revoked · Removed from Headscale"
+    } else if device.revoked() {
+        "Sign-in revoked"
+    } else if device.current() {
+        "This device"
+    } else {
+        "Paired"
+    };
+    let id = device.id();
+    let added = device.added().format("%d %b %Y");
+    let details = device.last_used().map_or_else(
+        || format!("{status} · Added {added}"),
+        |time| {
+            format!(
+                "{status} · Added {added} · Last used {}",
+                time.format("%d %b %Y, %H:%M UTC")
+            )
+        },
+    );
+    h_flex()
+        .id(format!("paired-device-{id}"))
+        .gap_2()
+        .justify_between()
+        .items_center()
+        .child(
+            v_flex()
+                .min_w_0()
+                .child(div().child(device.label().to_owned()))
+                .child(fields::note(tokens, details)),
+        )
+        .children((!device.current() && !device.revoked()).then(|| {
+            action_button(
+                format!("revoke-device-{id}"),
+                Intent::Quiet,
+                None,
+                "Revoke sign-in…",
+            )
+            .disabled(busy)
+            .on_click(cx.listener(move |this, _, window, cx| this.confirm_removal(id, window, cx)))
+        }))
+}
