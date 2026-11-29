@@ -28,6 +28,8 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -80,6 +82,7 @@ class Config:
     workos_client_id: str = ""
     workos_api_url: str = ""
     workos_redirect_port: int = 0
+    paired_profile: str = ""
 
 
 def base_url(value, setting, paths):
@@ -121,8 +124,14 @@ def load_config(path=None):
     provider = setting("identity_provider", "dev")
     if provider == "dev":
         return Config(api.rstrip("/").removesuffix("/api"), provider)
+    if provider == "pairing":
+        profile = Path(setting("paired_profile", "")).expanduser()
+        if not profile.is_absolute():
+            raise TokenError("Set paired_profile to the absolute path of the paired Subspace Desktop profile.")
+        origin = base_url(api, "api_url", ("", "/"))
+        return Config(origin, provider, paired_profile=str(profile))
     if provider != "workos":
-        raise TokenError("identity_provider must be dev or workos.")
+        raise TokenError("identity_provider must be dev, pairing or workos.")
     client = setting("workos_client_id", "")
     if not re.fullmatch(r"client_[A-Za-z0-9]{1,121}", client):
         raise TokenError("Set workos_client_id to your WorkOS AuthKit client ID.")
@@ -469,6 +478,73 @@ def workos_token(config, store):
         raise TokenError(SIGN_IN_REQUIRED) from None
 
 
+def pairing_hint():
+    return ("Open the paired Subspace Desktop profile for this API. Check api_url and paired_profile "
+            "in agent.json, then run subspace_token.py --me with the same settings.")
+
+
+def paired_device(config):
+    url = urlsplit(config.api_url)
+    host = url.hostname
+    if ":" in host:
+        host = f"[{ipaddress.IPv6Address(host)}]"
+    default_port = 443 if url.scheme == "https" else 80
+    port = f":{url.port}" if url.port not in (None, default_port) else ""
+    audience = f"{url.scheme}://{host}{port}"
+    path = Path(config.paired_profile) / "paired-device.json"
+    try:
+        if path.is_symlink():
+            raise ValueError()
+        with open(path, encoding="utf-8", opener=_open_device) as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or (
+                os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077)
+            ):
+                raise ValueError()
+            device = json.loads(json.load(handle)[f"{audience}:device"])
+            return audience, {"certificate": device["certificate"], "key_pem": device["key_pem"]}
+    except (OSError, ValueError, TypeError, KeyError):
+        raise TokenError(f"Cannot read an owner-only paired device for this API. {pairing_hint()}") from None
+
+
+def _open_device(path, flags):
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+
+
+DEVICE_SIGNER = """
+const {createHash, createPrivateKey, randomUUID, sign, X509Certificate} = require('node:crypto');
+const {audience, device} = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const cert = new X509Certificate(device.certificate);
+const key = createPrivateKey(device.key_pem);
+if (key.asymmetricKeyType !== 'ed25519' || !cert.checkPrivateKey(key)) process.exit(1);
+const fingerprint = createHash('sha256').update(cert.raw).digest('hex');
+const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+const header = encode({alg: 'EdDSA', typ: 'subspace-device+jwt', kid: fingerprint});
+const now = Math.floor(Date.now() / 1000);
+const claims = encode({iss: 'subspace-device', sub: fingerprint, aud: audience,
+                       iat: now, exp: now + 120, jti: randomUUID()});
+const message = header + '.' + claims;
+process.stdout.write(message + '.' + sign(null, Buffer.from(message), key).toString('base64url'));
+"""
+
+
+def pairing_token(config):
+    audience, device = paired_device(config)
+    node = shutil.which("node")
+    if not node:
+        raise TokenError("Paired local agents need Node.js available to the agent process.")
+    try:
+        result = subprocess.run(
+            [node, "-e", DEVICE_SIGNER], input=json.dumps({"audience": audience, "device": device}),
+            encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env={key: value for key, value in os.environ.items() if key != "NODE_OPTIONS"},
+            check=True, timeout=5,
+        )
+        return result.stdout
+    except (OSError, subprocess.SubprocessError):
+        raise TokenError("Could not sign with the saved Subspace device key. Check the Desktop profile.") from None
+
+
 def mcp_stdio(config, store, config_file=None):
     """Forward newline-delimited MCP to Subspace's stateless JSON HTTP endpoint."""
     forward = opener(config.api_url)
@@ -480,7 +556,7 @@ def mcp_stdio(config, store, config_file=None):
         if not isinstance(message, dict):
             continue
         try:
-            value = workos_token(config, store)
+            value = pairing_token(config) if config.identity_provider == "pairing" else workos_token(config, store)
             request = Request(f"{config.api_url}/mcp", data=line, headers={
                 "Accept": "application/json, text/event-stream",
                 "Content-Type": "application/json",
@@ -495,7 +571,9 @@ def mcp_stdio(config, store, config_file=None):
                 error.close()
                 detail = f"Subspace MCP endpoint returned HTTP {error.code}."
             else:
-                detail = "Subspace MCP request failed."
+                detail = "Subspace MCP request failed. Check this computer's route to the Subspace API."
+            if isinstance(error, HTTPError) and error.code == 401 and config.identity_provider == "pairing":
+                detail += f" {pairing_hint()}"
             if "id" not in message:
                 continue
             reply = {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": detail}}
@@ -512,6 +590,7 @@ def main():
     group.add_argument("--login", action="store_true")
     group.add_argument("--logout", action="store_true")
     group.add_argument("--workos-mcp-url", action="store_true", help=argparse.SUPPRESS)
+    group.add_argument("--paired-mcp-url", action="store_true", help=argparse.SUPPRESS)
     group.add_argument("--mcp-stdio", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--mcp-endpoint", help=argparse.SUPPRESS)
     parser.add_argument("--config", help="use the settings in this file instead of ~/.subspace/agent.json and the "
@@ -519,20 +598,29 @@ def main():
     args = parser.parse_args()
     config = load_config(args.config)
     workos = config.identity_provider == "workos"
-    endpoint = f"{config.api_url if workos else DEFAULT_API_URL}/mcp"
-    if args.workos_mcp_url:
-        if workos:
+    paired = config.identity_provider == "pairing"
+    endpoint = f"{config.api_url if workos or paired else DEFAULT_API_URL}/mcp"
+    if args.workos_mcp_url or args.paired_mcp_url:
+        if (workos and args.workos_mcp_url) or (paired and args.paired_mcp_url):
             print(endpoint)
         return
     if args.mcp_endpoint is not None and args.mcp_endpoint != endpoint:
         raise TokenError("The Subspace MCP URL changed. Run the local skills installer again."
                          if not args.config else f"The Subspace MCP URL is not the one in {args.config}.")
     if args.mcp_stdio:
-        if not workos:
-            raise TokenError("The MCP stdio helper requires WorkOS configuration.")
-        mcp_stdio(config, SessionStore(config), args.config)
+        if not (workos or paired):
+            raise TokenError("The MCP stdio helper requires hosted API configuration.")
+        mcp_stdio(config, SessionStore(config) if workos else None, args.config)
         return
-    if workos:
+    if paired:
+        if args.login:
+            raise TokenError(f"This deployment uses device pairing. {pairing_hint()}")
+        if args.logout:
+            raise TokenError("Remove or revoke this device using Subspace Desktop or your fleet administrator.")
+        if not args.me:
+            raise TokenError("Use --mcp-stdio with paired sign-in. Each request needs a fresh device signature.")
+        value = pairing_token(config)
+    elif workos:
         store = SessionStore(config)
         if args.login:
             verifier = secrets.token_urlsafe(32)

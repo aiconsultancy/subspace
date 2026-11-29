@@ -20,10 +20,10 @@ wait for the next reply. Exit status 3 from say means the connection failed
 after the message was written: it was, or may have been, posted, so check
 history before sending it again.
 
-With a hosted Subspace API ("identity_provider": "workos" in
+With a hosted Subspace API ("identity_provider": "pairing" or "workos" in
 ~/.subspace/agent.json) it reads your fleets' channels and IRC servers from the
 API and signs in to IRC with a short-lived password the API issues to your
-account, using the session of `subspace_token.py --login`. With development
+account, using your paired Desktop device or WorkOS session. With development
 sign-in it uses the installed fleet's saved IRC password and reaches IRC
 through the fleet's tunnel, or directly for a shared IRC server on your
 private network.
@@ -160,15 +160,22 @@ class Hosted:
         self.human = read_env(HOME / "agents.env").get("SUBSPACE_HUMAN_NAME", "")
 
     def sign_in_required(self):
+        if self.config.identity_provider == "pairing":
+            fail(f"the Subspace API rejected this device. {self.helper.pairing_hint()}")
         bound = f" --config {self.config_file}" if self.config_file else ""
         fail(f"you are not signed in to Subspace on this computer, or the session ended. "
              f"Ask the person to run: python3 {self.helper_path}{bound} --login")
 
     def api(self, method, path, body=None):
         try:
-            token = self.helper.workos_token(self.config, self.helper.SessionStore(self.config))
-        except self.helper.TokenError:
-            self.sign_in_required()
+            if self.config.identity_provider == "pairing":
+                token = self.helper.pairing_token(self.config)
+            else:
+                token = self.helper.workos_token(self.config, self.helper.SessionStore(self.config))
+        except self.helper.TokenError as error:
+            if self.config.identity_provider == "workos":
+                self.sign_in_required()
+            fail(str(error))
         request = Request(f"{self.config.api_url}/api/v1{path}", method=method,
                           data=None if body is None else json.dumps(body).encode(), headers={
                               "Accept": "application/json", "Content-Type": "application/json",
@@ -306,7 +313,8 @@ class Hosted:
 
 def deployment(config):
     """What makes two sign-in settings the same deployment, and the same session."""
-    return config and (config.identity_provider, config.api_url, config.workos_client_id, config.workos_api_url)
+    return config and (config.identity_provider, config.api_url, config.workos_client_id, config.workos_api_url,
+                       config.paired_profile)
 
 
 def repository_settings():
@@ -339,7 +347,7 @@ def hosted_or_development(target, config_file=None):
         if helper is None:
             fail("--config needs subspace_token.py beside this helper.")
         config = settings(config_file)
-        return Hosted(helper, config, config_file) if config.identity_provider == "workos" else Development(target)
+        return Development(target) if config.identity_provider == "dev" else Hosted(helper, config, config_file)
     configured = (HOME / "agent.json").is_file() or os.environ.get("SUBSPACE_IDENTITY_PROVIDER")
     config = settings() if helper and configured else None
     repository = repository_settings()
@@ -348,10 +356,10 @@ def hosted_or_development(target, config_file=None):
         bound = settings(repository) if helper else None
         if not bound or deployment(bound) != deployment(config):
             own = repository.parent / "bin" / "subspace_irc.py"
-            here = config.api_url if config and config.identity_provider == "workos" else "development sign-in"
+            here = config.api_url if config and config.identity_provider != "dev" else "development sign-in"
             fail(f"this repository is a deployment with its own sign-in settings ({repository}), and this helper is "
                  f"set up for {here}. Use the repository's own: python3 {own} --config {repository} ...")
-    if config is None or config.identity_provider != "workos":
+    if config is None or config.identity_provider == "dev":
         return Development(target)
     return Hosted(helper, config)
 

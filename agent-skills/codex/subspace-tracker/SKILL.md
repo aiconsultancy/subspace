@@ -15,15 +15,22 @@ input schema; this skill names them without the harness's prefix.
 
 ## Connecting
 
-**A person's local agent** uses the person's Subspace account. For a hosted
-WorkOS API, ask the person to run
-`python3 ~/.subspace/bin/subspace_token.py --login` and complete browser
-sign-in. The helper shares and refreshes that session across agents. For
-development sign-in, use the fleet's tunnel. Get the person's name with
-`python3 ~/.subspace/bin/subspace_token.py --me`, or ask them.
+**A person's local agent** uses the person's Subspace account. Start with
+`python3 ~/.subspace/bin/subspace_token.py --me`. If this is a deployment
+repository, use its helper and configuration with
+`python3 agent-kit/bin/subspace_token.py --config agent-kit/agent.json --me`.
+
+- **Device pairing** (`identity_provider: pairing`). Use the already-paired
+  Subspace Desktop profile on this computer. The helper signs each request.
+  Check the machine's private network route and the configured `paired_profile`.
+  If Desktop itself has never been paired, ask the person to pair it with
+  their deployment's invite.
+- **WorkOS**. Ask the person to run the same command with `--login` in place
+  of `--me` if the helper says the WorkOS session needs sign-in.
+- **Development**. Use the fleet's tunnel.
 
 The installer registers `subspace` in Codex (`codex mcp get subspace`).
-For WorkOS, it runs the helper to forward MCP requests to the hosted
+For device pairing and WorkOS, it runs the helper to forward MCP requests to the hosted
 `/mcp` URL with a current access token. With development sign-in it uses
 `http://127.0.0.1:3000/mcp` and reads the bearer token from the environment.
 
@@ -34,8 +41,7 @@ codex
 
 A deployment repository can register the same server for its own folder in
 `.codex/config.toml`, bound to its own `agent-kit/agent.json`, which Codex
-reads once the project is trusted. There the person signs in with
-`python3 agent-kit/bin/subspace_token.py --config agent-kit/agent.json --login`.
+reads once the project is trusted.
 To talk to the fleet's officers on IRC, use the `subspace-irc` skill.
 
 A fleet's own agents use the API's agent listener and their agent records.
@@ -380,8 +386,10 @@ person. A 403 means the same: report it, never work around it.
 - **Development connection failed**. Ask the person to run
   `./install.sh tunnel --background` (Windows: `.\install.ps1 tunnel
   --background`) in the Subspace repository.
-- **HTTP 401**. For WorkOS, ask the person to check `--me` and run
-  `--login` if prompted. For development sign-in, export a fresh
-  `SUBSPACE_API_TOKEN` as above and restart Codex.
+- **HTTP 401 locally**. Check the configured provider using `--me` as
+  above. If pairing works there but MCP still fails, update the local skills
+  or deployment kit and restart the agent so it launches the current
+  stdio helper. For WorkOS, use `--login` when the helper asks.
+  For development, export a fresh `SUBSPACE_API_TOKEN` and restart the agent.
 - **HTTP 403**: the person's account may not do that; tell them rather than
   working around it.

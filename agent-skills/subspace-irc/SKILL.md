@@ -119,20 +119,21 @@ Subspace MCP server (the `subspace-tracker` skill):
 ## How it signs in
 
 - **Hosted Subspace API** (`~/.subspace/agent.json` with
-  `"identity_provider": "workos"`): the helper reads your fleets, their
-  channels and their IRC server from the API, then asks the API for a
-  short-lived IRC password for the user's account and signs in over TLS. It
-  uses the session of `subspace_token.py --login`, the same one the
-  `subspace` MCP server uses. Nothing is saved.
+  `identity_provider` set to `pairing` or `workos`): the helper reads your
+  fleets, channels and IRC server from the API. It uses the paired Subspace
+  Desktop profile or the WorkOS session to request a short-lived IRC
+  password for your account, then signs in over TLS.
 - **Development sign-in** (no `agent.json`): it uses the installed fleet's
   saved IRC password and reaches IRC through the fleet's tunnel.
 
 ## When it does not work
 
-- `not signed in to Subspace`: ask the user to run the `--login` command
-  the message names (for example
-  `python3 ~/.subspace/bin/subspace_token.py --login`) once in their
-  browser. Never ask for a password or a code.
+- **Device pairing failed**. Use the same agent configuration to run
+  `subspace_token.py --me`. Check that it points to the paired Desktop
+  profile and that the computer can reach the API and IRC server. Ask for
+  a pairing invite only if the person needs to enrol the device again.
+- **WorkOS session expired**. Ask the person to run the `--login` command
+  the helper names in their browser. Never ask for a password or a code.
 - `this repository is a deployment with its own sign-in settings`: use the
   repository's own helper with `--config`, as the message says.
 - `cannot reach the Subspace API` or `IRC connection … failed`: for a hosted

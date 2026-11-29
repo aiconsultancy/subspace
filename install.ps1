@@ -961,6 +961,9 @@ function Invoke-Skills {
     if (-not $python) { Die "The skills' helpers need Python 3 (winget install Python.Python.3.12)." }
     $hosted = & $python (Join-Path $Root 'agent-skills\bin\subspace_token.py') --workos-mcp-url
     if ($LASTEXITCODE -ne 0) { Die 'Check the local agent configuration.' }
+    $paired = & $python (Join-Path $Root 'agent-skills\bin\subspace_token.py') --paired-mcp-url
+    if ($LASTEXITCODE -ne 0) { Die 'Check the local agent configuration.' }
+    if ($paired) { $hosted = $paired }
     if (-not $hosted) {
         Get-TargetEnv | Out-Null
         if (-not (Test-Path (Join-Path $State 'summary.env'))) { Die 'Install the fleet first.' }
@@ -996,7 +999,12 @@ function Invoke-Skills {
         switch ($agent) {
             'claude' {
                 if (Get-Command claude -ErrorAction SilentlyContinue) {
-                    $json = ([ordered]@{ type = 'http'; url = $mcp; headersHelper = $helper } | ConvertTo-Json -Compress)
+                    $registration = if ($paired) {
+                        [ordered]@{ type = 'stdio'; command = $pythonExe; args = @($token, '--mcp-stdio', '--mcp-endpoint', $mcp) }
+                    } else {
+                        [ordered]@{ type = 'http'; url = $mcp; headersHelper = $helper }
+                    }
+                    $json = $registration | ConvertTo-Json -Compress
                     # Windows PowerShell 5.1 (and .cmd shims) drop unescaped double quotes from native
                     # arguments, so find the form that works under a scratch name before replacing the
                     # existing entry: as is, or escaped as the Microsoft C runtime expects.
@@ -1053,7 +1061,9 @@ function Invoke-Skills {
         }
         Say "Installed the Subspace skills for $agent in $dest."
     }
-    if ($hosted) {
+    if ($paired) {
+        Note "Complete device pairing in Subspace Desktop, then check: & $python `"$token`" --me"
+    } elseif ($hosted) {
         Note "Sign in once: & $python `"$token`" --login"
     } else {
         Note 'Claude Code refreshes its API token by itself. For Codex and OpenCode, start them with:'
