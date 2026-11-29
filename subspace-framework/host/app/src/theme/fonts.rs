@@ -158,6 +158,25 @@ mod tests {
     }
 
     #[test]
+    fn a_family_list_uses_an_embedded_family_when_the_first_is_missing() {
+        let fonts = ["Inter", "Arial", "Menlo"].map(str::to_owned);
+        let bundled = ["Inter".to_owned()];
+
+        let resolved = resolve(
+            "Missing Display, Inter",
+            "Missing Sans, Inter",
+            "",
+            &fonts,
+            &bundled,
+        );
+
+        assert_eq!(resolved.heading, "Inter");
+        assert_eq!(resolved.body, "Inter");
+        assert_eq!(resolved.mono, "Menlo");
+        assert!(resolved.warnings.is_empty(), "{:?}", resolved.warnings);
+    }
+
+    #[test]
     fn a_family_the_platform_also_has_stays_automatic() {
         let fonts = ["JetBrains Mono", "Menlo"].map(str::to_owned);
 

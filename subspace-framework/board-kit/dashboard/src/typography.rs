@@ -60,9 +60,24 @@ pub fn first_installed_family(requested: &[String], installed: &[String]) -> Opt
         .find_map(|family| installed_family(family, installed))
 }
 
-/// The family for one role: the requested family when it is installed, else
-/// `fallback` with a warning naming the role. An empty request is not a
+/// The families a role request names, in order. A request is one family or a
+/// comma-separated list, as in CSS `font-family`, so a theme can ask for a
+/// family some machines lack and name the family to use on those machines.
+fn requested_families(requested: &str) -> Vec<&str> {
+    requested
+        .split(',')
+        .map(str::trim)
+        .filter(|family| !family.is_empty())
+        .collect()
+}
+
+/// The family for one role: the first requested family that is installed,
+/// else `fallback` with a warning naming the role. An empty request is not a
 /// failure; it means the role is unset and takes the fallback silently.
+///
+/// An installed family can itself contain a comma, so the whole request is
+/// matched first. Settings saves the exact installed name, which must keep
+/// matching rather than be read as a list.
 pub fn resolve_role(
     role: &str,
     requested: &str,
@@ -70,15 +85,28 @@ pub fn resolve_role(
     installed: &[String],
     warnings: &mut Vec<String>,
 ) -> String {
+    let requested = requested.trim();
     if requested.is_empty() {
         return fallback.to_owned();
     }
     if let Some(font) = installed_family(requested, installed) {
         return font;
     }
-    warnings.push(format!(
-        "{role}: {requested} is not installed; using {fallback}"
-    ));
+    let families = requested_families(requested);
+    if families.is_empty() {
+        return fallback.to_owned();
+    }
+    if let Some(font) = families
+        .iter()
+        .find_map(|family| installed_family(family, installed))
+    {
+        return font;
+    }
+    let missing = match families.as_slice() {
+        [family] => format!("{family} is not installed"),
+        _ => format!("none of {} is installed", families.join(", ")),
+    };
+    warnings.push(format!("{role}: {missing}; using {fallback}"));
     fallback.to_owned()
 }
 
@@ -142,18 +170,99 @@ mod tests {
         assert_eq!(first_installed_family(&[], &installed), None);
     }
 
+    /// One `resolve_role` request: the request, the family it resolves to and
+    /// the warning it adds, if any.
+    struct RoleCase {
+        requested: &'static str,
+        family: &'static str,
+        warning: Option<&'static str>,
+    }
+
+    const ROLE_CASES: [RoleCase; 12] = [
+        // An unset role takes the fallback silently.
+        RoleCase {
+            requested: "",
+            family: "Menlo",
+            warning: None,
+        },
+        // A single family matches without case, as before.
+        RoleCase {
+            requested: "example sans",
+            family: "Example Sans",
+            warning: None,
+        },
+        // A missing single family keeps the existing warning.
+        RoleCase {
+            requested: "Missing Mono",
+            family: "Menlo",
+            warning: Some("Code: Missing Mono is not installed; using Menlo"),
+        },
+        // An installed family can contain a comma, so the whole request
+        // matches before it is read as a list.
+        RoleCase {
+            requested: "Example, Serif",
+            family: "Example, Serif",
+            warning: None,
+        },
+        RoleCase {
+            requested: " example, serif ",
+            family: "Example, Serif",
+            warning: None,
+        },
+        // A request that is not an installed family is still read as a list.
+        RoleCase {
+            requested: "Example, Serif, Example Sans",
+            family: "Example Sans",
+            warning: None,
+        },
+        // A list takes its first installed family, wherever it is.
+        RoleCase {
+            requested: "Missing Display, example sans",
+            family: "Example Sans",
+            warning: None,
+        },
+        RoleCase {
+            requested: "Menlo,Example Sans",
+            family: "Menlo",
+            warning: None,
+        },
+        // Spaces around families and empty entries are ignored.
+        RoleCase {
+            requested: ", Missing Mono ,, example sans ,",
+            family: "Example Sans",
+            warning: None,
+        },
+        // A list that reduces to one family uses the single-family warning.
+        RoleCase {
+            requested: " Missing Mono , ,",
+            family: "Menlo",
+            warning: Some("Code: Missing Mono is not installed; using Menlo"),
+        },
+        // A list with no installed family warns once and names the list.
+        RoleCase {
+            requested: "Missing Sans, Missing Display",
+            family: "Menlo",
+            warning: Some("Code: none of Missing Sans, Missing Display is installed; using Menlo"),
+        },
+        // A blank list is unset.
+        RoleCase {
+            requested: " , ",
+            family: "Menlo",
+            warning: None,
+        },
+    ];
+
     #[test]
-    fn a_missing_role_falls_back_and_warns_once() {
-        let installed = ["Menlo".to_owned()];
-        let mut warnings = Vec::new();
+    fn a_role_takes_the_first_installed_family_it_requests() {
+        let installed = ["Example, Serif", "Example Sans", "Menlo"].map(str::to_owned);
 
-        let unset = resolve_role("Code", "", "Menlo", &installed, &mut warnings);
-        let missing = resolve_role("Code", "Missing Mono", "Menlo", &installed, &mut warnings);
+        for case in &ROLE_CASES {
+            let mut warnings = Vec::new();
+            let family = resolve_role("Code", case.requested, "Menlo", &installed, &mut warnings);
 
-        assert_eq!(unset, "Menlo");
-        assert_eq!(missing, "Menlo");
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("Missing Mono"), "{:?}", warnings[0]);
+            assert_eq!(family, case.family, "{:?}", case.requested);
+            assert_eq!(warnings, case.warning.as_slice(), "{:?}", case.requested);
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ use subspace_dashboard::tokens::{ButtonFinish, ToolbarLook};
 use super::super::Jig;
 use super::{initialize, open_jig, open_section, set_color, settle};
 use crate::theme::ThemeDocument;
+use crate::theme::preview_tests::{GROUP_HEADING_LIST, group_heading_list_theme};
 
 struct ButtonPreview;
 
@@ -157,6 +158,66 @@ fn save_keeps_every_section_in_the_theme_file(cx: &mut TestAppContext) {
     assert_eq!(
         saved.color("title_bar.background").as_deref(),
         Some("#224466")
+    );
+}
+
+#[gpui_kit::test]
+fn switching_to_a_base_with_a_group_heading_list_keeps_it_on_preview_and_save(
+    cx: &mut TestAppContext,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("themes");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("Group List Base.json"),
+        group_heading_list_theme("Group List Base"),
+    )
+    .unwrap();
+    initialize(root.path(), cx);
+    let jig = open_jig(cx);
+
+    jig.update(cx, |jig, window, cx| {
+        jig.base.update(cx, |base, cx| {
+            base.set_selected_value(&"Group List Base".to_owned(), window, cx)
+        });
+        jig.load_base(window, cx);
+        assert!(
+            jig.group_font.read(cx).selected_value().is_none(),
+            "the one-family picker cannot show a list"
+        );
+        assert_eq!(
+            jig.draft
+                .as_ref()
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .group_heading
+                .font,
+            GROUP_HEADING_LIST
+        );
+        assert_eq!(
+            jig.edited_document(cx)
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .group_heading
+                .font,
+            GROUP_HEADING_LIST,
+            "a preview keeps the base's request"
+        );
+        jig.name.update(cx, |input, cx| {
+            input.set_value("Group List Draft", window, cx)
+        });
+        jig.save(false, window, cx);
+    })
+    .unwrap();
+    settle(cx);
+    let saved = std::fs::read_to_string(directory.join("Group List Draft.json")).unwrap();
+    let saved = ThemeDocument::parse(&saved).unwrap();
+    assert_eq!(
+        saved.metadata().unwrap().group_heading.font,
+        GROUP_HEADING_LIST,
+        "the saved theme keeps the list"
     );
 }
 
