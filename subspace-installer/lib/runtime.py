@@ -1202,7 +1202,8 @@ def require_decision_dm_source(repo, ref, installed_only=False):
         APP / "src" / f"stargate-{ref}", repo, ref, "src/config/composition.ts",
         "Decision outcome DMs require a Stargate revision with signed dispatch and IRC decision DMs. "
         "Choose a compatible --stargate-ref.", installed_only,
-        marker="decisionOutcomeDms: Schema.optional", pinned=True, also=(
+        marker="decisionOutcomeDms: Schema.optional", pinned=True,
+        alternate_paths=("src/config/settings-schema.ts",), also=(
             ("src/config/settings-schema.ts", "settingsStruct({ socketPath: absolutePath })"),
             ("src/transports/irc/config.ts", "decisionOutcomeSender: Schema.optional"),
             (ASSIGNMENT_REQUESTS_SOURCE, ASSIGNMENT_REQUESTS_MARKER),
@@ -1210,23 +1211,29 @@ def require_decision_dm_source(repo, ref, installed_only=False):
     )
 
 
-def check_stargate_source(source, repo, ref, path, message, installed_only, marker=None, pinned=False, also=()):
-    checks = ((path, marker), *also)
+def check_stargate_source(source, repo, ref, path, message, installed_only, marker=None, pinned=False, also=(),
+                         alternate_paths=()):
+    def matches_source(check):
+        return any(check(candidate, marker) for candidate in (path, *alternate_paths)) and all(
+            check(candidate, required_marker) for candidate, required_marker in also
+        )
 
     def matches_file(path, marker):
         file = source / path
         return file.is_file() and (not marker or marker in file.read_text())
 
-    if (installed_only or not pinned) and all(matches_file(path, marker) for path, marker in checks):
+    if (installed_only or not pinned) and matches_source(matches_file):
         return
     require(not installed_only, message)
 
     def check_object(directory, revision):
-        for path, marker in checks:
+        def matches_object(path, marker):
             args = (["grep", "-q", "-F", marker, revision, "--", str(path)] if marker else
                     ["cat-file", "-e", f"{revision}:{path}"])
             check = subprocess.run(["git", "-C", directory, *args], capture_output=True, timeout=20)
-            require(check.returncode == 0, message)
+            return check.returncode == 0
+
+        require(matches_source(matches_object), message)
 
     # A repeat install restores tracked files. Prove the requested Git object, even if the working file was patched.
     if pinned and (source / ".git").exists():
