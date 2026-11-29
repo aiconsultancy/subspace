@@ -37,6 +37,17 @@ by their paired devices.
   native Fleet clients and web Space tests cover retained behavior. The
   packaged helper builds for Apple silicon macOS, ARM64 and x64 Linux, and
   x64 Windows.
+- The isolated Chrome test passed with an authenticated private tunnel and a
+  separate direct connection for an unrelated fixture asset.
+
+## Screenshots
+
+Twilight Two fixture captures show
+[Fleet Console before](evidence/fleet-console-before.png) and
+[Fleet Console after](evidence/fleet-console-after.png) with a manually
+configured endpoint. The built-in page keeps its enable switch and motion
+setting. The settings fixture checks that the API address and token are
+also hidden when the fleet supplies a Headscale-managed route.
 
 ## Tasks
 

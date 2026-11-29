@@ -705,7 +705,7 @@ The quickest way to try Subspace. macOS or Linux, from the repository root:
 
 ```sh
 ./install.sh --local-demo --yes --install-deps \
-  --name "Example Fleet" --rear-admiral Atlas --captains Orion,Vega \
+  --name "Example Fleet" --rear-admiral Summit --captains Harbor,Meadow \
   --admin admiral
 ```
 

@@ -81,11 +81,10 @@ tested management channel. The coordinator installer closes SSH on that
 host. The desktop still uses Headscale for service traffic, including
 when its route to the coordinator runs over ZTNA.
 
-A local demo can use a coordinator reachable only from the workstation
-and the fleet's router. Use a separate host or isolated guest for the
-coordinator. The seeded local installer currently starts with the SSH
-tunnel. Automatic development certificate trust, a local coordinator and
-first-device pairing are part of the local Headscale setup work (SUB-92).
+The [one-VM local demo](../INSTALL.md#install-on-a-local-vm) installs a
+loopback-only coordinator in the fleet VM. The installer creates the demo
+certificate, seeds the workspace and supplies the owner pairing profile.
+This setup needs no public DNS record or second VM.
 
 ## Enrol the private router
 
