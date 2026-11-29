@@ -31,4 +31,8 @@ pub enum Error {
     Unreachable,
     #[error("Stargate sent an invalid or oversized response.")]
     InvalidResponse,
+    #[error("Stargate's crew detail reply exceeded the size allowed by the roster.")]
+    CrewDetailOverRosterLimit,
+    #[error("Stargate's crew detail reply was larger than any valid reply.")]
+    CrewDetailTooLarge,
 }

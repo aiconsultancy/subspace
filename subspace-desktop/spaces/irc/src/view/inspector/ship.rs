@@ -7,16 +7,17 @@
 use chrono::{DateTime, Utc};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
 };
-use subspace_client_fleet::model::Activity;
+use subspace_client_fleet::{FleetApi, model::Activity};
+use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::avatar::{self, AgentIcons, AgentRank};
 use subspace_framework::dashboard::badge::Pill;
 use subspace_framework::dashboard::{Tokens, Tone, dates, feedback, truncated, workspace};
 
 use super::reason;
-use super::{Front, play};
+use super::{Front, crew, play};
 use crate::Irc;
 use crate::live::ship::state_word;
 use crate::live::{CrewLine, ShipLive};
@@ -27,20 +28,29 @@ const HERE_AVATARS: usize = 2;
 
 /// The Ship tab's body for the ship of `captain`, the roster's captain of
 /// the channel in front.
-pub(super) fn body(board: &Irc, front: &Front, captain: &str, cx: &App) -> AnyElement {
+pub(super) fn body(board: &Irc, front: &Front, captain: &str, cx: &mut Context<Irc>) -> AnyElement {
     let ship = front.ship();
     let content = board.ship_panel.content(front, ship.as_ref());
+    let fleet = front.fleet_id.as_deref();
+    if let Some(detail) = crew::body(board, fleet, captain, ship.as_ref(), cx) {
+        return detail;
+    }
     if content.loading {
         return reason::view("Loading ship details…", reason::WAITING.to_owned(), cx);
     }
     let hub = board.hub.as_ref().map(|hub| hub.read(cx));
     let now = hub.map_or_else(Utc::now, |hub| hub.now);
     let here = hub.map(|hub| here_now(board, hub)).unwrap_or_default();
+    let route = ShipRoute {
+        fleet,
+        captain,
+        focus: &board.inspector_crew_focus,
+    };
     v_flex()
         .w_full()
         .min_w_0()
         .gap_4()
-        .child(fleet_part(content.ship, front, captain, now, cx))
+        .child(fleet_part(content.ship, front, route, now, cx))
         .children(content.last_known.then(|| {
             feedback::empty_line(
                 &Tokens::current(cx),
@@ -56,13 +66,23 @@ pub(super) fn body(board: &Irc, front: &Front, captain: &str, cx: &App) -> AnyEl
         .into_any_element()
 }
 
+struct ShipRoute<'a> {
+    fleet: Option<&'a str>,
+    captain: &'a str,
+    focus: &'a crew::CrewFocus,
+}
+
 /// The card and the crew while the ship is live, else why not.
 fn fleet_part(
     ship: Option<&ShipLive>,
     front: &Front,
-    captain: &str,
+    ShipRoute {
+        fleet,
+        captain,
+        focus,
+    }: ShipRoute<'_>,
     now: DateTime<Utc>,
-    cx: &App,
+    cx: &mut Context<Irc>,
 ) -> AnyElement {
     let state = super::state_of(front.fleet.as_ref());
     match (ship, reason::reason(&state)) {
@@ -71,7 +91,7 @@ fn fleet_part(
             .min_w_0()
             .gap_4()
             .child(card(ship, captain, cx))
-            .child(crew_section(ship, now, cx))
+            .child(crew_section(ship, fleet, now, focus, cx))
             .into_any_element(),
         (None, Some((title, sentence))) => reason::view(title, sentence, cx),
         (None, None) => {
@@ -154,7 +174,7 @@ const STATE_TONES: [(Activity, Tone); 2] = [
     (Activity::Uncertain, Tone::Yellow),
 ];
 
-fn state_tone(activity: Activity) -> Tone {
+pub(super) fn state_tone(activity: Activity) -> Tone {
     STATE_TONES
         .iter()
         .find(|(state, _)| *state == activity)
@@ -173,9 +193,20 @@ pub(crate) fn figures(ship: &ShipLive) -> Vec<(&'static str, String)> {
 }
 
 /// **Crew**: each member, what they are on and since when.
-fn crew_section(ship: &ShipLive, now: DateTime<Utc>, cx: &App) -> AnyElement {
+fn crew_section(
+    ship: &ShipLive,
+    fleet: Option<&str>,
+    now: DateTime<Utc>,
+    focus: &crew::CrewFocus,
+    cx: &mut Context<Irc>,
+) -> AnyElement {
     let tokens = Tokens::current(cx);
-    let section = workspace::section("Crew", cx);
+    let title = if ship.crew_partial {
+        "Crew · partial roster"
+    } else {
+        "Crew"
+    };
+    let section = workspace::section(title, cx);
     if ship.members.is_empty() {
         let note = crew_note(ship);
         return section
@@ -186,13 +217,27 @@ fn crew_section(ship: &ShipLive, now: DateTime<Utc>, cx: &App) -> AnyElement {
             ))
             .into_any_element();
     }
+    let fleet = fleet.filter(|_| FleetApi::current(cx).is_some());
+    let members = crew::visible_members(ship, focus.show_all);
+    let toggle = (ship.members.len() > crate::live::ship::MAX_CREW).then(|| {
+        let label = if focus.show_all {
+            "Show fewer members".to_owned()
+        } else {
+            format!("Show all {} members", ship.members.len())
+        };
+        action_button("irc-crew-toggle-roster", Intent::Quiet, None, label).on_click(cx.listener(
+            |board, _, _, cx| {
+                board.inspector_crew_focus.show_all = !board.inspector_crew_focus.show_all;
+                cx.notify();
+            },
+        ))
+    });
     section
-        .children(
-            ship.members
-                .iter()
-                .enumerate()
-                .map(|(index, member)| crew_row(index, member, now, &tokens)),
-        )
+        .children(toggle)
+        .children(members.iter().map(|member| {
+            let since = member.since.map(|at| age(at, now)).unwrap_or_default();
+            crew::list::row(focus, member, (ship, fleet), since, cx)
+        }))
         .into_any_element()
 }
 
@@ -207,43 +252,6 @@ pub(crate) fn crew_note(ship: &ShipLive) -> &'static str {
         Some((_, people)) if people > 0 => "The crew's detail has not arrived yet.",
         _ => "This ship has no crew.",
     }
-}
-
-/// One crew member: their dot, name, work and how long.
-fn crew_row(index: usize, member: &CrewLine, now: DateTime<Utc>, tokens: &Tokens) -> AnyElement {
-    let since = member.since.map(|at| age(at, now)).unwrap_or_default();
-    h_flex()
-        .id(SharedString::from(format!("irc-inspector-crew:{index}")))
-        .test_support()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .items_center()
-        .text_size(tokens.secondary_size())
-        .child(avatar::activity_dot(member.working, tokens))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_color(if member.working {
-                    tokens.fg_strong
-                } else {
-                    tokens.muted
-                })
-                .child(member.name.clone()),
-        )
-        .child(
-            truncated::text(format!("irc-inspector-crew-work:{index}"), work(member))
-                .flex_1()
-                .text_color(tokens.muted),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(tokens.caption_size())
-                .text_color(tokens.muted)
-                .child(since),
-        )
-        .into_any_element()
 }
 
 /// What a crew member is on: the task's phase and summary while working,

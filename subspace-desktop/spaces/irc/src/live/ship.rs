@@ -1,7 +1,7 @@
-//! A Fleet API ship and its crew as Channels shows them: the figures the
-//! API gives, each crew member's current work, and every name and task
-//! bounded and stripped of control characters, as the API's text is
-//! untrusted. Pure, so the mapping is tested on its own.
+//! A Fleet API ship and its crew as Channels shows them in the roster.
+//! The one-line roster bounds names and tasks for layout and strips
+//! control characters. The separate crew detail view draws the full text
+//! from the crew detail route. This mapping is pure and tested on its own.
 
 use std::cmp::Reverse;
 
@@ -14,7 +14,7 @@ pub(crate) const MAX_NAME_CHARS: usize = 32;
 pub(crate) const MAX_TASK_CHARS: usize = 120;
 /// The most characters of a task's phase or a model's name shown.
 pub(crate) const MAX_WORD_CHARS: usize = 40;
-/// The most crew lines a ship keeps; its figures still count everyone.
+/// The most crew lines shown before expanding the Ship tab's roster.
 pub(crate) const MAX_CREW: usize = 24;
 
 /// One ship, as the Fleet API reports it.
@@ -37,6 +37,8 @@ pub(crate) struct ShipLive {
     pub members: Vec<CrewLine>,
     /// The overview lists crew, but the detail has not arrived yet.
     pub detail_pending: bool,
+    /// The current roster may omit crew members or project contexts.
+    pub crew_partial: bool,
     /// Why the API could not read the ship's crew, when it could not.
     pub unavailable: Option<String>,
     /// Whether the crew's detail is one Stargate kept after a failed read,
@@ -47,6 +49,8 @@ pub(crate) struct ShipLive {
 /// One crew member and what they are on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CrewLine {
+    /// The member's Fleet API route key, not their display name.
+    pub id: String,
     pub name: String,
     /// Whether the member has a current task, as Stargate counts busy.
     pub working: bool,
@@ -108,9 +112,8 @@ pub(crate) fn all(
 fn live(ship: &Ship, detail: Option<&ShipDetail>) -> ShipLive {
     let current =
         |detail: &&ShipDetail| ship.available && detail.ship.available && !detail.detail_stale;
-    let members = detail
-        .filter(current)
-        .map(|detail| detail.crew_members.as_slice());
+    let current_detail = detail.filter(current);
+    let members = current_detail.map(|detail| detail.crew_members.as_slice());
     let readable = ship.available;
     let detail_pending =
         readable && detail.is_none() && ship.crew.is_some_and(|crew| crew.people > 0);
@@ -127,6 +130,9 @@ fn live(ship: &Ship, detail: Option<&ShipDetail>) -> ShipLive {
         done: ship.captain.queue.get("done").copied(),
         members: members.map(lines).unwrap_or_default(),
         detail_pending,
+        crew_partial: current_detail
+            .and_then(|detail| detail.ship.crew)
+            .is_some_and(|crew| crew.partial),
         unavailable: (!readable || detail.is_some_and(|detail| !detail.ship.available)).then(
             || {
                 let error = ship
@@ -161,18 +167,17 @@ fn busy(member: &CrewMember) -> bool {
     member.current_task().is_some()
 }
 
-/// The crew's lines, the working first, at most [`MAX_CREW`]: chosen
-/// before any is formatted, however large the crew.
+/// The complete roster, working members first, with bounded row text.
 fn lines(members: &[CrewMember]) -> Vec<CrewLine> {
     let mut chosen: Vec<&CrewMember> = members.iter().collect();
     chosen.sort_by_key(|member| Reverse(busy(member)));
-    chosen.truncate(MAX_CREW);
     chosen.into_iter().map(line).collect()
 }
 
 fn line(member: &CrewMember) -> CrewLine {
     let task = member.current_task();
     CrewLine {
+        id: member.id.clone(),
         name: name_or(&member.name, &member.id),
         working: task.is_some(),
         task: task.and_then(|task| present(Some(&task.summary), MAX_TASK_CHARS)),
@@ -207,13 +212,17 @@ const BIDI_CONTROLS: [char; 12] = [
     '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
 ];
 
+pub(crate) fn is_bidi_control(ch: char) -> bool {
+    BIDI_CONTROLS.contains(&ch)
+}
+
 /// `text` on one line, without control or bidirectional formatting
 /// characters, trimmed and cut to at most `max` characters, the last an
 /// ellipsis when cut.
 pub(crate) fn bounded(text: &str, max: usize) -> String {
     let flat: String = text
         .chars()
-        .filter(|ch| !BIDI_CONTROLS.contains(ch))
+        .filter(|ch| !is_bidi_control(*ch))
         .map(|ch| if ch.is_control() { ' ' } else { ch })
         .collect();
     let words: Vec<&str> = flat.split_whitespace().collect();

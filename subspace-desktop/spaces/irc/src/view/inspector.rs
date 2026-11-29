@@ -21,6 +21,7 @@ use crate::live::{self, FleetLive};
 use crate::members::MemberList;
 use crate::{Irc, dock};
 
+pub(crate) mod crew;
 mod panel;
 mod play;
 mod reason;
@@ -210,6 +211,7 @@ fn tabbed(board: &Irc, cx: &mut Context<Irc>) -> Option<workspace::Inspector> {
             move |index, _, _, cx| {
                 _ = board_entity.update(cx, |board, cx| {
                     board.inspector_tab = InspectorTab::at(index);
+                    crew::visibility_changed(board, cx);
                     // Shown now: ask for what In play here lists.
                     want_in_play(board, cx);
                     cx.notify();
@@ -217,6 +219,14 @@ fn tabbed(board: &Irc, cx: &mut Context<Irc>) -> Option<workspace::Inspector> {
             },
         )
         .on_close("Close inspector", cx.listener(close_tabbed));
+    let inspector = if matches!(front.subject, Subject::Ship { .. }) {
+        inspector.track_tab(
+            InspectorTab::Subject.index(),
+            &board.inspector_crew_focus.ship_tab,
+        )
+    } else {
+        inspector
+    };
     Some(match board.inspector_tab {
         InspectorTab::People => inspector.child(people(members, cx)),
         InspectorTab::Thread => thread::in_inspector(inspector, board, cx),
@@ -256,7 +266,7 @@ fn people(members: Option<Entity<MemberList>>, cx: &App) -> AnyElement {
 
 /// The channel tab. Like every tab, it starts
 /// at the inspector body's own text edge, with no inset of its own.
-fn subject_body(board: &Irc, front: &Front, cx: &App) -> AnyElement {
+fn subject_body(board: &Irc, front: &Front, cx: &mut Context<Irc>) -> AnyElement {
     let content = match &front.subject {
         Subject::Ship { captain } => ship::body(board, front, captain, cx),
         Subject::Starbase => starbase::body(front, cx),

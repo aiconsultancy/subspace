@@ -39,6 +39,9 @@ H = 60 * M
 GiB = 1024 ** 3
 HOST_INTERVAL = 10
 HEARTBEAT_INTERVAL = 15
+QUILL_ROUTE = ('aurora-lyra', 'quill')
+QUILL_OVERSIZE = (128 << 20) + 1
+QUILL_CHECKOUT_DELAY_MS = 3000
 # Stargate's default browser origins: macOS web Spaces and WebView2 hosts.
 ORIGINS = (re.compile(r'subspace://[a-z0-9-]+'), re.compile(r'https://subspace\.[a-z0-9-]+'))
 
@@ -200,7 +203,7 @@ def derive_ship(detail, now):
     members = detail['crewMembers']
     busy = sum(entry['activity'] == 'running' for entry in members)
     queued = sum(row['queuedCount'] for entry in members for row in entry['contexts'])
-    detail['crew'] = dict(people=len(members), busy=busy, queued=queued)
+    detail['crew'].update(people=len(members), busy=busy, queued=queued)
     activity = 'running' if busy else 'queued' if queued else 'idle'
     previous = detail['captain']['activity']
     detail['captain']['activity'] = activity
@@ -208,6 +211,17 @@ def derive_ship(detail, now):
         detail['captain']['since'] = now
     detail['captain']['queue'] = dict(detail['captain']['queue'], running=busy, queued=queued)
     return detail
+
+
+QUILL_PROGRESS = (
+    'Focus order follows the navigation checklist; wiring the marker shortcut into the burn summary. '
+    'The chart and the summary now share the same selected marker, so returning to the chart restores '
+    'focus to the same place. I checked the route at full size and at the smallest supported window width. '
+    'At the narrow width, the summary still announces the manoeuvre and the time to the burn in that order. '
+    'The next check is to tab through the sequence with a screen reader and verify that the marker has the '
+    'same name before and after the route refreshes. Then I will record the keyboard walk-through for review.'
+)
+QUILL_PREVIEW = QUILL_PROGRESS[-400:]
 
 
 def lyra(c):
@@ -230,7 +244,7 @@ def lyra(c):
         member('quill', 'Quill', 'Accessibility', [context(
             'navigation-console', observed=True,
             current=running(c, 'Tab from a chart marker to the burn summary (NAV-11)', 'Implementing',
-                            'Focus order follows the navigation checklist; wiring the marker shortcut into the burn summary.', 18),
+                            QUILL_PREVIEW, 18),
             recent=[done(c, 'Screen-reader labels for chart markers', 300, 38)],
             git_state=git(c, 'feat/nav-11-marker-focus-order', '7c90a1e', 2, 1, 4, NAVIGATION), known=True)],
             model='claude-sonnet-5-5'),
@@ -363,11 +377,12 @@ def gateway_features():
 class Fleet:
     """The aurora fleet and a small simulation that keeps it working."""
 
-    def __init__(self, now=None, seed=7):
+    def __init__(self, now=None, seed=7, crew_detail_mode='full'):
         now = int(now if now is not None else time.time() * 1000)
         self.clock = Clock(now)
         self.random = random.Random(seed)
         self.pr_number = 420
+        self.crew_detail_mode = crew_detail_mode
         c = self.clock
         self.name = 'aurora'
         self.host = dict(hostname='aurora-vm-01', platform='linux', arch='x64',
@@ -387,6 +402,59 @@ class Fleet:
         self.ships = [derive_ship(build(c), now) for build in (lyra, orion, vega, castor)]
         for detail in self.ships:
             detail['detailUpdatedAt'] = now
+        self.quill_read = False
+        self.quill_update_at = None
+        self.prepare_crew_capture()
+
+    def prepare_crew_capture(self):
+        lyra_ship = self.ships[0]
+        if self.crew_detail_mode == 'over-cap':
+            for number in range(1, 17):
+                lyra_ship['crewMembers'].append(member(
+                    f'deck-{number:02}', f'Deck {number:02}', 'Deck operations',
+                    [context('navigation-console')]))
+            derive_ship(lyra_ship, self.now)
+        elif self.crew_detail_mode == 'checkout-update':
+            quill = self.quill_on_lyra()
+            quill['contexts'] = [context(
+                'navigation-console', observed=True,
+                current=running(self.clock, 'Check keyboard shortcuts', 'Checking', '', 18))]
+            derive_member(quill)
+        else:
+            return
+        lyra_ship['crew']['partial'] = True
+
+    def quill_on_lyra(self):
+        return next(who for who in self.ships[0]['crewMembers'] if who['id'] == QUILL_ROUTE[1])
+
+    def quill_checkout(self, newer):
+        branch, head, summary, phase, minutes = (
+            ('new-soundings', '79c35aa', 'Verify the new soundings', 'Reviewing', 1) if newer else
+            ('old-soundings', '804acbe', 'Chart the old soundings', 'Implementing', 12))
+        pr = None if newer else pull(NAVIGATION, 41, summary, 'open', 'passing')
+        return context('maps', observed=True, known=True,
+                       current=running(self.clock, summary, phase, '', minutes),
+                       git_state=git(self.clock, branch, head, 1, 0, 1, NAVIGATION), pr=pr)
+
+    def quill_checkout_reply(self, head):
+        # A HEAD probe must not consume the single successful GET.
+        if self.quill_read:
+            return dict(ship='wrong-ship', member=copy.deepcopy(self.quill_on_lyra()))
+        if not head:
+            self.quill_read = True
+            self.quill_update_at = self.now + QUILL_CHECKOUT_DELAY_MS
+        quill = copy.deepcopy(self.quill_on_lyra())
+        quill['contexts'].append(self.quill_checkout(newer=False))
+        derive_member(quill)
+        return dict(ship=QUILL_ROUTE[0], member=quill, taskText='full')
+
+    def reveal_quill_checkout(self):
+        if self.quill_update_at is None or self.now < self.quill_update_at:
+            return []
+        self.quill_update_at = None
+        quill = self.quill_on_lyra()
+        quill['contexts'].append(self.quill_checkout(newer=True))
+        return self.changed(self.ships[0], quill)
 
     @property
     def now(self):
@@ -414,9 +482,20 @@ class Fleet:
         return detail
 
     def crew(self, ship_id, member_id):
+        if self.crew_detail_mode == 'not-found':
+            return None
         detail = self.ship(ship_id)
         found = next((entry for entry in detail['crewMembers'] if entry['id'] == member_id), None) if detail else None
-        return dict(ship=ship_id, member=found) if found else None
+        if not found:
+            return None
+        reply = dict(ship=ship_id, member=found)
+        if self.crew_detail_mode == 'old-200':
+            return reply
+        if member_id == 'quill':
+            current = found['contexts'][0]['current']
+            if current and current['progress'] == QUILL_PREVIEW:
+                current['progress'] = QUILL_PROGRESS
+        return dict(reply, taskText='full')
 
     def snapshot(self):
         return dict(fleet=self.overview(), ships={entry['id']: self.ship(entry['id']) for entry in self.ships},
@@ -636,6 +715,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, dict(error='Not found.'), head)
         route = parts[2:]
         fleet = self.server.fleet
+        quill = route == ['ships', QUILL_ROUTE[0], 'crew', QUILL_ROUTE[1]]
+        if quill and fleet.crew_detail_mode == 'over-cap':
+            return self.over_cap_crew_reply(head)
         with self.server.lock:
             fleet.set_now(time.time() * 1000)
             if route == ['fleet']:
@@ -644,7 +726,10 @@ class Handler(BaseHTTPRequestHandler):
                 value = fleet.ship(route[1])
                 return self.reply(200 if value else 404, value or dict(error='Unknown ship.'), head)
             if len(route) == 4 and route[0] == 'ships' and route[2] == 'crew':
-                value = fleet.crew(route[1], route[3])
+                if quill and fleet.crew_detail_mode == 'checkout-update':
+                    value = fleet.quill_checkout_reply(head)
+                else:
+                    value = fleet.crew(route[1], route[3])
                 return self.reply(200 if value else 404, value or dict(error='Unknown crew member.'), head)
         if route == ['events'] and not head and self.server.refuse_events:
             # Stargate serves at most eight streams and answers 503 beyond.
@@ -652,6 +737,27 @@ class Handler(BaseHTTPRequestHandler):
         if route == ['events'] and not head:
             return self.stream()
         return self.reply(404, dict(error='Not found.'), head)
+
+    def over_cap_crew_reply(self, head):
+        # Pad the JSON in bounded chunks; the client can stop at its size cap
+        # without blocking the event stream or other reads under the fleet lock.
+        start = json.dumps(dict(ship=QUILL_ROUTE[0], member=dict(id=QUILL_ROUTE[1]))).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(QUILL_OVERSIZE))
+        self.send_header('Connection', 'close')
+        self.cors()
+        self.end_headers()
+        self.close_connection = True
+        if not head:
+            block = b' ' * (64 << 10)
+            try:
+                self.wfile.write(start)
+                for offset in range(len(start), QUILL_OVERSIZE, len(block)):
+                    self.wfile.write(block[:QUILL_OVERSIZE - offset])
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # The reader stopped at its cap.
 
     def busy(self):
         body = json.dumps(dict(error='Too many event streams.')).encode()
@@ -700,12 +806,13 @@ class FleetServer(ThreadingHTTPServer):
     # connection past it. Hold a burst instead (capped at somaxconn).
     request_queue_size = 128
 
-    def __init__(self, port, token, tick=5.0, now=None, refuse_events=False, log_requests=False):
+    def __init__(self, port, token, tick=5.0, now=None, refuse_events=False, log_requests=False,
+                 crew_detail_mode='full'):
         if not token:
             raise ValueError('A non-empty fixture token is required.')
         self.token = token
         self.log_requests = log_requests
-        self.fleet = Fleet(now)
+        self.fleet = Fleet(now, crew_detail_mode=crew_detail_mode)
         self.lock = threading.RLock()
         self.subscribers = set()
         self.closing = threading.Event()
@@ -741,6 +848,7 @@ class FleetServer(ThreadingHTTPServer):
             events = []
             with self.lock:
                 self.fleet.set_now(time.time() * 1000)
+                events += self.fleet.reveal_quill_checkout()
                 if self.tick > 0 and elapsed >= next_tick:
                     next_tick += self.tick
                     events += self.fleet.tick()
@@ -765,16 +873,19 @@ def main():
                         help='Seconds between simulated crew changes; 0 keeps the fleet still.')
     parser.add_argument('--refuse-events', action='store_true',
                         help='Answer the event stream with 503, as Stargate does with eight streams open.')
+    parser.add_argument('--crew-detail-mode', choices=('full', 'old-200', 'not-found', 'over-cap', 'checkout-update'),
+                        default='full', help='Serve confirmed detail, a legacy reply without the marker, a missing '
+                        'route, a 20-member partial roster and oversized Quill reply, or a scripted checkout update.')
     parser.add_argument('--log-requests', action='store_true',
                         help="Print each request's method, path, status and Authorization fingerprint.")
     parser.add_argument('--snapshot', action='store_true',
                         help='Print the fleet, every ship and every crew member as one JSON document and exit.')
     options = parser.parse_args()
     if options.snapshot:
-        print(json.dumps(Fleet().snapshot(), indent=2))
+        print(json.dumps(Fleet(crew_detail_mode=options.crew_detail_mode).snapshot(), indent=2))
         return
     server = FleetServer(options.port, options.token, options.tick, refuse_events=options.refuse_events,
-                         log_requests=options.log_requests)
+                         log_requests=options.log_requests, crew_detail_mode=options.crew_detail_mode)
     try:
         print(f'Stargate Fleet API fixture on {server.origin}', flush=True)
         server.serve_forever()

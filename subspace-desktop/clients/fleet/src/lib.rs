@@ -12,6 +12,7 @@
 
 mod address;
 mod client;
+mod crew;
 mod directory;
 mod error;
 mod events;
@@ -24,7 +25,8 @@ mod stream;
 mod tokens;
 
 pub use address::FleetAddress;
-pub use client::FleetClient;
+pub use client::{FleetClient, crew_detail_json_limit};
+pub use crew::CrewDetail;
 pub use directory::{FleetRecord, FleetState, SharedFleet, fleets_of};
 pub use error::Error;
 pub use events::FleetEvent;
