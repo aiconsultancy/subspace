@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, ne, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "./db";
 import {
@@ -152,9 +152,16 @@ export const issueInvite = (
  * Whether a person already signs in some way: with a provider account, registered or linked, or
  * with a device that was never revoked. Such a person pairs a further device from one they have.
  */
-export const signsIn = (tx: Db, person: typeof users.$inferSelect) =>
+export const signsIn = (tx: Db, person: typeof users.$inferSelect, workosSignInDisabled: boolean) =>
   Effect.gen(function* () {
-    if (!person.subject.startsWith(pairedSubjectPrefix)) return true;
+    if (!person.subject.startsWith(pairedSubjectPrefix)) {
+      if (!workosSignInDisabled) return true;
+      const [organisation] = yield* tx
+        .select({ provider: organisations.provider })
+        .from(organisations)
+        .where(eq(organisations.id, person.organisationId));
+      if (organisation?.provider !== "workos") return true;
+    }
     const [linked] = yield* tx
       .select({ id: memberIdentities.id })
       .from(memberIdentities)
@@ -162,6 +169,7 @@ export const signsIn = (tx: Db, person: typeof users.$inferSelect) =>
         and(
           eq(memberIdentities.organisationId, person.organisationId),
           eq(memberIdentities.userId, person.id),
+          workosSignInDisabled ? ne(memberIdentities.provider, "workos") : undefined,
         ),
       )
       .limit(1);

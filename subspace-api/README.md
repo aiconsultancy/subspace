@@ -965,6 +965,13 @@ in plain text. TLS may end at a trusted proxy in front of the API, with the API
 listening on plain HTTP behind it, as long as workstations reach the API through
 `https`. Development sign-in and the other providers are unchanged.
 
+Set `WORKOS_SIGN_IN_ENABLED=false` with `AUTH_PROVIDERS=workos,pairing` to
+keep serving existing WorkOS organisations without accepting WorkOS tokens.
+Keep a paired administrator device before changing this setting. The existing
+members, their registered agents, and IRC keep their organisation identities.
+A paired administrator can invite a member whose disabled WorkOS account was
+their only sign-in.
+
 ### The first owner
 
 On the API host, as root and from the API's directory, this command creates a

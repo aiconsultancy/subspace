@@ -15,6 +15,25 @@ const entraEnv = {
 };
 
 describe("first sign-in configuration", () => {
+  test("WorkOS sign-in can be disabled for organisations served through device pairing", async () => {
+    const env = {
+      DATABASE_URL: databaseUrl,
+      AUTH_PROVIDERS: "workos,pairing",
+      DEVICE_TOKEN_AUDIENCE: "https://api.example.com",
+    };
+    expect(config({ ...env, WORKOS_CLIENT_ID: "client_example" }).workos).not.toBeNull();
+    const disabled = config({ ...env, WORKOS_SIGN_IN_ENABLED: "false" });
+    expect(disabled.workos).toBeNull();
+    expect(disabled.providers.has("workos")).toBe(true);
+    expect(disabled.deviceTokenAudience).toBe(env.DEVICE_TOKEN_AUDIENCE);
+    expect(() => config({ ...env, WORKOS_SIGN_IN_ENABLED: "no" })).toThrow(
+      "WORKOS_SIGN_IN_ENABLED must be true or false",
+    );
+    expect(() =>
+      config({ ...env, AUTH_PROVIDERS: "workos", WORKOS_SIGN_IN_ENABLED: "false" }),
+    ).toThrow("Disabling WorkOS sign-in needs workos and pairing");
+  });
+
   test("AUTO_REGISTER is off unless it is listed, so an upgrade widens no access", () => {
     expect([...config(entraEnv).autoRegister]).toEqual([]);
     expect([

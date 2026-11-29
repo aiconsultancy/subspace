@@ -52,6 +52,7 @@ export interface InvitePolicy {
   readonly audience: string | null;
   /** The operator's reserved usernames, in lower case, for a member created with an invite. */
   readonly reservedUsernames: ReadonlySet<string>;
+  readonly workosSignInDisabled: boolean;
   /** The Entra app role that makes a person an administrator, or null (ENTRA_ADMIN_ROLE). */
   readonly entraAdminRole: string | null;
 }
@@ -124,7 +125,7 @@ const inviteeOf = (
   tx: Db,
   caller: Caller,
   payload: typeof NewPairingInvite.Type,
-  reserved: ReadonlySet<string>,
+  policy: InvitePolicy,
 ) =>
   Effect.gen(function* () {
     if ("memberId" in payload) {
@@ -134,7 +135,8 @@ const inviteeOf = (
         return yield* Effect.fail(
           problem(409, "This member is deactivated. Reactivate them before pairing a device."),
         );
-      if (yield* signsIn(tx, person)) return yield* Effect.fail(memberSignsIn());
+      if (yield* signsIn(tx, person, policy.workosSignInDisabled))
+        return yield* Effect.fail(memberSignsIn());
       return { member: person, created: false };
     }
     const { member, registered } = yield* insertPairedPerson(tx, {
@@ -142,7 +144,7 @@ const inviteeOf = (
       displayName: payload.displayName,
       email: payload.email ?? null,
       role: payload.role ?? "member",
-      reserved,
+      reserved: policy.reservedUsernames,
       summary: "Registered a member to pair their device.",
     });
     yield* recordAudit(tx, caller, registered);
@@ -214,7 +216,7 @@ const issuePairingInvite = (
         yield* lockOrganisation(tx, caller.organisationId);
         const confirmed = yield* confirmCaller(tx, caller);
         yield* adminOnly(confirmed);
-        const invitee = yield* inviteeOf(tx, confirmed, payload, policy.reservedUsernames);
+        const invitee = yield* inviteeOf(tx, confirmed, payload, policy);
         return yield* issueAudited(
           tx,
           confirmed,

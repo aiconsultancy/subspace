@@ -26,7 +26,7 @@ import { hasConstraint } from "./fleets";
 import { type Member } from "./identity";
 import { handleDb, versionedApi } from "./middleware";
 import { sameHash } from "./one-time-tokens";
-import { issuerRefusal, pairingInvitePrefix, readPairingInvite } from "./pairing-invites";
+import { issuerRefusal, pairingInvitePrefix, readPairingInvite, signsIn } from "./pairing-invites";
 import {
   BadRequest,
   endpointErrors,
@@ -62,6 +62,7 @@ export interface PairingPolicy {
   readonly audience: string | null;
   /** The providers of the organisations this deployment serves. */
   readonly providers: ReadonlySet<Provider>;
+  readonly workosSignInDisabled: boolean;
   /** The Entra app role that makes a person an administrator, or null (ENTRA_ADMIN_ROLE). */
   readonly entraAdminRole: string | null;
 }
@@ -196,6 +197,13 @@ const redeem = (policy: PairingPolicy, payload: typeof Redemption.Type) =>
         if (!policy.providers.has(row.provider)) return yield* unusable("organisation");
         const withdrawn = yield* issuerRefusal(tx, invite, policy.entraAdminRole);
         if (withdrawn) return yield* unusable(withdrawn);
+        if (
+          invite.createdById &&
+          invite.createdById !== invite.userId &&
+          (yield* signsIn(tx, row.member, policy.workosSignInDisabled))
+        ) {
+          return yield* unusable("member has a sign-in");
+        }
         const member: Member = row.member;
 
         const credential = yield* insertCredential(tx, {

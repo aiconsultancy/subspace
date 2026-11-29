@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub(crate) const CONFIG_ENV: &str = "SUBSPACE_BUILD_CONFIG";
 pub(crate) const DEFAULT_CONFIG: &str = "build-config.json";
 const LOGO_OUTPUT: &str = "organization_logo.rs";
-const PROVIDERS: [&str; 4] = ["", "dev", "workos", "entra"];
+const PROVIDERS: [&str; 5] = ["", "dev", "workos", "entra", "pairing"];
 
 use crate::settings::{ApiBackend, valid_api_url, valid_workos_client_id};
 
@@ -107,7 +107,7 @@ fn value<'a>(values: &'a [(&str, String)], name: &str) -> &'a str {
 fn validate(values: &[(&str, String)]) -> Result<(), &'static str> {
     let provider = value(values, "IDENTITY_PROVIDER");
     if !PROVIDERS.contains(&provider) {
-        return Err("identity_provider must be dev, workos, entra or empty");
+        return Err("identity_provider must be dev, workos, entra, pairing or empty");
     }
     let api = value(values, "API_URL");
     if !api.is_empty() && !valid_api_url(api) {
@@ -210,6 +210,9 @@ fn validate_provider(values: &[(&str, String)], provider: &str) -> Result<(), &'
         "workos" if !valid_workos_client_id(value(values, "WORKOS_CLIENT_ID")) => {
             Err("The workos provider requires workos_client_id, such as client_01ABC")
         }
+        "pairing" if !value(values, "API_URL").starts_with("https://") => {
+            Err("The pairing provider requires an HTTPS api_url")
+        }
         "dev" if value(values, "API_URL").is_empty() => Err("The dev provider requires api_url"),
         _ => Ok(()),
     }
@@ -256,6 +259,11 @@ mod tests {
             branding(r#"{"identity_provider":"dev","api_url":"http://127.0.0.1:3000"}"#).is_ok()
         );
         assert!(branding(r#"{"identity_provider":"dev"}"#).is_err());
+        assert!(
+            branding(r#"{"identity_provider":"pairing","api_url":"https://api.example.com"}"#)
+                .is_ok()
+        );
+        assert!(branding(r#"{"identity_provider":"pairing"}"#).is_err());
         assert!(branding(r#"{"identity_provider":"workos"}"#).is_err());
         assert!(
             branding(r#"{"identity_provider":"workos","workos_client_id":"client_x"}"#).is_ok()
