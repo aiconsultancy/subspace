@@ -27,6 +27,12 @@ Select text, then right-click for **Copy**, **Select all** for that block and
 text to local Chat requires choosing the menu action. The issue key retains
 its **Copy issue number** menu.
 
+The Issues toolbar searches the API. App-wide **Search** also finds previously
+fetched issue titles, summaries and open issue descriptions in the local cache.
+Choose **Search → Sources & model** to turn off or clear that source. The
+running app exposes the signed-in account's issue reads through `issues_read`
+in chat and HTTP MCP.
+
 ## Before you start
 
 Sign in under **Settings > Account**. Subspace API uses that account; you do
@@ -304,7 +310,7 @@ If an upload result is unclear, choose **Check again**. The app checks for the
 uploaded file without sending it again. Keep the row while the result is
 unclear; a failed check does not mean the upload failed. If an upload was
 refused, **Retry** sends it only when you choose that action. File chips show
-the name, type and size. Issue content and attachment drafts stay in memory.
+the name, type and size. Attachment drafts stay in memory.
 
 Choose a text or Markdown file, in **Attachments** or where a description or
 comment refers to it, to read it in a panel beside the issue. Markdown looks as
@@ -370,9 +376,9 @@ comments. Choose an active project when
 creating an issue. Pull requests require a server with the association route.
 There is one built-in API connection.
 
-Issue content and drafts stay in memory. The board has no agent tools,
-chat context, full-text index, notifications or scheduled background updates.
-Disabling the board stops its retained hub. Drafts do not survive quitting.
+App-wide Search can index fetched issues locally. The `issues_read`
+MCP tool uses the signed-in desktop account. Disabling the board stops its
+retained hub. Drafts do not survive quitting.
 
 `SUBSPACE_API_URL`, or `api_url` in the connection file, points any build at
 another API. Only debug builds read `SUBSPACE_API_ACCESS_JWT_FILE`, which pairs

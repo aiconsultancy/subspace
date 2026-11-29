@@ -7,7 +7,7 @@ use subspace_product::ProductContext;
 use subspace_search::{Policy, Service};
 
 use crate::product::ProductFiles;
-use crate::registry::BoardRegistration;
+use crate::registry::{BoardRegistration, RegistrationSets};
 
 const FIRST_SWEEP_DELAY: Duration = Duration::from_secs(600);
 
@@ -47,6 +47,33 @@ pub(crate) fn initialize(
     Ok(())
 }
 
+pub(crate) fn initialize_desktop(
+    environment: &mut ToolEnvironment,
+    context: &ProductContext,
+    boards: &RegistrationSets,
+    files: &ProductFiles,
+    reranker: Option<RerankerFactory>,
+) -> Result<(), String> {
+    initialize(environment, context, &boards.included, files, reranker)?;
+    set_active(environment.search.as_ref(), &boards.active)
+}
+
+pub(crate) fn set_active(
+    service: Option<&Service>,
+    boards: &[BoardRegistration],
+) -> Result<(), String> {
+    if let Some(service) = service {
+        service.set_active_boards(
+            boards
+                .iter()
+                .filter(|board| board.searchable)
+                .map(|board| board.id.to_owned())
+                .collect(),
+        )?;
+    }
+    Ok(())
+}
+
 /// Turns on the store of each board that declares it on by default, until
 /// the person chooses in the Search view.
 fn offer_defaults(service: &Service, boards: &[BoardRegistration]) {
@@ -64,6 +91,7 @@ fn offer_defaults(service: &Service, boards: &[BoardRegistration]) {
 
 struct Maintenance {
     _task: Task<()>,
+    _provisioning: Task<()>,
 }
 impl Global for Maintenance {}
 
@@ -71,6 +99,10 @@ pub(crate) fn start(cx: &mut App) {
     let Some(service) = subspace_dashboard::full_text_service(cx) else {
         return;
     };
+    let model_service = service.clone();
+    let provisioning = cx.background_executor().spawn(async move {
+        provision_missing_model(&model_service);
+    });
     let task = cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(FIRST_SWEEP_DELAY).await;
@@ -78,7 +110,24 @@ pub(crate) fn start(cx: &mut App) {
             let _ = cx.background_spawn(async move { service.sweep() }).await;
         }
     });
-    cx.set_global(Maintenance { _task: task });
+    cx.set_global(Maintenance {
+        _task: task,
+        _provisioning: provisioning,
+    });
+}
+
+fn provision_missing_model(service: &Service) {
+    if service
+        .reranker_status()
+        .is_some_and(|status| !status.installed)
+        && let Err(error) = service.install_reranker()
+    {
+        subspace_core::log::Logger::new("search").record(
+            subspace_core::log::Level::Warn,
+            error,
+            &[],
+        );
+    }
 }
 
 #[cfg(test)]
@@ -92,7 +141,7 @@ mod tests {
     use subspace_dashboard::settings::BoardSettings;
     use subspace_product::{OsKind, PlatformEnv, ProductContext, fixture};
 
-    use super::{FIRST_SWEEP_DELAY, initialize};
+    use super::{FIRST_SWEEP_DELAY, initialize, provision_missing_model};
     use crate::product::ProductFiles;
     use crate::registry::BoardRegistration;
 
@@ -180,6 +229,46 @@ mod tests {
         let mut environment = test_support::environment(Config::default());
         initialize(&mut environment, &context, &[stored], &files, None).unwrap();
         assert!(!environment.search.unwrap().policy("irc").unwrap().enabled);
+    }
+
+    #[test]
+    fn desktop_setup_installs_the_model_once_when_it_is_missing() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use subspace_search::{Hit, Reranker, RerankerStatus, Service};
+
+        #[derive(Default)]
+        struct Model(AtomicUsize);
+        impl Reranker for Model {
+            fn rerank(&self, _: &str, _: &[Hit]) -> Result<Vec<Hit>, String> {
+                panic!("Setup must not perform inference")
+            }
+
+            fn status(&self) -> RerankerStatus {
+                RerankerStatus {
+                    installed: self.0.load(Ordering::SeqCst) != 0,
+                    name: "Fixture model".into(),
+                    download_bytes: 10,
+                    message: String::new(),
+                }
+            }
+
+            fn install(&self) -> Result<(), String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let service = Service::open(root.path().into(), "test-app".into(), vec![]).unwrap();
+        let model = Arc::new(Model::default());
+        service.set_reranker(model.clone());
+        assert_eq!(model.0.load(Ordering::SeqCst), 0);
+        provision_missing_model(&service);
+        provision_missing_model(&service);
+        assert_eq!(model.0.load(Ordering::SeqCst), 1);
     }
 
     #[test]

@@ -47,7 +47,7 @@ pub struct IssueGroup {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Page<T> {
@@ -82,7 +82,7 @@ pub struct WorkflowState {
     pub is_default: bool,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct IssueFields {
@@ -129,14 +129,14 @@ pub struct IssueFields {
 }
 
 /// A NETT planning project an issue belongs to.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PlanningProject {
     pub id: String,
     pub name: String,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct IssueListItem {
@@ -144,7 +144,7 @@ pub struct IssueListItem {
     pub fields: IssueFields,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct IssueDetail {
@@ -166,7 +166,7 @@ pub struct IssueDetail {
 }
 
 /// Active members may have canRead or cannotRead status. notMember has no name.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct MentionStatus {
@@ -177,7 +177,7 @@ pub struct MentionStatus {
     pub reason: Option<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct IssueProvenance {
@@ -191,7 +191,7 @@ pub struct IssueProvenance {
     pub original_canceled_at: Option<String>,
 }
 
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[non_exhaustive]
 pub struct StateSummary {
     pub id: String,
@@ -200,7 +200,7 @@ pub struct StateSummary {
     pub kind: String,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[non_exhaustive]
 pub struct Label {
     pub id: String,
@@ -209,7 +209,7 @@ pub struct Label {
     pub state: String,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Progress {
@@ -221,7 +221,7 @@ pub struct Progress {
     pub has_more: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ProgressSample {
@@ -229,7 +229,7 @@ pub struct ProgressSample {
     pub state_type: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[non_exhaustive]
 pub struct CycleSummary {
     pub id: String,
@@ -237,7 +237,7 @@ pub struct CycleSummary {
     pub state: String,
 }
 
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[non_exhaustive]
 pub struct IssueReference {
     pub id: String,
@@ -250,7 +250,7 @@ pub struct IssueReference {
     pub archived: bool,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[non_exhaustive]
 pub struct Relation {
     #[serde(flatten)]
@@ -271,21 +271,21 @@ pub struct Me {
     pub username: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[non_exhaustive]
 pub struct TodoCounts {
     pub total: i32,
     pub done: i32,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[non_exhaustive]
 pub struct RelayedCrew {
     pub name: String,
     pub model: String,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Todo {

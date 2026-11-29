@@ -1,0 +1,122 @@
+//! Account, initiative and selection changes for the Projects Space.
+use crate::{Projects, Tab, initiative, milestone_page};
+use gpui_kit::{Context, Window};
+use subspace_api_client::{
+    projects::PlanningProject, search_cache::Restored, signed_in_generation,
+};
+
+// qual:allow(coupling, oi) reason: "The Space controls its own account, selection and request lifetimes."
+impl Projects {
+    /// Closes the initiative chooser and both toolbars' overflow menus: the
+    /// leading one through its anchors, the trailing one directly.
+    pub(super) fn close_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu_anchors.dismiss(window, cx);
+        self.initiative_menu = None;
+        if let Some(trailing) = &self.trailing {
+            trailing.update(cx, |trailing, cx| trailing.dismiss(window, cx));
+        }
+    }
+
+    pub(super) fn follow_initiative(&mut self, cx: &mut Context<Self>) {
+        let (id, hidden) = initiative::scope(self.initiatives.read(cx));
+        if self.initiative_id != id || self.initiative_hidden != hidden {
+            self.initiative_id = id;
+            self.initiative_hidden = hidden;
+            self.reconcile_selection(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn follow_account(&mut self, cx: &mut Context<Self>) {
+        let account = signed_in_generation();
+        if account == self.account {
+            return;
+        }
+        self.account = account;
+        self.directory_task = None;
+        self.record_task = None;
+        self.write_task = None;
+        self.projects = Ok(Vec::new());
+        self.retained_directory.clear();
+        self.selected = None;
+        self.search_destination = None;
+        self.record = None;
+        self.retained = None;
+        self.editor = None;
+        self.error = None;
+        self.blocked_write = false;
+        self.tab = Tab::Overview;
+        self.milestone_pages = milestone_page::Pages::default();
+        self.initiative_menu = None;
+        if self.active {
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether an editor is open or a write is under way, which holds the
+    /// selection, refreshes and the initiative choice.
+    pub(crate) fn editing_held(&self) -> bool {
+        self.editor.is_some() || self.write_task.is_some()
+    }
+
+    pub(super) fn reconcile_selection(&mut self, cx: &mut Context<Self>) {
+        if self.editing_held() {
+            return;
+        }
+        self.navigate_search_project(cx);
+        let mut rows = self.visible_projects();
+        let first = rows.next();
+        let selected = self.selected.as_ref();
+        if first
+            .into_iter()
+            .chain(rows)
+            .any(|row| Some(&row.id) == selected)
+        {
+            return;
+        }
+        self.selected = first.map(|row| row.id.clone());
+        self.record = None;
+        self.retained = None;
+        self.error = None;
+        self.blocked_write = false;
+        self.tab = Tab::Overview;
+        self.milestone_pages = milestone_page::Pages::default();
+        self.read_record(cx);
+    }
+
+    pub(super) fn in_scope(&self, project: &PlanningProject) -> bool {
+        !self.initiative_hidden
+            && self
+                .initiative_id
+                .as_ref()
+                .is_none_or(|id| project.initiative_id.as_ref() == Some(id))
+    }
+
+    pub(super) fn visible_projects(&self) -> impl Iterator<Item = &PlanningProject> {
+        self.projects
+            .iter()
+            .flatten()
+            .chain(self.retained_directory.iter().filter_map(Restored::current))
+            .filter(|project| self.in_scope(project))
+    }
+
+    pub(super) fn select(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.selected.as_deref() == Some(id)
+            || self.editor.is_some()
+            || self.write_task.is_some()
+        {
+            return;
+        }
+        self.search_destination = None;
+        self.selected = Some(id.to_owned());
+        self.record = None;
+        self.retained = None;
+        self.error = None;
+        self.blocked_write = false;
+        self.tab = Tab::Overview;
+        self.milestone_pages = milestone_page::Pages::default();
+        self.read_record(cx);
+        cx.notify();
+    }
+}

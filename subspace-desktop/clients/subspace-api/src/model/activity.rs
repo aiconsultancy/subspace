@@ -73,7 +73,7 @@ pub enum ActivityKind {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum ActivityActorType {
@@ -85,7 +85,7 @@ pub enum ActivityActorType {
     Other,
 }
 
-#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityActor {
     #[serde(rename = "type")]
@@ -111,7 +111,7 @@ impl ActivityActor {
     }
 }
 
-#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LastActivity {
     kind: ActivityKind,
@@ -122,7 +122,8 @@ pub struct LastActivity {
 }
 
 /// Project only bounded known facts, discarding all other activity payloads.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ActivityData {
     completed_item_count: Option<u32>,
     decision_id: Option<String>,

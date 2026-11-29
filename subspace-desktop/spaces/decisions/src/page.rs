@@ -34,6 +34,7 @@ pub(crate) struct Page {
 pub(crate) enum PageState {
     Loading,
     Loaded(Box<DecisionDetail>),
+    Retained(subspace_api_client::search_cache::Restored<Box<DecisionDetail>>),
     /// The decision no longer exists, or the account may not read it.
     Gone,
     Failed(Failure),
@@ -145,12 +146,39 @@ impl Decisions {
         let number = self.page_reads;
         let reader = self.reader.detail.clone();
         let lease = self.lease.clone();
+        let cached_id = id.clone();
+        let cached_lease = lease.clone();
+        let cached = cx.background_spawn(async move {
+            load::bound_client(cached_lease.as_ref())
+                .ok()?
+                .cached_decision(&cached_id)
+        });
         let read = cx.background_spawn(async move { reader(&id, lease.as_ref()) });
         self._page_read = Some(cx.spawn(async move |this, cx| {
+            if let Some(cached) = cached.await {
+                _ = this.update(cx, |this, cx| this.restore_page(number, cached, cx));
+            }
             let result = read.await;
             _ = this.update(cx, |this, cx| this.finish_page(number, result, cx));
         }));
         cx.notify();
+    }
+
+    fn restore_page(
+        &mut self,
+        number: u64,
+        retained: subspace_api_client::search_cache::Restored<DecisionDetail>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page_reads == number
+            && !self.follow_account(cx)
+            && let Some(page) = self.page.as_mut()
+            && matches!(page.state, PageState::Loading)
+            && retained.current().is_some()
+        {
+            page.state = PageState::Retained(retained.map(Box::new));
+            cx.notify();
+        }
     }
 
     fn finish_page(

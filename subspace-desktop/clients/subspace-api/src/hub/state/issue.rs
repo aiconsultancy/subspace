@@ -13,6 +13,7 @@ pub enum IssueStatus {
 
 /// Memory-only open issue, independent of the list and IRC projection.
 #[derive(Clone)]
+// qual:allow(srp, god_struct) reason: "The snapshot carries the selected issue and every independently loaded panel; one revision fences their presentation."
 pub struct IssueSnapshot {
     /// Which opening of the issue this is: a refresh keeps it, closing and
     /// opening the issue again starts another.
@@ -21,6 +22,7 @@ pub struct IssueSnapshot {
     pub(in crate::hub) profile_id: String,
     pub(in crate::hub) status: IssueStatus,
     pub(in crate::hub) detail: Option<IssueDetail>,
+    pub(in crate::hub) retained: Option<crate::search_cache::Restored<IssueDetail>>,
     pub(in crate::hub) milestone_name: Option<String>,
     pub(in crate::hub) milestone_loading: bool,
     pub(in crate::hub) updated_at: Option<Instant>,
@@ -100,6 +102,7 @@ impl IssueSnapshot {
             profile_id: profile_id.into(),
             status,
             detail: None,
+            retained: None,
             milestone_name: None,
             milestone_loading: false,
             updated_at: None,
@@ -137,7 +140,9 @@ impl IssueSnapshot {
         self.milestone_name.as_deref()
     }
     pub fn detail(&self) -> Option<&IssueDetail> {
-        self.detail.as_ref()
+        self.detail
+            .as_ref()
+            .or_else(|| self.retained.as_ref()?.current())
     }
     // qual:allow(dry, boilerplate) reason: "Readers preserve the immutable snapshot boundary."
     pub fn updated_at(&self) -> Option<Instant> {

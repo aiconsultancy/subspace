@@ -17,12 +17,12 @@ impl Service {
         if target.id.len() > limits::MAX_IDENTIFIER {
             return Err("Search target exceeds size limit".into());
         }
-        let rules = self.rules()?;
         let stores = self.stores()?;
+        let rules = self.rules()?;
         let connection = &store(&stores, &target.scope.board)?.connection;
         let snapshot = connection.unchecked_transaction().map_err(storage_error)?;
         Ok(database::read(&snapshot, &target.scope, &target.id)?
-            .filter(|document| !hides(&rules, &target.scope.board, document)))
+            .filter(|document| !hides(&rules, &target.scope, document)))
     }
 
     pub fn read_fenced(&self, target: &Target) -> Result<Option<CachedRead>, String> {
@@ -30,10 +30,10 @@ impl Service {
         if target.id.len() > limits::MAX_IDENTIFIER {
             return Err("Search target exceeds size limit".into());
         }
-        let rules = self.rules()?;
         let stores = self.stores()?;
+        let rules = self.rules()?;
         Ok(read(store(&stores, &target.scope.board)?, target)?
-            .filter(|read| !hides(&rules, &target.scope.board, &read.document)))
+            .filter(|read| !hides(&rules, &target.scope, &read.document)))
     }
 }
 

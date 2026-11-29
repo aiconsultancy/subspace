@@ -122,6 +122,35 @@ impl Dashboard for Decisions {
         BoardArtwork::new(&[(ICON_PATH, include_bytes!("../assets/decisions.svg"))]).with_order(14);
     const HELP_MARKDOWN: &'static str = include_str!("../help.md");
 
+    const SEARCHABLE: bool = true;
+
+    fn agent_tools(
+        environment: &subspace_framework::agent_tools::ToolEnvironment,
+    ) -> Vec<std::sync::Arc<dyn subspace_framework::agent_tools::AgentTool>> {
+        subspace_api_client::agent_tools::tools(
+            environment,
+            subspace_api_client::search_cache::Source::Decisions,
+        )
+    }
+
+    fn open_indexed_result(
+        &mut self,
+        hit: &subspace_framework::dashboard::full_text::Hit,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if subspace_api_client::search_cache::may_open(
+            hit,
+            subspace_api_client::search_cache::Source::Decisions,
+        ) {
+            self.open_page(
+                hit.document.navigation.clone(),
+                hit.document.title.clone(),
+                cx,
+            );
+        }
+    }
+
     fn toolbar_search_focus(&self, cx: &App) -> Option<FocusHandle> {
         self.shown_page()
             .is_none()
@@ -134,12 +163,27 @@ impl Dashboard for Decisions {
             description: "Record, review and browse decisions, with their evidence and revision history.",
             notifications: false,
             background_updates: false,
+            store_by_default: true,
             ..Default::default()
         }
     }
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         board::new(window, cx)
+    }
+
+    fn start_background(cx: &mut App) {
+        subspace_api_client::search_cache::start(
+            subspace_api_client::search_cache::Source::Decisions,
+            cx,
+        );
+    }
+
+    fn stop_background(cx: &mut App) {
+        subspace_api_client::search_cache::stop(
+            subspace_api_client::search_cache::Source::Decisions,
+            cx,
+        );
     }
 
     fn contracts() -> BoardContracts {

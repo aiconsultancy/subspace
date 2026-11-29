@@ -220,3 +220,53 @@ fn invalidation_rejects_pending_query_and_open_completions(cx: &mut TestAppConte
     assert_eq!(*opened.borrow(), 0);
     view.read_with(cx, |view, _| assert!(view.response.is_none()));
 }
+
+#[gpui_kit::test]
+fn a_cache_write_refreshes_the_submitted_query_and_keeps_its_selected_target(
+    cx: &mut TestAppContext,
+) {
+    use crate::full_text::Target;
+
+    let root = tempfile::tempdir().unwrap();
+    let (service, scope) = populated(root.path());
+    let (view, cx) = open(cx, service.clone());
+    search(&view, cx);
+    cx.update(|_, cx| view.update(cx, |view, _| view.selected = Some(0)));
+
+    let target = Target {
+        scope: scope.clone(),
+        id: "test-only-message".into(),
+    };
+    let mut revised = service.read(&target).unwrap().unwrap();
+    revised.title = "Updated deployment".into();
+    service.upsert(&scope, &[revised]).unwrap();
+
+    cx.executor().advance_clock(Duration::from_secs(4));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.selected, Some(0));
+        assert_eq!(
+            view.response.as_ref().unwrap().hits[0].document.title,
+            "Updated deployment"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_source_first_binding_fills_the_submitted_query(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (service, scope) = populated(root.path());
+    service.begin_transition("irc").unwrap();
+    let (view, cx) = open(cx, service.clone());
+    search(&view, cx);
+    view.read_with(cx, |view, _| {
+        assert!(view.response.as_ref().unwrap().hits.is_empty())
+    });
+
+    service.activate(&scope).unwrap();
+    cx.executor().advance_clock(Duration::from_secs(4));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.response.as_ref().unwrap().hits.len(), 1)
+    });
+}

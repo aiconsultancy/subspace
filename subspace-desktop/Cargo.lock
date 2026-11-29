@@ -10268,8 +10268,10 @@ version = "0.13.0"
 dependencies = [
  "chrono",
  "gpui-kit",
+ "serde",
  "serde_json",
  "subspace-framework",
+ "tempfile",
 ]
 
 [[package]]

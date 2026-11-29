@@ -52,7 +52,7 @@ impl Reranker for LocalReranker {
             message: if installed {
                 "Installed locally; checksum validation and CPU initialization occur on first rerank."
             } else {
-                "Model missing. Explicit installation downloads 92 MB of public assets; searches remain local."
+                "Model missing. Setup downloads 92 MB of public assets; searches remain local."
             }.into(),
         }
     }

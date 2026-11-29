@@ -38,6 +38,10 @@ pub(crate) fn render(
         PageState::Gone => vec![notice(tokens, "decisions-page-gone", GONE)],
         PageState::Failed(failure) => vec![failed(*failure, tokens, cx)],
         PageState::Loaded(detail) => loaded(board, detail, tokens, cx),
+        PageState::Retained(retained) => retained.current().map_or_else(
+            || vec![loading(tokens)],
+            |detail| loaded(board, detail, tokens, cx),
+        ),
     };
     v_flex()
         .id("decisions-page")

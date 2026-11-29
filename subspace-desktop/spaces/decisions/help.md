@@ -13,6 +13,12 @@ shows them all and lets you propose and review decisions.
 Choose **Decisions** in the Space switcher. Open **Help** in **Commands**, or
 press `?` while the Space has focus.
 
+The Decisions toolbar searches the API. App-wide **Search** also finds
+previously fetched decision titles, tags and text in the local cache. Choose
+**Search → Sources & model** to turn off or clear that source. The running app
+exposes the signed-in account's decision reads through `decisions_read` in chat
+and HTTP MCP.
+
 ## Before you start
 
 Sign in under **Settings > Account**. Decisions uses the same account as
@@ -198,11 +204,9 @@ the view, maker, project, tag or search to reach them. A decision shows at
 most the first fifty linked issues the API returns, with the number of the
 others.
 
-Decision content stays in memory. The Space has no agent tools, chat
-context, full-text index, notifications or background updates, and it keeps
-nothing on disk except the navigator choices and dock switches. Switching
-account or organisation, or signing out, drops what was read for the
-previous account without a reload.
+App-wide Search can index fetched decisions locally. Switching account or
+organisation, or signing out, hides the previous account’s decisions. The
+`decisions_read` MCP tool uses the signed-in desktop account.
 
 The offline fixture (`scripts/subspace_api_test_server.py`) serves three
 fictional decisions for local work.

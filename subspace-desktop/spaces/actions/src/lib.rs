@@ -1,5 +1,6 @@
 //! Default-on GitHub Actions dashboard. All service work runs off the UI thread.
 
+mod agent_tools;
 mod dashboard;
 mod dialogs;
 mod docks;
@@ -19,6 +20,7 @@ mod open;
 mod panel;
 mod poll;
 mod rows;
+mod search_cache;
 #[cfg(test)]
 mod test_support;
 mod toolbar;
@@ -35,7 +37,7 @@ use gpui_kit::{Context, Entity, FocusHandle, Pixels, Task, WeakEntity};
 use subspace_framework::client_github::Client;
 use subspace_framework::core::task_state::PollBackoff;
 use subspace_framework::dashboard::list::{GroupNote, ListState, LoadStatus};
-use subspace_framework::dashboard::{ItemSearch, SearchDoc, Tokens, prefs};
+use subspace_framework::dashboard::{DashboardEvent, ItemSearch, SearchDoc, Toast, Tokens, prefs};
 
 use index::RecordIndex;
 use model::{Filters, Record, Snapshot, View};
@@ -46,7 +48,9 @@ pub struct Actions {
     repos: Vec<String>,
     accounts: Vec<String>,
     login: Option<String>,
+    preferred_account: Option<String>,
     generation: u64,
+    search_pending: Option<search_cache::PendingHit>,
     data: HashMap<String, Snapshot>,
     list: ListState,
     /// The quiet line under each group with no rows, decided in `rebuild`.
@@ -91,6 +95,8 @@ pub struct Actions {
     menu_anchors: subspace_framework::dashboard::menu::MenuAnchors,
     /// Follows the favourite repositories in the running config.
     _config: gpui_kit::Subscription,
+    _sign_in: Option<gpui_kit::Subscription>,
+    _prefs: gpui_kit::Subscription,
 }
 
 impl Actions {
@@ -205,6 +211,7 @@ impl Actions {
 
     fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.filter_popup = None;
+        self.search_pending = None;
         self.view = view;
         // Choosing a view shows it; an opened item keeps its tab.
         if let Some(open) = &mut self.open {
@@ -233,21 +240,53 @@ impl Actions {
         })
     }
 
+    fn follow_account(&mut self, cx: &mut Context<Self>) {
+        let preferred = load::saved_account(cx);
+        if preferred != self.preferred_account {
+            self.preferred_account = preferred;
+            self.credentials_changed(cx);
+        }
+    }
+
+    fn credentials_changed(&mut self, cx: &mut Context<Self>) {
+        if self.pending.take().is_some_and(|pending| pending.busy) {
+            cx.emit(DashboardEvent::Toast(Toast::info(
+                "The GitHub account changed. Check GitHub for the previous request’s status.",
+            )));
+        }
+        self.retire_account();
+        self.login = None;
+        self.data.clear();
+        if self.visible {
+            self.refresh_all(cx);
+        } else {
+            self.rebuild(cx);
+        }
+    }
+
     fn switch_account(&mut self, login: String, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
+        self.retire_account();
+        search_cache::select_account(Some(login.clone()), &self.repos);
+        self.login = Some(login.clone());
+        self.preferred_account = Some(login.clone());
+        prefs::set(cx, "actions.account", login);
+        self.graph = panel::new_graph(cx);
+        self.rebuild(cx);
+        self.load_all(cx);
+    }
+    fn retire_account(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.search_pending = None;
         self.fetch = Fetch::Idle;
+        self.loaded_at = None;
+        self.last_full_load_started_at = None;
         self.queued_repos.clear();
         self.detail = Default::default();
         self.open = None;
         // The old account's read still ends, but its answer is dropped.
         self.reading = None;
-        self.login = Some(login.clone());
-        prefs::set(cx, "actions.account", login);
-        self.graph = panel::new_graph(cx);
-        self.rebuild(cx);
-        self.load_all(cx);
     }
 }

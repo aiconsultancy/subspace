@@ -61,11 +61,10 @@ indexed. Remote edits and access changes cannot be detected while offline.
 ## Local reranking
 
 BM25 works without a model, network connection or Copilot sign-in. On macOS and
-Linux, Subspace also offers an explicit model installation action for local ONNX
-reranking. Windows uses BM25 only in this prototype to preserve its static C
-runtime and existing package format. Installation downloads pinned public assets.
-It does not upload queries or indexed content. Search never downloads a model
-automatically.
+Linux, Subspace provisions its missing ONNX model in the background on desktop
+startup. Windows uses BM25 to preserve its static C runtime and package format.
+Setup downloads pinned public assets. Queries and indexed content stay on the
+device. Headless tools open the available model without downloading it.
 
 The model is `cross-encoder/ms-marco-MiniLM-L6-v2`, licensed under Apache-2.0,
 at revision `233902d25c440f23af6f7d6e94d2946bac0bee0a`. Its six assets total

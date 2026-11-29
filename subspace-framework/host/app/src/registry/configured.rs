@@ -108,6 +108,7 @@ fn install_sets(config: Config, sets: RegistrationSets, cx: &mut App) -> Result<
     let config = Arc::new(config);
     let environment = tool_environment(config.clone(), cx.global::<Services>());
     let tools = super::tool_catalog(&sets.active, &environment)?;
+    crate::search_runtime::set_active(environment.search.as_ref(), &sets.active)?;
     let services = cx.global_mut::<Services>();
     services.config = config.clone();
     services.tools = tools;

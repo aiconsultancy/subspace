@@ -607,23 +607,26 @@ mod tests {
         assert_eq!(retained, expected.into_iter().collect::<Vec<_>>());
     }
 
-    /// Issue content stays in memory: no agent
-    /// tools, search indexing, notifications or background reads.
     #[test]
-    fn the_issues_board_keeps_issue_content_out_of_tools_search_and_alerts() {
-        let issues = all_board_registrations()
-            .into_iter()
-            .find(|board| board.id == "issues")
-            .unwrap();
-        let environment = subspace_framework::agent_tools::test_support::app_environment(
-            subspace_framework::core::config::Config::default(),
-        );
-        assert!((issues.tools)(&environment).is_empty());
-        assert!(!issues.searchable);
-        assert!(!issues.settings.notifications);
-        assert!(!issues.settings.background_updates);
-        assert!(issues.settings_editor.is_some());
-        assert_eq!(issues.icon, Some("icons/issues.svg"));
+    fn tracker_spaces_offer_local_search_and_read_tools_in_the_app() {
+        use subspace_framework::agent_tools::{Access, test_support};
+        use subspace_framework::core::config::Config;
+        let app = test_support::app_environment(Config::default());
+        let headless = test_support::environment(Config::default());
+        for id in ["issues", "decisions", "projects"] {
+            let board = all_board_registrations()
+                .into_iter()
+                .find(|board| board.id == id)
+                .unwrap();
+            let tools = (board.tools)(&app);
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0].spec().name, format!("{id}_read"));
+            assert_eq!(tools[0].spec().access, Access::Read);
+            assert!((board.tools)(&headless).is_empty());
+            assert!(board.searchable);
+            assert!(board.settings.store_by_default);
+            assert!(!board.settings.notifications);
+        }
     }
 
     /// The shell refuses a descriptor board without a registration, and a

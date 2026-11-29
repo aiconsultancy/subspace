@@ -5,6 +5,7 @@ use crate::model::{
     self, Comment, IssueDetail, IssueGroups, IssueListItem, Me, Page, Project, Relation,
     WorkflowState,
 };
+use crate::search_cache::{self, Cache, Restored, Source};
 use crate::{
     Backend, Client, DecisionQuery, Error, IssueQuery, ListQuery, PageRequest, backend, nett, query,
 };
@@ -105,7 +106,12 @@ impl Client {
     }
 
     pub fn issue_groups(&self, query: &ListQuery) -> Result<IssueGroups, Error> {
-        self.get(&["issues", "groups"], &query.grouped_parameters()?)
+        let cache = Cache::for_client(self, Source::Issues);
+        let groups: IssueGroups = self.get(&["issues", "groups"], &query.grouped_parameters()?)?;
+        if let Some(cache) = cache {
+            publish_issues(&cache, groups.groups.iter().flat_map(|group| &group.items));
+        }
+        Ok(groups)
     }
 
     pub(crate) fn count_groups(
@@ -121,15 +127,46 @@ impl Client {
         group: &model::IssueGroup,
         cursor: Option<&str>,
     ) -> Result<Page<IssueListItem>, Error> {
-        self.get(&["issues"], &query.continuation_parameters(group, cursor)?)
+        let cache = Cache::for_client(self, Source::Issues);
+        let page: Page<IssueListItem> =
+            self.get(&["issues"], &query.continuation_parameters(group, cursor)?)?;
+        if let Some(cache) = cache {
+            publish_issues(&cache, &page.items);
+        }
+        Ok(page)
     }
 
     pub fn issues(&self, query: &IssueQuery) -> Result<Page<IssueListItem>, Error> {
-        self.get(&["issues"], &query.parameters()?)
+        let cache = Cache::for_client(self, Source::Issues);
+        let page: Page<IssueListItem> = self.get(&["issues"], &query.parameters()?)?;
+        if let Some(cache) = cache {
+            publish_issues(&cache, &page.items);
+        }
+        Ok(page)
     }
 
     pub fn issue(&self, reference: &str) -> Result<IssueDetail, Error> {
-        self.get(&["issues", reference], &[])
+        let cache = Cache::for_client(self, Source::Issues);
+        let result: Result<IssueDetail, Error> = self.get(&["issues", reference], &[]);
+        if let Some(cache) = cache {
+            match &result {
+                Ok(detail) => {
+                    if let Some(children) = &detail.children {
+                        publish_issues(&cache, &children.items);
+                    }
+                    cache.publish([(
+                        search_cache::issue(&detail.fields, detail.description.as_deref()),
+                        Some(detail),
+                    )]);
+                }
+                Err(error) => cache.remove_missing(&reference.to_ascii_uppercase(), error),
+            }
+        }
+        result
+    }
+
+    pub fn cached_issue(&self, reference: &str) -> Option<Restored<IssueDetail>> {
+        Cache::for_client(self, Source::Issues)?.read(&reference.to_ascii_uppercase())
     }
 
     pub fn decisions(
@@ -137,10 +174,21 @@ impl Client {
         query: &DecisionQuery,
         page: &PageRequest,
     ) -> Result<Page<model::DecisionListItem>, Error> {
-        if self.backend == Backend::Nett {
-            return self.nett_decisions(query, page);
+        let cache = Cache::for_client(self, Source::Decisions);
+        let page: Page<model::DecisionListItem> = if self.backend == Backend::Nett {
+            self.nett_decisions(query, page)?
+        } else {
+            self.get(&["decisions"], &query.parameters(page)?)?
+        };
+        if let Some(cache) = cache {
+            cache.publish(page.items.iter().map(|item| {
+                (
+                    search_cache::decision(item, None),
+                    None::<&model::DecisionDetail>,
+                )
+            }));
         }
-        self.get(&["decisions"], &query.parameters(page)?)
+        Ok(page)
     }
 
     /// Observes whether the connected Subspace API returns decision identifiers.
@@ -163,10 +211,26 @@ impl Client {
     }
 
     pub fn decision(&self, id: &str) -> Result<model::DecisionDetail, Error> {
-        if self.backend == Backend::Nett {
-            return self.nett_decision(id);
+        let cache = Cache::for_client(self, Source::Decisions);
+        let result = if self.backend == Backend::Nett {
+            self.nett_decision(id)
+        } else {
+            self.get(&["decisions", id], &[])
+        };
+        if let Some(cache) = cache {
+            match &result {
+                Ok(detail) => cache.publish([(
+                    search_cache::decision(&detail.item, Some(detail)),
+                    Some(detail),
+                )]),
+                Err(error) => cache.remove_missing(id, error),
+            }
         }
-        self.get(&["decisions", id], &[])
+        result
+    }
+
+    pub fn cached_decision(&self, id: &str) -> Option<Restored<model::DecisionDetail>> {
+        Cache::for_client(self, Source::Decisions)?.read(id)
     }
 
     pub fn decision_revisions(
@@ -235,4 +299,13 @@ impl crate::reference::IssueResolver for Client {
     fn resolve(&self, reference: &str) -> Result<IssueDetail, Error> {
         self.issue(reference)
     }
+}
+
+fn publish_issues<'a>(cache: &Cache, items: impl IntoIterator<Item = &'a IssueListItem>) {
+    cache.publish(items.into_iter().map(|item| {
+        (
+            search_cache::issue(&item.fields, None),
+            None::<&IssueDetail>,
+        )
+    }));
 }

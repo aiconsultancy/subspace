@@ -36,6 +36,7 @@ pub struct SearchView {
     all: bool,
     rerank: bool,
     response: Option<SearchResponse>,
+    result_stamp: Option<u64>,
     selected: Option<usize>,
     scroll: ScrollHandle,
     sources: Vec<SourceStatus>,
@@ -90,6 +91,7 @@ impl SearchView {
             all: false,
             rerank: false,
             response: None,
+            result_stamp: None,
             selected: None,
             scroll: ScrollHandle::new(),
             sources: Vec::new(),
@@ -127,6 +129,7 @@ impl SearchView {
     fn invalidate(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         self.response = None;
+        self.result_stamp = None;
         self.selected = None;
         self.loading = false;
         self.error = None;

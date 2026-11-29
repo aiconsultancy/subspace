@@ -98,11 +98,12 @@ pub(crate) fn related(
         crate::service::store(stores, board)?;
     }
     let mut items = Vec::new();
-    for (board, store) in stores
-        .iter()
-        .filter(|(board, _)| query.boards.is_empty() || query.boards.contains(board))
-    {
-        let shown = |item: &RelatedItem| !crate::hidden::hides(rules, board, &item.hit.document);
+    for (_, store) in stores.iter().filter(|(board, _)| {
+        rules.includes(board) && (query.boards.is_empty() || query.boards.contains(board))
+    }) {
+        let shown = |item: &RelatedItem| {
+            !crate::hidden::hides(rules, &item.hit.target.scope, &item.hit.document)
+        };
         items.extend(board_related(store, &shown, reference, query)?);
     }
     items.truncate(query.limit);

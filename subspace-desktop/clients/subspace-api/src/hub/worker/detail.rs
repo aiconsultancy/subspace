@@ -8,6 +8,7 @@ use crate::{Error, IssueQuery, PageRequest, hub::IssueStatus};
 use std::time::Instant;
 
 pub(super) fn load(shared: &Shared, job: &Job, identifier: &str) {
+    restore(shared, job, identifier);
     let sent = Instant::now();
     let result = shared.client.issue(identifier);
     // A NETT token refused before it expires is renewed, and the issue
@@ -23,6 +24,23 @@ pub(super) fn load(shared: &Shared, job: &Job, identifier: &str) {
     publish(shared, job, identifier, result);
 }
 
+/// Publish a fenced detail promptly while the existing worker revalidates
+/// it via the API. No timeline or write basis is loaded from the cache.
+fn restore(shared: &Shared, job: &Job, identifier: &str) {
+    let Some(retained) = shared.client.cached_issue(identifier) else {
+        return;
+    };
+    let mut state = lock(&shared.state);
+    if job.current(&state)
+        && let Some(issue) = state.snapshot.issue.as_mut()
+        && issue.detail.is_none()
+        && retained.current().is_some()
+    {
+        issue.retained = Some(retained);
+        state.changed();
+    }
+}
+
 fn publish(
     shared: &Shared,
     job: &Job,
@@ -34,6 +52,7 @@ fn publish(
         return;
     }
     if let Some(issue) = state.snapshot.issue.as_mut() {
+        issue.retained = None;
         match result {
             Ok(detail) => loaded(issue, detail),
             Err(error) => {
@@ -56,6 +75,14 @@ fn publish(
             }
         }
     }
+    follow_loaded(shared, &mut state, identifier);
+    if state.live_reads.issue_after_load.take() == Some((job.generation, job.issue_revision)) {
+        crate::hub::live::reread_issue(shared, &mut state);
+    }
+    state.changed();
+}
+
+fn follow_loaded(shared: &Shared, state: &mut crate::hub::state::State, identifier: &str) {
     if state
         .snapshot
         .issue
@@ -64,9 +91,9 @@ fn publish(
     {
         // Uploads kept for this issue when it closed show again now that
         // its ID is known, however it was opened.
-        shared.follow_uploads(&mut state);
+        shared.follow_uploads(state);
         shared.enqueue(
-            &mut state,
+            state,
             super::Task::PullRequests(
                 identifier.into(),
                 PageRequest {
@@ -78,15 +105,11 @@ fn publish(
             ),
             crate::hub::ReadPriority::Visible,
         );
-        milestone::queue(shared, &mut state);
-        crate::hub::todos::queue(shared, &mut state);
-        crate::hub::decisions::resume(shared, &mut state);
-        crate::hub::decision::resume_pending(shared, &mut state);
+        milestone::queue(shared, state);
+        crate::hub::todos::queue(shared, state);
+        crate::hub::decisions::resume(shared, state);
+        crate::hub::decision::resume_pending(shared, state);
     }
-    if state.live_reads.issue_after_load.take() == Some((job.generation, job.issue_revision)) {
-        crate::hub::live::reread_issue(shared, &mut state);
-    }
-    state.changed();
 }
 
 fn loaded(issue: &mut crate::hub::IssueSnapshot, detail: crate::model::IssueDetail) {
