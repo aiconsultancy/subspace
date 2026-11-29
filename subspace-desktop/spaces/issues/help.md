@@ -27,6 +27,12 @@ Select text, then right-click for **Copy**, **Select all** for that block and
 text to local Chat requires choosing the menu action. The issue key retains
 its **Copy issue number** menu.
 
+The Issues toolbar searches the API. App-wide **Search** also finds previously
+fetched issue titles, summaries and open issue descriptions in the local cache.
+Choose **Search → Sources & model** to turn off or clear that source. The
+running app exposes the signed-in account's issue reads through `issues_read`
+in chat and HTTP MCP.
+
 ## Before you start
 
 Sign in under **Settings > Account**. Subspace API uses that account; you do

@@ -10,23 +10,24 @@ use std::time::Instant;
 use gpui_kit::{App, AppContext as _, Context};
 use subspace_framework::client_github::lifecycle::REFRESH_INTERVAL;
 use subspace_framework::core::credentials::GITHUB_ACCOUNT_KEY;
-use subspace_framework::dashboard::{Dashboard as _, prefs, refresh};
+use subspace_framework::dashboard::{Dashboard as _, full_text_service, prefs, refresh};
 
 use crate::{
     Actions,
     fetch::Fetch,
     model::{Record, Snapshot},
+    search_cache::{self, Store},
 };
 
 pub(crate) struct RepoResult {
-    repo: String,
-    runs: Result<Vec<Record>, String>,
-    deployments: Result<Vec<Record>, String>,
-    releases: Result<Vec<Record>, String>,
+    pub(crate) repo: String,
+    pub(crate) runs: Result<Vec<Record>, String>,
+    pub(crate) deployments: Result<Vec<Record>, String>,
+    pub(crate) releases: Result<Vec<Record>, String>,
 }
 
 /// The account picked on this board, else the shared GitHub account.
-fn saved_account(cx: &App) -> Option<String> {
+pub(crate) fn saved_account(cx: &App) -> Option<String> {
     prefs::get(cx, "actions.account").or_else(|| prefs::get(cx, GITHUB_ACCOUNT_KEY))
 }
 
@@ -86,6 +87,8 @@ impl Actions {
             return;
         }
         self.repos = repos;
+        search_cache::reset(&self.repos);
+        self.search_pending = None;
         self.loaded_at = None;
         self.last_full_load_started_at = None;
         self.queued_repos.retain(|repo| self.repos.contains(repo));
@@ -130,12 +133,36 @@ impl Actions {
         self.queued_repos.retain(|repo| !repos.contains(repo));
         let pending = repos.clone();
         let generation = self.generation;
+        let cache_turn = search_cache::turn(&self.repos);
+        let cache = full_text_service(cx);
+        let cache_client = client.clone();
+        let cache_login = login.clone();
         let task = cx.spawn(async move |this, cx| {
+            let cache = cx
+                .background_spawn(async move {
+                    Store::bind(cache, &cache_client, &cache_login, cache_turn)
+                })
+                .await
+                .map(std::sync::Arc::new);
             for repo in &repos {
                 let repo = repo.clone();
-                let (client, login) = (client.clone(), login.clone());
+                if let Some(cache) = cache.clone() {
+                    let id = repo.clone();
+                    if let Some(retained) =
+                        cx.background_spawn(async move { cache.read(&id) }).await
+                    {
+                        _ = this.update(cx, |this, cx| this.restore_repo(generation, retained, cx));
+                    }
+                }
+                let (client, login, cache) = (client.clone(), login.clone(), cache.clone());
                 let result = cx
-                    .background_spawn(async move { fetch::repository(&client, &login, &repo) })
+                    .background_spawn(async move {
+                        let result = fetch::repository(&client, &login, &repo);
+                        if let Some(cache) = cache {
+                            cache.publish(&result);
+                        }
+                        result
+                    })
                     .await;
                 if this
                     .update(cx, |this, cx| this.apply_repo(generation, result, cx))
@@ -153,6 +180,25 @@ impl Actions {
         true
     }
 
+    fn restore_repo(&mut self, generation: u64, result: RepoResult, cx: &mut Context<Self>) {
+        let snapshot = self
+            .login
+            .as_ref()
+            .and_then(|login| self.data.get(&login.to_lowercase()));
+        let has_live = snapshot.is_some_and(|snapshot| {
+            let prefix = format!("{}: ", result.repo);
+            snapshot
+                .loaded
+                .iter()
+                .any(|source| source.starts_with(&prefix))
+        });
+        if generation == self.generation && self.repos.contains(&result.repo) && !has_live {
+            self.merge_results(vec![result]);
+            self.rebuild(cx);
+            search_cache::reveal(self, cx);
+        }
+    }
+
     /// One repository of a running full load arrived: show it now.
     pub(crate) fn apply_repo(
         &mut self,
@@ -166,6 +212,7 @@ impl Actions {
         self.fetch.delivered(&result.repo);
         self.merge_results(vec![result]);
         self.rebuild(cx);
+        search_cache::reveal(self, cx);
     }
 
     /// A repository load ended, with any results not yet applied.

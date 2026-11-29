@@ -2,6 +2,7 @@
 //! These projects are separate from the issue teams returned by NETT's issue client.
 
 mod payloads;
+mod retained;
 
 use std::collections::HashSet;
 
@@ -19,7 +20,7 @@ use crate::{
 
 const PAGE_SIZE: u32 = 50;
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanningProject {
     pub id: String,
@@ -56,7 +57,7 @@ pub struct ProjectFields {
     pub target_date: Option<Option<String>>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 pub struct ProjectInitiative {
     pub name: String,
 }
@@ -68,7 +69,7 @@ pub struct ProjectUpdate {
     pub created_at: String,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Milestone {
     pub id: String,
@@ -81,7 +82,7 @@ pub struct Milestone {
     pub version: u32,
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum MilestoneStatus {
     Unstarted,
@@ -90,7 +91,7 @@ pub enum MilestoneStatus {
     Done,
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum CompletionSource {
     Manual,
@@ -98,7 +99,7 @@ pub enum CompletionSource {
     ManualAndIssues,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 pub struct IssueProgress {
     pub done: u32,
     pub total: u32,
@@ -145,19 +146,6 @@ pub enum PlanningWriteError {
 
 // qual:allow(coupling, oi) reason: "The planning routes share the client’s existing account lease, pagination and HTTP transport."
 impl Client {
-    pub fn planning_projects(&self) -> Result<Vec<PlanningProject>, Error> {
-        self.planning_pages(&["projects"], &[("includeArchived".into(), "true".into())])
-    }
-
-    pub fn planning_project(&self, id: &str) -> Result<PlanningProject, Error> {
-        self.current()?;
-        self.get(&["projects", id], &[])
-    }
-
-    pub fn project_milestones(&self, id: &str) -> Result<Vec<Milestone>, Error> {
-        self.planning_pages(&["projects", id, "milestones"], &[])
-    }
-
     pub fn milestone_issues(&self, id: &str) -> Result<Vec<IssueListItem>, Error> {
         transport::validate_segments(std::iter::once(id))?;
         let mut rows = self.planning_pages(&["issues"], &milestone_issue_query(id))?;

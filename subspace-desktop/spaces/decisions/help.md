@@ -13,6 +13,12 @@ shows them all and lets you propose and review decisions.
 Choose **Decisions** in the Space switcher. Open **Help** in **Commands**, or
 press `?` while the Space has focus.
 
+The Decisions toolbar searches the API. App-wide **Search** also finds
+previously fetched decision titles, tags and text in the local cache. Choose
+**Search → Sources & model** to turn off or clear that source. The running app
+exposes the signed-in account's decision reads through `decisions_read` in chat
+and HTTP MCP.
+
 ## Before you start
 
 Sign in under **Settings > Account**. Decisions uses the same account as

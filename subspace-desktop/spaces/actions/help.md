@@ -384,11 +384,19 @@ is open.
 
 The board cannot merge, delete, edit workflow files or create releases.
 
+### App-wide Search
+
+Previously fetched workflow runs, deployments and releases are available in
+the local cache for the selected GitHub account and configured repositories.
+Use **Search → Sources & model** to manage this source. Job logs are read from
+GitHub when opened in Actions.
+
 ### Agent tools
 
-The Actions board registers no agent tools. Copilot chat and the MCP server
-cannot read or change Actions data through this board. You can add a selected
-row to chat with **Add to chat**.
+`actions_read` lets chat and MCP list runs, jobs, deployments and releases
+or read an individual workflow run in a configured repository. It uses the
+GitHub work identity. Use the Actions Space to change workflows, open job logs
+or add a selected row to chat.
 
 ## Keyboard shortcuts
 

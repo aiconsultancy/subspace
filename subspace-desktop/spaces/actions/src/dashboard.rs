@@ -26,7 +26,7 @@ impl Focusable for Actions {
 impl Dashboard for Actions {
     const ID: &'static str = "actions";
     const TITLE: &'static str = "Actions";
-    const SEARCHABLE: bool = false;
+    const SEARCHABLE: bool = true;
     const ICON: Option<&'static str> = Some("icons/workflow-16.svg");
     const ARTWORK: subspace_framework::dashboard::BoardArtwork =
         subspace_framework::dashboard::BoardArtwork::new(&[(
@@ -43,10 +43,36 @@ impl Dashboard for Actions {
             include_bytes!("../help-assets/flow.webp"),
         )];
 
+    fn agent_tools(
+        environment: &subspace_framework::agent_tools::ToolEnvironment,
+    ) -> Vec<Arc<dyn subspace_framework::agent_tools::AgentTool>> {
+        crate::search_cache::register(environment);
+        crate::agent_tools::tools(environment)
+    }
+
+    fn open_indexed_result_fenced(
+        &mut self,
+        hit: &subspace_framework::dashboard::full_text::Hit,
+        permit: subspace_framework::dashboard::full_text::ReadPermit,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::search_cache::open(self, hit, permit, cx);
+    }
+
+    fn start_background(cx: &mut App) {
+        crate::search_cache::start(cx);
+    }
+
+    fn stop_background(cx: &mut App) {
+        crate::search_cache::stop(cx);
+    }
+
     fn settings() -> subspace_framework::dashboard::settings::BoardSettings {
         subspace_framework::dashboard::settings::BoardSettings {
             description: "Shows GitHub Actions workflows, runs, deployments and releases for configured repositories. You can inspect jobs and trigger, rerun or cancel workflows. This experimental board is disabled by default, and changes require confirmation.",
             background_updates: true,
+            store_by_default: true,
             ..Default::default()
         }
     }
@@ -78,6 +104,7 @@ impl Dashboard for Actions {
             accounts: Vec::new(),
             login: None,
             generation: 0,
+            search_pending: None,
             data: HashMap::new(),
             list: ListState::default(),
             notes: HashMap::new(),
@@ -106,6 +133,9 @@ impl Dashboard for Actions {
             pending: None,
             menu: None,
             menu_anchors: Default::default(),
+            _sign_in: subspace_framework::dashboard::github_sign_in::shared(cx).map(|sign_in| {
+                cx.subscribe(&sign_in, |this, _, _, cx| this.credentials_changed(cx))
+            }),
             _config: cx
                 .observe_global::<subspace_framework::dashboard::Services>(Self::follow_repos),
         }

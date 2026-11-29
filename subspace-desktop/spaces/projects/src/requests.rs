@@ -19,8 +19,25 @@ impl Projects {
         }
         self.initiatives.update(cx, Catalog::refresh);
         let account = self.account;
+        let cached = cx.background_spawn(async {
+            Client::new()
+                .map(|client| client.cached_projects())
+                .unwrap_or_default()
+        });
         let read = cx.background_spawn(async { Client::new()?.planning_projects() });
         self.directory_task = Some(cx.spawn(async move |this, cx| {
+            let retained = cached.await;
+            if !retained.is_empty() {
+                _ = this.update(cx, |this, cx| {
+                    if signed_in_generation() == account
+                        && this.projects.as_ref().is_ok_and(Vec::is_empty)
+                    {
+                        this.retained_directory = retained;
+                        this.reconcile_selection(cx);
+                        cx.notify();
+                    }
+                });
+            }
             let result = read.await;
             _ = this.update(cx, |this, cx| {
                 if signed_in_generation() == account {
@@ -37,6 +54,7 @@ impl Projects {
         cx: &mut Context<Self>,
     ) {
         self.directory_task = None;
+        self.retained_directory.clear();
         if matches!(result, Err(Error::Network)) && self.projects.is_ok() {
             cx.notify();
             return;
@@ -59,8 +77,32 @@ impl Projects {
             return;
         };
         let account = self.account;
+        self.retained = None;
+        let cached_id = id.clone();
+        let cached = cx.background_spawn(async move {
+            let client = Client::new().ok()?;
+            let project = client.cached_project(&cached_id)?;
+            let milestones = client
+                .cached_milestones(&cached_id)
+                .iter()
+                .filter_map(|row| row.current().cloned())
+                .collect();
+            Some(project.map(|project| Record {
+                project,
+                milestones: Ok(milestones),
+                update: Ok(None),
+            }))
+        });
         let read = cx.background_spawn(async move { read_project(&id) });
         self.record_task = Some(cx.spawn(async move |this, cx| {
+            if let Some(cached) = cached.await {
+                _ = this.update(cx, |this, cx| {
+                    if signed_in_generation() == account && this.record.is_none() {
+                        this.retained = Some(cached);
+                        cx.notify();
+                    }
+                });
+            }
             let result = read.await;
             _ = this.update(cx, |this, cx| {
                 if signed_in_generation() != account {
@@ -73,6 +115,7 @@ impl Projects {
 
     fn apply_record(&mut self, result: Result<Record, Error>, cx: &mut Context<Self>) {
         self.record_task = None;
+        self.retained = None;
         if matches!(result, Err(Error::Network)) && self.record.as_ref().is_some_and(Result::is_ok)
         {
             cx.notify();

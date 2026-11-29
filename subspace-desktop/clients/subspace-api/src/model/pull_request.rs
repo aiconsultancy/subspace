@@ -1,7 +1,7 @@
 //! Linked pull requests. Issue associations are served separately from issue detail.
 use serde::Deserialize;
 
-#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PullRequestSummary {

@@ -78,7 +78,7 @@ complete_bash() {
 }
 
 mkdir -p "$XDG_CONFIG_HOME/subspace"
-printf '%s\n' '{"repos":["fixture/example"],"boards":{"irc":true,"github-copilot-agents":true}}' >"$XDG_CONFIG_HOME/subspace/config.json"
+printf '%s\n' '{"repos":["fixture/example"],"boards":{"irc":true,"actions":true,"github-copilot-agents":true}}' >"$XDG_CONFIG_HOME/subspace/config.json"
 
 binary="$target/debug/subspace"
 test -x "$binary"
@@ -93,15 +93,20 @@ boards="$(jq -c .boards "$fixture/output")"
 # Neither unreleased Space (Space Lab, the Component gallery) is in the
 # default build.
 expected_boards='["irc","issues","github","projects","decisions","actions"]'
+invoke --about
+built_for="$(sed -n 's/^Rust target: //p' "$fixture/output")"
+case "$built_for" in
+    *-apple-darwin | *-windows-*)
+        expected_boards="$(jq -c '.[:-1] + ["agentsview", .[-1]]' <<<"$expected_boards")"
+        ;;
+esac
 if [[ "${SUBSPACE_FIXTURE_COPILOT:-0}" == 1 ]]; then
     expected_boards="$(jq -c '.[:3] + ["github-copilot-agents"] + .[3:]' <<<"$expected_boards")"
 fi
 if [[ "${SUBSPACE_FIXTURE_SPACE_LAB:-0}" == 1 ]]; then
     # Space Lab is built only for macOS ARM64. Name a wrong target here, not
     # as a missing board in the list below.
-    invoke --about
-    if ! grep -Fxq 'Rust target: aarch64-apple-darwin' "$fixture/output"; then
-        built_for="$(sed -n 's/^Rust target: //p' "$fixture/output")"
+    if [[ "$built_for" != "aarch64-apple-darwin" ]]; then
         echo "SUBSPACE_FIXTURE_SPACE_LAB=1 needs a macOS ARM64 build (aarch64-apple-darwin), not ${built_for:-an unknown target}" >&2
         exit 2
     fi
@@ -178,6 +183,18 @@ grep -Fq -- --invalid-flag "$fixture/error"
 transcript cli-invalid 'subspace github scope --invalid-flag' 2
 reject_code 2 github unknown-command
 grep -Fq unknown-command "$fixture/error"
+invoke actions --help
+cp "$fixture/output" "$fixture/actions-help"
+for command in deployments jobs releases run runs; do
+    grep -wq "$command" "$fixture/actions-help"
+    invoke actions "$command" --help
+done
+reject_code 1 actions runs --repo fixture/unconfigured --json
+grep -Fq 'Repository is not configured' "$fixture/error"
+# Tracker tools use the running app's native account.
+reject_code 2 issues search
+reject_code 2 decisions search
+reject_code 2 projects milestones
 # The IRC tools act on the running app's live connections; headless commands
 # have none, and the board's guide stays available.
 reject_code 2 irc networks

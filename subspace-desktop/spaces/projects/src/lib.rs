@@ -5,6 +5,8 @@ mod initiative;
 mod milestone_page;
 mod project_editor;
 mod requests;
+mod search;
+mod state;
 mod view;
 
 use std::time::Duration;
@@ -17,10 +19,12 @@ use subspace_api_client::initiatives::Catalog;
 use subspace_api_client::projects::{
     Milestone, MilestoneChange, MilestoneFields, PlanningProject, ProjectFields, ProjectUpdate,
 };
+use subspace_api_client::search_cache::Restored;
 use subspace_api_client::{Error, signed_in_generation};
 use subspace_framework::dashboard::{
     Dashboard, DashboardEvent, Modal, ReturnLocation,
     contracts::BoardContracts,
+    full_text::{Hit, ReadPermit},
     menu::{Menu, MenuAnchors},
     overflow_toolbar::OverflowToolbar,
     prefs,
@@ -65,9 +69,12 @@ pub struct Projects {
     /// The toolbar's trailing actions, which overflow into a menu too.
     trailing: Option<Entity<OverflowToolbar>>,
     projects: Result<Vec<PlanningProject>, Error>,
+    retained_directory: Vec<Restored<PlanningProject>>,
     selected: Option<String>,
     inspector_open: bool,
     record: Option<Result<Record, Error>>,
+    retained: Option<Restored<Record>>,
+    search_destination: Option<search::Destination>,
     tab: Tab,
     milestone_pages: milestone_page::Pages,
     editor: Option<editor::Editor>,
@@ -95,12 +102,37 @@ impl Dashboard for Projects {
     const ICON: Option<&'static str> = Some("icons/folder-open.svg");
     const HELP_MARKDOWN: &'static str = include_str!("../help.md");
 
+    const SEARCHABLE: bool = true;
+
+    fn agent_tools(
+        environment: &subspace_framework::agent_tools::ToolEnvironment,
+    ) -> Vec<std::sync::Arc<dyn subspace_framework::agent_tools::AgentTool>> {
+        subspace_api_client::agent_tools::tools(
+            environment,
+            subspace_api_client::search_cache::Source::Projects,
+        )
+    }
+
+    fn open_indexed_result_fenced(
+        &mut self,
+        hit: &Hit,
+        permit: ReadPermit,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use subspace_api_client::search_cache::{Source, may_open};
+        if permit.valid() && may_open(hit, Source::Projects) {
+            self.open_search_hit(hit, cx);
+        }
+    }
+
     fn settings() -> BoardSettings {
         BoardSettings {
             icon: Some(IconName::FolderOpen),
             description: Self::DESCRIPTION,
             notifications: false,
             background_updates: false,
+            store_by_default: true,
             ..Default::default()
         }
     }
@@ -121,9 +153,12 @@ impl Dashboard for Projects {
             leading: None,
             trailing: None,
             projects: Ok(Vec::new()),
+            retained_directory: Vec::new(),
             selected: None,
             inspector_open: prefs::get(cx, INSPECTOR_KEY).as_deref() != Some("hidden"),
             record: None,
+            retained: None,
+            search_destination: None,
             tab: Tab::Overview,
             milestone_pages: milestone_page::Pages::default(),
             editor: None,
@@ -156,6 +191,20 @@ impl Dashboard for Projects {
         self.active = false;
         self.milestone_pages.preview = None;
         self.close_menus(window, cx);
+    }
+
+    fn start_background(cx: &mut App) {
+        subspace_api_client::search_cache::start(
+            subspace_api_client::search_cache::Source::Projects,
+            cx,
+        );
+    }
+
+    fn stop_background(cx: &mut App) {
+        subspace_api_client::search_cache::stop(
+            subspace_api_client::search_cache::Source::Projects,
+            cx,
+        );
     }
 
     fn contracts() -> BoardContracts {
@@ -226,113 +275,5 @@ impl Dashboard for Projects {
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menus(window, cx);
         self.dismiss_editor(window, cx);
-    }
-}
-
-// qual:allow(coupling, oi) reason: "The Space controls its own account, selection and request lifetimes."
-impl Projects {
-    /// Closes the initiative chooser and both toolbars' overflow menus: the
-    /// leading one through its anchors, the trailing one directly.
-    fn close_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu_anchors.dismiss(window, cx);
-        self.initiative_menu = None;
-        if let Some(trailing) = &self.trailing {
-            trailing.update(cx, |trailing, cx| trailing.dismiss(window, cx));
-        }
-    }
-
-    fn follow_initiative(&mut self, cx: &mut Context<Self>) {
-        let (id, hidden) = initiative::scope(self.initiatives.read(cx));
-        if self.initiative_id != id || self.initiative_hidden != hidden {
-            self.initiative_id = id;
-            self.initiative_hidden = hidden;
-            self.reconcile_selection(cx);
-        }
-        cx.notify();
-    }
-
-    fn follow_account(&mut self, cx: &mut Context<Self>) {
-        let account = signed_in_generation();
-        if account == self.account {
-            return;
-        }
-        self.account = account;
-        self.directory_task = None;
-        self.record_task = None;
-        self.write_task = None;
-        self.projects = Ok(Vec::new());
-        self.selected = None;
-        self.record = None;
-        self.editor = None;
-        self.error = None;
-        self.blocked_write = false;
-        self.tab = Tab::Overview;
-        self.milestone_pages = milestone_page::Pages::default();
-        self.initiative_menu = None;
-        if self.active {
-            self.refresh(cx);
-        }
-        cx.notify();
-    }
-
-    /// Whether an editor is open or a write is under way, which holds the
-    /// selection, refreshes and the initiative choice.
-    pub(crate) fn editing_held(&self) -> bool {
-        self.editor.is_some() || self.write_task.is_some()
-    }
-
-    fn reconcile_selection(&mut self, cx: &mut Context<Self>) {
-        if self.editing_held() {
-            return;
-        }
-        let mut rows = self.visible_projects();
-        let first = rows.next();
-        let selected = self.selected.as_ref();
-        if first
-            .into_iter()
-            .chain(rows)
-            .any(|row| Some(&row.id) == selected)
-        {
-            return;
-        }
-        self.selected = first.map(|row| row.id.clone());
-        self.record = None;
-        self.error = None;
-        self.blocked_write = false;
-        self.tab = Tab::Overview;
-        self.milestone_pages = milestone_page::Pages::default();
-        self.read_record(cx);
-    }
-
-    fn in_scope(&self, project: &PlanningProject) -> bool {
-        !self.initiative_hidden
-            && self
-                .initiative_id
-                .as_ref()
-                .is_none_or(|id| project.initiative_id.as_ref() == Some(id))
-    }
-
-    fn visible_projects(&self) -> impl Iterator<Item = &PlanningProject> {
-        self.projects
-            .iter()
-            .flatten()
-            .filter(|project| self.in_scope(project))
-    }
-
-    fn select(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.selected.as_deref() == Some(id)
-            || self.editor.is_some()
-            || self.write_task.is_some()
-        {
-            return;
-        }
-        self.selected = Some(id.to_owned());
-        self.record = None;
-        self.error = None;
-        self.blocked_write = false;
-        self.tab = Tab::Overview;
-        self.milestone_pages = milestone_page::Pages::default();
-        self.read_record(cx);
-        cx.notify();
     }
 }

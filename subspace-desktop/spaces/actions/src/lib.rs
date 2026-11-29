@@ -1,5 +1,6 @@
 //! Default-on GitHub Actions dashboard. All service work runs off the UI thread.
 
+mod agent_tools;
 mod dashboard;
 mod dialogs;
 mod docks;
@@ -19,6 +20,7 @@ mod open;
 mod panel;
 mod poll;
 mod rows;
+mod search_cache;
 #[cfg(test)]
 mod test_support;
 mod toolbar;
@@ -47,6 +49,7 @@ pub struct Actions {
     accounts: Vec<String>,
     login: Option<String>,
     generation: u64,
+    search_pending: Option<String>,
     data: HashMap<String, Snapshot>,
     list: ListState,
     /// The quiet line under each group with no rows, decided in `rebuild`.
@@ -91,6 +94,7 @@ pub struct Actions {
     menu_anchors: subspace_framework::dashboard::menu::MenuAnchors,
     /// Follows the favourite repositories in the running config.
     _config: gpui_kit::Subscription,
+    _sign_in: Option<gpui_kit::Subscription>,
 }
 
 impl Actions {
@@ -205,6 +209,7 @@ impl Actions {
 
     fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.filter_popup = None;
+        self.search_pending = None;
         self.view = view;
         // Choosing a view shows it; an opened item keeps its tab.
         if let Some(open) = &mut self.open {
@@ -233,21 +238,37 @@ impl Actions {
         })
     }
 
+    fn credentials_changed(&mut self, cx: &mut Context<Self>) {
+        self.retire_account();
+        self.login = None;
+        self.data.clear();
+        if self.visible {
+            self.refresh_all(cx);
+        } else {
+            self.rebuild(cx);
+        }
+    }
+
     fn switch_account(&mut self, login: String, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
+        self.retire_account();
+        search_cache::reset(&self.repos);
+        self.login = Some(login.clone());
+        prefs::set(cx, "actions.account", login);
+        self.graph = panel::new_graph(cx);
+        self.rebuild(cx);
+        self.load_all(cx);
+    }
+    fn retire_account(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.search_pending = None;
         self.fetch = Fetch::Idle;
         self.queued_repos.clear();
         self.detail = Default::default();
         self.open = None;
         // The old account's read still ends, but its answer is dropped.
         self.reading = None;
-        self.login = Some(login.clone());
-        prefs::set(cx, "actions.account", login);
-        self.graph = panel::new_graph(cx);
-        self.rebuild(cx);
-        self.load_all(cx);
     }
 }

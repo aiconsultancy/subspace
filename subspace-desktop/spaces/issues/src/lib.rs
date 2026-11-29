@@ -165,6 +165,32 @@ impl Dashboard for Issues {
             .with_order(6);
     const HELP_MARKDOWN: &'static str = include_str!("../help.md");
 
+    const SEARCHABLE: bool = true;
+
+    fn agent_tools(
+        environment: &subspace_framework::agent_tools::ToolEnvironment,
+    ) -> Vec<std::sync::Arc<dyn subspace_framework::agent_tools::AgentTool>> {
+        subspace_api_client::agent_tools::tools(
+            environment,
+            subspace_api_client::search_cache::Source::Issues,
+        )
+    }
+
+    fn open_indexed_result(
+        &mut self,
+        hit: &subspace_framework::dashboard::full_text::Hit,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if subspace_api_client::search_cache::may_open(
+            hit,
+            subspace_api_client::search_cache::Source::Issues,
+        ) {
+            self.poll_hub(cx);
+            self.open_detail(hit.document.navigation.clone(), cx);
+        }
+    }
+
     fn toolbar_search_focus(&self, cx: &App) -> Option<FocusHandle> {
         view::shows_list_search(self).then(|| self.search.focus_handle(cx))
     }
@@ -208,6 +234,7 @@ impl Dashboard for Issues {
             description: "Read Subspace API issues and post text comments and replies.",
             notifications: false,
             background_updates: false,
+            store_by_default: true,
             ..Default::default()
         }
     }
@@ -238,12 +265,20 @@ impl Dashboard for Issues {
 
     /// One retained hub: answers and announces references through the broker.
     fn start_background(cx: &mut App) {
+        subspace_api_client::search_cache::start(
+            subspace_api_client::search_cache::Source::Issues,
+            cx,
+        );
         link::start(cx);
     }
 
     /// Stops reads and polls and clears everything the hub read.
     fn stop_background(cx: &mut App) {
         link::stop(cx);
+        subspace_api_client::search_cache::stop(
+            subspace_api_client::search_cache::Source::Issues,
+            cx,
+        );
     }
 
     fn bind_keys(cx: &mut App) {

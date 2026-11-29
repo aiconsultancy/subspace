@@ -32,6 +32,10 @@ compiled catalog.
 | GitHub | `github_write` | `github_comment`, `github_update_pr`, `github_review`, `github_assignees` |
 | Copilot Agents | `github_copilot_agents_read` | `scope`, `tasks`, `task`, `refresh` |
 | Copilot Agents | `github_copilot_agents_write` | `github_agent_task` |
+| Actions | `actions_read` | `runs`, `run`, `jobs`, `deployments`, `releases` |
+| Issues, running app only | `issues_read` | `search`, `issue` |
+| Decisions, running app only | `decisions_read` | `search`, `decision` |
+| Projects, running app only | `projects_read` | `projects`, `project`, `milestones` |
 | IRC, running app only | `irc_read` | `networks`, `buffers`, `messages`, `members`, `search` |
 | IRC, running app only | `irc_write` | `message`, `join`, `part`, `connect`, `disconnect` |
 | Space Lab alpha, `space-lab` builds on macOS ARM64 | `space_lab_project_inspect` | `schemas`, `list`, `project`, `source`, `state`, `settings_names` |
@@ -43,9 +47,11 @@ compiled catalog.
 
 Terminal advertises no tools.
 
-Issues, Decisions, and Projects including milestones have no tool groups in
-desktop MCP. The Subspace API's own MCP server exposes those records through
-the tracker tools. Actions has no desktop tool group either.
+The Issues, Decisions and Projects read tools use the running desktop's signed-in
+API account and its selected organisation where applicable. They are available
+to Subspace chat and the app's HTTP MCP endpoint. The Subspace API's tracker MCP
+serves automation and write operations, with its own identity and permissions.
+Actions reads from the configured GitHub repositories using the work identity.
 
 The IRC tools act on the board's live connections, so only the running app
 serves them: Subspace chat and **Serve MCP over HTTP**. `subspace mcp` and the
@@ -271,15 +277,15 @@ web boards). The terminal is a Framework panel, not a board; see
 | Palette commands | ✓ | ✓ | ✗ | ✓ | ✗ | – | ○ |
 | Key help matches the board | ✓ | ✓ | ✓ | ✓ | ✗ ⁵ | ✓ | ✓ |
 | Stored choices | ✓ | ✓ | ✓ | ✓ | ✓ | – | ✓ |
-| Cache of loaded data | ✓ | ✓ ⁶ | ✗ | ✓ ¹¹ | – | – | – |
+| Cache of loaded data | ✓ | ✓ ⁶ | ✓ | ✓ ¹¹ | – | – | – |
 | Automatic refresh controls | ✓ | ✓ | ✓ | – | – | – | – |
-| Process-owned background work | – | ○ ⁷ | – | ✓ | – | – | – |
+| Process-owned background work | – | ○ ⁷ | ✓ | ✓ | – | – | – |
 | Item search (`/`) | ✓ | ✓ | ✓ | ✓ | ○ | – | – |
 | Recent items (`Opened`) | ✓ | ✗ | ✗ | ✓ | – | – | – |
-| Full-text index | ✓ | ✓ | ✗ | ✓ | ○ | – | – ¹ |
-| Open indexed result | ✓ | ✓ | – | ✓ | – | – | – |
+| Full-text index | ✓ | ✓ | ✓ | ✓ | ○ | – | – ¹ |
+| Open indexed result | ✓ | ✓ | ✓ | ✓ | – | – | – |
 | Cross-board references | ✓ | ✓ | ○ | ✓ | – | – | – |
-| Agent read tool | ✓ | ✓ | ✗ | ✓ | ✓ | – | – ¹ |
+| Agent read tool | ✓ | ✓ | ✓ | ✓ | ✓ | – | – ¹ |
 | Agent write tool | ✓ | ✓ | ○ | ✓ | ✓ | – | – ¹ |
 | Chat context beyond the title | ✓ | ✗ | ✗ | ✓ | ✓ | – | ✓ |
 | Shared notifications | ○ | ✗ ⁸ | ○ | ✓ | – | – | ✓ |
@@ -294,8 +300,9 @@ web boards). The terminal is a Framework panel, not a board; see
 The Issues board (`spaces/issues`) registers its own identity, artwork,
 guide, list/detail views, Settings editor, toolbar, status, palette, keys
 and diagnostics. Its retained hub owns in-memory data and the existing
-100 ms poll; no issue content enters disk caches, search, tools, chat or
-notifications. It answers `issues@1/current-scope` and `issues@1/resolve`
+100 ms poll. Fetched issues and sub-issues contribute titles and summaries to
+global Search, and opened issues contribute their descriptions. The Issues
+toolbar still uses the API. It answers `issues@1/current-scope` and `issues@1/resolve`
 and publishes `issues@1/changed`, including while its view is hidden.
 The broker holds its responder weakly and stop drops it. See the completed
 [board checklist](changes/nett-issue-workspace/tasks.md) and the
@@ -306,14 +313,24 @@ identity, artwork (Lucide `scale`), guide, list hooks with the workspace
 layout, toolbar, status, busy state, palette, keys and stored choices (view,
 maker, project and both docks). It reads `GET /decisions` and
 `GET /decisions/{id}` with the shared Subspace API account, in the
-background, and keeps decision content in memory only: no agent tools, chat
-context, full-text index, notifications, background updates or cache. It
-requests `issues@1/current-scope` to open a linked issue: it binds the
+background. List results contribute titles and tags to global Search. Open
+decisions contribute their text. The Decisions toolbar still uses the API.
+It requests `issues@1/current-scope` to open a linked issue: it binds the
 issue's address to the answering Space's scope and emits
 `DashboardEvent::Navigate` with the `current-scope` responder key, so the
 shell calls that Space's `open_link`, as Channels does. It answers and
 publishes nothing. See the [developer page](decisions.md) and the completed
 [board checklist](changes/decisions-space/tasks.md).
+
+See [Pull-through search](changes/pull-through-search/spec.md) for the cache and tool behaviour.
+
+Projects contributes fetched projects and their milestones to global Search. The
+three tracker Spaces store eligible records locally by default using the
+verified API identity. Each source can be disabled or cleared in
+**Search → Sources & model**. When a detail is reopened, the Space can show a
+retained copy while checking the current record with the API. The index covers
+fetched records only. Issue threads, attachments, decision revision history and
+project updates are outside this index.
 
 1. Configured boards get no artwork, tools, search, features or background
    work of their own (`BoardRegistration::configured`).
@@ -374,20 +391,13 @@ palette commands, chat context and the diagnostic config path. Remaining:
 
 ## Gaps: other boards
 
-- **Issues, Decisions, Projects and milestones**: publish fetched records to
-  the account-scoped board store and use it to restore their views. Keep
-  live filters and search backed by the service. Where desktop agents need a
-  tool, use the existing tracker MCP operation or expose a scoped desktop
-  operation for work that requires the app.
 - **Copilot Agents**: move task alerts from `alerts` to
   `notifications::request` with `BoardSettings::notifications`, a target per
   task and `open_notification`; run monitoring from `start_background`;
   override `agent_context` with the task detail; emit `Opened`; cache the task
   list for an instant first paint.
-- **Actions**: add `actions_read` (runs, jobs, logs, deployments, releases) and
-  consider write actions such as re-run and cancel; add palette commands;
-  cache the loaded runs; override `agent_context`; consider notifications for
-  failed runs on favourite repositories and full-text indexing of run logs.
+- **Actions**: add palette commands and chat context. Job logs and workflow
+  mutations remain in the Actions Space.
 - **PRs**: consider notifications (review requested, checks failed) and a
   badge.
 - **Space Lab**: override `keys` with its own keys; add palette commands;

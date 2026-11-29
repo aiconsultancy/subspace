@@ -1,0 +1,341 @@
+//! The three tracker Spaces share the signed-in API account. Each keeps its
+//! own retained documents in the Framework store, with the index and the
+//! typed record payload written together.
+
+mod documents;
+
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use gpui_kit::{App, AppContext as _, Global, Task};
+
+use serde::{Serialize, de::DeserializeOwned};
+use sha2::{Digest as _, Sha256};
+use subspace_framework::agent_tools::{ToolEnvironment, ToolHost};
+use subspace_framework::dashboard::full_text::{
+    Document, Filters, Hit, Lease, ReadPermit, RecordQuery, Scope, Service, Target,
+};
+
+use crate::{Client, Error, NativeLease, signed_in_generation};
+
+pub(crate) use documents::{decision, issue, milestone, planning_project};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Issues,
+    Decisions,
+    Projects,
+}
+
+impl Source {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Issues => "issues",
+            Self::Decisions => "decisions",
+            Self::Projects => "projects",
+        }
+    }
+}
+
+const BIND_RETRY: Duration = Duration::from_secs(5);
+const RECORD_PAGE_SIZE: usize = 100;
+const CACHE_PAYLOAD_BYTES: usize = 32_000;
+// A batch must fit the store's 1 MiB encoded write limit.
+const WRITE_BATCH_SIZE: usize = 8;
+
+static DESKTOP: OnceLock<Service> = OnceLock::new();
+static VERIFIED: Mutex<Option<Identity>> = Mutex::new(None);
+
+struct Identity {
+    generation: u64,
+    scope: Scope,
+    fingerprint: String,
+}
+
+impl Identity {
+    fn scope(&self, source: Source) -> Scope {
+        Scope {
+            board: source.id().into(),
+            ..self.scope.clone()
+        }
+    }
+}
+
+/// Register before the shared search tools can serve results, including in
+/// headless mode where the desktop account is unavailable.
+pub fn register(environment: &ToolEnvironment, source: Source) {
+    let Some(service) = &environment.search else {
+        return;
+    };
+    let desktop = environment.host == ToolHost::App;
+    let _ = service.set_hidden(source.id(), move |document| {
+        !desktop || !current_document(document)
+    });
+    if desktop {
+        let _ = DESKTOP.set(service.clone());
+    }
+}
+
+#[derive(Default)]
+struct BindingTasks(Vec<(Source, Task<()>)>);
+impl Global for BindingTasks {}
+
+/// Reopen retained scopes after sign-in, even before the Space is visited.
+pub fn start(source: Source, cx: &mut App) {
+    let task = cx.spawn(async move |cx| {
+        let mut bound = None;
+        loop {
+            let current = signed_in_generation();
+            let ready = cx.update(|cx| crate::native::ready(cx, current));
+            if ready && bound != current {
+                let activated = cx
+                    .background_spawn(async move {
+                        Client::new().ok().and_then(|client| {
+                            Cache::for_client(&client, source).map(|cache| cache.generation)
+                        })
+                    })
+                    .await;
+                bound = activated;
+            }
+            cx.background_executor().timer(BIND_RETRY).await;
+        }
+    });
+    cx.default_global::<BindingTasks>().0.push((source, task));
+}
+
+pub fn stop(source: Source, cx: &mut App) {
+    cx.default_global::<BindingTasks>()
+        .0
+        .retain(|(active, _)| *active != source);
+}
+
+fn current_document(document: &Document) -> bool {
+    let generation = signed_in_generation();
+    VERIFIED.lock().is_ok_and(|verified| {
+        verified.as_ref().is_some_and(|identity| {
+            Some(identity.generation) == generation
+                && envelope(document).is_some_and(|(key, _)| key == identity.fingerprint)
+        })
+    })
+}
+
+fn envelope(document: &Document) -> Option<(&str, &str)> {
+    document.payload.as_deref()?.split_once('\n')
+}
+
+/// The shell checks the read permit. Check the account again before routing
+/// an old search hit into a new session.
+pub fn may_open(hit: &Hit, source: Source) -> bool {
+    hit.target.scope.board == source.id() && current_document(&hit.document)
+}
+
+/// A restored detail can only be presented while its record and account
+/// still stand. Its caller may refresh the same record in the background.
+#[derive(Clone)]
+pub struct Restored<T> {
+    value: T,
+    permit: ReadPermit,
+    generation: u64,
+}
+
+impl<T> Restored<T> {
+    pub fn current(&self) -> Option<&T> {
+        (self.permit.valid() && signed_in_generation() == Some(self.generation))
+            .then_some(&self.value)
+    }
+
+    pub fn map<U>(self, convert: impl FnOnce(T) -> U) -> Restored<U> {
+        Restored {
+            value: convert(self.value),
+            permit: self.permit,
+            generation: self.generation,
+        }
+    }
+}
+
+pub(crate) struct Cache {
+    service: Service,
+    scope: Scope,
+    fingerprint: String,
+    generation: u64,
+    lease: Lease,
+}
+
+impl Cache {
+    pub(crate) fn for_client(client: &Client, source: Source) -> Option<Self> {
+        let service = desktop_service()?;
+        if !service.policy(source.id()).ok()?.enabled {
+            return None;
+        }
+        let Some(NativeLease(Some(generation))) = client.native_lease else {
+            return None;
+        };
+        if client.service() == crate::Backend::Nett && client.organisation().is_none() {
+            return None;
+        }
+        let (scope, fingerprint) = identity(client, &service, source, generation)?;
+        // Repeat the activation only when necessary. A policy change can
+        // retire the old lease and move the board back to an unbound store.
+        let lease = service
+            .lease(&scope)
+            .or_else(|_| {
+                client.current().map_err(|error| error.to_string())?;
+                service.activate(&scope)?;
+                service.lease(&scope)
+            })
+            .ok()?;
+        client.current().ok()?;
+        Some(Self {
+            service,
+            scope,
+            fingerprint,
+            generation,
+            lease,
+        })
+    }
+
+    pub(crate) fn read<T: DeserializeOwned>(&self, id: &str) -> Option<Restored<T>> {
+        let target = self.target(id);
+        let cached = self.service.read_fenced(&target).ok()??;
+        let (_, payload) = envelope(&cached.document)?;
+        Some(Restored {
+            value: serde_json::from_str(payload).ok()?,
+            permit: cached.permit,
+            generation: self.generation,
+        })
+    }
+
+    pub(crate) fn documents(&self, kind: &str, parent: Option<&str>) -> Option<Vec<Document>> {
+        let mut query = RecordQuery {
+            filters: Filters {
+                kind: Some(kind.into()),
+                parent_id: parent.map(str::to_owned),
+                ..Filters::default()
+            },
+            limit: RECORD_PAGE_SIZE,
+            ..RecordQuery::default()
+        };
+        let mut documents = Vec::new();
+        loop {
+            let page = self.service.records(&self.scope, &query).ok()?;
+            documents.extend(page.documents);
+            if page.next.is_none() {
+                return Some(documents);
+            }
+            query.before = page.next;
+        }
+    }
+
+    pub(crate) fn remove(&self, ids: &[String]) {
+        if !ids.is_empty() && signed_in_generation() == Some(self.generation) {
+            let _ = self
+                .service
+                .remove_leased(&self.lease, &ids[..ids.len().min(RECORD_PAGE_SIZE)]);
+        }
+    }
+
+    fn target(&self, id: &str) -> Target {
+        Target {
+            scope: self.scope.clone(),
+            id: id.into(),
+        }
+    }
+
+    pub(crate) fn publish<T: Serialize>(
+        &self,
+        records: impl IntoIterator<Item = (documents::Entry, Option<T>)>,
+    ) {
+        if signed_in_generation() != Some(self.generation) {
+            return;
+        }
+        let mut batch = Vec::new();
+        for (entry, value) in records {
+            let wanted = self.target(&entry.id);
+            if value.is_none()
+                && let Ok(Some(current)) = self.service.read(&wanted)
+                && current.metadata == entry.stamp
+                && envelope(&current).is_some_and(|(_, value)| value != "null")
+            {
+                continue;
+            }
+            let Ok(payload) = serde_json::to_string(&value) else {
+                continue;
+            };
+            // The Framework caps a single payload. Oversized records still
+            // contribute their bounded searchable text.
+            let payload = if payload.len() > CACHE_PAYLOAD_BYTES {
+                "null"
+            } else {
+                &payload
+            };
+            batch.push(entry.document(format!("{}\n{payload}", self.fingerprint)));
+        }
+        for chunk in batch.chunks(WRITE_BATCH_SIZE) {
+            let _ = self.service.upsert_leased(&self.lease, chunk);
+        }
+    }
+
+    pub(crate) fn remove_missing(&self, id: &str, error: &Error) {
+        if matches!(error, Error::NotFound | Error::Forbidden)
+            && signed_in_generation() == Some(self.generation)
+        {
+            self.remove(&[id.to_owned()]);
+        }
+    }
+}
+
+fn desktop_service() -> Option<Service> {
+    #[cfg(test)]
+    if let Some(service) = tests::SERVICE.with(|slot| slot.borrow().clone()) {
+        return Some(service);
+    }
+    DESKTOP.get().cloned()
+}
+
+#[cfg(test)]
+mod tests;
+
+fn identity(
+    client: &Client,
+    service: &Service,
+    source: Source,
+    generation: u64,
+) -> Option<(Scope, String)> {
+    client.current().ok()?;
+    if let Some(identity) = VERIFIED
+        .lock()
+        .ok()?
+        .as_ref()
+        .filter(|id| id.generation == generation)
+    {
+        return Some((identity.scope(source), identity.fingerprint.clone()));
+    }
+    // No lock is held over the network. The lease is checked after /me,
+    // before the result can authorise this account's retained records.
+    let me = client.me().ok()?;
+    let endpoint = client.api_origin().to_owned();
+    let tenant = client.organisation().unwrap_or_default().to_owned();
+    let account = me.user_id;
+    let fingerprint = URL_SAFE_NO_PAD.encode(Sha256::digest(
+        serde_json::to_vec(&(&endpoint, &tenant, &account)).ok()?,
+    ));
+    let mut verified = VERIFIED.lock().ok()?;
+    // Compute the generation outside the search service locks.
+    client.current().ok()?;
+    let scope = Scope {
+        app: service.app_id().into(),
+        board: source.id().into(),
+        endpoint,
+        tenant,
+        account,
+    };
+    let identity = Identity {
+        generation,
+        scope,
+        fingerprint,
+    };
+    let binding = (identity.scope(source), identity.fingerprint.clone());
+    *verified = Some(identity);
+    Some(binding)
+}

@@ -1,6 +1,7 @@
 //! Blocking Subspace API or NETT reads and writes. Use the hub or a
 //! background task. The product chooses the backend once; see [`backend()`].
 mod activity;
+pub mod agent_tools;
 pub mod backend;
 pub mod chat_uploads;
 pub mod decision_writes;
@@ -25,6 +26,7 @@ mod query;
 mod reads;
 pub mod reference;
 pub mod resolution_cache;
+pub mod search_cache;
 mod transport;
 pub mod uploads;
 mod writing;

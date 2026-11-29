@@ -3,7 +3,7 @@ use chrono::NaiveDate;
 use serde::Deserialize;
 use std::ops::Deref;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum DecisionStatus {
@@ -15,7 +15,7 @@ pub enum DecisionStatus {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum DecisionMakerType {
@@ -25,7 +25,7 @@ pub enum DecisionMakerType {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum AgentRank {
@@ -36,7 +36,7 @@ pub enum AgentRank {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum DecisionEvidenceKind {
@@ -49,7 +49,7 @@ pub enum DecisionEvidenceKind {
     Other,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct DecisionListItem {
@@ -109,7 +109,7 @@ impl DecisionListItem {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct DecisionDetail {
@@ -137,21 +137,21 @@ pub struct DecisionDetail {
     pub recorded_by: DecisionMember,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DecisionChoices {
     pub options: Vec<DecisionOption>,
     pub recommended_option_id: String,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 pub struct DecisionOption {
     pub id: String,
     pub label: String,
     pub description: Option<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 pub struct DecisionChatSource {
     pub kind: String,
     pub reference: String,
@@ -179,7 +179,7 @@ impl Deref for DecisionDetail {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct DecisionSummary {
@@ -188,7 +188,7 @@ pub struct DecisionSummary {
     pub status: DecisionStatus,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct DecisionScope {
@@ -197,7 +197,7 @@ pub struct DecisionScope {
     pub archived: bool,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct DecisionIssue {
@@ -206,7 +206,7 @@ pub struct DecisionIssue {
     pub title: String,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct DecisionIssues {
@@ -214,7 +214,7 @@ pub struct DecisionIssues {
     pub count: i32,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct DecisionProvenance {
@@ -235,7 +235,7 @@ pub struct DecisionProvenance {
     pub evidence_excerpt: Option<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct DecisionMember {
@@ -247,7 +247,7 @@ pub struct DecisionMember {
 }
 
 /// The Subspace API supplies one maker. The NETT adapter may supply several.
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum DecisionMakers {
     Person(DecisionMember),

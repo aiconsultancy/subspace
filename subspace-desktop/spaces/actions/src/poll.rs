@@ -76,12 +76,21 @@ pub(crate) fn refresh_runs(
         return;
     };
     let generation = board.generation;
+    let cache_turn = crate::search_cache::turn(&board.repos);
+    let service = subspace_framework::dashboard::full_text_service(cx);
     board.fetch = Fetch::refreshing(cx.spawn(async move |this, cx| {
         let updates = cx
             .background_spawn(async move {
+                let cache = crate::search_cache::Store::bind(service, &client, &login, cache_turn);
                 targets
                     .iter()
-                    .map(|target| fetch_update(&client, &login, target))
+                    .map(|target| {
+                        let update = fetch_update(&client, &login, target);
+                        if let (Some(cache), Ok(update)) = (&cache, &update) {
+                            cache.publish_rows("workflow-run", std::slice::from_ref(&update.run));
+                        }
+                        update
+                    })
                     .collect::<Vec<_>>()
             })
             .await;

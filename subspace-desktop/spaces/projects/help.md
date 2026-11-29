@@ -4,6 +4,11 @@
 
 Open **Projects**, next to **Issues**, to browse the selected initiative's projects and manage milestones.
 
+App-wide **Search** finds previously fetched projects and milestones in the
+local cache. Choose **Search → Sources & model** to turn off or clear that
+source. The running app exposes these reads through `projects_read` in chat and
+HTTP MCP.
+
 ## Before you start
 
 Sign in under **Settings > Account**. Projects uses the same API account and initiative selection as Issues.
