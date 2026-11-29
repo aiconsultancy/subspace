@@ -917,12 +917,12 @@ growing moves nothing else; tiles keep their fixed box.
   write); a `ReactionRefused` shows as a brief notice above the composer.
 - **Adding** (`reactions/choices.rs`): **Add reaction** ends a row with
   pills, and `r` on a keyboard-focused message opens the same menu at the
-  message. It offers six common reactions, ticked when ours (by the folded
+  message. It offers common reactions including **Thank you**, ticked when ours (by the folded
   key; taking ours back sends each exact value we hold); there is no emoji
   picker and the stop reactions are never among them.
-- **The sending rule** (`reactions/gate.rs`): every path, pills, **+N**,
-  the menus and `r`, sends through `reacting::toggle`, which asks
-  `gate::gate` first. Nothing goes to the server buffer or to a fleet
+- **The sending rule** (`reactions/gate.rs`): ordinary reaction controls
+  use `reacting::toggle`. Stop uses `reacting::request_stop`. Both pass
+  through `gate::gate` before anything is sent. Nothing goes to the server buffer or to a fleet
   agent in a private conversation (`AgentNotice::refusing`; the controls
   are hidden there too, and reactions between people in private are
   ordinary). Unless the latest read of the initiatives succeeded for the
@@ -933,35 +933,31 @@ growing moves nothing else; tiles keep their fixed box.
   refused (also after earlier ones succeeded), and not without a Subspace
   API sign-in. A private `TAGMSG` typed through `/raw` meets the same gate
   (`private_tag_recipients`), and a reaction it carries meets the whole
-  sending rule (`raw_reactions`), so a stop typed by hand is refused. A new ✋ or 🛑 of ours (Stargate's folded stop keys) goes only from the
-  labelled `Stop <ship>` item in a channel; asked for any other
-  way it is explained and not sent, whether or not the app recognises the
-  message as an agent's, since Stargate stops a queued turn before any
-  status line exists. Taking back our own stop still goes.
-- **Stop reactions** (`reactions/stop.rs`): in a channel, on a held request
-  to a fleet agent on the roster whose status line is trusted (the agent's
-  account is named after the nick asked) and still running and current, or on that agent's own reply
-  to it (its nick and account both name that nick), the menu lists ✋ and 🛑
-  apart under `Stop <ship>`. Choosing it checks again that the message
-  still concerns a running roster agent, and names the agent read then.
-  Choosing one sends the reaction; once the client reports that exact
-  reaction on that message live, after it was sent, the notice says it was
-  sent and that the status line shows the result when Stargate reports it.
-  Pending stops are kept per message and reaction, so another reaction in
-  between loses none; they are matched against our latest live additions
-  (`Reactions::echoed_since`), before the book's display limits, so a
-  message already showing 20 reactions still acknowledges one; and one
-  whose echo never comes is let go after two minutes. A ✋ or 🛑 pill on a request to a verified agent,
-  or its reply, also says it asked the agent to stop. One msgid index per
-  rebuild finds each reply's request.
-  This follows Stargate `main` at `d4842b8` (`routeIrcStop`,
-  `src/irc/ship.ts`): a person with an account, on the request or an agent
-  message answering it, while the turn is active. A fleet's own
-  `stopReactions` and whether our account counts as a person are not
-  visible to the app.
-- **Support**: without `Update::ReactionSupport` true for the network, the
-  controls go and the pills stay read-only; a message without a `msgid`
-  cannot take a reaction. The Thread tab shows the pills read-only.
+  sending rule (`raw_reactions`), so a stop typed by hand is refused.
+  Ordinary reaction controls refuse new ✋ and 🛑 reactions, including on
+  messages Subspace has not recognised as requests yet. Stargate can stop
+  a queued turn before a status line arrives. Users can still take back
+  their own stop reactions.
+- **Stop** (`reactions/stop.rs`): the fleet message toolbar shows a
+  direct Stop action. It is enabled on a running request to one verified
+  fleet agent or that agent's verified reply when reactions are available.
+  Thread offers Stop when a single-agent request has a trusted status. The
+  click rechecks the held message, roster, live request status and current
+  reaction capability, then sends Stargate's default 🛑 signal once.
+  Pending stops are matched against the client's live echo for the exact
+  message and reaction (`Reactions::echoed_since`). Another reaction does
+  not overwrite a pending stop, and display limits do not hide its echo.
+  A pending stop expires after two minutes. The notice confirms the
+  request was sent. The status line reports whether Stargate stopped it.
+  A ✋ or 🛑 pill on a verified request or reply describes the stop it
+  requested. One msgid index per rebuild finds each reply's request.
+  A fleet with custom stop reactions must accept 🛑. Stargate checks
+  whether the signed-in account can stop the turn.
+- **Support**: without `Update::ReactionSupport` true for the network,
+  Stop is disabled, the reaction controls go and the pills stay read-only.
+  A message without a `msgid` cannot take a reaction. The root in Thread
+  shows read-only pills. Replies that only appear in Thread can take
+  ordinary reactions.
 
 See the [change record](changes/channels-reactions/README.md).
 
@@ -1017,16 +1013,15 @@ private message.
   issue; the Issues Space reads it again, keeping the old card until the new
   one lands, and its `changed` brings the new state to the tiles and **In
   play here**.
-- **Message toolbar** (`transcript/actions.rs`): over the message under the
-  pointer or with the keyboard's focus, at its top right on the content
-  surface, a compact group of icon buttons with tooltips and accessible
-  names: **Add reaction** (the reactions piece's menu, stop group
-  included), **Reply in thread** (opens the thread and starts reply mode,
-  where the inspector has a Thread tab and the server carries reply tags),
-  **Make issue…** and **Record decision…**. Each shows only when it can
-  work; the keys `r`, `t`, `i` and `d` on a focused message do the same.
-  The toolbar is drawn over the row, so it changes no height and moves
-  nothing; it has a full hairline border and no accent edge.
+- **Message toolbar** (`transcript/actions.rs`): the toolbar opens at the
+  top right of a message on hover or keyboard focus. **Add reaction**
+  opens the reaction menu. **Reply in thread** needs a Thread tab and
+  server support for reply tags. **Make issue…** and **Record decision…**
+  open their respective dialogs when available. **Stop** stays visible on
+  fleet channel messages and is enabled while the message targets a
+  verified running request. On a focused message, `r`, `t`, `i` and `d`
+  open reactions, reply and the tracker actions. The toolbar overlays the
+  row without changing its height.
 - **Make issue** and **Record decision** (`tracker/message.rs`, `quote.rs`)
   open a dialog first: the quoted message, an editable title (its first
   line), and the project (the message's only issue's project, else the

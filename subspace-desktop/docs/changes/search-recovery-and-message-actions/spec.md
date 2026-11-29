@@ -5,9 +5,10 @@
   and the signed-in account. The action keeps the search text and adjusts
   the view or filters needed to show a match.
 - The reaction picker opens at the reaction button and includes **Thank
-  you**. **Stop** is a separate action for eligible running requests and
-  their verified agent replies. It uses the existing guarded Stargate
-  reaction workflow.
+  you**. The fleet message toolbar shows **Stop** directly, disabled when
+  the message has no eligible running request. The Thread inspector uses the
+  same control for known requests and verified replies. Selecting an enabled
+  Stop sends Stargate's 🛑 signal once through the existing guard.
 - Ships, Starbase, Command and Fleet audit offer the channel, **Thread** and
   **People** tabs. With **Thread** open, clicking a message previews it.
   **Reply in thread** pins the thread and focuses its editor. **Unpin

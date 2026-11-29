@@ -1,8 +1,8 @@
 # Tasks
 
 - [x] Verify hidden-match recovery for Issues and Decisions.
-- [x] Anchor the reaction and Stop menus and verify their wire commands with
-  the IRC test transport.
+- [x] Anchor the reaction menu and verify the direct Stop command with the
+  IRC test transport, including disabled states after a request is settled.
 - [x] Verify thread preview, pinning and unpinning from the transcript.
 - [x] Verify the local Chat setting gates the native text menu.
 - [x] Update the native and web component galleries and the Space guides.

@@ -550,8 +550,7 @@ impl Render for Conversation {
             .min_h_0()
             .child(self.render_transcript(cx))
             .child(self.reacting.anchors.keyboard.clone())
-            .child(self.reacting.anchors.reaction.clone())
-            .child(self.reacting.anchors.stop.clone());
+            .child(self.reacting.anchors.reaction.clone());
         let notice = reacting::notice(self, cx);
         let dialog = crate::tracker::message::render(self, cx);
         let uploads = !matches!(self.buffer.target, Target::Server)

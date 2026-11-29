@@ -1,5 +1,5 @@
 //! The one sending rule on the real transcript: a new ✋ or 🛑 of ours goes
-//! only from the labelled **Stop <ship>** item, whatever path asks and
+//! only from the **Stop** action, whatever path asks and
 //! whether or not the app recognises the message as an agent's.
 
 use gpui_kit::test::TestWindowExt as _;
@@ -56,7 +56,7 @@ fn a_stop_in_the_overflow_of_a_running_request_is_never_sent(cx: &mut TestAppCon
     cx.run_until_parked();
     assert_eq!(sent(&hub, cx), before, "nothing sent");
     assert!(
-        notice(cx).contains("Stop astra"),
+        notice(cx).contains("ask astra to stop, use Stop in the message actions"),
         "the item was chosen and explained"
     );
 }
@@ -120,37 +120,39 @@ fn a_stop_s_acknowledgement_survives_another_reaction_sent_before_its_echo(
     let (board, hub, cx) = open(cx);
     let conversation = board.read_with(cx, |board, _| board.dock.open[&room()].entity.clone());
     conversation.update(cx, |view, cx| {
-        let stop = Some("astra".to_owned());
-        crate::conversation::reacting::toggle(view, ("r1".into(), HAND.into()), true, stop, cx);
-        crate::conversation::reacting::toggle(view, ("m1".into(), "👍".into()), true, None, cx);
+        crate::conversation::reacting::request_stop(view, "r1".into(), cx);
+        crate::conversation::reacting::toggle(view, ("m1".into(), "👍".into()), true, cx);
     });
     receive(
         &hub,
         vec![
             reaction("m1", "👍", "subspace"),
-            reaction("r1", HAND, "subspace"),
+            reaction(
+                "r1",
+                crate::conversation::reacting::STOP_REACTION,
+                "subspace",
+            ),
         ],
         cx,
     );
     assert_eq!(
         notice(cx),
-        crate::reactions::stop::stop_sent(HAND, "astra"),
+        crate::reactions::stop::stop_sent("astra"),
         "the stop's notice once its own echo arrives"
     );
 }
 
 #[gpui_kit::test]
-fn a_stop_item_left_open_is_checked_again_when_chosen(cx: &mut TestAppContext) {
+fn the_stop_target_is_checked_again_when_the_action_runs(cx: &mut TestAppContext) {
     let (board, hub, cx) = open(cx);
     let conversation = board.read_with(cx, |board, _| board.dock.open[&room()].entity.clone());
     let before = sent(&hub, cx);
-    // A stale item naming astra, chosen on a message that is not hers.
+    // The action rechecks which request the message belongs to.
     conversation.update(cx, |view, cx| {
-        let stop = Some("astra".to_owned());
-        crate::conversation::reacting::toggle(view, ("m1".into(), HAND.into()), true, stop, cx);
+        crate::conversation::reacting::request_stop(view, "m1".into(), cx);
     });
     assert_eq!(sent(&hub, cx), before, "m1 is no agent's message");
-    // The roster loses astra while her request's menu is open: the person
+    // The roster loses astra after the control was rendered. The person
     // now belongs only to an initiative without a fleet.
     let fleetless = serde_json::from_value(serde_json::json!([
         {"id": "initiative-local", "name": "Local", "channels": "#subspace"}
@@ -165,13 +167,12 @@ fn a_stop_item_left_open_is_checked_again_when_chosen(cx: &mut TestAppContext) {
     // The new initiative's channels take over the autojoin.
     let before = sent(&hub, cx);
     conversation.update(cx, |view, cx| {
-        let stop = Some("astra".to_owned());
-        crate::conversation::reacting::toggle(view, ("r1".into(), HAND.into()), true, stop, cx);
+        crate::conversation::reacting::request_stop(view, "r1".into(), cx);
     });
     assert_eq!(sent(&hub, cx), before, "astra is no longer a roster agent");
     assert!(
-        notice(cx).contains("only from Stop in the message actions"),
-        "explained, not sent"
+        notice(cx).contains("Stop is unavailable for this message."),
+        "the stale action explained why it sent nothing"
     );
 }
 
@@ -188,13 +189,20 @@ fn a_stop_is_acknowledged_by_its_echo_when_the_message_shows_every_reaction_it_c
     receive(&hub, twenty, cx);
     let conversation = board.read_with(cx, |board, _| board.dock.open[&room()].entity.clone());
     conversation.update(cx, |view, cx| {
-        let stop = Some("astra".to_owned());
-        crate::conversation::reacting::toggle(view, ("r1".into(), HAND.into()), true, stop, cx);
+        crate::conversation::reacting::request_stop(view, "r1".into(), cx);
     });
-    receive(&hub, vec![reaction("r1", HAND, "subspace")], cx);
+    receive(
+        &hub,
+        vec![reaction(
+            "r1",
+            crate::conversation::reacting::STOP_REACTION,
+            "subspace",
+        )],
+        cx,
+    );
     assert_eq!(
         notice(cx),
-        crate::reactions::stop::stop_sent(HAND, "astra"),
+        crate::reactions::stop::stop_sent("astra"),
         "the echo arrived though the display had no room for it"
     );
 }

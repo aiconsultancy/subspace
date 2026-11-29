@@ -7,16 +7,15 @@
 //!
 //! - **React** opens the reaction menu ([`crate::conversation::reacting`]),
 //!   the same one as **Add reaction** and `r`.
-//! - **Stop** is separate and shows on running requests to verified agents.
+//! - **Stop** acts on verified running requests and their verified replies.
 //! - **Reply in thread** opens the thread in the inspector and starts the
 //!   reply composer, where the inspector has a Thread tab.
 //! - **Make issue** and **Record decision** open their dialogs
 //!   ([`crate::tracker::message`]); only a dialog's button writes.
 //!
-//! An action shows only when it can work. The toolbar is drawn over the
-//! row, never in its flow, so it changes no message's height and moves
-//! nothing in the transcript. Each action also has a key on a focused
-//! message: `r`, `t`, `i` and `d`.
+//! Stop stays visible on fleet channel messages even when unavailable.
+//! The toolbar overlays the row without changing its height. On a focused
+//! message, `r`, `t`, `i` and `d` open reactions, reply and the tracker actions.
 
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::h_flex;
@@ -65,6 +64,8 @@ impl MessageAction {
 pub(crate) struct Availability {
     /// The network can react now.
     pub react: bool,
+    /// The channel is known to the fleet roster.
+    pub fleet_channel: bool,
     /// The inspector has a Thread tab and the network carries reply tags.
     pub reply: bool,
     /// Tracker writes work here.
@@ -81,6 +82,11 @@ impl Availability {
         let network = hub.state.network(&buffer.network);
         Self {
             react: conversation.reacting.supported,
+            fleet_channel: matches!(
+                &buffer.target,
+                subspace_client_irc::Target::Channel(channel)
+                    if conversation.roster.channel(channel).is_some()
+            ),
             reply: threads && crate::thread::reply_refusal(network).is_none(),
             tracker: crate::tracker::available(buffer, &hub.issues).is_ok(),
             in_play: conversation.tiles.has_issue_in_play(),
@@ -264,6 +270,7 @@ mod tests {
 
     const ALL: Availability = Availability {
         react: true,
+        fleet_channel: true,
         reply: true,
         tracker: true,
         in_play: true,

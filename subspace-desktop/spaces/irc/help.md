@@ -777,32 +777,31 @@ Reactions in a private conversation with a person are ordinary. Until
 Subspace has read your initiatives for your account and organisation, and
 so knows who the fleet agents are, private conversations take no
 reactions: just after it starts, if the latest read failed, or if you are
-not signed in to Subspace API. A reaction typed by hand as a `TAGMSG`
-through `/raw` is held to the same rules as the reaction controls: a stop
-reaction goes only from **Stop** and the agent's name in the message toolbar.
+not signed in to Subspace API. The same rules apply to a reaction typed
+as a `TAGMSG` through `/raw`, which refuses stop signals.
 
 Reactions need a server that supports them (IRCv3 `message-tags`). Without
 that, or while the network is disconnected, the pills stay but you can't
 add or take back a reaction. A message without a server message ID can't
 take one.
 
-**Stop an agent.** On a request to a fleet agent that is still running, or
-the agent's reply to it, the message toolbar offers **Stop** and the agent's
-name. Its menu offers ✋ **Raised hand** and 🛑 **Stop sign**. Choosing one
-asks Stargate to stop the agent's turn, if you are signed in to an account
-on the server. The note above the message input then says only that the
-reaction was sent; the request's status line shows whether the agent
-stopped, when Stargate reports it. Taking the reaction back does not undo a
-stop. Subspace sends a ✋ or 🛑 of yours only from that labelled item:
-selecting someone else's ✋ or 🛑 pill, or choosing one under **+N**, sends
-nothing and says where the deliberate stop is, on any message, as an agent
-can be stopped before its request shows a status line. On a request to a
-fleet agent, or its reply, the pill also says it asked the agent to stop.
-You can still take back a ✋ or 🛑 of your own. A fleet can configure other
-stop reactions, which Subspace can't see: those are sent like any other
-reaction.
+**Stop an agent.** Choose **Stop** in the message toolbar or beside the
+request or its reply in **Thread**. The toolbar shows Stop on fleet channel
+messages. The button is enabled for a running request to one verified
+fleet agent or that agent's verified reply, when the network can send
+reactions.
 
-The inspector's **Thread** tab shows the same pills, read-only.
+Stop sends Stargate's default 🛑 signal in one click. The note above the
+input confirms the request was sent. The request's status line shows
+whether the agent actually stopped. A fleet with custom stop reactions
+must accept 🛑 for this action to work.
+
+The ordinary reaction menu, other people's ✋ and 🛑 pills, and **+N** cannot
+send either stop signal. You can still take back a ✋ or 🛑 of your own.
+Taking it back does not undo a stop.
+
+The root in **Thread** shows read-only pills. Replies that only appear in
+Thread can take ordinary reactions.
 
 ### Act on the tracker
 

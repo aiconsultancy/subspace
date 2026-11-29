@@ -84,14 +84,13 @@ fn thank_you_is_an_ordinary_reaction_and_stop_has_its_own_control(cx: &mut TestA
     cx.run_until_parked();
     cx.update(|window, cx| {
         window.render_frame(cx);
-        let mut menu = window.within("popup-menu");
-        assert!(menu.try_find_by_label("🙏  Thank you").is_none());
-        assert!(menu.try_find_by_label("🛑  Stop sign").is_some());
-        assert_eq!(menu.find(1usize).label(), Some("✋  Raised hand"));
-        menu.click(1usize, cx);
+        assert!(
+            window.try_find("popup-menu").is_none(),
+            "Stop sends immediately"
+        );
     });
     hub.read_with(cx, |hub, _| {
         assert!(matches!(hub.sent().last(),
-            Some(subspace_client_irc::Command::React { msgid, reaction, .. }) if msgid == "r1" && reaction == "✋"));
+            Some(subspace_client_irc::Command::React { msgid, reaction, .. }) if msgid == "r1" && reaction == "🛑"));
     });
 }

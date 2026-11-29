@@ -87,7 +87,7 @@ fn no_reaction_goes_to_a_fleet_agent_in_private(cx: &mut TestAppContext) {
     });
     let before = sent(&hub, cx);
     conversation.update(cx, |view, cx| {
-        crate::conversation::reacting::toggle(view, ("q1".into(), "👍".into()), true, None, cx);
+        crate::conversation::reacting::toggle(view, ("q1".into(), "👍".into()), true, cx);
     });
     assert_eq!(
         sent(&hub, cx),
@@ -134,7 +134,7 @@ fn react_privately(
     let (_, conversation) = private((board, hub), "aurora-lyra", id, cx);
     let before = sent(hub, cx);
     conversation.update(cx, |view, cx| {
-        crate::conversation::reacting::toggle(view, (id.into(), "👍".into()), true, None, cx);
+        crate::conversation::reacting::toggle(view, (id.into(), "👍".into()), true, cx);
     });
     (conversation, before)
 }

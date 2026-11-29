@@ -39,7 +39,7 @@ use subspace_framework::dashboard::panel::IconName;
 
 use super::RowContext;
 use crate::conversation::{Conversation, reacting};
-use crate::reactions::choices::{Choice, Choices, choices};
+use crate::reactions::choices::{Choice, choices};
 use crate::reactions::stop::AgentMessage;
 use crate::state::Entry;
 use crate::thread_status::{agent_name, invisible};
@@ -146,14 +146,9 @@ pub(crate) fn row(entry: &Entry, context: &RowContext) -> Option<AnyElement> {
             &context.conversation,
         )
     });
-    let add = msgid.as_ref().map(|msgid| {
-        add_control(
-            entry.seq,
-            choices(summaries, None),
-            msgid,
-            &context.conversation,
-        )
-    });
+    let add = msgid
+        .as_ref()
+        .map(|msgid| add_control(entry.seq, choices(summaries), msgid, &context.conversation));
     Some(frame(
         entry.seq,
         "irc-line",
@@ -228,7 +223,7 @@ fn pill(
         .on_click(move |_, _, cx| {
             let (msgid, reaction) = (msgid.clone(), reaction.clone());
             _ = conversation.update(cx, |this, cx| {
-                reacting::toggle(this, (msgid, reaction), add, None, cx);
+                reacting::toggle(this, (msgid, reaction), add, cx);
             });
         })
         .into_any_element()
@@ -297,7 +292,7 @@ fn overflow(
         entries.iter().fold(menu, |menu, choice| {
             let item = PopupMenuItem::new(shown_value(&choice.reaction)).checked(choice.mine);
             match &msgid {
-                Some(msgid) => menu.item(on_choose(item, choice, msgid, None, &conversation)),
+                Some(msgid) => menu.item(on_choose(item, choice, msgid, &conversation)),
                 None => menu.item(item.disabled(true)),
             }
         })
@@ -308,7 +303,7 @@ fn overflow(
 /// **Add reaction** at the end of the row.
 fn add_control(
     seq: i64,
-    choices: Choices,
+    choices: Vec<Choice>,
     msgid: &str,
     conversation: &WeakEntity<Conversation>,
 ) -> AnyElement {
@@ -320,7 +315,7 @@ fn add_control(
     );
     let (conversation, msgid) = (conversation.clone(), msgid.to_owned());
     anchored::dropdown_menu(button, move |menu, _, _| {
-        menu_items(menu, &choices.common, (&msgid, None), &conversation)
+        menu_items(menu, &choices, &msgid, &conversation)
     })
     .into_any_element()
 }
@@ -329,18 +324,12 @@ fn add_control(
 pub(crate) fn menu_items(
     menu: PopupMenu,
     choices: &[Choice],
-    (msgid, ship): (&str, Option<&str>),
+    msgid: &str,
     conversation: &WeakEntity<Conversation>,
 ) -> PopupMenu {
     choices.iter().fold(menu, |menu, choice| {
         let item = PopupMenuItem::new(choice.label()).checked(choice.mine);
-        menu.item(on_choose(
-            item,
-            choice,
-            msgid,
-            ship.map(str::to_owned),
-            conversation,
-        ))
+        menu.item(on_choose(item, choice, msgid, conversation))
     })
 }
 
@@ -348,7 +337,6 @@ fn on_choose(
     item: PopupMenuItem,
     choice: &Choice,
     msgid: &str,
-    ship: Option<String>,
     conversation: &WeakEntity<Conversation>,
 ) -> PopupMenuItem {
     let conversation = conversation.clone();
@@ -357,7 +345,7 @@ fn on_choose(
         _ = conversation.update(cx, |this, cx| {
             for (reaction, add) in &sends {
                 let pair = (msgid.clone(), reaction.clone());
-                reacting::toggle(this, pair, *add, ship.clone(), cx);
+                reacting::toggle(this, pair, *add, cx);
             }
         });
     })

@@ -185,15 +185,36 @@ fn stop_on_a_hidden_reply_targets_the_verified_running_agent(cx: &mut TestAppCon
         window.click(stop.clone(), cx);
     });
     settle(cx);
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        let mut menu = window.within("popup-menu");
-        assert_eq!(menu.find(1usize).label(), Some("✋  Raised hand"));
-        menu.click(1usize, cx);
-    });
     let sent = hub.read_with(cx, |hub, _| hub.sent()[before..].to_vec());
     assert!(matches!(sent.as_slice(),
-        [Command::React { msgid, reaction, .. }] if msgid == "r1" && reaction == "✋"));
-    inject(&hub, vec![Event::Line(progress("completed", 8))], cx);
-    cx.update(|window, _| assert!(window.try_find(stop).is_none()));
+        [Command::React { msgid, reaction, .. }] if msgid == "r1" && reaction == "🛑"));
+}
+
+#[gpui_kit::test]
+fn a_settled_request_and_its_reply_keep_stop_disabled(cx: &mut TestAppContext) {
+    let (_, hub, cx) = reacted(cx);
+    cx.update(|window, cx| window.click("irc-status:ask1", cx));
+    settle(cx);
+    let reply = seq(&hub, "r1", cx);
+    let stop = SharedString::from(format!("irc-thread-line:{reply}:stop"));
+    let request = seq(&hub, "ask1", cx);
+    let row = SharedString::from(format!("irc-line:{request}:row"));
+    let toolbar_stop = SharedString::from(format!("irc-line:{request}:stop"));
+    cx.update(|window, cx| window.hover(row, cx));
+    settle(cx);
+    let before = hub.read_with(cx, |hub, _| hub.sent().len());
+    cx.update(|window, cx| {
+        assert_eq!(window.find(stop.clone()).label(), Some("Stop aurora-lyra"));
+        assert_eq!(
+            window.find(toolbar_stop.clone()).label(),
+            Some("Stop aurora-lyra")
+        );
+        window.click(toolbar_stop, cx);
+        window.click(stop, cx);
+    });
+    assert_eq!(
+        hub.read_with(cx, |hub, _| hub.sent().len()),
+        before,
+        "the settled reply still shows Stop but cannot send it"
+    );
 }

@@ -157,6 +157,21 @@ pub(super) fn action_buttons(
             sample(*label, button.on_click(ignore_click))
         })
         .chain(action_button_states())
+        .chain(
+            [("Running request", false), ("No running request", true)].map(
+                |(caption, disabled)| {
+                    let button = action::action_button(
+                        ("gallery-sample:stop-agent", usize::from(disabled)),
+                        Intent::Quiet,
+                        Some(IconName::Square),
+                        "Stop",
+                    )
+                    .disabled(disabled)
+                    .on_click(ignore_click);
+                    sample(caption, button)
+                },
+            ),
+        )
         .collect()
 }
 

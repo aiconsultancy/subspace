@@ -9,7 +9,7 @@
 //! in; nothing here opens or sends a private message. Every reaction sent
 //! goes through [`toggle`], which asks [`crate::reactions::gate`] first:
 //! no reaction to a fleet agent in private, and a new stop reaction only
-//! from its labelled menu item.
+//! from the direct Stop action.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -22,6 +22,7 @@ use super::Conversation;
 
 mod menu;
 mod notice;
+mod stop_action;
 use crate::reactions::gate::{self, Gate, Via};
 use crate::reactions::stop::{self, Stops, explanation, stop_sent};
 use crate::reactions::{Shown, refusal_text};
@@ -29,6 +30,7 @@ use crate::transcript::{Row, replies};
 pub(super) use menu::open_choices;
 pub(crate) use menu::open_choices_for;
 pub(super) use notice::notice;
+pub(crate) use stop_action::request_stop;
 
 /// One conversation's reactions for the current sync and what it is
 /// waiting to hear.
@@ -81,7 +83,6 @@ impl Reacting {
             anchors: Anchors {
                 keyboard: cx.new(Anchor::new),
                 reaction: cx.new(Anchor::new),
-                stop: cx.new(Anchor::new),
             },
             shown: Rc::default(),
             stops: Rc::default(),
@@ -99,12 +100,11 @@ impl Reacting {
 pub(crate) struct Anchors {
     pub keyboard: Entity<Anchor>,
     pub reaction: Entity<Anchor>,
-    pub stop: Entity<Anchor>,
 }
 
 impl Anchors {
     pub(crate) fn dismiss(&self, window: &mut Window, cx: &mut App) {
-        for anchor in [&self.keyboard, &self.reaction, &self.stop] {
+        for anchor in [&self.keyboard, &self.reaction] {
             anchor.update(cx, |anchor, cx| anchor.dismiss(window, cx));
         }
     }
@@ -220,7 +220,7 @@ fn follow(this: &mut Conversation, cx: &App) {
             .retain(|pending| pending.msgid != refusal.msgid);
     }
     if let Some(pending) = reported.last() {
-        reacting.notice = Some(stop_sent(&pending.reaction, &pending.ship));
+        reacting.notice = Some(stop_sent(&pending.ship));
     }
 }
 
@@ -245,21 +245,26 @@ fn still_waiting(pending: Vec<PendingStop>, now: Instant) -> Vec<PendingStop> {
         .collect()
 }
 
-/// Asks to add our reaction to the message `msgid` in this conversation,
-/// or to take ours back. Every reaction Channels sends comes here, and
-/// goes only if [`gate::gate`] lets it. `stop` is set when it was chosen
-/// from the labelled stop item; that item counts only while the message
-/// still concerns a running roster agent now ([`menu::labelled_stop`]), so a
-/// menu left open while the turn ended or the roster changed sends
-/// nothing, and the notice names the agent read now.
+/// The stop sign is the default Stargate signal used by the Stop action.
+pub(crate) const STOP_REACTION: &str = "\u{1F6D1}";
+
+/// Adds or removes an ordinary reaction, subject to the reaction gate.
 pub(crate) fn toggle(
+    this: &mut Conversation,
+    pair: (String, String),
+    add: bool,
+    cx: &mut Context<Conversation>,
+) {
+    toggle_gated(this, pair, add, None, cx);
+}
+
+fn toggle_gated(
     this: &mut Conversation,
     (msgid, reaction): (String, String),
     add: bool,
     stop: Option<String>,
     cx: &mut Context<Conversation>,
 ) {
-    let stop = menu::labelled_stop(this, &msgid, stop, cx);
     let via = if stop.is_some() {
         Via::LabelledStop
     } else {
@@ -278,7 +283,7 @@ pub(crate) fn toggle(
     }
 }
 
-/// Sends what [`toggle`] let through.
+/// Sends what the reaction gate let through.
 fn send(
     this: &mut Conversation,
     (msgid, reaction): (String, String),
@@ -331,7 +336,7 @@ fn ship_of(this: &Conversation, msgid: &str, cx: &App) -> Option<String> {
 }
 
 /// Says where the deliberate stop is, instead of sending a stop reaction
-/// chosen anywhere but its labelled item.
+/// chosen outside the Stop action.
 fn explain_stop(this: &mut Conversation, ship: Option<&str>, cx: &mut Context<Conversation>) {
     this.reacting.notice = Some(explanation(ship));
     cx.notify();

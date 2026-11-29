@@ -1,4 +1,4 @@
-//! The hub's reactions, the stop group's conditions and the choices.
+//! The hub's reactions, Stop eligibility and the reaction choices.
 
 use subspace_client_irc::reactions::ReactionSummary;
 use subspace_client_irc::test_support;
@@ -198,7 +198,7 @@ fn the_stop_group_needs_a_running_request_to_a_verified_agent() {
     assert_eq!(
         agent(&state, &room(), "r1").map(|agent| agent.running),
         Some(false),
-        "settled: an agent message, but no stop group"
+        "settled agent messages cannot send Stop"
     );
 }
 
@@ -231,32 +231,18 @@ fn a_nick_not_on_the_roster_is_never_offered_a_stop() {
     let nobody = Roster::default();
     assert!(
         found(&state, &room(), &nobody, false).is_empty(),
-        "a person posting an agent-style marker gets no Stop group"
+        "a person posting an agent-style marker gets no Stop action"
     );
     assert!(!found(&state, &room(), &astra(), false).is_empty());
 }
 
 #[test]
-fn choices_offer_the_common_set_and_the_stop_group_only_when_asked() {
-    let summaries = [ReactionSummary {
-        reaction: "\u{270B}".into(),
-        reactors: Vec::new(),
-        stops_agent: true,
-    }];
-    let plain = choices(&summaries, None);
-    assert!(plain.common.iter().any(|choice| choice.name == "Thank you"));
-    assert!(plain.stop.is_none());
-    assert!(
-        plain
-            .common
-            .iter()
-            .all(|choice| choice.reaction != "\u{270B}"),
-        "stop reactions are never among the common choices"
-    );
-    let stop = choices(&summaries, Some("astra")).stop.expect("stop group");
-    assert_eq!(stop.label(), "Stop astra");
-    let labels: Vec<String> = stop.choices.iter().map(|choice| choice.label()).collect();
-    assert_eq!(labels, ["\u{270B}  Raised hand", "\u{1F6D1}  Stop sign"]);
+fn choices_offer_thank_you_and_keep_stop_out_of_the_reaction_menu() {
+    let choices = choices(&[]);
+    assert!(choices.iter().any(|choice| choice.name == "Thank you"));
+    assert!(choices.iter().all(|choice| {
+        !subspace_client_irc::reactions::agent_stop::is_agent_stop_reaction(&choice.reaction)
+    }));
 }
 
 #[test]
@@ -273,7 +259,7 @@ fn a_ticked_choice_takes_back_our_exact_values() {
         stops_agent: false,
     };
     let summaries = [ours("\u{2764}"), ours("\u{2764}\u{FE0F}")];
-    let heart = choices(&summaries, None).common[1].clone();
+    let heart = choices(&summaries)[1].clone();
     assert_eq!(heart.name, "Heart");
     assert_eq!(
         heart.sends(),
@@ -283,7 +269,7 @@ fn a_ticked_choice_takes_back_our_exact_values() {
         ],
         "each variant we made goes"
     );
-    let thumbs = choices(&summaries, None).common[0].clone();
+    let thumbs = choices(&summaries)[0].clone();
     assert_eq!(thumbs.sends(), [("\u{1F44D}".to_owned(), true)]);
 }
 

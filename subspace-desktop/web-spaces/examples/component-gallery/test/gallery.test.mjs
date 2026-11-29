@@ -108,6 +108,13 @@ test('small native monospace labels retain fractional font advances', async () =
     assert.ok(Math.abs((await title.boundingBox()).width - 21 * 13 * 0.6) < 0.02);
     assert.equal(await page.getByRole('button', { name: 'Save', exact: true }).isDisabled(), true);
     assert.equal(await page.getByRole('button', { name: 'Viewed', exact: true }).count(), 2);
+    const stop = page.getByRole('button', { name: 'Stop', exact: true });
+    assert.equal(await stop.count(), 2);
+    assert.equal(await stop.first().isEnabled(), true);
+    assert.equal(await stop.last().isDisabled(), true);
+    const [enabledColour, disabledColour] = await stop.evaluateAll(buttons =>
+      buttons.map(button => getComputedStyle(button).color));
+    assert.notEqual(disabledColour, enabledColour, 'disabled Stop is visibly muted');
   } finally {
     await page.close();
   }
@@ -141,7 +148,7 @@ test('action labels use native rounded text widths rather than hinted control ad
     try {
       await page.goto(`${origin}/?theme=${theme}&card=action-button&capture=1`);
       await page.evaluate(() => document.fonts.ready);
-      const buttons = page.locator('.action-button');
+      const buttons = page.locator('.action-button').filter({ hasNotText: /^Stop$/ });
       assert.equal(await buttons.count(), expectedX.length);
       for (let i = 0; i < expectedX.length; i++) {
         const bounds = await buttons.nth(i).boundingBox();

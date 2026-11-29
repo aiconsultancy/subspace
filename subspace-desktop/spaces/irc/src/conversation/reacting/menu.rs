@@ -1,15 +1,11 @@
-//! The reaction menu at a message: `r` on the focused message, **Add
-//! reaction** and the toolbar's React open the same choices. Stop has its
-//! own toolbar control. Every choice goes through
-//! [`super::toggle`], which checks a stop item's choice again when it is
-//! made ([`labelled_stop`]).
+//! The same reaction choices at the toolbar button or keyboard-focused message.
 
-use gpui_kit::{App, Context, Entity, Window};
+use gpui_kit::{Context, Entity, Window};
 use subspace_framework::dashboard::anchored::Anchor;
 
 use crate::conversation::Conversation;
 use crate::reactions::choices::choices;
-use crate::reactions::{gate, stop};
+use crate::reactions::gate;
 use crate::transcript::reactions as pills;
 
 /// Opens the reaction choices for the keyboard-focused message, at that
@@ -68,37 +64,11 @@ fn open_at(
         return;
     };
     let summaries = this.reacting.shown.get(&seq).cloned().unwrap_or_default();
-    let offered = choices(&summaries, None);
+    let offered = choices(&summaries);
     let me = this.me.clone();
     anchor.update(cx, |anchor, cx| {
         anchor.show_menu_with(window, cx, move |menu, _, _| {
-            pills::menu_items(menu, &offered.common, (&msgid, None), &me)
+            pills::menu_items(menu, &offered, &msgid, &me)
         });
     });
-}
-
-/// The agent a choice from the labelled stop item stops, checked again
-/// when it is chosen: the live roster, the held message and its status
-/// line must still make it a running agent's request or reply. The
-/// menu's own `chosen` ship only says the item was the labelled one; the
-/// name comes from this check.
-pub(super) fn labelled_stop(
-    this: &Conversation,
-    msgid: &str,
-    chosen: Option<String>,
-    cx: &App,
-) -> Option<String> {
-    chosen?;
-    let hub = this.hub.read(cx);
-    let held = hub.state.buffer(&this.buffer)?;
-    let roster = hub.roster(&this.buffer.network, cx);
-    let sources = stop::Sources {
-        buffer: &this.buffer,
-        held,
-        statuses: &this.statuses.shown,
-        roster: &roster,
-    };
-    stop::concerning(&sources, msgid)
-        .filter(|agent| agent.running)
-        .map(|agent| agent.ship)
 }
