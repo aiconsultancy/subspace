@@ -220,7 +220,14 @@ fn tabbed(board: &Irc, cx: &mut Context<Irc>) -> Option<workspace::Inspector> {
     Some(match board.inspector_tab {
         InspectorTab::People => inspector.child(people(members, cx)),
         InspectorTab::Thread => thread::in_inspector(inspector, board, cx),
-        InspectorTab::Subject => inspector.child(subject_body(board, &front, cx)),
+        InspectorTab::Subject => {
+            let inspector = if matches!(front.subject, Subject::Ship { .. }) {
+                inspector.track_scroll(&board.ship_panel.scroll)
+            } else {
+                inspector
+            };
+            inspector.child(subject_body(board, &front, cx))
+        }
     })
 }
 
@@ -256,7 +263,7 @@ fn people(members: Option<Entity<MemberList>>, cx: &App) -> AnyElement {
 
 /// The channel tab. Like every tab, it starts
 /// at the inspector body's own text edge, with no inset of its own.
-fn subject_body(board: &Irc, front: &Front, cx: &App) -> AnyElement {
+fn subject_body(board: &Irc, front: &Front, cx: &Context<Irc>) -> AnyElement {
     let content = match &front.subject {
         Subject::Ship { captain } => ship::body(board, front, captain, cx),
         Subject::Starbase => starbase::body(front, cx),

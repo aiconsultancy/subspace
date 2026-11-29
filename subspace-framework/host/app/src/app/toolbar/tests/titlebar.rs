@@ -8,7 +8,9 @@ use gpui_kit::{AppContext as _, Bounds, Pixels, TestAppContext, WindowHandle, px
 use super::{SubspaceApp, open_fixture, settle};
 use crate::app::OpenLogView;
 #[cfg(target_os = "macos")]
-use crate::app::titlebar::{CONTENT_START, TRAFFIC_LIGHTS_END, traffic_light_origin};
+use crate::app::titlebar::{
+    CONTENT_START, TRAFFIC_LIGHTS_END, WINDOW_MOVE_REQUESTS, traffic_light_origin,
+};
 
 #[cfg(target_os = "macos")]
 const TRAFFIC_LIGHT_HALF: f32 = 7.;
@@ -52,6 +54,36 @@ fn title_bar_content_clears_the_traffic_lights_on_their_centre_line(cx: &mut Tes
             .unwrap();
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn the_empty_title_bar_after_add_space_starts_one_window_move(cx: &mut TestAppContext) {
+    WINDOW_MOVE_REQUESTS.set(0);
+    let root = tempfile::tempdir().unwrap();
+    let window = open_fixture(cx, root.path(), "horizontal", 5000., false);
+    settle(&window, cx);
+    cx.update_window(*window, |_, window, cx| {
+        let mut tabs = window.within("dashboard-tabs");
+        let plus = tabs.find("add-space").bounds();
+        let clip = tabs.find("overflow-toolbar-clip").bounds();
+        let gap = clip.right() - plus.right();
+        assert!(
+            gap > px(20.),
+            "the tab strip has empty space after the plus"
+        );
+        tabs.click_at(
+            "overflow-toolbar-clip",
+            gpui_kit::point(plus.right() - clip.left() + gap / 2., clip.size.height / 2.),
+            cx,
+        );
+        assert_eq!(WINDOW_MOVE_REQUESTS.get(), 1);
+
+        window.within("dashboard-tabs").click("add-space", cx);
+        assert!(window.try_find("popup-menu").is_some());
+        assert_eq!(WINDOW_MOVE_REQUESTS.get(), 1);
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

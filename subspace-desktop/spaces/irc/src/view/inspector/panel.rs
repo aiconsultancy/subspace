@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::{Context, Task};
+use gpui_kit::{Context, ScrollHandle, Task};
 use subspace_client_fleet::{FleetState, Link};
 use subspace_client_irc::BufferKey;
 
@@ -13,6 +13,7 @@ const SETTLE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(crate) struct ShipPanel {
+    pub(super) scroll: ScrollHandle,
     key: Option<(BufferKey, Option<String>, Subject)>,
     last: Option<ShipLive>,
     refresh: Option<Refresh>,

@@ -7,8 +7,9 @@
 use chrono::{DateTime, Utc};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, div,
 };
 use subspace_client_fleet::model::Activity;
 use subspace_framework::dashboard::avatar::{self, AgentIcons, AgentRank};
@@ -27,7 +28,7 @@ const HERE_AVATARS: usize = 2;
 
 /// The Ship tab's body for the ship of `captain`, the roster's captain of
 /// the channel in front.
-pub(super) fn body(board: &Irc, front: &Front, captain: &str, cx: &App) -> AnyElement {
+pub(super) fn body(board: &Irc, front: &Front, captain: &str, cx: &Context<Irc>) -> AnyElement {
     let ship = front.ship();
     let content = board.ship_panel.content(front, ship.as_ref());
     if content.loading {

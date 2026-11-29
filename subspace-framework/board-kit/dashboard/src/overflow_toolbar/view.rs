@@ -1,4 +1,4 @@
-use super::{OverflowAnchor, OverflowToolbar, OverflowUnit};
+use super::{BackgroundPress, OverflowAnchor, OverflowToolbar, OverflowUnit};
 use crate::icon_button::{IconButton, Metrics};
 use crate::workspace::FOCUS_RING_PX;
 use gpui_kit::base::ElementExt as _;
@@ -203,7 +203,7 @@ impl Render for OverflowToolbar {
                 });
             })
             .children(children);
-        clip(row, focus)
+        clip(row, focus, self.background_press.clone())
     }
 }
 
@@ -214,7 +214,11 @@ pub(super) const TOOLBAR_LABEL: &str = "Toolbar";
 /// side, which its negative margin keeps out of the layout, so a focused
 /// unit's ring shows. The clip is the toolbar to assistive technology and
 /// holds its focus, which is no tab stop, so Tab passes on to the first unit.
-fn clip(row: impl IntoElement, focus: FocusHandle) -> impl IntoElement {
+fn clip(
+    row: impl IntoElement,
+    focus: FocusHandle,
+    background_press: Option<BackgroundPress>,
+) -> impl IntoElement {
     let ring = px(FOCUS_RING_PX);
     h_flex()
         .id("overflow-toolbar-clip")
@@ -225,7 +229,14 @@ fn clip(row: impl IntoElement, focus: FocusHandle) -> impl IntoElement {
         // The focus is for a menu closing on a widen only: a press on blank
         // space between units must not take focus from the rest of the
         // window. Units handle the press first and keep their own focus.
-        .on_any_mouse_down(|_, window, _| window.prevent_default())
+        .on_any_mouse_down(move |event, window, _| {
+            if !window.default_prevented()
+                && let Some(press) = &background_press
+            {
+                press(event, window);
+            }
+            window.prevent_default();
+        })
         .min_w_0()
         .m(-ring)
         .p(ring)

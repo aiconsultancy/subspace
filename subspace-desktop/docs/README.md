@@ -254,6 +254,8 @@ record. [Change records](changes/README.md) explains the convention.
 - [Channels fleet live](changes/channels-fleet-live/README.md): each
   fleet's live state from its Fleet API in Channels: a ship's dot, the
   header pill and the Ship, Starbase and People inspector tabs.
+- [Open records from the Channels inspector](changes/channels-inspector-links/README.md):
+  issue and pull request navigation from the Ship tab.
 - [Channels Thread tab](changes/channels-thread-tab/README.md): the
   inspector's Thread tab with a request's status timeline and its replies,
   reply counts and status lines that open it, and reply mode.

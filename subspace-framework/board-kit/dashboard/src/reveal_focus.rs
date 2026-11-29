@@ -15,11 +15,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 /// `child` in a reveal scope. Tests find the scope as `<key>:scope`.
-pub(crate) fn scope(
+pub fn scope(
     key: impl Into<SharedString>,
     scroll: &ScrollHandle,
     child: impl IntoElement,
-) -> RevealOnFocus {
+) -> impl IntoElement {
     let key = key.into();
     RevealOnFocus {
         id: ElementId::Name(format!("{key}:reveal").into()),
@@ -29,7 +29,7 @@ pub(crate) fn scope(
     }
 }
 
-pub(crate) struct RevealOnFocus {
+struct RevealOnFocus {
     id: ElementId,
     scope: ElementId,
     scroll: ScrollHandle,
@@ -37,7 +37,7 @@ pub(crate) struct RevealOnFocus {
 }
 
 #[derive(Clone)]
-pub(crate) struct Tracked {
+struct Tracked {
     focus: FocusHandle,
     focused: Rc<Cell<bool>>,
 }

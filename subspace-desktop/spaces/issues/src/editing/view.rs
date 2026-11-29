@@ -20,13 +20,14 @@ use subspace_framework::dashboard::{
     Tokens,
     action::{Intent, action_button},
     fields::{self, InputRole},
+    reveal_focus,
 };
 use subspace_framework::lucide::IconName;
 
 pub(crate) use actions_view::{edit_button, new_button};
 
 use super::{Field, IssueEditor, Phase};
-use crate::{Issues, view::reveal_focus};
+use crate::Issues;
 
 actions!(issue_editor, [CancelIssueEditor, SubmitIssueEditor]);
 const EDITOR_CONTEXT: &str = "IssueEditor";

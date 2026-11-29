@@ -2,9 +2,19 @@
 //! thread, and the Ship tab's In play here asking for its references when
 //! the tab is chosen, and only while the Space shows a ship's Ship tab.
 
+use std::{cell::RefCell, rc::Rc};
+
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{Entity, Role, TestAppContext, VisualTestContext};
+use gpui_kit::{App, Entity, Role, TestAppContext, VisualTestContext, Window, px, size};
 use subspace_client_irc::{BufferKey, Event};
+use subspace_framework::contracts::{
+    github,
+    issues::{self, CurrentScope, IssueScope},
+};
+use subspace_framework::dashboard::{
+    Dashboard as _, DashboardEvent,
+    contracts::{self, BoardContracts, Declaration},
+};
 
 use super::super::inject;
 use super::super::remove::settle;
@@ -68,6 +78,17 @@ fn tile_out_of_view(
     room: &BufferKey,
     cx: &mut VisualTestContext,
 ) {
+    remember_tiles(hub, room, vec![TileRef::PullRequest(IN_PLAY.into())], cx);
+    board.update(cx, view::sync);
+    settle(cx);
+}
+
+fn remember_tiles(
+    hub: &Entity<Hub>,
+    room: &BufferKey,
+    references: Vec<TileRef>,
+    cx: &mut VisualTestContext,
+) {
     hub.update(cx, |hub, _| {
         let seq = hub
             .state
@@ -75,11 +96,9 @@ fn tile_out_of_view(
             .and_then(|held| held.entries.front())
             .map(|entry| entry.seq)
             .unwrap();
-        let found = [(seq, vec![TileRef::PullRequest(IN_PLAY.into())])];
+        let found = [(seq, references)];
         hub.tiles.read(room, u64::MAX, (&[seq], &found));
     });
-    board.update(cx, view::sync);
-    settle(cx);
 }
 
 fn asked(hub: &Entity<Hub>, cx: &mut VisualTestContext) -> bool {
@@ -157,4 +176,119 @@ fn refreshing_a_pull_request_keeps_its_ship_inspector_row(cx: &mut TestAppContex
 
     show(ResolutionState::Pending, cx);
     assert_eq!(label(cx), before);
+}
+
+const ISSUE: &str = "TST-12";
+
+fn seed_navigation_rows(
+    board: &Entity<Irc>,
+    hub: &Entity<Hub>,
+    room: &BufferKey,
+    cx: &mut VisualTestContext,
+) {
+    hub.update(cx, |hub, _| {
+        let scope = IssueScope::new("dev", "Fixture", "https://api.example.test/api");
+        hub.issues.set_scope(Some(scope.with_project_keys(["TST"])));
+        hub.issues.record(vec![issues::Resolution::new(
+            ISSUE,
+            issues::ResolutionState::Pending,
+        )]);
+        hub.pull_requests.record(vec![github::Resolution::new(
+            IN_PLAY,
+            github::ResolutionState::Unavailable,
+        )]);
+    });
+    remember_tiles(
+        hub,
+        room,
+        vec![
+            TileRef::Issue(ISSUE.into()),
+            TileRef::PullRequest(IN_PLAY.into()),
+        ],
+        cx,
+    );
+    board.update(cx, view::sync);
+    settle(cx);
+}
+
+fn focus_row(window: &mut Window, row: &'static str, cx: &mut App) {
+    for _ in 0..64 {
+        window.focus_next(cx);
+        window.render_frame(cx);
+        if window.find(row).focused() == Some(true) {
+            return;
+        }
+    }
+    panic!("keyboard focus did not reach {row}");
+}
+
+fn activate_inspector_rows(
+    issue: &'static str,
+    pull_request: &'static str,
+    cx: &mut VisualTestContext,
+) {
+    let width = cx.update(|window, cx| {
+        assert_eq!(window.find(issue).role(), Some(Role::Button));
+        assert_eq!(window.find(pull_request).role(), Some(Role::Button));
+        window.click(issue, cx);
+        window.viewport_size().width
+    });
+    cx.simulate_resize(size(width, px(120.)));
+    settle(cx);
+    cx.update(|window, cx| {
+        let viewport = window.find("workspace-inspector-body").bounds();
+        let row = window.find(pull_request).bounds();
+        assert!(
+            row.top() >= viewport.bottom(),
+            "{row:?} should start below {viewport:?}"
+        );
+        focus_row(window, pull_request, cx);
+    });
+    settle(cx);
+    cx.update(|window, cx| {
+        let viewport = window.find("workspace-inspector-body").bounds();
+        let row = window.find(pull_request).bounds();
+        assert!(row.top() >= viewport.top() && row.bottom() <= viewport.bottom());
+        window.press("enter", cx);
+    });
+}
+
+#[gpui_kit::test]
+fn in_play_rows_open_issues_and_pull_requests_from_the_ship_channel(cx: &mut TestAppContext) {
+    const ISSUE_ROW: &str = "irc-inspector-play:TST-12";
+    const PR_ROW: &str = "irc-inspector-play:acme/web#492";
+    const ISSUES: BoardContracts = BoardContracts::new(&[Declaration::responds::<CurrentScope>()]);
+    const PRS: BoardContracts =
+        BoardContracts::new(&[Declaration::responds::<github::OpenPullRequest>()]);
+    let (board, hub, cx) = ship(cx);
+    let room = channel("#aurora-lyra");
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        contracts::install(
+            vec![
+                (crate::ID, Irc::contracts()),
+                ("fixture-issues", ISSUES),
+                ("fixture-prs", PRS),
+            ],
+            cx,
+        );
+        let sink = events.clone();
+        cx.subscribe(&board, move |_, event: &DashboardEvent, _| {
+            if let DashboardEvent::Navigate(navigation) = event {
+                sink.borrow_mut().push(navigation.clone());
+            }
+        })
+    });
+    seed_navigation_rows(&board, &hub, &room, cx);
+    activate_inspector_rows(ISSUE_ROW, PR_ROW, cx);
+    let events = events.borrow();
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[0].url,
+        "https://api.example.test/api/v1/issues/TST-12?profile=dev"
+    );
+    assert_eq!(events[1].url, "https://github.com/acme/web/pull/492");
+    for event in events.iter() {
+        assert_eq!(event.origin, crate::back::place(&room));
+    }
 }
