@@ -4,19 +4,42 @@ mod member_invite;
 mod view;
 
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
-use gpui_kit::{AppContext as _, Context, Entity, PromptLevel, SharedString, Subscription, Window};
+use gpui_kit::{
+    AnyView, App, AppContext as _, Context, Entity, Global, PromptLevel, SharedString,
+    Subscription, Window,
+};
 use subspace_api_client::issue_writes::{ChoiceSource, IssueSaveError};
-use subspace_api_client::{Client, Error, pairing::Device};
+use subspace_api_client::{Client, Error, pairing::Device, signed_in_generation};
 use subspace_framework::{lucide::IconName, shell::SettingsExtension};
 use uuid::Uuid;
 
 pub(crate) fn registration() -> SettingsExtension {
-    SettingsExtension::new(
-        "headscale",
-        "Headscale",
-        IconName::KeyRound,
-        |window, cx| cx.new(|cx| Page::new(window, cx)).into(),
-    )
+    SettingsExtension::new("headscale", "Headscale", IconName::KeyRound, retained_page)
+}
+
+/// Preserve an in-flight or uncertain invite across closing and reopening Settings.
+struct RetainedPage {
+    account: Option<u64>,
+    view: Entity<Page>,
+}
+impl Global for RetainedPage {}
+
+fn retained_page(window: &mut Window, cx: &mut App) -> AnyView {
+    let account = signed_in_generation();
+    if let Some(page) = cx
+        .try_global::<RetainedPage>()
+        .filter(|page| page.account == account)
+    {
+        let view = page.view.clone();
+        view.update(cx, |page, cx| page.reopen(window, cx));
+        return view.into();
+    }
+    let view = cx.new(|cx| Page::new(window, cx));
+    cx.set_global(RetainedPage {
+        account,
+        view: view.clone(),
+    });
+    view.into()
 }
 
 #[derive(Clone)]
@@ -57,6 +80,20 @@ enum InviteNetwork {
 }
 
 impl Page {
+    fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.working || self.loading {
+            return;
+        }
+        if self
+            .new_member
+            .as_ref()
+            .is_some_and(|draft| !draft.uncertain)
+        {
+            self.new_member = None;
+        }
+        self.load_members(window, cx);
+    }
+
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let people = cx.new(|cx| {
             SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true)

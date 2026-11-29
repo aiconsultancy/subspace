@@ -93,7 +93,7 @@ fn member_form(
             }
         }));
     let cancel = action_button("cancel-member-invite", Intent::Quiet, None, "Cancel")
-        .disabled(busy)
+        .disabled(busy || draft.uncertain)
         .on_click(cx.listener(|page, _, _, cx| {
             page.new_member = None;
             cx.notify();
