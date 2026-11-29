@@ -1756,7 +1756,14 @@ class AgentDispatchSetupTests(unittest.TestCase):
             path.write_text(content + "\n")
         git("add", ".")
         git("commit", "--quiet", "-m", "Signed decision DMs")
-        new = git("rev-parse", "HEAD")
+        legacy = git("rev-parse", "HEAD")
+        config = Path(checkout) / "src/config"
+        (config / "composition.ts").write_text("assignmentRequests: Schema.optional\n")
+        (config / "settings-schema.ts").write_text(
+            "settingsStruct({ socketPath: absolutePath })\ndecisionOutcomeDms: Schema.optional\n"
+        )
+        git("commit", "--quiet", "-am", "Move the decision setting to the shared schema")
+        current = git("rev-parse", "HEAD")
         with patch.object(runtime, "APP", root):
             # Even if a cached worktree contains the new files, the selected old commit must be refused.
             cache = root / "src" / f"stargate-{old}"
@@ -1764,7 +1771,10 @@ class AgentDispatchSetupTests(unittest.TestCase):
             cache.symlink_to(checkout, target_is_directory=True)
             with self.assertRaisesRegex(runtime.Invalid, "with signed dispatch"):
                 require_decision_dm_source(checkout, old)
-            require_decision_dm_source(checkout, new)
+            require_decision_dm_source(checkout, legacy)
+            require_decision_dm_source(checkout, current)
+            (cache.parent / f"stargate-{current}").symlink_to(checkout, target_is_directory=True)
+            require_decision_dm_source(checkout, current, installed_only=True)
 
     def test_decision_dms_and_issue_dispatch_share_enrolled_identity(self):
         answers, rear, captains = answers_for([*self.argv, "--agent-dispatch", "--no-assignment-requests"])
