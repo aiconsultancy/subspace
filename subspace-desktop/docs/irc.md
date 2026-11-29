@@ -1198,8 +1198,11 @@ are in the [change record](changes/irc-thread-status/spec.md).
   when the notice carried `,disconnected`, while the network is not
   connected, or when the notice was already held when the network's current
   connection began (`Network::held_at_connect`): restored from the store or
-  seen before a reconnect. Anything received on the current connection,
-  live or as history, is current.
+  seen before a reconnect. A shared request also marks each member's progress
+  **Stale** five minutes after its latest observation. The conversation schedules
+  the nearest deadline and refreshes the transcript and Thread inspector together.
+  A newer observation restores that member's current stage. The quiet period
+  leaves queued, awaiting-answer and finished stages as they are.
 - **Counting.** `Buffer::folded` holds the trusted notices
   (`state/folding.rs`). A live line is taken in by itself, without reading
   the buffer again; a history page, backfill or restore folds its buffer
@@ -1522,6 +1525,13 @@ accepts is sent. Only a server whose batches are so small that more than 10
 would be needed refuses it, after the composer has cleared it (it stays in
 recall), rather than sending it line by line. Actions and notices over 10
 lines are refused too.
+
+A sent message follows its confirmed echo in the transcript or Thread inspector.
+The IRC connection uses an IRCv3 response label for each outgoing message or
+opening multiline batch when the server supports labeled responses and echoes.
+When the server does not echo, the client identifies its locally generated echo.
+Unattributed messages retain their normal ownership and leave readers above the
+tail in place. Attribution is transient and absent from restored history.
 
 A single paragraph that wraps into several wire messages also uses one
 `draft/multiline` batch when it fits the negotiated byte and physical-line

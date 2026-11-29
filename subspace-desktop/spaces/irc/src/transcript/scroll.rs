@@ -54,7 +54,7 @@ impl Scroller {
 
     /// Advance the watermark, then check whether a new echo is in this view.
     pub fn sent_echo(&mut self, held: Option<&Buffer>) -> bool {
-        let newest = held.and_then(|held| held.sent_echoes.last().copied());
+        let newest = held.and_then(|held| held.sent_echoes.latest);
         let previous = std::mem::replace(&mut self.last_echo, newest);
         newest > previous && held.is_some_and(|held| self.has_sent_after(held, previous))
     }
@@ -69,7 +69,7 @@ impl Scroller {
                 Row::Item(Item::Message { at, .. }) => held.entries.get(*at),
                 _ => None,
             })
-            .any(|entry| crate::state::sent_after(held, entry.seq, previous))
+            .any(|entry| held.sent_echoes.after(entry.seq, previous))
     }
 
     /// Metadata can change a surviving row's height without replacing it.

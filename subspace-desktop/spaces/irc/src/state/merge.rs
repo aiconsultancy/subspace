@@ -17,6 +17,25 @@ pub(super) fn known(state: &IrcState, line: &Line) -> bool {
         .is_some_and(|buffer| Seen::of(&buffer.entries).knows(line))
 }
 
+/// The held duplicate's sequence. Prefer an exact message ID before using
+/// the same fallback as history deduplication.
+pub(super) fn duplicate_seq(buffer: &super::Buffer, line: &Line) -> Option<i64> {
+    let exact = line.id.as_ref().and_then(|id| {
+        buffer
+            .entries
+            .iter()
+            .find(|entry| entry.line.id.as_ref() == Some(id))
+    });
+    let key = fallback(line);
+    exact
+        .or_else(|| {
+            buffer.entries.iter().find(|entry| {
+                (line.id.is_none() || entry.line.id.is_none()) && fallback(&entry.line) == key
+            })
+        })
+        .map(|entry| entry.seq)
+}
+
 /// A line's identity without a `msgid`: its time, sender and text.
 type Fallback = (i64, Option<String>, String);
 

@@ -224,6 +224,9 @@ fn typing(
 /// Trusted progress folds into its request's status line and never counts.
 fn append(state: &mut IrcState, line: Line, live: bool) -> Option<Attention> {
     if super::merge::known(state, &line) {
+        if live && line.sent_here {
+            acknowledge_held_echo(state, &line);
+        }
         return None;
     }
     let highlight = super::is_highlight(&line, &state.highlights);
@@ -241,8 +244,8 @@ fn append(state: &mut IrcState, line: Line, live: bool) -> Option<Attention> {
     if matches!(line.kind, LineKind::Join) && line.own {
         buffer.joined = true;
     }
-    if live && line.own && super::is_message(line.kind) {
-        buffer.sent_echoes.insert(seq);
+    if live && line.sent_here {
+        buffer.sent_echoes.record(seq, seq);
     }
     let entry = Entry {
         seq,
@@ -254,6 +257,19 @@ fn append(state: &mut IrcState, line: Line, live: bool) -> Option<Attention> {
     buffer.entries.push_back(entry);
     folding::arrived(state, &key, &arrival);
     attention
+}
+
+/// A self-directed message can reach us once as a delivery and again as
+/// the labeled echo. Make the held row scrollable without inserting a copy.
+fn acknowledge_held_echo(state: &mut IrcState, echo: &Line) {
+    let Some(buffer) = state.buffers.get_mut(&echo.buffer) else {
+        return;
+    };
+    if let Some(entry) = super::merge::duplicate_seq(buffer, echo)
+        && buffer.sent_echoes.record(entry, state.next_seq)
+    {
+        state.next_seq += 1;
+    }
 }
 
 /// What an unread line asks for: a mention anywhere, or any message in a

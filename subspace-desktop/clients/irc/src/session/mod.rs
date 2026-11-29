@@ -22,6 +22,7 @@ mod reactions;
 mod registration;
 mod send;
 mod send_all;
+mod send_echo;
 mod spelling;
 mod split;
 
@@ -166,6 +167,7 @@ pub struct Session {
     left: Vec<String>,
     spellings: spelling::Spellings,
     sent_batches: u64,
+    send_echoes: send_echo::Labels,
     now: DateTime<Utc>,
     batches: VecDeque<batch::Batch>,
     ctcp_replies: VecDeque<(DateTime<Utc>, String)>,
@@ -190,6 +192,7 @@ impl Session {
             left: carry.left,
             spellings: spelling::Spellings::default(),
             sent_batches: 0,
+            send_echoes: send_echo::Labels::new(),
             now: Utc::now(),
             batches: VecDeque::new(),
             ctcp_replies: VecDeque::new(),
@@ -258,6 +261,9 @@ impl Session {
         let manual = !matches!(command, Command::SetAutojoin { .. });
         let mut out = Output::default();
         commands::handle(self, command, &mut out);
+        if send_echo::enabled(self) {
+            self.send_echoes.tag(&mut out.send);
+        }
         if manual {
             let mapping = self.isupport.casemapping;
             for message in &out.send {

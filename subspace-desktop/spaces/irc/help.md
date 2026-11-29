@@ -203,10 +203,11 @@ request. Channels uses them only when the IRC server confirms they come from
 the account of an agent your request addresses. Start with the agent's nick,
 as `astra:` or mention one or more agents, as `@astra @nova`. A shared request shows each agent's current status together
 beneath the message, including in its thread. These progress notices update
-the status without adding to reply or unread counts or notifying in Comms.
-Those notices are then not shown as messages, counted as replies or unread,
-or notified. Questions, answer instructions, final replies, ordinary notices
-and any notice from another account stay as messages, as before.
+the status without adding chat messages, reply counts, unread counts or Comms
+notifications. After five minutes without a progress update, that member reads
+**Stale** until another update arrives. **Queued**, **Waiting for your answer**
+and finished statuses keep their labels. Questions, answer instructions, final
+replies, ordinary notices and notices from other accounts stay as messages.
 
 Channels trusts a notice only when it comes from the account named after
 the agent your request addresses, so if someone else takes the agent's nick,
@@ -284,8 +285,12 @@ While a board that knows your issues is on and signed in, such as the Issues
 board, issue identifiers like `SUB-827` and links to its issues are
 highlighted too (see [Issue references](#issue-references)).
 
-The transcript keeps your place when you scroll up, also when you switch to
-another buffer and back; **Jump to latest** returns to the newest line.
+The transcript keeps your place when you scroll up or switch to another
+buffer and back. **Jump to latest** returns to the newest line. Sending from this client brings the message into view in the channel or thread.
+Messages sent from other devices stay in the conversation and preserve your
+position while you read earlier messages. On networks that echo messages
+without identifying the sending connection, use **Jump to latest** to see
+an echoed message while reading earlier messages.
 
 ### Switch initiatives
 

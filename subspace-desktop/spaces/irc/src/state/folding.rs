@@ -76,7 +76,7 @@ pub(super) fn make_room(state: &mut IrcState, key: &BufferKey) {
 /// do.
 fn dropped(buffer: &mut Buffer, entry: &Entry) {
     buffer.unread_entries.remove(&entry.seq);
-    buffer.sent_echoes.remove(&entry.seq);
+    buffer.sent_echoes.remove(entry.seq);
     buffer.folded.remove(&entry.seq);
     if let Some(request) = entry.line.reply_to.as_deref() {
         buffer.requests.forget_notice(request, entry.seq);

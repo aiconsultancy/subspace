@@ -191,7 +191,7 @@ fn exchange(a: &mut Client, b: &mut Client, here: &Target) -> Line {
     let echo = a.wait_line(from_a, "echo-message", |line| {
         line.text.starts_with("hello")
     });
-    assert!(echo.own);
+    assert!(echo.own && echo.sent_here);
     assert!(echo.id.is_some(), "msgid on the echo");
     let received = b.wait_line(from_b, "A's message", |line| line.text.starts_with("hello"));
     assert_eq!(received.from.as_deref(), Some(a.config.nickname.as_str()));
@@ -201,14 +201,19 @@ fn exchange(a: &mut Client, b: &mut Client, here: &Target) -> Line {
         "account-tag"
     );
     assert_eq!(received.id, echo.id);
+    assert!(!received.sent_here);
     assert!(received.highlight);
     assert!(
         (Utc::now() - received.time).num_seconds().abs() < 60,
         "server-time"
     );
 
-    let from_b = b.mark();
+    let (from_a, from_b) = (a.mark(), b.mark());
     a.input(here.clone(), "first line\nsecond line");
+    let echo = a.wait_line(from_a, "multiline echo", |line| {
+        line.text.starts_with("first line")
+    });
+    assert!(echo.sent_here);
     let multiline = b.wait_line(from_b, "multiline", |line| {
         line.text.starts_with("first line")
     });

@@ -2,9 +2,12 @@ use super::*;
 
 #[gpui_kit::test]
 fn officers_share_a_status_under_the_message_in_both_views(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
     let (board, hub, cx) = ship(cx);
     let mut root = asked();
     root.text = "@aurora-lyra @nova please check the release together.".into();
+    let mut live = progress("tool", 7);
+    live.time = near_expiry();
     let mut done = progress("completed", 8);
     done.from = Some("nova".into());
     done.account = Some("nova".into());
@@ -12,7 +15,7 @@ fn officers_share_a_status_under_the_message_in_both_views(cx: &mut TestAppConte
         &hub,
         vec![
             Event::Line(root),
-            Event::Line(progress("tool", 7)),
+            Event::Line(live),
             Event::Line(done),
             Event::Line(reply("nova", "answer", "ask1", 9)),
         ],
@@ -38,6 +41,47 @@ fn officers_share_a_status_under_the_message_in_both_views(cx: &mut TestAppConte
             Some("aurora-lyra: Using a tool. nova: Done")
         );
     });
+
+    assert_status_ages(cx);
+
+    let mut fresh = progress("model", 10);
+    fresh.time = near_expiry();
+    inject(&hub, vec![Event::Line(fresh)], cx);
+    settle(cx);
+    cx.update(|window, _| {
+        let thread = window.within("irc-thread");
+        assert_eq!(
+            thread.find("irc-status:ask1").label(),
+            Some("aurora-lyra: Thinking. nova: Done")
+        );
+    });
+    assert_status_ages(cx);
+}
+
+fn near_expiry() -> chrono::DateTime<chrono::Utc> {
+    // A 15-second remainder exercises the real timer without running five
+    // minutes of the test window's unrelated periodic work.
+    chrono::Utc::now() - chrono::TimeDelta::seconds(285)
+}
+
+fn assert_status_ages(cx: &mut VisualTestContext) {
+    // A timer, rather than another chat event, invalidates both views.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(16));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let transcript = window.within("irc-transcript-viewport");
+        assert_eq!(
+            transcript.find("irc-status:ask1").label(),
+            Some("aurora-lyra: Stale. nova: Done · 1 reply. Opens the thread")
+        );
+        let thread = window.within("irc-thread");
+        assert_eq!(
+            thread.find("irc-status:ask1").label(),
+            Some("aurora-lyra: Stale. nova: Done")
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -54,8 +98,15 @@ fn a_sent_reply_reveals_its_echo(cx: &mut TestAppContext) {
     });
     assert_eq!(scroll.offset().y, gpui_kit::Pixels::ZERO);
 
+    let mut other_client = reply("subspace", "from another device", "ask1", 77);
+    other_client.own = true;
+    inject(&hub, vec![Event::Line(other_client)], cx);
+    settle(cx);
+    assert_eq!(scroll.offset().y, gpui_kit::Pixels::ZERO);
+
     let mut echo = reply("subspace", "latest", "ask1", 78);
     echo.own = true;
+    echo.sent_here = true;
     inject(&hub, vec![Event::Line(echo)], cx);
     settle(cx);
     assert!(scroll.offset().y < gpui_kit::Pixels::ZERO);

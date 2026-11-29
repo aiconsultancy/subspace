@@ -93,8 +93,11 @@ pub struct Line {
     pub text: String,
     /// Mentions our nick or a highlight word.
     pub highlight: bool,
-    /// We sent it (including `echo-message` echoes).
+    /// The line carries the nickname in use on this connection.
     pub own: bool,
+    /// A wire echo of a send on this connection, or its local echo.
+    #[serde(skip)]
+    pub sent_here: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -30,9 +30,9 @@ pub(super) fn notice(session: &mut Session, message: &Message, out: &mut Output)
 
 fn conversation_line(session: &Session, message: &Message, target: Target, out: &mut Output) {
     if let Some((kind, text)) = describe::message(message) {
-        out.event(Event::Line(lines::line(
-            session, message, target, kind, text,
-        )));
+        let mut line = lines::line(session, message, target, kind, text);
+        line.sent_here = line.own && session.send_echoes.matches(message.tag("label"));
+        out.event(Event::Line(line));
     }
 }
 

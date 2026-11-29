@@ -19,7 +19,8 @@ mod trust;
 use subspace_client_irc::{Line, LineKind, Target};
 
 pub(crate) use model::{
-    RequestStatus, Settled, Shown, Statuses, agent_name, invisible, shown_entry, statuses,
+    RequestStatus, Settled, Shown, Statuses, agent_name, expire_groups, invisible,
+    next_group_expiry, shown_entry, statuses,
 };
 pub(crate) use requests::{Arrival, Ending, REMEMBERED, Requests};
 pub(crate) use trust::{arrival, asked, notices};

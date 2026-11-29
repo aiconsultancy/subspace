@@ -99,6 +99,7 @@ fn line(buffer: BufferKey, id: &str) -> Line {
         text: "hello".into(),
         highlight: false,
         own: false,
+        sent_here: false,
     }
 }
 

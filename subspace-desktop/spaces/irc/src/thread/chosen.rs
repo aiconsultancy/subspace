@@ -50,7 +50,7 @@ impl Fingerprint {
             len: held.entries.len(),
             first: held.entries.front().map(|entry| entry.seq),
             last: held.entries.back().map(|entry| entry.seq),
-            last_echo: held.sent_echoes.last().copied(),
+            last_echo: held.sent_echoes.latest,
             folded: held.folded.len(),
             ended: held.requests.ending(root).is_some(),
         }
@@ -151,7 +151,7 @@ impl Chosen {
             && thread
                 .replies
                 .iter()
-                .any(|entry| crate::state::sent_after(held, entry.seq, previous.last_echo))
+                .any(|entry| held.sent_echoes.after(entry.seq, previous.last_echo))
         {
             // GPUI resolves the tail after the reply's height is laid out.
             self.scroll.scroll_to_bottom();
