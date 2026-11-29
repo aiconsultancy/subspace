@@ -58,6 +58,8 @@ report-issue = ["host", "dep:subspace-report-issue", "subspace-shell/report-issu
 search-onnx = ["dep:subspace-search-onnx"]
 # The Component gallery Space, the Framework's component catalogue.
 component-gallery = ["space", "dep:subspace-component-gallery-board"]
+# `dashboard::gpu_view`: custom GPU rendering in a Space with wgpu.
+gpu-view = ["space", "subspace-dashboard/gpu-view"]
 # Test fixtures and GPUI test support of every enabled Framework crate, and
 # the offline HTTP fixtures as `client_test_support`.
 test-support = [

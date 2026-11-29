@@ -48,6 +48,8 @@ If you want to build a Space or know what the Framework offers one, read
   crate owns it and the component rules.
 - [Component gallery](../spaces/component-gallery/help.md): the in-app guide to
   the catalogue Space.
+- [GPU content in a Space](changes/gpu-view/README.md):
+  `gpu_view::GpuView` behind the `gpu-view` feature.
 - [Appearance](appearance.md): bundled themes, the theme designer and fonts.
 - [Developer tools](developer-tools.md): the debug-build element inspector,
   component names, the Developer menu and Developer mode.

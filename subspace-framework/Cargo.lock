@@ -2677,6 +2677,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.34.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "627003914c6057c9c8f0832ee4f870b5a4f599d0cfa83f4072675114860cd0ff"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5845,6 +5854,7 @@ dependencies = [
  "dispatch2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
 ]
 
 [[package]]
@@ -8623,10 +8633,18 @@ version = "0.12.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "bytemuck",
  "chrono",
+ "futures",
+ "glam",
  "gpui-kit",
  "image",
  "markdown",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "objc2-io-surface",
+ "objc2-metal 0.3.2",
  "regex",
  "serde_json",
  "subspace-agent-model",
@@ -8641,6 +8659,7 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
  "url",
+ "wgpu",
 ]
 
 [[package]]
