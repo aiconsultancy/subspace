@@ -1,10 +1,11 @@
 //! The crew card and one inspector row per Fleet API project.
 
 use gpui_kit::base::TestTextExt as _;
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, div,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
 use subspace_client_fleet::model::{CrewContext, CrewMember};
 use subspace_client_irc::BufferKey;
@@ -35,12 +36,6 @@ pub(super) fn view(
     cx: &Context<Irc>,
 ) -> AnyElement {
     let tokens = Tokens::current(cx);
-    let title = nonempty(&member.name).unwrap_or(&member.id);
-    let pill = Pill::new(
-        "irc-crew-state",
-        state_word(member.activity).unwrap_or("Unknown"),
-    )
-    .hue(state_tone(member.activity));
     let empty = member
         .contexts
         .is_empty()
@@ -51,6 +46,7 @@ pub(super) fn view(
         "This Stargate doesn't confirm that task text is complete. It may be shortened or have parts replaced. Update Stargate to see the full text.",
     ));
     let projects = workspace::section("Projects", cx)
+        .gap_3()
         .children(empty)
         .children(unconfirmed)
         .children(member.contexts.iter().enumerate().map(|(index, context)| {
@@ -59,30 +55,48 @@ pub(super) fn view(
                 partial: previews.fields(context.project.as_deref()),
                 pages: &selection.pages,
             };
-            project_row(context, rows, buffer, cx)
+            project_row(context, rows, buffer, index > 0, cx)
         }));
     v_flex()
         .w_full()
         .min_w_0()
         .gap_4()
-        .child(
-            v_flex()
-                .items_start()
-                .min_w_0()
-                .w_full()
-                .gap_2()
-                .child(
-                    div()
-                        .text_size(tokens.row_font)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(tokens.fg_strong)
-                        .child(visible(title)),
-                )
-                .child(pill)
-                .children(fact_rows(member_facts(member), cx)),
-        )
+        .child(member_summary(member, cx))
         .child(projects)
         .into_any_element()
+}
+
+fn member_summary(member: &CrewMember, cx: &App) -> impl IntoElement {
+    let tokens = Tokens::current(cx);
+    let title = SharedString::from(visible(nonempty(&member.name).unwrap_or(&member.id)));
+    let title = div()
+        .id("irc-crew-name")
+        .role(Role::Heading)
+        .aria_label(title.clone())
+        .min_w_0()
+        .text_size(tokens.row_font)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(tokens.fg_strong)
+        .child(title);
+    let pill = Pill::new(
+        "irc-crew-state",
+        state_word(member.activity).unwrap_or("Unknown"),
+    )
+    .hue(state_tone(member.activity));
+    v_flex()
+        .min_w_0()
+        .w_full()
+        .gap_1()
+        .child(
+            h_flex()
+                .min_w_0()
+                .flex_wrap()
+                .gap_2()
+                .mb_1()
+                .child(title)
+                .child(pill),
+        )
+        .children(fact_rows(member_facts(member), cx))
 }
 
 fn member_facts(member: &CrewMember) -> Facts {
@@ -98,7 +112,7 @@ fn member_facts(member: &CrewMember) -> Facts {
 
 fn fact_rows(facts: Facts, cx: &App) -> impl Iterator<Item = AnyElement> {
     facts.into_iter().map(|(label, value)| {
-        workspace::fact(label, fact_text(visible(&value)), cx).into_any_element()
+        workspace::fact_with_wide_label(label, fact_text(visible(&value)), cx).into_any_element()
     })
 }
 
@@ -116,6 +130,7 @@ fn project_row(
     context: &CrewContext,
     rows: TaskRows<'_>,
     buffer: &BufferKey,
+    separated: bool,
     cx: &Context<Irc>,
 ) -> AnyElement {
     let tokens = Tokens::current(cx);
@@ -137,8 +152,14 @@ fn project_row(
         .min_w_0()
         .items_start()
         .gap_1()
+        .when(separated, |row| {
+            row.border_t_1().border_color(tokens.line).pt_3()
+        })
         .child(
             div()
+                .id("heading")
+                .role(Role::Heading)
+                .aria_label(name.clone())
                 .text_size(tokens.secondary_size())
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(name),
@@ -151,7 +172,8 @@ fn project_row(
 }
 
 fn project_state(context: &CrewContext, cx: &App) -> Option<AnyElement> {
-    state_word(context.activity).map(|state| workspace::fact("State", state, cx).into_any_element())
+    state_word(context.activity)
+        .map(|state| workspace::fact_with_wide_label("State", state, cx).into_any_element())
 }
 
 fn project_key(project: Option<&str>, index: usize) -> String {
