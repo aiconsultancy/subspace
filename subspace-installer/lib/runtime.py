@@ -86,8 +86,8 @@ STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
 # Stargate's latest release and the commit its tag names; every install gets exactly that commit. Agent
 # dispatch on the rear admiral's gateway needs v0.43.0 or later. scripts/stargate-pin.py checks the two
 # against GitHub and moves them together: see "Stargate pin" in subspace-installer/README.md.
-STARGATE_RELEASE = "v0.52.0"
-STARGATE_REF = "dd89f0b67211482cc9243fbac4691453fc532671"
+STARGATE_RELEASE = "v0.54.0"
+STARGATE_REF = "b37280620e225da5a4aa9b1552f1e714ec2275e8"
 # A hosted Subspace API (api.enrolment): Stargate's subspaceAgents section, its signing proxy and its MCP bridge,
 # first in this commit; a checkout has them when it has SUBSPACE_AGENTS_FILE. Releases up to v0.43 lack them.
 SUBSPACE_AGENTS_COMMIT = "5630a5ce9ca1e7cd533bc7a5ab951bb4681757be"
@@ -1202,7 +1202,8 @@ def require_decision_dm_source(repo, ref, installed_only=False):
         APP / "src" / f"stargate-{ref}", repo, ref, "src/config/composition.ts",
         "Decision outcome DMs require a Stargate revision with signed dispatch and IRC decision DMs. "
         "Choose a compatible --stargate-ref.", installed_only,
-        marker="decisionOutcomeDms: Schema.optional", pinned=True, also=(
+        marker="decisionOutcomeDms: Schema.optional", pinned=True,
+        alternate_paths=("src/config/settings-schema.ts",), also=(
             ("src/config/settings-schema.ts", "settingsStruct({ socketPath: absolutePath })"),
             ("src/transports/irc/config.ts", "decisionOutcomeSender: Schema.optional"),
             (ASSIGNMENT_REQUESTS_SOURCE, ASSIGNMENT_REQUESTS_MARKER),
@@ -1210,23 +1211,29 @@ def require_decision_dm_source(repo, ref, installed_only=False):
     )
 
 
-def check_stargate_source(source, repo, ref, path, message, installed_only, marker=None, pinned=False, also=()):
-    checks = ((path, marker), *also)
+def check_stargate_source(source, repo, ref, path, message, installed_only, marker=None, pinned=False, also=(),
+                         alternate_paths=()):
+    def matches_source(check):
+        return any(check(candidate, marker) for candidate in (path, *alternate_paths)) and all(
+            check(candidate, required_marker) for candidate, required_marker in also
+        )
 
     def matches_file(path, marker):
         file = source / path
         return file.is_file() and (not marker or marker in file.read_text())
 
-    if (installed_only or not pinned) and all(matches_file(path, marker) for path, marker in checks):
+    if (installed_only or not pinned) and matches_source(matches_file):
         return
     require(not installed_only, message)
 
     def check_object(directory, revision):
-        for path, marker in checks:
+        def matches_object(path, marker):
             args = (["grep", "-q", "-F", marker, revision, "--", str(path)] if marker else
                     ["cat-file", "-e", f"{revision}:{path}"])
             check = subprocess.run(["git", "-C", directory, *args], capture_output=True, timeout=20)
-            require(check.returncode == 0, message)
+            return check.returncode == 0
+
+        require(matches_source(matches_object), message)
 
     # A repeat install restores tracked files. Prove the requested Git object, even if the working file was patched.
     if pinned and (source / ".git").exists():
