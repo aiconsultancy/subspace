@@ -133,6 +133,7 @@ pub fn safe_url(raw: &str) -> Option<String> {
 type ExternalOpener = dyn Fn(&str) -> bool + Send + Sync;
 static EXTERNAL_OPENER: OnceLock<Box<ExternalOpener>> = OnceLock::new();
 
+// qual:api — Desktop products configure private link routing from their own workspace.
 /// Installs the product's opener for private links. Returning false leaves
 /// an address to the platform's default browser.
 pub fn configure_external_opener(opener: impl Fn(&str) -> bool + Send + Sync + 'static) -> bool {
