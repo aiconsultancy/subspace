@@ -1269,9 +1269,11 @@ do_providers() {
 
 do_skills() {
     # Local agents (Claude Code, Codex, OpenCode) on this computer: skills, helpers and MCP.
-    local agents='' person='' agent bin=$home/bin mcp hosted i=0
+    local agents='' person='' agent bin=$home/bin mcp hosted paired i=0
     command -v python3 >/dev/null 2>&1 || die "The skills' helpers need Python 3."
     hosted=$(python3 "$root/agent-skills/bin/subspace_token.py" --workos-mcp-url) || return 1
+    paired=$(python3 "$root/agent-skills/bin/subspace_token.py" --paired-mcp-url) || return 1
+    hosted=${hosted:-$paired}
     mcp=${hosted:-http://127.0.0.1:3000/mcp}
     if [ -z "$hosted" ]; then
         load_target
@@ -1305,11 +1307,15 @@ do_skills() {
     local IFS_save=$IFS dest claude_config
     # A hosted registration pins its URL, so the helper refuses to send a token after agent.json moves to
     # another API. The development registration stays as it was.
-    claude_config=$(python3 -B - "$bin/subspace_token.py" "$mcp" "$hosted" <<'PY'
+    claude_config=$(python3 -B - "$bin/subspace_token.py" "$mcp" "$hosted" "$paired" <<'PY'
 import json, shlex, sys
-script, url, hosted = sys.argv[1:]
-helper = ["python3", script, "--header"] + (["--mcp-endpoint", url] if hosted else [])
-print(json.dumps({"type": "http", "url": url, "headersHelper": shlex.join(helper)}))
+script, url, hosted, paired = sys.argv[1:]
+if paired:
+    print(json.dumps({"type": "stdio", "command": "python3",
+                      "args": [script, "--mcp-stdio", "--mcp-endpoint", url]}))
+else:
+    helper = ["python3", script, "--header"] + (["--mcp-endpoint", url] if hosted else [])
+    print(json.dumps({"type": "http", "url": url, "headersHelper": shlex.join(helper)}))
 PY
     )
     IFS=,
@@ -1365,6 +1371,10 @@ PY
         IFS=,
     done
     IFS=$IFS_save
+    if [ -n "$paired" ]; then
+        note "Complete device pairing in Subspace Desktop, then check: python3 \"$bin/subspace_token.py\" --me"
+        return
+    fi
     if [ -n "$hosted" ]; then
         note "Sign in once: python3 \"$bin/subspace_token.py\" --login"
         return

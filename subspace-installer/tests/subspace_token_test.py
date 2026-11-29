@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import stat
 import subprocess
@@ -328,6 +329,45 @@ class TokenTest(unittest.TestCase):
                 config = token.Config(url, "workos", "client_EXAMPLE", url)
                 self.assertEqual(token.call(config, "GET", "/me", token="fixture-access")["displayName"], "Example Person")
             self.assertEqual(server.requests, [("/api/v1/me", None, "Bearer fixture-access")])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_paired_mcp_signs_each_request_for_its_own_api(self):
+        key = self.home / "device-key.pem"
+        certificate = self.home / "device-certificate.pem"
+        for executable in ("openssl", "/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl"):
+            if shutil.which(executable) and subprocess.run(
+                [executable, "req", "-x509", "-newkey", "ed25519", "-nodes",
+                 "-keyout", str(key), "-out", str(certificate), "-subj", "/CN=Example"],
+                capture_output=True, timeout=5,
+            ).returncode == 0:
+                break
+        else:
+            self.skipTest("OpenSSL with Ed25519 is required to generate the test certificate")
+        saved_device = json.dumps({"key_pem": key.read_text(), "certificate": certificate.read_text()})
+        vault = self.home / "paired-device.json"
+
+        with local_http(FixtureApi) as server:
+            server.requests = []
+            origin = f"http://127.0.0.1:{server.server_port}"
+            self.write_config(identity_provider="pairing", api_url=origin, paired_profile=str(self.home))
+            vault.write_text(json.dumps({f"{origin}:device": saved_device}))
+            vault.chmod(0o600)
+            request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+            messages = "\n".join(json.dumps({**request, "id": number}) for number in (1, 2))
+            with patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(messages.encode()))), \
+                    patch.object(sys, "stdout", io.StringIO()):
+                token.mcp_stdio(token.load_config(), None)
+            first, second = [authorisation.removeprefix("Bearer ") for _, _, authorisation in server.requests]
+            self.assertNotEqual(first, second)
+            claims = json.loads(base64.urlsafe_b64decode(first.split(".")[1] + "=="))
+            self.assertEqual(claims["aud"], origin)
+            self.assertEqual(claims["exp"] - claims["iat"], 120)
+            self.assertIn("Each request needs a fresh device signature", self.run_helper("--header").stderr)
+            self.assertIn("uses device pairing", self.run_helper("--login").stderr)
+
+        self.write_config(identity_provider="pairing", api_url="https://other.example.com",
+                          paired_profile=str(self.home))
+        self.assertIn("Cannot read an owner-only paired device for this API", self.run_helper("--me").stderr)
 
     def test_development_login_and_token_behave_as_before(self):
         self.assertEqual(self.run_helper("--login").stdout, "Development sign-in needs no login.\n")

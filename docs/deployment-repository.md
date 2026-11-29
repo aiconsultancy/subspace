@@ -38,7 +38,7 @@ pushes or creates a remote repository: you do that, for example with
 | `.claude/skills/`, `.agents/skills/` | The Subspace skills for Claude Code and Codex, copied from the Subspace pin |
 | `agent-kit/bin/` | The token and IRC helpers, copied from the Subspace pin |
 | `.mcp.json`, `.codex/config.toml`, `opencode.json` | The Subspace API's MCP server for Claude Code, Codex (trusted projects) and OpenCode in this repository |
-| `agent-kit/agent.json` | The API's address and WorkOS client ID: public settings, not secrets |
+| `agent-kit/agent.json` | The API address and sign-in provider settings |
 | `scripts/` | `update-pins.py`, `agent-kit.py` (sync, check, setup) and the kit's tests |
 | `.github/workflows/agent-kit.yml` | Fails when a copied file differs from the Subspace pin |
 | `.gitignore` | Keeps keys, certificates, tokens, `.env` files, Terraform state and the files the installer writes secrets to (`fleet.secrets.json`, `fleet.secrets/`, `api.env`, `enrolment-token` and the like) out |
