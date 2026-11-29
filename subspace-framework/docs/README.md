@@ -88,6 +88,8 @@ If you want to build a Space or know what the Framework offers one, read
 - [Font role family lists](changes/font-role-family-lists/README.md): a
   theme's font role names a comma-separated list, and the first installed
   family wins.
+- [An app's default chat engine](changes/default-chat-engine/README.md):
+  `core::config::configure_default_chat_engine` for configs that name none.
 - [Selectable text in find in page](changes/gpui-text-patch/README.md): native
   range highlights, reveal and Markdown link context actions.
 - [Restart after an update](changes/restart-after-update/README.md): About and Settings restart routing and regression coverage.

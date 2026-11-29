@@ -68,7 +68,7 @@ use std::sync::Arc;
 
 use chat_engine::{
     acp_agent_choice, acp_agent_from_label, chat_engine_choice, chat_engine_from_label,
-    kept_engine, validate_acp_feature, validate_chat_feature,
+    kept_engine, validate_chat_engine_change,
 };
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::select::{SearchableVec, SelectDelegate, SelectEvent, SelectItem};
@@ -540,15 +540,11 @@ impl Settings {
     /// have separate save boundaries; report any partial save explicitly.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<bool, String> {
         let board_edits = board_editors::edits(&self.board_editors, cx)?;
-        validate_chat_feature(
+        validate_chat_engine_change(
             self.selected_chat_engine(cx),
+            self.file.values().chat_engine,
             self.form.feature_enabled(&PI_CHAT),
-            &PI_CHAT,
-        )?;
-        validate_acp_feature(
-            self.selected_chat_engine(cx),
             self.form.feature_enabled(&ACP_CHAT),
-            &ACP_CHAT,
         )?;
         let mcp = self.validated_mcp(cx)?;
         let (selected_theme, selected_fonts) = self.appearance_selection(cx)?;

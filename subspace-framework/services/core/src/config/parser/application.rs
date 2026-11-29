@@ -1,7 +1,7 @@
 use serde_json::{Map, Value};
 
 use super::Parser;
-use crate::config::{ChatEngine, show};
+use crate::config::{ChatEngine, default_chat_engine, show};
 
 impl Parser<'_> {
     pub(super) fn board_order(&mut self, value: Option<&Value>) -> Vec<String> {
@@ -35,10 +35,10 @@ impl Parser<'_> {
 
     pub(super) fn chat_engine(&mut self, section: Option<&Map<String, Value>>) -> ChatEngine {
         let Some(value) = section.and_then(|chat| chat.get("engine")) else {
-            return ChatEngine::default();
+            return default_chat_engine();
         };
         match value {
-            Value::Null => ChatEngine::default(),
+            Value::Null => default_chat_engine(),
             Value::String(value) if value == "off" => ChatEngine::Off,
             Value::String(value) if value == "copilot" => ChatEngine::Copilot,
             Value::String(value) if value == "pi" => ChatEngine::Pi,
@@ -51,7 +51,7 @@ impl Parser<'_> {
                         show(value)
                     ),
                 );
-                ChatEngine::default()
+                default_chat_engine()
             }
         }
     }
