@@ -143,8 +143,16 @@ fn properties(cx: &App) -> Stateful<Div> {
 
 fn record(cx: &App) -> Stateful<Div> {
     workspace::section("Record", cx)
-        .child(workspace::fact("Created", "3 days ago", cx))
-        .child(workspace::fact("Updated", "2 hours ago", cx))
+        .child(workspace::fact_with_wide_label(
+            "Record created",
+            "3 days ago",
+            cx,
+        ))
+        .child(workspace::fact_with_wide_label(
+            "Last updated",
+            "2 hours ago",
+            cx,
+        ))
 }
 
 /// The footer's actions for the selection, which wrap in a narrow dock.
