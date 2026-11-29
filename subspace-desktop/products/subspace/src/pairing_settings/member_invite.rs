@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 pub(super) struct Draft {
     request: Uuid,
+    pub(super) in_flight: bool,
     pub(super) uncertain: bool,
     name: Entity<InputState>,
     email: Entity<InputState>,
@@ -33,6 +34,7 @@ impl Draft {
         ];
         Self {
             request: Uuid::new_v4(),
+            in_flight: false,
             uncertain: false,
             name,
             email,

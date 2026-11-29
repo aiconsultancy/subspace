@@ -18,6 +18,7 @@ pub(super) enum Recipient {
 enum SaveFailure {
     Retry(String),
     Uncertain,
+    InvalidDetails,
     CheckMembers(&'static str),
 }
 
@@ -34,6 +35,7 @@ impl SaveFailure {
             Self::Uncertain => {
                 "Could not confirm the invite. Save again to retry this request.".into()
             }
+            Self::InvalidDetails => "Enter a valid display name and optional email address.".into(),
             Self::CheckMembers(message) => message.into(),
         }
     }
@@ -64,6 +66,9 @@ impl Page {
         };
         self.message = None;
         self.working = true;
+        if new_member && let Some(draft) = &mut self.new_member {
+            draft.in_flight = true;
+        }
         let name = if coordinator.is_some() {
             "subspace-enrolment.json"
         } else {
@@ -72,7 +77,7 @@ impl Page {
         let picker = cx.prompt_for_new_path(Path::new("."), Some(name));
         cx.notify();
         cx.spawn_in(window, async move |page, cx| {
-            let message = match picker.await {
+            let mut message = match picker.await {
                 Ok(Ok(Some(path))) => Some(
                     cx.background_spawn(async move {
                         create_invite_file(&path, target, coordinator.as_deref())
@@ -82,9 +87,16 @@ impl Page {
                 Ok(Ok(None)) => None,
                 _ => Some(Err("Could not open the save dialog. Try again.".into())),
             };
-            _ = page.update_in(cx, |this, window, cx| {
-                this.finish_invite(message, new_member, window, cx);
-            });
+            if page
+                .update_in(cx, |this, window, cx| {
+                    this.finish_invite(message.take(), new_member, Some(window), cx);
+                })
+                .is_err()
+            {
+                _ = page.update(cx, |this, cx| {
+                    this.finish_invite(message, new_member, None, cx)
+                });
+            }
         })
         .detach();
     }
@@ -93,20 +105,36 @@ impl Page {
         &mut self,
         result: Option<Result<String, SaveFailure>>,
         new_member: bool,
-        window: &mut Window,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         self.working = false;
         let check_members = matches!(&result, Some(Ok(_) | Err(SaveFailure::CheckMembers(_))));
-        let uncertain = matches!(&result, Some(Err(SaveFailure::Uncertain)));
-        self.message = result.map(|result| result.unwrap_or_else(SaveFailure::message));
-        if new_member && check_members {
-            self.new_member = None;
-            self.load_members(window, cx);
-        } else if uncertain && let Some(draft) = &mut self.new_member {
-            draft.uncertain = true;
+        if new_member {
+            self.finish_member_invite(&result, check_members);
+            if check_members && let Some(window) = window {
+                self.load_members(window, cx);
+            }
         }
+        self.message = result.map(|result| result.unwrap_or_else(SaveFailure::message));
         cx.notify();
+    }
+
+    fn finish_member_invite(
+        &mut self,
+        result: &Option<Result<String, SaveFailure>>,
+        confirmed: bool,
+    ) {
+        if confirmed {
+            self.new_member = None;
+        } else if let Some(draft) = &mut self.new_member {
+            draft.in_flight = false;
+            match result {
+                Some(Err(SaveFailure::Uncertain)) => draft.uncertain = true,
+                Some(Err(SaveFailure::InvalidDetails)) => draft.uncertain = false,
+                _ => {}
+            }
+        }
     }
 }
 
@@ -160,9 +188,7 @@ fn issue_invite(
         } => api.issue_member_invite(*request, name, email.as_deref(), coordinator),
     }
     .map_err(|error| match (error, target) {
-        (Error::UnexpectedStatus(400), Recipient::NewMember { .. }) => {
-            "Enter a valid display name and optional email address.".into()
-        }
+        (Error::UnexpectedStatus(400), Recipient::NewMember { .. }) => SaveFailure::InvalidDetails,
         (Error::UnexpectedStatus(409), Recipient::NewMember { .. }) => SaveFailure::CheckMembers(
             "The member was already added. Create a recovery invite for that member.",
         ),

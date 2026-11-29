@@ -28,11 +28,9 @@ fn retained_page(window: &mut Window, cx: &mut App) -> AnyView {
     let account = signed_in_generation();
     if let Some(page) = cx
         .try_global::<RetainedPage>()
-        .filter(|page| page.account == account)
+        .filter(|page| page.account == account && page.view.read(cx).has_pending_member_invite())
     {
-        let view = page.view.clone();
-        view.update(cx, |page, cx| page.reopen(window, cx));
-        return view.into();
+        return page.view.clone().into();
     }
     let view = cx.new(|cx| Page::new(window, cx));
     cx.set_global(RetainedPage {
@@ -80,18 +78,10 @@ enum InviteNetwork {
 }
 
 impl Page {
-    fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.working || self.loading {
-            return;
-        }
-        if self
-            .new_member
+    fn has_pending_member_invite(&self) -> bool {
+        self.new_member
             .as_ref()
-            .is_some_and(|draft| !draft.uncertain)
-        {
-            self.new_member = None;
-        }
-        self.load_members(window, cx);
+            .is_some_and(|draft| draft.in_flight || draft.uncertain)
     }
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
