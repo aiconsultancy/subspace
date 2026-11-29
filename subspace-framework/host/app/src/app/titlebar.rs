@@ -6,6 +6,7 @@ use gpui_kit::{
     Div, InteractiveElement as _, MouseButton, MouseDownEvent, Pixels, Point, Stateful,
     TitlebarOptions, Window, point, px,
 };
+use subspace_dashboard::overflow_toolbar::OverflowToolbar;
 
 /// AppKit's standard window buttons on macOS 26 and 27: 14 pt squares with
 /// 9 pt between them, measured from `NSWindow::standardWindowButton`.
@@ -83,11 +84,46 @@ pub(super) fn draggable(bar: Stateful<Div>) -> Stateful<Div> {
     if !INTEGRATED {
         return bar;
     }
-    on_background_press(bar, |event, window| match event.click_count {
-        1 => window.start_window_move(),
+    on_background_press(bar, move_window)
+}
+
+/// Tab and global overflow rows have their own background press handlers
+/// to keep focus in the current control. Give them the same drag action.
+pub(super) fn overflow_toolbar() -> OverflowToolbar {
+    let toolbar = OverflowToolbar::new(Vec::new());
+    if INTEGRATED {
+        toolbar.on_background_mouse_down(move_window)
+    } else {
+        toolbar
+    }
+}
+
+fn move_window(event: &MouseDownEvent, window: &mut Window) {
+    if event.button != MouseButton::Left || window.is_fullscreen() {
+        return;
+    }
+    match event.click_count {
+        1 => start_window_move(window),
         2 => window.titlebar_double_click(),
         _ => {}
-    })
+    }
+}
+
+#[cfg(not(test))]
+fn start_window_move(window: &Window) {
+    window.start_window_move();
+}
+
+// GPUI's headless window cannot start a native move. Count requests at
+// the platform boundary so tests can exercise the real toolbar.
+#[cfg(test)]
+thread_local! {
+    pub(in crate::app) static WINDOW_MOVE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn start_window_move(_: &Window) {
+    WINDOW_MOVE_REQUESTS.set(WINDOW_MOVE_REQUESTS.get() + 1);
 }
 
 /// Native controls claim their presses before they bubble to the bar.
@@ -96,7 +132,7 @@ fn on_background_press(
     press: impl Fn(&MouseDownEvent, &mut Window) + 'static,
 ) -> Stateful<Div> {
     bar.on_mouse_down(MouseButton::Left, move |event, window, _| {
-        if !window.default_prevented() && !window.is_fullscreen() {
+        if !window.default_prevented() {
             press(event, window);
         }
     })

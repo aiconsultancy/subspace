@@ -75,6 +75,10 @@ If you want to build a Space or know what the Framework offers one, read
 
 ## Change records
 
+- [Reveal focused controls](changes/reveal-focus/README.md): shared keyboard
+  focus scrolling for controls inside a scrollable panel.
+- [Dragging the macOS title bar](changes/macos-title-bar-drag/README.md):
+  native window dragging from the empty tab strip beside **Add a Space**.
 - [Hide the Space title in the navigator](changes/navigator-title-setting/README.md):
   the Settings › Layout switch, `ProductBuild::navigator_title` and the
   navigator without its header.

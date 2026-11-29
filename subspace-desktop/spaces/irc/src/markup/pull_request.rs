@@ -39,6 +39,12 @@ impl PrRef {
         Some(Self::new(&link, url))
     }
 
+    /// The canonical pull request link for a retained key.
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        let link = PullRequestLink::from_key(key)?;
+        Some(Self::new(&link, &link.url()))
+    }
+
     /// The compact label a chip shows: `repo#n`.
     pub fn label(&self) -> &str {
         self.key

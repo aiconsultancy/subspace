@@ -54,6 +54,9 @@ as its Settings switch and Save do, and opens it; when the change waits for
 a restart, the app opens on that Space when it starts again. A Space adds
 nothing to this control.
 
+On macOS, drag the title bar from the empty space between or beside its
+controls, including the gap after **Add a Space**.
+
 ## The rules
 
 1. **Panels tile to the window's edges.** The docks and the pane meet the

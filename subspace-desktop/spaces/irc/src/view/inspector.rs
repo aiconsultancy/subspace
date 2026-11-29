@@ -230,7 +230,14 @@ fn tabbed(board: &Irc, cx: &mut Context<Irc>) -> Option<workspace::Inspector> {
     Some(match board.inspector_tab {
         InspectorTab::People => inspector.child(people(members, cx)),
         InspectorTab::Thread => thread::in_inspector(inspector, board, cx),
-        InspectorTab::Subject => inspector.child(subject_body(board, &front, cx)),
+        InspectorTab::Subject => {
+            let inspector = if matches!(front.subject, Subject::Ship { .. }) {
+                inspector.track_scroll(&board.ship_panel.scroll)
+            } else {
+                inspector
+            };
+            inspector.child(subject_body(board, &front, cx))
+        }
     })
 }
 

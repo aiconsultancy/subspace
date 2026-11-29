@@ -11,8 +11,8 @@ use crate::action::Intent;
 use crate::anchored::Anchor;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, IntoElement, Pixels,
-    SharedString, WeakEntity, Window,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, IntoElement,
+    MouseDownEvent, Pixels, SharedString, WeakEntity, Window,
 };
 use subspace_lucide::IconName;
 
@@ -23,6 +23,7 @@ const NO_WIDTH: f32 = 0.;
 
 /// Builds presentation only. Called for layout measurement as well as visible rendering.
 pub type InlineBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+type BackgroundPress = Rc<dyn Fn(&MouseDownEvent, &mut Window)>;
 
 #[derive(Clone)]
 pub struct OverflowAnchor {
@@ -209,6 +210,7 @@ pub struct OverflowToolbar {
     /// Where focus goes when the menu's button stops rendering while it
     /// holds focus, as when the row widens until every unit fits.
     focus: Option<FocusHandle>,
+    background_press: Option<BackgroundPress>,
     projection: projection::Projection,
 }
 
@@ -237,9 +239,20 @@ impl OverflowToolbar {
             popup_dirty: false,
             anchor: None,
             focus: None,
+            background_press: None,
             projection: Default::default(),
         }
     }
+
+    /// Handles mouse-downs in the toolbar background without moving focus.
+    pub fn on_background_mouse_down(
+        mut self,
+        handler: impl Fn(&MouseDownEvent, &mut Window) + 'static,
+    ) -> Self {
+        self.background_press = Some(Rc::new(handler));
+        self
+    }
+
     /// The overflow menu: its height is bounded by the window and it
     /// scrolls, so a long list of entries stays reachable.
     fn popup(menu: PopupMenu, items: Vec<PopupMenuItem>) -> PopupMenu {
