@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement, RenderOnce, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, relative,
 };
 use subspace_lucide::IconName;
 
@@ -17,6 +17,8 @@ use crate::action::{Intent, icon_button};
 use crate::tokens::Tokens;
 use crate::typography::heading_font;
 
+#[cfg(test)]
+mod fact_tests;
 mod tabs;
 #[cfg(test)]
 mod tabs_tests;
@@ -26,6 +28,8 @@ pub use tabs::{INSPECTOR_MAX_TABS, InspectorTab};
 
 /// The label column of a fact row, wide enough for "Created by".
 const FACT_LABEL_WIDTH_PX: f32 = 84.;
+const WIDE_FACT_LABEL_WIDTH_PX: f32 = 112.;
+const WIDE_FACT_LABEL_MAX_FRACTION: f32 = 0.4;
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -249,6 +253,29 @@ pub fn section(title: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
 /// One labelled fact in an inspector section: a quiet label in a fixed
 /// column, then its value.
 pub fn fact(label: impl Into<SharedString>, value: impl IntoElement, cx: &App) -> Stateful<Div> {
+    fact_row(label, value, div().w(px(FACT_LABEL_WIDTH_PX)), cx)
+}
+
+/// An inspector fact with room for labels such as "Changed paths". Use this
+/// for every row in a group to keep values aligned. The label column yields
+/// space to the value in a narrow dock.
+pub fn fact_with_wide_label(
+    label: impl Into<SharedString>,
+    value: impl IntoElement,
+    cx: &App,
+) -> Stateful<Div> {
+    let column = div()
+        .w(px(WIDE_FACT_LABEL_WIDTH_PX))
+        .max_w(relative(WIDE_FACT_LABEL_MAX_FRACTION));
+    fact_row(label, value, column, cx)
+}
+
+fn fact_row(
+    label: impl Into<SharedString>,
+    value: impl IntoElement,
+    label_column: Div,
+    cx: &App,
+) -> Stateful<Div> {
     let tokens = Tokens::current(cx);
     let label = label.into();
     h_flex()
@@ -259,9 +286,8 @@ pub fn fact(label: impl Into<SharedString>, value: impl IntoElement, cx: &App) -
         .gap_3()
         .text_size(tokens.secondary_size())
         .child(
-            div()
+            label_column
                 .flex_shrink_0()
-                .w(px(FACT_LABEL_WIDTH_PX))
                 .text_color(tokens.muted)
                 .child(label),
         )
