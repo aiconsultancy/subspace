@@ -368,8 +368,15 @@ fn move_to(
             .read(cx)
             .decision_support
             .client()
-            .cloned()
-            .map(|client| crate::decision_references::tooltip(&identifier, client, cx)),
+            .is_some()
+            .then(|| crate::decision_references::tooltip(&identifier, this.hub.downgrade(), cx)),
+        Some(Opens::Ref(Ref::Thread(channel, id))) => Some(crate::thread::permalink::tooltip(
+            &this.hub,
+            &this.buffer,
+            (&channel, &id),
+            window,
+            cx,
+        )),
         Some(Opens::Ref(Ref::PullRequest(found))) => Some(pull_requests::tooltip(
             &found,
             this.hub.downgrade(),

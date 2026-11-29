@@ -36,6 +36,10 @@ pub(crate) fn tooltip(
     _: &mut Window,
     cx: &mut App,
 ) -> AnyView {
+    if let Some(hub) = hub.upgrade() {
+        let key = found.key.clone();
+        hub.update(cx, |hub, cx| super::want(hub, vec![key], cx));
+    }
     cx.new(|cx| PullRequestTooltip {
         found: found.clone(),
         _observation: hub

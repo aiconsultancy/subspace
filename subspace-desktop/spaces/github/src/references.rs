@@ -224,7 +224,9 @@ fn answer(
         .collect();
     let unknown: Vec<String> = states
         .iter()
-        .filter(|(key, state)| state.is_none() || wants_read(board, key))
+        .filter(|(key, state)| {
+            request.refresh_requested() || state.is_none() || wants_read(board, key)
+        })
         .map(|(key, _)| key.clone())
         .collect();
     let pending = read(board, unknown, cx);

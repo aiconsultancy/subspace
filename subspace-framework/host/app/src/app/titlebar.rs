@@ -2,10 +2,9 @@
 //! its leading edge and dragging its background moves the window. Other
 //! platforms keep their native title bar.
 
-use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::{
-    App, Div, InteractiveElement as _, MouseButton, Pixels, Point, Stateful, TitlebarOptions,
-    Window, point, px,
+    Div, InteractiveElement as _, MouseButton, MouseDownEvent, Pixels, Point, Stateful,
+    TitlebarOptions, Window, point, px,
 };
 
 /// AppKit's standard window buttons on macOS 26 and 27: 14 pt squares with
@@ -77,42 +76,90 @@ fn row_changed(placed: &mut Option<Pixels>, row_height: Pixels) -> bool {
     INTEGRATED && placed.replace(row_height) != Some(row_height)
 }
 
-struct Drag {
-    pressed: bool,
-}
-
-/// Makes the toolbar background move and zoom the window like a title bar.
-/// A press that a control claimed (buttons prevent the default) never drags.
-pub(super) fn draggable(bar: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+/// AppKit starts a native drag from the original mouse-down event. Getting
+/// there on mouse-move can hand it a drag event, or miss the press entirely
+/// if the pointer has already left the toolbar.
+pub(super) fn draggable(bar: Stateful<Div>) -> Stateful<Div> {
     if !INTEGRATED {
         return bar;
     }
-    let drag = window.use_keyed_state("titlebar-drag", cx, |_, _| Drag { pressed: false });
-    bar.on_double_click(|_, window, _| window.titlebar_double_click())
-        .on_mouse_down(
-            MouseButton::Left,
-            window.listener_for(&drag, |drag, _, window, _| {
-                drag.pressed = !window.default_prevented();
-            }),
-        )
-        .on_mouse_up(
-            MouseButton::Left,
-            window.listener_for(&drag, |drag, _, _, _| drag.pressed = false),
-        )
-        .on_mouse_down_out(window.listener_for(&drag, |drag, _, _, _| drag.pressed = false))
-        .on_mouse_move(window.listener_for(&drag, |drag, _, window, _| {
-            if drag.pressed {
-                drag.pressed = false;
-                window.start_window_move();
-            }
-        }))
+    on_background_press(bar, |event, window| match event.click_count {
+        1 => window.start_window_move(),
+        2 => window.titlebar_double_click(),
+        _ => {}
+    })
+}
+
+/// Native controls claim their presses before they bubble to the bar.
+fn on_background_press(
+    bar: Stateful<Div>,
+    press: impl Fn(&MouseDownEvent, &mut Window) + 'static,
+) -> Stateful<Div> {
+    bar.on_mouse_down(MouseButton::Left, move |event, window, _| {
+        if !window.default_prevented() && !window.is_fullscreen() {
+            press(event, window);
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::px;
+    use std::cell::Cell;
+    use std::rc::Rc;
 
-    use super::{TRAFFIC_LIGHT_SIZE, TRAFFIC_LIGHTS_X, row_changed, traffic_light_origin};
+    use gpui_kit::component::button::Button;
+    use gpui_kit::component::h_flex;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+        Styled as _, TestAppContext, TestSupportExt as _, Window, div, px,
+    };
+
+    use super::{
+        TRAFFIC_LIGHT_SIZE, TRAFFIC_LIGHTS_X, on_background_press, row_changed,
+        traffic_light_origin,
+    };
+
+    struct Presses {
+        background: Rc<Cell<usize>>,
+        controls: Rc<Cell<usize>>,
+    }
+
+    impl Render for Presses {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let background = self.background.clone();
+            let controls = self.controls.clone();
+            on_background_press(h_flex().id("chrome").h(px(40.)), move |_, _| {
+                background.set(background.get() + 1);
+            })
+            .child(
+                Button::new("tab")
+                    .label("Example Space")
+                    .on_click(move |_, _, _: &mut App| controls.set(controls.get() + 1)),
+            )
+            .child(div().id("chrome-gap").test_support().h_full().w(px(130.)))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn background_mouse_down_can_move_the_window_without_taking_control_presses(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let background = Rc::new(Cell::new(0));
+        let controls = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| Presses {
+            background: background.clone(),
+            controls: controls.clone(),
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("chrome-gap", cx);
+            window.click("tab", cx);
+        });
+        assert_eq!(background.get(), 1);
+        assert_eq!(controls.get(), 1);
+    }
 
     #[test]
     fn the_traffic_lights_share_the_rows_centre_line() {

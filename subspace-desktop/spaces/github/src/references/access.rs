@@ -97,6 +97,17 @@ pub(super) fn refused(references: &References, key: &Key) -> bool {
     references.access.get(key).is_some_and(Access::refused)
 }
 
+/// Whether a retained reference read is still the most recent confirmed
+/// view of the pull request across all read paths.
+pub(super) fn reference_read_is_current(references: &References, key: &Key) -> bool {
+    references.read_at.get(key).is_some_and(|read| {
+        references
+            .access
+            .get(key)
+            .is_some_and(|access| access.confirmed == *read)
+    })
+}
+
 /// Every pull request refused now, whichever account it belongs to.
 pub(super) fn refused_keys(references: &References) -> Vec<Key> {
     references

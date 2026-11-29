@@ -28,6 +28,7 @@ mod live;
 mod managed;
 mod markup;
 mod members;
+mod message_preview;
 mod notice;
 mod prompt;
 mod pull_requests;
@@ -89,6 +90,7 @@ pub struct Irc {
     /// The fleets followed while the navigator or the conversation in front
     /// shows them.
     watch: live::watch::Watch,
+    thread_references: thread::references::Watch,
     /// The inspector's open tab for a fleet channel: its ship or Starbase,
     /// or its people.
     inspector_tab: view::InspectorTab,

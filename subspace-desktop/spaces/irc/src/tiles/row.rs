@@ -1,8 +1,7 @@
 //! The tiles under a message: one for each reference this message owns
-//! (see the module's rule), in reading order, wrapping; then the summary
-//! an issue tile's disclosure opened.
+//! (see the module's rule), in reading order, wrapping.
 
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::h_flex;
 use gpui_kit::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _};
 
 use crate::markup::Ref;
@@ -32,28 +31,15 @@ pub(crate) fn row(
     if tiles.is_empty() {
         return None;
     }
-    let issues: Vec<&str> = owned
-        .iter()
-        .filter_map(|found| match found {
-            Ref::Issue(identifier) => Some(identifier.as_str()),
-            _ => None,
-        })
-        .collect();
     Some(
-        v_flex()
+        h_flex()
             .w_full()
             .min_w_0()
             .mt_1()
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_2()
-                    .items_start()
-                    .flex_wrap()
-                    .children(tiles),
-            )
-            .children(crate::issues::panel(entry, &issues, context, cx))
+            .gap_2()
+            .items_start()
+            .flex_wrap()
+            .children(tiles)
             .into_any_element(),
     )
 }

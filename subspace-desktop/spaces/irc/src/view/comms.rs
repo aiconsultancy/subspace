@@ -14,6 +14,7 @@ use subspace_framework::dashboard::{Tokens, feedback, workspace};
 use crate::comms::{Key, Summary};
 use crate::{Irc, dock, reveal};
 
+mod preview;
 mod rows;
 
 const BADGE_LIMIT: usize = 99;

@@ -93,8 +93,15 @@ pub(super) fn handlers(context: &RowContext, styled: Option<Styled>) -> RefHandl
     let claim = context.claim.clone();
     let hub = context.hub.clone();
     let answers = context.hub.clone();
+    let source = context.conversation.clone();
+    let preview_source = source.clone();
     RefHandlers {
         look: Arc::new(move |found, cx| {
+            if let Ref::Thread(channel, id) = found {
+                let source = source.upgrade()?;
+                return crate::thread::permalink::title(source.read(cx), (channel, id), cx)
+                    .map(Look::ThreadTitle);
+            }
             let hub = answers.upgrade()?;
             look_of(hub.read(cx), found)
         }),
@@ -102,8 +109,25 @@ pub(super) fn handlers(context: &RowContext, styled: Option<Styled>) -> RefHandl
         tooltip: Arc::new(move |found, window, cx| match found {
             Ref::Decision(identifier) => {
                 let hub = hub.upgrade()?;
-                let client = hub.read(cx).decision_support.client()?.clone();
-                Some(crate::decision_references::tooltip(identifier, client, cx))
+                hub.read(cx).decision_support.client()?;
+                Some(crate::decision_references::tooltip(
+                    identifier,
+                    hub.downgrade(),
+                    cx,
+                ))
+            }
+            Ref::Thread(channel, id) => {
+                let source = preview_source.upgrade()?;
+                let source = source.read(cx);
+                let buffer = source.buffer.clone();
+                let hub = source.hub.clone();
+                Some(crate::thread::permalink::tooltip(
+                    &hub,
+                    &buffer,
+                    (channel, id),
+                    window,
+                    cx,
+                ))
             }
             Ref::Issue(identifier) => Some(issues::tooltip(identifier, hub.clone(), window, cx)),
             Ref::PullRequest(found) => Some(pull_requests::tooltip(found, hub.clone(), window, cx)),

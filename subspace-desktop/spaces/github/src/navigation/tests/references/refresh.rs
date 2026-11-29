@@ -7,8 +7,9 @@
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use subspace_framework::client_test_support::{Mock, Request};
-use subspace_framework::contracts::github::ResolutionState;
+use subspace_framework::contracts::github::{ResolutionState, ResolvePullRequests};
 use subspace_framework::dashboard::Dashboard as _;
+use subspace_framework::dashboard::contracts;
 
 use super::{Listener, ask, label, routed, title};
 use crate::navigation::tests::loading::client;
@@ -66,6 +67,28 @@ fn listed_title(board: &Entity<Github>, cx: &mut VisualTestContext) -> Option<St
     board.read_with(cx, |board, _| {
         board.find_item(KEY).map(|item| item.title.clone())
     })
+}
+
+#[gpui_kit::test]
+fn a_requested_refresh_revalidates_an_opened_pr_without_dropping_its_summary(
+    cx: &mut TestAppContext,
+) {
+    let mock = Mock::new(github_v2);
+    let (board, _, cx) = routed(cx, Some(&mock));
+    board.update(cx, seed);
+    assert_eq!(title(&ask(KEY, cx)).as_deref(), Some(V1));
+    cx.update(|_, cx| {
+        let request = ResolvePullRequests::new([KEY]).refresh();
+        let answers = contracts::request(super::ASKER, &request, cx).unwrap();
+        assert_eq!(title(&answers[0].state).as_deref(), Some(V1));
+        assert!(contracts::request(super::ASKER, &request, cx).is_ok());
+    });
+    cx.run_until_parked();
+    assert_eq!(title(&ask(KEY, cx)).as_deref(), Some(V2));
+    assert_eq!(
+        mock.requests().iter().filter(|r| is_detail_read(r)).count(),
+        1
+    );
 }
 
 #[gpui_kit::test]

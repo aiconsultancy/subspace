@@ -3,6 +3,7 @@
 
 pub(crate) mod choices;
 pub(crate) mod controls;
+mod identifier;
 pub(crate) mod view;
 
 use gpui_kit::{AppContext as _, Context, Window};

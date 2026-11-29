@@ -40,8 +40,6 @@ enum Outbox {
     Recorded(Vec<Command>),
 }
 
-const SECONDS_PER_MINUTE: i64 = 60;
-
 pub(crate) struct Hub {
     pub state: IrcState,
     pub comms: crate::comms::Inbox,
@@ -372,7 +370,7 @@ impl Hub {
             Outbox::Recorded(_) => Vec::new(),
         };
         let now = Utc::now();
-        if now.timestamp() / SECONDS_PER_MINUTE != self.now.timestamp() / SECONDS_PER_MINUTE {
+        if crate::thread::references::new_interval(self.now, now) {
             cx.notify();
         }
         self.now = now;

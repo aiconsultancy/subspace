@@ -26,7 +26,6 @@ pub(super) enum Variant {
     Ordinary,
     Tracker,
 }
-const CARD_WIDTH_REM: f32 = 400. / subspace_framework::dashboard::density::REFERENCE_REM;
 const TITLE_REM: f32 = 14. / subspace_framework::dashboard::density::REFERENCE_REM;
 const TITLE_LINES: usize = 2;
 
@@ -51,7 +50,7 @@ pub(super) fn hover_card(
         tokens,
         cx,
     )
-    .w(gpui_kit::rems(CARD_WIDTH_REM))
+    .w(gpui_kit::rems(crate::tiles::HOVER_WIDTH_REM))
 }
 
 pub(super) fn content(

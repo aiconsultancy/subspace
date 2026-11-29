@@ -31,7 +31,7 @@ fn chip(cx: &mut VisualTestContext) -> String {
 }
 
 #[gpui_kit::test]
-fn hovering_a_readable_pull_request_shows_its_card_at_320_px(cx: &mut TestAppContext) {
+fn hovering_a_readable_pull_request_shows_its_card_at_400_px(cx: &mut TestAppContext) {
     let (_, hub, board, cx) = open_board(cx, Prs::Running, TEXT);
     answer(
         &board.expect("a PRs fixture"),
@@ -67,7 +67,7 @@ fn hovering_a_readable_pull_request_shows_its_card_at_320_px(cx: &mut TestAppCon
     cx.update(|window, _| {
         assert_eq!(window.find("irc-pr-hover-card").role(), Some(Role::Tooltip));
         let expected =
-            window.rem_size() * (320. / subspace_framework::dashboard::density::REFERENCE_REM);
+            window.rem_size() * (400. / subspace_framework::dashboard::density::REFERENCE_REM);
         let actual = window.find(TOOLTIP).bounds().size.width;
         // The tooltip adds Kit's margin either side of the card.
         let card = window.find("irc-pr-hover-card").bounds().size.width;

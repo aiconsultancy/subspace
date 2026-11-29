@@ -261,14 +261,12 @@ fn heading(detail: &DecisionDetail, tokens: &Tokens, cx: &Context<Decisions>) ->
                 .flex_wrap()
                 .gap_2()
                 .text_size(tokens.secondary_size())
-                .children(detail.identifier.as_ref().map(|identifier| {
-                    div()
-                        .id("decisions-page-reference")
-                        .test_support()
-                        .aria_label(identifier.clone())
-                        .text_color(tokens.muted)
-                        .child(identifier.clone())
-                }))
+                .children(
+                    detail
+                        .identifier
+                        .as_deref()
+                        .map(|id| super::identifier::copyable(id, tokens)),
+                )
                 .child(
                     h_flex()
                         .gap_1()

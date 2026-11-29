@@ -1,11 +1,11 @@
-//! An issue's tile under the message that keeps it: the state dot and key,
+//! An issue's tile under the message that keeps it: the issue glyph and key,
 //! the title, then one line of what the tracker says (Ready for agents,
 //! Tracker, the state, who it is with and when it is due) and, for a
 //! tracker with sub-items, its progress. Only what the summary carries is
 //! shown, and a missing fact leaves no gap.
 
 use chrono::{DateTime, NaiveDate, Utc};
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::rems;
 use gpui_kit::{
@@ -14,6 +14,7 @@ use gpui_kit::{
 use subspace_framework::contracts::issues::IssueSummary;
 use subspace_framework::dashboard::avatar::{self, AgentIcons, AgentRank};
 use subspace_framework::dashboard::density::REFERENCE_REM;
+use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::{Tokens, Tone};
 
 use super::{activity, facts};
@@ -113,9 +114,15 @@ pub(in crate::issues) fn tile(
     cx: &App,
 ) -> Div {
     let parts = parts(summary, now.date_naive());
+    let (_, tone) = crate::issues::tooltip::state_glyph(summary.state.kind);
     let slot = Slot {
         lead: Lead {
-            mark: crate::text::look::issue_mark(&summary.state, tokens),
+            mark: Some(
+                Icon::from(IconName::ListChecks)
+                    .size(tokens.secondary_size())
+                    .text_color(tokens.tone(tone))
+                    .into_any_element(),
+            ),
             key: summary.identifier.clone(),
         },
         title: summary.title.clone().into(),
