@@ -49,9 +49,11 @@ fn assignee_menu_applies_and_clears_a_filter(cx: &mut TestAppContext) {
     click(cx, "issues-assignee-button");
     assert!(
         !labelled(cx, "No assignee"),
-        "My issues remains assigned to me"
+        "My issues supplies its personal filter"
     );
+    assert!(labelled(cx, "Owner or assignee"));
     assert!(parameters(&board, cx).contains(&("assignee".into(), "me".into())));
+    assert!(parameters(&board, cx).contains(&("includeOwned".into(), "true".into())));
     pick(cx, "All assignees");
     assert_eq!(
         cx.update(|_, cx| board.read(cx).tab),
@@ -164,7 +166,7 @@ fn list_fidelity_options_preserve_the_activity_layout(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn my_issues_assignee_does_not_leak_into_other_tabs(cx: &mut TestAppContext) {
+fn my_issues_filters_do_not_leak_into_other_tabs(cx: &mut TestAppContext) {
     let (board, cx) = listed(cx);
     for key in ["2", "3"] {
         press(cx, "1");
@@ -174,8 +176,8 @@ fn my_issues_assignee_does_not_leak_into_other_tabs(cx: &mut TestAppContext) {
         assert!(
             !parameters(&board, cx)
                 .iter()
-                .any(|(key, _)| key == "assignee"),
-            "My issues supplies its own assignee predicate"
+                .any(|(key, _)| key == "assignee" || key == "includeOwned"),
+            "My issues supplies its own personal filter"
         );
         assert_eq!(
             cx.update(|_, cx| board.read(cx).filters.assignee.clone()),

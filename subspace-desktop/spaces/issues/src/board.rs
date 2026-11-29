@@ -205,7 +205,11 @@ impl Issues {
     }
 
     pub(crate) fn toggle_sub_issues(&mut self, cx: &mut Context<Self>) {
-        self.sub_issues = self.sub_issues.toggled();
+        self.set_sub_issues(self.sub_issues.toggled(), cx);
+    }
+
+    fn set_sub_issues(&mut self, mode: SubIssues, cx: &mut Context<Self>) {
+        self.sub_issues = mode;
         prefs::set(cx, SUB_ISSUES_PREF, self.sub_issues.key());
         self.rescope(cx);
     }

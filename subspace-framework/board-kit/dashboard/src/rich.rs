@@ -69,6 +69,12 @@ pub fn plain_text_with(id: impl Into<ElementId>, value: &str, chat: MenuChat) ->
     PlainText::new(id.into(), value.to_owned().into(), chat)
 }
 
+/// Literal control text that Find can highlight without taking pointer selection.
+// qual:api — consumed by issue detail controls in the desktop workspace.
+pub fn plain_label(id: impl Into<ElementId>, value: &str) -> PlainText {
+    PlainText::new(id.into(), value.to_owned().into(), MenuChat::Off).into_label()
+}
+
 /// Adds the plain-text menu to an existing selectable element. `fallback`
 /// must be the safe text the element displays, not its unsanitized source.
 // qual:api - legacy selectable hosts share the managed renderer menu policy.

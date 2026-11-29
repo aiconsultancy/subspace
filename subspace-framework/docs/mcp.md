@@ -1,9 +1,9 @@
 # MCP server
 
-Each board advertises agent tools. Copilot chat registers them, and the `mcp`
-command serves the same tools to other harnesses, such as Claude Code, Codex,
-OpenCode or the MCP Inspector. The server needs no GUI, no Copilot login and no
-running chat. It reads the same configuration and credentials as the GUI.
+Boards can register agent tools with the app. Copilot chat uses the in-app
+catalogue. The `mcp` command serves headless tools to harnesses such as Claude
+Code, Codex, OpenCode or the MCP Inspector. It runs independently of the GUI
+and Copilot sign-in, using the desktop app's configuration and credentials.
 
 ```bash
 subspace mcp                       # stdio, every board's tools
@@ -74,7 +74,7 @@ The page writes the `mcp` section of `config.json`:
 Each active board contributes its tools, and the Framework adds the
 **Application** group: `board_help` (`list`, `get`, `image`), the shared
 search tools `search_content`, `read_search_result` and `related_items`, and
-`web_read`. A disabled board contributes none. The two shared search tools
+`web_read`. A disabled board contributes none. The shared search tools
 appear only when the product has a searchable board and the search index is
 available; their arguments are fields, not actions.
 

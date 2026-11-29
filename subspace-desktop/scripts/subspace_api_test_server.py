@@ -1238,12 +1238,14 @@ def due_matches(row, value):
 def matches(fixture, row, query, parent_id):
     assignee = row['assignee']['userId'] if row['assignee'] else 'none'
     wanted = [ADA['userId'] if v == 'me' else v for v in query.get('assignee', [])]
+    include_owned = query.get('includeOwned') == ['true']
+    owned = include_owned and row['owner'] and row['owner']['userId'] == ADA['userId']
     checks = [('project', (row['projectKey'], row['projectId'])), ('stateId', (row['state']['id'],)),
               ('stateType', (row['state']['type'],)), ('type', (row['type'],)),
               ('priority', (str(row['priority']),))]
     if any(name in query and not set(query[name]).intersection(values) for name, values in checks):
         return False
-    if wanted and assignee not in wanted:
+    if (wanted or include_owned) and assignee not in wanted and not owned:
         return False
     if 'creator' in query and not set(query['creator']).intersection(('me', ADA['userId'])):
         return False

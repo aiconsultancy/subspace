@@ -1,6 +1,6 @@
 use super::{board_with_hub, has, issue, offline_with, patch_bodies, render, settle_board};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{ElementId, Entity, SharedString, TestAppContext, VisualTestContext, px};
 use serde_json::json;
 
 fn opened(
@@ -41,11 +41,17 @@ fn opened(
     (fixture, board, cx)
 }
 
+fn priority_value() -> String {
+    let key = SharedString::from("issue-property-value:Priority");
+    let text = ElementId::from(format!("{key:?}:selectable"));
+    format!("plain-menu-{text:?}")
+}
+
 #[gpui_kit::test]
 fn properties_open_the_matching_picker_and_send_a_sparse_versioned_change(cx: &mut TestAppContext) {
     let (fixture, board, cx) = opened(cx);
     assert!(has(cx, "issue-property-edit:Project"));
-    cx.update(|w, cx| w.click("issue-property-edit:Priority", cx));
+    cx.update(|w, cx| w.click(priority_value(), cx));
     super::properties::wait_for_option(cx, 0);
     render(cx);
     assert!(has(cx, "issues-detail"));
@@ -59,6 +65,29 @@ fn properties_open_the_matching_picker_and_send_a_sparse_versioned_change(cx: &m
     cx.update(|w, cx| w.press(subspace_framework::dashboard::secondary!("enter"), cx));
     settle_board(&board, cx, |b| b.editor.is_none());
     assert_eq!(patch_bodies(&fixture), [json!({"version":1,"priority":1})]);
+}
+
+#[gpui_kit::test]
+fn a_property_value_keeps_its_text_menu_on_right_click(cx: &mut TestAppContext) {
+    let (_fixture, board, cx) = opened(cx);
+    cx.update(|w, cx| w.right_click(priority_value(), cx));
+    render(cx);
+    assert!(has(cx, "popup-menu"));
+    assert!(board.read_with(cx, |board, _| board.editor.is_none()));
+}
+
+#[gpui_kit::test]
+fn dragging_across_a_property_keeps_the_editor_closed(cx: &mut TestAppContext) {
+    let (_fixture, board, cx) = opened(cx);
+    cx.update(|w, cx| {
+        let bounds = w.find(priority_value()).bounds();
+        let mut start = bounds.center();
+        start.x = bounds.origin.x + px(1.);
+        let mut end = start;
+        end.x += px(20.);
+        w.drag(start, end, cx);
+    });
+    assert!(board.read_with(cx, |board, _| board.editor.is_none()));
 }
 
 #[gpui_kit::test]

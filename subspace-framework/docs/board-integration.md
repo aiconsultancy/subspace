@@ -491,8 +491,14 @@ refreshes and refuses repeats within its cooldown.
 
 ## Search
 
-The Framework has two kinds of search. Read [Full-text search](search.md) for
-the person's view and the index API.
+Read [Full-text search](search.md) for the person's view and the index API.
+
+### Find in the current page
+
+Cmd/Ctrl+F opens the Find bar for rendered text. A board whose current page
+shows a toolbar search field can return its focus handle from
+`Dashboard::toolbar_search_focus`. The shortcut then focuses the toolbar,
+and the Find bar closes when the user returns from a detail page to the list.
 
 ### Item search (`/` and the palette)
 

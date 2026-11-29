@@ -193,6 +193,8 @@ export const IssueFilter = {
   state: Schema.optional(Schema.Array(Ref)),
   priority: Schema.optional(Schema.Array(Priority)),
   assignee: Schema.optional(Schema.Array(Ref)),
+  // Include issues owned by the caller alongside the selected assignees.
+  includeOwned: Schema.optional(Schema.Boolean),
   assigneeKind: Schema.optional(Schema.Literals(["human", "agent"])),
   owner: Schema.optional(Schema.Array(Ref)),
   label: Schema.optional(Schema.Array(Uuid)),

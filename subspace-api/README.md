@@ -1474,6 +1474,13 @@ tools `subspace_create_issue`, `subspace_update_issue` and
 `subspace_list_issues` accept the same field and filter, and every MCP issue
 result carries the field.
 
+For a personal list, use `assignee=me&includeOwned=true` on either endpoint.
+The filter includes issues owned by the signed-in member alongside issues
+assigned to them. With no assignee filter, `includeOwned=true` returns their
+owned issues. An issue with both roles appears once. Other filters, such as
+project, search text and state, still apply. The MCP tool
+`subspace_list_issues` accepts the same filters.
+
 ## Fleet ownership
 
 A project belongs to its initiative's fleet, or else to the fleet of that

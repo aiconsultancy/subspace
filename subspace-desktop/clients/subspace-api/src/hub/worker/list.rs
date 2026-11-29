@@ -222,12 +222,7 @@ pub(super) fn counts(shared: &Shared, job: &Job, query: &ListQuery) {
     if !job.current(&lock(&shared.state)) {
         return;
     }
-    let hidden = query
-        .hidden_count_parameters()
-        .ok()
-        .flatten()
-        .and_then(|params| shared.client.count_groups(&params).ok())
-        .map(|groups| groups.groups.iter().map(|group| group.count).sum::<u32>());
+    let hidden = hidden_count(shared, query);
     let mine = shared
         .client
         .count_groups(&ListQuery::my_count_parameters())
@@ -244,9 +239,23 @@ pub(super) fn counts(shared: &Shared, job: &Job, query: &ListQuery) {
         .map(|groups| groups.groups.iter().map(|group| group.count).sum::<u32>());
     state.snapshot.hidden_subissues_count = hidden
         .zip(shown)
-        .map(|(all, shown)| all.saturating_sub(shown));
+        .map(|((all, roots), shown)| all.saturating_sub(roots.unwrap_or(shown)));
     state.snapshot.my_issues_count = mine;
     state.changed();
+}
+
+fn hidden_count(shared: &Shared, query: &ListQuery) -> Option<(u32, Option<u32>)> {
+    let all = count_groups(shared, &query.hidden_count_parameters().ok()??)?;
+    let roots = match query.hidden_count_root_parameters().ok()? {
+        Some(params) => Some(count_groups(shared, &params)?),
+        None => None,
+    };
+    Some((all, roots))
+}
+
+fn count_groups(shared: &Shared, params: &[(String, String)]) -> Option<u32> {
+    let groups = shared.client.count_groups(params).ok()?;
+    Some(groups.groups.iter().map(|group| group.count).sum())
 }
 
 /// A group's next page, for the installation `list` it was asked for. A

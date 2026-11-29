@@ -60,6 +60,48 @@ fn press(key: &str, cx: &mut gpui_kit::VisualTestContext) {
     cx.run_until_parked();
 }
 
+struct LabelButton {
+    focus: FocusHandle,
+    activations: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl gpui_kit::Focusable for LabelButton {
+    fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for LabelButton {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let activations = self.activations.clone();
+        div().track_focus(&self.focus).child(
+            crate::icon_button::IconButton::new("label-button")
+                .icon(subspace_lucide::IconName::ArrowUpRight)
+                .accessibility_label("Open the example")
+                .child(rich::plain_label("find-label", "Open the example"))
+                .on_click(move |_, _, _| activations.set(activations.get() + 1)),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_findable_label_still_activates_its_button(cx: &mut TestAppContext) {
+    let activations = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (pane, cx) = crate::find_in_page::test_support::mount_with(cx, |cx| LabelButton {
+        focus: cx.focus_handle(),
+        activations: activations.clone(),
+    });
+    press(crate::secondary!("f"), cx);
+    cx.update(|window, cx| window.input("example", cx));
+    cx.run_until_parked();
+    assert_eq!(
+        pane.read_with(cx, |pane, cx| pane.session.read(cx).cursor.position()),
+        (1, 1)
+    );
+    cx.update(|window, cx| window.click("label-button", cx));
+    assert_eq!(activations.get(), 1);
+}
+
 struct LongContent {
     focus: FocusHandle,
     scroll: gpui_kit::ScrollHandle,

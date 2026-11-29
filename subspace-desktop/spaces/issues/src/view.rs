@@ -9,15 +9,18 @@ mod peek;
 mod render;
 mod shell;
 pub(crate) use issue::section_heading;
+pub(crate) use render::shows_list_search;
 pub(crate) mod lanes;
 pub(crate) mod progress;
 pub(crate) mod reveal_focus;
 mod states;
 
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
+use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::{Row, Tokens, feedback, list};
 
 use crate::Issues;
@@ -44,8 +47,12 @@ fn body_element(
 ) -> AnyElement {
     let frame = div().flex_1().min_h_0().w_full();
     match body {
-        Body::List => frame
-            .child(list::render(issues, window, cx))
+        Body::List => v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .children(hidden_match_notice(issues, tokens, cx))
+            .child(frame.child(list::render(issues, window, cx)))
             .into_any_element(),
         Body::Loading { .. } => frame
             .child(
@@ -63,6 +70,52 @@ fn body_element(
     }
 }
 
+fn hidden_match_notice(
+    issues: &Issues,
+    tokens: &Tokens,
+    cx: &Context<Issues>,
+) -> Option<impl IntoElement> {
+    let count = issues.search_hidden_subissues()?;
+    if issues.listing.issue_count() == Some(0) {
+        return None;
+    }
+    Some(
+        h_flex()
+            .flex_wrap()
+            .gap_2()
+            .px(subspace_framework::dashboard::workspace::text_edge(tokens))
+            .py_1()
+            .border_b_1()
+            .border_color(tokens.hair)
+            .text_color(tokens.muted)
+            .child(
+                div()
+                    .id("issues-search-subissue-status")
+                    .role(Role::Status)
+                    .child(hidden_match_text(count)),
+            )
+            .child(show_matching_subissues(issues, cx)),
+    )
+}
+
+pub(crate) fn hidden_match_text(count: u32) -> String {
+    if count == 1 {
+        "1 matching sub-issue is hidden".to_owned()
+    } else {
+        format!("{count} matching sub-issues are hidden")
+    }
+}
+
+pub(crate) fn show_matching_subissues(issues: &Issues, cx: &Context<Issues>) -> impl IntoElement {
+    let label = if issues.filters.kind.as_deref() == Some("tracker") {
+        "Show sub-issues and clear Trackers filter"
+    } else {
+        "Show sub-issues"
+    };
+    action_button("issues-search-subissues", Intent::Neutral, None, label)
+        .on_click(cx.listener(|this, _, _, cx| this.reveal_search_subissues(cx)))
+}
+
 /// Subspace API's empty wording for the current filters, search or tab.
 pub(crate) fn empty_message(tab: Tab, query: &str, filtered: bool) -> (SharedString, SharedString) {
     if !query.is_empty() {
@@ -77,10 +130,12 @@ pub(crate) fn empty_message(tab: Tab, query: &str, filtered: bool) -> (SharedStr
             "Try changing your filters.".into(),
         );
     }
-    (
-        tab.spec().empty.into(),
-        "Try another project, or reload.".into(),
-    )
+    let empty = if tab == Tab::MyIssues && subspace_api_client::capabilities().issue_owners {
+        "No issues you own or are assigned to"
+    } else {
+        tab.spec().empty
+    };
+    (empty.into(), "Try another project, or reload.".into())
 }
 
 /// A row's accessible name: identifier, state, priority and title, so the

@@ -123,7 +123,7 @@ pub(crate) fn handlers(root: Div, cx: &mut Context<Issues>) -> Div {
             }
         }))
         .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-            if !this.activity.visible && this.issue_view.snapshot.is_none() && this.is_ready() {
+            if crate::view::shows_list_search(this) {
                 this.search.read(cx).focus_handle(cx).focus(window, cx);
             }
         }));

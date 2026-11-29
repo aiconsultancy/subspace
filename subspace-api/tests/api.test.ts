@@ -441,6 +441,44 @@ describe.skipIf(!baseUrl)("desktop API against Compose PostgreSQL", () => {
     }
   });
 
+  test("personal issues include owned and assigned issues once in lists and counts", async () => {
+    function personalIssue(title: string, roles: { ownerId?: string; assigneeId?: string }) {
+      return json<Issue>(201, "/issues", admin, "POST", {
+        projectId,
+        title: `Personal fixture ${title}`,
+        summary: "Filter fixture",
+        ...roles,
+      });
+    }
+    const owned = await personalIssue("owned", { ownerId: adminId, assigneeId: ordinaryId });
+    const assigned = await personalIssue("assigned", { ownerId: ordinaryId, assigneeId: adminId });
+    const both = await personalIssue("both", { ownerId: adminId, assigneeId: adminId });
+    await personalIssue("unrelated", { ownerId: ordinaryId, assigneeId: ordinaryId });
+
+    const assignedQuery = `project=${key}&q=Personal%20fixture&assignee=me`;
+    const personalQuery = `${assignedQuery}&includeOwned=true`;
+    const expected = [owned.id, assigned.id, both.id].sort();
+    const groups = (limit: number) =>
+      json<{ groups: { stateId: string; count: number; nextCursor: string; items: Issue[] }[] }>(
+        200,
+        `/issues/groups?groupBy=state&limitPerGroup=${limit}&${personalQuery}`,
+        admin,
+      );
+    const first = (await groups(1)).groups.find(({ stateId }) => stateId === defaultStateId)!;
+    expect(first.count).toBe(3);
+    expect(first.items).toHaveLength(1);
+    const next = await json<Page<Issue>>(
+      200,
+      `/issues?${personalQuery}&stateId=${defaultStateId}&cursor=${first.nextCursor}`,
+      admin,
+    );
+    expect([...first.items, ...next.items].map(({ id }) => id).sort()).toEqual(expected);
+    expect((await groups(0)).groups.reduce((total, group) => total + group.count, 0)).toBe(3);
+
+    const assignedOnly = await json<Page<Issue>>(200, `/issues?${assignedQuery}`, admin);
+    expect(assignedOnly.items.map(({ id }) => id).sort()).toEqual([assigned.id, both.id].sort());
+  });
+
   test("comment threads, issue activity and live commit notification", async () => {
     const issue = await createIssue("Comment activity");
     const streaming = await request(`/updates?project=${key}`, {}, ordinary);

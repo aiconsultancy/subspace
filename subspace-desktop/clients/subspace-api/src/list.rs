@@ -108,26 +108,57 @@ impl ListQuery {
     }
 
     pub fn grouped_parameters(&self) -> Result<Vec<(String, String)>, Error> {
+        self.group_parameters(FIRST_PAGE)
+    }
+
+    fn group_parameters(&self, limit: u32) -> Result<Vec<(String, String)>, Error> {
         let mut parameters = self.filters()?;
         parameters.push(("groupBy".into(), self.dimension().into()));
-        parameters.push(("limitPerGroup".into(), FIRST_PAGE.to_string()));
+        parameters.push(("limitPerGroup".into(), limit.to_string()));
         Ok(parameters)
     }
 
     pub(crate) fn hidden_count_parameters(&self) -> Result<Option<Vec<(String, String)>>, Error> {
-        if self.show_subissues {
+        if self.show_subissues && !self.trackers_only_search() {
             return Ok(None);
         }
-        let mut parameters = self.grouped_parameters()?;
-        parameters.retain(|(key, _)| key != "parent" && key != "limitPerGroup");
-        parameters.push(("limitPerGroup".into(), "0".into()));
-        Ok(Some(parameters))
+        self.subissue_count_scope()
+            .show_subissues(true)
+            .group_parameters(0)
+            .map(Some)
+    }
+
+    /// A trackers-only search needs a separate count of the same widened
+    /// query's roots so the difference includes only hidden children.
+    pub(crate) fn hidden_count_root_parameters(
+        &self,
+    ) -> Result<Option<Vec<(String, String)>>, Error> {
+        if !self.trackers_only_search() {
+            return Ok(None);
+        }
+        self.subissue_count_scope()
+            .show_subissues(false)
+            .group_parameters(0)
+            .map(Some)
+    }
+
+    fn trackers_only_search(&self) -> bool {
+        !self.search.is_empty() && self.toolbar.kind.as_deref() == Some("tracker")
+    }
+
+    fn subissue_count_scope(&self) -> Self {
+        let mut query = self.clone();
+        if self.trackers_only_search() {
+            // With nesting on, tracker children already appear. Count only
+            // ordinary issues excluded by the type filter in that case.
+            query.toolbar.kind = self.show_subissues.then(|| "issue".into());
+        }
+        query
     }
 
     pub(crate) fn my_count_parameters() -> Vec<(String, String)> {
         [
             ("groupBy", "stateType"),
-            ("assignee", "me"),
             ("stateType", "triage"),
             ("stateType", "backlog"),
             ("stateType", "unstarted"),
@@ -135,6 +166,7 @@ impl ListQuery {
             ("limitPerGroup", "0"),
         ]
         .into_iter()
+        .chain(filters::MY_ISSUES)
         .map(|(k, v)| (k.into(), v.into()))
         .collect()
     }

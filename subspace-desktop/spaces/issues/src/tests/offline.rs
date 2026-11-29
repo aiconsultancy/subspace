@@ -85,7 +85,11 @@ fn page_refusal(path: &str, switches: &Switches) -> Option<(u16, String)> {
 }
 pub(crate) fn api(path: &str, switches: &Switches) -> Value {
     if path.contains("limitPerGroup=0") {
-        let count = if path.contains("assignee=me") { 3 } else { 15 };
+        let count = if path.contains("assignee=me") && path.contains("includeOwned=true") {
+            3
+        } else {
+            15
+        };
         return json!({"groupBy":"stateType","groups":[{"stateType":"started","count":count,"items":[],"nextCursor":null}]});
     }
     if let Some(value) = metadata(path) {

@@ -68,11 +68,13 @@ impl Issues {
         self.read_visible(cx);
     }
 
-    /// Drop hidden content; the retained hub rebuilds it on activation and
-    /// restores the selected issue.
+    /// Drop the hidden list and activity feed. Keep the open issue's tab
+    /// and scroll position until it closes or its account changes.
     pub(crate) fn hide_content(&mut self, cx: &mut Context<Self>) {
         self.cancel_search_fallback();
-        self.close_detail(cx);
+        if self.issue_view.snapshot.is_none() {
+            self.close_detail(cx);
+        }
         self.media.clear();
         self.hidden_selection = self.list.selected().cloned();
         self.listing.drop_content();

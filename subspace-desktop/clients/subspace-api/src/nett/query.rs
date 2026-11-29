@@ -18,6 +18,7 @@ pub(crate) fn translate(path: &[&str], parameters: &[(String, String)]) -> Vec<(
     let limit = if small { MAX_SMALL_PAGE } else { MAX_PAGE };
     parameters
         .iter()
+        .filter(|(key, _)| key != "includeOwned")
         .map(|(key, value)| match key.as_str() {
             "project" => ("team".to_owned(), value.clone()),
             "stateId" => ("state".to_owned(), value.clone()),
@@ -73,5 +74,13 @@ mod tests {
             &pairs(&[("limit", "200")]),
         );
         assert_eq!(comments, pairs(&[("limit", "50")]));
+    }
+
+    #[test]
+    fn personal_issues_use_only_the_assignee_on_nett() {
+        let parameters = pairs(&[("assignee", "me"), ("includeOwned", "true")]);
+        for path in [&["issues"][..], &["issues", "groups"]] {
+            assert_eq!(translate(path, &parameters), pairs(&[("assignee", "me")]));
+        }
     }
 }

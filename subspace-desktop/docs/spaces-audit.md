@@ -16,7 +16,7 @@ leave off; built in, each starts off. Their rows below describe such a build.
 ## Tools
 
 Subspace serves these tools. A disabled board contributes none of its
-rows. The two shared search tools appear only when the product has a
+rows. The shared search tools appear only when the product has a
 searchable board and the search index is available; their arguments are
 fields, not actions. A test in the product crate compares this table with the
 compiled catalog.
@@ -42,6 +42,10 @@ compiled catalog.
 | Space Lab alpha, legacy fixtures | `space_lab_environment` | — |
 
 Terminal advertises no tools.
+
+Issues, Decisions, and Projects including milestones have no tool groups in
+desktop MCP. The Subspace API's own MCP server exposes those records through
+the tracker tools. Actions has no desktop tool group either.
 
 The IRC tools act on the board's live connections, so only the running app
 serves them: Subspace chat and **Serve MCP over HTTP**. `subspace mcp` and the
@@ -367,6 +371,11 @@ palette commands, chat context and the diagnostic config path. Remaining:
 
 ## Gaps: other boards
 
+- **Issues, Decisions, Projects and milestones**: publish fetched records to
+  the account-scoped board store and use it to restore their views. Keep
+  live filters and search backed by the service. Where desktop agents need a
+  tool, use the existing tracker MCP operation or expose a scoped desktop
+  operation for work that requires the app.
 - **Copilot Agents**: move task alerts from `alerts` to
   `notifications::request` with `BoardSettings::notifications`, a target per
   task and `open_notification`; run monitoring from `start_background`;
@@ -387,5 +396,4 @@ palette commands, chat context and the diagnostic config path. Remaining:
   [candidate contracts](#candidate-contracts).
 - **Framework**: `docs/logging.md` documents
   `subspace_dashboard::logger::<Self>()`, which does not exist; boards use
-  `subspace_core::log::Logger::new`. `docs/search.md` says only GitHub has an
-  adapter; Copilot Agents session logs are indexed too.
+  `subspace_core::log::Logger::new`.

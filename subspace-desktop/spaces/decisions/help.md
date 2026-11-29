@@ -67,7 +67,7 @@ action in the list to clear the blocking choices and keep your search.
 
 | Control | What it does |
 | --- | --- |
-| **Search decisions** | Search by text or ID. `D-00042-EXA` matches that decision. `D-00042` matches the same number across projects. `D-0004` finds IDs with that prefix. Enter or Escape returns focus to the list. |
+| **Search decisions** | Press **⌘F** or **Ctrl+F** on the list to focus this field. Search by text or ID. `D-00042-EXA` matches that decision. `D-00042` matches the same number across projects. `D-0004` finds IDs with that prefix. Enter or Escape returns focus to the list. |
 | **Tag** | Shows only decisions with the chosen tag. **Any tag** clears it. It appears once a read has shown a tag. The tag is not remembered. |
 | View menu | While the navigator is hidden, it names the current view and holds the views, the makers and the projects. |
 | Count | How many decisions the list holds. |

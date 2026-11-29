@@ -165,6 +165,10 @@ impl Dashboard for Issues {
             .with_order(6);
     const HELP_MARKDOWN: &'static str = include_str!("../help.md");
 
+    fn toolbar_search_focus(&self, cx: &App) -> Option<FocusHandle> {
+        view::shows_list_search(self).then(|| self.search.focus_handle(cx))
+    }
+
     fn find_revision(&self, _: &App) -> Option<u64> {
         use std::hash::{Hash as _, Hasher as _};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -274,10 +278,13 @@ impl Dashboard for Issues {
         self.start_polling(cx);
     }
 
-    /// Hidden, the board stops checking the hub and holds no issue content.
+    /// Hidden, the board stops checking the hub and keeps the open issue tab.
     fn deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_polling();
         self.menu_anchors.dismiss(window, cx);
+        if let Some(anchor) = &self.issue_view.tracker_help {
+            anchor.update(cx, |anchor, cx| anchor.dismiss(window, cx));
+        }
         self.menu = None;
         self.hide_content(cx);
     }
@@ -456,6 +463,17 @@ impl ListDashboard for Issues {
     }
 
     fn empty_message(&self) -> (SharedString, SharedString) {
+        if let Some(count) = self.search_hidden_subissues() {
+            return (
+                view::hidden_match_text(count).into(),
+                self.filters
+                    .kind
+                    .as_deref()
+                    .filter(|kind| *kind == "tracker")
+                    .map_or("", |_| "Showing them will clear the Trackers filter.")
+                    .into(),
+            );
+        }
         if self.search_recovery().is_some() {
             return (
                 "A matching issue is hidden".into(),
@@ -472,6 +490,11 @@ impl ListDashboard for Issues {
         use gpui_kit::IntoElement as _;
         use subspace_framework::dashboard::action::{Intent, action_button};
 
+        if self.search_hidden_subissues().is_some() {
+            return Some(vec![
+                view::show_matching_subissues(self, cx).into_any_element(),
+            ]);
+        }
         let actions = self.search_recovery().map(|hidden| {
             action_button(
                 "issues-search-reveal",

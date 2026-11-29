@@ -25,7 +25,11 @@ pub(crate) fn row(
             .is_some_and(|hub| hub.read(cx).issues.is_unavailable(identifier)),
         _ => true,
     });
-    if owned.is_empty() {
+    let tiles: Vec<_> = owned
+        .iter()
+        .filter_map(|found| tile(entry, found, context, cx))
+        .collect();
+    if tiles.is_empty() {
         return None;
     }
     let issues: Vec<&str> = owned
@@ -47,7 +51,7 @@ pub(crate) fn row(
                     .gap_2()
                     .items_start()
                     .flex_wrap()
-                    .children(owned.iter().map(|found| tile(entry, found, context, cx))),
+                    .children(tiles),
             )
             .children(crate::issues::panel(entry, &issues, context, cx))
             .into_any_element(),
@@ -61,12 +65,10 @@ fn owned<'a>(seq: i64, refs: &'a [Ref], context: &RowContext) -> Vec<&'a Ref> {
         .collect()
 }
 
-fn tile(entry: &Entry, found: &Ref, context: &RowContext, cx: &App) -> AnyElement {
+fn tile(entry: &Entry, found: &Ref, context: &RowContext, cx: &App) -> Option<AnyElement> {
     match found {
-        Ref::Issue(identifier) => crate::issues::slot(entry, identifier, context, cx),
+        Ref::Issue(identifier) => Some(crate::issues::slot(entry, identifier, context, cx)),
         Ref::PullRequest(found) => crate::pull_requests::slot(entry, found, context, cx),
-        Ref::Channel(_) | Ref::Nick(_) | Ref::Decision(_) | Ref::Thread(..) => {
-            gpui_kit::div().into_any_element()
-        }
+        Ref::Channel(_) | Ref::Nick(_) | Ref::Decision(_) | Ref::Thread(..) => None,
     }
 }

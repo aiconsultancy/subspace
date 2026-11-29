@@ -536,6 +536,11 @@ pub trait Dashboard: Render + Focusable + EventEmitter<DashboardEvent> {
 
     const FIND_VIRTUAL_CONTENT: bool = false;
 
+    /// The current page's own search field, if its toolbar shows one.
+    fn toolbar_search_focus(&self, _cx: &App) -> Option<gpui_kit::FocusHandle> {
+        None
+    }
+
     /// Optional cheap revision for provider refresh; None follows every owner notification.
     fn find_revision(&self, _cx: &App) -> Option<u64> {
         None
