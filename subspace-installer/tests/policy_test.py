@@ -109,6 +109,11 @@ class IncidentMonitoringTests(unittest.TestCase):
             [self.watch], {"STARGATE_MONITOR_SENTRY": "fixture-token"},
         ), {"STARGATE_MONITOR_SENTRY": "fixture-token"})
 
+    def test_filing_rejects_a_project_key_in_place_of_its_uuid(self):
+        watch = {**self.watch, "subspace": {"projectId": "WEB", "tracker": "WEB-1"}}
+        with self.assertRaisesRegex(Invalid, "monitoring project UUID"):
+            runtime.incident_monitoring_config([watch], {"enrolment": True}, None)
+
     def test_observe_mode_works_without_api(self):
         watch = {key: value for key, value in self.watch.items() if key != "subspace"}
         self.assertEqual(runtime.incident_monitoring_config([{**watch, "mode": "observe"}], None, None),

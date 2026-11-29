@@ -671,7 +671,11 @@ def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
             require("subspace" not in watch, "Observe mode does not need a Subspace destination.")
         else:
             require(api and api.get("enrolment"), "Filing incidents requires signed officer access (api.enrolment).")
-            fields(watch.get("subspace"), "incident monitoring destination", "projectId tracker", ["projectId", "tracker"])
+            destination = fields(watch.get("subspace"), "incident monitoring destination",
+                                 "projectId tracker", ["projectId", "tracker"])
+            project_id = pattern(destination["projectId"], UUID, "monitoring project UUID").lower()
+            pattern(destination["tracker"], r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", "monitoring tracker reference")
+            watch = {**watch, "subspace": {**destination, "projectId": project_id}}
         if mode == "dispatch":
             require(dispatch and dispatch["enabled"] and dispatch.get("readyOffers", True),
                     "Incident dispatch requires agent dispatch with Ready for agents offers.")

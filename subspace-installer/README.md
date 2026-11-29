@@ -2074,8 +2074,8 @@ for the Application Insights, Supabase and Datadog fields and the module contrac
 
 Inspect the issues filed under the tracker before enabling dispatch. Test that
 repeated observation of the same group produces one issue, then change that
-watch's `mode` to `dispatch` and rerun setup with `--agent-dispatch` and Ready for
-agents offers on. New incidents qualify for existing captain offers when the
+watch's `mode` to `dispatch` and rerun setup with `--incident-monitoring-config FILE`,
+`--agent-dispatch`, and `--ready-for-agents-offers`. New incidents qualify for existing captain offers when the
 project belongs to the fleet. The watch keeps older file-only issues in
 triage. To switch monitoring off, pass `--incident-monitoring-config off`.
 
