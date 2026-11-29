@@ -1,6 +1,8 @@
 //! Open in browser and copy (REQ-15). Only `http`, `https` and `mailto`
 //! links leave the app.
 
+use std::sync::OnceLock;
+
 use gpui_kit::base::{Link, TestTextExt as _};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{Icon, Sizable as _};
@@ -128,12 +130,23 @@ pub fn safe_url(raw: &str) -> Option<String> {
     matches!(url.scheme(), "http" | "https" | "mailto").then(|| url.to_string())
 }
 
+type ExternalOpener = dyn Fn(&str) -> bool + Send + Sync;
+static EXTERNAL_OPENER: OnceLock<Box<ExternalOpener>> = OnceLock::new();
+
+/// Installs the product's opener for private links. Returning false leaves
+/// an address to the platform's default browser.
+pub fn configure_external_opener(opener: impl Fn(&str) -> bool + Send + Sync + 'static) -> bool {
+    EXTERNAL_OPENER.set(Box::new(opener)).is_ok()
+}
+
 /// Opens `url` in the system browser when [`safe_url`] allows it. Returns
 /// whether it did.
 pub fn open(url: &str, cx: &App) -> bool {
     match safe_url(url) {
         Some(url) => {
-            cx.open_url(&url);
+            if !EXTERNAL_OPENER.get().is_some_and(|open| open(&url)) {
+                cx.open_url(&url);
+            }
             true
         }
         None => false,
