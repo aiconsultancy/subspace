@@ -50,13 +50,15 @@ pub(crate) fn decision(item: &DecisionListItem, detail: Option<&DecisionDetail>)
         || item.title.clone(),
         |identifier| format!("{identifier} · {}", item.title),
     );
+    let tags = item.tags.join(" ");
     Entry {
         id: item.id.clone(),
         title,
         body: detail.map_or_else(
-            || item.tags.join(" "),
+            || tags.clone(),
             |detail| {
                 join([
+                    Some(tags.as_str()),
                     Some(detail.decision.as_str()),
                     Some(detail.context.as_str()),
                     Some(detail.why.as_str()),

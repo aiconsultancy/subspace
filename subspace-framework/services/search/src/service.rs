@@ -17,14 +17,14 @@ pub struct Service {
 }
 
 /// A board's rule for documents no search may show at the moment.
-pub(crate) type Hidden = Arc<dyn Fn(&Document) -> bool + Send + Sync>;
+pub(crate) type Hidden = Arc<dyn Fn(&Scope, &Document) -> bool + Send + Sync>;
 
 pub(crate) struct Inner {
     app: String,
     pub stores: Mutex<BTreeMap<String, Store>>,
     pub reranker: RwLock<Option<Arc<dyn Reranker>>>,
     revisions: BTreeMap<String, Arc<crate::revision::Revision>>,
-    pub(crate) hidden: RwLock<BTreeMap<String, Hidden>>,
+    pub(crate) rules: RwLock<crate::hidden::Rules>,
 }
 
 impl Service {
@@ -57,7 +57,7 @@ impl Service {
                 stores: Mutex::new(stores),
                 reranker: RwLock::new(None),
                 revisions,
-                hidden: RwLock::new(BTreeMap::new()),
+                rules: RwLock::default(),
             }),
         })
     }
@@ -260,8 +260,8 @@ impl Service {
         reference: &crate::ReferenceIdentity,
         query: &crate::RelatedQuery,
     ) -> Result<Vec<crate::RelatedItem>, String> {
+        let stores = self.stores()?;
         let rules = self.rules()?;
-        let stores = self.inner.stores.lock().map_err(storage_error)?;
         crate::metadata::related(&stores, &rules, reference, query)
     }
 
@@ -297,6 +297,10 @@ impl Service {
         writes::invalidate(store_mut(&mut stores, &scope.board)?, scope)
     }
 
+    pub(crate) fn board_ids(&self) -> impl Iterator<Item = &String> {
+        self.inner.revisions.keys()
+    }
+
     pub(crate) fn revoke(&self, board: &str) -> Result<(), String> {
         self.inner
             .revisions
@@ -308,8 +312,11 @@ impl Service {
 
     pub fn sources(&self) -> Result<Vec<SourceStatus>, String> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        self.stores()?
+        let mut stores = self.stores()?;
+        let rules = self.rules()?;
+        stores
             .iter_mut()
+            .filter(|(board, _)| rules.includes(board))
             .map(|(board, store)| crate::sources::source(board, store, deadline))
             .collect()
     }

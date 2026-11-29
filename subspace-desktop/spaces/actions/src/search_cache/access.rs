@@ -6,7 +6,7 @@ use std::{collections::HashSet, sync::Mutex};
 use gpui_kit::{App, AppContext as _, Entity, Global, Subscription};
 use subspace_framework::agent_tools::{ToolEnvironment, ToolHost};
 use subspace_framework::client_github::Client;
-use subspace_framework::dashboard::full_text::Document;
+use subspace_framework::dashboard::full_text::{Document, Scope};
 use subspace_framework::dashboard::github_sign_in::{self, SignInEvent};
 
 use super::{BOARD, Store};
@@ -14,7 +14,7 @@ use super::{BOARD, Store};
 #[derive(Default)]
 struct Visibility {
     turn: u64,
-    key: Option<String>,
+    scope: Option<Scope>,
     repos: Vec<String>,
     signed_out: HashSet<String>,
 }
@@ -24,7 +24,9 @@ static ACTIVE: Mutex<Option<Visibility>> = Mutex::new(None);
 pub(crate) fn register(environment: &ToolEnvironment) {
     if let Some(service) = &environment.search {
         let desktop = environment.host == ToolHost::App;
-        let _ = service.set_hidden(BOARD, move |document| !desktop || !visible(document));
+        let _ = service.set_hidden_scoped(BOARD, move |scope, document| {
+            !desktop || !visible(scope, document)
+        });
     }
 }
 
@@ -103,39 +105,38 @@ pub(crate) fn reset(repos: &[String]) -> u64 {
     };
     let old = active.get_or_insert_with(Visibility::default);
     old.turn = old.turn.wrapping_add(1);
-    old.key = None;
+    old.scope = None;
     old.repos = repos.to_vec();
     old.turn
 }
 
-pub(super) fn visible(document: &Document) -> bool {
-    let envelope = document
-        .payload
-        .as_deref()
-        .and_then(|text| text.split_once('\n'));
-    let (Some(parent), Some((key, _))) = (&document.parent_id, envelope) else {
-        return false;
-    };
+pub(super) fn visible(scope: &Scope, document: &Document) -> bool {
+    includes(scope, document.parent_id.as_deref())
+}
+
+pub(super) fn includes(scope: &Scope, parent: Option<&str>) -> bool {
     ACTIVE.lock().is_ok_and(|active| {
         active.as_ref().is_some_and(|active| {
-            active.key.as_deref() == Some(key) && active.repos.contains(parent)
+            active.scope.as_ref() == Some(scope)
+                && parent.is_some_and(|parent| active.repos.iter().any(|repo| repo == parent))
         })
     })
 }
 
-pub(super) fn confirm(turn: u64, login: &str, key: &str) -> Option<()> {
+pub(super) fn confirm(turn: u64, login: &str, scope: &Scope) -> Option<bool> {
     let mut active = ACTIVE.lock().ok()?;
     let visibility = active.as_mut().filter(|active| {
         active.turn == turn && !active.signed_out.contains(&login.to_lowercase())
     })?;
-    visibility.key = Some(key.to_owned());
-    Some(())
+    let changed = visibility.scope.as_ref() != Some(scope);
+    visibility.scope = Some(scope.clone());
+    Some(changed)
 }
 
-pub(super) fn holds(turn: u64, key: &str) -> bool {
+pub(super) fn holds(turn: u64, scope: &Scope) -> bool {
     ACTIVE.lock().is_ok_and(|active| {
         active
             .as_ref()
-            .is_some_and(|active| active.turn == turn && active.key.as_deref() == Some(key))
+            .is_some_and(|active| active.turn == turn && active.scope.as_ref() == Some(scope))
     })
 }

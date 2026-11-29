@@ -131,11 +131,11 @@ fn forget_verified(client: &Client, credential: &Credential) {
 impl<'a> PinnedWork<'a> {
     /// Resolves the work account's credential once and verifies whose it is
     /// with that same credential ([`Client::pin_work`]).
-    pub(crate) fn pin(client: &'a Client) -> Result<Self, Error> {
+    pub(crate) fn pin(client: &'a Client, chosen: Option<&str>) -> Result<Self, Error> {
         let accounts = client.credentials.github_accounts().map_err(|_| {
             no_work_account("No GitHub accounts are configured for the work account.")
         })?;
-        let login = pick_work_login(&accounts.logins, client.work_account.as_ref())
+        let login = pick_work_login(&accounts.logins, chosen)
             .ok_or_else(|| {
                 no_work_account("No work (EMU) or chosen GitHub account is configured.")
             })?

@@ -98,10 +98,10 @@ fn run_desktop(
     let (registrations, board_notices) =
         registry::desktop_sets(&context.product, &boards, configured, &environment.config)?;
     notices.extend(board_notices);
-    if let Err(error) = search_runtime::initialize(
+    if let Err(error) = search_runtime::initialize_desktop(
         &mut environment,
         &context,
-        &registrations.active,
+        &registrations,
         &files,
         options.reranker,
     ) {

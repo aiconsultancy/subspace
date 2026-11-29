@@ -11,7 +11,7 @@ use subspace_framework::agent_tools::{
 };
 use subspace_framework::client_github::{
     Client,
-    actions::{ActionsApi as _, Page, RunFilters, WorkflowRun},
+    actions::{Page, WorkflowRun},
 };
 use subspace_framework::dashboard::search_adapter::bounded_text;
 
@@ -80,27 +80,27 @@ impl ReadService for Actions {
     fn read(&self, request: Read) -> Result<Value, String> {
         let repo = request.repo();
         configured_repo(&self.config, repo)?;
-        let login = self
+        let preferred = saved_account();
+        let work = self
             .client
-            .work_login()
+            .pin_work_for(preferred.as_deref())
             .map_err(|error| error.to_string())?;
-        let client = &self.client;
         let result = match request {
-            Read::Runs { .. } => client.actions_runs(&login, repo, &RunFilters::default())
+            Read::Runs { .. } => work.recent_action_runs(repo)
                 .map(|page| rows(page, run_record)),
-            Read::Run { run_id, .. } => client.actions_run(&login, repo, run_id).map(run_record),
-            Read::Jobs { run_id, .. } => client.actions_jobs(&login, repo, run_id)
+            Read::Run { run_id, .. } => work.action_run(repo, run_id).map(run_record),
+            Read::Jobs { run_id, .. } => work.action_jobs(repo, run_id)
                 .map(|page| rows(page, |job| json!({
                     "id": job.id, "name": job.name, "status": job.status,
                     "conclusion": job.conclusion, "url": job.html_url
                 }))),
-            Read::Deployments { .. } => client.actions_deployments(&login, repo, None)
+            Read::Deployments { .. } => work.action_deployments(repo)
                 .map(|page| rows(page, |deployment| json!({
                     "id": deployment.id, "ref": deployment.reference,
                     "environment": deployment.environment, "sha": deployment.sha,
                     "created_at": deployment.created_at
                 }))),
-            Read::Releases { .. } => client.actions_releases(&login, repo)
+            Read::Releases { .. } => work.action_releases(repo)
                 .map(|page| rows(page, |release| json!({
                     "id": release.id, "tag": release.tag_name, "name": release.name,
                     "draft": release.draft, "prerelease": release.prerelease, "url": release.html_url
@@ -108,6 +108,18 @@ impl ReadService for Actions {
         };
         result.map_err(|error| error.to_string())
     }
+}
+
+fn saved_account() -> Option<String> {
+    use subspace_framework::core::{
+        credentials::GITHUB_ACCOUNT_KEY,
+        state::{self, State},
+    };
+    let state = State::load(&state::path()?);
+    state
+        .get("actions.account")
+        .or_else(|| state.get(GITHUB_ACCOUNT_KEY))
+        .map(str::to_owned)
 }
 
 fn run_record(run: WorkflowRun) -> Value {

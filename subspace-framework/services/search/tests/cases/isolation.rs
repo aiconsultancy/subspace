@@ -253,3 +253,38 @@ fn hidden_records_never_crowd_visible_ones_out_of_a_search() {
     assert_eq!(ids, ["z-mine"]);
     assert!(!response.truncated);
 }
+
+#[test]
+fn inactive_boards_hide_cached_hits_and_fence_old_reads_until_reenabled() {
+    let (_root, service, scope) = setup();
+    enable(&service, &scope);
+    service.upsert(&scope, &[document("1", "hello")]).unwrap();
+    let account = scope.account.clone();
+    service
+        .set_hidden_scoped("irc", move |scope, _| scope.account != account)
+        .unwrap();
+
+    let hit = service.search(&query("hello")).unwrap().hits.remove(0);
+    assert!(hit.document.payload.is_none());
+    assert!(service.shows(&hit));
+    let read = service.read_fenced(&hit.target).unwrap().unwrap();
+
+    service.set_active_boards(Default::default()).unwrap();
+    assert!(!read.permit.valid());
+    assert!(!service.shows(&hit));
+    assert!(service.sources().unwrap().is_empty());
+    assert!(service.read(&hit.target).unwrap().is_none());
+    assert!(service.search(&query("hello")).unwrap().hits.is_empty());
+
+    service.set_active_boards(["irc".into()].into()).unwrap();
+    assert_eq!(service.search(&query("hello")).unwrap().hits.len(), 1);
+    assert!(
+        service
+            .read_fenced(&hit.target)
+            .unwrap()
+            .unwrap()
+            .permit
+            .valid()
+    );
+    assert!(!read.permit.valid());
+}

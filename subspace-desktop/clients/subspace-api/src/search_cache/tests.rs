@@ -9,7 +9,7 @@ use crate::native::test_lease;
 use crate::tests::{common, decisions, detail, page, row};
 use crate::{Client, DecisionQuery, IssueQuery, NativeLease, PageRequest};
 
-use super::{Source, current_document};
+use super::{Source, current_scope};
 
 thread_local! {
     pub(super) static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) };
@@ -49,7 +49,7 @@ fn fixture() -> (TestCache, Service, Mock, Client) {
             )
             .unwrap();
         service
-            .set_hidden(source.id(), |document| !current_document(document))
+            .set_hidden_scoped(source.id(), |scope, _| !current_scope(scope))
             .unwrap();
     }
     SERVICE.with(|slot| slot.replace(Some(service.clone())));
@@ -64,7 +64,15 @@ fn fixture() -> (TestCache, Service, Mock, Client) {
 fn reply(request: &Request) -> (u16, String) {
     let path = request.path.split('?').next().unwrap();
     match path {
+        "/api/v1/issues" if request.path.contains("q=oversized") => {
+            (200, page(vec![row("9")], None))
+        }
         "/api/v1/issues" => (200, page(vec![row("7")], None)),
+        "/api/v1/issues/SUB-9" => {
+            let mut item = detail("9");
+            item["description"] = json!("A retained long note ".repeat(3000));
+            (200, item.to_string())
+        }
         "/api/v1/issues/SUB-7" => {
             let mut parent = detail("7");
             let mut child = row("8");
@@ -73,9 +81,15 @@ fn reply(request: &Request) -> (u16, String) {
             parent["children"] = json!({"items": [child], "nextCursor": null});
             (200, parent.to_string())
         }
-        "/api/v1/decisions" => (200, page(vec![decisions::row()], None)),
+        "/api/v1/decisions" => {
+            let mut item = decisions::row();
+            item["tags"] = json!(["release-train"]);
+            (200, page(vec![item], None))
+        }
         "/api/v1/decisions/00000000-0000-0000-0000-000000000001" => {
-            (200, decisions::detail().to_string())
+            let mut item = decisions::detail();
+            item["tags"] = json!(["release-train"]);
+            (200, item.to_string())
         }
         "/api/v1/projects/project-1" => (
             200,
@@ -101,7 +115,7 @@ fn reply(request: &Request) -> (u16, String) {
 }
 
 fn hits(service: &Service, text: &str) -> Vec<subspace_framework::dashboard::full_text::Hit> {
-    service
+    let hits = service
         .search(&Query {
             text: text.into(),
             boards: Vec::new(),
@@ -109,7 +123,12 @@ fn hits(service: &Service, text: &str) -> Vec<subspace_framework::dashboard::ful
             ranking: Ranking::Bm25,
         })
         .unwrap()
-        .hits
+        .hits;
+    assert!(
+        hits.iter()
+            .all(|hit| hit.document.payload.is_none() && service.shows(hit))
+    );
+    hits
 }
 
 fn assert_toolbar_queries(mock: &Mock) {
@@ -134,6 +153,7 @@ fn assert_indexed(service: &Service, id: &str) {
         "SUB-7"
     );
     assert_eq!(hits(service, "Retain context")[0].document.navigation, id);
+    assert_eq!(hits(service, "release-train")[0].document.navigation, id);
     assert_eq!(
         hits(service, "Aviator checklist")[0].document.navigation,
         "project-1"
@@ -183,6 +203,7 @@ fn api_results_feed_global_search_and_details_restore_with_account_and_policy_fe
     assert_toolbar_queries(&mock);
 
     assert_indexed(&service, id);
+    assert_oversized_text_is_retained(&client, &service);
 
     let retained = client.cached_issue("SUB-7").unwrap();
     assert_eq!(
@@ -203,4 +224,16 @@ fn api_results_feed_global_search_and_details_restore_with_account_and_policy_fe
     test_lease::set(test_lease::get().map(|generation| generation.wrapping_add(1)));
     assert!(hits(&service, "Altimeter validation").is_empty());
     assert!(client.cached_project("project-1").is_none());
+}
+
+fn assert_oversized_text_is_retained(client: &Client, service: &Service) {
+    client.issue("SUB-9").unwrap();
+    assert!(client.cached_issue("SUB-9").is_none());
+    let mut query = IssueQuery::new("SUB");
+    query.search = Some("oversized".into());
+    client.issues(&query).unwrap();
+    assert_eq!(
+        hits(service, "retained long note")[0].document.navigation,
+        "SUB-9"
+    );
 }

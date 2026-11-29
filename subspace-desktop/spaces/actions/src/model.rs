@@ -97,7 +97,7 @@ impl StatusFilter {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RunTarget {
     pub repo: String,
     pub id: u64,
@@ -111,7 +111,7 @@ pub(crate) struct RunTarget {
 }
 
 /// The environment a review waits on, and who may give it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Review {
     pub environment: String,
     pub reviewers: Vec<String>,
@@ -119,7 +119,7 @@ pub(crate) struct Review {
 
 /// What a run's row and inspector show beyond its target. Kept apart from
 /// [`RunTarget`], which identifies the run: the age changes on every read.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RunFacts {
     pub event: String,
     /// The compact age of the last update, such as `4h`, as of the read.
@@ -131,7 +131,7 @@ pub(crate) struct RunFacts {
 }
 
 /// A record carries service facts; shared row and detail controls render it.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug)]
 pub(crate) struct Record {
     pub key: String,
     pub repo: String,

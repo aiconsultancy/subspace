@@ -7,6 +7,7 @@
 mod client;
 mod definition;
 mod model;
+mod pinned;
 mod request;
 mod workflow;
 

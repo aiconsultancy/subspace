@@ -74,6 +74,7 @@ impl Actions {
                         this.rebuild(cx);
                     }
                 }
+                search_cache::reveal(this, cx);
             });
         }));
         self.rebuild(cx);
@@ -146,14 +147,6 @@ impl Actions {
                 .map(std::sync::Arc::new);
             for repo in &repos {
                 let repo = repo.clone();
-                if let Some(cache) = cache.clone() {
-                    let id = repo.clone();
-                    if let Some(retained) =
-                        cx.background_spawn(async move { cache.read(&id) }).await
-                    {
-                        _ = this.update(cx, |this, cx| this.restore_repo(generation, retained, cx));
-                    }
-                }
                 let (client, login, cache) = (client.clone(), login.clone(), cache.clone());
                 let result = cx
                     .background_spawn(async move {
@@ -178,25 +171,6 @@ impl Actions {
         self.fetch = Fetch::loading(task, &pending);
         self.rebuild(cx);
         true
-    }
-
-    fn restore_repo(&mut self, generation: u64, result: RepoResult, cx: &mut Context<Self>) {
-        let snapshot = self
-            .login
-            .as_ref()
-            .and_then(|login| self.data.get(&login.to_lowercase()));
-        let has_live = snapshot.is_some_and(|snapshot| {
-            let prefix = format!("{}: ", result.repo);
-            snapshot
-                .loaded
-                .iter()
-                .any(|source| source.starts_with(&prefix))
-        });
-        if generation == self.generation && self.repos.contains(&result.repo) && !has_live {
-            self.merge_results(vec![result]);
-            self.rebuild(cx);
-            search_cache::reveal(self, cx);
-        }
     }
 
     /// One repository of a running full load arrived: show it now.
@@ -229,10 +203,12 @@ impl Actions {
         let follow_up = self.fetch.finish();
         if !self.merge_results(results) {
             self.rebuild(cx);
+            search_cache::reveal(self, cx);
             return;
         }
         self.record_full_refresh(covered);
         self.rebuild(cx);
+        search_cache::reveal(self, cx);
         if follow_up.is_empty() {
             self.load_queued_repos(cx);
         } else {

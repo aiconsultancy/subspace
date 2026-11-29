@@ -127,6 +127,24 @@ pub(super) fn page<T: DeserializeOwned>(
     request: &PageRequest<'_>,
 ) -> Result<Page<T>, Error> {
     check_login(login)?;
+    page_with(client, request, |url| {
+        send_with_retry(
+            &client.credentials,
+            |credentials| credentials.github(Some(login)),
+            |credential| {
+                let account = transport::account_label(credential, Some(login));
+                transport::get_rest(url, credential, &account, JSON)
+            },
+        )
+    })
+    .map_err(|error| scope_error(error, "Actions: read"))
+}
+
+pub(super) fn page_with<T: DeserializeOwned>(
+    client: &Client,
+    request: &PageRequest<'_>,
+    get: impl Fn(&str) -> Result<ureq::http::Response<ureq::Body>, Error>,
+) -> Result<Page<T>, Error> {
     let mut query = request.query.to_vec();
     if !query.iter().any(|(key, _)| *key == "per_page") {
         query.push(("per_page", "100"));
@@ -136,7 +154,7 @@ pub(super) fn page<T: DeserializeOwned>(
     for _ in 0..request.max_pages {
         let Some(url) = next.take() else { break };
         validate_page_url(client, &url)?;
-        let (mut page, following) = page_response(client, login, &url, request.key)?;
+        let (mut page, following) = decode_page(get(&url)?, request.key)?;
         items.append(&mut page);
         next = following;
     }
@@ -146,36 +164,25 @@ pub(super) fn page<T: DeserializeOwned>(
     })
 }
 
-fn page_response<T: DeserializeOwned>(
-    client: &Client,
-    login: &str,
-    url: &str,
+fn decode_page<T: DeserializeOwned>(
+    response: ureq::http::Response<ureq::Body>,
     key: &str,
 ) -> Result<(Vec<T>, Option<String>), Error> {
-    send_with_retry(
-        &client.credentials,
-        |credentials| credentials.github(Some(login)),
-        |credential| {
-            let account = transport::account_label(credential, Some(login));
-            let response = transport::get_rest(url, credential, &account, JSON)?;
-            let next = next_link(&response);
-            let bytes = transport::read_limited(response, MAX_BODY_BYTES)?;
-            let items = if key.is_empty() {
-                serde_json::from_slice(&bytes)
-            } else {
-                let value: serde_json::Value =
-                    serde_json::from_slice(&bytes).map_err(|_| unexpected("Actions response"))?;
-                let selected = value.get(key).cloned().unwrap_or(serde_json::Value::Null);
-                serde_json::from_value(selected)
-            }
-            .map_err(|_| unexpected("Actions response"))?;
-            Ok((items, next))
-        },
-    )
-    .map_err(|error| scope_error(error, "Actions: read"))
+    let next = next_link(&response);
+    let bytes = transport::read_limited(response, MAX_BODY_BYTES)?;
+    let items = if key.is_empty() {
+        serde_json::from_slice(&bytes)
+    } else {
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| unexpected("Actions response"))?;
+        let selected = value.get(key).cloned().unwrap_or(serde_json::Value::Null);
+        serde_json::from_value(selected)
+    }
+    .map_err(|_| unexpected("Actions response"))?;
+    Ok((items, next))
 }
 
-fn action_url(
+pub(super) fn action_url(
     client: &Client,
     repo: &str,
     endpoint: &str,

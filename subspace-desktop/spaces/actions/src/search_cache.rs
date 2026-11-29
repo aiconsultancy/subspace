@@ -5,9 +5,10 @@ use gpui_kit::Context;
 
 use subspace_framework::client_github::Client;
 use subspace_framework::dashboard::full_text::{
-    Document, Filters, Hit, Lease, ReadPermit, RecordQuery, Scope, Service,
+    Document, Hit, Lease, ReadPermit, Scope, Service, Target,
 };
 use subspace_framework::dashboard::search_adapter::{bounded_text, scope};
+use subspace_framework::dashboard::{DashboardEvent, Toast};
 
 use crate::Actions;
 use crate::load::RepoResult;
@@ -17,17 +18,14 @@ mod access;
 pub(crate) use access::{register, reset, start, stop, turn};
 
 const BOARD: &str = "actions";
-const PAGE_SIZE: usize = 100;
 const BATCH_SIZE: usize = 8;
 const TITLE_SIZE: usize = 1024;
 const BODY_SIZE: usize = 8192;
-const PAYLOAD_SIZE: usize = 32_000;
 
 pub(crate) struct Store {
     service: Service,
     scope: Scope,
     lease: Lease,
-    key: String,
     turn: u64,
 }
 
@@ -51,44 +49,18 @@ impl Store {
             verified.account_id(),
         )
         .ok()?;
-        let key = serde_json::to_string(&(&scope.endpoint, &scope.account)).ok()?;
         let activation = service.prepare_activation_ticket(&ticket, &scope).ok()?;
         service.activate_prepared(&activation).ok()?;
         let lease = service.lease(&scope).ok()?;
-        access::confirm(turn, login, &key)?;
+        if access::confirm(turn, login, &scope)? {
+            service.visibility_changed(BOARD);
+        }
         Some(Self {
             service,
             scope,
             lease,
-            key,
             turn,
         })
-    }
-
-    // Read all cached pages for the repository before the network refresh.
-    pub(crate) fn read(&self, repo: &str) -> Option<RepoResult> {
-        if !self.active() {
-            return None;
-        }
-        let mut held = Rows::default();
-        let mut query = RecordQuery {
-            filters: Filters {
-                parent_id: Some(repo.into()),
-                ..Filters::default()
-            },
-            limit: PAGE_SIZE,
-            ..RecordQuery::default()
-        };
-        loop {
-            let page = self.service.records(&self.scope, &query).ok()?;
-            for doc in &page.documents {
-                held.restore(doc, &self.key);
-            }
-            let Some(next) = page.next else {
-                return held.into_result(repo);
-            };
-            query.before = Some(next);
-        }
     }
 
     pub(crate) fn publish(&self, result: &RepoResult) {
@@ -112,7 +84,7 @@ impl Store {
         for batch in rows.chunks(BATCH_SIZE) {
             let documents = batch
                 .iter()
-                .filter_map(|row| document(row, kind, &self.key, fresh))
+                .filter_map(|row| document(row, kind, fresh))
                 .collect::<Vec<_>>();
             if !documents.is_empty() {
                 let _ = self.service.upsert_leased(&self.lease, &documents);
@@ -121,64 +93,16 @@ impl Store {
     }
 
     fn active(&self) -> bool {
-        access::holds(self.turn, &self.key)
+        access::holds(self.turn, &self.scope)
     }
 }
 
-#[derive(Default)]
-struct Rows {
-    runs: Vec<Record>,
-    deployments: Vec<Record>,
-    releases: Vec<Record>,
-}
-
-impl Rows {
-    fn restore(&mut self, document: &Document, expected_key: &str) {
-        let Some((key, payload)) = document
-            .payload
-            .as_deref()
-            .and_then(|text| text.split_once('\n'))
-        else {
-            return;
-        };
-        if key != expected_key {
-            return;
-        }
-        let Ok(record) = serde_json::from_str(payload) else {
-            return;
-        };
-        match document.kind.as_str() {
-            "workflow-run" => self.runs.push(record),
-            "deployment" => self.deployments.push(record),
-            "release" => self.releases.push(record),
-            _ => {}
-        }
-    }
-
-    fn into_result(self, repo: &str) -> Option<RepoResult> {
-        (!self.runs.is_empty() || !self.deployments.is_empty() || !self.releases.is_empty()).then(
-            || RepoResult {
-                repo: repo.into(),
-                runs: Ok(self.runs),
-                deployments: Ok(self.deployments),
-                releases: Ok(self.releases),
-            },
-        )
-    }
-}
-
-fn document(record: &Record, kind: &str, key: &str, refreshed_at: i64) -> Option<Document> {
+fn document(record: &Record, kind: &str, refreshed_at: i64) -> Option<Document> {
     // Client truncation markers are UI notices. Only actual service
     // records belong in the index.
     if record.key.contains("#notice#") {
         return None;
     }
-    let payload = serde_json::to_string(record).ok()?;
-    let payload = if payload.len() <= PAYLOAD_SIZE {
-        payload.as_str()
-    } else {
-        "null"
-    };
     let body = record
         .sections
         .iter()
@@ -192,15 +116,15 @@ fn document(record: &Record, kind: &str, key: &str, refreshed_at: i64) -> Option
         metadata: format!("{} {}", record.repo, record.status),
         parent_id: Some(record.repo.clone()),
         kind: kind.into(),
-        url: None,
+        url: (!record.link.is_empty()).then(|| record.link.clone()),
         navigation: record.key.clone(),
         refreshed_at,
-        payload: Some(format!("{key}\n{payload}")),
+        payload: None,
     })
 }
 
 pub(crate) fn open(board: &mut Actions, hit: &Hit, permit: ReadPermit, cx: &mut Context<Actions>) {
-    if !permit.valid() || !access::visible(&hit.document) {
+    if !permit.valid() || !access::visible(&hit.target.scope, &hit.document) {
         return;
     }
     let view = match hit.document.kind.as_str() {
@@ -210,19 +134,64 @@ pub(crate) fn open(board: &mut Actions, hit: &Hit, permit: ReadPermit, cx: &mut 
         _ => return,
     };
     board.set_view(view, cx);
-    board.search_pending = Some(hit.document.navigation.clone());
+    board.search_pending = Some(PendingHit {
+        key: hit.document.navigation.clone(),
+        target: hit.target.clone(),
+        repo: hit.document.parent_id.clone(),
+    });
+    if board.loaded_at.is_none() && board.fetch.is_idle() {
+        board.refresh_all(cx);
+    }
     reveal(board, cx);
 }
 
+pub(crate) struct PendingHit {
+    key: String,
+    target: Target,
+    repo: Option<String>,
+}
+
 pub(crate) fn reveal(board: &mut Actions, cx: &mut Context<Actions>) {
-    let Some(key) = board.search_pending.take() else {
+    let Some(hit) = board.search_pending.take() else {
         return;
     };
-    if board.records().iter().any(|record| record.key == key) {
-        board.open_tab(&key, cx);
-    } else if board.fetch.loads_records() {
-        board.search_pending = Some(key);
+    if !access::includes(&hit.target.scope, hit.repo.as_deref()) {
+        return;
     }
+    if board.records().iter().any(|record| record.key == hit.key) {
+        board.open_tab(&hit.key, cx);
+    } else if board.fetch.loads_records() {
+        board.search_pending = Some(hit);
+    } else {
+        show_outside_list(hit.target, cx);
+    }
+}
+
+fn show_outside_list(target: Target, cx: &mut Context<Actions>) {
+    let Some(service) = subspace_framework::dashboard::full_text_service(cx) else {
+        return;
+    };
+    cx.spawn(async move |this, cx| {
+        let read = cx
+            .background_spawn(async move { service.read_fenced(&target) })
+            .await;
+        _ = this.update(cx, |_, cx| {
+            let toast = Toast::info("This cached item is outside the current Actions list");
+            let url = read.ok().flatten().and_then(|read| {
+                if read.permit.valid() {
+                    read.document.url
+                } else {
+                    None
+                }
+            });
+            let toast = match url {
+                Some(url) => toast.link(url, "Open on GitHub"),
+                None => toast,
+            };
+            cx.emit(DashboardEvent::Toast(toast));
+        });
+    })
+    .detach();
 }
 
 #[cfg(test)]

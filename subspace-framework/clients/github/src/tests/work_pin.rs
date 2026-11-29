@@ -197,3 +197,42 @@ fn a_credential_of_another_account_is_not_pinned() {
         "The selected work GitHub credential belongs to another account."
     );
 }
+
+#[test]
+fn actions_page_uses_the_selected_regular_account_and_its_pinned_credential() {
+    fn actions(request: &Request) -> (u16, String) {
+        if request.line.starts_with("POST /graphql")
+            && request.authorization == "Bearer desktop-token"
+        {
+            let viewer = json!({"data": {"viewer": {"id": "U_desktop", "login": "desktop"}}});
+            return (200, viewer.to_string());
+        }
+        if request
+            .line
+            .starts_with("GET /repos/example/repo/actions/runs?")
+        {
+            return (200, json!({"workflow_runs": []}).to_string());
+        }
+        reply(request)
+    }
+    let (url, seen) = recording(actions);
+    let (client, credentials) = signed_in(url, "token-a");
+    credentials
+        .sign_in("desktop", &Secret::new("desktop-token"))
+        .unwrap();
+    let work = client.pin_work_for(Some("desktop")).unwrap();
+    assert_eq!((work.login(), work.account_id()), ("desktop", "U_desktop"));
+
+    credentials
+        .sign_in("desktop", &Secret::new("replacement-token"))
+        .unwrap();
+    assert!(
+        work.recent_action_runs("example/repo")
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|(_, auth)| auth == "Bearer desktop-token"));
+}

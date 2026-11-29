@@ -415,7 +415,12 @@ impl Client {
     /// verified earlier this run is not looked up again, so this needs no
     /// request then, offline included.
     pub fn pin_work(&self) -> Result<PinnedWork<'_>, Error> {
-        PinnedWork::pin(self)
+        self.pin_work_for(self.work_account.as_deref())
+    }
+
+    /// Pins the account selected by a caller that reads a live preference.
+    pub fn pin_work_for(&self, account: Option<&str>) -> Result<PinnedWork<'_>, Error> {
+        PinnedWork::pin(self, account)
     }
 
     /// Selects the chosen gh account, else the first enterprise (EMU) login,
@@ -1008,7 +1013,7 @@ fn detail_from_data(data: RepositoryData<RawDetail>, login: &str) -> Result<GhIt
 }
 
 /// Match a saved account using gh's spelling, else detect the first EMU login.
-fn pick_work_login<'a>(logins: &'a [String], chosen: Option<&String>) -> Option<&'a String> {
+fn pick_work_login<'a>(logins: &'a [String], chosen: Option<&str>) -> Option<&'a String> {
     chosen
         .and_then(|chosen| {
             logins

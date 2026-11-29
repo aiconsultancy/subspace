@@ -6,7 +6,7 @@ fn chosen_account_wins_over_an_emu_login_using_gh_spelling() {
     let client = super::client("http://127.0.0.1:0".into(), &super::token("fixture"))
         .with_work_account(Some("OCTO-DEV".into()));
     assert_eq!(
-        pick_work_login(&logins, client.work_account.as_ref()),
+        pick_work_login(&logins, client.work_account.as_deref()),
         Some(&logins[1])
     );
 }
@@ -15,17 +15,14 @@ fn chosen_account_wins_over_an_emu_login_using_gh_spelling() {
 fn unknown_or_absent_choice_falls_back_to_the_first_emu_login() {
     let logins = ["octo-dev".into(), "first_acme".into(), "second_acme".into()];
     assert_eq!(pick_work_login(&logins, None), Some(&logins[1]));
-    assert_eq!(
-        pick_work_login(&logins, Some(&"unknown".into())),
-        Some(&logins[1])
-    );
+    assert_eq!(pick_work_login(&logins, Some("unknown")), Some(&logins[1]));
 }
 
 #[test]
 fn neither_a_known_choice_nor_an_emu_login_returns_none() {
     let logins = ["octo-dev".into(), "trailing_".into(), "invalid_--".into()];
     assert_eq!(pick_work_login(&logins, None), None);
-    assert_eq!(pick_work_login(&logins, Some(&"unknown".into())), None);
+    assert_eq!(pick_work_login(&logins, Some("unknown")), None);
     assert_eq!(pick_work_login(&[], None), None);
 }
 

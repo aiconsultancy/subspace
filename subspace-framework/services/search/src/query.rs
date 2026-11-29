@@ -56,18 +56,17 @@ fn candidates(
     filters: &crate::Filters,
     expression: &str,
 ) -> Result<(Vec<Hit>, BTreeMap<String, i64>), String> {
-    let rules = service.rules()?;
     let mut stores = service.stores()?;
+    let rules = service.rules()?;
     for board in &query.boards {
         store(&stores, board)?;
     }
     let mut hits = Vec::new();
     let mut generations = BTreeMap::new();
     let deadline = Instant::now() + Duration::from_secs(2);
-    for (board, store) in stores
-        .iter_mut()
-        .filter(|(board, _)| query.boards.is_empty() || query.boards.contains(board))
-    {
+    for (board, store) in stores.iter_mut().filter(|(board, _)| {
+        rules.includes(board) && (query.boards.is_empty() || query.boards.contains(board))
+    }) {
         let deadline = crate::deadline::Deadline::install(store, deadline)?;
         let snapshot = deadline
             .store()
@@ -75,7 +74,7 @@ fn candidates(
             .unchecked_transaction()
             .map_err(storage_error)?;
         generations.insert(board.clone(), database::selected(&snapshot)?.1);
-        let hidden = rules.get(board.as_str());
+        let hidden = rules.hidden.get(board.as_str());
         hits.extend(find(&snapshot, expression, filters, hidden)?);
         hits.sort_by(|left, right| left.score.total_cmp(&right.score));
         hits.truncate(CANDIDATES);
@@ -178,7 +177,7 @@ fn find(
     rows.map(|row| decode(row.map_err(storage_error)?, &scope))
         .filter(|hit| {
             hit.as_ref().map_or(true, |hit| {
-                !hidden.is_some_and(|hidden| hidden(&hit.document))
+                !hidden.is_some_and(|hidden| hidden(&scope, &hit.document))
             })
         })
         .take(CANDIDATES)

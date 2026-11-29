@@ -3,7 +3,7 @@ use gpui_kit::Context;
 use subspace_api_client::signed_in_generation;
 use subspace_framework::dashboard::full_text::Hit;
 
-use crate::Projects;
+use crate::{Projects, Tab};
 
 pub(super) struct Destination {
     project: String,
@@ -57,6 +57,10 @@ impl Projects {
                 } else if self.record_task.is_some() {
                     self.search_destination = Some(destination);
                 }
+            } else {
+                self.close_milestone(cx);
+                self.tab = Tab::Overview;
+                cx.notify();
             }
             return;
         }

@@ -7,7 +7,7 @@ use subspace_product::ProductContext;
 use subspace_search::{Policy, Service};
 
 use crate::product::ProductFiles;
-use crate::registry::BoardRegistration;
+use crate::registry::{BoardRegistration, RegistrationSets};
 
 const FIRST_SWEEP_DELAY: Duration = Duration::from_secs(600);
 
@@ -44,6 +44,33 @@ pub(crate) fn initialize(
         service.set_reranker(create(root.join("models")));
     }
     environment.search = Some(service);
+    Ok(())
+}
+
+pub(crate) fn initialize_desktop(
+    environment: &mut ToolEnvironment,
+    context: &ProductContext,
+    boards: &RegistrationSets,
+    files: &ProductFiles,
+    reranker: Option<RerankerFactory>,
+) -> Result<(), String> {
+    initialize(environment, context, &boards.included, files, reranker)?;
+    set_active(environment.search.as_ref(), &boards.active)
+}
+
+pub(crate) fn set_active(
+    service: Option<&Service>,
+    boards: &[BoardRegistration],
+) -> Result<(), String> {
+    if let Some(service) = service {
+        service.set_active_boards(
+            boards
+                .iter()
+                .filter(|board| board.searchable)
+                .map(|board| board.id.to_owned())
+                .collect(),
+        )?;
+    }
     Ok(())
 }
 
@@ -116,7 +143,7 @@ mod tests {
 
     use super::{FIRST_SWEEP_DELAY, initialize, provision_missing_model};
     use crate::product::ProductFiles;
-    use crate::registry::BoardRegistration;
+    use crate::registry::{BoardRegistration, RegistrationSets};
 
     fn context(root: &Path) -> ProductContext {
         let known = fixture::products().unwrap();

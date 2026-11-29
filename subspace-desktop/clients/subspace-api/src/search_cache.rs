@@ -7,11 +7,9 @@ mod documents;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use gpui_kit::{App, AppContext as _, Global, Task};
 
 use serde::{Serialize, de::DeserializeOwned};
-use sha2::{Digest as _, Sha256};
 use subspace_framework::agent_tools::{ToolEnvironment, ToolHost};
 use subspace_framework::dashboard::full_text::{
     Document, Filters, Hit, Lease, ReadPermit, RecordQuery, Scope, Service, Target,
@@ -50,7 +48,6 @@ static VERIFIED: Mutex<Option<Identity>> = Mutex::new(None);
 struct Identity {
     generation: u64,
     scope: Scope,
-    fingerprint: String,
 }
 
 impl Identity {
@@ -69,8 +66,8 @@ pub fn register(environment: &ToolEnvironment, source: Source) {
         return;
     };
     let desktop = environment.host == ToolHost::App;
-    let _ = service.set_hidden(source.id(), move |document| {
-        !desktop || !current_document(document)
+    let _ = service.set_hidden_scoped(source.id(), move |scope, _| {
+        !desktop || !current_scope(scope)
     });
     if desktop {
         let _ = DESKTOP.set(service.clone());
@@ -110,24 +107,36 @@ pub fn stop(source: Source, cx: &mut App) {
         .retain(|(active, _)| *active != source);
 }
 
-fn current_document(document: &Document) -> bool {
+fn current_scope(scope: &Scope) -> bool {
     let generation = signed_in_generation();
     VERIFIED.lock().is_ok_and(|verified| {
         verified.as_ref().is_some_and(|identity| {
             Some(identity.generation) == generation
-                && envelope(document).is_some_and(|(key, _)| key == identity.fingerprint)
+                && identity.scope.app == scope.app
+                && identity.scope.endpoint == scope.endpoint
+                && identity.scope.tenant == scope.tenant
+                && identity.scope.account == scope.account
         })
     })
 }
 
-fn envelope(document: &Document) -> Option<(&str, &str)> {
-    document.payload.as_deref()?.split_once('\n')
+struct Envelope<'a> {
+    rich: bool,
+    payload: &'a str,
+}
+
+fn envelope(document: &Document) -> Option<Envelope<'_>> {
+    let (kind, payload) = document.payload.as_deref()?.split_once('\n')?;
+    Some(Envelope {
+        rich: kind == "detail",
+        payload,
+    })
 }
 
 /// The shell checks the read permit. Check the account again before routing
 /// an old search hit into a new session.
 pub fn may_open(hit: &Hit, source: Source) -> bool {
-    hit.target.scope.board == source.id() && current_document(&hit.document)
+    hit.target.scope.board == source.id() && current_scope(&hit.target.scope)
 }
 
 /// A restored detail can only be presented while its record and account
@@ -157,7 +166,6 @@ impl<T> Restored<T> {
 pub(crate) struct Cache {
     service: Service,
     scope: Scope,
-    fingerprint: String,
     generation: u64,
     lease: Lease,
 }
@@ -174,7 +182,7 @@ impl Cache {
         if client.service() == crate::Backend::Nett && client.organisation().is_none() {
             return None;
         }
-        let (scope, fingerprint) = identity(client, &service, source, generation)?;
+        let scope = identity(client, &service, source, generation)?;
         // Repeat the activation only when necessary. A policy change can
         // retire the old lease and move the board back to an unbound store.
         let lease = service
@@ -189,7 +197,6 @@ impl Cache {
         Some(Self {
             service,
             scope,
-            fingerprint,
             generation,
             lease,
         })
@@ -198,7 +205,7 @@ impl Cache {
     pub(crate) fn read<T: DeserializeOwned>(&self, id: &str) -> Option<Restored<T>> {
         let target = self.target(id);
         let cached = self.service.read_fenced(&target).ok()??;
-        let (_, payload) = envelope(&cached.document)?;
+        let payload = envelope(&cached.document)?.payload;
         Some(Restored {
             value: serde_json::from_str(payload).ok()?,
             permit: cached.permit,
@@ -255,10 +262,11 @@ impl Cache {
             if value.is_none()
                 && let Ok(Some(current)) = self.service.read(&wanted)
                 && current.metadata == entry.stamp
-                && envelope(&current).is_some_and(|(_, value)| value != "null")
+                && envelope(&current).is_some_and(|record| record.rich)
             {
                 continue;
             }
+            let kind = if value.is_some() { "detail" } else { "summary" };
             let Ok(payload) = serde_json::to_string(&value) else {
                 continue;
             };
@@ -269,7 +277,7 @@ impl Cache {
             } else {
                 &payload
             };
-            batch.push(entry.document(format!("{}\n{payload}", self.fingerprint)));
+            batch.push(entry.document(format!("{kind}\n{payload}")));
         }
         for chunk in batch.chunks(WRITE_BATCH_SIZE) {
             let _ = self.service.upsert_leased(&self.lease, chunk);
@@ -296,12 +304,7 @@ fn desktop_service() -> Option<Service> {
 #[cfg(test)]
 mod tests;
 
-fn identity(
-    client: &Client,
-    service: &Service,
-    source: Source,
-    generation: u64,
-) -> Option<(Scope, String)> {
+fn identity(client: &Client, service: &Service, source: Source, generation: u64) -> Option<Scope> {
     client.current().ok()?;
     if let Some(identity) = VERIFIED
         .lock()
@@ -309,7 +312,7 @@ fn identity(
         .as_ref()
         .filter(|id| id.generation == generation)
     {
-        return Some((identity.scope(source), identity.fingerprint.clone()));
+        return Some(identity.scope(source));
     }
     // No lock is held over the network. The lease is checked after /me,
     // before the result can authorise this account's retained records.
@@ -317,9 +320,6 @@ fn identity(
     let endpoint = client.api_origin().to_owned();
     let tenant = client.organisation().unwrap_or_default().to_owned();
     let account = me.user_id;
-    let fingerprint = URL_SAFE_NO_PAD.encode(Sha256::digest(
-        serde_json::to_vec(&(&endpoint, &tenant, &account)).ok()?,
-    ));
     let mut verified = VERIFIED.lock().ok()?;
     // Compute the generation outside the search service locks.
     client.current().ok()?;
@@ -330,12 +330,16 @@ fn identity(
         tenant,
         account,
     };
-    let identity = Identity {
-        generation,
-        scope,
-        fingerprint,
-    };
-    let binding = (identity.scope(source), identity.fingerprint.clone());
-    *verified = Some(identity);
+    let identity = Identity { generation, scope };
+    let binding = identity.scope(source);
+    if verified
+        .as_ref()
+        .is_none_or(|previous| previous.generation != generation)
+    {
+        *verified = Some(identity);
+        for board in [Source::Issues, Source::Decisions, Source::Projects] {
+            service.visibility_changed(board.id());
+        }
+    }
     Some(binding)
 }

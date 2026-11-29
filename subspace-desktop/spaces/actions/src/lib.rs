@@ -49,7 +49,7 @@ pub struct Actions {
     accounts: Vec<String>,
     login: Option<String>,
     generation: u64,
-    search_pending: Option<String>,
+    search_pending: Option<search_cache::PendingHit>,
     data: HashMap<String, Snapshot>,
     list: ListState,
     /// The quiet line under each group with no rows, decided in `rebuild`.
