@@ -6,6 +6,8 @@
 mod branding;
 #[path = "build/config.rs"]
 mod config;
+#[path = "build/network.rs"]
+mod network;
 // The run-time override checks are the app's; the build script uses the rest.
 #[allow(dead_code)]
 #[path = "build/settings.rs"]
@@ -25,6 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
     let output = PathBuf::from(std::env::var("OUT_DIR")?);
+    network::embed(&manifest, &output)?;
     let config = std::env::var_os(branding::CONFIG_ENV)
         .map_or_else(|| branding::DEFAULT_CONFIG.into(), PathBuf::from);
     branding::embed(&manifest.join(config), &output)?;

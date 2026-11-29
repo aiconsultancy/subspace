@@ -34,29 +34,32 @@ export async function request<T>(
   return response.status === 204 ? null : ((await response.json()) as T);
 }
 
-export function client(token?: string) {
+export function client(credential?: string | (() => Promise<string>)) {
+  const send: typeof request = async (method, path, options = {}) => {
+    const token = typeof credential === "function" ? await credential() : credential;
+    return request(method, path, { ...options, token });
+  };
   return {
     async get<T>(path: string): Promise<T> {
-      return (await request<T>("GET", path, { token }))!;
+      return (await send<T>("GET", path))!;
     },
     async find<T>(path: string, allow = [404]): Promise<T | null> {
-      return request<T>("GET", path, { token, allow });
+      return send<T>("GET", path, { allow });
     },
     async write<T>(method: string, path: string, body: unknown): Promise<T> {
-      return (await request<T>(method, path, { token, body }))!;
+      return (await send<T>(method, path, { body }))!;
     },
     async optionalWrite<T>(method: string, path: string, body: unknown, allow: number[]) {
-      return request<T>(method, path, { token, body, allow });
+      return send<T>(method, path, { body, allow });
     },
     async all<T>(path: string): Promise<T[]> {
       const items: T[] = [];
       let cursor: string | null = null;
       do {
         const query = `${path.includes("?") ? "&" : "?"}limit=100`;
-        const page: { items: T[]; nextCursor: string | null } = (await request(
+        const page: { items: T[]; nextCursor: string | null } = (await send(
           "GET",
           `${path}${query}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
-          { token },
         ))!;
         items.push(...page.items);
         cursor = page.nextCursor;

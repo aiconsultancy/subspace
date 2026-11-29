@@ -1,10 +1,12 @@
 //! Full Subspace composition. The shared shell owns all startup and window code.
 
 mod connection;
+mod embedded_network;
 mod fonts;
 mod identity;
 mod launch;
 mod new_install;
+mod pairing;
 #[path = "../build/settings.rs"]
 mod settings;
 mod sign_in;
@@ -45,18 +47,40 @@ const SETTINGS_EXTENSIONS: &[subspace_framework::shell::SettingsExtension] = &[
 ];
 
 fn main() -> ExitCode {
+    if let Some(name) = option_env!("SUBSPACE_BUILD_DATA_NAME")
+        && let Err(error) = subspace_framework::product::configure_data_name(name)
+    {
+        eprintln!("Cannot select the Subspace profile: {error}");
+        return ExitCode::FAILURE;
+    }
     tls::install_provider();
     let mut descriptor = subspace_descriptor::subspace_descriptor();
     identity::adjust_descriptor(&mut descriptor);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let desktop = args.is_empty();
+    let check_demo = args == ["--check-local-demo"];
     // About, --version and upgrade read no settings, so a broken connection
     // file or variable never stands between someone and an upgrade.
-    if subspace_framework::shell::reads_configuration(&descriptor, &args)
-        && let Err(failure) = configure(&descriptor)
-    {
-        let window = desktop && !capturing();
-        return connection::report(&descriptor.display_name, &failure, window);
+    let embedded =
+        if check_demo || subspace_framework::shell::reads_configuration(&descriptor, &args) {
+            match configure(&descriptor) {
+                Ok(network) => network,
+                Err(failure) => {
+                    let window = desktop && !capturing();
+                    return connection::report(&descriptor.display_name, &failure, window);
+                }
+            }
+        } else {
+            None
+        };
+    if check_demo {
+        return match pairing::demo::check(embedded.as_ref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("{message}");
+                ExitCode::FAILURE
+            }
+        };
     }
     // Only the desktop shows Spaces and themes; commands leave the config
     // and state files alone. A new install is told by having neither file,
@@ -66,6 +90,12 @@ fn main() -> ExitCode {
         new_install::record_theme(&descriptor, env!("CARGO_PKG_VERSION"));
         web_spaces::install(&descriptor, env!("CARGO_PKG_VERSION"));
     }
+    let result = open_product(descriptor);
+    drop(embedded);
+    result
+}
+
+fn open_product(descriptor: subspace_framework::product::ProductDescriptor) -> ExitCode {
     subspace_framework::shell::launch(
         subspace_framework::shell::ProductBuild {
             descriptor,
@@ -105,12 +135,33 @@ fn main() -> ExitCode {
 /// installs the backend the build, the file and the run's variables select.
 fn configure(
     descriptor: &subspace_framework::product::ProductDescriptor,
-) -> Result<(), launch::Failure> {
+) -> Result<Option<embedded_network::EmbeddedNetwork>, launch::Failure> {
     let located = connection::locate(descriptor, env!("CARGO_PKG_VERSION"));
-    let file = located.map_or(Ok(None), |path| {
-        connection::read(&path).map_err(|message| launch::Failure::File(path, message))
+    let file = located.as_deref().map_or(Ok(None), |path| {
+        connection::read(path).map_err(|message| launch::Failure::File(path.to_owned(), message))
     })?;
-    identity::configure_backend(file.as_ref(), identity::variables())
+    identity::configure_backend(file.as_ref(), identity::variables())?;
+    let network = embedded_network::start(located.as_deref())?;
+    if identity::uses_pairing() {
+        let file = located.as_deref().ok_or_else(|| {
+            launch::Failure::Environment("Device pairing requires a private fleet profile.".into())
+        })?;
+        let profile = file.parent().ok_or_else(|| {
+            launch::Failure::File(
+                file.to_owned(),
+                "Device pairing needs a profile directory.".into(),
+            )
+        })?;
+        let network = network.as_ref().ok_or_else(|| {
+            launch::Failure::File(
+                file.to_owned(),
+                "Device pairing requires embedded Headscale.".into(),
+            )
+        })?;
+        pairing::start(profile, network.owner_invite_file.as_deref())
+            .map_err(|message| launch::Failure::File(file.to_owned(), message))?;
+    }
+    Ok(network)
 }
 
 /// Whether this is a capture run, which must fail on standard error with a
@@ -229,23 +280,59 @@ fn all_board_registrations() -> Vec<BoardRegistration> {
 /// One board per `webBoards` entry in the config file: a web page or a
 /// local web app.
 fn web_boards(config: &subspace_framework::core::config::Config) -> Vec<BoardRegistration> {
-    config
+    let mut boards: Vec<_> = config
         .web_boards
         .iter()
         .map(|board| {
             let page = board.clone();
-            let registration = BoardRegistration::configured::<subspace_web_board::WebBoard>(
+            let mut registration = BoardRegistration::configured::<subspace_web_board::WebBoard>(
                 &board.id,
                 &board.title,
                 &subspace_web_board::description(board),
                 move |window, cx| subspace_web_board::create(&page, window, cx),
             );
+            let fleet_console = web_spaces::is_fleet_console(board);
+            if fleet_console {
+                registration.settings.description = "View fleet activity and agent status.";
+            }
             let settings = board.clone();
             surfaces::order(registration)
                 .with_configuration(subspace_web_board::configuration(board))
-                .with_field_source(move || subspace_web_board::settings_fields(&settings))
+                .with_field_source(move || {
+                    if fleet_console {
+                        subspace_web_board::fleet_console_settings_fields(
+                            &settings,
+                            subspace_client_fleet::headscale_service_auth_configured(),
+                        )
+                    } else {
+                        subspace_web_board::settings_fields(&settings)
+                    }
+                })
         })
-        .collect()
+        .collect();
+    if cfg!(target_os = "macos") {
+        use subspace_web_board::fleet_sites::Service;
+        for service in [Service::CliProxyApi, Service::Previews] {
+            if service.available()
+                && config
+                    .web_boards
+                    .iter()
+                    .all(|board| board.id != service.id())
+            {
+                boards.push(
+                    BoardRegistration::configured::<subspace_web_board::WebBoard>(
+                        service.id(),
+                        service.title(),
+                        "A private service on the selected initiative’s fleet",
+                        move |window, cx| {
+                            subspace_web_board::create_fleet_site(service, window, cx)
+                        },
+                    ),
+                );
+            }
+        }
+    }
+    boards
 }
 
 #[cfg(test)]

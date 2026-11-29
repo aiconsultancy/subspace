@@ -92,3 +92,118 @@ the setting and the problem, with **Quit**; closing the window quits too.
 Correct or remove the file and open the app again. Started from a terminal,
 it also prints the problem there. `subspace upgrade`, `subspace about` and
 `subspace --version` read no settings and work whatever the file holds.
+
+## Embedded private access
+
+Builds with the embedded network helper can join a Headscale network from
+Subspace. Put `embedded-network.json` beside `connection.json`, which
+supplies the original HTTPS API origin. Use the service's original names and
+private addresses so Subspace can verify its TLS certificates.
+
+For a development build, compile the Go module in
+`products/subspace/network-helper` for the desktop's target and set
+`SUBSPACE_EMBEDDED_NETWORK_HELPER` to the absolute path of the resulting
+executable before building the desktop app.
+
+```json
+{
+  "control_url": "https://headscale.example.com",
+  "api_address": "10.20.0.4",
+  "irc_host": "irc.example.com",
+  "irc_port": 6697,
+  "irc_address": "10.20.0.5",
+  "operator_https": {
+    "https://stargate.example.com": "10.20.0.6",
+    "https://sessions.example.com": "10.20.0.6",
+    "https://models.example.com": "10.20.0.6",
+    "https://previews.example.com": "10.20.0.6"
+  }
+}
+```
+
+Put the device's one-use Headscale key in `embedded-network.key` in the same
+folder, readable only by your user. Subspace consumes the key when enrolment
+succeeds and keeps the device identity in that profile.
+
+The optional `operator_https` entries enable exact port-443 HTTPS origins.
+The Headscale operator policy controls which devices may reach them, and
+each service still checks its own credentials. On macOS these origins
+work in Fleet Console, AgentsView and Web Spaces. **Open in Browser** and
+links from Subspace open the configured origins in a separate Google Chrome
+window using the app's private connection. Keep Subspace open while using
+that window. The ordinary browser profile keeps its own network settings.
+
+### More than one fleet
+
+Put service origins on the coordinator that reaches them. Add HTTPS origins
+on the primary coordinator to `operator_https`. Add any further TLS IRC
+endpoints on that coordinator under `additional_irc` as a map from
+`ircs://hostname:port` to the private address. When another fleet uses a
+different coordinator, add it under `additional_networks`. The configured
+Subspace API and the primary IRC endpoint can serve several fleets.
+
+For example, these fields can be added to the profile above:
+
+```json
+{
+  "additional_networks": [{
+    "control_url": "https://headscale-other.example.com",
+    "operator_https": {
+      "https://stargate-other.example.com": "10.20.0.6",
+      "https://sessions-other.example.com": "10.20.0.6"
+    }
+  }],
+  "fleet_sites": {
+    "11111111-1111-4111-8111-111111111111": {
+      "agentsview": "https://sessions.example.com/",
+      "cli_proxy_api": "https://models.example.com/management.html",
+      "previews": "https://previews.example.com/"
+    },
+    "22222222-2222-4222-8222-222222222222": {
+      "agentsview": "https://sessions-other.example.com/"
+    }
+  }
+}
+```
+
+Use the fleet IDs from the Subspace API. The Fleet Console uses the Stargate
+URL recorded for each fleet. The `fleet_sites` entries tell Desktop which
+other service Spaces to show when you select an initiative on that fleet.
+Omit a service that is unavailable. AgentsView saves its API key for the
+selected address. The API and IRC use their own authentication.
+
+A TLS address must belong to one coordinator. Different coordinators may
+use the same private IPs. Each additional coordinator has its own state
+directory alongside the connection file, named `embedded-<host>-<port>`.
+Place its one-use key inside that directory as `embedded-network.key`, with
+the directory and key accessible only to your user. The app joins an
+additional network when one of its routes is used.
+
+For the one-VM demo, `./install.sh --local-demo` writes the private Desktop
+profile. The `pairing` identity provider automatically redeems the owner invite
+on the first launch. Desktop keeps the device key in the owner's private
+profile and signs each API request. The local coordinator, API and IRC
+certificates are pinned to their respective routes in the profile.
+
+Use `SUBSPACE_DESKTOP_DIR` with an absolute path to open a separate
+connection profile. The installer's profile may be checked by running the
+bundled Desktop executable with `--check-local-demo`.
+
+
+When the workstation already has private networking, such as an organisation
+VPN, put optional service addresses in `fleet-sites.json` next to
+`connection.json`. Use the fleet ID as the key. Desktop uses the workstation's
+network and keeps each service's existing authentication. For example:
+
+```json
+{
+  "00000000-0000-4000-8000-000000000001": {
+    "agentsview": "https://sessions.example.com/",
+    "cli_proxy_api": "https://models.example.com/management.html",
+    "previews": "https://previews.example.com/p/example/"
+  }
+}
+```
+
+An embedded Headscale profile takes precedence and requires the exact routes
+listed in that profile.

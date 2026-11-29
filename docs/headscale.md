@@ -1,10 +1,19 @@
 # Self-hosted Headscale access
 
 Subspace Desktop builds with embedded Headscale support can reach the
-fleet's private HTTPS API and TLS IRC through a separate Headscale
-coordinator. Each workstation enrols once with a device key. The API and IRC
-still authenticate people normally. Keep a separate private SSH path for
-fleet administration.
+organisation's private HTTPS API and TLS IRC and the selected fleet's
+services. One organisation can share the API, IRC and a coordinator across
+several fleet VMs. Each workstation enrols with each coordinator it uses.
+The API and IRC still authenticate people normally. Keep emergency SSH
+reachable only over an administrator's private network.
+
+Choose a coordinator the workstation and the fleet router can already
+reach. A reachable local or organisation network can carry the connection
+to a private coordinator. For remote users without that access, use the
+dedicated public coordinator below. Tailscale or Cloudflare Zero Trust
+are alternatives when the operator prefers a managed private network.
+[Cloudflare's free plan](https://www.cloudflare.com/plans/zero-trust-services/)
+serves small teams of up to 50 users.
 
 ## Prepare the coordinator
 
@@ -46,6 +55,36 @@ are active afterwards. Verify trusted TLS from another machine.
 ```sh
 curl --fail https://headscale.example.com/health
 ```
+
+## Private coordinator on an existing network
+
+Reuse a reachable Headscale coordinator when the organisation already runs
+one. Otherwise the same coordinator installer can bind only to a private
+IPv4 address and accept TCP 443 only from the specified private source
+CIDR. Use a dedicated Ubuntu host or guest the clients and fleet router can
+reach over the existing network. With a ZTNA connector, use the source
+addresses the coordinator sees. Keep its provider firewall private as well.
+
+Supply a certificate for the coordinator DNS name and its private key on
+that host. Both Desktop and the fleet router need to trust the issuing
+CA. This mode uses the supplied certificate, including on reruns. Manage
+certificate renewal through the same organisation's certificate process.
+
+```sh
+sudo ./install.sh headscale --dry-run --private-cidr 10.30.0.0/24 \
+    --tls-cert /run/coordinator.crt --tls-key /run/coordinator.key \
+    headscale.example.com 10.20.0.2 10.20.0.4 10.20.0.5
+```
+
+Use the same settings without `--dry-run` through the coordinator's
+tested management channel. The coordinator installer closes SSH on that
+host. The desktop still uses Headscale for service traffic, including
+when its route to the coordinator runs over ZTNA.
+
+The [one-VM local demo](../INSTALL.md#install-on-a-local-vm) installs a
+loopback-only coordinator in the fleet VM. The installer creates the demo
+certificate, seeds the workspace and supplies the owner pairing profile.
+This setup needs no public DNS record or second VM.
 
 ## Enrol the private router
 
@@ -143,6 +182,25 @@ Desktop with the previous VPN or SSH tunnel disconnected and verify
 authenticated API and IRC access. Remove a retired device through the
 coordinator's local Headscale CLI.
 
+For fleets across several networks, see the Desktop
+[connection file](../subspace-desktop/docs/subspace/connection-file.md).
+Use distinct TLS names for destinations reached through different
+coordinators. Configure a shared API and IRC once on the network that
+reaches them.
+
+### Coordinator QR code
+
+With `qrencode` installed, print or export the connection address locally:
+
+```sh
+./install.sh headscale-qr https://headscale.example.com
+./install.sh headscale-qr --png https://headscale.example.com > coordinator.png
+```
+
+The QR contains the coordinator's HTTPS URL. It can supply the address
+during phone setup. Keep device enrolment and the person's Subspace
+pairing invite in the authorised device-pairing flow.
+
 ## Maintain the coordinator
 
 Ubuntu security updates run unattended. Schedule reboots when required.
@@ -155,3 +213,43 @@ endpoint and routes. It preserves the installed access policy and validates
 the release checksum and configuration before restarting the service. Check the TLS endpoint, enrolment and one
 existing workstation after the upgrade.
 [Headscale upgrade documentation](https://headscale.net/stable/setup/upgrade/).
+
+### Fleet service access
+
+An operator can serve Stargate and AgentsView through the fleet's enrolled
+overlay node. Use the fleet's Headscale ACL to admit its enrolled workstations
+to the HTTPS listener. The upstream APIs bind to loopback. Keep their keys in
+owner-only files on the server.
+
+The `cmd/fleet-gateway` command in the Desktop network helper serves this
+configuration. Build it with the Go version in its module. On the backend node,
+publish its loopback TLS listener with the node's overlay TCP forwarding.
+Configure a TLS certificate that covers the public names the Desktop profile
+uses, even when those names only route through Headscale.
+
+```json
+{
+  "listen": "127.0.0.1:18444",
+  "certificate": "/etc/subspace-gateway/tls.crt",
+  "private_key": "/etc/subspace-gateway/tls.key",
+  "services": {
+    "fleet.example.com": {
+      "kind": "stargate",
+      "upstream": "http://127.0.0.1:18081",
+      "bearer_file": "/etc/subspace-gateway/stargate-token"
+    },
+    "sessions.example.com": {
+      "kind": "agentsview",
+      "upstream": "http://127.0.0.1:18080",
+      "bearer_file": "/etc/subspace-gateway/agentsview-key"
+    }
+  }
+}
+```
+
+Set the fleet's `fleetApiUrl` and `agentsViewUrl` to those HTTPS addresses.
+In the Desktop profile, list both origins in `operator_https` and
+`headscale_service_auth`. The latter tells Desktop the gateway supplies any
+upstream credential. Both service routes admit read requests. For Subspace
+API traffic, the paired device authenticates as a specific member with a
+fresh signature on each request.

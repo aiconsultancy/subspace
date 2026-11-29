@@ -17,6 +17,8 @@ mod files;
 use std::path::Path;
 
 use serde_json::{Map, Value};
+use subspace_framework::core::config::web_boards::{WebBoard, WebBoardSource};
+use subspace_framework::core::settings::SettingsFile;
 
 use config_file::{parse_config, read_text, save_unless_changed, write_target};
 use entry::{Package, claimed, planned_entry};
@@ -87,6 +89,27 @@ pub(crate) fn is_built_in(entry: &Map<String, Value>) -> bool {
     entry.get(BUILT_IN_KEY) == Some(&Value::Bool(true))
         && !entry.contains_key("managedSource")
         && !entry.contains_key("url")
+}
+
+/// Whether this configured board is the bundled Fleet Console. A Web
+/// Space installed under the same ID keeps its own Settings controls.
+pub fn is_fleet_console(board: &WebBoard, config_file: &Path) -> bool {
+    if board.id != FLEET_CONSOLE_ID {
+        return false;
+    }
+    let WebBoardSource::Folder(root) = &board.source else {
+        return false;
+    };
+    SettingsFile::open(config_file)
+        .ok()
+        .and_then(|file| file.web_board(&board.id))
+        .is_some_and(|entry| {
+            is_built_in(&entry)
+                && entry
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|path| root == Path::new(path))
+        })
 }
 
 /// The config file's text with `app`'s entry added or updated, or `None`

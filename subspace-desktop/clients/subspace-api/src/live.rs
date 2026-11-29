@@ -50,22 +50,40 @@ pub(crate) enum LiveError {
     Forbidden,
 }
 
-pub(crate) fn http_client() -> Result<reqwest::Client, LiveError> {
+pub(crate) fn http_client(client: &Client) -> Result<reqwest::Client, LiveError> {
+    let proxy = (client.native_lease.is_some() && client.backend == crate::Backend::Subspace)
+        .then(crate::embedded_proxy::streaming)
+        .flatten();
+    http_client_with_proxy(proxy)
+}
+
+pub(crate) fn http_client_with_proxy(
+    proxy: Option<reqwest::Proxy>,
+) -> Result<reqwest::Client, LiveError> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .and_then(|builder| builder.with_platform_verifier())
-        .map_err(|_| LiveError::Network)?
-        .with_no_client_auth();
-    reqwest::Client::builder()
+        .map_err(|_| LiveError::Network)?;
+    let tls = if let Some(ca) = proxy.as_ref().and_then(|_| crate::embedded_proxy::ca()) {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca).map_err(|_| LiveError::Network)?;
+        tls.with_root_certificates(roots)
+    } else {
+        tls.with_platform_verifier()
+            .map_err(|_| LiveError::Network)?
+    }
+    .with_no_client_auth();
+    let mut builder = reqwest::Client::builder()
         .user_agent(transport::USER_AGENT)
         .redirect(Policy::none())
         .no_proxy()
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(IDLE_TIMEOUT)
-        .tls_backend_preconfigured(tls)
-        .build()
-        .map_err(|_| LiveError::Network)
+        .tls_backend_preconfigured(tls);
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy);
+    }
+    builder.build().map_err(|_| LiveError::Network)
 }
 
 pub(crate) async fn connect(

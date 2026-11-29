@@ -54,6 +54,7 @@ const store = createFleetStore(browserStorage());
 const app = {
   bridge: null,
   manager: null,
+  initiativeFleet: null,
   mode: null,
   reason: null,
   sample: true,
@@ -780,11 +781,13 @@ async function readConfig(retry = false) {
   const settings = allowed.settings ? ((await bridge.settings()) ?? {}) : {};
   const secrets = allowed.secrets ? ((await bridge.secrets()) ?? {}) : {};
   const api = allowed.secrets && capabilities.fleets ? ((await bridge.fleets(retry)) ?? []) : [];
-  app.blocker = addBlocker({ present: bridge.present, capabilities, allowed });
+  app.blocker = api.some((fleet) => fleet.headscale)
+    ? "Fleet access is provided through Settings › Fleets."
+    : addBlocker({ present: bridge.present, capabilities, allowed });
   return resolveFleets({ present: bridge.present, allowed, capabilities, settings, secrets, list: store.load(), api, normalizeEndpoint });
 }
 
-async function startManager(mode, fleets) {
+async function startManager(mode, fleets, selectedFleet = null) {
   app.manager?.stop();
   app.mode = mode;
   app.sample = mode === "sample";
@@ -804,12 +807,12 @@ async function startManager(mode, fleets) {
     app.bridge.setContext(null);
   }
   await issues.setup(app.sample);
-  const first = app.manager.list().find((fleet) => fleet.entry.token || app.sample)?.id ?? app.manager.list()[0]?.id ?? null;
+  const first = selectedFleet ?? app.manager.list().find((fleet) => fleet.entry.headscale || fleet.entry.token || app.sample)?.id ?? app.manager.list()[0]?.id ?? null;
   if (first) app.manager.activate(first);
   syncActive();
   app.manager.setHidden?.(document.hidden);
   app.manager.start();
-  nav.jump(landscape() ? LANDSCAPE : fleetTier(first), clock());
+  nav.jump(landscape() && !selectedFleet ? LANDSCAPE : fleetTier(first), clock());
   onSelection();
   applyData();
 }
@@ -821,17 +824,24 @@ async function applyConfig(retry) {
   perfToggle.setSetting(config.perfReadout);
   applyPerf();
   if (config.mode === "sample") {
+    app.initiativeFleet = null;
     app.reason = config.reason;
     if (app.mode !== "sample") await startManager("sample", []);
     else updateConnection();
     return;
   }
   app.reason = null;
+  const changedFleet = app.initiativeFleet !== config.selectedFleet;
+  app.initiativeFleet = config.selectedFleet;
   if (app.mode !== "live") {
-    await startManager("live", config.fleets);
+    await startManager("live", config.fleets, config.selectedFleet);
     return;
   }
   app.manager.update(config.fleets);
+  if (changedFleet && config.selectedFleet) {
+    nav.jump(fleetTier(config.selectedFleet), clock());
+    onSelection();
+  }
   if (!app.manager.active || !app.manager.get(app.manager.active)) {
     const first = app.manager.list()[0]?.id;
     if (first) app.manager.activate(first);

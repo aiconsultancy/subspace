@@ -16,7 +16,7 @@ build_args=(build --locked -p "$binary_name")
 if [ -n "${SUBSPACE_BUILD_FEATURES:-}" ]; then
     build_args+=(--features "$SUBSPACE_BUILD_FEATURES")
 fi
-cargo "${build_args[@]}"
+SUBSPACE_BUILD_EMBEDDED_NETWORK=1 cargo "${build_args[@]}"
 # The secret is a build input, never a runtime environment variable for the
 # desktop, its terminals or agents, or a headless command.
 unset SUBSPACE_GITHUB_OAUTH_CLIENT_SECRET

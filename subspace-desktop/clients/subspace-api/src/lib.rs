@@ -5,6 +5,7 @@ pub mod backend;
 pub mod chat_uploads;
 pub mod decision_writes;
 mod dev_sign_in;
+mod embedded_proxy;
 mod fixture;
 pub mod hub;
 pub mod initiatives;
@@ -34,6 +35,9 @@ pub use backend::{
     sign_in_unavailable, unreachable_message,
 };
 pub use dev_sign_in::{DevSignIn, DevUser};
+pub use embedded_proxy::{
+    configure_embedded_proxy, configure_embedded_proxy_with_ca, pairing_agent,
+};
 pub use fixture::fixture_from_env;
 pub use irc_credential::IrcCredential;
 pub use list::{ListQuery, ListTab};

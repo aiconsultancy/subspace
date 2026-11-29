@@ -44,10 +44,10 @@ function retryAfter(response) {
 }
 
 /**
- * @param {{endpoint: string, token: string, fetch: typeof fetch}} options
+ * @param {{endpoint: string, token: string|null, fetch: typeof fetch}} options
  */
 export function createApiClient({ endpoint, token, fetch: fetchImpl }) {
-  const headers = { Authorization: `Bearer ${token}` };
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
   const url = (path) => `${endpoint}/api/v1${path}`;
 
   async function getJson(path, signal) {

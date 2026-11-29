@@ -1,5 +1,5 @@
-//! A cancellable connection to `GET /api/v1/events`. No redirects, no
-//! proxy, and the token only in a sensitive `Authorization` header.
+//! A cancellable connection to `GET /api/v1/events`. Requests never follow
+//! redirects, and the token stays in a sensitive `Authorization` header.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,15 +38,18 @@ pub(crate) fn http_client() -> Result<reqwest::Client, StreamEnd> {
         .and_then(|builder| builder.with_platform_verifier())
         .map_err(|_| StreamEnd::Network)?
         .with_no_client_auth();
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .redirect(Policy::none())
         .no_proxy()
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(IDLE_TIMEOUT)
-        .tls_backend_preconfigured(tls)
-        .build()
-        .map_err(|_| StreamEnd::Network)
+        .tls_backend_preconfigured(tls);
+    let builder = match crate::operator_network::streaming_proxy() {
+        Some(proxy) => builder.proxy(proxy),
+        None => builder,
+    };
+    builder.build().map_err(|_| StreamEnd::Network)
 }
 
 pub(crate) async fn connect(
@@ -57,16 +60,17 @@ pub(crate) async fn connect(
         .address()
         .url(&["events"])
         .map_err(StreamEnd::Refused)?;
-    let mut bearer = HeaderValue::from_str(&format!("Bearer {}", client.token().expose()))
-        .map_err(|_| StreamEnd::Refused(Error::TokenRefused))?;
-    bearer.set_sensitive(true);
-    let response = http
-        .get(url)
-        .header(ACCEPT, MEDIA_TYPE)
-        .header(AUTHORIZATION, bearer)
-        .send()
-        .await
-        .map_err(|_| StreamEnd::Network)?;
+    if !crate::operator_network::fleet_url_allowed(&url) {
+        return Err(StreamEnd::Network);
+    }
+    let mut request = http.get(url).header(ACCEPT, MEDIA_TYPE);
+    if let Some(token) = client.token() {
+        let mut bearer = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
+            .map_err(|_| StreamEnd::Refused(Error::TokenRefused))?;
+        bearer.set_sensitive(true);
+        request = request.header(AUTHORIZATION, bearer);
+    }
+    let response = request.send().await.map_err(|_| StreamEnd::Network)?;
     check(&response)?;
     Ok(EventStream {
         response,

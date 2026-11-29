@@ -1,7 +1,9 @@
 """Offline checks for the coordinator and router installer entry points."""
 
+import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 
@@ -60,6 +62,38 @@ class HeadscaleTest(unittest.TestCase):
         for host, public in (("https://headscale.example.com", PUBLIC), (HOST, API), (HOST, "127.0.0.1")):
             with self.subTest(host=host, public=public):
                 self.assertNotEqual(dry_run("headscale", host, public, API, IRC).returncode, 0)
+
+    def test_private_coordinator_can_use_a_restricted_private_listener(self):
+        options = ("--private-cidr", "10.30.0.0/24",
+                   "--tls-cert", "/run/cert.pem", "--tls-key", "/run/key.pem")
+        result = dry_run("headscale", *options, HOST, "10.20.0.6", API, IRC)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("private TCP 443 from 10.30.0.0/24 only", result.stdout)
+        self.assertNotIn("public TCP", result.stdout)
+        for cidr in ("0.0.0.0/0", "172.16.0.0/8", "192.168.0.0/15", "10.30.0.0/33", "10.30.0.0/24;"):
+            with self.subTest(cidr=cidr):
+                bad = (options[0], cidr, *options[2:])
+                self.assertNotEqual(dry_run("headscale", *bad, HOST, "10.20.0.6", API, IRC).returncode, 0)
+        self.assertNotEqual(dry_run("headscale", *options, HOST, PUBLIC, API, IRC).returncode, 0)
+        self.assertNotEqual(dry_run("headscale", *options[:-2], HOST, "10.20.0.6", API, IRC).returncode, 0)
+
+    def test_qr_encodes_only_the_normalised_coordinator_url(self):
+        with tempfile.TemporaryDirectory() as directory:
+            encoder = Path(directory) / "qrencode"
+            encoder.write_text('#!/bin/sh\nprintf "%s\x5cn" "$@"\ncat\n')
+            encoder.chmod(0o755)
+            env = {**os.environ, "PATH": directory + os.pathsep + os.environ["PATH"]}
+            for options, output_format in (([], "ANSIUTF8"), (["--png"], "PNG")):
+                result = subprocess.run([str(INSTALL), "headscale-qr", *options, f"https://{HOST}/"],
+                                        env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), ["-t", output_format, "-o", "-", f"https://{HOST}"])
+            for url in (f"http://{HOST}", f"https://user@{HOST}",
+                        f"https://{HOST}/path", f"https://{HOST}/?key=fixture"):
+                result = subprocess.run([str(INSTALL), "headscale-qr", url], env=env,
+                                        capture_output=True, text=True, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
 
 
 if __name__ == "__main__":

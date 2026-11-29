@@ -59,7 +59,7 @@ fn token(service: &Entity<FleetApi>, cx: &mut TestAppContext) -> Option<String> 
         service
             .client("aurora")
             .ok()
-            .map(|client| client.token().expose().to_owned())
+            .map(|client| client.token().unwrap().expose().to_owned())
     })
 }
 

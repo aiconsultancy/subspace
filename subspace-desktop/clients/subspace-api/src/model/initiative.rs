@@ -47,6 +47,9 @@ pub struct Fleet {
     /// slash. Never a token: each person saves their own on their machine.
     #[serde(default)]
     pub fleet_api_url: Option<String>,
+    /// The fleet’s AgentsView address, when the administrator provides it.
+    #[serde(default)]
+    pub agents_view_url: Option<String>,
     /// The channel for people, the rear admiral and the captains, when the
     /// fleet records one.
     #[serde(default)]
