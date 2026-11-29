@@ -97,3 +97,7 @@ own processes, cache service data, add search records, request notifications,
 publish contracts, or expose tools. Service selection follows the existing
 initiative catalogue. See the
 [connection profile guide](../../subspace/connection-file.md).
+
+The [new member invite form](evidence/headscale-new-member-invite.png) shows
+the administrator action before a display name is entered. It appears above
+the device list so the action stays visible on a fleet with many devices.

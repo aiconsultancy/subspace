@@ -1,5 +1,6 @@
 //! Settings for Subspace sign-in on a Headscale-connected fleet.
 mod invite;
+mod member_invite;
 mod view;
 
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
@@ -37,6 +38,7 @@ impl SelectItem for Member {
 struct Page {
     people: Entity<SelectState<SearchableVec<Member>>>,
     admin: bool,
+    new_member: Option<member_invite::Draft>,
     invite_network: InviteNetwork,
     selected: Option<Uuid>,
     devices: Vec<Device>,
@@ -72,6 +74,7 @@ impl Page {
         let mut page = Self {
             people,
             admin: false,
+            new_member: None,
             invite_network: InviteNetwork::Unavailable,
             selected: None,
             devices: Vec::new(),

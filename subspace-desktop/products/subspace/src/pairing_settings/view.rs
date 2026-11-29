@@ -24,6 +24,7 @@ impl Render for Page {
                 &tokens,
                 "Device changes take effect immediately.",
             ))
+            .children(self.admin.then(|| self.new_member_section(&tokens, cx)))
             .children(
                 self.admin
                     .then(|| anchored::select(&self.people).disabled(busy)),

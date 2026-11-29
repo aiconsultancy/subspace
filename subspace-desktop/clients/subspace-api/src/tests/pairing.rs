@@ -100,3 +100,40 @@ fn refuses_invalid_invite_text_without_retrying() {
     ));
     assert_eq!(server.requests().len(), 1);
 }
+
+#[test]
+fn a_new_member_invite_uses_the_admin_route() {
+    const COORDINATOR: &str = "https://network.example.test";
+    let server = Mock::new(|_| {
+        (
+            201,
+            json!({
+                "invite": format!("spair1.{}", "a".repeat(64)),
+                "expiresAt": "2090-01-01T00:00:00Z",
+                "network": {"coordinator": COORDINATOR, "key": "fictional-device-key"}
+            })
+            .to_string(),
+        )
+    });
+    let client = super::client(&server);
+    let invite = client
+        .issue_member_invite(
+            "Example Member",
+            Some("new@example.test"),
+            Some(COORDINATOR),
+        )
+        .unwrap();
+    assert_eq!(invite.network().unwrap().coordinator(), COORDINATOR);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].path, "/api/v1/pairing/invites");
+    assert_eq!(
+        serde_json::from_str::<Value>(&requests[0].body).unwrap(),
+        json!({
+            "displayName": "Example Member",
+            "email": "new@example.test",
+            "headscaleCoordinator": COORDINATOR
+        })
+    );
+}

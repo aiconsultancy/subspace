@@ -116,16 +116,39 @@ impl Client {
         self.request_device_invite(member, Some(coordinator))
     }
 
+    /// An administrator creates a member and issues their first device invite.
+    pub fn issue_member_invite(
+        &self,
+        display_name: &str,
+        email: Option<&str>,
+        coordinator: Option<&str>,
+    ) -> Result<Invite, Error> {
+        self.request_invite(
+            &["pairing", "invites"],
+            json!({ "displayName": display_name, "email": email }),
+            coordinator,
+        )
+    }
+
     fn request_device_invite(
         &self,
         member: Option<Uuid>,
         coordinator: Option<&str>,
     ) -> Result<Invite, Error> {
-        self.pairing_available()?;
-        let (path, mut body) = match member {
+        let (path, body) = match member {
             Some(id) => (&["pairing", "invites"][..], json!({ "memberId": id })),
             None => (&["me", "pairing", "invites"][..], json!({})),
         };
+        self.request_invite(path, body, coordinator)
+    }
+
+    fn request_invite(
+        &self,
+        path: &[&str],
+        mut body: serde_json::Value,
+        coordinator: Option<&str>,
+    ) -> Result<Invite, Error> {
+        self.pairing_available()?;
         if let Some(coordinator) = coordinator {
             body["headscaleCoordinator"] = json!(coordinator);
         }

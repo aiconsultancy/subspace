@@ -192,8 +192,10 @@ reaches them.
 
 Open **Settings › Headscale** on a paired device. You can see and revoke
 your own devices and invite another one. Fleet administrators can also
-issue recovery invites for existing members who have lost access. To invite
-someone new, use the administrator's [pairing invite endpoint](../subspace-api/README.md#invites).
+issue recovery invites for existing members who have lost access. Choose
+**Invite new member**, enter their display name and optional email, and save
+the invite file. The recipient joins as a member. Administrators can also
+use the [pairing invite endpoint](../subspace-api/README.md#invites).
 
 To let Desktop issue a single enrolment file for a new device, enable
 managed Headscale on the Subspace API. Configure the following on the API
