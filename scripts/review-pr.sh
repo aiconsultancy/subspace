@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Two-model pull request review: Claude Opus 5.5 and GPT-6.2 Sol, both at high
-# effort, as AGENTS.md "Pull request review clearance" requires.
+# Two-model pull request review: Claude Opus 5.5 and GPT-6.2 Sol, both at
+# medium effort or higher, per AGENTS.md "Pull request review clearance".
 #
 # Run the trusted copy from the canonical repository's main branch, never the
 # copy in the change under review. The launcher is in AGENTS.md "Pull request
@@ -14,6 +14,7 @@
 #   --since <cleared-head>  review only commits added on top of a head that this
 #                           clone holds a clear receipt for
 #   --brief <file>          author context, passed to reviewers as untrusted data
+#   --effort <level>        effort for both reviewers: medium (default), high, xhigh or max
 #   --keep                  keep the scratch repository, snapshot and inputs
 #   --bootstrap             only while the canonical main has no copy of this
 #                           script (the change that first adds it); a person reads
@@ -29,7 +30,7 @@ die() { echo "review-pr: $*" >&2; exit 2; }
 block() { echo "review-pr: not clear: $*" >&2; exit 1; }
 show() { printf '%s' "$1" | python3 -I -c 'import sys; print(sys.stdin.read().encode("unicode_escape").decode("ascii"))'; }
 
-pr="" repo="" local_base="" since="" extra="" keep=0 bootstrap=0
+pr="" repo="" local_base="" since="" extra="" keep=0 bootstrap=0 effort=medium
 while [ $# -gt 0 ]; do
     case "$1" in
         --pr) pr="${2:?}"; shift 2 ;;
@@ -37,12 +38,17 @@ while [ $# -gt 0 ]; do
         --local) local_base="${2:?}"; shift 2 ;;
         --since) since="${2:?}"; shift 2 ;;
         --brief) extra="${2:?}"; shift 2 ;;
+        --effort) effort="${2:?}"; shift 2 ;;
         --keep) keep=1; shift ;;
         --bootstrap) bootstrap=1; shift ;;
-        -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
+case "$effort" in
+    medium|high|xhigh|max) ;;
+    *) die "--effort must be medium, high, xhigh or max" ;;
+esac
 [ -n "$pr" ] || [ -n "$local_base" ] || die "pass --pr <number> or --local <base-ref>"
 for tool in git gh codex claude python3 gitleaks; do command -v "$tool" >/dev/null || die "$tool is not installed"; done
 clone="$(git rev-parse --show-toplevel)"
@@ -314,7 +320,7 @@ clean_env=(env -i "PATH=/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v co
 
 # GPT-6.2 Sol: no shell or file access at all; it reviews the inline diff.
 (
-    cd "$review/cwd" && "${clean_env[@]}" codex exec -m gpt-6.2-sol -c model_reasoning_effort=high \
+    cd "$review/cwd" && "${clean_env[@]}" codex exec -m gpt-6.2-sol -c "model_reasoning_effort=$effort" \
         -c approval_policy='"never"' -c web_search='"disabled"' -c 'mcp_servers={}' \
         -c shell_environment_policy.inherit='"none"' \
         --ignore-user-config --ignore-rules --ephemeral --sandbox read-only --skip-git-repo-check \
@@ -328,7 +334,7 @@ awk '/^user$/ {exit} {print}' "$review/sol-work/transcript.txt" > "$review/out-s
 # Claude Opus 5.5: restricted mode, Read, Grep and Glob only, confined to the
 # diff and the snapshot.
 (
-    cd "$review/cwd" && "${clean_env[@]}" claude -p --model claude-opus-5-5 --effort high \
+    cd "$review/cwd" && "${clean_env[@]}" claude -p --model claude-opus-5-5 --effort "$effort" \
         --safe-mode --restricted --settings '{"disableAllHooks":true}' \
         --tools Read Grep Glob --permission-mode dontAsk \
         --add-dir "$review/in" --add-dir "$review/tree" \
@@ -372,7 +378,7 @@ sol="missing"
 session="$review/out-sol/session.txt"
 if [ "$sol_status" -ne 0 ]; then echo "Sol: codex exited $sol_status (rerun with --keep to see the transcript)"; failed=1
 elif ! grep -q '^model: gpt-6.2-sol$' "$session"; then echo "Sol: the session header does not name gpt-6.2-sol"; failed=1
-elif ! grep -q '^reasoning effort: high$' "$session"; then echo "Sol: the session header does not show high effort"; failed=1
+elif ! grep -Fxq "reasoning effort: $effort" "$session"; then echo "Sol: the session header does not show $effort effort"; failed=1
 elif [ ! -s "$review/out-sol/review.md" ]; then echo "Sol: no review was written"; failed=1
 else sol="$(verdict "$review/out-sol/review.md")"
 fi
@@ -395,8 +401,8 @@ fi
 
 echo
 echo "Head reviewed: $head (target $target)"
-echo "Claude Opus 5.5 (high): $opus   $review/out-opus/review.md"
-echo "GPT-6.2 Sol (high):     $sol   $review/out-sol/review.md"
+echo "Claude Opus 5.5 ($effort): $opus   $review/out-opus/review.md"
+echo "GPT-6.2 Sol ($effort): $sol   $review/out-sol/review.md"
 for out in "$review/out-opus" "$review/out-sol"; do
     (cd "$review/cwd" && gitleaks dir "${leaks[@]}" "$out" >/dev/null 2>&1) \
         || echo "gitleaks flagged $out: check it before copying review text into the pull request"

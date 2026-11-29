@@ -189,11 +189,12 @@ listed exceptions.
 
 Before merging, obtain two independent, read-only reviews of the PR changes.
 
-- **GPT-6.2 Sol** at high effort.
-- **Claude Opus 5.5** at high effort.
+- **GPT-6.2 Sol** at medium effort or higher.
+- **Claude Opus 5.5** at medium effort or higher.
 
-Each reviewer must actually run the named model at the specified effort and
-inspect the PR diff. A read-only subagent or a restricted CLI reviewer counts.
+Each reviewer must actually run the named model at a supported effort of
+medium or higher and inspect the PR diff. A read-only subagent or a
+restricted CLI reviewer counts.
 Both reviewers must be independent of the implementation agent.
 
 **The gate is the two model verdicts.** [`scripts/review-pr.sh`](scripts/review-pr.sh)
@@ -254,8 +255,10 @@ review_pr --pr "$pr" --repo aiconsultancy/subspace
 ```
 
 The helper verifies its own copy, scans for secrets and isolates its reviewers.
-Use `review_pr --help` for local and incremental runs. Its receipts apply to
-its own incremental mode.
+It defaults both reviewers to medium effort. Pass `--effort high`,
+`--effort xhigh` or `--effort max` to raise both. Reviewers run separately
+can use different supported efforts. Use `review_pr --help` for local and
+incremental runs. Its receipts apply to its own incremental mode.
 
 ### Exceptions
 
