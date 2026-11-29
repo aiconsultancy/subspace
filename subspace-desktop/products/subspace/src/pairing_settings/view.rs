@@ -1,5 +1,5 @@
 use super::{InviteNetwork, Page};
-use gpui_kit::component::{Disableable as _, h_flex, select::Select, v_flex};
+use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window,
     div,
@@ -8,7 +8,7 @@ use subspace_api_client::pairing::{Device, HeadscaleState};
 use subspace_framework::dashboard::{
     Tokens,
     action::{Intent, action_button},
-    fields,
+    anchored, fields,
 };
 
 impl Render for Page {
@@ -24,7 +24,10 @@ impl Render for Page {
                 &tokens,
                 "Device changes take effect immediately.",
             ))
-            .children(self.admin.then(|| Select::new(&self.people).disabled(busy)))
+            .children(
+                self.admin
+                    .then(|| anchored::select(&self.people).disabled(busy)),
+            )
             .children(
                 self.loading
                     .then(|| fields::note(&tokens, "Loading devices…")),

@@ -604,6 +604,13 @@ then move to Tailscale or Cloudflare and remove that rule.
 
 ### Set up the private network
 
+Headscale is optional for a standard fleet install. If you already have
+Cloudflare Zero Trust with Microsoft Entra, use your existing private
+routes and [configure Desktop and the API for Entra](subspace-desktop/docs/build-your-own.md#an-entra-build).
+Skip the Headscale setup commands and omit the embedded network profile.
+Entra sign-in authorises requests to the Subspace API. The bundled gateway's
+managed CLIProxyAPI session requires a paired fleet administrator.
+
 [Private access](docs/private-access.md) has the commands and policies for
 these routes; follow it rather than improvising.
 
