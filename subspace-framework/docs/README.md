@@ -111,6 +111,8 @@ If you want to build a Space or know what the Framework offers one, read
 - [Workspace hairlines](changes/workspace-hairlines/README.md): every strip
   along the top of the workspace exactly `strip_height` high, `Toolbar::strip`,
   and one line per edge, with the rules and layout tests that hold them.
+- [Log view virtualisation](changes/log-view-virtualisation/README.md):
+  only the log rows in and near the viewport are built.
 - [Review follow-ups](changes/review-follow-ups/README.md): the overflow
   toolbar's focus, scrolling menu and general icon button, both
   strip sides' menu-button room, pane tabs at the strip's height, and the

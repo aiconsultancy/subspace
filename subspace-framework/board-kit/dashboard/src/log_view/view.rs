@@ -5,12 +5,13 @@ mod toolbar;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, Div, Global, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, actions, div, px,
+    ParentElement as _, Pixels, Render, SharedString, Styled as _, TestSupportExt as _, Window,
+    actions, div, list, px,
 };
 use subspace_core::log::{Level, Record};
 use subspace_lucide::IconName;
 
+use super::rows::RowMetrics;
 use super::{LogView, MenuKind};
 use crate::Tokens;
 use crate::action::{Intent, action_button};
@@ -91,6 +92,13 @@ impl Render for LogView {
         let menu = self.menu_anchors.view();
         let mono = cx.theme().mono_font_family.clone();
         let lane = level_lane(window, mono.clone(), tokens.mono_font);
+        self.sync_row_metrics(RowMetrics {
+            rem: window.rem_size(),
+            mono_font: tokens.mono_font,
+            mono_family: mono.clone(),
+            lane,
+            pad_x: tokens.pad_x,
+        });
         v_flex()
             .id("log-view")
             .test_support()
@@ -107,7 +115,7 @@ impl Render for LogView {
             }))
             .child(Self::header(cx))
             .child(self.toolbar(&tokens, cx))
-            .child(self.lines(&tokens, mono, lane))
+            .child(self.lines(&tokens, mono, lane, cx))
             .children(menu)
     }
 }
@@ -164,26 +172,45 @@ impl LogView {
             }))
     }
 
-    fn lines(&self, tokens: &Tokens, mono: SharedString, lane: Pixels) -> impl IntoElement {
-        let shown = self.shown();
-        let count = format!("{} of {} records", shown.len(), self.records.len());
+    /// The record count, then one row per matching record. The list builds
+    /// only the rows in and near the viewport.
+    fn lines(
+        &self,
+        tokens: &Tokens,
+        mono: SharedString,
+        lane: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let owner = cx.entity();
         v_flex()
             .id("log-lines")
             .test_support()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .font_family(mono)
             .text_size(tokens.mono_font)
             .child(
-                div()
-                    .px(tokens.pad_x)
-                    .py(px(LINE_PADDING_PX))
-                    .text_color(tokens.muted)
-                    .child(count),
+                list(self.list.clone(), move |ix, _, cx| {
+                    owner.read(cx).render_log_item(ix, lane, cx)
+                })
+                .size_full(),
             )
-            .children(shown.into_iter().map(|record| line(record, tokens, lane)))
+    }
+
+    fn render_log_item(&self, item_ix: usize, lane: Pixels, cx: &App) -> AnyElement {
+        let tokens = Tokens::current(cx);
+        let Some(record_ix) = item_ix.checked_sub(1) else {
+            let count = format!("{} of {} records", self.matching.len(), self.records.len());
+            return div()
+                .px(tokens.pad_x)
+                .py(px(LINE_PADDING_PX))
+                .text_color(tokens.muted)
+                .child(count)
+                .into_any_element();
+        };
+        self.record_at(record_ix)
+            .map(|record| line(record, &tokens, lane).into_any_element())
+            .unwrap_or_else(|| div().into_any_element())
     }
 }
 
@@ -194,6 +221,8 @@ fn level_icon(level: Level) -> IconName {
 /// One record: its time and level in colour, then the rest of the line.
 fn line(record: &Record, tokens: &Tokens, lane: Pixels) -> Div {
     h_flex()
+        .w_full()
+        .min_w_0()
         .gap_2()
         .items_start()
         .px(tokens.pad_x)

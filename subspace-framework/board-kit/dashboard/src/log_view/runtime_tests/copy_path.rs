@@ -27,6 +27,7 @@ fn mount(cx: &mut TestAppContext, path: Option<&Path>) -> (Entity<LogView>, Visu
                     message: "Synthetic log record".into(),
                     fields: Vec::new(),
                 }];
+                view.refresh_matching();
                 view
             })
         })
