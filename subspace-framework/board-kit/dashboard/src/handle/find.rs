@@ -25,7 +25,7 @@ pub(super) fn create<D: Dashboard>(
     cx.new(|cx| {
         let mut pane =
             crate::find_in_page::FindInPage::new(owner.clone().into(), provider, window, cx);
-        pane.observe_owner(owner, cx);
+        pane.observe_owner_in(owner, window, cx);
         pane
     })
 }

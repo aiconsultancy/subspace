@@ -19,6 +19,7 @@ pub(crate) struct PlainState {
     highlights: Vec<(Range<usize>, gpui_kit::HighlightStyle)>,
     reveal: Option<Range<usize>>,
     scroll: Option<ScrollHandle>,
+    selectable: bool,
 }
 
 impl PlainState {
@@ -31,6 +32,7 @@ impl PlainState {
             highlights: Vec::new(),
             reveal: None,
             scroll: None,
+            selectable: true,
         }
     }
 
@@ -82,14 +84,34 @@ impl PlainState {
     fn selectable_text(&self) -> SelectableText {
         SelectableText::with_handle(self.id.clone(), self.selection.clone(), self.text.clone())
     }
+
+    fn styled_text(&mut self) -> gpui_kit::AnyElement {
+        let text =
+            gpui_kit::StyledText::new(self.text.clone()).with_highlights(self.highlights.clone());
+        if self.reveal.take().is_none() {
+            return text.into_any_element();
+        }
+        let scroll = self.scroll.clone();
+        div()
+            .child(text)
+            .on_children_prepainted(move |bounds, window, _| {
+                if let Some(bounds) = bounds.into_iter().reduce(|a, b| a.union(&b)) {
+                    reveal_bounds(scroll.as_ref(), bounds, window);
+                }
+            })
+            .into_any_element()
+    }
 }
 
 #[cfg(feature = "gpui-kit-text-patch")]
 impl Render for PlainState {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.selectable {
+            return self.styled_text();
+        }
         let text = self.selectable_text().highlights(self.highlights.clone());
         let Some(range) = self.reveal.clone() else {
-            return text;
+            return text.into_any_element();
         };
         let scroll = self.scroll.clone();
         let state = cx.entity().downgrade();
@@ -109,31 +131,18 @@ impl Render for PlainState {
                     });
                 });
             })
+            .into_any_element()
     }
 }
 
 #[cfg(not(feature = "gpui-kit-text-patch"))]
 impl Render for PlainState {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        if self.highlights.is_empty() {
+        if self.selectable && self.highlights.is_empty() {
             self.reveal = None;
             return self.selectable_text().into_any_element();
         }
-        let text =
-            gpui_kit::StyledText::new(self.text.clone()).with_highlights(self.highlights.clone());
-        if self.reveal.take().is_none() {
-            return text.into_any_element();
-        }
-        let scroll = self.scroll.clone();
-        div()
-            .child(text)
-            .on_children_prepainted(move |bounds, window, _| {
-                let Some(bounds) = bounds.into_iter().reduce(|a, b| a.union(&b)) else {
-                    return;
-                };
-                reveal_bounds(scroll.as_ref(), bounds, window);
-            })
-            .into_any_element()
+        self.styled_text()
     }
 }
 
@@ -152,12 +161,18 @@ pub struct PlainText {
     chat: MenuChat,
     style: StyleRefinement,
     menu: bool,
+    selectable: bool,
 }
 
 impl PlainText {
     /// Disable the default menu when the owner supplies a specific one.
     pub fn menu(mut self, enabled: bool) -> Self {
         self.menu = enabled;
+        self
+    }
+    pub(super) fn into_label(mut self) -> Self {
+        self.selectable = false;
+        self.menu = false;
         self
     }
     pub(super) fn new(id: ElementId, text: SharedString, chat: MenuChat) -> Self {
@@ -167,6 +182,7 @@ impl PlainText {
             chat,
             style: StyleRefinement::default(),
             menu: true,
+            selectable: true,
         }
     }
 }
@@ -188,6 +204,7 @@ impl RenderOnce for PlainText {
         let scope = crate::find_in_page::current(cx);
         state.update(cx, |state, cx| {
             state.scroll = scope.as_ref().and_then(|scope| scope.scroll.clone());
+            state.selectable = self.selectable;
             state.set_text(self.text, cx);
         });
         if let Some(scope) = &scope {

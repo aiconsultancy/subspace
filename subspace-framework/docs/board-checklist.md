@@ -43,6 +43,7 @@ Data caching and refresh
 - [ ] Automatic refresh honours `refresh::enabled` and `interval`; nothing blocks the UI thread
 
 Search
+- [ ] Cmd/Ctrl+F focuses the page's toolbar search when present and finds rendered text on detail pages
 - [ ] Item search (`/`) and `Opened` for recent items
 - [ ] Full-text index (`SEARCHABLE`, verified scope, documents, `open_indexed_result`)
 - [ ] Exact cross-board references recorded with `index_metadata`

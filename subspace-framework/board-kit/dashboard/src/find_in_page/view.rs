@@ -12,6 +12,9 @@ use gpui_kit::{
 };
 use subspace_lucide::IconName;
 
+mod toolbar_search;
+use toolbar_search::ToolbarSearch;
+
 const FIELD_WIDTH_REM: f32 = 24.;
 
 actions!(find_in_page, [Open, Next, Previous, Close]);
@@ -24,6 +27,7 @@ pub struct FindInPage {
     pub(super) session: Entity<Session>,
     input: Entity<InputState>,
     return_to: Option<FocusHandle>,
+    toolbar_search: Option<ToolbarSearch>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -78,6 +82,7 @@ impl FindInPage {
             session,
             input,
             return_to: None,
+            toolbar_search: None,
             subscriptions: vec![input_sub, state_sub],
         }
     }
@@ -102,6 +107,13 @@ impl FindInPage {
         self.subscriptions.push(sub);
     }
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = self.search_focus(cx) {
+            if self.is_open(cx) {
+                _ = self.dismiss(cx);
+            }
+            focus.focus(window, cx);
+            return;
+        }
         if !self.session.read(cx).open {
             self.return_to = window.focused(cx);
             self.session.update(cx, |session, cx| session.show(cx));
@@ -111,12 +123,15 @@ impl FindInPage {
         cx.notify();
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.session.update(cx, |session, cx| session.close(cx));
-        if let Some(focus) = self.return_to.take() {
+        if let Some(focus) = self.dismiss(cx) {
             focus.focus(window, cx);
         }
         window.refresh();
+    }
+    fn dismiss(&mut self, cx: &mut Context<Self>) -> Option<FocusHandle> {
+        self.session.update(cx, |session, cx| session.close(cx));
         cx.notify();
+        self.return_to.take()
     }
     fn step(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.session
