@@ -79,17 +79,19 @@ fn an_issue_named_again_shows_its_tile_only_under_the_first_message(cx: &mut Tes
 
 #[gpui_kit::test]
 fn issue_and_pull_request_tiles_have_the_same_width_without_a_disclosure(cx: &mut TestAppContext) {
-    let (_, _, _tracker, cx) = super::open_board(cx, true, "TST-12 and [PR:octo-org/api#421]");
+    use super::super::pull_requests::{KEY, details};
+    use subspace_framework::contracts::github::Resolution;
+
+    let (_, hub, _tracker, cx) = super::open_board(cx, true, "TST-12 and [PR:octo-org/api#421]");
+    hub.update(cx, |hub, cx| {
+        hub.pull_requests
+            .record(vec![Resolution::new(KEY, PrState::Available(details()))]);
+        cx.notify();
+    });
     tall(cx);
     let issue = "irc-line:2:issue-preview:TST-12:open";
-    let pr = [
-        "irc-line:2:pr-loading:octo-org/api#421:slot",
-        "irc-line:2:pr-unavailable:octo-org/api#421:slot",
-    ]
-    .into_iter()
-    .find(|id| present(cx, id))
-    .expect("a reserved pull request tile");
-    assert_eq!(bounds(cx, issue).size, bounds(cx, pr).size);
+    let pr = format!("irc-line:2:pr-tile:{KEY}:open");
+    assert_eq!(bounds(cx, issue).size, bounds(cx, &pr).size);
     assert!(!present(cx, "irc-line:2:issue-summary:TST-12:toggle"));
 }
 
