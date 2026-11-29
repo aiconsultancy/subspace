@@ -1,8 +1,11 @@
 use super::{access, document};
+use gpui_kit::TestAppContext;
+use subspace_framework::core::credentials::GITHUB_ACCOUNT_KEY;
 use subspace_framework::dashboard::full_text::{Policy, Query, Ranking, Scope, Service};
+use subspace_framework::dashboard::prefs;
 
-#[test]
-fn search_shows_only_records_for_the_bound_account_and_repository() {
+#[gpui_kit::test]
+fn search_shows_only_records_for_the_bound_account_and_repository(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let service = Service::open(dir.path().into(), "test".into(), vec!["actions".into()]).unwrap();
     service
@@ -40,8 +43,12 @@ fn search_shows_only_records_for_the_bound_account_and_repository() {
         limit: 10,
         ranking: Ranking::Bm25,
     };
-    let repos = std::slice::from_ref(&run.repo);
-    let turn = access::select_account(Some("fixture".into()), repos);
+    cx.update(|cx| {
+        prefs::init_file(None, cx);
+        prefs::set(cx, GITHUB_ACCOUNT_KEY, "fixture");
+        access::start(cx);
+    });
+    let turn = access::reset(std::slice::from_ref(&run.repo));
     let (tool_turn, selected) = access::tool_account().unwrap();
     assert_eq!((tool_turn, selected.as_deref()), (turn, Some("fixture")));
     assert!(service.search(&query).unwrap().hits.is_empty());
@@ -52,10 +59,20 @@ fn search_shows_only_records_for_the_bound_account_and_repository() {
     assert!(service.shows(&hits[0]));
 
     // Selection takes effect for app tools before any preferences are written.
-    let next_turn = access::select_account(Some("other".into()), repos);
+    cx.update(|cx| prefs::set(cx, GITHUB_ACCOUNT_KEY, "other"));
+    let (next_turn, selected) = access::tool_account().unwrap();
+    assert_eq!(selected.as_deref(), Some("other"));
     assert!(access::check_tool_account(turn, "fixture").is_err());
     assert!(access::check_tool_account(next_turn, "fixture").is_err());
     assert!(access::check_tool_account(next_turn, "other").is_ok());
     assert!(!service.shows(&hits[0]));
     assert!(service.search(&query).unwrap().hits.is_empty());
+
+    cx.update(|cx| {
+        prefs::set(cx, "actions.account", "fixture");
+        prefs::set(cx, GITHUB_ACCOUNT_KEY, "unrelated");
+    });
+    let (_, selected) = access::tool_account().unwrap();
+    assert_eq!(selected.as_deref(), Some("fixture"));
+    cx.update(access::stop);
 }

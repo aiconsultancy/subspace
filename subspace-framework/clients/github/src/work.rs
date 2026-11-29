@@ -135,31 +135,34 @@ impl<'a> PinnedWork<'a> {
         let accounts = client.credentials.github_accounts().map_err(|_| {
             no_work_account("No GitHub accounts are configured for the work account.")
         })?;
-        let login = pick_work_login(&accounts.logins, chosen)
-            .ok_or_else(|| {
-                no_work_account("No work (EMU) or chosen GitHub account is configured.")
-            })?
-            .clone();
+        let login = pick_work_login(&accounts.logins, chosen).ok_or_else(|| {
+            no_work_account("No work (EMU) or chosen GitHub account is configured.")
+        })?;
+        Self::for_login(client, login)
+    }
+
+    pub(crate) fn for_login(client: &'a Client, login: &str) -> Result<Self, Error> {
+        validate::check_login(login)?;
         let resolve = || {
             client
                 .credentials
-                .github(Some(&login))
+                .github(Some(login))
                 .map_err(|error| no_work_account(&error.to_string()))
         };
         // A credential GitHub rejects is dropped and resolved once more
         // before anything is pinned; once pinned, nothing is resolved again.
         let mut credential = resolve()?;
-        let mut owner = credential_owner(client, &credential, &login);
+        let mut owner = credential_owner(client, &credential, login);
         if is_rejected(&owner) {
             client.credentials.invalidate(&credential);
             credential = resolve()?;
-            owner = credential_owner(client, &credential, &login);
+            owner = credential_owner(client, &credential, login);
             if is_rejected(&owner) {
                 client.credentials.invalidate(&credential);
             }
         }
         let mut owner = owner?;
-        owner.login = verified_work_login(&login, &owner.login)?;
+        owner.login = verified_work_login(login, &owner.login)?;
         Ok(Self {
             client,
             credential,

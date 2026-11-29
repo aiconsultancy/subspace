@@ -48,6 +48,7 @@ pub struct Actions {
     repos: Vec<String>,
     accounts: Vec<String>,
     login: Option<String>,
+    preferred_account: Option<String>,
     generation: u64,
     search_pending: Option<search_cache::PendingHit>,
     data: HashMap<String, Snapshot>,
@@ -95,6 +96,7 @@ pub struct Actions {
     /// Follows the favourite repositories in the running config.
     _config: gpui_kit::Subscription,
     _sign_in: Option<gpui_kit::Subscription>,
+    _prefs: gpui_kit::Subscription,
 }
 
 impl Actions {
@@ -238,6 +240,14 @@ impl Actions {
         })
     }
 
+    fn follow_account(&mut self, cx: &mut Context<Self>) {
+        let preferred = load::saved_account(cx);
+        if preferred != self.preferred_account {
+            self.preferred_account = preferred;
+            self.credentials_changed(cx);
+        }
+    }
+
     fn credentials_changed(&mut self, cx: &mut Context<Self>) {
         if self.pending.take().is_some_and(|pending| pending.busy) {
             cx.emit(DashboardEvent::Toast(Toast::info(
@@ -261,6 +271,7 @@ impl Actions {
         self.retire_account();
         search_cache::select_account(Some(login.clone()), &self.repos);
         self.login = Some(login.clone());
+        self.preferred_account = Some(login.clone());
         prefs::set(cx, "actions.account", login);
         self.graph = panel::new_graph(cx);
         self.rebuild(cx);

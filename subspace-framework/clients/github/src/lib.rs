@@ -423,6 +423,12 @@ impl Client {
         PinnedWork::pin(self, account)
     }
 
+    /// Pins the exact login selected by a live board, without falling back.
+    // qual:api - The Actions read tool pins the board’s explicit login.
+    pub fn pin_account(&self, login: &str) -> Result<PinnedWork<'_>, Error> {
+        PinnedWork::for_login(self, login)
+    }
+
     /// Selects the chosen gh account, else the first enterprise (EMU) login,
     /// and verifies that the selected credential really belongs to it.
     /// Environment tokens belonging to another account are rejected. A

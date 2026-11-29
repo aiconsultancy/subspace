@@ -103,6 +103,7 @@ impl Dashboard for Actions {
             repos,
             accounts: Vec::new(),
             login: None,
+            preferred_account: crate::load::saved_account(cx),
             generation: 0,
             search_pending: None,
             data: HashMap::new(),
@@ -136,6 +137,9 @@ impl Dashboard for Actions {
             _sign_in: subspace_framework::dashboard::github_sign_in::shared(cx).map(|sign_in| {
                 cx.subscribe(&sign_in, |this, _, _, cx| this.credentials_changed(cx))
             }),
+            _prefs: cx.observe_global::<subspace_framework::dashboard::prefs::Prefs>(
+                Self::follow_account,
+            ),
             _config: cx
                 .observe_global::<subspace_framework::dashboard::Services>(Self::follow_repos),
         }

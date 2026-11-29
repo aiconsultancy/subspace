@@ -18,8 +18,8 @@ Issues and Decisions keep using their API searches in their own toolbars.
 - Observe cache writes while global Search is open and refresh the submitted
   results. Each Space retains its own cache switch, retention and size limits.
 - Offer scoped MCP reads for Issues, Decisions, Projects and Actions.
-  Tracker reads use the running app's API account. Actions uses the GitHub
-  work identity. The hosted tracker MCP serves tracker writes.
+  Tracker reads use the running app's API account. Actions uses its live
+  GitHub selection in the desktop and the work identity in headless mode. The hosted tracker MCP serves tracker writes.
 - Provision the configured ONNX model during desktop startup. The model is
   optional at search time, and BM25 works during download and after failure.
 

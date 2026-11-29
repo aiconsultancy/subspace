@@ -8,6 +8,7 @@ use subspace_framework::agent_tools::{ToolEnvironment, ToolHost};
 use subspace_framework::client_github::Client;
 use subspace_framework::dashboard::full_text::{Document, Scope};
 use subspace_framework::dashboard::github_sign_in::{self, SignInEvent};
+use subspace_framework::dashboard::prefs::Prefs;
 
 use super::{BOARD, Store};
 
@@ -33,6 +34,7 @@ pub(crate) fn register(environment: &ToolEnvironment) {
 }
 
 struct Watch {
+    _prefs: Subscription,
     _sign_in: Option<Subscription>,
 }
 
@@ -44,6 +46,12 @@ impl Global for Background {}
 pub(crate) fn start(cx: &mut App) {
     rebind(cx);
     let watch = cx.new(|cx| Watch {
+        _prefs: cx.observe_global::<Prefs>(|_, cx| {
+            let chosen = crate::load::saved_account(cx);
+            if tool_account().is_ok_and(|(_, current)| current != chosen) {
+                rebind(cx);
+            }
+        }),
         _sign_in: github_sign_in::shared(cx).map(|sign_in| {
             cx.subscribe(&sign_in, |_: &mut Watch, _, event: &SignInEvent, cx| {
                 note_account_event(event);

@@ -84,17 +84,7 @@ impl ReadService for Actions {
     fn read(&self, request: Read) -> Result<Value, String> {
         let repo = request.repo();
         configured_repo(&self.config, repo)?;
-        let (turn, preferred) = match self.host {
-            ToolHost::App => {
-                let (turn, preferred) = tool_account()?;
-                (Some(turn), preferred)
-            }
-            ToolHost::Headless => (None, saved_account()),
-        };
-        let work = self
-            .client
-            .pin_work_for(preferred.as_deref())
-            .map_err(|error| error.to_string())?;
+        let (turn, work) = self.pin_account()?;
         if let Some(turn) = turn {
             check_tool_account(turn, work.login())?;
         }
@@ -103,6 +93,43 @@ impl ReadService for Actions {
             check_tool_account(turn, work.login())?;
         }
         result
+    }
+}
+
+impl Actions {
+    fn pin_account(
+        &self,
+    ) -> Result<
+        (
+            Option<u64>,
+            subspace_framework::client_github::PinnedWork<'_>,
+        ),
+        String,
+    > {
+        match self.host {
+            ToolHost::App => {
+                let (turn, preferred) = tool_account()?;
+                let login = match preferred {
+                    Some(login) => login,
+                    None => self
+                        .client
+                        .accounts()
+                        .map_err(|error| error.to_string())?
+                        .pick(None)
+                        .ok_or("No GitHub account is configured for Actions.")?,
+                };
+                check_tool_account(turn, &login)?;
+                self.client
+                    .pin_account(&login)
+                    .map(|work| (Some(turn), work))
+                    .map_err(|error| error.to_string())
+            }
+            ToolHost::Headless => self
+                .client
+                .pin_work_for(saved_account().as_deref())
+                .map(|work| (None, work))
+                .map_err(|error| error.to_string()),
+        }
     }
 }
 
