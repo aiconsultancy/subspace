@@ -2063,8 +2063,10 @@ configuration. Here is a minimal `watches.json` with one watch.
 ```
 
 The tracker must exist in the configured project. Filing needs signed officer
-access and a Subspace API with idempotent issue creation. Observe mode needs
-only the provider connection and omits the `subspace` object. For any setup
+access and a Subspace API with idempotent issue creation. Monitoring on an
+installed fleet needs an OpenCode rear admiral to keep provider credentials
+separate from agent tools. Observe mode needs only the provider connection
+and omits the `subspace` object. For any setup
 using a trusted local provider module, install its source at the configured
 absolute VM path with read access for the Stargate service user. Follow
 [Stargate's incident monitoring guide](https://github.com/aiconsultancy/stargate/blob/main/docs/incident-monitoring.md)

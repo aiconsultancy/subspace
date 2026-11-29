@@ -45023,7 +45023,10 @@
             "minLength": 1
           },
           "idempotencyKey": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
           }
         },
         "required": [

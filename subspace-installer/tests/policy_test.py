@@ -113,6 +113,8 @@ class IncidentMonitoringTests(unittest.TestCase):
         watch = {key: value for key, value in self.watch.items() if key != "subspace"}
         self.assertEqual(runtime.incident_monitoring_config([{**watch, "mode": "observe"}], None, None),
                          [{**watch, "mode": "observe"}])
+        with self.assertRaisesRegex(Invalid, "agent tools cannot read monitoring credentials"):
+            runtime.incident_monitoring_config([{**watch, "mode": "observe"}], None, None, "claude")
 
 
 class FleetPolicyTests(unittest.TestCase):

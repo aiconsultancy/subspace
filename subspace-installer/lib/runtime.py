@@ -650,8 +650,10 @@ def agent_dispatch_config(value, api, agents):
     return settings
 
 
-def incident_monitoring_config(value, api, dispatch):
+def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
     require(isinstance(value, list) and len(value) <= 20, "incidentMonitoring must be an array of up to 20 watches.")
+    require(not value or rear_harness == "opencode",
+            "Incident monitoring needs an OpenCode rear admiral so agent tools cannot read monitoring credentials.")
     watches = []
     ids = set()
     for watch in value:
@@ -671,7 +673,7 @@ def incident_monitoring_config(value, api, dispatch):
             require(api and api.get("enrolment"), "Filing incidents requires signed officer access (api.enrolment).")
             fields(watch.get("subspace"), "incident monitoring destination", "projectId tracker", ["projectId", "tracker"])
         if mode == "dispatch":
-            require(dispatch and dispatch["enabled"] and dispatch["readyOffers"],
+            require(dispatch and dispatch["enabled"] and dispatch.get("readyOffers", True),
                     "Incident dispatch requires agent dispatch with Ready for agents offers.")
         watches.append({**watch, "mode": mode})
     return watches
@@ -1534,7 +1536,7 @@ def validate(config, credentials, check_files=True, installed=None):
             "api.fleetApiUrl is the address of Stargate's Fleet API, which is off: set stargate.api, or remove it.")
     peer_messages = boolean(cfg.get("captainPeerMessages", False))
     dispatch = agent_dispatch_config(cfg.get("agentDispatch", {}), api, agents)
-    monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch)
+    monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
     operators = cfg.get("operatorUsers", [])
     require(isinstance(operators, list), "operatorUsers must be an array.")
     operators = [pattern(user, r"[a-z_][a-z0-9_-]{0,31}", "Linux operator username") for user in operators]

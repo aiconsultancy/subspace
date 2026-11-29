@@ -134,7 +134,6 @@ describe.skipIf(!baseUrl)("desktop API against Compose PostgreSQL", () => {
       idempotencyKey: `monitoring:${crypto.randomUUID()}`,
       title: "Example HTTP-5xx",
       summary: "Investigate five failed requests.",
-      readyForAgents: false,
     };
     // Commit the write, then discard its response body as if the client lost the receipt.
     const lost = await request(
