@@ -7,10 +7,14 @@
 //! ([`want`]): a tile's message may be out of view, where its row never
 //! asked.
 
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    Icon, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex, v_flex,
+};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    AnyElement, App, Context, Div, IntoElement as _, ParentElement as _, SharedString, Styled as _,
+    div,
 };
 use subspace_client_irc::BufferKey;
 use subspace_framework::contracts::github::{
@@ -18,10 +22,11 @@ use subspace_framework::contracts::github::{
 };
 use subspace_framework::contracts::issues::{IssueState, ResolutionState as IssueAnswer};
 use subspace_framework::dashboard::panel::IconName;
-use subspace_framework::dashboard::{Tokens, truncated, workspace};
+use subspace_framework::dashboard::{Tokens, reveal_focus, truncated, workspace};
 
 use crate::Irc;
 use crate::hub::Hub;
+use crate::markup::PrRef;
 use crate::text::look;
 use crate::tiles::TileRef;
 
@@ -198,7 +203,7 @@ fn line(hub: &Hub, found: TileRef) -> PlayLine {
 }
 
 /// The section, when the conversation in front has anything in play.
-pub(super) fn section(board: &Irc, cx: &App) -> Option<AnyElement> {
+pub(super) fn section(board: &Irc, cx: &Context<Irc>) -> Option<AnyElement> {
     let buffer = board.dock.focused.as_ref()?;
     let lines = lines(board.hub.as_ref()?.read(cx), buffer);
     if lines.is_empty() {
@@ -211,22 +216,53 @@ pub(super) fn section(board: &Irc, cx: &App) -> Option<AnyElement> {
                 v_flex()
                     .w_full()
                     .gap_2()
-                    .children(lines.iter().map(|line| row(line, &tokens))),
+                    .children(lines.into_iter().map(|line| {
+                        let id = SharedString::from(format!("irc-inspector-play:{}", line.key));
+                        let button = row(id.clone(), line, buffer, &tokens, cx);
+                        reveal_focus::scope(id, &board.ship_panel.scroll, button)
+                    })),
             )
             .into_any_element(),
     )
 }
 
-fn row(line: &PlayLine, tokens: &Tokens) -> AnyElement {
+fn row(
+    id: SharedString,
+    line: PlayLine,
+    buffer: &BufferKey,
+    tokens: &Tokens,
+    cx: &Context<Irc>,
+) -> Button {
+    let board = cx.weak_entity();
+    let from = buffer.clone();
     let title = line.title.clone().unwrap_or_default();
     let state = line.state().unwrap_or_default();
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .px_0()
+        .w_full()
+        .min_w_0()
+        .accessibility_label(format!("{} {title} {state}", line.key))
+        .child(row_content(&line, title, state, tokens))
+        .on_click(move |_, _, cx| {
+            _ = board.update(cx, |_, cx| open(&line, &from, cx));
+        })
+}
+
+fn open(line: &PlayLine, from: &BufferKey, cx: &mut Context<Irc>) {
+    match &line.mark {
+        Mark::Issue(_) => crate::issues::open(&line.key, from, cx),
+        Mark::PullRequest(_) => {
+            if let Some(found) = PrRef::from_key(&line.key) {
+                crate::pull_requests::open(&found, from, cx);
+            }
+        }
+    }
+}
+
+fn row_content(line: &PlayLine, title: String, state: String, tokens: &Tokens) -> Div {
     h_flex()
-        .id(SharedString::from(format!(
-            "irc-inspector-play:{}",
-            line.key
-        )))
-        .test_support()
-        .aria_label(format!("{} {title} {state}", line.key))
         .w_full()
         .min_w_0()
         .gap_2()
@@ -252,7 +288,6 @@ fn row(line: &PlayLine, tokens: &Tokens) -> AnyElement {
                 .text_color(tokens.muted)
                 .child(state),
         )
-        .into_any_element()
 }
 
 /// An issue's state dot or a pull request's tinted glyph, as its chip

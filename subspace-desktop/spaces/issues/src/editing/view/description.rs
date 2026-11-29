@@ -1,8 +1,8 @@
 //! The shared Markdown editor in the issue form.
 
-use crate::{editing::IssueEditor, view::reveal_focus};
+use crate::editing::IssueEditor;
 use gpui_kit::{InteractiveElement as _, IntoElement, ParentElement as _, div, rems};
-use subspace_framework::dashboard::markdown_editor::MarkdownField;
+use subspace_framework::dashboard::{markdown_editor::MarkdownField, reveal_focus};
 
 const HEIGHT_REMS: f32 = 24.;
 

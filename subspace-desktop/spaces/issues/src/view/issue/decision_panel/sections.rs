@@ -1,5 +1,4 @@
 use super::super::panel::{Fact, fact};
-use crate::view::reveal_focus as reveal;
 use crate::{
     Issues,
     decision::{self, Entry, words},
@@ -15,7 +14,7 @@ use subspace_api_client::model::{DecisionDetail, DecisionSummary};
 use subspace_framework::dashboard::{
     Tokens,
     action::{Intent, action_button},
-    dates, feedback, links, truncated,
+    dates, feedback, links, reveal_focus as reveal, truncated,
 };
 use subspace_framework::lucide::IconName;
 

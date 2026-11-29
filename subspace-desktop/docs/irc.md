@@ -470,11 +470,13 @@ in `live.rs` and `live/`.
   API gives it; **Crew**, each member with a dot, the task's phase and
   summary, and how long (`dates::age`); **In play here**, the issues and pull
   requests the conversation's tiles show, in order, with their state, or
-  **Loading** until answered and **Unavailable** when they cannot be shown
-  (the section asks for its own answers, as a tile's message may be out of
-  view, but only while it is on screen: the Space in front, the inspector
-  shown on a ship's Ship tab; an ordinary conversation, a Starbase or a
-  hidden view asks for nothing); and
+  **Loading** until answered and **Unavailable** when they cannot be shown.
+  Selecting a row opens the issue in Issues or the pull request in PRs.
+  Pull requests open in the browser when the PRs Space is off, and
+  in-app navigation keeps a Back link to the ship's channel.
+  The section asks for its own answers, as a tile's message may be out of
+  view, but only while it is on screen (the Space in front, the inspector
+  shown on a ship's Ship tab); and
   **Here now**, the channel's members. **Starbase**: **Ships**, one row
   each with the captain's icon, name, state and `avatar::crew_meter`.
   While the fleet is not live the tab says why in one sentence
