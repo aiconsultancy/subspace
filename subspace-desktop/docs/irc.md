@@ -941,7 +941,7 @@ growing moves nothing else; tiles keep their fixed box.
 - **Stop** (`reactions/stop.rs`): the fleet message toolbar shows a
   direct Stop action. It is enabled on a running request to a verified
   fleet agent or that agent's verified reply when reactions are available.
-  Thread offers the same action on recognised requests and replies. The
+  Thread offers the same action once the request has a trusted status. The
   click rechecks the held message, roster, live request status and current
   reaction capability, then sends Stargate's default 🛑 signal once.
   Pending stops are matched against the client's live echo for the exact
@@ -1013,16 +1013,15 @@ private message.
   issue; the Issues Space reads it again, keeping the old card until the new
   one lands, and its `changed` brings the new state to the tiles and **In
   play here**.
-- **Message toolbar** (`transcript/actions.rs`): over the message under the
-  pointer or with the keyboard's focus, at its top right on the content
-  surface, a compact group of icon buttons with tooltips and accessible
-  names: **Add reaction** (the reactions piece's menu, stop group
-  included), **Reply in thread** (opens the thread and starts reply mode,
-  where the inspector has a Thread tab and the server carries reply tags),
-  **Make issue…** and **Record decision…**. Each shows only when it can
-  work; the keys `r`, `t`, `i` and `d` on a focused message do the same.
-  The toolbar is drawn over the row, so it changes no height and moves
-  nothing; it has a full hairline border and no accent edge.
+- **Message toolbar** (`transcript/actions.rs`): the toolbar opens at the
+  top right of a message on hover or keyboard focus. **Add reaction**
+  opens the reaction menu. **Reply in thread** needs a Thread tab and
+  server support for reply tags. **Make issue…** and **Record decision…**
+  open their respective dialogs when available. **Stop** stays visible on
+  fleet channel messages and is enabled while the message targets a
+  verified running request. On a focused message, `r`, `t`, `i` and `d`
+  open reactions, reply and the tracker actions. The toolbar overlays the
+  row without changing its height.
 - **Make issue** and **Record decision** (`tracker/message.rs`, `quote.rs`)
   open a dialog first: the quoted message, an editable title (its first
   line), and the project (the message's only issue's project, else the

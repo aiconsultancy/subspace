@@ -774,9 +774,8 @@ Reactions in a private conversation with a person are ordinary. Until
 Subspace has read your initiatives for your account and organisation, and
 so knows who the fleet agents are, private conversations take no
 reactions: just after it starts, if the latest read failed, or if you are
-not signed in to Subspace API. A reaction typed by hand as a `TAGMSG`
-through `/raw` is held to the same rules as the reaction controls: a stop
-reaction goes only from **Stop** and the agent's name in the message toolbar.
+not signed in to Subspace API. The same rules apply to a reaction typed
+as a `TAGMSG` through `/raw`, which refuses stop signals.
 
 Reactions need a server that supports them (IRCv3 `message-tags`). Without
 that, or while the network is disconnected, the pills stay but you can't
