@@ -307,9 +307,20 @@ mod tests {
     #[test]
     fn the_builtin_console_shows_only_its_relevant_settings() {
         let root = tempfile::tempdir().unwrap();
+        let manifest = serde_json::json!({
+            "name": "Fleet Console",
+            "version": "1.0.0",
+            "permissions": ["settings", "secrets", "notifications"],
+            "settings": [
+                {"key": "endpoint", "label": "Stargate API address", "type": "url"},
+                {"key": "token", "label": "API token", "type": "secret"},
+                {"key": "motion", "label": "Motion", "type": "select", "options": ["Full", "Reduced"]},
+                {"key": "perfReadout", "label": "Frame-time readout", "type": "select", "options": ["Off", "On"]}
+            ]
+        });
         std::fs::write(
             root.path().join("subspace-board.json"),
-            include_str!("../../../web-spaces/fleet-console/subspace-board.json"),
+            manifest.to_string(),
         )
         .unwrap();
         let mut app = board(WebBoardSource::Folder(root.path().into()));
