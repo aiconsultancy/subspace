@@ -4,6 +4,42 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.11.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.10.1...subspace-framework-v0.11.0) (2026-11-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **framework:** ProductBuild gains the public field navigator_title. An app that builds ProductBuild field by field must set it; navigator_title: true keeps the old behaviour. ProductBuild::new sets true.
+
+### Features
+
+* connect Desktop to private fleet services ([85dbe51](https://github.com/aiconsultancy/subspace/commit/85dbe51a86ab7cb630322b7fe113cee80186cec6))
+* **contracts:** support pull request summary revalidation ([1b45e93](https://github.com/aiconsultancy/subspace/commit/1b45e939b024d5a66e0c32f07f60a3fb7f309a89))
+* **desktop:** connect to private fleet services ([042ee76](https://github.com/aiconsultancy/subspace/commit/042ee76600e8ab244e0ab13a2cad4f4605a11493))
+* **framework:** add a setting to hide the Space title in the navigator ([70fee41](https://github.com/aiconsultancy/subspace/commit/70fee41a9ba68c1315e93224b958a7f120347998))
+* **framework:** let products open private external links ([aa2e91e](https://github.com/aiconsultancy/subspace/commit/aa2e91e1892ff7ee691d8670017132cc7f832db1))
+* **framework:** support search fields and findable button labels ([475a5a5](https://github.com/aiconsultancy/subspace/commit/475a5a5abe9108eedc5d11516e4de822d703e481))
+* **gallery:** show both states of the Stop action ([4565749](https://github.com/aiconsultancy/subspace/commit/4565749f3d2dda086453887b9e664717ee3d9d7b))
+* **search:** refresh cached results and provision the local model ([68f1860](https://github.com/aiconsultancy/subspace/commit/68f1860535d1067e55a84fb0d3c5339f5c5759fd))
+
+
+### Bug Fixes
+
+* **actions:** follow shared GitHub account changes in MCP ([8f106c1](https://github.com/aiconsultancy/subspace/commit/8f106c1b1ef0cb81fce625a84bc9a1a16e3eb5b8))
+* **desktop:** improve issue search, navigation and My issues ([3023e47](https://github.com/aiconsultancy/subspace/commit/3023e47748f31fcb350be4e27bfbfbfacd1bafe4))
+* **framework:** carry row actions into reference menus ([7c8b8da](https://github.com/aiconsultancy/subspace/commit/7c8b8dacd8a9ee4a0e946496d583f7c57fea0bde))
+* **framework:** drop the tooltip and first-section claims for the hidden title ([15c07be](https://github.com/aiconsultancy/subspace/commit/15c07be1b78e8c0e1fac89060bee033a01854494))
+* **framework:** drop the window title claim from the navigator title note ([64768c8](https://github.com/aiconsultancy/subspace/commit/64768c83bd335b5e8b86e75512bbf38cec240e18))
+* **framework:** extend native text menus to message rows ([a259903](https://github.com/aiconsultancy/subspace/commit/a259903792b728e8770dcfe863da75ac47f2380a))
+* **framework:** keep hidden-title navigator headers trailing and private ([13a8d25](https://github.com/aiconsultancy/subspace/commit/13a8d254a9d5f25678034227f29fe2ba57173a75))
+* **framework:** pin the gallery's first navigator samples to the shown title ([dc2fe0a](https://github.com/aiconsultancy/subspace/commit/dc2fe0a36e46166e602de19a85c794951251913d))
+* **framework:** qualify the navigator title wording and note the upgrade ([d7ee177](https://github.com/aiconsultancy/subspace/commit/d7ee1773c53aac1a3c6f4ce7bb2939f7408342a3))
+* **framework:** save the navigator title choice inside the state file write ([737341f](https://github.com/aiconsultancy/subspace/commit/737341f9b4a15920d092ec4c9238f85fb8559c6d))
+* **framework:** start native drags from toolbar presses ([bfce378](https://github.com/aiconsultancy/subspace/commit/bfce378a724720f23929ca26d82d8080c7c32a29))
+* **search:** follow the live Actions account and first source binding ([1985c8e](https://github.com/aiconsultancy/subspace/commit/1985c8edee5675c598a3a781b522a903b81dec3b))
+* **search:** preserve scoped results through review checks ([b8a4a5c](https://github.com/aiconsultancy/subspace/commit/b8a4a5cda601b256fff9410c77162bdef07880ef))
+* **search:** satisfy the full workspace lint checks ([b9f40fb](https://github.com/aiconsultancy/subspace/commit/b9f40fb3fd7c8d07b0181a5d5762a6507781689a))
+
 ## [0.10.1](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.10.0...subspace-framework-v0.10.1) (2026-11-28)
 
 
