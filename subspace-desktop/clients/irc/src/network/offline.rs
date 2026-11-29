@@ -30,6 +30,7 @@ impl Reply {
                 text,
                 highlight: false,
                 own: false,
+                sent_here: false,
             }),
         }
     }

@@ -1,7 +1,7 @@
 //! The board's view of every network and buffer, built only by applying the
 //! runtime's [`Event`]s in order. Pure data: no GPUI, no sockets.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ops::Range;
 
 use chrono::{DateTime, Duration, Utc};
@@ -92,8 +92,8 @@ pub(crate) enum HistoryState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Buffer {
     pub entries: VecDeque<Entry>,
-    /// Live outgoing message echoes, by sequence, while their lines are held.
-    pub sent_echoes: BTreeSet<i64>,
+    /// Live outgoing message echoes while their lines are held.
+    pub sent_echoes: SentEchoes,
     pub topic: Option<Topic>,
     pub members: Vec<Member>,
     /// Nick to the time their typing notice expires.
@@ -553,9 +553,31 @@ fn newest_received(buffer: &Buffer) -> Option<DateTime<Utc>> {
         .max()
 }
 
-/// Whether this sequence belongs to a newly echoed outgoing message.
-pub(crate) fn sent_after(held: &Buffer, seq: i64, previous: Option<i64>) -> bool {
-    Some(seq) > previous && held.sent_echoes.contains(&seq)
+/// Arrival of a verified echo is independent of the displayed line's
+/// sequence when its unlabelled delivery arrived first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SentEchoes {
+    by_entry: BTreeMap<i64, i64>,
+    pub(crate) latest: Option<i64>,
+}
+
+impl SentEchoes {
+    fn record(&mut self, entry: i64, received: i64) -> bool {
+        let std::collections::btree_map::Entry::Vacant(slot) = self.by_entry.entry(entry) else {
+            return false;
+        };
+        slot.insert(received);
+        self.latest = Some(received);
+        true
+    }
+
+    fn remove(&mut self, entry: i64) {
+        self.by_entry.remove(&entry);
+    }
+
+    pub(crate) fn after(&self, entry: i64, watermark: Option<i64>) -> bool {
+        self.by_entry.get(&entry).copied() > watermark
+    }
 }
 
 /// Lines that count as unread conversation, not membership noise.

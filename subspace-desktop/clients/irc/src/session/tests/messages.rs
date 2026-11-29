@@ -1,5 +1,6 @@
 mod all_or_nothing;
 mod ctcp;
+mod echoes;
 mod oversized;
 mod paragraphs;
 
@@ -78,25 +79,12 @@ fn private_messages_open_queries_and_early_notices_go_to_the_server() {
 }
 
 #[test]
-fn echo_message_marks_own_lines_without_local_echo() {
-    let mut session = in_channel(ALL_CAPS);
-    let out = input(&mut session, Target::Channel("#c".into()), "hello");
-    assert_eq!(sent(&out), ["PRIVMSG #c hello"]);
-    assert!(lines(&out).is_empty());
-    let echo = feed(&mut session, &["@msgid=m1 :subspace!u@h PRIVMSG #c hello"]);
-    assert!(lines(&echo)[0].own);
-    assert!(!lines(&echo)[0].highlight);
-    let query = feed(&mut session, &[":subspace!u@h PRIVMSG bob :to bob"]);
-    assert_eq!(lines(&query)[0].buffer.target, Target::Query("bob".into()));
-}
-
-#[test]
 fn local_echo_without_echo_message() {
     let mut session = in_channel(PLAIN_CAPS);
     let out = input(&mut session, Target::Channel("#c".into()), "/me waves");
     assert_eq!(sent(&out), ["PRIVMSG #c :\u{1}ACTION waves\u{1}"]);
     let line = lines(&out)[0];
-    assert!(line.own);
+    assert!(line.own && line.sent_here);
     assert_eq!(line.kind, LineKind::Action);
     assert_eq!(line.from.as_deref(), Some("subspace"));
 }

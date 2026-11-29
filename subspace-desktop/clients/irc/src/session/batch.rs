@@ -35,7 +35,8 @@ fn id(opening: &Message) -> &str {
     reference.strip_prefix('+').unwrap_or(reference)
 }
 
-pub(super) fn receive(session: &mut Session, message: Message, out: &mut Output) {
+pub(super) fn receive(session: &mut Session, mut message: Message, out: &mut Output) {
+    inherit_label(session, &mut message);
     if message.command != "BATCH"
         && let Some(index) = buffered_parent(session, &message)
     {
@@ -82,6 +83,18 @@ pub(super) fn batch(session: &mut Session, message: &Message, out: &mut Output) 
         opening: message.clone(),
         buffer,
     });
+}
+
+// A labeled response may wrap an echo or a multiline batch. Carry its
+// label through nested openings so the complete echo can be attributed.
+fn inherit_label(session: &Session, message: &mut Message) {
+    if message.tag("label").is_some() {
+        return;
+    }
+    let parent = message.tag("batch").and_then(|id| position(session, id));
+    if let Some(label) = parent.and_then(|index| session.batches[index].opening.tag("label")) {
+        message.tags.insert("label".into(), label.into());
+    }
 }
 
 fn buffered_parent(session: &Session, message: &Message) -> Option<usize> {
@@ -158,6 +171,7 @@ fn finish(session: &mut Session, batch: Batch, closed: bool, out: &mut Output) {
     if kind == "znc.in/playback" {
         for event in &mut out.events[start..] {
             if let Event::Line(line) = event {
+                line.sent_here = false;
                 *event = Event::Replayed(line.clone());
             }
         }

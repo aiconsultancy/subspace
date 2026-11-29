@@ -2,7 +2,7 @@ use super::{ALL_CAPS, PLAIN_CAPS, Target, in_channel, input, lines};
 use crate::model::{Command, Line};
 use crate::proto::{Message, parse, serialise};
 use crate::session::Output;
-use crate::session::tests::{buffer, command, now};
+use crate::session::tests::{buffer, command, now, sent};
 
 const MULTILINE: &str = "draft/multiline";
 const CONCAT: &str = "draft/multiline-concat";
@@ -214,7 +214,7 @@ fn negotiated_byte_and_physical_line_limits_accept_exact_boundaries() {
         &format!("max-bytes={},max-lines={physical_lines}", text.len()),
     );
     assert_batch(&send(&caps, &text), &text);
-    let baseline = send(PLAIN_CAPS, &text).send;
+    let baseline = sent(&send(PLAIN_CAPS, &text));
     for limits in [
         format!("max-bytes={},max-lines=100", text.len() - 1),
         format!("max-bytes=4096,max-lines={}", physical_lines - 1),
@@ -224,7 +224,7 @@ fn negotiated_byte_and_physical_line_limits_accept_exact_boundaries() {
     ] {
         let caps = ALL_CAPS.replace("max-bytes=4096,max-lines=100", &limits);
         assert_eq!(
-            send(&caps, &text).send,
+            sent(&send(&caps, &text)),
             baseline,
             "legacy fallback for {limits}"
         );
@@ -234,7 +234,7 @@ fn negotiated_byte_and_physical_line_limits_accept_exact_boundaries() {
 #[test]
 fn missing_or_unacknowledged_multiline_keeps_the_legacy_standalone_messages() {
     let text = paragraph();
-    let baseline = send(PLAIN_CAPS, &text).send;
+    let baseline = sent(&send(PLAIN_CAPS, &text));
     assert!(baseline.len() > 1);
     for missing in ["enabled", "offered"] {
         let mut session = in_channel(ALL_CAPS);
@@ -244,7 +244,7 @@ fn missing_or_unacknowledged_multiline_keeps_the_legacy_standalone_messages() {
             session.caps.offered.remove(MULTILINE);
         }
         assert_eq!(
-            input(&mut session, Target::Channel("#c".into()), &text).send,
+            sent(&input(&mut session, Target::Channel("#c".into()), &text)),
             baseline
         );
     }
@@ -253,8 +253,8 @@ fn missing_or_unacknowledged_multiline_keeps_the_legacy_standalone_messages() {
 #[test]
 fn short_messages_stay_standalone_and_unvalued_caps_use_the_default_limits() {
     assert_eq!(
-        send(ALL_CAPS, "captain: hello").send,
-        vec![Message::new("PRIVMSG", ["#c", "captain: hello"])]
+        sent(&send(ALL_CAPS, "captain: hello")),
+        ["PRIVMSG #c :captain: hello"]
     );
     let caps = ALL_CAPS.replace("draft/multiline=max-bytes=4096,max-lines=100", MULTILINE);
     assert_batch(&send(&caps, &paragraph()), &paragraph());

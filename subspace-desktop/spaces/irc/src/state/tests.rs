@@ -5,6 +5,7 @@ use crate::fixtures::{at, channel, config, line, member, message, network_id, qu
 
 mod attention;
 mod backfill;
+mod echoes;
 mod history;
 mod listed;
 mod removed;

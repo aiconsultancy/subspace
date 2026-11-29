@@ -13,6 +13,10 @@ use subspace_client_irc::Line;
 
 use super::requests::Ending;
 use super::{Marker, Outcome, Phase, Stage, marker};
+
+// Progress is an observation, so a quiet shared request can become uncertain
+// even while the IRC link is still up.
+const SHARED_PROGRESS_AGE: TimeDelta = TimeDelta::minutes(5);
 use crate::state::{Buffer, Entry};
 
 /// The status line under each request that has trusted progress or has
@@ -48,6 +52,8 @@ pub(crate) struct Shown {
     /// its event stream, the network is not connected, or the notice was
     /// already held when the network's current connection began.
     pub stale: Option<DateTime<Utc>>,
+    /// When an unresolved group member last reported progress that can age.
+    group_observed: Option<DateTime<Utc>>,
     /// Whether this phase reports activity instead of being queued or waiting.
     pub active: bool,
     /// The request's current phase group.
@@ -63,6 +69,41 @@ impl Shown {
     /// Whether the line is still running and current, so its clock ticks.
     pub(crate) fn ticking(&self) -> bool {
         self.settled.is_none() && self.stale.is_none()
+    }
+
+    fn group_expiry(&self) -> Option<DateTime<Utc>> {
+        self.group_observed?.checked_add_signed(SHARED_PROGRESS_AGE)
+    }
+
+    fn expire_group(&mut self, now: DateTime<Utc>) {
+        if self.group_expiry().is_some_and(|at| at <= now) {
+            self.stale = self.group_observed.take();
+        }
+    }
+}
+
+pub(crate) fn next_group_expiry(statuses: &Statuses) -> Option<DateTime<Utc>> {
+    statuses
+        .values()
+        .flat_map(group_agents)
+        .filter_map(Shown::group_expiry)
+        .min()
+}
+
+pub(crate) fn expire_groups(statuses: &mut Statuses, now: DateTime<Utc>) {
+    for status in statuses.values_mut() {
+        if let RequestStatus::Group(agents) = status {
+            for agent in agents {
+                agent.expire_group(now);
+            }
+        }
+    }
+}
+
+fn group_agents(status: &RequestStatus) -> &[Shown] {
+    match status {
+        RequestStatus::Single(_) => &[],
+        RequestStatus::Group(agents) => agents,
     }
 }
 
@@ -210,7 +251,7 @@ fn request_line(
     let mut observations = progress.get(id).into_iter().flat_map(BTreeMap::values);
     let status = if held.requests.is_group(id) {
         let agents: Vec<_> = observations
-            .filter_map(|observation| observation.shown(entry, connected))
+            .filter_map(|observation| group_line(entry, observation, connected))
             .collect();
         (!agents.is_empty()).then_some(RequestStatus::Group(agents))?
     } else {
@@ -222,6 +263,19 @@ fn request_line(
         )?)
     };
     Some((entry.seq, status))
+}
+
+fn group_line(
+    entry: &Entry,
+    observation: &Observation,
+    connected: Option<&Range<i64>>,
+) -> Option<Shown> {
+    let mut shown = observation.shown(entry, connected)?;
+    let waiting = matches!(observation.marker.phase, Phase::Queued | Phase::Waiting);
+    if shown.ticking() && !waiting {
+        shown.group_observed = Some(observation.time);
+    }
+    Some(shown)
 }
 
 fn single_line(
@@ -250,6 +304,7 @@ fn live_line(
         agent: observation.agent.clone(),
         label: phase.label(entry.line.own)?,
         stale: stale(observation, connected),
+        group_observed: None,
         active: phase.active(),
         stage: phase.stage(),
         since: entry.line.time,
@@ -272,6 +327,7 @@ fn settled_line(entry: &Entry, agent: String, ending: &Ending) -> Shown {
             None => "Ended",
         },
         stale: None,
+        group_observed: None,
         active: false,
         stage: Stage::Done,
         since: entry.line.time,

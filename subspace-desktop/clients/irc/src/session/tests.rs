@@ -83,7 +83,21 @@ pub(super) fn command(session: &mut Session, command: Command) -> Output {
 }
 
 pub(super) fn sent(out: &Output) -> Vec<String> {
-    out.send.iter().map(serialise).collect()
+    // The exact value of this connection's per-send label is not part of
+    // the wire tests for unrelated features.
+    out.send
+        .iter()
+        .map(|message| {
+            let mut message = message.clone();
+            if message
+                .tag("label")
+                .is_some_and(|label| label.starts_with("send-"))
+            {
+                message.tags.remove("label");
+            }
+            serialise(&message)
+        })
+        .collect()
 }
 
 pub(super) fn lines(out: &Output) -> Vec<&Line> {

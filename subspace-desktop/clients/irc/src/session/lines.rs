@@ -43,6 +43,7 @@ pub(super) fn line(
         text,
         highlight,
         own,
+        sent_here: false,
     }
 }
 
@@ -64,6 +65,7 @@ pub(super) fn local_line(session: &Session, target: Target, kind: LineKind, text
         text,
         highlight: false,
         own,
+        sent_here: own,
     }
 }
 

@@ -1,4 +1,5 @@
 use gpui_kit::test::TestQueryExt as _;
+use subspace_client_irc::BufferKey;
 
 use super::*;
 
@@ -20,6 +21,7 @@ fn sending_a_channel_message_reveals_its_echo(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let mut restored = message(&room, "subspace", "An older sent message", 75);
     restored.own = true;
+    restored.sent_here = true;
     let incoming = message(&room, "bob", "An incoming message", 76);
     inject(
         &hub,
@@ -38,7 +40,21 @@ fn sending_a_channel_message_reveals_its_echo(cx: &mut TestAppContext) {
     });
     let mut echo = message(&room, "subspace", "Latest outgoing message", 77);
     echo.own = true;
+    echo.id = Some("receipt".into());
+    inject(&hub, vec![Event::Line(echo.clone())], cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("irc-line:0:row").is_some(),
+            "an unlabelled own arrival keeps the viewport"
+        );
+    });
+    confirm_newer_send(&hub, &room, cx);
+    conversation.update(cx, |view, cx| assert!(view.reveal(0, cx)));
+
+    echo.sent_here = true;
     inject(&hub, vec![Event::Line(echo)], cx);
+    assert_single_receipt(&hub, &room, cx);
     cx.update(|window, cx| {
         window.render_frame(cx);
         let latest = window.find_by_label("subspace: Latest outgoing message");
@@ -46,4 +62,24 @@ fn sending_a_channel_message_reveals_its_echo(cx: &mut TestAppContext) {
         assert!(latest.bounds().bottom() <= viewport.bottom());
         assert!(latest.bounds().top() >= viewport.top());
     });
+}
+
+fn assert_single_receipt(hub: &Entity<Hub>, room: &BufferKey, cx: &mut VisualTestContext) {
+    hub.read_with(cx, |hub, _| {
+        let held = hub.state.buffer(room).unwrap();
+        assert_eq!(
+            held.entries
+                .iter()
+                .filter(|entry| entry.line.id.as_deref() == Some("receipt"))
+                .count(),
+            1
+        );
+    });
+}
+
+fn confirm_newer_send(hub: &Entity<Hub>, room: &BufferKey, cx: &mut VisualTestContext) {
+    let mut newer = message(room, "subspace", "A later send", 78);
+    newer.own = true;
+    newer.sent_here = true;
+    inject(hub, vec![Event::Line(newer)], cx);
 }

@@ -155,7 +155,7 @@ impl Conversation {
             tracker: Default::default(),
             _subscriptions: subscriptions,
         };
-        conversation.show_latest(cx);
+        conversation.show_latest(window, cx);
         conversation
     }
 
@@ -195,12 +195,12 @@ impl Conversation {
     }
 
     /// Shows the buffer from its latest line.
-    fn show_latest(&mut self, cx: &mut Context<Self>) {
+    fn show_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_roster(cx);
         self.refresh_replies(cx);
         self.refresh_statuses(cx);
         reacting::refresh(self, cx);
-        clock::follow(self, cx);
+        clock::follow(self, window.window_handle(), cx);
         crate::decision_questions::follow(self, cx);
         let (rows, ids) = self.current_rows(cx);
         self.tiles = Rc::default();
@@ -250,7 +250,7 @@ impl Conversation {
         self.refresh_replies(cx);
         self.refresh_statuses(cx);
         let reactions_before = reacting::refresh(self, cx);
-        clock::follow(self, cx);
+        clock::follow(self, window.window_handle(), cx);
         crate::decision_questions::follow(self, cx);
         let (rows, ids) = self.current_rows(cx);
         let changed = if ranks_changed {
@@ -351,10 +351,11 @@ impl Conversation {
         let connected = state
             .network(&self.buffer.network)
             .and_then(|network| network.held_at_connect.as_ref());
-        let statuses = state
+        let mut statuses = state
             .buffer(&self.buffer)
             .map(|held| thread_status::statuses(held, connected))
             .unwrap_or_default();
+        thread_status::expire_groups(&mut statuses, chrono::Utc::now());
         self.statuses.shown = Rc::new(statuses);
     }
 
