@@ -257,6 +257,10 @@ export const pairingInvites = pgTable(
     /** The SHA-256 of the invite's text in lower-case hex. */
     tokenHash: text("token_hash").notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    headscaleCoordinator: text("headscale_coordinator"),
+    headscaleKeyId: text("headscale_key_id"),
+    headscaleOperator: boolean("headscale_operator").notNull().default(false),
+    headscaleRemovedAt: timestamp("headscale_removed_at", { withTimezone: true }),
     /**
      * Who issued it: an administrator, or the person themselves to pair another device; null for
      * the owner bootstrap command on the API host.

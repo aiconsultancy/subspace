@@ -1,0 +1,102 @@
+use crate::{Client, Error};
+use serde_json::{Value, json};
+use subspace_framework::{client_test_support::Mock, core::Secret};
+use uuid::Uuid;
+
+const MEMBER: Uuid = Uuid::from_u128(1);
+const DEVICE: Uuid = Uuid::from_u128(2);
+
+fn device(revoked: bool) -> Value {
+    json!({
+        "id": DEVICE, "label": "My Mac", "current": false,
+        "createdAt": "2026-01-01T00:00:00Z", "lastUsedAt": null,
+        "revokedAt": revoked.then_some("2026-02-01T00:00:00Z"),
+    })
+}
+
+#[test]
+fn lists_and_revokes_the_chosen_members_device() {
+    let server = Mock::new(|request| {
+        if request.method == "DELETE" {
+            (200, device(true).to_string())
+        } else {
+            (200, json!({ "items": [device(false)] }).to_string())
+        }
+    });
+    let client = super::client(&server);
+    let rows = client.paired_devices(Some(MEMBER)).unwrap();
+    assert_eq!(rows[0].id, DEVICE);
+    assert!(rows[0].revoked_at.is_none());
+    client.revoke_paired_device(Some(MEMBER), DEVICE).unwrap();
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].path,
+        format!("/api/v1/members/{MEMBER}/devices")
+    );
+    assert_eq!(
+        requests[1].path,
+        format!("/api/v1/members/{MEMBER}/devices/{DEVICE}")
+    );
+    assert_eq!(requests[1].method, "DELETE");
+}
+
+#[test]
+fn creates_one_invite_against_the_correct_member_or_self_route() {
+    let code = format!("spair1.{}", "a".repeat(64));
+    let server = Mock::new({
+        let code = code.clone();
+        move |_| {
+            (
+                201,
+                json!({ "invite": code, "expiresAt": "2090-01-01T00:00:00Z" }).to_string(),
+            )
+        }
+    });
+    let client = Client::loopback(
+        &format!("{}/api", server.base_url()),
+        Some(Secret::new("fixture-jwt")),
+    )
+    .unwrap();
+    assert_eq!(
+        client.issue_device_invite(None).unwrap().code().expose(),
+        code
+    );
+    assert_eq!(
+        client
+            .issue_device_invite(Some(MEMBER))
+            .unwrap()
+            .code()
+            .expose(),
+        code
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].path, "/api/v1/me/pairing/invites");
+    assert_eq!(requests[1].path, "/api/v1/pairing/invites");
+    assert_eq!(
+        serde_json::from_str::<Value>(&requests[1].body).unwrap(),
+        json!({"memberId": MEMBER})
+    );
+    assert!(requests.iter().all(|request| {
+        request.method == "POST"
+            && request
+                .headers
+                .contains(&("authorization".into(), "Bearer fixture-jwt".into()))
+    }));
+}
+
+#[test]
+fn refuses_invalid_invite_text_without_retrying() {
+    let server = Mock::new(|_| {
+        (
+            201,
+            json!({ "invite": "spair1.invalid", "expiresAt": "2090-01-01T00:00:00Z" }).to_string(),
+        )
+    });
+    assert!(matches!(
+        super::client(&server).issue_device_invite(None),
+        Err(Error::InvalidResponse)
+    ));
+    assert_eq!(server.requests().len(), 1);
+}

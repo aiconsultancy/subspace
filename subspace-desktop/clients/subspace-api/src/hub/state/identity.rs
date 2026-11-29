@@ -72,6 +72,7 @@ mod tests {
             user_id: "first".into(),
             kind: "human".into(),
             display_name: "Fixture".into(),
+            is_admin: false,
             username: None,
         });
         state.install_list(IssueGroups {
@@ -93,6 +94,7 @@ mod tests {
             user_id: "first".into(),
             kind: "human".into(),
             display_name: "Fixture".into(),
+            is_admin: false,
             username: None,
         });
         let query = ActivityQuery::default().project(Some("SUB"));

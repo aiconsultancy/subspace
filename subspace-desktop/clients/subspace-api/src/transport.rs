@@ -114,6 +114,33 @@ pub(crate) fn get<T: DeserializeOwned>(
     send_get(agent, url, jwt, READ_TIMEOUT, None)
 }
 
+fn bearer_value(jwt: &Secret) -> String {
+    format!("Bearer {}", jwt.expose())
+}
+
+pub(crate) fn delete(
+    client: &crate::Client,
+    url: &Url,
+    timeout: Duration,
+) -> Result<Response<Body>, ureq::Error> {
+    prepare(url);
+    let mut request = client
+        .agent
+        .delete(url.as_str())
+        .header("User-Agent", USER_AGENT)
+        .header("Accept", "application/json");
+    if let Some(jwt) = &client.access_jwt {
+        request = request.header("Authorization", bearer_value(jwt));
+    }
+    request
+        .config()
+        .timeout_global(Some(timeout))
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .build()
+        .call()
+}
+
 /// [`get`], ending by `deadline`: waiting for pacing and, for NETT, for a
 /// place among the account's requests counts against it, and the request
 /// gets only what is left.
@@ -141,7 +168,7 @@ fn send_get<T: DeserializeOwned>(
         .header("User-Agent", USER_AGENT)
         .header("Accept", "application/json");
     if let Some(jwt) = jwt {
-        request = request.header("Authorization", format!("Bearer {}", jwt.expose()));
+        request = request.header("Authorization", bearer_value(jwt));
     }
     if let Some(deadline) = deadline {
         request = request.extension(crate::nett::flow::Deadline(deadline));
@@ -191,7 +218,7 @@ pub(crate) fn get_bytes_with_timeout(
         .header("User-Agent", USER_AGENT)
         .header("Accept", mime);
     if let Some(jwt) = jwt {
-        request = request.header("Authorization", format!("Bearer {}", jwt.expose()));
+        request = request.header("Authorization", bearer_value(jwt));
     }
     let response = request
         .config()

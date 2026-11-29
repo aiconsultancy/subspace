@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+gpui-kit.workspace = true
 subspace-framework = { workspace = true, features = ["host", "search-onnx", "gpui-kit-text-patch"] }
 subspace-api-client = { path = "../../clients/subspace-api" }
 subspace-client-fleet.workspace = true

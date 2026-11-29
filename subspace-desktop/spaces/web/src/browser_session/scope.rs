@@ -72,7 +72,6 @@ impl SessionScope {
     /// never loads it: the Space renews the session at once and returns to
     /// the page, or ends the session if the site sends it there again
     /// before a page loads. Matched ignoring ASCII case and the query.
-    // qual:api — a product declares its site's signal; the tests cover it.
     pub fn with_signal(mut self, route: &str) -> Result<Self, InvalidScope> {
         self.signal = Some(self.absolute(route)?);
         Ok(self)

@@ -13,7 +13,8 @@ import {
   managedPerson,
   memberNotFound,
 } from "./people";
-import { CurrentMember, issuerAuthorityOf } from "./identity";
+import { CurrentMember, effectiveRole, issuerAuthorityOf, otherSignInRoleSource } from "./identity";
+import { createNetworkInvite, type Coordinator } from "./headscale";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import {
   defaultInviteLifetime,
@@ -55,6 +56,7 @@ export interface InvitePolicy {
   readonly workosSignInDisabled: boolean;
   /** The Entra app role that makes a person an administrator, or null (ENTRA_ADMIN_ROLE). */
   readonly entraAdminRole: string | null;
+  readonly headscale?: Coordinator | null;
 }
 
 const Lifetime = Schema.Int.check(
@@ -62,17 +64,23 @@ const Lifetime = Schema.Int.check(
 );
 
 const NewPairingInvite = Schema.Union([
-  Schema.Struct({ memberId: Uuid, expiresInSeconds: Schema.optional(Lifetime) }),
+  Schema.Struct({
+    memberId: Uuid,
+    expiresInSeconds: Schema.optional(Lifetime),
+    headscaleCoordinator: Schema.optional(Schema.String),
+  }),
   Schema.Struct({
     displayName: Line(120),
     email: Schema.optional(Schema.NullOr(Email)),
     role: Schema.optional(Schema.Literals(["admin", "member"])),
     expiresInSeconds: Schema.optional(Lifetime),
+    headscaleCoordinator: Schema.optional(Schema.String),
   }),
 ]).annotate({ identifier: "NewPairingInvite" });
 
 const NewOwnPairingInvite = Schema.Struct({
   expiresInSeconds: Schema.optional(Lifetime),
+  headscaleCoordinator: Schema.optional(Schema.String),
 }).annotate({ identifier: "NewOwnPairingInvite" });
 
 const PairingInviteIssued = Schema.Struct({
@@ -81,6 +89,7 @@ const PairingInviteIssued = Schema.Struct({
   memberCreated: Schema.Boolean,
   invite: Schema.String,
   expiresAt: Timestamp,
+  network: Schema.optional(Schema.Struct({ coordinator: Schema.String, key: Schema.String })),
 }).annotate({ identifier: "PairingInviteIssued" });
 
 /** An invite's record, never its text, which only the answer that issued it shows. */
@@ -158,8 +167,9 @@ const inviteeOf = (
 const issueAudited = (
   tx: Db,
   caller: ConfirmedCaller,
-  member: { id: string; created: boolean },
+  member: { id: string; created: boolean; administrator: boolean },
   lifetime: number | undefined,
+  coordinator: Coordinator | null,
 ) =>
   Effect.gen(function* () {
     const { invite, token, revokedInvites } = yield* issueInvite(tx, {
@@ -188,14 +198,37 @@ const issueAudited = (
           : "Issued a pairing invite.",
       ),
     );
+    const network = coordinator
+      ? yield* createNetworkInvite(coordinator, invite.expiresAt, member.administrator)
+      : null;
+    if (network && coordinator)
+      yield* tx
+        .update(pairingInvites)
+        .set({
+          headscaleKeyId: network.id,
+          headscaleCoordinator: coordinator.url,
+          headscaleOperator: Boolean(coordinator.operatorUser && member.administrator),
+        })
+        .where(eq(pairingInvites.id, invite.id));
     return {
       inviteId: invite.id,
       memberId: member.id,
       memberCreated: member.created,
       invite: token,
       expiresAt: dateTime(invite.expiresAt),
+      ...(network && coordinator
+        ? { network: { key: network.key, coordinator: coordinator.url } }
+        : {}),
     };
   });
+
+const inviteCoordinator = (policy: InvitePolicy, caller: Caller, requested: string | undefined) => {
+  if (requested === undefined) return Effect.succeed(null);
+  const config = policy.headscale;
+  return config?.organisationId === caller.organisationId && config.url === requested
+    ? Effect.succeed(config)
+    : Effect.fail(problem(404, "Managed Headscale enrolment is unavailable."));
+};
 
 /**
  * An administrator issues a pairing invite (see `inviteeOf`), in one transaction under the
@@ -220,8 +253,13 @@ const issuePairingInvite = (
         return yield* issueAudited(
           tx,
           confirmed,
-          { id: invitee.member.id, created: invitee.created },
+          {
+            id: invitee.member.id,
+            created: invitee.created,
+            administrator: effectiveRole(invitee.member, otherSignInRoleSource(policy)) === "admin",
+          },
           payload.expiresInSeconds,
+          yield* inviteCoordinator(policy, confirmed, payload.headscaleCoordinator),
         );
       }),
     );
@@ -247,8 +285,13 @@ const issueOwnPairingInvite = (
         return yield* issueAudited(
           tx,
           confirmed,
-          { id: self, created: false },
+          {
+            id: self,
+            created: false,
+            administrator: confirmed.provisionedRole === "admin" && confirmed.role === "admin",
+          },
           payload.expiresInSeconds,
+          yield* inviteCoordinator(policy, confirmed, payload.headscaleCoordinator),
         );
       }),
     );
@@ -350,6 +393,13 @@ const lifetimes = `The invite begins ${pairingInvitePrefix} and expires after ex
 /** Pairing invites issued through the API, on the main listener only. */
 export const inviteGroup = HttpApiGroup.make("invites")
   .add(
+    HttpApiEndpoint.get("pairingInviteOptions", "/me/pairing", {
+      success: Schema.Struct({ headscaleCoordinator: Schema.optional(Schema.String) }),
+      error: endpointErrors,
+    }).annotate(
+      OpenApi.Description,
+      "Managed device enrolment options for the signed-in organisation.",
+    ),
     HttpApiEndpoint.post("issuePairingInvite", "/pairing/invites", {
       payload: NewPairingInvite,
       success: issued,
@@ -391,6 +441,13 @@ export const inviteHandlers =
   (policy: InvitePolicy) =>
   (handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof inviteGroup>) =>
     handlers
+      .handle("pairingInviteOptions", () =>
+        Effect.map(CurrentMember, (caller) =>
+          policy.headscale?.organisationId === caller.organisationId && !caller.agentRank
+            ? { headscaleCoordinator: policy.headscale.url }
+            : {},
+        ),
+      )
       .handle("issuePairingInvite", ({ payload }) =>
         handleDb(
           Effect.flatMap(CurrentMember, (caller) => issuePairingInvite(caller, payload, policy)),

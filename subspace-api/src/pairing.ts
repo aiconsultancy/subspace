@@ -23,7 +23,7 @@ import { deviceTokenIssuer, externalClockTolerance } from "./auth";
 import { type Provider } from "./config";
 import { Database } from "./db";
 import { hasConstraint } from "./fleets";
-import { type Member } from "./identity";
+import { effectiveRole, type Member, otherSignInRoleSource } from "./identity";
 import { handleDb, versionedApi } from "./middleware";
 import { sameHash } from "./one-time-tokens";
 import { issuerRefusal, pairingInvitePrefix, readPairingInvite, signsIn } from "./pairing-invites";
@@ -39,6 +39,7 @@ import {
   Unauthorised,
 } from "./problems";
 import { organisations, pairingInvites, users } from "./schema";
+import { networkInviteUsed, type Coordinator } from "./headscale";
 import { Line, Uuid } from "./validation";
 
 /**
@@ -65,6 +66,7 @@ export interface PairingPolicy {
   readonly workosSignInDisabled: boolean;
   /** The Entra app role that makes a person an administrator, or null (ENTRA_ADMIN_ROLE). */
   readonly entraAdminRole: string | null;
+  readonly headscale?: Coordinator | null;
 }
 
 /** What a device signs its tokens with, so that a client need not hard-code it. */
@@ -195,6 +197,22 @@ const redeem = (policy: PairingPolicy, payload: typeof Redemption.Type) =>
           .for("share", { of: users });
         if (!row || row.member.agentRank || !row.member.active) return yield* unusable("member");
         if (!policy.providers.has(row.provider)) return yield* unusable("organisation");
+        if (
+          invite.headscaleOperator &&
+          effectiveRole(row.member, otherSignInRoleSource(policy)) !== "admin"
+        ) {
+          return yield* unusable("operator role withdrawn");
+        }
+        if (
+          invite.headscaleKeyId &&
+          invite.headscaleCoordinator &&
+          !(yield* networkInviteUsed(
+            policy.headscale ?? null,
+            invite.headscaleCoordinator,
+            invite.headscaleKeyId,
+          ))
+        )
+          return yield* unusable("network not enrolled");
         const withdrawn = yield* issuerRefusal(tx, invite, policy.entraAdminRole);
         if (withdrawn) return yield* unusable(withdrawn);
         if (

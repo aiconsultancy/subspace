@@ -1,0 +1,115 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "1903e6b8-326a-4b8b-9376-ea7408a648ea",
+  "prevIds": [
+    "94a51803-57d7-46d6-8098-9bbccfdc5b60"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "pairing_invites",
+        "headscale_coordinator"
+      ],
+      "writes": [
+        "s|col|public.pairing_invites.headscale_coordinator",
+        "n|col|public.pairing_invites.headscale_coordinator",
+        "e|col|public.pairing_invites.headscale_coordinator"
+      ],
+      "reads": [
+        "n|tbl|public.pairing_invites",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "pairing_invites",
+        "headscale_key_id"
+      ],
+      "writes": [
+        "s|col|public.pairing_invites.headscale_key_id",
+        "n|col|public.pairing_invites.headscale_key_id",
+        "e|col|public.pairing_invites.headscale_key_id"
+      ],
+      "reads": [
+        "n|tbl|public.pairing_invites",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "pairing_invites",
+        "headscale_removed_at"
+      ],
+      "writes": [
+        "s|col|public.pairing_invites.headscale_removed_at",
+        "n|col|public.pairing_invites.headscale_removed_at",
+        "e|col|public.pairing_invites.headscale_removed_at"
+      ],
+      "reads": [
+        "n|tbl|public.pairing_invites",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_invites",
+        "name": "headscale_coordinator",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_invites",
+        "name": "headscale_key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pairing_invites",
+        "name": "headscale_removed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

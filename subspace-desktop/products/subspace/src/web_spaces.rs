@@ -6,9 +6,12 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use subspace_framework::core::config::web_boards::WebBoard;
+use subspace_framework::core::config::{Config, web_boards::WebBoard};
 use subspace_framework::product::ProductDescriptor;
+use subspace_framework::shell::BoardRegistration;
 use subspace_web_board::builtin::BuiltIn;
+
+use crate::surfaces;
 
 include!(concat!(env!("OUT_DIR"), "/web_spaces.rs"));
 
@@ -52,6 +55,71 @@ pub(crate) fn is_fleet_console(board: &WebBoard) -> bool {
     CONFIG_FILE
         .get()
         .is_some_and(|file| subspace_web_board::builtin::is_fleet_console(board, file))
+}
+
+/// The configured web boards and private services available on the selected fleet.
+pub(crate) fn web_boards(config: &Config) -> Vec<BoardRegistration> {
+    let boards = config.web_boards.iter().map(configured_registration);
+    #[cfg(target_os = "macos")]
+    let boards = boards.chain(private_registrations(config));
+    boards.collect()
+}
+
+fn configured_registration(board: &WebBoard) -> BoardRegistration {
+    let page = board.clone();
+    let mut registration = BoardRegistration::configured::<subspace_web_board::WebBoard>(
+        &board.id,
+        &board.title,
+        &subspace_web_board::description(board),
+        move |window, cx| subspace_web_board::create(&page, window, cx),
+    );
+    let fleet_console = is_fleet_console(board);
+    if fleet_console {
+        registration.settings.description = "View fleet activity and agent status.";
+    }
+    let settings = board.clone();
+    surfaces::order(registration)
+        .with_configuration(subspace_web_board::configuration(board))
+        .with_field_source(move || {
+            if fleet_console {
+                subspace_web_board::fleet_console_settings_fields(
+                    &settings,
+                    subspace_client_fleet::headscale_service_auth_configured(),
+                )
+            } else {
+                subspace_web_board::settings_fields(&settings)
+            }
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn private_registrations(config: &Config) -> impl Iterator<Item = BoardRegistration> + '_ {
+    use subspace_web_board::fleet_sites::Service;
+
+    [Service::CliProxyApi, Service::Previews]
+        .into_iter()
+        .filter(move |service| {
+            service.available()
+                && config
+                    .web_boards
+                    .iter()
+                    .all(|board| board.id != service.id())
+        })
+        .map(|service| {
+            BoardRegistration::configured::<subspace_web_board::WebBoard>(
+                service.id(),
+                service.title(),
+                "A private service on the selected initiative’s fleet",
+                move |window, cx| {
+                    subspace_web_board::create_fleet_site(
+                        service,
+                        crate::cli_proxy::management,
+                        window,
+                        cx,
+                    )
+                },
+            )
+        })
 }
 
 #[cfg(test)]

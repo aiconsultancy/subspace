@@ -28,6 +28,7 @@ pub struct IssueChoice {
     id: String,
     name: String,
     human: bool,
+    username: Option<String>,
 }
 impl IssueChoice {
     pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
@@ -35,6 +36,7 @@ impl IssueChoice {
             id: id.into(),
             name: name.into(),
             human: false,
+            username: None,
         }
     }
     pub fn id(&self) -> &str {
@@ -47,6 +49,10 @@ impl IssueChoice {
     /// The member ID if this choice names a human.
     pub fn human_id(&self) -> Option<&str> {
         self.human.then_some(self.id.as_str())
+    }
+    /// The account name published by Subspace API, when available.
+    pub fn username(&self) -> Option<&str> {
+        self.username.as_deref()
     }
 }
 impl std::fmt::Debug for IssueChoice {
@@ -61,6 +67,7 @@ struct User {
     id: String,
     display_name: String,
     kind: String,
+    username: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,6 +110,7 @@ impl Client {
                             },
                         );
                         choice.human = human;
+                        choice.username = p.username;
                         choice
                     })
                     .collect())

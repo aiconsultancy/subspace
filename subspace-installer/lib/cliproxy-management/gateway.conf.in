@@ -1,0 +1,83 @@
+# Include in the fleet's dedicated HTTPS CLIProxyAPI virtual host.
+location = /subspace-management/session-check {
+    internal;
+    proxy_pass @API@/api/v1/fleets/@FLEET@/management-session/check;
+    proxy_method GET;
+    proxy_pass_request_body off;
+    proxy_pass_request_headers off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Authorization "Bearer $cookie_subspace_management_session";
+    proxy_ssl_server_name on;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate @CA@;
+}
+
+location = /paired-management.html {
+    auth_request /subspace-management/session-check;
+    error_page 401 403 = @subspace_management_sign_in;
+    proxy_set_header Authorization "";
+    proxy_set_header Cookie "";
+    proxy_set_header Accept-Encoding "";
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_pass http://127.0.0.1:@PORT@/management.html;
+    sub_filter '<head>' '<head><script src="/subspace-management/bootstrap.js" defer></script>';
+    sub_filter_once on;
+    add_header Cache-Control "private, no-store" always;
+}
+
+location = /subspace-management/bootstrap.js {
+    alias @SCRIPT@;
+    default_type application/javascript;
+    add_header Cache-Control "private, no-store" always;
+}
+
+location = /subspace-management/sign-in-required {
+    return 401;
+}
+
+location @subspace_management_sign_in {
+    absolute_redirect off;
+    return 302 /subspace-management/sign-in-required;
+}
+
+location ~ ^/(v0|v8)/management(?:/|$) {
+    error_page 418 = @subspace_paired_management;
+    if ($http_authorization = "Bearer subspace-managed-session") { return 418; }
+    proxy_set_header Cookie "";
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_buffering off;
+    proxy_read_timeout 65s;
+    proxy_pass http://127.0.0.1:@PORT@;
+}
+
+location @subspace_paired_management {
+    # Cross-origin callers cannot make changes with a same-site cookie.
+    if ($http_origin != "@PANEL@") { set $subspace_foreign_origin 1; }
+    if ($request_method ~ ^(GET|HEAD)$) { set $subspace_foreign_origin 0; }
+    if ($subspace_foreign_origin = 1) { return 403; }
+    auth_request /subspace-management/session-check;
+    proxy_set_header Authorization "Bearer @KEY@";
+    proxy_set_header X-Management-Key "";
+    proxy_set_header Cookie "";
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_hide_header Set-Cookie;
+    proxy_pass http://127.0.0.1:@PORT@;
+    proxy_buffering off;
+    proxy_read_timeout 65s;
+    add_header Cache-Control "private, no-store" always;
+}

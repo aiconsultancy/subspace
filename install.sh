@@ -18,6 +18,7 @@
 #   headscale     configure a dedicated Ubuntu VM as a Headscale coordinator
 #   headscale-router  connect a private host as a Headscale fleet router
 #   headscale-qr  show a QR code for the Headscale coordinator URL
+#   cliproxy-management  prepare the paired-administrator CLIProxyAPI gateway
 #   tunnel        forward the fleet's ports to 127.0.0.1 here (--background to detach)
 #   providers     show the model provider accounts; `providers login P` signs
 #                 one in (codex-device, codex, claude, ...). Agents need one.
@@ -160,6 +161,9 @@ case ${1:-} in
     headscale-qr)
         shift
         exec bash "$root/subspace-installer/lib/headscale-qr.sh" "$@" ;;
+    cliproxy-management)
+        shift
+        exec python3 "$root/subspace-installer/lib/cliproxy-management/install.py" "$@" ;;
     install|irc-server|tunnel|providers|skills|desktop|ssh|status|audit|stop|start|destroy) command=$1; shift ;;
 esac
 while [ $# -gt 0 ]; do

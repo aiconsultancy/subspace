@@ -21,6 +21,7 @@ mod live;
 mod media;
 mod nett;
 mod paging;
+mod pairing;
 mod privacy;
 mod projects;
 pub(crate) mod pull_requests;

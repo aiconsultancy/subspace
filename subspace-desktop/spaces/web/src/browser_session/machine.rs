@@ -85,15 +85,15 @@ pub(crate) enum Waiting {
 }
 
 pub(crate) struct Session {
-    scope: SessionScope,
+    pub(super) scope: SessionScope,
     /// Where a new view starts and Go to the start page goes: the scope's
     /// home, or the product's start under it.
-    start: String,
+    pub(super) start: String,
     /// The message when the session ends at the site or expires.
     ended: String,
     /// The account the session belongs to.
     generation: Option<u64>,
-    attempts: u64,
+    pub(super) attempts: u64,
     phase: Phase,
     /// The page the view showed when the start last moved, until the
     /// session next goes live or ends. The site may have sent the move's
@@ -116,14 +116,6 @@ impl Session {
             phase: Phase::SignedOut,
             left: None,
         }
-    }
-
-    pub(crate) fn scope(&self) -> &SessionScope {
-        &self.scope
-    }
-
-    pub(crate) fn start(&self) -> &str {
-        &self.start
     }
 
     /// Runs `transition` at `now`, with the view at `here`.

@@ -80,6 +80,9 @@ impl WebBoard {
     /// The board's own address, when it is a web page: what Open in
     /// browser opens for a session, whose pages work only in the view.
     pub(crate) fn board_page(&self) -> Option<String> {
+        if self.fleet_site.is_some() && matches!(&self.source, PageSource::Session(_)) {
+            return None;
+        }
         match &self.config.source {
             WebBoardSource::Url(url) => crate::policy::browser_url(url),
             WebBoardSource::Folder(_) => None,
@@ -157,7 +160,7 @@ impl WebBoard {
             return;
         };
         session.staged = None;
-        let (scope, window) = (session.machine.scope().clone(), session.window);
+        let (scope, window) = (session.machine.scope.clone(), session.window);
         cx.spawn(async move |board, cx| {
             let opened = window.update(cx, |_, window, cx| {
                 board.update(cx, |board, cx| {
@@ -192,8 +195,15 @@ impl WebBoard {
     }
 
     fn view_failed(&mut self, attempt: u64, error: &str, cx: &mut Context<Self>) {
-        log(&self.config.id, "The session's view could not open.");
-        self.state.notice = Some(error.to_owned());
+        let Some(_) = self
+            .source
+            .session()
+            .filter(|session| session.machine.opening(attempt))
+        else {
+            return;
+        };
+        self.apply(Effect::Log("The session's view could not open."), cx);
+        self.apply(Effect::Notice(error.to_owned()), cx);
         Self::await_store(attempt, async { false }, cx);
     }
 

@@ -19,8 +19,13 @@ impl Page {
         window: &mut Window,
         cx: &mut Context<T>,
     ) -> Result<Self, String> {
+        let builder = super::operator_proxy::configure(
+            wry::WebViewBuilder::new().with_incognito(true),
+            scope.home(),
+            None,
+        )?;
         let view = View {
-            builder: wry::WebViewBuilder::new().with_incognito(true),
+            builder,
             url: "about:blank",
             admit: Box::new(view_rule(scope.clone())),
             app: None,

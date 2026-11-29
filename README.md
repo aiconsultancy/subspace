@@ -299,8 +299,10 @@ credential files that the installer provisions instead.
 - **Session browsing.** AgentsView lets you browse and search agent sessions.
   [AgentsView](https://github.com/kenn-io/agentsview)
 - **Model access.** The standard fleet installer configures CLIProxyAPI to
-  connect agents to their model providers.
-  [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
+  connect agents to their model providers. Fleet administrators can open
+  the private management panel with their paired Desktop device.
+  [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) ·
+  [Paired management setup](docs/headscale.md#cliproxyapi-management)
 
 ## Screenshots
 

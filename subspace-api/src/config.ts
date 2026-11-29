@@ -178,6 +178,41 @@ function secretSetting(env: NodeJS.ProcessEnv, name: string, minimumBytes: numbe
   return secret;
 }
 
+function managedHeadscale(env: NodeJS.ProcessEnv, pairing: boolean) {
+  const raw = env.HEADSCALE_COORDINATOR_URL?.trim();
+  const secret = secretSetting(env, "HEADSCALE_API_KEY", 24);
+  const user = env.HEADSCALE_WORKSTATION_USER?.trim();
+  const operatorUser = env.HEADSCALE_OPERATOR_USER?.trim();
+  const organisationId = env.HEADSCALE_ORGANISATION_ID?.trim();
+  if (!raw && !secret && !user && !operatorUser && !organisationId) return null;
+  const url = raw && URL.canParse(raw) ? new URL(raw) : null;
+  if (
+    !pairing ||
+    !url ||
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== "/" ||
+    !secret ||
+    !user ||
+    !organisationId ||
+    !isUuid(organisationId)
+  ) {
+    throw new Error(
+      "Managed Headscale needs pairing, the HTTPS coordinator origin, an API key, a workstation user and an organisation UUID.",
+    );
+  }
+  return {
+    url: url.origin,
+    key: Redacted.make(secret),
+    user,
+    operatorUser: operatorUser || undefined,
+    organisationId: organisationId.toLowerCase(),
+  };
+}
+
 /** An IRC server's host in canonical form: ASCII lower case, without IPv6 brackets. */
 export const canonicalHost = (host: string) =>
   canonicalName(host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host);
@@ -405,6 +440,18 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
   if (providers.has("pairing")) checkPairingAudience(env, deviceAudience);
   const agent = agentListener(env, providers, hostname, port);
   const adminRole = entraAdminRole(env, providers);
+  const managementSecret = secretSetting(env, "FLEET_MANAGEMENT_SESSION_SECRET", 32);
+  const managementFleets = (env.FLEET_MANAGEMENT_FLEETS ?? "")
+    .split(",")
+    .map((id) => id.trim().toLowerCase())
+    .filter(Boolean);
+  if (
+    managementFleets.some((id) => !isUuid(id)) ||
+    Boolean(managementSecret) !== managementFleets.length > 0 ||
+    (managementSecret && !providers.has("pairing"))
+  ) {
+    throw new Error("Fleet management needs pairing, a session secret and a list of fleet UUIDs.");
+  }
   const ircPort = Number(env.DEV_IRC_PORT ?? "6667");
   if (!Number.isInteger(ircPort) || ircPort < 1 || ircPort > 65535) {
     throw new Error("DEV_IRC_PORT must be a valid TCP port");
@@ -430,6 +477,14 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     autoRegister: autoRegister(env, providers),
     reservedUsernames: reservedUsernames(env),
     irc: ircSignIn(env, providers),
+    headscale: managedHeadscale(env, providers.has("pairing")),
+    fleetManagement: managementSecret
+      ? {
+          secret: Redacted.make(managementSecret),
+          fleets: new Set(managementFleets),
+          entraAdminRole: adminRole,
+        }
+      : null,
     dev: providers.has("dev")
       ? {
           keyPath: env.DEV_KEY_PATH ?? ".data/dev-signing-key",
