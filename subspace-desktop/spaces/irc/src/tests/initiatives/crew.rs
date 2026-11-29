@@ -136,7 +136,10 @@ fn crew_detail_explains_the_missing_token_even_without_a_roster(cx: &mut TestApp
 #[gpui_kit::test]
 fn an_expanded_roster_opens_the_thirtieth_member(cx: &mut TestAppContext) {
     const LAST: &str = "irc-inspector-crew:member-30";
-    let (_, hub, cx) = ship(cx);
+    let (board, hub, cx) = ship(cx);
+    install_fleet_api(cx);
+    board.update(cx, crate::live::watch::sync);
+    settle(cx);
     let mut snapshot = crate::live::tests::snapshot();
     let members = &mut snapshot.ships.get_mut("aurora-lyra").unwrap().crew_members;
     *members = (1..=30)
@@ -148,7 +151,6 @@ fn an_expanded_roster_opens_the_thirtieth_member(cx: &mut TestAppContext) {
         })
         .collect();
     set_snapshot(&hub, live(), &snapshot, cx);
-    install_fleet_api(cx);
     expand_and_scroll_roster(cx, LAST);
     cx.update(|window, cx| {
         assert_eq!(

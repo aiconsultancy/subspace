@@ -20,6 +20,11 @@ pub(super) fn close(board: &mut Irc, window: &mut Window, cx: &mut Context<Irc>)
     focus.returned = row.map(str::to_owned);
     if row.is_some() {
         focus.row.focus(window, cx);
+        // The roster remounts on the next draw. Reveal uses the previous
+        // draw's focus tree, so request a follow-up frame for the new row.
+        window.on_next_frame(|window, _| {
+            window.on_next_frame(|window, _| window.refresh());
+        });
     } else {
         focus.ship_tab.focus(window, cx);
     }
