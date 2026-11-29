@@ -96,9 +96,10 @@ it. The repository's pull request template
 - [ ] Complete the [thermo-nuclear review](../../AGENTS.md#required-thermo-nuclear-review)
   and record the outcome and final head in the PR. For a documentation-only
   diff, leave the review box unticked and mark the outcome N/A.
-- [ ] Before merging, independent reviews from Claude Opus 5.5 (high) and
-  GPT-6.2 Sol (high) clear the final head. Record each review and its method
-  under **Reviews**. Read-only subagents and restricted CLI reviewers count.
+- [ ] Before merging, independent reviews from Claude Opus 5.5 and
+  GPT-6.2 Sol clear the final head at medium effort or higher. Record each
+  review's method and actual effort under **Reviews**. Read-only subagents
+  and restricted CLI reviewers count.
   See [Pull request review clearance](../../AGENTS.md#pull-request-review-clearance)
   for the requirements and exceptions.
 - [ ] The screenshots are compared with the shell anatomy image and the

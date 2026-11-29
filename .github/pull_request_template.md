@@ -17,8 +17,8 @@ See [Ways of working](https://github.com/aiconsultancy/subspace/blob/main/subspa
 - [ ] Breaking changes (settings, config keys, CLI commands, MCP tools, stored state) are marked with `!` and a `BREAKING CHANGE:` footer
 - [ ] Dependency changes: `mise run audit` passes
 - [ ] No version, changelog entry or release tag changed by hand: Release Please's pull requests do that
-- [ ] **Before merging: Claude Opus 5.5 (high) review clear** for the final head, recorded under **Reviews**. See [Pull request review clearance](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-review-clearance) for exceptions
-- [ ] **Before merging: GPT-6.2 Sol (high) review clear** for the final head, recorded under **Reviews**
+- [ ] **Before merging: Claude Opus 5.5 review clear** at medium effort or higher for the final head, recorded under **Reviews**. See [Pull request review clearance](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-review-clearance) for exceptions
+- [ ] **Before merging: GPT-6.2 Sol review clear** at medium effort or higher for the final head, recorded under **Reviews**
 - [ ] If this adds or changes a board: [board checklist](https://github.com/aiconsultancy/subspace/blob/main/subspace-framework/docs/board-checklist.md) is completed in the change record, with each item implemented or "not applicable because …"
 
 ## Thermo-nuclear review
@@ -39,12 +39,13 @@ the checkbox and update the evidence after reviewing the new diff.
 ## Reviews
 
 Both independent reviews must clear the final head before merging. Read-only
-subagents and restricted CLI reviewers count. Record the method actually used.
+subagents and restricted CLI reviewers count. Record the method and effort
+actually used.
 
-| Reviewer | Method | Target and merge base | Reviewed range and final head | Verdict | Findings and resolution |
-| --- | --- | --- | --- | --- | --- |
-| Claude Opus 5.5 (high) | | | | | |
-| GPT-6.2 Sol (high) | | | | | |
+| Reviewer | Effort | Method | Target and merge base | Reviewed range and final head | Verdict | Findings and resolution |
+| --- | --- | --- | --- | --- | --- | --- |
+| Claude Opus 5.5 | | | | | | |
+| GPT-6.2 Sol | | | | | | |
 
 ## Screenshots
 
