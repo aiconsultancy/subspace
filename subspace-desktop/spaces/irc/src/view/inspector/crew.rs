@@ -9,7 +9,7 @@ mod state;
 use gpui_kit::component::v_flex;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, IntoElement as _,
-    ParentElement as _, Styled as _, Subscription, Task, Window,
+    ParentElement as _, ScrollHandle, Styled as _, Subscription, Task, Window,
 };
 use subspace_client_fleet::{FleetApi, FleetState};
 use subspace_framework::dashboard::action::{Intent, action_button};
@@ -49,6 +49,7 @@ pub(crate) struct Selection {
     member: String,
     state: DetailState,
     pages: detail::TaskPages,
+    pub(super) scroll: ScrollHandle,
     back: FocusHandle,
     client_state: Option<FleetState>,
     live: bool,
@@ -81,6 +82,7 @@ pub(super) fn open(
         member: member.clone(),
         state,
         pages: detail::TaskPages::default(),
+        scroll: ScrollHandle::new(),
         back,
         client_state: None,
         live,
@@ -139,6 +141,7 @@ pub(crate) fn visible(board: &Irc, cx: &gpui_kit::App) -> bool {
         return false;
     };
     board.active
+        && !board.comms.active
         && board.dock.members_open()
         && board.inspector_tab == super::InspectorTab::Subject
         && super::front(board, cx).is_some_and(|front| {
@@ -258,15 +261,6 @@ impl Selection {
     }
 }
 
-pub(super) fn visible_members(ship: &ShipLive, show_all: bool) -> &[crate::live::CrewLine] {
-    let count = if show_all {
-        ship.members.len()
-    } else {
-        ship.members.len().min(crate::live::ship::MAX_CREW)
-    };
-    &ship.members[..count]
-}
-
 pub(super) fn body(
     board: &Irc,
     fleet: Option<&str>,
@@ -274,9 +268,7 @@ pub(super) fn body(
     ship: Option<&ShipLive>,
     cx: &mut Context<Irc>,
 ) -> Option<AnyElement> {
-    let selection = board.inspector_crew.as_ref().filter(|selection| {
-        fleet == Some(&selection.fleet) && selection.ship.eq_ignore_ascii_case(captain)
-    })?;
+    let selection = selected_on_ship(board, fleet, captain)?;
     let (member, note, previews) = selection
         .state
         .shown(ship.is_some_and(|ship| ship.unavailable.is_none()));
@@ -291,7 +283,9 @@ pub(super) fn body(
     .on_click(cx.listener(|board, _, window, cx| close(board, window, cx)));
     let connection = selection.connection_note(member.is_some(), cx);
     let note = note.map(|note| feedback::empty_line(&tokens, "irc-crew-note", note));
-    let retry = (member.is_some() && selection.state.can_retry()).then(|| {
+    let retry = ((member.is_some() || selection.state.roster.is_omitted())
+        && selection.state.can_retry())
+    .then(|| {
         action_button("irc-crew-retry", Intent::Quiet, None, "Try again")
             .on_click(cx.listener(|board, _, _, cx| self::retry(board, cx)))
     });
@@ -321,9 +315,20 @@ pub(super) fn body(
     )
 }
 
+pub(super) fn selected_on_ship<'a>(
+    board: &'a Irc,
+    fleet: Option<&str>,
+    captain: &str,
+) -> Option<&'a Selection> {
+    board.inspector_crew.as_ref().filter(|selection| {
+        fleet == Some(&selection.fleet) && selection.ship.eq_ignore_ascii_case(captain)
+    })
+}
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::fixture::{
-    finish_crew_read_for_test, seed_roster_for_test, update_roster_for_test,
+    crew_read_visible_for_test, finish_crew_read_for_test, seed_roster_for_test,
+    update_roster_for_test,
 };

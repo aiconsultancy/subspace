@@ -64,7 +64,8 @@ impl DetailState {
         if !connection_changed && self.roster == roster {
             return false;
         }
-        let member_changed = connection_changed || !self.roster.same_member(&roster);
+        let member_changed =
+            connection_changed || (!roster.is_omitted() && !self.roster.same_member(&roster));
         // The old request cannot answer for a new assignment. A held reply
         // can already contain it, so reconcile that reply against the feed.
         let admission_changed = member_changed || !self.roster.same_assignment(&roster);
@@ -86,7 +87,7 @@ impl DetailState {
         if admission_changed {
             self.generation = self.generation.wrapping_add(1);
         }
-        if self.roster.member_returned(roster) {
+        if roster.is_omitted() || self.roster.member_returned(roster) {
             self.probe();
         } else if admission_changed {
             self.rearm();
@@ -165,10 +166,14 @@ impl DetailState {
     }
 
     pub fn begin(&mut self) -> Option<CrewRead> {
-        let member = self.roster.member()?;
         if !self.visible || self.flight.is_some() || !self.pending || self.wait.is_some() {
             return None;
         }
+        let member = match self.roster.member() {
+            Some(member) => member.clone(),
+            None if self.roster.is_omitted() => CrewMember::default(),
+            None => return None,
+        };
         self.pending = false;
         self.generation = self.generation.wrapping_add(1);
         let read = CrewRead {
@@ -176,7 +181,7 @@ impl DetailState {
             contexts: member.contexts.len(),
             partial: self.roster.is_partial(),
         };
-        self.flight = Some((read, Box::new(member.clone())));
+        self.flight = Some((read, Box::new(member)));
         Some(read)
     }
 
@@ -221,7 +226,8 @@ impl DetailState {
                     self.detail = None;
                 }
                 self.error = Some(error);
-                self.wait = ReadWait::after(error, self.retries, self.roster.member().is_some());
+                let can_read = self.roster.member().is_some() || self.roster.is_omitted();
+                self.wait = ReadWait::after(error, self.retries, can_read);
             }
         }
     }
@@ -229,6 +235,11 @@ impl DetailState {
     #[cfg(test)]
     pub fn finish(&mut self, read: CrewRead, result: Result<CrewMember, Error>) {
         self.finish_with_limit(read, result, crew_detail_json_limit(read.contexts));
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_visible(&self) -> bool {
+        self.visible
     }
 
     #[cfg(test)]
@@ -264,13 +275,20 @@ impl DetailState {
                             TaskPreviews::from_roster(member),
                         )
                     },
-                    |detail| detail.shown(member),
+                    |detail| detail.shown(member, roster.is_partial()),
                 );
                 (Some(shown), self.note(), previews)
             }
             Roster::Gone => (
                 None,
                 Some("This member is no longer on the ship's roster."),
+                TaskPreviews::default(),
+            ),
+            Roster::Omitted => (
+                self.detail
+                    .as_ref()
+                    .map(|detail| Cow::Borrowed(&detail.fetched.member)),
+                Some("The ship's partial roster does not list this crew member."),
                 TaskPreviews::default(),
             ),
             Roster::Unavailable => (
@@ -333,7 +351,11 @@ struct HeldDetail {
 }
 
 impl HeldDetail {
-    fn shown<'a>(&'a self, latest: &'a CrewMember) -> (Cow<'a, CrewMember>, TaskPreviews<'a>) {
+    fn shown<'a>(
+        &'a self,
+        latest: &'a CrewMember,
+        partial: bool,
+    ) -> (Cow<'a, CrewMember>, TaskPreviews<'a>) {
         let mut shown = Cow::Borrowed(&self.fetched.member);
         let mut previews = TaskPreviews::default();
         if self.roster.activity != latest.activity {
@@ -355,11 +377,11 @@ impl HeldDetail {
                     next.project.as_deref(),
                     overlay_facts(&mut shown, previous, next),
                 ),
-                (Some(_), None) => shown
+                (Some(_), None) if !partial => shown
                     .to_mut()
                     .contexts
                     .retain(|ctx| ctx.project.as_deref() != key),
-                (None, None) => (),
+                (_, None) => (),
             }
         }
         (shown, previews)

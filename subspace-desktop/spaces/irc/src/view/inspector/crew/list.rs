@@ -16,6 +16,15 @@ use crate::{
 use super::super::ship::work;
 use super::CrewFocus;
 
+pub(in super::super) fn visible_members(ship: &ShipLive, show_all: bool) -> &[CrewLine] {
+    let count = if show_all {
+        ship.members.len()
+    } else {
+        ship.members.len().min(crate::live::ship::MAX_CREW)
+    };
+    &ship.members[..count]
+}
+
 /// One crew member: their dot, name, work and how long.
 pub(in super::super) fn row(
     focus: &CrewFocus,

@@ -5,7 +5,7 @@ use subspace_client_fleet::FleetApi;
 
 use crate::{Irc, live::CrewLine};
 
-use super::{Roster, Selection, visible_members};
+use super::{Roster, Selection, list::visible_members};
 
 pub(super) fn close(board: &mut Irc, window: &mut Window, cx: &mut Context<Irc>) {
     let Some(selection) = board.inspector_crew.take() else {

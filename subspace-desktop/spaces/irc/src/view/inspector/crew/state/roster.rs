@@ -9,6 +9,8 @@ pub(in super::super) enum Roster {
     Present(Box<CrewMember>),
     /// Present, but the ship feed may not include every project context.
     Partial(Box<CrewMember>),
+    /// A partial roster does not establish that the selected crew member left.
+    Omitted,
     Gone,
     Unavailable,
 }
@@ -19,7 +21,11 @@ impl Roster {
     }
 
     pub(super) fn is_partial(&self) -> bool {
-        matches!(self, Self::Partial(_))
+        matches!(self, Self::Partial(_) | Self::Omitted)
+    }
+
+    pub(in super::super) fn is_omitted(&self) -> bool {
+        matches!(self, Self::Omitted)
     }
 
     pub(super) fn member(&self) -> Option<&CrewMember> {
@@ -35,17 +41,16 @@ impl Roster {
             return Self::Unavailable;
         };
         let partial = detail.ship.crew.is_some_and(|crew| crew.partial);
-        detail
+        let entry = detail
             .crew_members
             .into_iter()
-            .find(|entry| entry.id == member)
-            .map_or(Self::Gone, |member| {
-                if partial {
-                    Self::Partial(Box::new(member))
-                } else {
-                    Self::Present(Box::new(member))
-                }
-            })
+            .find(|entry| entry.id == member);
+        match (entry, partial) {
+            (Some(member), false) => Self::Present(Box::new(member)),
+            (Some(member), true) => Self::Partial(Box::new(member)),
+            (None, false) => Self::Gone,
+            (None, true) => Self::Omitted,
+        }
     }
 
     pub(in super::super) fn member_returned(&self, next: &Self) -> bool {

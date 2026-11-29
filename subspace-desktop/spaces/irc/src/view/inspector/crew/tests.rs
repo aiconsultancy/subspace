@@ -32,6 +32,37 @@ fn assert_progress(state: &DetailState, progress: &str) {
 }
 
 #[test]
+fn a_partial_roster_can_omit_the_selected_member_without_ending_its_detail() {
+    let mut state = DetailState::new(roster("first", "Preview", 1), 0);
+    let read = state.begin().unwrap();
+    state.finish(read, Ok(member("first", "Full detail", 1)));
+    let limited = serde_json::from_value(json!({
+        "available": true, "crew": {"partial": true}, "crewMembers": []
+    }))
+    .unwrap();
+    assert!(state.update(Roster::find(Some(limited), "wren"), 0));
+    assert_progress(&state, "Full detail");
+    let read = state
+        .begin()
+        .expect("verify a member omitted from the roster");
+    assert!(read.partial);
+    state.finish(read, Ok(member("first", "Updated detail", 2)));
+    assert_progress(&state, "Updated detail");
+}
+
+#[test]
+fn a_partial_roster_does_not_remove_an_omitted_project() {
+    let initial = member("first", "Preview", 1);
+    let mut state = DetailState::new(Roster::Partial(Box::new(initial.clone())), 0);
+    let read = state.begin().unwrap();
+    state.finish(read, Ok(initial.clone()));
+    let mut bounded = initial;
+    bounded.contexts.clear();
+    assert!(state.update(Roster::Partial(Box::new(bounded)), 0));
+    assert_progress(&state, "Preview");
+}
+
+#[test]
 fn changes_during_the_first_read_coalesce_and_only_the_latest_result_is_used() {
     let mut state = DetailState::new(roster("first", "Starting…", 1), 0);
     let first = state.begin().unwrap();

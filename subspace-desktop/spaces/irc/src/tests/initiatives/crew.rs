@@ -94,18 +94,17 @@ fn thread_tab_pauses_refresh_until_the_ship_tab_returns(cx: &mut TestAppContext)
         window.render_frame(cx);
         window.click(ROW, cx);
     });
-    board.read_with(cx, |board, cx| {
-        assert!(view::inspector::crew::visible(board, cx))
+    use view::inspector::crew::crew_read_visible_for_test;
+    board.read_with(cx, |board, _| {
+        assert!(crew_read_visible_for_test(board));
     });
-    cx.update(|window, cx| window.click(THREAD, cx));
-    set_fleet(&hub, live(), cx);
-    board.read_with(cx, |board, cx| {
-        assert!(board.inspector_crew.is_some());
-        assert!(!view::inspector::crew::visible(board, cx));
+    board.update_in(cx, |board, window, cx| {
+        crate::thread::open(board, &channel("#aurora-lyra"), "root".into(), window, cx);
+        assert!(!crew_read_visible_for_test(board));
     });
     cx.update(|window, cx| window.click(SHIP, cx));
-    board.read_with(cx, |board, cx| {
-        assert!(view::inspector::crew::visible(board, cx))
+    board.read_with(cx, |board, _| {
+        assert!(crew_read_visible_for_test(board));
     });
 }
 
@@ -179,8 +178,12 @@ fn an_expanded_roster_opens_the_thirtieth_member(cx: &mut TestAppContext) {
             window.find(LAST).label(),
             Some("Open crew member Member 30")
         );
+        let position = window.find(LAST).bounds();
         window.click(LAST, cx);
         assert!(window.find(BACK).visible());
+        window.click(BACK, cx);
+        assert_eq!(window.find(LAST).bounds(), position);
+        assert_eq!(window.find(LAST).focused(), Some(true));
     });
 }
 

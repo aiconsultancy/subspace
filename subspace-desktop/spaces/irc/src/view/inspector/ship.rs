@@ -218,7 +218,7 @@ fn crew_section(
             .into_any_element();
     }
     let fleet = fleet.filter(|_| FleetApi::current(cx).is_some());
-    let members = crew::visible_members(ship, focus.show_all);
+    let members = crew::list::visible_members(ship, focus.show_all);
     let toggle = (ship.members.len() > crate::live::ship::MAX_CREW).then(|| {
         let label = if focus.show_all {
             "Show fewer members".to_owned()

@@ -31,14 +31,7 @@ pub(super) fn overlay_facts(
     let start = old.and_then(|old| old.current.as_ref());
     let feed = new.current.as_ref();
     let change = TaskChange::between(fetched, start, feed);
-    // If admission omitted this project, compare the new observation to held detail.
-    let git_changed = old.map_or_else(
-        || held.is_some_and(|held| newer_checkout(held, new)),
-        |old| git_changed(&old.git, &new.git),
-    );
-    let pr_changed = old.is_some_and(|old| {
-        old.pull_request != new.pull_request || old.pull_request_known != new.pull_request_known
-    });
+    let (git_changed, pr_changed) = checkout_deltas(held, old, new);
     let flags_changed =
         old.is_some_and(|old| old.activity != new.activity || old.provisioned != new.provisioned);
     if (old.is_some() || index.is_some())
@@ -125,11 +118,24 @@ fn git_changed(old: &Option<Git>, new: &Option<Git>) -> bool {
     }
 }
 
-fn newer_checkout(held: &CrewContext, feed: &CrewContext) -> bool {
-    let held = held.git.as_ref();
-    let feed = feed.git.as_ref();
-    matches!(held.zip(feed), Some((held, feed)) if feed.checked_at > held.checked_at)
-        && !same_checkout(held, feed)
+fn checkout_deltas(
+    held: Option<&CrewContext>,
+    admission: Option<&CrewContext>,
+    feed: &CrewContext,
+) -> (bool, bool) {
+    let order = held
+        .and_then(|held| held.git.as_ref().zip(feed.git.as_ref()))
+        .map(|(held, feed)| feed.checked_at.cmp(&held.checked_at));
+    if order == Some(Ordering::Less) {
+        return (false, false);
+    }
+    let moved = order == Some(Ordering::Greater)
+        && held.is_some_and(|held| !same_checkout(held.git.as_ref(), feed.git.as_ref()));
+    let git = moved || admission.is_some_and(|old| git_changed(&old.git, &feed.git));
+    let pull_request = admission.is_some_and(|old| {
+        old.pull_request != feed.pull_request || old.pull_request_known != feed.pull_request_known
+    });
+    (git, pull_request)
 }
 
 fn overlay_checkout(

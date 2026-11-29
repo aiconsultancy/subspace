@@ -76,6 +76,29 @@ fn maps_pr(number: u64) -> PullRequest {
 }
 
 #[test]
+fn a_newer_checkout_can_return_to_the_branch_seen_at_admission() {
+    let (mut admission, mut state) = admitted_chart("Starting");
+    let read = state.begin().unwrap();
+    let mut fetched = admission.clone();
+    let git = fetched.contexts[0].git.as_mut().unwrap();
+    git.branch = Some("harbour".into());
+    git.checked_at = 3;
+    fetched.contexts[0].pull_request = Some(maps_pr(42));
+    state.finish(read, Ok(fetched.clone()));
+
+    let mut intermediate = admission.clone();
+    let git = intermediate.contexts[0].git.as_mut().unwrap();
+    git.branch = Some("soundings".into());
+    git.checked_at = 2;
+    assert!(state.update(Roster::Present(Box::new(intermediate)), 0));
+    assert_eq!(state.shown(true).0.unwrap().contexts, fetched.contexts);
+
+    admission.contexts[0].git.as_mut().unwrap().checked_at = 4;
+    assert!(state.update(Roster::Present(Box::new(admission.clone())), 0));
+    assert_eq!(state.shown(true).0.unwrap().contexts, admission.contexts);
+}
+
+#[test]
 fn pull_requests_with_the_same_number_in_different_repositories_do_not_mix() {
     let mut roster = member("first", "Checking…", 1);
     roster.contexts[0].pull_request = Some(
@@ -133,9 +156,7 @@ fn a_new_base_keeps_the_counts_and_error_from_that_observation() {
 
 #[test]
 fn a_checkout_change_discards_the_full_detail_pull_request_and_lookup() {
-    let mut roster = member("first", "Checking…", 1);
-    roster.contexts[0].git.as_mut().unwrap().branch = Some("chart".into());
-    let mut state = DetailState::new(Roster::Present(Box::new(roster.clone())), 0);
+    let (mut roster, mut state) = admitted_chart("Checking…");
     let read = state.begin().unwrap();
     let mut full = roster.clone();
     full.contexts[0].pull_request = Some(
@@ -151,6 +172,13 @@ fn a_checkout_change_discards_the_full_detail_pull_request_and_lookup() {
     let shown = state.shown(true).0.unwrap();
     assert!(shown.contexts[0].pull_request.is_none());
     assert!(!shown.contexts[0].pull_request_known);
+}
+
+fn admitted_chart(progress: &str) -> (CrewMember, DetailState) {
+    let mut roster = member("first", progress, 1);
+    roster.contexts[0].git.as_mut().unwrap().branch = Some("chart".into());
+    let state = DetailState::new(Roster::Present(Box::new(roster.clone())), 0);
+    (roster, state)
 }
 
 #[test]

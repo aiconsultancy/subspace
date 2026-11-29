@@ -9,7 +9,8 @@ crew member is doing across projects without leaving the conversation.
 
 Select a crew member in the Ship tab. The inspector shows their state,
 model and current task, and each project's Git state and pull request.
-**Back to Ship** returns to the crew list. **Open PR** uses the existing
+**Back to Ship** restores the crew list's scroll position and focuses the crew
+row. **Open PR** uses the existing
 pull request navigation. Branch diffs and activity are separate work.
 The roster initially shows up to 24 members. **Show all N members** expands
 only the rows Stargate sent, in the same scrolling inspector. The Ship tab
@@ -35,17 +36,19 @@ fetched text and queues one reread; replaying that preview does not poll.
 A task assignment change invalidates an older in-flight response, not
 detail already held for the same crew member. If the roster catches up to
 the fetched task and revision in the same project, the confirmed text
-survives even a failed reread. When the roster reveals a project omitted at
-read admission, a newer observation of a different checkout brings its own
-pull request state, including a known absence. This does not change which
-task revision supplies the text. Removal, an unavailable roster or a change
+survives even a failed reread. A strictly newer observation of a different
+checkout brings its own pull request state, including a known absence. An
+older observation keeps the held checkout and pull request together. This
+does not change which task revision supplies the text. A partial roster keeps
+held details for omitted projects and verifies an omitted member through
+the member detail route. Confirmed removal, an unavailable roster or a change
 of member identity or fleet connection discards the held detail. Directory
 changes also drop the old request and allow a new one without waiting for
 it. A transient failure offers **Try again**
 and up to five automatic retries, with delays of one to 16 seconds or
 the gateway's longer requested wait (up to 30 seconds). Reloading Channels
-or reconnecting to the fleet also rearms the read. Hidden crew views do
-not start reads; showing a retained view rearms the read and ignores any
+or reconnecting to the fleet also rearms the read. Opening a thread or Comms
+pauses detail reads. Showing a retained view rearms the read and ignores any
 older response. A 404 falls back to the roster without polling or offering
 **Try again**. Its cut markers remain, and its notes identify roster text
 without promising that full detail will load. Showing the detail again,

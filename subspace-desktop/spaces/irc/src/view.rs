@@ -143,7 +143,6 @@ pub(crate) fn sync(board: &mut Irc, cx: &mut Context<Irc>) {
     crate::live::watch::sync(board, cx);
     crate::thread::refresh(board, cx);
     inspector::sync_ship(board, cx);
-    inspector::crew::visibility_changed(board, cx);
     inspector::want_in_play(board, cx);
     cx.notify();
 }
@@ -159,6 +158,7 @@ fn close_join_while_closed(board: &mut Irc, cx: &mut Context<Irc>) {
 /// the user is reading, so it reads as it arrives, and which conversations
 /// are on screen, which raise no notification.
 pub(crate) fn publish_visible(board: &mut Irc, cx: &mut Context<Irc>) {
+    inspector::crew::visibility_changed(board, cx);
     let front = board.active && board.window_active && !board.comms.active;
     let visible = front.then(|| board.dock.focused.clone()).flatten();
     let shown = if front {
