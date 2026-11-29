@@ -680,6 +680,7 @@ export function routes(
 ) {
   const { dbLayer, github, resources } = shared;
   const verify = jwtVerifiers(options, devKey, fetchRemote);
+  const workosSignInDisabled = options.providers.has("workos") && !options.workos;
   const keyTokens: KeyTokenPolicy = {
     agentAudience: options.agentTokenAudience,
     deviceAudience: options.deviceTokenAudience,
@@ -771,6 +772,7 @@ export function routes(
       pairingHandlers({
         audience: options.deviceTokenAudience,
         providers: options.providers,
+        workosSignInDisabled,
         entraAdminRole: options.entra?.adminRole ?? null,
       }),
     ),
@@ -781,6 +783,7 @@ export function routes(
       inviteHandlers({
         audience: options.deviceTokenAudience,
         reservedUsernames: options.reservedUsernames,
+        workosSignInDisabled,
         entraAdminRole: options.entra?.adminRole ?? null,
       }),
     ),

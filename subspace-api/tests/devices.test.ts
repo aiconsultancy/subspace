@@ -170,6 +170,64 @@ describe.skipIf(!testDatabase)("devices, invites, IRC and linked accounts", () =
     ).rows;
 
   describe("administrator invites", () => {
+    test("a paired administrator can invite an existing WorkOS member once WorkOS sign-in is off", async () => {
+      const org = "org_pairing_cutover";
+      const [{ id: organisationId }] = (
+        await database.client.query(
+          "INSERT INTO organisations (provider, external_id) VALUES ('workos', $1) RETURNING id",
+          [org],
+        )
+      ).rows;
+      const [admin, member] = (
+        await database.client.query(
+          "INSERT INTO users (organisation_id, subject, display_name, role) VALUES ($1, 'user_cutover_admin', 'Cutover Owner', 'admin'), ($1, 'user_cutover_member', 'Cutover Member', 'member') RETURNING id",
+          [organisationId],
+        )
+      ).rows;
+      const adminSso = await workos.sign("user_cutover_admin", org);
+      const memberSso = await workos.sign("user_cutover_member", org);
+      const adminInvite = await ownInvite(adminSso);
+      expect(adminInvite.status).toBe(201);
+      const adminDevice = agentKey();
+      expect((await redeem(adminInvite.body.invite, adminDevice)).memberId).toBe(admin.id);
+      const path = "/api/v1/pairing/invites";
+      expect((await call(adminDevice, path, "POST", { memberId: member.id })).status).toBe(409);
+
+      const pairedOnly = await startApi(database.url, {
+        AUTH_PROVIDERS: "workos,pairing",
+        NODE_ENV: "production",
+        WORKOS_SIGN_IN_ENABLED: "false",
+        DEVICE_TOKEN_AUDIENCE: deviceAudience,
+      });
+      try {
+        expect((await pairedOnly.call("/api/v1/me", memberSso)).status).toBe(401);
+        const issued = await pairedOnly.call(path, await signed(adminDevice), "POST", {
+          memberId: member.id,
+        });
+        expect(issued.status).toBe(201);
+        const { invite: text } = (await issued.json()) as { invite: string };
+        const memberDevice = agentKey();
+        const redemption = { invite: text, certificate: memberDevice.certificate };
+        // Rolling back to WorkOS makes an unused recovery invite ineligible.
+        expect(
+          (await api.call("/api/v1/pairing/redeem", undefined, "POST", redemption)).status,
+        ).toBe(401);
+        const paired = await pairedOnly.call(
+          "/api/v1/pairing/redeem",
+          undefined,
+          "POST",
+          redemption,
+        );
+        expect(paired.status).toBe(201);
+        expect((await paired.json()) as { memberId: string }).toMatchObject({
+          memberId: member.id,
+        });
+        expect((await pairedOnly.call("/api/v1/me", await signed(memberDevice))).status).toBe(200);
+      } finally {
+        await pairedOnly.close();
+      }
+    });
+
     test("an administrator invites a new person, who pairs a device and signs in", async () => {
       const issued = await invite({ displayName: "Corin Tarrowmere", email: "corin@example.com" });
       expect(issued.status).toBe(201);

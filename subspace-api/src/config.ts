@@ -379,6 +379,13 @@ function agentListener(
 
 export function config(env: NodeJS.ProcessEnv = process.env) {
   const providers = authProviders(env);
+  const workosSignIn = env.WORKOS_SIGN_IN_ENABLED ?? "true";
+  if (workosSignIn !== "true" && workosSignIn !== "false") {
+    throw new Error("WORKOS_SIGN_IN_ENABLED must be true or false");
+  }
+  if (workosSignIn === "false" && (!providers.has("workos") || !providers.has("pairing"))) {
+    throw new Error("Disabling WorkOS sign-in needs workos and pairing in AUTH_PROVIDERS");
+  }
   const port = Number(env.PORT ?? "3000");
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error("PORT must be a valid TCP port");
@@ -431,14 +438,15 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
           ircPort,
         }
       : null,
-    workos: providers.has("workos")
-      ? {
-          clientId: workosClientId(env),
-          issuer: env.WORKOS_ISSUER?.trim() || "https://api.workos.com/",
-          audience: env.WORKOS_AUDIENCE?.trim() || undefined,
-          jwksUrl: env.WORKOS_JWKS_URL?.trim() || undefined,
-        }
-      : null,
+    workos:
+      providers.has("workos") && workosSignIn === "true"
+        ? {
+            clientId: workosClientId(env),
+            issuer: env.WORKOS_ISSUER?.trim() || "https://api.workos.com/",
+            audience: env.WORKOS_AUDIENCE?.trim() || undefined,
+            jwksUrl: env.WORKOS_JWKS_URL?.trim() || undefined,
+          }
+        : null,
     entra: providers.has("entra")
       ? {
           tenantId: requiredUuid(env, "ENTRA_TENANT_ID"),
