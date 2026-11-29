@@ -31,16 +31,24 @@ passed. They exercise the native Find shortcut, hidden-child recovery,
 inspector clicks and the text menu, issue tab retention, and the Channels
 transcript after a PR lookup settles.
 
+The updated Issues and API client suites passed 756 tests, including drag
+selection, the Trackers filter with nesting already on, exact issue keys,
+and the NETT query boundary. The API suite passed 413 tests against local
+PostgreSQL with eight skipped. Its personal-filter test checks the union,
+counts, paging, and the assignment-only query.
+
 Desktop `make check` passed, along with the Framework's lint and test variants.
 
 Captured on macOS with the Twilight Two theme and fictional fixture data.
-The before images use `origin/main` at `4c95fa1b`.
+The original before images use `origin/main` at `4c95fa1b`. The My issues
+comparison uses `3869a564` with the same fixture on both builds.
 
 | Interaction | Before | After |
 | --- | --- | --- |
 | Command-F on the Issues list | [Two search fields](evidence/find-before.png) | [The list search receives focus](evidence/find-after.png) |
 | Search with matching children hidden | [Visible matches only](evidence/hidden-matches-before.png) | [Prompt beside the visible matches](evidence/hidden-matches-after.png) |
 | Find a child's title on a tracker | [No match](evidence/child-find-before.png) | [The matching title is highlighted](evidence/child-find-after.png) |
+| View My issues in an initiative with an owned, unassigned issue | [The list omits the issue](evidence/my-issues-before.png) | [The issue appears and the open-issue count increases](evidence/my-issues-after.png) |
 | Return to Issues from Channels | [The issue tab closed](evidence/return-before.png) | [The issue tab and scroll position are retained](evidence/return-after.png) |
 | Click a priority value | [The row stays in view mode](evidence/property-before.png) | [The existing priority editor opens](evidence/property-after.png) |
 | Read a message with an unavailable PR | [The empty tile takes up a row](evidence/missing-pr-before.png) | [The inline reference remains](evidence/missing-pr-after.png) |
