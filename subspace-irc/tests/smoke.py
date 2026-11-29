@@ -276,6 +276,7 @@ def smoke():
         {"name": "smoke-agent", "password": agent_pw},
         {"name": "smoke-captain", "password": captain_pw},
         {"name": "smoke-officer", "fingerprint": fingerprint},
+        {"name": "smoke-second-officer", "fingerprint": hashlib.sha256(b"second test officer").hexdigest()},
     ]
     channels = [
         {"name": CHANNEL, "topic": "Fleet coordination", "modes": "+s-C"},

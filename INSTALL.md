@@ -334,17 +334,20 @@ answer it now.
     and a trusted certificate for the private name; it is not available with
     the default development sign-in. Ask for any addresses that alone may
     use SSH (`--ssh-from`). Keep the SSH route for administration.
-    Offer [a dedicated Headscale coordinator](docs/headscale.md) if they want
-    self-hosted private desktop access. Ask whether they have a second,
-    dedicated Ubuntu 24.04 VM or want you to create one. Collect the provider,
-    account, region, size and acceptable cost if creating it. Ask for the
-    public coordinator name and its DNS administrator, the provider's
-    management channel, and the private HTTPS API and TLS IRC addresses the
-    fleet router can reach. Include the second VM, DNS and TCP 443 ingress
-    in the same confirmation. Use a Desktop build with embedded Headscale
-    support and keep the separate private administrator SSH route. If they
-    want an existing operator HTTPS gateway on Headscale, collect its
-    distinct private address and the approved operators.
+    For self-hosted private access inside Desktop, use
+    [embedded Headscale](docs/headscale.md). Ask whether the desktops and
+    router can reach an existing coordinator or a private coordinator over
+    their ZTNA, VPN or local network. A private coordinator uses a trusted
+    TLS certificate and a private listener. When there is no such path,
+    offer a dedicated Ubuntu 24.04 coordinator VM with public TCP 443.
+    Collect the provider, account, region, size and acceptable cost if
+    creating it. Confirm the coordinator's DNS, management access and
+    ingress together. If they decline a separate VM, offer managed
+    Tailscale or Cloudflare Zero Trust.
+    Ask for the private HTTPS API and TLS IRC addresses the fleet router
+    can reach. These can already be hosted elsewhere. Keep emergency SSH
+    private. If they want to route an operator HTTPS gateway over Headscale,
+    collect its distinct private address and the approved operators.
     Also offer nginx with internal host names if they want browser-friendly
     addresses.
 
@@ -597,8 +600,9 @@ these routes; follow it rather than improvising.
   IRC clients must verify the server's certificate: while the proxy is
   stopped by its guard or a rollback, a local VM user can bind its private
   address on port 6697.
-- **Headscale.** Follow the [dedicated coordinator guide](docs/headscale.md)
-  to set up the second VM and enrol the private router and workstations.
+- **Headscale.** Follow the [coordinator guide](docs/headscale.md) to reuse a
+  coordinator, configure a private listener or set up a dedicated public
+  coordinator. Enrol the private fleet router and workstations.
   Use the existing private SSH path for operator commands and fleet setup.
 - **Tailscale.** The user, in their browser: signs in to Tailscale, adds
   `tag:fleet` to the tailnet policy as Private access shows, signs this
@@ -700,10 +704,20 @@ that identity's tokens; the audit fails if they could.
 The quickest way to try Subspace. macOS or Linux, from the repository root:
 
 ```sh
-./install.sh --local --yes --install-deps \
+./install.sh --local-demo --yes --install-deps \
   --name "Example Fleet" --rear-admiral Atlas --captains Orion,Vega \
-  --admin admiral --demo
+  --admin admiral
 ```
+
+Open Subspace after the installer finishes. The app uses the bundled network
+helper to join the demo's Headscale network and pair the first owner with a
+single-use invite. The seeded workspace, Headscale coordinator, and IRC server
+run on the same VM. Lima forwards the coordinator and relay to this computer's
+loopback interface. Subspace verifies the demo certificates from the generated
+profile. Run `./install.sh start` if the VM was stopped.
+
+For a separate demo profile, set `SUBSPACE_DESKTOP_DIR` to a new directory for
+both the installer and the app.
 
 Windows, in PowerShell from the repository root:
 

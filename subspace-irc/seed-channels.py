@@ -97,7 +97,7 @@ class Client:
             if command in ("ERROR", "FAIL") or (
                 len(command) == 3 and command.isdecimal() and command[0] in "45"
             ):
-                break
+                raise SeedError(f"Ergo refused {action} ({command})")
         raise SeedError(f"Ergo did not confirm {action}")
 
     def login(self, founder, password, operator, oper_password):
@@ -113,8 +113,12 @@ class Client:
         self.expect("903", "SASL login")
         self.send("CAP END")
         self.expect("001", "connection registration")
-        self.send(f"OPER {operator} :{oper_password}")
-        self.expect("381", "operator login")
+        # An always-on account can retain operator mode between seed connections.
+        self.send(f"MODE {founder}")
+        _, params = self.expect("221", "user modes")
+        if "o" not in params[-1]:
+            self.send(f"OPER {operator} :{oper_password}")
+            self.expect("381", "operator login")
 
     def chanserv(self, command):
         self.send(f"PRIVMSG ChanServ :{command}")

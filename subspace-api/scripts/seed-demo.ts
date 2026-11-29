@@ -12,6 +12,7 @@ import {
 } from "./demo/backfill";
 import { seedHistory, type SeedHistory } from "./demo/history";
 import { chatScreenshot, image, issueFile } from "./demo/media";
+import { pairedDemo } from "./demo/pairing";
 import { defaults } from "./demo/settings";
 
 const identity = {
@@ -20,6 +21,7 @@ const identity = {
   organisation: process.env.SEED_ORGANISATION ?? defaults.organisation,
 };
 const rootStack = process.env.SEED_ROOT_STACK === "1";
+const pairedWorkspace = process.argv.includes("--paired-owner-stdin");
 const workspaceOnly = process.argv.includes("--workspace-only");
 const includeChat = process.argv.includes("--with-irc");
 const managedIrc = rootStack && process.env.SEED_IRC_MODE === "api";
@@ -39,8 +41,8 @@ const fleets = [
     slug: "aurora",
     name: "Aurora fleet",
     ircHost,
-    ircPort: port("SEED_IRC_PLAIN_PORT", 6667),
-    ircTls: false,
+    ircPort: pairedWorkspace ? port("SEED_IRC_TLS_PORT", 6697) : port("SEED_IRC_PLAIN_PORT", 6667),
+    ircTls: pairedWorkspace,
     commandChannel: "#aurora-command",
     agents: [
       { handle: "aurora-admiral", name: "aurora-admiral", rank: "rearAdmiral", ship: null },
@@ -113,21 +115,25 @@ async function recordNick(api: Client, agent: RegisteredAgent, ircNick: string) 
   if (edit) await api.optionalWrite("PUT", `/agents/${agent.userId}`, edit, [409]);
 }
 
-async function seedActors(developer: Actor) {
+async function seedActors(developer: Actor, paired: Awaited<ReturnType<typeof pairedDemo>> | null) {
   const actors = new Map([["developer", developer]]);
   const { api } = developer;
   const existing = await api.all<RegisteredAgent>("/agents");
   for (const person of people) {
-    actors.set(person.handle, await signIn(`${person.handle}@example.com`, person.name));
+    const email = `${person.handle}@example.com`;
+    actors.set(
+      person.handle,
+      paired ? await paired.person(email, person.name) : await signIn(email, person.name),
+    );
   }
   for (const fleet of fleets) {
     for (const { handle, ...agent } of fleet.agents) {
       const email = `${handle}@example.com`;
-      const registered = existing.find((row) => row.serviceTokenClientId === email);
+      let registered = existing.find((row) => row.serviceTokenClientId === email);
       if (registered) {
         await recordNick(api, registered, handle);
       } else {
-        await api.write("POST", "/agents", {
+        registered = await api.write<RegisteredAgent>("POST", "/agents", {
           ...agent,
           ircNick: handle,
           fleet: fleet.slug,
@@ -135,7 +141,10 @@ async function seedActors(developer: Actor) {
           serviceTokenClientId: email,
         });
       }
-      actors.set(handle, await signIn(email, agent.name));
+      actors.set(
+        handle,
+        paired ? await paired.agent(registered.userId) : await signIn(email, agent.name),
+      );
     }
   }
   return actors;
@@ -457,11 +466,12 @@ async function seedDecisions(
 }
 
 async function main() {
+  const paired = pairedWorkspace ? await pairedDemo() : null;
   const history = rootStack
     ? await seedHistory(process.env.DATABASE_URL, identity.organisation)
     : null;
   try {
-    const developer = await signIn(identity.email, identity.name);
+    const developer = paired?.owner ?? (await signIn(identity.email, identity.name));
     const { api } = developer;
     const fleetIds = await seedFleets(api);
     if (workspaceOnly) {
@@ -469,7 +479,7 @@ async function main() {
       return;
     }
 
-    const actors = await seedActors(developer);
+    const actors = await seedActors(developer, paired);
     const initiativeIds = await seedInitiatives(developer, actors, fleetIds);
     const labelIds = new Map(
       (await api.all<Identified & { name: string }>("/labels?includeArchived=true")).map((row) => [
@@ -511,6 +521,7 @@ async function main() {
     );
   } finally {
     await history?.close();
+    await paired?.close();
   }
 }
 
