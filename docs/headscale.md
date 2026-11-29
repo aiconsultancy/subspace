@@ -327,8 +327,16 @@ sudo ./install.sh cliproxy-management \
 ```
 
 Include `gateway.conf` inside that fleet's HTTPS server block, replacing
-any existing management API location that overlaps it. Keep the host
-private. Test the configuration with `nginx -t` before reloading.
+any existing management API location that overlaps it. Keep the include
+root-owned with mode 0600. If the output directory was created with a
+restrictive umask, grant the Nginx worker group search permission on
+that directory so it can serve `bootstrap.js`. Set `proxy_ssl_verify_depth`
+in the server block to match the API's trusted certificate chain if it
+has more than one intermediate.
+
+Keep the host private. Run `nginx -t` before reloading and check that
+`/subspace-management/bootstrap.js` returns HTTP 200. An unauthenticated
+request to `/paired-management.html` redirects to sign-in.
 
 In the Desktop network profile for this fleet, set `cli_proxy_api` to
 `https://proxy.fleet.example.com/paired-management.html` and set

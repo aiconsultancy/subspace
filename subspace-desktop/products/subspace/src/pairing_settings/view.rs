@@ -26,6 +26,11 @@ impl Render for Page {
             ))
             .children(self.admin.then(|| self.new_member_section(&tokens, cx)))
             .children(
+                self.message
+                    .as_ref()
+                    .map(|message| fields::note(&tokens, message.clone())),
+            )
+            .children(
                 self.admin
                     .then(|| anchored::select(&self.people).disabled(busy)),
             )
@@ -47,11 +52,6 @@ impl Render for Page {
             )
             .children(
                 (!self.unavailable && !self.loading).then(|| self.invite_section(&tokens, cx)),
-            )
-            .children(
-                self.message
-                    .as_ref()
-                    .map(|message| fields::note(&tokens, message.clone())),
             )
     }
 }

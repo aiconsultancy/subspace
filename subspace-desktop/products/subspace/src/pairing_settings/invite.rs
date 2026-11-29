@@ -2,12 +2,33 @@
 use super::{InviteNetwork, Page, error_message};
 use gpui_kit::{AppContext as _, Context, Window};
 use std::{io::Write as _, path::Path};
-use subspace_api_client::{Client, Error};
+use subspace_api_client::{Client, Error, pairing::Invite};
+use ureq::http::StatusCode;
 use uuid::Uuid;
 
 pub(super) enum Recipient {
     Device(Option<Uuid>),
     NewMember { name: String, email: Option<String> },
+}
+
+enum SaveFailure {
+    Retry(String),
+    CheckMembers(&'static str),
+}
+
+impl From<&str> for SaveFailure {
+    fn from(message: &str) -> Self {
+        Self::Retry(message.into())
+    }
+}
+
+impl SaveFailure {
+    fn message(self) -> String {
+        match self {
+            Self::Retry(message) => message,
+            Self::CheckMembers(message) => message.into(),
+        }
+    }
 }
 
 impl Page {
@@ -35,6 +56,9 @@ impl Page {
         };
         self.message = None;
         self.working = true;
+        if new_member && let Some(draft) = &self.new_member {
+            draft.set_disabled(true, cx);
+        }
         let name = if coordinator.is_some() {
             "subspace-enrolment.json"
         } else {
@@ -54,17 +78,29 @@ impl Page {
                 _ => Some(Err("Could not open the save dialog. Try again.".into())),
             };
             _ = page.update_in(cx, |this, window, cx| {
-                this.working = false;
-                let saved = new_member && message.as_ref().is_some_and(Result::is_ok);
-                this.message = message.map(|result| result.unwrap_or_else(|error| error));
-                if saved {
-                    this.new_member = None;
-                    this.load_members(window, cx);
-                }
-                cx.notify();
+                this.finish_invite(message, new_member, window, cx);
             });
         })
         .detach();
+    }
+
+    fn finish_invite(
+        &mut self,
+        result: Option<Result<String, SaveFailure>>,
+        new_member: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.working = false;
+        let check_members = matches!(&result, Some(Ok(_) | Err(SaveFailure::CheckMembers(_))));
+        self.message = result.map(|result| result.unwrap_or_else(SaveFailure::message));
+        if new_member && check_members {
+            self.new_member = None;
+            self.load_members(window, cx);
+        } else if new_member && let Some(draft) = &self.new_member {
+            draft.set_disabled(false, cx);
+        }
+        cx.notify();
     }
 }
 
@@ -73,7 +109,7 @@ fn create_invite_file(
     path: &Path,
     target: Recipient,
     coordinator: Option<&str>,
-) -> Result<String, String> {
+) -> Result<String, SaveFailure> {
     match path.symlink_metadata() {
         Ok(_) => return Err("A file already exists there. Choose another location.".into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -85,8 +121,28 @@ fn create_invite_file(
         .unwrap_or(Path::new("."));
     let file = tempfile::NamedTempFile::new_in(parent)
         .map_err(|_| "Could not open the chosen folder. Try another location.")?;
-    let api = Client::new().map_err(error_message)?;
-    let invite = match &target {
+    let api = Client::new().map_err(|error| SaveFailure::Retry(error_message(error)))?;
+    let invite = issue_invite(&api, &target, coordinator)?;
+    persist_invite(file, path, &invite, coordinator.is_some()).map_err(|()| match target {
+        Recipient::NewMember { .. } => SaveFailure::CheckMembers(
+            "The member was added. The invite could not be saved. Create a recovery invite for that member.",
+        ),
+        Recipient::Device(_) => SaveFailure::from(
+            "Could not save the issued invite. Choose another location and create a new invite.",
+        ),
+    })?;
+    Ok(format!(
+        "Invite saved. Share it privately before it expires on {}.",
+        invite.expires_at().format("%d %b at %H:%M UTC")
+    ))
+}
+
+fn issue_invite(
+    api: &Client,
+    target: &Recipient,
+    coordinator: Option<&str>,
+) -> Result<Invite, SaveFailure> {
+    match target {
         Recipient::Device(member) => match coordinator {
             Some(coordinator) => api.issue_headscale_invite(*member, coordinator),
             None => api.issue_device_invite(*member),
@@ -95,40 +151,38 @@ fn create_invite_file(
             api.issue_member_invite(name, email.as_deref(), coordinator)
         }
     }
-    .map_err(|error| match (error, &target) {
+    .map_err(|error| match (error, target) {
         (Error::UnexpectedStatus(400), Recipient::NewMember { .. }) => {
             "Enter a valid display name and optional email address.".into()
         }
-        (Error::Network | Error::InvalidResponse, Recipient::NewMember { .. }) => {
-            "Could not confirm the invite. Refresh devices and check for the new member before trying again.".into()
+        (error, Recipient::NewMember { .. }) if creation_may_have_succeeded(error) => {
+            SaveFailure::CheckMembers(
+                "Could not confirm the invite. Check the member list before trying again.",
+            )
         }
         (Error::UnexpectedStatus(409), Recipient::Device(Some(_))) => {
             "This member can already sign in. They can create an invite for their next device."
                 .into()
         }
-        (error, _) => error_message(error),
-    })?;
-    let error = match target {
-        Recipient::NewMember { .. } => {
-            "The member was added, but the invite could not be saved. Refresh devices and create a recovery invite for that member."
-        }
-        Recipient::Device(_) => {
-            "Could not save the issued invite. Choose another location and create a new invite."
-        }
-    };
-    persist_invite(file, path, &invite, coordinator.is_some()).map_err(|()| error)?;
+        (error, _) => SaveFailure::Retry(error_message(error)),
+    })
+}
 
-    Ok(format!(
-        "Invite saved. Share it privately before it expires on {}.",
-        invite.expires_at().format("%d %b at %H:%M UTC")
-    ))
+fn creation_may_have_succeeded(error: Error) -> bool {
+    match error {
+        Error::Network | Error::InvalidResponse => true,
+        Error::UnexpectedStatus(code) => {
+            StatusCode::from_u16(code).is_ok_and(|code| code.is_server_error())
+        }
+        _ => false,
+    }
 }
 
 /// Keep the invite out of view state and reject a destination created during the request.
 fn persist_invite(
     mut file: tempfile::NamedTempFile,
     path: &Path,
-    invite: &subspace_api_client::pairing::Invite,
+    invite: &Invite,
     managed: bool,
 ) -> Result<(), ()> {
     if managed {

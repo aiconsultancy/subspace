@@ -36,6 +36,12 @@ impl Draft {
         }
     }
 
+    pub(super) fn set_disabled(&self, disabled: bool, cx: &mut Context<Page>) {
+        for input in [&self.name, &self.email] {
+            input.update(cx, |state, cx| state.set_disabled(disabled, cx));
+        }
+    }
+
     fn recipient(&self, cx: &Context<Page>) -> Option<Recipient> {
         let name = self.name.read(cx).value();
         let name = name.trim();

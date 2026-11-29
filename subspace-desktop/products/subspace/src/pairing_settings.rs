@@ -111,6 +111,7 @@ impl Page {
                 })
                 .await;
             _ = page.update_in(cx, |this, window, cx| {
+                this.admin = false;
                 match result {
                     Ok((Some(Ok(choices)), invite_network)) => {
                         this.invite_network = invite_network;
@@ -123,14 +124,19 @@ impl Page {
                     }
                     Ok((Some(Err(_)), invite_network)) => {
                         this.invite_network = invite_network;
-                        this.message = Some("Could not load fleet members.".into());
+                        this.message
+                            .get_or_insert_with(|| "Could not load fleet members.".into());
                     }
                     Ok((None, invite_network)) => {
                         this.invite_network = invite_network;
-                        this.admin = false;
-                        this.selected = None;
                     }
-                    Err(error) => this.message = Some(error_message(error)),
+                    Err(error) => {
+                        this.message.get_or_insert_with(|| error_message(error));
+                    }
+                }
+                if !this.admin {
+                    this.selected = None;
+                    this.devices.clear();
                 }
                 this.load_devices(window, cx);
             });
@@ -159,7 +165,7 @@ impl Page {
                     Ok(devices) => this.devices = devices,
                     Err(error) => {
                         this.devices.clear();
-                        this.message = Some(error_message(error));
+                        this.message.get_or_insert_with(|| error_message(error));
                     }
                 }
                 cx.notify();
