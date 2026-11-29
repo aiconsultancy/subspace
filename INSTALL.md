@@ -389,6 +389,21 @@ answer it now.
     least one captain with crew. A hosted API uses the enrolled rear
     admiral's signing socket. For a local API bearer token, see
     [Agent dispatch](subspace-installer/README.md#agent-dispatch).
+   **Production monitoring?** (off by default.) Ask whether to watch Sentry,
+   Application Insights, Supabase, Datadog, or another provider. For each
+   watch, ask for the service, environment and provider project or resource, and how the
+   operator will supply a read-only credential from a secret store. Ask for the
+   Subspace project and tracker, for example **Website production failures**.
+   Reuse a matching tracker or create it with the operator's agreement. Start
+   in file-only mode. Verify retries produce one issue before enabling the
+   existing rear admiral dispatch for the watch. Use observe mode for setups
+   without Subspace. For a provider without a built-in adapter, write a small
+   trusted module in the operator's deployment repository using the Stargate
+   monitoring source contract and test it against a fixture before installing.
+   Pass the watch configuration and private credential file as described in
+   [Production monitoring](subspace-installer/README.md#production-monitoring).
+   Keep the credential values out of chat and the deployment repository.
+
 16. **An existing PostgreSQL for the tracker?** (**no**: the API keeps its
     own PostgreSQL on the fleet VM.) If they already run one, for example a
     managed server, the fleet's API can use it instead, with no database on

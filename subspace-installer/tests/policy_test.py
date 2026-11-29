@@ -79,6 +79,49 @@ def officer_secrets(*extra):
     }}
 
 
+class IncidentMonitoringTests(unittest.TestCase):
+    watch = {
+        "id": "website", "service": "website", "environment": "production",
+        "source": {"type": "sentry", "tokenEnv": "STARGATE_MONITOR_SENTRY"},
+        "subspace": {"projectId": "00000000-0000-4000-8000-000000000001", "tracker": "WEB-1"},
+    }
+
+    def test_filing_defaults_to_file_only_and_uses_the_rear_admiral_socket(self):
+        watches = runtime.incident_monitoring_config([self.watch], {"enrolment": True}, None)
+        self.assertEqual(watches[0]["mode"], "file-only")
+        cfg = {
+            "slug": "example-fleet", "members": [{"id": "example-rear"}],
+            "stargate": {"repo": "repo", "ref": "revision"}, "incidentMonitoring": watches,
+        }
+        with patch.object(runtime, "require_incident_monitoring_source"):
+            [rendered] = runtime.incident_monitoring_settings(cfg)
+        self.assertEqual(rendered["subspace"]["fleet"], "example-fleet")
+        self.assertEqual(rendered["subspace"]["api"], {"socketPath": str(runtime.agent_socket("example-rear"))})
+        self.assertEqual(rendered["mode"], "file-only")
+
+    def test_dispatch_needs_offers_and_secrets_cannot_replace_gateway_environment(self):
+        with self.assertRaisesRegex(Invalid, "Ready for agents offers"):
+            runtime.incident_monitoring_config([{**self.watch, "mode": "dispatch"}],
+                                               {"enrolment": True}, {"enabled": True, "readyOffers": False})
+        with self.assertRaisesRegex(Invalid, "monitoring environment variable"):
+            runtime.incident_monitoring_environment([self.watch], {"PATH": "unsupported"})
+        self.assertEqual(runtime.incident_monitoring_environment(
+            [self.watch], {"STARGATE_MONITOR_SENTRY": "fixture-token"},
+        ), {"STARGATE_MONITOR_SENTRY": "fixture-token"})
+
+    def test_filing_rejects_a_project_key_in_place_of_its_uuid(self):
+        watch = {**self.watch, "subspace": {"projectId": "WEB", "tracker": "WEB-1"}}
+        with self.assertRaisesRegex(Invalid, "monitoring project UUID"):
+            runtime.incident_monitoring_config([watch], {"enrolment": True}, None)
+
+    def test_observe_mode_works_without_api(self):
+        watch = {key: value for key, value in self.watch.items() if key != "subspace"}
+        self.assertEqual(runtime.incident_monitoring_config([{**watch, "mode": "observe"}], None, None),
+                         [{**watch, "mode": "observe"}])
+        with self.assertRaisesRegex(Invalid, "agent tools cannot read monitoring credentials"):
+            runtime.incident_monitoring_config([{**watch, "mode": "observe"}], None, None, "claude")
+
+
 class FleetPolicyTests(unittest.TestCase):
     def test_preview_port_cannot_displace_local_api_listeners(self):
         config = example_config()

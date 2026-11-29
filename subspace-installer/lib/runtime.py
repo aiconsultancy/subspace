@@ -650,6 +650,78 @@ def agent_dispatch_config(value, api, agents):
     return settings
 
 
+def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
+    require(isinstance(value, list) and len(value) <= 20, "incidentMonitoring must be an array of up to 20 watches.")
+    require(not value or rear_harness == "opencode",
+            "Incident monitoring needs an OpenCode rear admiral so agent tools cannot read monitoring credentials.")
+    watches = []
+    ids = set()
+    for watch in value:
+        watch = fields(watch, "incident monitoring watch", "id mode service environment source pollIntervalSeconds subspace",
+                       ["id", "service", "environment", "source"])
+        watch_id = pattern(watch["id"], r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", "incident monitoring watch ID")
+        require(watch_id not in ids, "Incident monitoring watch IDs must be unique.")
+        ids.add(watch_id)
+        mode = watch.get("mode", "file-only")
+        require(mode in ("observe", "file-only", "dispatch"), "Incident monitoring mode must be observe, file-only or dispatch.")
+        require(isinstance(watch["source"], dict)
+                and watch["source"].get("type") in ("sentry", "application-insights", "supabase", "datadog", "module"),
+                "Choose Sentry, Application Insights, Supabase, Datadog or a trusted monitoring module.")
+        if mode == "observe":
+            require("subspace" not in watch, "Observe mode does not need a Subspace destination.")
+        else:
+            require(api and api.get("enrolment"), "Filing incidents requires signed officer access (api.enrolment).")
+            destination = fields(watch.get("subspace"), "incident monitoring destination",
+                                 "projectId tracker", ["projectId", "tracker"])
+            project_id = pattern(destination["projectId"], UUID, "monitoring project UUID").lower()
+            pattern(destination["tracker"], r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", "monitoring tracker reference")
+            watch = {**watch, "subspace": {**destination, "projectId": project_id}}
+        if mode == "dispatch":
+            require(dispatch and dispatch["enabled"] and dispatch.get("readyOffers", True),
+                    "Incident dispatch requires agent dispatch with Ready for agents offers.")
+        watches.append({**watch, "mode": mode})
+    return watches
+
+
+def incident_monitoring_environment(watches, values):
+    require(isinstance(values, dict), "incidentMonitoringEnv must be a map of environment variables to credentials.")
+    for name, value in values.items():
+        pattern(name, r"STARGATE_MONITOR_[A-Z0-9_]{1,64}", "monitoring environment variable")
+        require(isinstance(value, str) and 0 < len(value) <= 16384 and not re.search(r"[\r\n\x00]", value),
+                "Each monitoring credential must hold one nonempty line.")
+    for watch in watches:
+        source = watch["source"]
+        if source["type"] == "module":
+            continue
+        field = "clientSecretEnv" if source["type"] == "application-insights" else "tokenEnv"
+        name = source.get(field)
+        require(isinstance(name, str) and name in values,
+                "A provider credential reference is missing from incidentMonitoringEnv.")
+    return values if watches else {}
+
+
+def require_incident_monitoring_source(repo, ref, installed_only=False):
+    check_stargate_source(
+        APP / "src" / f"stargate-{ref}", repo, ref, "src/config/settings-schema.ts",
+        "Incident monitoring requires a compatible Stargate revision. Choose --stargate-ref or disable monitoring.",
+        installed_only, marker="incidentMonitoringFields",
+    )
+
+
+def incident_monitoring_settings(cfg):
+    watches = cfg.get("incidentMonitoring", [])
+    if not watches:
+        return []
+    source = cfg["stargate"]
+    require_incident_monitoring_source(source["repo"], source["ref"], installed_only=True)
+    rear = cfg["members"][0]["id"]
+    return [
+        {**watch, "subspace": {**watch["subspace"], "fleet": cfg["slug"], "api": {"socketPath": str(agent_socket(rear))}}}
+        if watch["mode"] != "observe" else watch
+        for watch in watches
+    ]
+
+
 def issue_dispatch_enabled(cfg):
     return bool(cfg["agentDispatch"] and cfg["agentDispatch"]["enabled"])
 
@@ -1322,7 +1394,7 @@ def usage_guard_settings(cfg, home):
 
 
 def validate(config, credentials, check_files=True, installed=None):
-    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages repositories stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
+    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages repositories stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
     slug = pattern(cfg["slug"], r"[a-z0-9][a-z0-9-]{0,34}", "fleet slug")
     # Fleets written before plain names leave it out, and keep their fleet-prefixed accounts and ship channels.
     naming = pattern(cfg.get("officerNames", "prefixed"), "|".join(standard_channels.NAMING),
@@ -1468,6 +1540,7 @@ def validate(config, credentials, check_files=True, installed=None):
             "api.fleetApiUrl is the address of Stargate's Fleet API, which is off: set stargate.api, or remove it.")
     peer_messages = boolean(cfg.get("captainPeerMessages", False))
     dispatch = agent_dispatch_config(cfg.get("agentDispatch", {}), api, agents)
+    monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
     operators = cfg.get("operatorUsers", [])
     require(isinstance(operators, list), "operatorUsers must be an array.")
     operators = [pattern(user, r"[a-z_][a-z0-9_-]{0,31}", "Linux operator username") for user in operators]
@@ -1486,7 +1559,8 @@ def validate(config, credentials, check_files=True, installed=None):
     require(merge_repos == {name.lower() for name in merge_checkouts.values()},
             "githubPolicy.captainMergeRepositories must name configured GitHub repositories.")
 
-    private = fields(credentials, "secrets", "proxyKey ircPasswords ircOperatorPassword ircHistoryPassword apiToken rearAdmiralApiToken", ["proxyKey"])
+    private = fields(credentials, "secrets", "proxyKey ircPasswords ircOperatorPassword ircHistoryPassword apiToken rearAdmiralApiToken incidentMonitoringEnv", ["proxyKey"])
+    monitoring_env = incident_monitoring_environment(monitoring, private.get("incidentMonitoringEnv", {}))
     proxy_key = pattern(private["proxyKey"], r"[a-zA-Z0-9_=-]{20,256}", "proxy client key")
     passwords = private.get("ircPasswords", {})
     require(isinstance(passwords, dict), "ircPasswords must be an object.")
@@ -1603,6 +1677,7 @@ def validate(config, credentials, check_files=True, installed=None):
                               "Stargate source", STARGATE_REPO, STARGATE_REF), "api": stargate_api},
         "dashboard": dashboard, "agentsview": view, "api": api,
         "agentDispatch": dispatch and {**dispatch, "token": dispatch_token},
+        "incidentMonitoring": monitoring, "incidentMonitoringEnv": monitoring_env,
         "usageGuard": fleet_usage_guard(cfg.get("usageGuard", {}), agents[0]),
         "proxy": {"port": proxy_port, "requestRetries": retries, "key": proxy_key},
         "passwords": passwords, "operatorPassword": operator_password, "token": token, "listeners": listeners,
@@ -3911,6 +3986,9 @@ def render(cfg, extra, prune=False):
             if dispatch:
                 settings["agentDispatch"] = dispatch
                 environment.update(dispatch_env)
+            if monitoring := incident_monitoring_settings(cfg):
+                settings["incidentMonitoring"] = monitoring
+                environment.update(cfg["incidentMonitoringEnv"])
             dashboard_socket = data / "dashboard.sock"
             dashboard_user = user
             if cfg["stargate"]["api"]:
@@ -4152,6 +4230,8 @@ def main(args):
             check_new_crew_named(cfg, saved_config or {})
         prune = tail[-1] == "true"
         require_usage_guard_source(cfg, installed_only=verb == "render")
+        if cfg["incidentMonitoring"] and verb != "render":
+            require_incident_monitoring_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"])
         require_peer_message_source(cfg, installed_only=verb == "render")
         require_officer_tool_sources(cfg, installed_only=verb == "render")
         if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):

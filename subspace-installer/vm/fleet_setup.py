@@ -328,6 +328,10 @@ def parse_args(argv):
     parser.add_argument("--agent-dispatch", dest="agent_dispatch", action="store_true", default=None,
                         help="switch on Stargate's agent dispatch: " + DISPATCH_SUMMARY + " (default off; needs the API)")
     parser.add_argument("--no-agent-dispatch", dest="agent_dispatch", action="store_false")
+    parser.add_argument("--incident-monitoring-config", metavar="FILE|off",
+                        help="JSON array of Stargate incident watches on this VM, or off to disable")
+    parser.add_argument("--incident-monitoring-secrets", metavar="FILE",
+                        help="root-only JSON file of STARGATE_MONITOR_ credential environment variables")
     parser.add_argument("--assignment-requests", action=argparse.BooleanOptionalAction, default=None,
                         help="ask captains to take assigned issues when crew are ready (default on with agent dispatch)")
     parser.add_argument("--ready-for-agents-offers", action=argparse.BooleanOptionalAction, default=None,
@@ -670,6 +674,28 @@ def gather(args, saved):
         answers["agentDispatch"] = yes_no(f"Switch on agent dispatch? ({DISPATCH_SUMMARY[0].upper()}"
                                           f"{DISPATCH_SUMMARY[1:]}.)", False, interactive)
     installed = read_json(INPUTS / "fleet.json", {}) or {}
+    selected = args.incident_monitoring_config
+    if selected is None and "incidentMonitoring" not in answers and "incidentMonitoring" not in installed:
+        if yes_no("Set up Sentry, Application Insights, Supabase, Datadog or a custom monitoring provider?", False, interactive):
+            selected = prompt("Path to the monitoring watches JSON file on this VM", interactive=interactive)
+            require(selected, "Supply the monitoring JSON file with --incident-monitoring-config.")
+        else:
+            answers["incidentMonitoring"] = []
+    if selected == "off":
+        answers["incidentMonitoring"] = []
+    elif selected:
+        try:
+            answers["incidentMonitoring"] = read_json(selected)
+        except (OSError, ValueError):
+            raise SetupError("Cannot read the incident monitoring JSON file.") from None
+        require(isinstance(answers["incidentMonitoring"], list), "The monitoring JSON file must contain an array of watches.")
+    elif "incidentMonitoring" not in answers and "incidentMonitoring" in installed:
+        answers["incidentMonitoring"] = installed["incidentMonitoring"]
+    if args.incident_monitoring_secrets:
+        answers["incidentMonitoringSecrets"] = args.incident_monitoring_secrets
+    elif selected and selected != "off" and interactive and not answers.get("incidentMonitoringSecrets"):
+        if path := prompt("Path to the root-only monitoring credentials JSON file on this VM", interactive=interactive):
+            answers["incidentMonitoringSecrets"] = path
     if args.fleet_audit is not None:
         answers["fleetAudit"] = args.fleet_audit
     elif answers.get("fleetAudit") is True and answers["irc"] == "remote" and not same_remote_irc(answers, saved, installed):
@@ -1424,6 +1450,8 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
         config["agentDispatch"] = {
             **dispatch, **dispatch_options, "enabled": bool(answers.get("agentDispatch") and config.get("api")),
         }
+    if watches := answers.get("incidentMonitoring"):
+        config["incidentMonitoring"] = watches
     return config
 
 
@@ -2052,6 +2080,21 @@ def check_officer_tool_source(answers, members, ref):
         raise SetupError(str(error)) from None
 
 
+def monitoring_credentials(answers, watches):
+    if not watches:
+        return {}
+    if path := answers.get("incidentMonitoringSecrets"):
+        raw = secret_file(path, "--incident-monitoring-secrets", "monitoring credentials")
+        try:
+            values = json.loads(raw)
+        except ValueError:
+            raise SetupError("The monitoring credentials file must contain a JSON object.") from None
+    else:
+        installed = INPUTS / "fleet.secrets.json"
+        values = runtime.read_json(installed, private=True).get("incidentMonitoringEnv", {}) if installed.is_file() else {}
+    return runtime.incident_monitoring_environment(watches, values)
+
+
 def run_inputs(answers, members, secret_store, stargate_ref, irc_ref, api_block=None, stargate_api=False, token="",
                history=None, dispatch_token=""):
     """The fleet installer's inputs, fleet.json and its secrets, as a run writes them."""
@@ -2060,6 +2103,8 @@ def run_inputs(answers, members, secret_store, stargate_ref, irc_ref, api_block=
     private = fleet_secrets(secret_store, members, answers["admin"], admin_token, answers["irc"] == "local",
                             certificates=answers.get("ircAuth") == "certificate",
                             dispatch_token=dispatch_token if api_block else "")
+    if values := monitoring_credentials(answers, config.get("incidentMonitoring", [])):
+        private["incidentMonitoringEnv"] = values
     if history:
         private["ircHistoryPassword"] = secret_store.password("ergo-history")
     return config, private
@@ -2232,6 +2277,13 @@ def hosted_checks(answers, token):
     require(healthy, f"The hosted Subspace API at {origin} does not answer GET /health. Check the URL and that this "
             "VM reaches it (outbound HTTPS, and any private network or access proxy).")
     say(f"hosted API: {origin} answers")
+    if any(watch.get("mode", "file-only") != "observe" for watch in answers.get("incidentMonitoring", [])):
+        try:
+            with opener.open(Request(f"{origin}/openapi.json", headers={"Accept": "application/json"}), timeout=15) as reply:
+                supported = "post" in json.load(reply).get("paths", {}).get("/api/v1/issues/idempotent", {})
+        except (HTTPError, URLError, OSError, ValueError, AttributeError, TypeError):
+            supported = False
+        require(supported, "The hosted Subspace API must advertise idempotent issue creation before it can file monitoring issues.")
     if not token:
         say("hosted API: no enrolment token given on this run, so none is checked. Officers already enrolled keep "
             "working without one; a new officer, or one whose key is replaced, needs a fresh token "
@@ -3663,6 +3715,15 @@ def configure(args):
     members = roster(answers, rear, captains)
     check_officer_tool_source(answers, members, stargate_ref)
     configure_decision_outcome_dms(answers, rear, stargate_ref)
+    if answers.get("incidentMonitoring"):
+        try:
+            planned = fleet_config(answers, members, "0" * 40, planned_api_block(answers), stargate_ref=stargate_ref)
+            watches = runtime.incident_monitoring_config(answers["incidentMonitoring"], planned.get("api"),
+                                                        planned.get("agentDispatch"), rear_harness_type(rear))
+            monitoring_credentials(answers, watches)
+            runtime.require_incident_monitoring_source(STARGATE_REPO, stargate_ref)
+        except runtime.Invalid as error:
+            raise SetupError(str(error)) from None
     enrolment = None
     if answers.get("apiUrl"):
         # Every check of the hosted API comes before setup saves anything, so a refused run, a switch from an

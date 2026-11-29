@@ -114,6 +114,67 @@ describe.skipIf(!baseUrl)("desktop API against Compose PostgreSQL", () => {
     defaultStateId = project.defaultStateId;
   });
 
+  test("idempotent filing survives a lost response, concurrent retries, and a mode change", async () => {
+    const pilotOrg = `monitor-${runId}`;
+    const pilotAdmin = await signIn("admin@example.com", pilotOrg);
+    const pilotOperator = await signIn("operator@example.com", pilotOrg);
+    const project = await json<Item>(201, "/projects", pilotAdmin, "POST", {
+      key: "MON",
+      name: "Monitoring pilot",
+    });
+    const tracker = await json<Issue>(201, "/issues", pilotAdmin, "POST", {
+      projectId: project.id,
+      type: "tracker",
+      title: "Website production failures",
+      summary: "Group production findings for the website.",
+    });
+    const data = {
+      projectId: project.id,
+      parentId: tracker.id,
+      idempotencyKey: `monitoring:${crypto.randomUUID()}`,
+      title: "Example HTTP-5xx",
+      summary: "Investigate five failed requests.",
+    };
+    // Commit the write, then discard its response body as if the client lost the receipt.
+    const lost = await request(
+      "/issues/idempotent",
+      { method: "POST", body: JSON.stringify(data) },
+      pilotAdmin,
+    );
+    expect(lost.status).toBe(201);
+    await lost.body?.cancel();
+
+    type Finding = Issue & { parentId: string; readyForAgents: boolean };
+    const retries = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        json<Finding>(201, "/issues/idempotent", pilotAdmin, "POST", {
+          ...data,
+          readyForAgents: true,
+        }),
+      ),
+    );
+    expect(new Set(retries.map(({ id }) => id)).size).toBe(1);
+    expect(retries[0]).toMatchObject({ parentId: tracker.id, readyForAgents: false, version: 1 });
+    const children = await json<Page<Finding>>(
+      200,
+      `/issues?parent=${tracker.identifier}`,
+      pilotAdmin,
+    );
+    expect(children.items).toHaveLength(1);
+    expect(children.items[0]?.id).toBe(retries[0]?.id);
+
+    const next = { ...data, idempotencyKey: "monitoring:next", readyForAgents: true };
+    const parallelFirstWrites = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        json<Finding>(201, "/issues/idempotent", pilotAdmin, "POST", next),
+      ),
+    );
+    expect(new Set(parallelFirstWrites.map(({ id }) => id)).size).toBe(1);
+    expect(parallelFirstWrites[0]).toMatchObject({ readyForAgents: true });
+    const independent = await json<Finding>(201, "/issues/idempotent", pilotOperator, "POST", data);
+    expect(independent.id).not.toBe(retries[0]?.id);
+  });
+
   test("health, authentication and membership", async () => {
     const health = await fetch(`${baseUrl}/health`);
     expect(health.status).toBe(200);

@@ -2019,6 +2019,71 @@ a separate gateway account.
 See [Stargate's usage guide](https://github.com/aiconsultancy/stargate/blob/v0.46.0/docs/usage.md#fleet-usage-guard).
 
 
+## Production monitoring
+
+Production monitoring is off unless configured. It runs outbound queries from
+Stargate for Sentry issues, Application Insights requests, Supabase API
+gateway logs, and Datadog logs. The setup prompt accepts a JSON watch file.
+A non-interactive setup supplies the equivalent flags on the fleet VM.
+
+```bash
+sudo subspace-setup --incident-monitoring-config /etc/example/watches.json \
+  --incident-monitoring-secrets /etc/example/monitoring-secrets.json
+```
+
+Set `--stargate-ref` to a compatible revision until the release you use includes
+incident monitoring. The credential file must be root-owned, mode `0600`.
+It is a JSON object mapping the configured `STARGATE_MONITOR_…` variable names
+to their values. Only the Stargate gateway receives these variables. Keep the
+file on the VM for setup reruns, and keep it out of the deployment repository.
+
+Use the Stargate watch format without the Subspace connection fields. The
+installer supplies the fleet and rear admiral signing socket from the fleet
+configuration. Here is a minimal `watches.json` with one watch.
+
+```json
+[
+  {
+    "id": "website-sentry",
+    "mode": "file-only",
+    "service": "website",
+    "environment": "production",
+    "source": {
+      "type": "sentry",
+      "organization": "example-org",
+      "project": "example-web",
+      "tokenEnv": "STARGATE_MONITOR_SENTRY_TOKEN"
+    },
+    "subspace": {
+      "projectId": "00000000-0000-4000-8000-000000000001",
+      "tracker": "WEB-1"
+    }
+  }
+]
+```
+
+The tracker must exist in the configured project. Filing needs signed officer
+access and a Subspace API with idempotent issue creation. Monitoring on an
+installed fleet needs an OpenCode rear admiral to keep provider credentials
+separate from agent tools. Observe mode needs only the provider connection
+and omits the `subspace` object. For any setup
+using a trusted local provider module, install its source at the configured
+absolute VM path with read access for the Stargate service user. Follow
+[Stargate's incident monitoring guide](https://github.com/aiconsultancy/stargate/blob/main/docs/incident-monitoring.md)
+for the Application Insights, Supabase and Datadog fields and the module contract.
+
+Inspect the issues filed under the tracker before enabling dispatch. Test that
+repeated observation of the same group produces one issue, then change that
+watch's `mode` to `dispatch` and rerun setup with `--incident-monitoring-config FILE`,
+`--agent-dispatch`, and `--ready-for-agents-offers`. New incidents qualify for existing captain offers when the
+project belongs to the fleet. The watch keeps older file-only issues in
+triage. To switch monitoring off, pass `--incident-monitoring-config off`.
+
+For a hand-written `fleet.json`, put the array under `incidentMonitoring`.
+Put the credentials map under `incidentMonitoringEnv` in the private fleet
+secrets file.
+
+
 ## Agent dispatch
 
 Stargate's dispatcher runs in the rear admiral's gateway and hands out

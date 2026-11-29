@@ -80,6 +80,7 @@
 #   --agentsview | --no-agentsview (default on)
 #   --fleet-audit | --no-fleet-audit (default on for new local IRC installs)
 #   --agent-dispatch | --no-agent-dispatch (default off)
+#   --incident-monitoring-config FILE|off [--incident-monitoring-secrets FILE]
 #   --assignment-requests | --no-assignment-requests (default on with agent dispatch)
 #   --ready-for-agents-offers | --no-ready-for-agents-offers (default on with agent dispatch)
 #   --mockup-previews | --no-mockup-previews (default on)

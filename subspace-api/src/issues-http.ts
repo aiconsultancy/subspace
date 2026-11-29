@@ -8,6 +8,7 @@ import {
   CommentInput,
   EditIssue,
   GroupQuery,
+  IdempotentIssue,
   IssueDetail,
   IssueFields,
   IssueGroups,
@@ -185,6 +186,14 @@ export const issueGroup = HttpApiGroup.make("issues")
       success: IssueDetail.pipe(HttpApiSchema.status(201)),
       error: endpointErrors,
     }).annotate(OpenApi.Description, fleetOwnership),
+    HttpApiEndpoint.post("createIdempotentIssue", "/issues/idempotent", {
+      payload: IdempotentIssue,
+      success: IssueDetail.pipe(HttpApiSchema.status(201)),
+      error: endpointErrors,
+    }).annotate(
+      OpenApi.Description,
+      "Create once per authenticated member and idempotency key. A replay returns the existing issue without editing it.",
+    ),
     HttpApiEndpoint.patch("editIssue", "/issues/:reference", {
       params,
       payload: EditIssue,
@@ -340,6 +349,11 @@ export const issuesHandlers = (
     )
     .handle("createIssue", ({ payload }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => createIssue(member, payload))),
+    )
+    .handle("createIdempotentIssue", ({ payload: { idempotencyKey, ...payload } }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => createIssue(member, payload, idempotencyKey)),
+      ),
     )
     .handle("editIssue", ({ params, payload }) =>
       handleDb(

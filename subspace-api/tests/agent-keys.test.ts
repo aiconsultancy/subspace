@@ -354,6 +354,71 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
     }
   });
 
+  test("a signed rear admiral can file without setting dispatch in another fleet's project", async () => {
+    const { key } = await keyedAgent();
+    const foreignFleet = await api.call("/api/v1/fleets", admin, "POST", {
+      name: "Foreign monitoring fleet",
+      slug: "different-keys",
+      ircHost: "irc.example.com",
+      ircPort: 6697,
+      ircTls: true,
+    });
+    expect(foreignFleet.status).toBe(201);
+    const { id: fleetId } = (await foreignFleet.json()) as { id: string };
+    const { body: owner } = await me(admin);
+    const initiative = await api.call("/api/v1/initiatives", admin, "POST", {
+      name: "Website monitoring",
+      ownerId: owner.userId,
+    });
+    expect(initiative.status).toBe(201);
+    const { id: initiativeId } = (await initiative.json()) as { id: string };
+    expect(
+      (await api.call(`/api/v1/initiatives/${initiativeId}/fleet`, admin, "PUT", { fleetId }))
+        .status,
+    ).toBe(200);
+    const project = await api.call("/api/v1/projects", admin, "POST", {
+      name: "Website production",
+      key: "WEB",
+    });
+    expect(project.status).toBe(201);
+    const { id: projectId, version } = (await project.json()) as { id: string; version: number };
+    expect(
+      (
+        await api.call(`/api/v1/projects/${projectId}/initiative`, admin, "PUT", {
+          version,
+          initiativeId,
+        })
+      ).status,
+    ).toBe(200);
+    const tracker = await api.call("/api/v1/issues", admin, "POST", {
+      projectId,
+      type: "tracker",
+      title: "Website production failures",
+      summary: "Group findings from read-only monitoring.",
+    });
+    expect(tracker.status).toBe(201);
+    const { id: parentId } = (await tracker.json()) as { id: string };
+    const finding = {
+      projectId,
+      parentId,
+      idempotencyKey: "monitoring:website:fixture",
+      title: "Example finding",
+      summary: "Investigate the website error.",
+    };
+    const file = (body: typeof finding & { readyForAgents?: boolean }) =>
+      agentToken(key, audience).then((token) =>
+        api.call("/api/v1/issues/idempotent", token, "POST", body),
+      );
+    expect((await file({ ...finding, readyForAgents: false })).status).toBe(403);
+    const filed = await file(finding);
+    expect(filed.status).toBe(201);
+    const issue = (await filed.json()) as { id: string };
+    expect(issue).toMatchObject({ parentId, readyForAgents: false, version: 1 });
+    const replay = await file({ ...finding, readyForAgents: true });
+    expect(replay.status).toBe(201);
+    expect(await replay.json()).toMatchObject({ id: issue.id, readyForAgents: false, version: 1 });
+  });
+
   test("a token is accepted once: a replayed jti is refused, on this or any instance", async () => {
     const { key } = await keyedAgent();
     const token = await agentToken(key, audience);

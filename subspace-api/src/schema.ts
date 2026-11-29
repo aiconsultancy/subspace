@@ -693,6 +693,7 @@ export const issues = pgTable(
     readyForAgents: boolean("ready_for_agents").default(false).notNull(),
     ownerId: uuid("owner_id"),
     createdById: uuid("created_by_id").notNull(),
+    idempotencyKey: text("idempotency_key"),
     parentId: uuid("parent_id"),
     milestoneId: uuid("milestone_id"),
     cycleId: uuid("cycle_id"),
@@ -714,6 +715,9 @@ export const issues = pgTable(
   (table) => [
     unique().on(table.organisationId, table.id),
     unique().on(table.organisationId, table.identifier),
+    uniqueIndex("issues_creation_key_idx")
+      .on(table.organisationId, table.createdById, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} is not null`),
     index().on(table.organisationId, table.projectId),
     index("issues_created_order_idx").on(
       table.organisationId,

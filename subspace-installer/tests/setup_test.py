@@ -254,6 +254,13 @@ class SetupInputsTests(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
+    def test_monitoring_reuses_private_credentials_for_an_installed_watch(self):
+        watch = {"source": {"type": "sentry", "tokenEnv": "STARGATE_MONITOR_SENTRY"}}
+        values = {"STARGATE_MONITOR_SENTRY": "fixture-token"}
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.secrets.json", {"incidentMonitoringEnv": values})
+        self.assertEqual(fleet_setup.monitoring_credentials({}, [watch]), values)
+        self.assertEqual(fleet_setup.monitoring_credentials({}, []), {})
+
     def generate(self, argv, api_block=None, stargate_api=False):
         answers, rear, captains = answers_for(argv)
         store = fleet_setup.Secrets(fleet_setup.INPUTS, answers["slug"], None)
@@ -3021,10 +3028,13 @@ class HostedApi(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     redirect = None  # A Location to answer every request with, as a misconfigured proxy might.
+    monitoring = False
 
     def do_GET(self):
         if self.redirect:
             return self.moved()
+        if self.path == "/openapi.json" and self.monitoring:
+            return self.reply(200, {"paths": {"/api/v1/issues/idempotent": {"post": {}}}})
         self.reply(200, {"status": "ok"}) if self.path == "/health" else self.reply(404, {})
 
     def moved(self):
@@ -3173,6 +3183,18 @@ class HostedApiSetupTests(unittest.TestCase):
             with self.subTest(message), self.assertRaisesRegex(fleet_setup.SetupError, message) as refused:
                 fleet_setup.enrolment_token(args, {})
             self.assertNotIn(HostedApi.token, str(refused.exception))
+
+    def test_only_filing_watches_require_the_hosted_issue_creation_route(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), HostedApi)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        answers = {"apiUrl": f"http://127.0.0.1:{server.server_port}"}
+        fleet_setup.hosted_checks({**answers, "incidentMonitoring": [{"mode": "observe"}]}, None)
+        with self.assertRaisesRegex(fleet_setup.SetupError, "must advertise idempotent issue creation"):
+            fleet_setup.hosted_checks({**answers, "incidentMonitoring": [{"mode": "file-only"}]}, None)
+        with patch.object(HostedApi, "monitoring", True):
+            fleet_setup.hosted_checks({**answers, "incidentMonitoring": [{"mode": "file-only"}]}, None)
 
     def test_the_dry_run_checks_the_api_and_the_token_without_using_it(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), HostedApi)

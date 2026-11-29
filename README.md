@@ -206,6 +206,12 @@ out:
   it on
   ([how the installer sets it up](subspace-installer/README.md#agent-dispatch)).
 
+Stargate can also file issues from live app health checks in Sentry,
+Application Insights, Supabase, and Datadog. Collect findings under a tracker
+such as **Website production failures**, then enable captain offers when the
+pilot is ready. Checking and filing use no AI tokens. See
+[Production monitoring](subspace-installer/README.md#production-monitoring).
+
 ## How it fits together
 
 ```mermaid
