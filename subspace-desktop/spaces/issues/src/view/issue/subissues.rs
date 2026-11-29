@@ -4,6 +4,9 @@ use subspace_api_client::hub::{IssueSnapshot, IssueStatus};
 use subspace_api_client::model::{IssueDetail, IssueFields};
 use subspace_framework::dashboard::Tokens;
 use subspace_framework::dashboard::action::{ActionState, Intent, action_button};
+use subspace_framework::dashboard::icon_button::IconButton;
+use subspace_framework::dashboard::rich;
+use subspace_framework::dashboard::tokens::ButtonRole;
 use subspace_framework::lucide::IconName;
 
 use crate::Issues;
@@ -62,22 +65,28 @@ fn new_button(cx: &mut Context<Issues>) -> Div {
 fn row(fields: &IssueFields, tokens: &Tokens, cx: &mut Context<Issues>) -> Div {
     let identifier = fields.identifier.clone();
     let (icon, tone) = lanes::state_icon(StateKind::parse(&fields.state.kind));
-    let button = action_button(
-        format!("issue-child:{}", fields.id),
-        Intent::Quiet,
-        Some(icon),
-        format!("{identifier} · {}", fields.title),
-    )
-    .small()
-    .max_w_full()
-    .accessibility_label(format!(
-        "{identifier}, {}, {}",
-        fields.state.name, fields.title
-    ))
-    .on_click(cx.listener(move |this, _, window, cx| {
-        this.focus_list(window, cx);
-        this.open_detail(identifier.clone(), cx);
-    }));
+    let button = IconButton::new(format!("issue-child:{}", fields.id))
+        .role(ButtonRole::Action)
+        .icon(icon)
+        .small()
+        .max_w_full()
+        .accessibility_label(format!(
+            "{identifier}, {}, {}",
+            fields.state.name, fields.title
+        ))
+        .child(
+            rich::plain_label(
+                format!("issue-child-title:{}", fields.id),
+                &format!("{identifier} · {}", fields.title),
+            )
+            .min_w_0()
+            .whitespace_nowrap()
+            .text_ellipsis(),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.focus_list(window, cx);
+            this.open_detail(identifier.clone(), cx);
+        }));
     h_flex()
         .min_w_0()
         .justify_between()

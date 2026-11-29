@@ -1,5 +1,8 @@
 use crate::{Error, ListTab};
 
+// On an older server, the assignee filter still provides the personal view.
+pub(super) const MY_ISSUES: [(&str, &str); 2] = [("assignee", "me"), ("includeOwned", "true")];
+
 const STATE_TYPES: &[&str] = &[
     "triage",
     "backlog",
@@ -35,13 +38,16 @@ impl Toolbar {
     pub fn parameters(&self, tab: ListTab, project: bool) -> Result<Vec<(String, String)>, Error> {
         self.validate(tab, project)?;
         let types = self.types(tab)?;
-        let assignee = if tab == ListTab::MyIssues {
-            Some("me")
-        } else {
-            self.assignee.as_deref()
-        };
         let mut parameters = vec![];
-        parameters.extend(assignee.map(|v| ("assignee".into(), v.into())));
+        if tab == ListTab::MyIssues {
+            parameters.extend(MY_ISSUES.map(|(key, value)| (key.into(), value.into())));
+        } else {
+            parameters.extend(
+                self.assignee
+                    .as_ref()
+                    .map(|v| ("assignee".into(), v.clone())),
+            );
+        }
         parameters.extend(
             self.priorities
                 .iter()

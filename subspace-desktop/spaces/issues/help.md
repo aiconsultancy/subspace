@@ -13,9 +13,10 @@ press `?` while the board has focus.
 
 ### Find and copy text
 
-Press **⌘F** on macOS or **Ctrl+F** on Windows and Linux to find text on the
-open issue page, including its description, properties, comments, activity
-and an open text attachment. Matching ignores case. The bar shows the current
+Press **⌘F** on macOS or **Ctrl+F** on Windows and Linux to focus **Search
+issues** on the list. On an open issue page, the same shortcut finds text
+in the description, sub-issue titles, properties, comments, activity and
+an open text attachment. Matching ignores case. The bar shows the current
 match and total. **Enter** and **Shift+Enter** move forward and back;
 **⌘G / ⇧⌘G** (Ctrl+G / Ctrl+Shift+G elsewhere) do the same. **Escape** closes
 find and returns focus. App-wide Search keeps its **⌘⇧F / Ctrl+Shift+F** shortcut.
@@ -92,17 +93,17 @@ toolbar.
 
 | Control | What it does |
 | --- | --- |
-| **My issues** | Issues assigned to you. Its count shows your open issues. |
+| **My issues** | Issues you own or are assigned to. Its count shows your open issues. On trackers without a separate owner role, it shows your assignments. |
 | **Active** | Issues in todo or in progress states. |
 | **Backlog** | Backlog issues. |
 | **All issues** | Issues across workflow states. |
 | **Search issues** | Searches the current view after a short typing pause. If a filter hides a match, the list offers an action such as **Show all issues** or **Clear filters**. The action keeps your search. An exact identifier takes precedence over text matches. |
 | Initiatives | Choose from your Subspace initiative memberships in the navigator, or the initiative picker while the navigator is hidden. One initiative is selected at a time, the same in Channels: the one you last chose, or your first. |
 | Projects | Choose an active project in the current initiative in the navigator, or the project picker while the navigator is hidden. Once your initiatives are read, Issues lists the selected initiative's projects only; before then, or while they cannot be read or the API does not list them, it lists every project and **All projects**. |
-| **Assignee** | **Me**, **No assignee** or **All assignees**. In My issues, choose **All assignees** to open All issues. |
+| **Owner or assignee** / **Assignee** | My issues includes both roles for **Me**. In other views, **Me** filters by assignee. Choose **All assignees** in My issues to open All issues. |
 | **Priority** | Select priorities from **No priority** to **Low**, or clear with **Any priority**. |
 | **Filters** | Workflow statuses for one project, or state types for all projects; issue or tracker type, due date and **Show archived**. |
-| **Show sub-issues** / **Hide sub-issues** | Show children beneath their parents. Each child keeps its own status. If its parent is outside the current view or in a folded group, the child stays in its own open group. Off by default. The tooltip and status bar show the hidden count. |
+| **Show sub-issues** / **Hide sub-issues** | Show children beneath their parents. Each child keeps its own status. If its parent is outside the current view or in a folded group, the child stays in its own open group. Off by default. While searching, Issues offers to show matching hidden sub-issues even if other results are visible. |
 | **New issue…** | Opens the issue editor. It is the toolbar's main action. |
 
 Type in a menu to find an option. Use arrows and Enter to choose it, or its
@@ -131,7 +132,8 @@ Reload, which takes the new version and keeps the fields you changed.
 
 Double-click a row, press Enter, or choose **Open**. The issue opens in a
 second tab beside the view's tab; choose the view's tab to return to the
-list, or close the issue's tab to go back. The toolbar holds **Back**, the
+list, or close the issue's tab to go back. Switching Spaces keeps the issue
+tab open. The toolbar holds **Back**, the
 path (the project, the parent tracker when there is one, then the issue's
 identifier), **Edit issue…** and **More**. The issue page shows its title,
 metadata and workflow. The workflow is a slim bar, one segment per state,
@@ -150,8 +152,9 @@ narrow for it, they follow Activity at the end of the reading column.
 Properties show state, priority, owner, assignee, labels, due date, project,
 milestone, parent and type. Populated estimates and cycles also appear. The
 owner is the person accountable for the issue. The assignee is the person or
-agent doing the work. To change the owner, choose **Edit owner…**, select a
-person and choose **Save**. Record shows the creator, lifecycle dates, archive
+agent doing the work. Click an editable property or its pencil to change
+it, then choose **Save** or **Cancel**. Right-click a value for the text menu.
+Click the arrow by a parent identifier to open that issue. Record shows the creator, lifecycle dates, archive
 facts and update date. Imported dates are labelled **Originally created**,
 **Originally started**, **Originally completed** or **Originally cancelled**
 independently.

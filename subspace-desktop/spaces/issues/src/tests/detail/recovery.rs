@@ -113,6 +113,25 @@ fn hiding_clears_an_issue_the_board_has_not_observed(cx: &mut TestAppContext) {
     assert!(hub.snapshot().issue().is_none());
 }
 
+#[gpui_kit::test]
+fn returning_to_the_space_keeps_the_issue_tab_until_closed(cx: &mut TestAppContext) {
+    let fixture = offline();
+    let (board, cx) = board_with_hub(&fixture, cx);
+    settle_board(&board, cx, |board| board.issue(ROW).is_some());
+    board.update(cx, |board, cx| board.open_detail("SUB-2".to_owned(), cx));
+    settle_board(&board, cx, |board| is_loaded(board, "SUB-2"));
+    cx.update(|window, cx| {
+        board.update(cx, |board, cx| board.deactivate(window, cx));
+        board.update(cx, |board, cx| board.activate(window, cx));
+    });
+    assert!(board.read_with(cx, |board, _| is_loaded(board, "SUB-2")));
+    render(cx);
+    assert!(has(cx, "issue-tabs"));
+    cx.update(|window, cx| board.update(cx, |board, cx| board.back_to_list(window, cx)));
+    render(cx);
+    assert!(!has(cx, "issues-detail"));
+}
+
 fn show_error<'a>(
     fixture: &Offline,
     code: u16,

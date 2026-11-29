@@ -177,23 +177,18 @@ fn a_pull_request_tile_loads_in_place_and_shows_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn an_unresolved_pull_request_settles_without_changing_height(cx: &mut TestAppContext) {
+fn an_unresolved_pull_request_leaves_its_inline_reference_without_a_tile(cx: &mut TestAppContext) {
     use super::super::pull_requests::{KEY, Prs, answer, open_board};
     let (_, _, board, cx) = open_board(cx, Prs::Running, "[PR:octo-org/api#421] is up");
     let board = board.expect("a PRs fixture");
     settle(cx);
     let loading = bounds(cx, "irc-line:2:row");
-    for (state, reason) in [
-        (PrState::Unavailable, "Unavailable"),
-        (PrState::SignedOut, "Signed out"),
-        (PrState::Failed, "Couldn't load"),
-    ] {
+    for state in [PrState::Unavailable, PrState::SignedOut, PrState::Failed] {
         answer(&board, state, cx);
         settle(cx);
-        assert!(
-            present(cx, &format!("irc-line:2:pr-unavailable:{KEY}")),
-            "{reason}"
-        );
-        assert_eq!(bounds(cx, "irc-line:2:row").size, loading.size, "{reason}");
+        assert!(!present(cx, &format!("irc-line:2:pr-loading:{KEY}")));
+        assert!(!present(cx, &format!("irc-line:2:pr-unavailable:{KEY}")));
+        assert!(!present(cx, &format!("irc-line:2:pr-tile:{KEY}")));
+        assert!(bounds(cx, "irc-line:2:row").size.height < loading.size.height);
     }
 }

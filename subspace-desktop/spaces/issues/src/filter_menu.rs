@@ -21,8 +21,13 @@ pub(crate) enum FilterMenu {
 }
 
 impl FilterMenu {
-    fn facts(self) -> (&'static str, &'static str, Option<SvgIcon>) {
+    fn facts(self, tab: Tab) -> (&'static str, &'static str, Option<SvgIcon>) {
         match self {
+            Self::Assignee
+                if tab == Tab::MyIssues && subspace_api_client::capabilities().issue_owners =>
+            {
+                ("issues-assignee-button", "Owner or assignee", None)
+            }
             Self::Assignee => ("issues-assignee-button", "Assignee", None),
             Self::Priority => ("issues-priority-button", "Priority", None),
             Self::More => ("issues-filters-button", "Filters", Some(IconName::Funnel)),
@@ -39,7 +44,7 @@ impl FilterMenu {
 }
 
 pub(crate) fn button(menu: FilterMenu, issues: &Issues, cx: &mut Context<Issues>) -> AnyElement {
-    let (id, label, icon) = menu.facts();
+    let (id, label, icon) = menu.facts(issues.tab);
     let active = match menu {
         FilterMenu::Assignee => issues.tab == Tab::MyIssues || issues.filters.assignee.is_some(),
         FilterMenu::Priority => !issues.filters.priorities.is_empty(),
@@ -59,7 +64,7 @@ pub(crate) fn open(
     window: &mut Window,
     cx: &mut Context<Issues>,
 ) {
-    let (id, label, _) = menu.facts();
+    let (id, label, _) = menu.facts(issues.tab);
     let kept = !matches!(menu, FilterMenu::Assignee);
     let contents = MenuContents::new(label, "Find an option", menu.options(issues)).keep_open(kept);
     let anchor = issues.menu_anchors.anchor(id, cx);

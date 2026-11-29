@@ -2,11 +2,66 @@
 
 mod fallback;
 
-use gpui_kit::TestAppContext;
-use subspace_framework::dashboard::ListDashboard as _;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyView, Context, Focusable as _, IntoElement, Render, TestAppContext, Window};
+use subspace_framework::dashboard::{DashboardHandle, ListDashboard as _, secondary};
 
 use super::{design_groups, listed, requests};
 use crate::{fixtures::issue, listing::More, requests::Request};
+
+struct FindView(AnyView);
+
+impl Render for FindView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.0.clone()
+    }
+}
+
+#[gpui_kit::test]
+fn find_uses_the_issue_list_search_and_matches_child_titles_on_the_tracker(
+    cx: &mut TestAppContext,
+) {
+    use super::offline::{board_with_hub, offline, settle_board};
+    use super::{has, label, press, render};
+
+    let fixture = offline();
+    let (board, cx) = board_with_hub(&fixture, cx);
+    settle_board(&board, cx, |board| board.is_ready());
+    cx.update(|window, cx| {
+        let handle = DashboardHandle::from_entity(board.clone());
+        window.replace_root(cx, |window, cx| FindView(handle.find_view(window, cx)));
+        board.read(cx).focus.clone().focus(window, cx);
+    });
+    render(cx);
+    press(cx, secondary!("f"));
+    cx.update(|window, cx| assert!(board.read(cx).search.focus_handle(cx).is_focused(window)));
+    assert!(!has(cx, "find-in-page-bar"));
+
+    board.update(cx, |board, cx| board.open_detail("SUB-1".to_owned(), cx));
+    settle_board(&board, cx, |board| {
+        board
+            .issue_view
+            .snapshot
+            .as_ref()
+            .and_then(|open| open.detail())
+            .is_some()
+    });
+    cx.update(|window, cx| board.read(cx).focus.clone().focus(window, cx));
+    render(cx);
+    press(cx, secondary!("f"));
+    assert!(has(cx, "find-in-page-bar"));
+    cx.update(|window, cx| window.input("fixture child", cx));
+    render(cx);
+    assert_eq!(
+        label(cx, "find-match-count").as_deref(),
+        Some("Match 1 of 1")
+    );
+
+    board.update(cx, |board, cx| board.close_detail(cx));
+    render(cx);
+    assert!(!has(cx, "find-in-page-bar"));
+    cx.update(|window, cx| assert!(board.read(cx).search.focus_handle(cx).is_focused(window)));
+}
 
 #[gpui_kit::test]
 fn an_exact_match_in_done_replaces_other_results_once_its_page_loads(cx: &mut TestAppContext) {

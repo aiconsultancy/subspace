@@ -10,8 +10,8 @@ use subspace_framework::dashboard::prefs;
 
 use super::{FOLDED_PREF, PROJECT_PREF, SUB_ISSUES_PREF, TAB_PREF, UNFOLDED_PREF};
 use crate::Issues;
-use crate::listing::{IssueGroup, More, Status};
-use crate::model::{ProjectScope, StateKind};
+use crate::listing::{IssueGroup, More, Status, exact_search_match};
+use crate::model::{ProjectScope, StateKind, SubIssues};
 use crate::requests::{ListChoice, search_text};
 
 mod candidates;
@@ -176,6 +176,27 @@ impl Issues {
             SearchFallback::Hidden(hidden) if self.search_is_empty() => Some(hidden),
             _ => None,
         }
+    }
+
+    pub(crate) fn search_hidden_subissues(&self) -> Option<u32> {
+        let groups = &self.listing.content.as_ref()?.groups;
+        self.listing.hidden_subissues_count.filter(|count| {
+            *count > 0
+                && self.listing.status == Status::Idle
+                && !self.query.is_empty()
+                && !matches!(self.search_fallback, SearchFallback::Typing)
+                && exact_search_match(groups, &self.query).is_none()
+        })
+    }
+
+    pub(crate) fn reveal_search_subissues(&mut self, cx: &mut Context<Self>) {
+        if self.search_hidden_subissues().is_none() {
+            return;
+        }
+        if self.filters.kind.as_deref() == Some("tracker") {
+            self.filters.kind = None;
+        }
+        self.set_sub_issues(SubIssues::Nested, cx);
     }
 
     pub(crate) fn reveal_search(&mut self, cx: &mut Context<Self>) {

@@ -2,13 +2,14 @@ use super::panel::{self, Fact};
 use crate::{Issues, editing::EditTarget, model::IssuePriority};
 use gpui_kit::Styled as _;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, TestSupportExt as _,
 };
 use subspace_api_client::model::{IssueDetail, Person, Project};
-use subspace_framework::dashboard::action::{Intent, action_button, icon_button};
-use subspace_framework::dashboard::{Glyph, Tokens, avatar, truncated};
+use subspace_framework::dashboard::action::{Intent, icon_button};
+use subspace_framework::dashboard::{Glyph, Tokens, avatar, rich, truncated};
 use subspace_framework::lucide::IconName;
 
 pub(super) fn facts(detail: &IssueDetail, projects: &[Project]) -> Vec<Fact> {
@@ -135,38 +136,7 @@ pub(super) fn render(
                 .child(inline)
                 .into_any_element();
         }
-        let edit = edit_action(issues, &fact, detail, cx);
-        if fact.label == "Parent"
-            && let Some(parent) = &detail.parent
-        {
-            let identifier = parent.identifier.clone();
-            return panel::fact_row(fact.label, fact.value, "property", tokens)
-                .child(
-                    h_flex().flex_1().min_w_0().justify_start().child(
-                        action_button(
-                            "issue-property-parent",
-                            Intent::Quiet,
-                            Some(IconName::ArrowUpRight),
-                            identifier.clone(),
-                        )
-                        .max_w_full()
-                        .accessibility_label(format!("Open parent {identifier}"))
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.focus_list(window, cx);
-                                this.open_detail(identifier.clone(), cx);
-                            },
-                        )),
-                    ),
-                )
-                .children(edit)
-                .into_any_element();
-        }
-        let value = value(&fact, detail, tokens);
-        panel::fact_row(fact.label, fact.value, "property", tokens)
-            .child(value)
-            .children(edit)
-            .into_any_element()
+        property_row(issues, fact, detail, tokens, cx)
     });
     // Plain compact rows: the inspector's title, or the caption above them
     // at the end of the reading column, names them.
@@ -180,6 +150,32 @@ pub(super) fn render(
         .into_any_element()
 }
 
+fn property_row(
+    issues: &Issues,
+    fact: Fact,
+    detail: &IssueDetail,
+    tokens: &Tokens,
+    cx: &mut Context<Issues>,
+) -> AnyElement {
+    let target = issues
+        .can_edit_issue()
+        .then(|| EditTarget::property(fact.label, detail.fields.kind == "tracker"))
+        .flatten();
+    let disabled = issues.inline_field_active();
+    let value = value(&fact, detail, tokens, cx);
+    panel::fact_row(fact.label, fact.value, "property", tokens)
+        .when_some(target.filter(|_| !disabled), |row, target| {
+            row.on_click(cx.listener(move |this, event, window, cx| {
+                if panel::is_single_click(event) {
+                    this.edit_issue_field(target, window, cx);
+                }
+            }))
+        })
+        .child(value)
+        .children(target.map(|target| edit_action(fact.label, target, disabled, cx)))
+        .into_any_element()
+}
+
 fn milestone_label(issues: &Issues) -> Option<&str> {
     let open = issues.issue_view.snapshot.as_ref()?;
     open.milestone_name()
@@ -187,33 +183,29 @@ fn milestone_label(issues: &Issues) -> Option<&str> {
 }
 
 fn edit_action(
-    issues: &Issues,
-    fact: &Fact,
-    detail: &IssueDetail,
+    label: &'static str,
+    target: EditTarget,
+    disabled: bool,
     cx: &mut Context<Issues>,
-) -> Option<AnyElement> {
-    if !issues.can_edit_issue() {
-        return None;
-    }
-    let target = EditTarget::property(fact.label, detail.fields.kind == "tracker")?;
+) -> impl IntoElement {
     // Quiet until the row is under the pointer or the pencil has keyboard
     // focus; Edit issue… in the toolbar is the path that always shows.
     let button = icon_button(
-        SharedString::from(format!("issue-property-edit:{}", fact.label)),
+        SharedString::from(format!("issue-property-edit:{label}")),
         Intent::Quiet,
         IconName::Pencil,
-        format!("Edit {}…", fact.label.to_lowercase()),
+        format!("Edit {}…", label.to_lowercase()),
     )
     .compact()
-    .disabled(issues.inline_field_active())
-    .on_click(cx.listener(move |this, _, window, cx| this.edit_issue_field(target, window, cx)));
-    Some(
-        panel::quiet_until_hover(button, panel::hover_group("property", fact.label))
-            .into_any_element(),
-    )
+    .disabled(disabled)
+    .on_click(cx.listener(move |this, _, window, cx| {
+        cx.stop_propagation();
+        this.edit_issue_field(target, window, cx);
+    }));
+    panel::quiet_until_hover(button, panel::hover_group("property", label))
 }
 
-fn value(fact: &Fact, detail: &IssueDetail, tokens: &Tokens) -> AnyElement {
+fn value(fact: &Fact, detail: &IssueDetail, tokens: &Tokens, cx: &Context<Issues>) -> AnyElement {
     let id = SharedString::from(format!("issue-property-value:{}", fact.label));
     match fact.label {
         "State" => {
@@ -244,8 +236,27 @@ fn value(fact: &Fact, detail: &IssueDetail, tokens: &Tokens) -> AnyElement {
             marked(avatar::member(fact.value.clone(), tokens), id, fact, tokens)
         }
         "Labels" if !detail.fields.labels.is_empty() => labels(&detail.fields.labels, tokens),
+        "Parent" if detail.parent.is_some() => {
+            marked(parent_link(&fact.value, cx), id, fact, tokens)
+        }
         _ => panel::value(id, fact.value.clone(), tokens).into_any_element(),
     }
+}
+
+fn parent_link(identifier: &str, cx: &Context<Issues>) -> impl IntoElement {
+    let identifier = identifier.to_owned();
+    icon_button(
+        "issue-property-parent",
+        Intent::Quiet,
+        IconName::ArrowUpRight,
+        format!("Open parent {identifier}"),
+    )
+    .compact()
+    .on_click(cx.listener(move |this, _, window, cx| {
+        cx.stop_propagation();
+        this.focus_list(window, cx);
+        this.open_detail(identifier.clone(), cx);
+    }))
 }
 
 /// A value led by its glyph or avatar. The mark keeps its size; the text is
@@ -292,9 +303,10 @@ fn labels(labels: &[subspace_api_client::model::Label], tokens: &Tokens) -> AnyE
                     gpui_kit::div()
                         .min_w_0()
                         .overflow_hidden()
-                        .child(truncated::text(
+                        .child(truncated::styled(
                             SharedString::from(format!("issue-label-name:{}", label.id)),
                             label.name.clone(),
+                            rich::plain_text(format!("issue-label-text:{}", label.id), &label.name),
                         )),
                 )
         }))

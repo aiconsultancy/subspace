@@ -217,6 +217,31 @@ forwards the app's targets here.
   and detail toolbars, place Refresh immediately before the final trailing
   action, or at the trailing edge when there are no trailing actions.
   See the [API-backed view pattern](../subspace-framework/docs/board-integration.md#api-backed-views).
+- **Space search and global Search.** A Space's search and filters query its
+  service when it has a search API. Global Search queries the Framework's
+  local index of fetched content. When building or extending a Space that
+  reads content, give each eligible record type a cache and index path,
+  including issues, decisions, projects, milestones and messages where
+  applicable. Follow the [board storage and search integration](../subspace-framework/docs/board-integration.md#search)
+  for verified account scope, cache controls and opening results. Record
+  any coverage gaps in the Space's guide.
+- **Pull-through cache.** Render eligible content from the Space's
+  account-scoped cache. Load missing or stale records through the service,
+  publish the refreshed records back through the cache, and have both the
+  view and global Search follow those updates. Apply complete live updates
+  there and refresh affected records when an event only signals a change.
+  Keep API queries authoritative for live filters and search results.
+- **Local reranker setup.** Desktop setup should provision the pinned ONNX
+  assets on supported builds through the Framework's verified installer.
+  Keep BM25 available during setup and when the optional model cannot run.
+  See [Local reranking](../subspace-framework/docs/search.md#local-reranking).
+- **Tools for agents.** Each Space that exposes service content or actions
+  should expose scoped MCP tools for the same work. Register them through
+  the [board tool API](../subspace-framework/docs/board-integration.md#agent-tools-mcp-and-cli),
+  with read and write tools declared separately. Reuse the Space's service
+  and account scope, test the served catalogue, and record tool coverage in
+  [the Space audit](docs/spaces-audit.md). Document when a tool needs the
+  running app or when the service already provides the equivalent MCP tool.
 - **A Framework change and a Space change together.** Both projects live in
   this repository, and the desktop builds the Framework from
   `../subspace-framework` by path, so an edit there is in the next desktop

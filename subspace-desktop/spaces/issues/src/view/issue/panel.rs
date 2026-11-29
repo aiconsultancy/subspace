@@ -11,8 +11,9 @@ use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Div, InteractiveElement as _, IntoElement, ParentElement, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled, TestSupportExt as _, div, rems,
+    AnyElement, ClickEvent, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
+    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt as _, div, px,
+    rems,
 };
 use subspace_framework::dashboard::icon_button::IconButton;
 use subspace_framework::dashboard::{Tokens, truncated};
@@ -27,6 +28,19 @@ const FACT_LABEL_REM: f32 = 5.5;
 /// this one stays a visible, clickable target for pointer and harness alike.
 const QUIET: f32 = 0.01;
 const SHOWN: f32 = 1.;
+const CLICK_SLOP_PX: f32 = 4.;
+
+/// A text drag within a fact row still produces a pointer click event.
+pub(super) fn is_single_click(event: &ClickEvent) -> bool {
+    let ClickEvent::Mouse(event) = event else {
+        return true;
+    };
+    let moved = event.up.position - event.down.position;
+    event.up.button == MouseButton::Left
+        && event.down.click_count == 1
+        && moved.x.abs() < px(CLICK_SLOP_PX)
+        && moved.y.abs() < px(CLICK_SLOP_PX)
+}
 
 /// The hover group of a fact row or a section, which shows its pencil.
 pub(crate) fn hover_group(prefix: &str, label: &str) -> SharedString {
@@ -140,7 +154,7 @@ pub(super) fn fact_row(
     value: String,
     prefix: &str,
     tokens: &Tokens,
-) -> impl IntoElement + ParentElement {
+) -> impl IntoElement + ParentElement + StatefulInteractiveElement {
     h_flex()
         .id(format!("issue-{prefix}:{label}"))
         .aria_label(format!("{label}: {value}"))

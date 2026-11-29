@@ -668,10 +668,9 @@ The first message in a conversation to name a pull request shows a tile for
 it underneath: its glyph in its status colour and `#number`, the title, then
 its status when not open, the repository and the lines changed, and its
 checks as a small bar such as **4/5** when the PRs Space has read them.
-Later mentions are only the chip. Like an issue tile, it holds its place as
-grey bars while it loads, and settles to one grey line, such as
-**Unavailable**, when it cannot be shown, including while the PRs Space is
-off. Click it to open the pull request as the chip does.
+Later mentions show the chip. Grey bars hold the tile's place while it loads.
+If details are unavailable, the message keeps the inline chip. Click a tile
+or chip to open the pull request.
 
 Point at a chip, or move the keyboard to it with `Tab`, to see its card. It shows the state (open, draft, merged or
 closed), `repo#number`, the title, branches and changed lines when known, the

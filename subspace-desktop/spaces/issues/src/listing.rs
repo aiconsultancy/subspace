@@ -249,14 +249,7 @@ pub(crate) fn prepare_search_groups(groups: &mut Vec<IssueGroup>, query: &str) {
         return;
     }
     groups.retain(|group| !group.rows.is_empty() || group.total != Some(0));
-    let exact = groups.iter().enumerate().find_map(|(index, group)| {
-        let row = group
-            .rows
-            .iter()
-            .position(|item| item.fields.identifier.eq_ignore_ascii_case(query))?;
-        Some((index, row))
-    });
-    if let Some((index, row)) = exact {
+    if let Some((index, row)) = exact_search_match(groups, query) {
         let mut group = groups.swap_remove(index);
         group.rows = vec![group.rows.swap_remove(row)];
         group.total = Some(1);
@@ -264,6 +257,16 @@ pub(crate) fn prepare_search_groups(groups: &mut Vec<IssueGroup>, query: &str) {
         groups.clear();
         groups.push(group);
     }
+}
+
+pub(crate) fn exact_search_match(groups: &[IssueGroup], query: &str) -> Option<(usize, usize)> {
+    groups.iter().enumerate().find_map(|(index, group)| {
+        let row = group
+            .rows
+            .iter()
+            .position(|item| item.fields.identifier.eq_ignore_ascii_case(query))?;
+        Some((index, row))
+    })
 }
 
 const SECONDS_PER_MINUTE: u64 = 60;

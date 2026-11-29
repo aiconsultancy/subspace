@@ -122,6 +122,12 @@ impl Dashboard for Decisions {
         BoardArtwork::new(&[(ICON_PATH, include_bytes!("../assets/decisions.svg"))]).with_order(14);
     const HELP_MARKDOWN: &'static str = include_str!("../help.md");
 
+    fn toolbar_search_focus(&self, cx: &App) -> Option<FocusHandle> {
+        self.shown_page()
+            .is_none()
+            .then(|| self.search.focus_handle(cx))
+    }
+
     fn settings() -> BoardSettings {
         BoardSettings {
             icon: Some(IconName::Scale),

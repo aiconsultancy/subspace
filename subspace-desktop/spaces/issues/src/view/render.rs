@@ -9,6 +9,16 @@ use gpui_kit::{
 };
 use subspace_framework::dashboard::workspace::text_edge;
 use subspace_framework::dashboard::{DASHBOARD_CONTEXT, list};
+pub(crate) fn shows_list_search(issues: &Issues) -> bool {
+    issues.issue_view.snapshot.is_none()
+        && !issues.full_editor_active()
+        && !issues
+            .project_move
+            .as_ref()
+            .is_some_and(|state| state.confirming)
+        && list_head(issues, &scope::body(&issues.access, &issues.listing)) == Head::List
+}
+
 impl Render for Issues {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let identity = subspace_framework::dashboard::Dashboard::find_documents(self, cx).0;
@@ -62,16 +72,12 @@ fn list_workspace(
     window: &mut Window,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
+    let head = list_head(issues, body);
     if crate::initiative::no_initiative_projects(issues) && issues.is_ready() {
-        let head = if issues.activity.visible {
-            Head::Activity
-        } else {
-            Head::List
-        };
         let state = no_projects_state(issues, tokens, cx);
         return shell::list(issues, state, head, cx);
     }
-    if issues.activity.visible && issues.is_ready() {
+    if head == Head::Activity {
         let feed = div()
             .flex_1()
             .min_h_0()
@@ -80,13 +86,20 @@ fn list_workspace(
             .into_any_element();
         return shell::list(issues, feed, Head::Activity, cx);
     }
-    let head = if body.controls() {
+    let content = body_element(issues, body, tokens, window, cx);
+    shell::list(issues, content, head, cx)
+}
+
+fn list_head(issues: &Issues, body: &Body) -> Head {
+    if issues.activity.visible && issues.is_ready() {
+        Head::Activity
+    } else if body.controls()
+        || (crate::initiative::no_initiative_projects(issues) && issues.is_ready())
+    {
         Head::List
     } else {
         Head::Bare
-    };
-    let content = body_element(issues, body, tokens, window, cx);
-    shell::list(issues, content, head, cx)
+    }
 }
 
 fn special_page(board: &Issues, tokens: &Tokens, cx: &mut Context<Issues>) -> Option<AnyElement> {

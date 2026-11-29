@@ -15,6 +15,8 @@ use crate::{
     tests::offline::{Offline, board_with_hub, offline_with, row, settle_board, wait_for},
 };
 
+mod tracker_matches;
+
 const BACKLOG_TITLE: &str = "Review the fixture";
 
 fn scoped(path: &str) -> bool {
