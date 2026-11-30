@@ -246,14 +246,15 @@ the tracker when the choice applies to the whole work stream.
   records a proposal with `choices.options` (stable IDs, labels and optional
   descriptions) and `choices.recommendedOptionId`. Set
   `chatAnswerWindowMinutes: 60`. To reuse an existing proposal, update its
-  current version with those fields. Send one chat message per decision. If
-  continuing an IRC thread, send a separate reply for each decision. Put exactly
+  current version with those fields. Send a separate announcement for each
+  decision, replying in the existing IRC thread when there is one. Put exactly
   `Decision requested: D-00042-EXA` on the first line, using the actual
   reference. Put greetings, mentions, the current version, recommendation,
-  reason and choices in plain text on later lines. If the IRC sender cannot
-  keep multiple lines in one message, send the marker alone and give the
-  details in a reply to that message. At expiry, the IRC card links to the
-  proposal in Decisions. Keep it proposed and pause the dependent work
+  reason and choices in plain text on later lines. If the IRC sender splits
+  multiline messages, send the marker alone. Follow with the details in the
+  same thread or channel, citing the decision reference in plain text.
+  Use one marker per announcement. At expiry, the IRC card links to the
+  proposal in Decisions. Keep the decision proposed and pause the dependent work
   until a human records the outcome. When dispatch reports the outcome,
   read the decision status and any selected option.
 - **Record the actual maker.** The caller is the recorder. For a registered
