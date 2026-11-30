@@ -28,9 +28,9 @@ fn kind(value: &str) -> &str {
 
 /// Relations under a quiet caption, one compact row each: the direction in
 /// the label column, then the related issue, which opens it.
-pub(super) fn render(
+pub(in crate::view) fn render(
     detail: &IssueDetail,
-    open: &IssueSnapshot,
+    open: Option<&IssueSnapshot>,
     tokens: &Tokens,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
@@ -44,8 +44,17 @@ pub(super) fn render(
                 .map(|item| row(item, tokens, cx)),
         )
         .when(
-            *open.status() == IssueStatus::Loaded && page.is_some_and(|p| p.next_cursor.is_some()),
-            |col| col.child(paging::render(Rows::Relations, open, tokens, cx)),
+            page.is_some_and(|p| p.next_cursor.is_some()),
+            |col| match open {
+                Some(open) if *open.status() == IssueStatus::Loaded => {
+                    col.child(paging::render(Rows::Relations, open, tokens, cx))
+                }
+                Some(_) => col,
+                None => col.child(panel::empty(
+                    "Open the issue to see more relations.",
+                    tokens,
+                )),
+            },
         );
     div()
         .id("issue-relations")

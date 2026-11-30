@@ -1,98 +1,76 @@
-//! What the inspector shows of the selected issue: a glance drawn from the
-//! row the list already holds. It makes no read of its own, because the hub
-//! holds one open issue at a time.
+//! Secondary data for the list inspector belongs to its selected row.
 
-use subspace_api_client::model::{IssueListItem, Person, Project};
+use std::time::Duration;
 
-use crate::model::{IssuePriority, ProjectScope, StateKind};
+use gpui_kit::{Context, Task};
+use subspace_api_client::hub::IssuePeek;
 
-/// The selected issue at a glance.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Peek {
-    pub(crate) identifier: String,
-    pub(crate) state: String,
-    pub(crate) state_kind: StateKind,
-    pub(crate) title: String,
-    pub(crate) summary: Option<String>,
-    /// Priority, assignee and project always; labels and the due date when
-    /// the issue has them.
-    pub(crate) facts: Vec<(&'static str, String)>,
-    /// The latest change with its actor and age, when the row carries one.
-    pub(crate) activity: Option<String>,
+use crate::Issues;
+
+/// Give rapid keyboard selection a moment to settle before reading each row.
+const SELECTION_PAUSE: Duration = Duration::from_millis(150);
+
+#[derive(Clone, PartialEq, Eq)]
+struct Selection {
+    id: String,
+    version: i64,
+    scope_epoch: u64,
 }
 
-/// The peek of `item`. `age` is how long ago its last activity was.
-// qual:allow(dry, boilerplate) reason: "The peek copies the text it shows from a row the list keeps; the inspector must not borrow the board's listing while it renders."
-pub(crate) fn peek(item: &IssueListItem, projects: &[Project], age: &str) -> Peek {
-    let fields = &item.fields;
-    Peek {
-        identifier: fields.identifier.clone(),
-        state: fields.state.name.clone(),
-        state_kind: StateKind::parse(&fields.state.kind),
-        title: fields.title.clone(),
-        summary: fields
-            .summary
-            .as_deref()
-            .map(str::trim)
-            .filter(|summary| !summary.is_empty())
-            .map(str::to_owned),
-        facts: facts(item, projects),
-        activity: fields
-            .last_activity
+pub(crate) struct SelectionRead {
+    selection: Selection,
+    pub(crate) result: Option<IssuePeek>,
+    pub(crate) loading: bool,
+    _task: Task<()>,
+}
+
+// qual:allow(coupling, oi) reason: "This boundary coordinates the board's selected row and the lifetime of its async hub read."
+impl Issues {
+    pub(crate) fn sync_peek(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let Some((selection, identifier)) = visible.then(|| peek_target(self)).flatten() else {
+            self.peek = None;
+            return;
+        };
+        if self
+            .peek
             .as_ref()
-            .map(|activity| crate::activity_words::summary(Some(activity), age)),
+            .is_some_and(|peek| peek.selection == selection)
+        {
+            return;
+        }
+        let Some(hub) = self.hub.clone() else { return };
+        let target = selection.clone();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SELECTION_PAUSE).await;
+            let result = hub.issue_peek(identifier).await;
+            _ = this.update(cx, |this, cx| {
+                if let Some(peek) = &mut this.peek
+                    && peek.selection == target
+                {
+                    peek.result = result.filter(|value| {
+                        value.detail.fields.id == target.id
+                            && value.detail.fields.version >= target.version
+                    });
+                    peek.loading = false;
+                    cx.notify();
+                }
+            });
+        });
+        self.peek = Some(SelectionRead {
+            selection,
+            result: None,
+            loading: true,
+            _task: task,
+        });
     }
 }
 
-fn facts(item: &IssueListItem, projects: &[Project]) -> Vec<(&'static str, String)> {
-    let fields = &item.fields;
-    let project = ProjectScope::Project(fields.project_key.clone());
-    let mut facts = vec![
-        (
-            "Priority",
-            IssuePriority::from_value(fields.priority)
-                .look()
-                .label
-                .to_owned(),
-        ),
-        (
-            "Assignee",
-            fields
-                .assignee
-                .as_ref()
-                .map_or_else(|| "Unassigned".to_owned(), Person::fact_label),
-        ),
-        (
-            project_word(),
-            crate::pickers::project_label(&project, projects),
-        ),
-    ];
-    if !fields.labels.is_empty() {
-        let names: Vec<_> = fields
-            .labels
-            .iter()
-            .map(|label| label.name.as_str())
-            .collect();
-        facts.push(("Labels", names.join(", ")));
-    }
-    facts.extend(
-        fields
-            .due_date
-            .as_deref()
-            .map(|date| ("Due date", crate::view::issue::format_date(date))),
-    );
-    facts
+fn peek_target(issues: &Issues) -> Option<(Selection, String)> {
+    let fields = &issues.issue(issues.list.selected()?)?.fields;
+    let selection = Selection {
+        id: fields.id.clone(),
+        version: fields.version,
+        scope_epoch: issues.scope_epoch,
+    };
+    Some((selection, fields.identifier.clone()))
 }
-
-/// In NETT the desktop's project is the issue team.
-fn project_word() -> &'static str {
-    if crate::pickers::teams() {
-        "Team"
-    } else {
-        "Project"
-    }
-}
-
-#[cfg(test)]
-#[path = "tests/peek.rs"]
-mod tests;

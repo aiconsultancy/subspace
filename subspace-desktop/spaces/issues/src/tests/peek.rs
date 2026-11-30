@@ -1,70 +1,97 @@
-use serde_json::json;
+use super::{
+    has, label, labelled,
+    offline::{api, board_with_hub, offline_with, row, settle_board},
+    render,
+};
+use crate::view::lanes::lead_id;
+use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+use serde_json::{Value, json};
+use std::time::Duration;
+use subspace_framework::client_test_support::Request;
 
-use super::peek;
-use crate::fixtures::{issue, person, project};
-use crate::model::StateKind;
-
-#[test]
-fn the_peek_shows_what_the_row_already_holds() {
-    let extra = json!({
-        "priority": 1,
-        "summary": "  Link people when they join the sample org.  ",
-        "assignee": person("Jo Fixture"),
-        "labels": [
-            {"id": "label-1", "name": "Needs owner", "color": "#f2994a", "state": "active"},
-            {"id": "label-2", "name": "Feature", "color": "#4cb782", "state": "active"},
-        ],
-        "dueDate": "2026-12-17",
-        "lastActivity": {
-            "kind": "comment.created", "occurredAt": "2026-11-15T15:30:00Z",
-            "actor": {"type": "agent", "label": "Fixture worker"},
-        },
-    });
-    let item = issue("SUB-1141", "Design Contacts", ("Todo", "unstarted"), extra);
-    let peek = peek(&item, &[project("SUB", "Subspace", false)], "2 h ago");
-    assert_eq!(peek.identifier, "SUB-1141");
-    assert_eq!(peek.state, "Todo");
-    assert_eq!(peek.state_kind, StateKind::Unstarted);
-    assert_eq!(peek.title, "Design Contacts");
-    assert_eq!(
-        peek.summary.as_deref(),
-        Some("Link people when they join the sample org.")
-    );
-    assert_eq!(
-        peek.facts,
-        [
-            ("Priority", "Urgent".to_owned()),
-            ("Assignee", "Jo Fixture".to_owned()),
-            ("Project", "SUB · Subspace".to_owned()),
-            ("Labels", "Needs owner, Feature".to_owned()),
-            ("Due date", "17 Dec 2026".to_owned()),
-        ]
-    );
-    assert_eq!(
-        peek.activity.as_deref(),
-        Some("Comment added · Fixture worker (agent) · 2 h ago")
-    );
+fn properties(row: &mut Value) {
+    row["owner"] = crate::fixtures::person("Rosa Fixture");
+    row["summary"] = json!("Keep the fixture issue readable.");
+    row["labels"] = json!([{"id":"label-a","name":"Verify","color":"#6C8EEF","state":"active"}]);
+    row["milestoneId"] = json!("milestone-1");
 }
 
-#[test]
-fn absent_values_read_plainly_or_are_left_out() {
-    let item = issue(
-        "SUB-9",
-        "A quiet issue",
-        ("Backlog", "backlog"),
-        json!({"summary": "  ", "projectKey": "ZZZ"}),
-    );
-    let peek = peek(&item, &[project("SUB", "Subspace", false)], "");
-    assert_eq!(peek.state_kind, StateKind::Backlog);
-    assert_eq!(peek.summary, None, "a blank summary is no summary");
+fn serve(request: &Request) -> Option<(u16, String)> {
+    let path = &request.path;
+    let value = if path.contains("issues/groups") && !path.contains("limitPerGroup=0") {
+        let mut grouped = api(path, &Default::default());
+        let mut tracker = row("1", "Fixture tracker");
+        tracker["type"] = json!("tracker");
+        let mut issue = row("2", "Fixture issue");
+        properties(&mut tracker);
+        properties(&mut issue);
+        grouped["groups"][0]["items"] = json!([tracker, issue]);
+        grouped["groups"][0]["nextCursor"] = Value::Null;
+        grouped
+    } else if path.ends_with("/issues/SUB-2") {
+        let mut issue = api(path, &Default::default());
+        properties(&mut issue);
+        issue["createdBy"] = crate::fixtures::person("Lee Fixture");
+        let mut related = row("1", "Fixture tracker");
+        related["kind"] = json!("relatedTo");
+        issue["relations"]["items"] = json!([related]);
+        issue
+    } else if path.contains("/milestones?") {
+        json!({"items":[{"id":"milestone-1","name":"First delivery"}],"nextCursor":null})
+    } else {
+        return None;
+    };
+    Some((200, value.to_string()))
+}
+
+#[gpui_kit::test]
+fn the_list_shows_shared_properties_and_reads_only_the_settled_selection(cx: &mut TestAppContext) {
+    let fixture = offline_with(serve);
+    let (board, cx) = board_with_hub(&fixture, cx);
+    settle_board(&board, cx, |board| board.issue("issue:2").is_some());
+    render(cx);
+
+    for (id, kind) in [("issue:1", "Tracker"), ("issue:2", "Issue")] {
+        cx.update(|window, cx| window.click(lead_id(id), cx));
+        render(cx);
+        assert!(labelled(cx, &format!("Type: {kind}")));
+        assert_eq!(
+            label(cx, "issue-property:Owner").as_deref(),
+            Some("Owner: Rosa Fixture")
+        );
+        assert!(has(cx, "issue-property-labels"));
+        assert!(has(cx, "issue-label:label-a"));
+        assert!(labelled(cx, "Keep the fixture issue readable."));
+        assert!(!has(cx, "issue-property-edit:Owner"));
+        cx.update(|window, _| {
+            let title = window.find("issues-peek-title").bounds();
+            let properties = window.find("issue-properties").bounds();
+            let summary = window.find("issues-peek-summary").bounds();
+            assert!(title.bottom() <= summary.top() && summary.bottom() <= properties.top());
+        });
+    }
+
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(200));
+    settle_board(&board, cx, |board| {
+        board
+            .peek
+            .as_ref()
+            .is_some_and(|read| read.result.is_some())
+    });
+    render(cx);
     assert_eq!(
-        peek.facts,
-        [
-            ("Priority", "No priority".to_owned()),
-            ("Assignee", "Unassigned".to_owned()),
-            ("Project", "ZZZ".to_owned()),
-        ],
-        "no labels and no due date: no rows for them"
+        label(cx, "workspace-inspector-title").as_deref(),
+        Some("SUB-2")
     );
-    assert_eq!(peek.activity, None, "the row carries no latest activity");
+    assert!(labelled(cx, "Milestone: First delivery"));
+    assert!(labelled(cx, "Created by: Lee Fixture"));
+    assert!(has(cx, "issue-relation:relatedTo:1"));
+    assert!(!has(cx, "issues-detail"));
+    let reads = fixture.mock.requests();
+    assert!(
+        !reads
+            .iter()
+            .any(|read| read.path.ends_with("/issues/SUB-1"))
+    );
 }

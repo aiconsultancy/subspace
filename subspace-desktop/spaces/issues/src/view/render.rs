@@ -31,10 +31,16 @@ fn content(issues: &mut Issues, window: &mut Window, cx: &mut Context<Issues>) -
     let tokens = Tokens::current(cx);
     issues.text_edge = text_edge(&tokens);
     if let Some(page) = special_page(issues, &tokens, cx) {
+        issues.peek = None;
         return page;
     }
 
     let body = scope::body(&issues.access, &issues.listing);
+    let list_inspector_visible = matches!(body, Body::List)
+        && !issues.activity.visible
+        && issues.issue_view.snapshot.is_none()
+        && issues.shown_docks(&tokens).inspector;
+    issues.sync_peek(list_inspector_visible, cx);
     let mut context = KeyContext::new_with_defaults(cx.platform_info().os);
     context.add(DASHBOARD_CONTEXT);
     context.add(crate::ID);

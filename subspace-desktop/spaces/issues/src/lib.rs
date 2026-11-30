@@ -102,6 +102,7 @@ pub struct Issues {
     query: String,
     search_fallback: board::SearchFallback,
     listing: Listing,
+    peek: Option<peek::SelectionRead>,
     /// Each issue row's group and position in the listing.
     index: HashMap<SharedString, (usize, usize)>,
     branch_guides: HashMap<SharedString, u8>,
