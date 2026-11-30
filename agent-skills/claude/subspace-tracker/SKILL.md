@@ -237,12 +237,16 @@ the tracker when the choice applies to the whole work stream.
   rejection only when it was decided.
 - **Ask for a choice in chat.** For a decision that blocks work, the captain
   records a proposal with `choices.options` (stable IDs, labels and optional
-  descriptions), `choices.recommendedOptionId` and `chatAnswerWindowMinutes: 15`.
-  Reuse a proposal you already recorded by updating its current version with
-  those fields. Start the chat reply with `Decision requested: D-00042-EXA`
-  using the actual reference. Include the recommendation, reason and choices
-  in plain text. Pause the work and read the decision when dispatch reports
-  its outcome. Keep the blocking decision open after the chat deadline.
+  descriptions) and `choices.recommendedOptionId`. Set
+  `chatAnswerWindowMinutes: 60`. To reuse an existing proposal, update its
+  current version with those fields. Send one chat message per decision. If
+  continuing an IRC thread, send a separate reply for each decision. Put exactly
+  `Decision requested: D-00042-EXA` on the first line, using the actual
+  reference. Put greetings, mentions, the current version, recommendation,
+  reason and choices on later lines. At expiry, the IRC card links to the
+  proposal in Decisions. Keep it proposed and pause the dependent work
+  until a human records the outcome. When dispatch reports the outcome,
+  read the decision status and any selected option.
 - **Record the actual maker.** The caller is the recorder. For a registered
   agent's own choice, omit the maker fields to use its registered identity,
   or set `madeByType: "agent"`, `madeByAgentName`, `madeByAgentRank` and
