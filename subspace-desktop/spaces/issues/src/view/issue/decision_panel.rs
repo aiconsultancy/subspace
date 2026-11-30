@@ -213,15 +213,20 @@ fn prose(fields: &[SharedString; 5], tokens: &Tokens, cx: &Context<Issues>) -> D
         .gap_3()
         .children(HEADINGS.into_iter().zip(fields).map(|(label, source)| {
             let id = format!("decision-prose:{label}");
-            let text = if source.trim().is_empty() {
-                feedback::empty_line(tokens, id, "Not recorded").into_any_element()
+            let (text, tiles) = if source.trim().is_empty() {
+                (
+                    feedback::empty_line(tokens, id, "Not recorded").into_any_element(),
+                    None,
+                )
             } else {
-                crate::documents::markdown(id, source, cx).into_any_element()
+                let (markup, tiles) = crate::documents::markdown_with_tiles(id, source, cx);
+                (markup.into_any_element(), tiles)
             };
             v_flex()
                 .gap_1()
                 .min_w_0()
                 .child(sections::heading(label, tokens))
                 .child(text)
+                .children(tiles)
         }))
 }

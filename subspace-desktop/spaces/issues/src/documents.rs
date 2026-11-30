@@ -1,5 +1,5 @@
 mod view;
-pub(crate) use view::{markdown, reader, section};
+pub(crate) use view::{markdown_with_tiles, reader, section};
 
 use std::time::Instant;
 

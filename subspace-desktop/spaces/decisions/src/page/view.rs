@@ -8,6 +8,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, div, px,
 };
+use subspace_api_client::documents::{DocumentLink, linked_markdown, previews};
 use subspace_api_client::model::DecisionDetail;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::row_menu::MenuChat;
@@ -294,7 +295,10 @@ fn section(
     tokens: &Tokens,
     cx: &Context<Decisions>,
 ) -> AnyElement {
-    let owner = cx.weak_entity();
+    let open = crate::open_issue::document_action(cx);
+    let id = format!("decisions-prose:{title}");
+    let (markdown, links) = linked_markdown(&rich::prepare_markdown(text));
+    let tiles = previews::row(&id, links, open.clone());
     v_flex()
         .id(SharedString::from(format!("decisions-section:{title}")))
         .test_support()
@@ -308,21 +312,14 @@ fn section(
                 .child(title),
         )
         .child(
-            rich::rich_text_prepared(
-                SharedString::from(format!("decisions-prose:{title}")),
-                subspace_api_client::documents::link_markdown(&rich::prepare_markdown(text)),
-                move |url, _, cx| {
-                    let Some(link) = subspace_api_client::documents::DocumentLink::from_url(url)
-                    else {
-                        return false;
-                    };
-                    _ = owner.update(cx, |this, cx| {
-                        crate::open_issue::open_document(link, this, cx)
-                    });
+            rich::rich_text_prepared(id, markdown, move |url, window, cx| {
+                DocumentLink::from_url(url).is_some_and(|link| {
+                    open(&link, window, cx);
                     true
-                },
-            )
+                })
+            })
             .chat(MenuChat::Off),
         )
+        .children(tiles)
         .into_any_element()
 }

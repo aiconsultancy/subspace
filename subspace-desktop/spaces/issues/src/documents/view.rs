@@ -4,7 +4,7 @@ use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
-use subspace_api_client::documents::{DocumentSummary, link_markdown};
+use subspace_api_client::documents::{DocumentSummary, link_markdown, linked_markdown, previews};
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::rich::{RichText, rich_text_prepared};
 use subspace_framework::dashboard::row_menu::MenuChat;
@@ -17,9 +17,22 @@ use subspace_framework::lucide::IconName;
 use super::Reader;
 use crate::Issues;
 
-pub(crate) fn markdown(id: String, source: &str, cx: &Context<Issues>) -> RichText {
+pub(crate) fn markdown_with_tiles(
+    id: String,
+    source: &str,
+    cx: &Context<Issues>,
+) -> (RichText, Option<AnyElement>) {
+    let (source, links) = linked_markdown(source);
     let owner = cx.weak_entity();
-    rich_text_prepared(id, link_markdown(source), move |url, _, cx| {
+    let tiles = previews::row(&id, links, move |link, _, cx| {
+        _ = owner.update(cx, |this, cx| this.follow_document_url(&link.url(), cx));
+    });
+    (rich(id, source, cx), tiles)
+}
+
+fn rich(id: String, source: String, cx: &Context<Issues>) -> RichText {
+    let owner = cx.weak_entity();
+    rich_text_prepared(id, source, move |url, _, cx| {
         owner
             .update(cx, |this, cx| this.follow_document_url(url, cx))
             .unwrap_or(false)
@@ -158,7 +171,9 @@ fn reader_content(reader: &Reader, tokens: &Tokens, cx: &Context<Issues>) -> Any
                         .text_color(tokens.muted)
                         .child(format!("Revision {}", document.revision)),
                 )
-                .child(markdown("document-content".into(), &source, cx).chat(MenuChat::Off))
+                .child(
+                    rich("document-content".into(), link_markdown(&source), cx).chat(MenuChat::Off),
+                )
                 .into_any_element()
         }
         Some(Err(error)) => {

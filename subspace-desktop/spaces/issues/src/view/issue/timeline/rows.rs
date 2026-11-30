@@ -211,14 +211,14 @@ fn comment_row(
         .gap_2()
         .child(byline);
     if let Some(body) = scope.issues.issue_view.comment_bodies.get(&comment.id) {
-        row = row.child(crate::media::view::markdown(
-            crate::documents::markdown(
-                format!("timeline-comment-body:{}", entry.id()),
-                body,
-                scope.cx,
-            ),
-            scope.issues,
-        ));
+        let (markup, tiles) = crate::documents::markdown_with_tiles(
+            format!("timeline-comment-body:{}", entry.id()),
+            body,
+            scope.cx,
+        );
+        row = row
+            .child(crate::media::view::markdown(markup, scope.issues))
+            .children(tiles);
     }
     if let Some(provenance) = &comment.provenance {
         row = row.child(div().text_sm().text_color(tokens.muted).child(format!(

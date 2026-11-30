@@ -1,5 +1,7 @@
 //! The links references become in rewritten Markdown, and back.
 
+use subspace_api_client::documents::{DocumentLink, supports_references};
+
 use super::{PrRef, Ref};
 
 /// The URL scheme of a reference link in rewritten Markdown.
@@ -49,7 +51,9 @@ fn encode(name: &str) -> String {
 
 /// The reference a rewritten link names, if it is one.
 pub(crate) fn parse_ref_url(url: &str) -> Option<Ref> {
-    if let Some(link) = subspace_api_client::documents::DocumentLink::from_url(url) {
+    if supports_references()
+        && let Some(link) = DocumentLink::from_url(url)
+    {
         return Some(Ref::Document(link));
     }
     let path = url.strip_prefix(SCHEME)?;

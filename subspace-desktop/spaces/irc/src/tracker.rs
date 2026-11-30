@@ -166,7 +166,7 @@ pub(crate) fn in_play(tiles: &Tiles) -> Vec<String> {
         .into_iter()
         .filter_map(|found| match found {
             TileRef::Issue(identifier) => Some(identifier),
-            TileRef::PullRequest(_) => None,
+            TileRef::PullRequest(_) | TileRef::Document(_) => None,
         })
         .collect();
     found.reverse();

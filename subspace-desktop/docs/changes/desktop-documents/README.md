@@ -6,6 +6,11 @@ references open the current revision. An explicit revision opens that historical
 body. Issues, Decisions and Channels use the same reference syntax. Links in
 code and existing Markdown links keep their original treatment.
 
+Document references also show a live tile in issue descriptions and comments,
+decision text, and Channels messages and threads. The tile shows the document
+number, title and a short excerpt of its opening paragraph. Hover to see more
+of that excerpt, or select the tile to open the same revision in the reader.
+
 The Documents tab in Projects lists shared, organisation-owned documents
 linked to the selected project. Project writers can create a document or
 attach an existing one. The versioned project reference updates follow the
@@ -26,7 +31,7 @@ Applies to the changed Projects, Issues, Decisions and Channels Spaces.
 | Identity and registration | Existing board IDs, descriptors, icons and registrations cover all four Spaces. The Projects description now mentions documents. The change starts no board-owned process. |
 | Layout and controls | Projects uses its existing navigator, toolbar strip, inspector and reading edge. Issues uses the existing detail sections and a Workspace reader with a toolbar strip and shared reading width. Controls use the app's GPUI Kit actions, fields and anchored select. Existing dock preferences, status, palette and key bindings remain applicable. Document actions need no separate shortcut or quit warning. |
 | Settings | Projects uses its settings editor for explicit catalogue actions. The selected account and backend supply the catalogue and control write authority. |
-| Caching and refresh | Requests run in the background and resolve against the selected account and project. The forms read active types on opening. Retry and reload are available for failed reads. Documents use request-scoped state, so there is no new local store or persistent preference. |
+| Caching and refresh | Requests run in the background and resolve against the selected account and project. The forms read active types on opening. Tiles and hover previews share an account-scoped memory cache and recheck an answer after 30 seconds on interaction or redraw. Retry and reload are available for failed reader requests. |
 | Search, chat, tools and notifications | Existing Space capabilities cover the surrounding pages. This change adds direct document navigation and REST operations. It adds no index, tool, notification, badge or chat attachment. |
 | Links and contracts | Decisions and Channels route document references through the Issues Space's existing scoped navigation contract. Issues resolves the current or named revision through the authenticated API and uses the existing return path. External links use the shared link policy. |
 | Help, diagnostics and tests | The Issues and Projects help pages describe document actions. Existing client errors surface without including document content. API integration, parser and headless issue navigation tests cover the changed paths, with the captures below. |
@@ -35,6 +40,7 @@ Applies to the changed Projects, Issues, Decisions and Channels Spaces.
 
 - [Issue details before the change](evidence/issue-before.png)
 - [Issue details with its Documents section](evidence/issue-documents.png)
+- [Document tile and hover preview](evidence/document-tile-hover.png)
 - [Issue document reader](evidence/document-reader.png)
 - [Project Documents tab](evidence/project-documents.png)
 - [API-fed type picker in the new document form](evidence/create-document.png)

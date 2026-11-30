@@ -2,8 +2,9 @@
 //! and are independent of the issue's uploaded files.
 
 mod links;
+pub mod previews;
 mod projects;
-pub use links::{DocumentLink, link_markdown};
+pub use links::{DocumentLink, link_markdown, linked_markdown};
 pub use projects::{
     DocumentType, DocumentTypeRow, DocumentTypes, NewProjectDocument, ProjectDocument,
     ProjectDocuments, TypeChange,
@@ -11,6 +12,11 @@ pub use projects::{
 
 use crate::{Backend, Client, Error, model::Page};
 use serde::Deserialize;
+
+/// Whether the configured tracker understands numbered document references.
+pub fn supports_references() -> bool {
+    crate::has_backend() && crate::backend() == Backend::Subspace
+}
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

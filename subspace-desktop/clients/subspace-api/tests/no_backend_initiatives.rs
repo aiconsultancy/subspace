@@ -1,11 +1,21 @@
 //! A build with no API backend keeps its local behaviour: the shared
 //! initiative catalogue reads nothing, selects nothing, remembers nothing
-//! and never says the person belongs to no initiative. Its own process,
-//! because the backend is chosen once.
+//! and never says the person belongs to no initiative. Document references
+//! also stay disabled. This runs in its own process because the backend
+//! is chosen once.
 
 use gpui_kit::TestAppContext;
+use subspace_api_client::documents::{linked_markdown, supports_references};
 use subspace_api_client::initiatives::Catalog;
 use subspace_framework::dashboard::prefs;
+
+#[test]
+fn a_build_without_a_backend_leaves_document_references_as_text() {
+    subspace_api_client::configure_no_backend().unwrap();
+    let source = "See NAV-DOC-1 revision 2.";
+    assert!(!supports_references());
+    assert_eq!(linked_markdown(source), (source.to_owned(), Vec::new()));
+}
 
 #[gpui_kit::test]
 fn a_build_without_a_backend_selects_and_remembers_no_initiative(cx: &mut TestAppContext) {
