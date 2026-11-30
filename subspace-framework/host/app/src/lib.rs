@@ -219,8 +219,12 @@ pub(crate) fn tool_environment(
     host: ToolHost,
     sign_in: bool,
 ) -> (ToolEnvironment, Vec<String>) {
-    let (config, notices) =
-        config::load_with_boards(config_file, boards.iter().map(|board| board.id));
+    let (config, notices) = config::load_with_boards(
+        config_file,
+        boards
+            .iter()
+            .map(|board| (board.id, board.connection_settings().secret_keys())),
+    );
     let credentials = Arc::new(Credentials::from_system(&config).with_sign_in_offered(sign_in));
     let environment = ToolEnvironment {
         config: Arc::new(config),

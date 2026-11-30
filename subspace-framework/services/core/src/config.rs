@@ -218,14 +218,23 @@ pub fn load(file: &Path) -> (Config, Vec<Notice>) {
     (config, notices)
 }
 
-/// Reads the config file and the settings files of the boards `ids`.
+/// Reads the config file and the settings files of the boards and their
+/// declared secrets. Secret keys are omitted before settings enter `Config`,
+/// which is shared across the app.
 pub fn load_with_boards<'a>(
     file: &Path,
-    ids: impl IntoIterator<Item = &'a str>,
+    boards: impl IntoIterator<Item = (&'a str, Vec<&'a str>)>,
 ) -> (Config, Vec<Notice>) {
     let (mut config, mut notices) = load(file);
-    let (boards, board_notices) = board_files::load(file, ids);
-    config.board_settings = boards;
+    let declarations: Vec<_> = boards.into_iter().collect();
+    let ids = declarations.iter().map(|(id, _)| *id);
+    let (mut settings, board_notices) = board_files::load(file, ids);
+    for (id, keys) in declarations {
+        if let Some(values) = settings.get_mut(id) {
+            values.retain(|key, _| !keys.contains(&key.as_str()));
+        }
+    }
+    config.board_settings = settings;
     notices.extend(board_notices);
     (config, notices)
 }

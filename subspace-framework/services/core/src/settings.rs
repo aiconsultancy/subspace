@@ -11,6 +11,9 @@ use thiserror::Error;
 
 mod board_fields;
 mod board_file;
+#[cfg(test)]
+mod board_secret_tests;
+mod board_secrets;
 mod merge;
 #[cfg(test)]
 mod native_board_tests;
@@ -45,8 +48,11 @@ pub struct ServiceSettings {
     pub github_token: TokenEdit,
     /// Changes to boards' own run-time settings; empty when none changed.
     pub board_fields: Vec<BoardFieldEdits>,
-    /// Changes to native boards' own settings files, keyed by board id:
-    /// the top-level keys to set. Empty when none changed.
+    /// Changes to native Spaces' settings, keyed by Space id. They set
+    /// top-level keys in the per-Space file. After
+    /// `SettingsFile::open_board_settings`, a declared secret key is kept
+    /// when absent, replaced by a nonblank string, or cleared by `null`.
+    /// Empty when none changed.
     pub board_files: BTreeMap<String, Map<String, Value>>,
 }
 #[derive(Debug, Error)]
@@ -81,6 +87,8 @@ pub struct SettingsFile {
     boards: BTreeMap<String, board_file::BoardFile>,
     /// The former Space ids the file was read with.
     renames: crate::former_ids::Renames,
+    /// The declared secret keys of each Space opened for its editor.
+    secrets: BTreeMap<String, Vec<String>>,
 }
 
 impl SettingsFile {
@@ -125,6 +133,7 @@ impl SettingsFile {
             github_token_present,
             boards: BTreeMap::new(),
             renames: renames.clone(),
+            secrets: BTreeMap::new(),
         })
     }
     pub fn values(&self) -> &ServiceSettings {
@@ -180,6 +189,7 @@ impl SettingsFile {
         let mut root = self.root.clone();
         merge(&mut root, values, self.github_token_present)?;
         let boards = self.edited_board_files(&values.board_files)?;
+        self.check_board_permissions()?;
         self.write_root(root)?;
         self.write_board_files(boards)
     }
@@ -219,9 +229,12 @@ impl SettingsFile {
             let Some(board) = self.boards.get(id) else {
                 continue;
             };
-            let root = board
+            let mut root = board
                 .edited_at(&self.board_path(id), changes)
                 .map_err(|error| board_error(board.path(), error))?;
+            if let Some(secrets) = self.secrets.get(id) {
+                board_secrets::apply(&mut root, changes, secrets)?;
+            }
             edited.push((id.clone(), root));
         }
         Ok(edited)

@@ -41,7 +41,7 @@ fn native_board_drafts_save_to_the_boards_own_file_and_cancel_does_not_write() {
         "board settings stay out of the config file"
     );
     assert_eq!(file.board_file_values("fixture")["apps"], apps);
-    let (parsed, notices) = config::load_with_boards(&path, ["fixture"]);
+    let (parsed, notices) = config::load_with_boards(&path, [("fixture", vec![])]);
     assert!(notices.is_empty(), "{notices:?}");
     assert_eq!(parsed.board_settings["fixture"]["apps"], apps);
     assert!(config::load(&path).0.board_settings.is_empty());
@@ -71,7 +71,30 @@ fn a_save_keeps_the_board_files_other_keys() {
 }
 
 #[test]
-fn a_board_file_changed_elsewhere_refuses_the_save_and_writes_nothing() {
+fn startup_shared_config_omits_declared_secrets_but_keeps_other_values() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.json");
+    let board = config::board_file(&path, "fixture");
+    fs::create_dir_all(board.parent().unwrap()).unwrap();
+    fs::write(
+        &board,
+        r#"{"endpoint":"https://example.com","token":"fixture-only","extension":{"keep":7}}"#,
+    )
+    .unwrap();
+    crate::private_file::set_owner_only(&board).unwrap();
+
+    let (loaded, notices) = config::load_with_boards(&path, [("fixture", vec!["token"])]);
+
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(
+        Value::Object(loaded.board_settings["fixture"].clone()),
+        json!({"endpoint":"https://example.com","extension":{"keep":7}})
+    );
+    assert_eq!(json_file(&board)["token"], "fixture-only");
+}
+
+#[test]
+fn a_board_file_changed_elsewhere_refuses_the_save_even_after_a_web_rebase() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.json");
     fs::write(&path, "{}\n").unwrap();
@@ -80,6 +103,11 @@ fn a_board_file_changed_elsewhere_refuses_the_save_and_writes_nothing() {
     file.open_board_file("fixture").unwrap();
     fs::create_dir_all(board.parent().unwrap()).unwrap();
     fs::write(&board, r#"{"external":true}"#).unwrap();
+    let mut manager = SettingsFile::open(&path).unwrap();
+    let entry = Map::from_iter([("url".into(), json!("https://example.com"))]);
+    manager.update_web_board("notes", Some(entry)).unwrap();
+    let main = fs::read(&path).unwrap();
+    file.rebase_web_boards().unwrap();
     let mut draft = file.values().clone();
     draft.auto_refresh = false;
     draft.board_files = changes("apps", json!([]));
@@ -88,7 +116,7 @@ fn a_board_file_changed_elsewhere_refuses_the_save_and_writes_nothing() {
         matches!(&error, SettingsError::BoardFile { error, .. } if matches!(**error, SettingsError::Stale))
     );
     assert!(error.to_string().starts_with(&board.display().to_string()));
-    assert_eq!(fs::read_to_string(&path).unwrap(), "{}\n");
+    assert_eq!(fs::read(&path).unwrap(), main);
     assert_eq!(json_file(&board), json!({"external": true}));
 }
 
@@ -129,7 +157,7 @@ fn board_files_and_their_folders_are_owner_only() {
     let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&board), 0o600);
     assert_eq!(mode(board.parent().unwrap()), 0o700);
-    let (config, notices) = config::load_with_boards(&path, ["fixture"]);
+    let (config, notices) = config::load_with_boards(&path, [("fixture", vec![])]);
     assert!(notices.is_empty(), "{notices:?}");
     assert_eq!(config.board_settings["fixture"]["password"], "secret");
 }
