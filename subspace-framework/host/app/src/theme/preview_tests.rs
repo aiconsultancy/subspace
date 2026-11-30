@@ -60,6 +60,23 @@ pub(crate) fn init_app(cx: &mut App, root: &Path, state_file: PathBuf) {
     prefs::init_file(Some(state_file), cx);
 }
 
+pub(crate) const GROUP_HEADING_LIST: &str = "Missing Group Display, Example Sans";
+
+/// A theme whose group heading names a family list, as a theme may where the
+/// designer and Settings pickers name one family.
+pub(crate) fn group_heading_list_theme(name: &str) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(super::THEME_JSON).unwrap();
+    value["name"] = serde_json::json!(name);
+    value["themes"][0]["name"] = serde_json::json!(name);
+    value["themes"][0]["subspace"]["groupHeading"] = serde_json::json!({
+        "font": GROUP_HEADING_LIST,
+        "size": 13.0,
+        "bold": true,
+        "italic": false
+    });
+    value.to_string()
+}
+
 fn write_state(file: &Path, values: &[(&str, &str)]) {
     let mut state = State::default();
     for (key, value) in values {
