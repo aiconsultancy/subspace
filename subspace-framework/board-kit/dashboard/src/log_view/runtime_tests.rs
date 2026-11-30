@@ -4,7 +4,12 @@ use gpui_kit::test::TestWindowExt as _;
 mod close;
 mod copy_path;
 mod error_record;
+mod filtering;
+mod performance;
+mod row_layout;
+mod scroll_anchor;
 mod toolbar;
+mod virtualization;
 
 #[gpui_kit::test]
 fn actual_log_picker_selection_toggle_and_escape_use_retained_host(cx: &mut TestAppContext) {

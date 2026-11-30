@@ -4,6 +4,7 @@
 //! header's Close and Escape return to the board.
 
 mod filter;
+mod rows;
 #[cfg(test)]
 mod runtime_tests;
 mod view;
@@ -12,8 +13,8 @@ use std::{path::PathBuf, time::Duration};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
-    Subscription, Task, Window,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment,
+    ListState, Pixels, Subscription, Task, Window, px,
 };
 use subspace_core::log::{self, Level, Record};
 
@@ -30,6 +31,9 @@ pub use filter::{Filter, visible};
 pub const LEVEL_KEY: &str = "app.log-level";
 /// How often follow mode asks the buffer for new records.
 const FOLLOW_EVERY: Duration = Duration::from_millis(500);
+/// How far above and below the viewport the list measures rows, so a wheel
+/// scroll leaves the rendered tail instead of stopping at zero-height rows.
+const MEASURE_OVERDRAW: Pixels = px(1024.);
 /// What the target filter offers for every target.
 const ALL_TARGETS: &str = "all";
 
@@ -59,7 +63,12 @@ pub struct LogView {
     filter: Filter,
     input: Entity<InputState>,
     follow: bool,
-    scroll: ScrollHandle,
+    /// The sequence numbers of the records the filters keep, oldest first.
+    matching: Vec<u64>,
+    /// The variable-height list: the record count, then one row per match.
+    list: ListState,
+    /// The typography and spacing the list's rows were measured with.
+    row_metrics: Option<rows::RowMetrics>,
     menu: Option<(Entity<Menu>, Subscription, MenuKind)>,
     menu_anchors: MenuAnchors,
     poll: Option<Task<()>>,
@@ -83,6 +92,7 @@ impl LogView {
         let subscription = cx.subscribe_in(&input, window, |this: &mut Self, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.filter.text = this.input.read(cx).value().to_string();
+                this.refresh_matching();
                 cx.notify();
             }
         });
@@ -92,7 +102,9 @@ impl LogView {
             filter: Filter::default(),
             input,
             follow: true,
-            scroll: ScrollHandle::new(),
+            matching: Vec::new(),
+            list: ListState::new(1, ListAlignment::Top, MEASURE_OVERDRAW),
+            row_metrics: None,
             menu: None,
             menu_anchors: MenuAnchors::default(),
             poll: None,
@@ -100,6 +112,8 @@ impl LogView {
             _subscription: subscription,
             toolbar: cx.new(|_| crate::overflow_toolbar::OverflowToolbar::new(Vec::new())),
         };
+        view.refresh_matching();
+        view.scroll_to_end();
         view.menu_anchors.set_toolbar(&view.toolbar);
         view.start_following(cx);
         view
@@ -143,20 +157,14 @@ impl LogView {
         let last = self.records.last().map(|record| record.seq).unwrap_or(0);
         let fresh = log::recent_after(last);
         if !fresh.is_empty() {
-            self.records.extend(fresh);
-            let overflow = self.records.len().saturating_sub(log::BUFFER_RECORDS);
-            self.records.drain(..overflow);
-            self.scroll_to_end();
+            self.append_records(fresh);
             cx.notify();
         }
         !self.follow
     }
 
     fn scroll_to_end(&self) {
-        let count = self.shown().len();
-        if count > 0 {
-            self.scroll.scroll_to_item(count - 1);
-        }
+        self.list.scroll_to_end();
     }
 
     fn set_follow(&mut self, follow: bool, cx: &mut Context<Self>) {
@@ -171,6 +179,7 @@ impl LogView {
 
     fn set_level(&mut self, level: Level, cx: &mut Context<Self>) {
         self.filter.level = level;
+        self.refresh_matching();
         cx.notify();
     }
 
@@ -236,6 +245,7 @@ impl LogView {
     /// Filters to one target, or to all of them for the `ALL_TARGETS` entry.
     fn set_target(&mut self, value: &str) {
         self.filter.target = (value != ALL_TARGETS).then(|| value.to_owned());
+        self.refresh_matching();
     }
 
     /// Sets the capture level a menu entry names; an unknown name is ignored.
