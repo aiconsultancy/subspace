@@ -137,6 +137,8 @@ fn open_product(descriptor: subspace_framework::product::ProductDescriptor) -> E
             product_themes: &[],
             // The Subspace App keeps the Space's title in the navigator.
             navigator_title: true,
+            // The Subspace App keeps its tinted 14 px toolbar mark.
+            logo: subspace_framework::shell::ProductLogo::DEFAULT,
             #[cfg(feature = "report-issue")]
             report_issue_repository: Some(env!("SUBSPACE_BUILD_REPORT_ISSUE_REPOSITORY")),
         },

@@ -45,6 +45,7 @@ mod theme;
 pub(crate) mod toolbar_labels;
 
 pub use account::{AccountRegistration, AccountSession, AccountTokenSource, account_session};
+pub use assets::{LogoStyle, ProductLogo};
 pub use bundled_fonts::BundledFont;
 pub use product::{config_file, prepare_context};
 pub use registry::reload_configured_boards;
@@ -69,6 +70,7 @@ pub(crate) struct DesktopOptions {
     pub fonts: &'static [BundledFont],
     pub product_themes: ProductThemes,
     pub navigator_title: bool,
+    pub logo: ProductLogo,
     #[cfg(feature = "report-issue")]
     pub report_issue_repository: Option<&'static str>,
 }
@@ -117,6 +119,7 @@ fn run_desktop(
     application.on_reopen(ensure_product_window);
     application.run(move |cx| {
         init_kit(options.navigator_title, cx);
+        cx.set_global(options.logo);
         product::install_context(context.clone(), options.display_name_prefix, cx);
         install_registrations(
             boards.clone(),
@@ -127,11 +130,10 @@ fn run_desktop(
         );
         terminal::install(options.dock_panel, cx);
         prefs::init_file(Some(files.state.clone()), cx);
-        let config_file = files.config.clone();
         cx.set_global(files);
         theme::install_product_themes(options.product_themes, cx);
         let notices = start_theme(notices, options.fonts, cx);
-        install_services(environment, tools, config_file, options.github_oauth, cx);
+        install_services(environment, tools, options.github_oauth, cx);
         account::init(options.account, cx);
         #[cfg(feature = "report-issue")]
         app::report_issue::install(options.report_issue_repository, cx);
@@ -158,10 +160,10 @@ fn start_theme(notices: Vec<String>, fonts: &'static [BundledFont], cx: &mut App
 fn install_services(
     environment: ToolEnvironment,
     tools: subspace_dashboard::Catalog,
-    config_file: std::path::PathBuf,
     github_oauth: Option<OAuthClient>,
     cx: &mut App,
 ) {
+    let config_file = product::gui_config_file(cx);
     cx.set_global(Services {
         config: environment.config,
         credentials: environment.credentials,

@@ -51,6 +51,30 @@ without a restart. **Cancel**, Esc or closing Settings restores the previous
 appearance. Sizes also appear under Typography in the theme designer and are
 included in its exported theme JSON.
 
+## Product mark
+
+The toolbar's product mark is the app's `product.svg`, or its
+`product-dark.svg` and `product-light.svg` for the active theme. The app sets
+how it is drawn and its toolbar size in `ProductBuild::logo`, a `ProductLogo`
+with a `style` and a `size` in logical pixels:
+
+| Value | Draws |
+| --- | --- |
+| `ProductLogo::DEFAULT` | Themed marks as a one-tone mask tinted for the theme, at 14 px. `product.svg` keeps its own colours. |
+| `ProductLogo { style: LogoStyle::Image, size: 28. }` | Every mark as an image, keeping the colours it was drawn with, at 28 px. A theme still chooses between the dark and light files. |
+
+The size is the square slot the mark occupies, and a mark that is not square
+keeps its proportions inside that slot rather than stretching. The toolbar row
+grows to hold a mark taller than its usual height. At a narrow window the slot
+gives way before the tabs' switcher and the controls' overflow lose their room,
+so the mark shrinks rather than pushing either control out of the row. In a
+short window the slot never takes more than a quarter of the window's height,
+so a large configured mark cannot crowd out the workspace. The row below the
+tabs is indented by the mark's slot. On other platforms that puts the board
+controls under the mark; on macOS the first row also starts clear of the
+traffic lights, so the mark sits further right than that indent. About draws
+the mark in the same style at its own size.
+
 ## Embedded fonts
 
 An app can embed font files and list them in `ProductBuild::fonts`, each a

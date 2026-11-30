@@ -120,7 +120,7 @@ use std::process::ExitCode;
 
 use subspace_framework::product::{BoardDescriptor, BuildInfo, BuildKind, ProductDescriptor};
 use subspace_framework::github_auth::OAuthClient;
-use subspace_framework::shell::{BoardRegistration, ProductBuild, launch};
+use subspace_framework::shell::{BoardRegistration, ProductBuild, ProductLogo, launch};
 
 fn main() -> ExitCode {
     let descriptor = ProductDescriptor {
@@ -151,6 +151,9 @@ fn main() -> ExitCode {
         // Whether navigators show the Space's title until someone chooses in
         // Settings › Layout.
         navigator_title: true,
+        // How the toolbar's mark is drawn and its size; see Product mark in
+        // docs/appearance.md. The default tints a themed mark at 14 px.
+        logo: ProductLogo::DEFAULT,
         // Prefixes window titles and About, such as an organisation's name.
         display_name_prefix: None,
         version: env!("CARGO_PKG_VERSION"),

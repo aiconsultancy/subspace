@@ -8836,6 +8836,7 @@ dependencies = [
  "sysinfo 0.40.3",
  "tempfile",
  "tokio",
+ "usvg 0.46.0",
  "windows-sys 0.61.2",
  "x11rb",
 ]
