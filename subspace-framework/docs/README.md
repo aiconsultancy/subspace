@@ -119,3 +119,5 @@ If you want to build a Space or know what the Framework offers one, read
   `Service::set_hidden` and `Service::shows`, asked while every search
   selects candidates, by related items and citation reads, and by the Search
   view before it shows a result.
+- [Text skeleton](changes/text-skeleton/README.md):
+  `feedback::text_skeleton`, placeholder lines for prose that is still loading.
