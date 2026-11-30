@@ -29,6 +29,8 @@ mod task_subjects;
 mod work_account;
 mod work_pin;
 
+mod package_downloads;
+
 struct Env(Arc<Mutex<String>>);
 
 impl Environment for Env {
@@ -56,6 +58,12 @@ pub(super) struct Request {
     authorization: String,
     accept: String,
     body: String,
+}
+
+impl Request {
+    pub(super) fn line(&self) -> &str {
+        &self.line
+    }
 }
 
 pub(super) type Handler = dyn Fn(&Request) -> (u16, String) + Send + Sync;

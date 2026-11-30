@@ -4,6 +4,7 @@ use url::Url;
 
 use super::super::BoundRead;
 use super::errors::{self, Read};
+use super::limits::{self, DownloadLimit};
 use crate::transport;
 
 const REDIRECT_LIMIT: usize = 5;
@@ -23,8 +24,8 @@ impl BoundRead {
     pub(super) fn package_download(
         &self,
         path: &str,
-        max: usize,
         accept: &str,
+        repository: bool,
     ) -> Result<Vec<u8>, Error> {
         let initial = Url::parse(&format!("{}{}", self.endpoint, path)).map_err(|_| failed())?;
         let mut response = request(
@@ -36,8 +37,11 @@ impl BoundRead {
         let mut current = initial.clone();
         for _ in 0..REDIRECT_LIMIT {
             if response.status().is_success() {
-                return transport::read_limited(response, max)
-                    .map_err(|error| errors::body(error, Read::DOWNLOAD));
+                return limits::read_response(
+                    response,
+                    DownloadLimit::new(self.package_download_limit_mib)?,
+                    repository,
+                );
             }
             if !response.status().is_redirection() {
                 return Err(errors::rejected(response.status().as_u16(), Read::DOWNLOAD));

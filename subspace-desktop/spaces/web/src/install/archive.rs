@@ -5,7 +5,8 @@ use std::{
 };
 
 use super::{
-    files::{Budget, MAX_ARCHIVE_BYTES, MAX_ENTRIES},
+    files::{Budget, MAX_ENTRIES},
+    limit::DownloadLimit,
     paths::{self, Names},
 };
 
@@ -13,10 +14,21 @@ const UNIX_KIND_MASK: u32 = 0o170000;
 const UNIX_DIRECTORY: u32 = 0o040000;
 const UNIX_FILE: u32 = 0o100000;
 
+#[cfg(test)]
 pub(super) fn extract(bytes: &[u8], destination: &Path) -> Result<(), String> {
-    if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
-        return Err("ZIP exceeds the 64 MiB download limit.".into());
-    }
+    extract_with_limit(
+        bytes,
+        destination,
+        DownloadLimit::new(super::limit::DEFAULT_MIB)?,
+    )
+}
+
+pub(super) fn extract_with_limit(
+    bytes: &[u8],
+    destination: &Path,
+    limit: DownloadLimit,
+) -> Result<(), String> {
+    limit.check(bytes.len() as u64)?;
     super::zip_header::check(bytes)?;
     let config = zip::read::Config {
         archive_offset: zip::read::ArchiveOffset::Known(0),

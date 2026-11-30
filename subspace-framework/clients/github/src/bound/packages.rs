@@ -1,4 +1,4 @@
-//! Organization-authorized built package reads. No fallback, writes or Git process.
+//! Organization-authorized package reads and isolated, pinned Git folder acquisition.
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -9,16 +9,19 @@ use crate::{transport, validate};
 
 mod download;
 mod errors;
+mod git;
+mod limits;
 mod selection;
 use errors::Read;
 pub use newest_release as newest_package_release;
+#[cfg(test)]
+mod limits_tests;
 #[cfg(test)]
 mod tests;
 
 const PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 10;
 const JSON_BYTES: usize = 4 * 1024 * 1024;
-const ZIP_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "name", rename_all = "camelCase")]
@@ -70,6 +73,14 @@ pub struct PackageRelease {
 }
 
 impl BoundRead {
+    /// Set the archive download cap in MiB (1–1024). The default is 300 MiB.
+    // qual:api - the web Space sets the configured cap with it.
+    pub fn with_package_download_limit_mib(mut self, mib: u64) -> Result<Self, Error> {
+        limits::DownloadLimit::new(mib)?;
+        self.package_download_limit_mib = mib;
+        Ok(self)
+    }
+
     /// Active memberships only; a public organization is not authorization.
     // qual:api
     pub fn organizations(&self) -> Result<Vec<Organization>, Error> {
@@ -135,8 +146,8 @@ impl BoundRead {
         // The archive API requires GitHub's JSON media type, even for ZIP bytes.
         self.package_download(
             &format!("/repos/{repository}/zipball/{commit}"),
-            ZIP_BYTES,
             transport::JSON,
+            true,
         )
     }
 
@@ -150,15 +161,11 @@ impl BoundRead {
     ) -> Result<Vec<u8>, Error> {
         let release = self.package_release(repository, id)?;
         let asset = selection::asset(&release, asset_name, include_prereleases)?;
-        if asset.size > ZIP_BYTES as u64 {
-            return Err(validate::invalid(
-                "The ZIP asset exceeds the download limit.",
-            ));
-        }
+        limits::DownloadLimit::new(self.package_download_limit_mib)?.check(asset.size, false)?;
         self.package_download(
             &format!("/repos/{repository}/releases/assets/{}", asset.id),
-            ZIP_BYTES,
             "application/octet-stream",
+            false,
         )
     }
 
@@ -179,9 +186,18 @@ impl BoundRead {
     }
 
     fn package_json<T: DeserializeOwned>(&self, path: &str, read: Read) -> Result<T, Error> {
+        self.package_json_with_limit(path, read, JSON_BYTES)
+    }
+
+    fn package_json_with_limit<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        read: Read,
+        limit: usize,
+    ) -> Result<T, Error> {
         let response = self.package_request(path, transport::JSON, read)?;
-        let bytes = transport::read_limited(response, JSON_BYTES)
-            .map_err(|error| errors::body(error, read))?;
+        let bytes =
+            transport::read_limited(response, limit).map_err(|error| errors::body(error, read))?;
         serde_json::from_slice(&bytes).map_err(|_| errors::malformed(read))
     }
 

@@ -121,3 +121,44 @@ fn account_epoch_ignores_spelling_case_but_still_invalidates_a_different_account
     assert!(epoch.sync(Some("test-other-account".into())));
     assert!(!epoch.accepts(ticket));
 }
+
+#[test]
+fn preparation_passes_nondefault_limit_to_local_zip_imports() {
+    let root = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let path = root.path().join("sparse-test-only.zip");
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(1024 * 1024 + 1)
+        .unwrap();
+    let credentials = Credentials::new(
+        &Config::default(),
+        TestEnvironment(root.path().into()),
+        ExactCaseRunner,
+    );
+    let preparation = super::Preparation {
+        request: crate::install::ImportRequest::Zip { path: path.clone() },
+        id: "test-board".into(),
+        title: "Test board".into(),
+        replacing: false,
+        file: subspace_framework::core::settings::SettingsFile::open(
+            &root.path().join("config.json"),
+        )
+        .unwrap(),
+    };
+    let access = super::PreparationAccess {
+        client: Client::new(Arc::new(credentials)),
+        account: None,
+        ticket: 7,
+        limit_mib: 1,
+    };
+    let error = super::prepare(preparation, store.path(), access)
+        .err()
+        .unwrap();
+    assert!(
+        error.contains("1 MiB") && error.contains("github.packageDownloadLimitMiB"),
+        "{error}"
+    );
+    assert!(path.exists());
+    assert_eq!(std::fs::read_dir(store.path()).unwrap().count(), 0);
+}

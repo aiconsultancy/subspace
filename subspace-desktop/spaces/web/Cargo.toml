@@ -8,6 +8,11 @@ publish.workspace = true
 
 [features]
 agentsview = []
+test-support = []
+
+[[example]]
+name = "import_error_evidence"
+required-features = ["test-support"]
 
 [dependencies]
 subspace-framework.workspace = true

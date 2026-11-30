@@ -74,10 +74,12 @@ fn setup<'a>(
     std::fs::write(&file, json!({"repos": repos}).to_string()).unwrap();
     let config = subspace_framework::core::config::Config {
         repos: repos.iter().map(|repo| (*repo).to_owned()).collect(),
-        github: subspace_framework::core::config::GitHub {
-            token: Some(subspace_framework::core::Secret::new(
+        github: {
+            let mut github = subspace_framework::core::config::GitHub::default();
+            github.token = Some(subspace_framework::core::Secret::new(
                 "test-only-nonworking",
-            )),
+            ));
+            github
         },
         ..Default::default()
     };

@@ -100,6 +100,13 @@ struct Preparation {
     file: SettingsFile,
 }
 
+struct PreparationAccess {
+    client: Client,
+    account: Option<String>,
+    ticket: u64,
+    limit_mib: u64,
+}
+
 impl Manager {
     fn begin(&mut self, cx: &mut Context<Self>) -> u64 {
         self.sync_account(cx);
@@ -134,6 +141,7 @@ impl Manager {
             }
         };
         let credentials = services.credentials.clone();
+        let limit_mib = services.config.github.package_download_limit_mib;
         let store = prefs::state_dir(cx)
             .unwrap_or_else(|| {
                 services
@@ -151,9 +159,12 @@ impl Manager {
                     prepare(
                         preparation,
                         &store,
-                        Client::new(credentials),
-                        account,
-                        ticket,
+                        PreparationAccess {
+                            client: Client::new(credentials),
+                            account,
+                            ticket,
+                            limit_mib,
+                        },
                     )
                 })
                 .await;
@@ -230,22 +241,21 @@ impl Manager {
 fn prepare(
     preparation: Preparation,
     store: &std::path::Path,
-    client: Client,
-    account: Option<String>,
-    ticket: u64,
+    access: PreparationAccess,
 ) -> Result<Pending, String> {
     let bound = if request::is_github(&preparation.request) {
-        Some(bind(client, account)?)
+        Some(bind(access.client, access.account)?)
     } else {
         None
     };
-    let prepared = install::prepare(preparation.request, store, bound.as_ref())?;
+    let prepared =
+        install::prepare_with_limit(preparation.request, store, bound.as_ref(), access.limit_mib)?;
     Ok(Pending {
         id: preparation.id,
         title: preparation.title,
         file: preparation.file,
         prepared,
-        ticket,
+        ticket: access.ticket,
         replacing: preparation.replacing,
     })
 }

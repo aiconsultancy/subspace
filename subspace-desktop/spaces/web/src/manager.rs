@@ -1,6 +1,10 @@
 //! Native collection settings, composed by the product rather than the shell.
 
 mod editor;
+#[cfg(feature = "test-support")]
+mod evidence;
+#[cfg(feature = "test-support")]
+pub use evidence::import_error_fixture;
 mod model;
 mod operations;
 #[cfg(test)]
