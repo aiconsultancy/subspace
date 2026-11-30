@@ -10,7 +10,7 @@ use subspace_dashboard::action::{self, Intent};
 use subspace_dashboard::{DashboardEvent, Toast, Tokens, feedback};
 use subspace_lucide::IconName;
 
-pub(super) use self::lines::{empty_line, loading_line, skeleton};
+pub(super) use self::lines::{empty_line, loading_line, skeleton, text_skeleton};
 use super::{Sample, bounded, ignore_click, sample};
 use crate::ComponentGallery;
 use crate::catalog::Item;
@@ -40,6 +40,13 @@ pub(crate) const ITEMS: &[Item] = &[
         source: FEEDBACK,
         used_in: "First-load placeholders in GitHub diff and the shared list.",
         samples: skeleton,
+        kit: None,
+    },
+    Item {
+        name: "feedback::text_skeleton",
+        source: FEEDBACK,
+        used_in: "Not used yet. Detail panels will hold the place of a description while it loads.",
+        samples: text_skeleton,
         kit: None,
     },
     Item {

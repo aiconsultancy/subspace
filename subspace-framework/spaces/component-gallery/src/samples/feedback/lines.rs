@@ -19,6 +19,22 @@ pub(in crate::samples) fn skeleton(
     )]
 }
 
+pub(in crate::samples) fn text_skeleton(
+    _: &ComponentGallery,
+    tokens: &Tokens,
+    _: &mut Window,
+    _: &mut Context<ComponentGallery>,
+) -> Vec<Sample> {
+    vec![sample(
+        "Loading",
+        bounded(
+            LINE_BOX,
+            tokens,
+            feedback::text_skeleton(tokens, "gallery-sample:text-skeleton", 3),
+        ),
+    )]
+}
+
 pub(in crate::samples) fn loading_line(
     _: &ComponentGallery,
     tokens: &Tokens,
