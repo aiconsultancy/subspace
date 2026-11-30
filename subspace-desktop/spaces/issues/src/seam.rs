@@ -41,6 +41,7 @@ impl Issues {
     fn attach(&mut self, link: Option<Link>, cx: &mut Context<Self>) {
         self.cancel_search_fallback();
         self.peek = None;
+        self.document = None;
         self.editor = None;
         self.issue_view = Default::default();
         // The page goes, and with it where its Back went: after an account

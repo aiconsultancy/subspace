@@ -26,6 +26,7 @@ pub(crate) fn ref_url(found: &Ref) -> String {
         }
         Ref::Issue(identifier) => (ISSUE_PATH, identifier),
         Ref::Decision(identifier) => (DECISION_PATH, identifier),
+        Ref::Document(link) => return link.url(),
         Ref::PullRequest(found) => (PR_PATH, &found.url),
     };
     format!("{SCHEME}{path}{}", encode(name))
@@ -48,6 +49,9 @@ fn encode(name: &str) -> String {
 
 /// The reference a rewritten link names, if it is one.
 pub(crate) fn parse_ref_url(url: &str) -> Option<Ref> {
+    if let Some(link) = subspace_api_client::documents::DocumentLink::from_url(url) {
+        return Some(Ref::Document(link));
+    }
     let path = url.strip_prefix(SCHEME)?;
     if path.starts_with(THREAD_PATH) {
         return thread_ref(url);

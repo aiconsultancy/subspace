@@ -315,6 +315,7 @@ fn main_column(
             col.child(summary::section(issues, detail, tokens, cx))
         })
         .child(description::render(issues, detail, tokens, cx))
+        .children(crate::documents::section(issues, tokens, cx))
         .children(crate::media::view::panel(issues, open, cx))
         .children(crate::media::files::panel(issues, open, cx))
         .children(subissues::render(issues, detail, open, tokens, cx))

@@ -124,6 +124,7 @@ fn content(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) -> AnyE
             (true, _) => "project-milestone-detail-scroll",
             (_, Tab::Overview) => "project-overview-scroll",
             (_, Tab::Milestones) => "project-milestones-scroll",
+            (_, Tab::Documents) => "project-documents-scroll",
         })
         .size_full()
         .min_h_0()
@@ -202,6 +203,7 @@ fn record_body(
         .child(match this.tab {
             Tab::Overview => overview::render(this, record, tokens, cx),
             Tab::Milestones => milestones::render(this, record, tokens, cx),
+            Tab::Documents => crate::documents::render(this, tokens, cx),
         })
         .into_any_element()
 }

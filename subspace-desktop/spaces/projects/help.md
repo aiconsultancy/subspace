@@ -2,7 +2,7 @@
 
 ## Overview
 
-Open **Projects**, next to **Issues**, to browse the selected initiative's projects and manage milestones.
+Open **Projects**, next to **Issues**, to browse projects and manage their milestones and documents.
 
 App-wide **Search** finds previously fetched projects and milestones in the
 local cache. Choose **Search → Sources & model** to turn off or clear that
@@ -43,6 +43,10 @@ you came from.
 
 ## Actions
 
+Select **Documents** in a project to read its linked Markdown documents. Use
+**New document** to draft a document and choose a type from the API catalogue.
+**Attach existing** links a document already available in your organisation.
+
 Use **New milestone** to add a milestone. Each milestone offers editing, moving and deleting. **Mark as done** completes it manually. **Reopen** is available for a manually completed milestone whose issues do not still complete it.
 
 Use **Edit project** in Overview to change the name, description, status, priority, start date or target date. The API checks your permission and the version you opened.
@@ -54,6 +58,10 @@ Use the app's Reload command to refresh Projects and Escape to dismiss an editor
 ## Settings
 
 Projects is available in builds with an API backend.
+
+Open **Settings → Projects → Document types** to see the organisation's
+catalogue. Administrators can add, rename, retire and restore types. Retired
+types stay visible on documents already using them.
 
 ## Troubleshooting
 

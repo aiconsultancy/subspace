@@ -46,6 +46,15 @@ ADA = person('Ada Fixture')
 IRC_ACCOUNT = 'ada'
 GRACE = person('Grace Fixture')
 AGENT = dict(person('Orbit Fixture'), kind='agent')
+EXAMPLE_ISSUE_DOCUMENT = dict(
+    id=uid('first-run-guide'), reference='SUB-DOC-1', title='First run guide',
+    type='spec', revision=1, archived=False,
+)
+EXAMPLE_DOCUMENT_TYPE = dict(id=uid('runbook-type'), name='Runbook', isActive=True)
+EXAMPLE_PROJECT_DOCUMENT = dict(
+    id=uid('release-checklist'), title='Release checklist', version=1, revisionNumber=1,
+    archivedAt=None, documentType=EXAMPLE_DOCUMENT_TYPE,
+)
 
 
 def fixture_png():
@@ -1713,6 +1722,27 @@ class Handler(BaseHTTPRequestHandler):
             ] + ([self.server.fleet_initiative] if fixture.fleet else []))
         if method == 'GET' and path == '/api/v1/projects':
             return 200, page(fixture.projects, query, 'projects')
+        if method == 'GET' and path == '/api/v1/project-document-types':
+            return 200, dict(
+                page([dict(EXAMPLE_DOCUMENT_TYPE, version=1)], query, path), canManage=True,
+            )
+        match = re.fullmatch(r'/api/v1/projects/([^/]+)/documents(?:/([^/]+))?', path)
+        if method == 'GET' and match:
+            project_row = next((p for p in fixture.projects if match[1] in (p['key'], p['id'])), None)
+            if project_row is None:
+                raise Problem(404, 'Project not found.')
+            if match[2] == EXAMPLE_PROJECT_DOCUMENT['id']:
+                return 200, dict(EXAMPLE_PROJECT_DOCUMENT, content='# Release checks\n\nRun the fixture tests.')
+            if match[2] == 'candidates':
+                rows = [dict(EXAMPLE_PROJECT_DOCUMENT, alreadyReferenced=True)]
+            elif match[2] is None:
+                rows = [EXAMPLE_PROJECT_DOCUMENT]
+            else:
+                raise Problem(404, 'Document not found.')
+            return 200, dict(
+                page(rows, query, path), version=project_row['version'],
+                canChangeReferences=True, canCreate=True,
+            )
         match = re.fullmatch(r'/api/v1/projects/([^/]+)/updates', path)
         if method == 'GET' and match:
             project_row = next((p for p in fixture.projects if match[1] in (p['key'], p['id'])), None)
@@ -1746,6 +1776,13 @@ class Handler(BaseHTTPRequestHandler):
             if 'milestoneId' in query:
                 rows = [r for r in rows if r['id'] == query['milestoneId'][0]]
             return 200, page(rows, query, path, maximum=50)
+        if method == 'GET' and path in ('/api/v1/documents/SUB-DOC-1',
+                                        '/api/v1/documents/SUB-DOC-1/revisions/1'):
+            return 200, dict(
+                title=EXAMPLE_ISSUE_DOCUMENT['title'], revision=1,
+                content='## First run\n\nUse the sample workspace to verify the initial setup.\n\n'
+                        '1. Open the project.\n2. Check that its example issues are visible.',
+            )
         if method == 'GET' and path == '/api/v1/issues':
             return 200, page(filtered(fixture, query), query, 'issues')
         if method == 'GET' and path == '/api/v1/issues/groups':
@@ -1832,6 +1869,9 @@ class Handler(BaseHTTPRequestHandler):
                 rows = [pr for pr in rows if pr['referenceActive']]
             rows = sorted(rows, key=lambda pr: (pr['githubUpdatedAt'], pr['id']), reverse=True)
             return 200, page(rows, dict({'limit': ['20']}, **query), row['id'] + suffix, maximum=100)
+        if method == 'GET' and suffix == '/documents':
+            rows = [EXAMPLE_ISSUE_DOCUMENT] if row['identifier'] == 'SUB-1' else []
+            return 200, page(rows, query, row['id'] + suffix)
         if suffix in ('/images', '/attachments'):
             image = suffix == '/images'
             if method == 'POST':

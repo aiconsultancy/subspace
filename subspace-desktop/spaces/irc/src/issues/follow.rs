@@ -83,6 +83,20 @@ pub(crate) fn open(identifier: &str, from: &BufferKey, cx: &mut Context<Irc>) {
     }
 }
 
+pub(crate) fn open_document(
+    link: &subspace_api_client::documents::DocumentLink,
+    from: &BufferKey,
+    cx: &mut Context<Irc>,
+) {
+    if hub::entity(cx).is_some_and(|hub| hub.read(cx).issues.scope().is_some()) {
+        cx.emit(DashboardEvent::Navigate(BoardNavigation {
+            responder: contracts::MessageKey::request::<CurrentScope>(),
+            url: link.url().into(),
+            origin: back::place(from),
+        }));
+    }
+}
+
 /// Bind the recognized identifier to the current board scope before routing.
 pub(super) fn navigation(references: &IssueReferences, identifier: &str) -> Option<String> {
     let scope = references.scope.as_ref()?;

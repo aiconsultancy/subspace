@@ -109,6 +109,9 @@ fn list_head(issues: &Issues, body: &Body) -> Head {
 }
 
 fn special_page(board: &Issues, tokens: &Tokens, cx: &mut Context<Issues>) -> Option<AnyElement> {
+    if let Some(document) = &board.document {
+        return Some(crate::documents::reader(document, tokens, cx));
+    }
     if board
         .project_move
         .as_ref()

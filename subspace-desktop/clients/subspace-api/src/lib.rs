@@ -6,6 +6,7 @@ pub mod backend;
 pub mod chat_uploads;
 pub mod decision_writes;
 mod dev_sign_in;
+pub mod documents;
 mod embedded_proxy;
 mod fixture;
 pub mod hub;

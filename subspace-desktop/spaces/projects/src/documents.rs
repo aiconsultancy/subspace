@@ -1,0 +1,252 @@
+mod form;
+pub(crate) mod settings;
+mod view;
+
+pub(crate) use view::render;
+
+use gpui_kit::{AppContext as _, Context, Task, Window};
+use subspace_api_client::{
+    Client, Error,
+    documents::{DocumentContent, DocumentTarget, ProjectDocuments},
+    projects::PlanningWriteError,
+    signed_in_generation,
+};
+use subspace_framework::dashboard::{DashboardEvent, Toast};
+
+use crate::{Projects, Tab};
+
+#[derive(Default)]
+pub(crate) struct Documents {
+    list: Option<ProjectDocuments>,
+    candidates: Option<ProjectDocuments>,
+    choosing: bool,
+    form: Option<form::Form>,
+    reader: Option<DocumentContent>,
+    error: Option<String>,
+    task: Option<Task<()>>,
+    writing: bool,
+    uncertain: bool,
+}
+
+impl Documents {
+    pub(crate) fn busy(&self) -> bool {
+        self.task.is_some()
+    }
+
+    pub(crate) fn stays_open(&self) -> bool {
+        self.form.is_some() || (self.writing && self.busy())
+    }
+}
+
+// qual:allow(coupling, oi) reason: "The project owns the scope and task lifetime for its documents panel."
+impl Projects {
+    pub(crate) fn show_documents(&mut self, cx: &mut Context<Self>) {
+        self.documents = Documents::default();
+        self.read_documents(false, false, cx);
+    }
+
+    fn read_documents(&mut self, candidates: bool, more: bool, cx: &mut Context<Self>) {
+        let page = if candidates {
+            self.documents.candidates.as_ref()
+        } else {
+            self.documents.list.as_ref()
+        };
+        let cursor = more
+            .then(|| page.and_then(|page| page.next_cursor.clone()))
+            .flatten();
+        self.documents.choosing = candidates;
+        self.document_io(
+            move |client, project| {
+                client.project_documents(&project, candidates, cursor.as_deref())
+            },
+            move |this, result, _| {
+                let docs = &mut this.documents;
+                match result {
+                    Ok(mut page) => {
+                        let current = if candidates {
+                            &mut docs.candidates
+                        } else {
+                            &mut docs.list
+                        };
+                        if more && let Some(previous) = current.as_mut() {
+                            if previous.version != page.version {
+                                docs.error = Some(
+                                    "The project changed. Reload the documents and try again."
+                                        .into(),
+                                );
+                                return;
+                            }
+                            previous.items.append(&mut page.items);
+                            previous.next_cursor = page.next_cursor;
+                        } else {
+                            *current = Some(page);
+                        }
+                    }
+                    Err(error) => docs.error = Some(error.to_string()),
+                }
+            },
+            cx,
+        );
+    }
+
+    fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.documents.list.as_ref() else {
+            return;
+        };
+        if !page.can_create.unwrap_or(page.can_change_references) {
+            return;
+        }
+        let version = page.version;
+        let selected = self.selected.clone();
+        let account = self.account;
+        self.documents.error = None;
+        self.documents.uncertain = false;
+        let read = cx.background_spawn(async move {
+            let client = Client::new()?;
+            if signed_in_generation() != account {
+                return Err(Error::SignInNeeded);
+            }
+            client.all_document_types(false)
+        });
+        self.documents.task = Some(cx.spawn_in(window, async move |this, cx| {
+            let types = read.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                if this.selected != selected
+                    || signed_in_generation() != account
+                    || this.tab != Tab::Documents
+                {
+                    return;
+                }
+                this.documents.task = None;
+                let choices = match &types {
+                    Ok(list) => Some(list.items.as_slice()),
+                    Err(Error::NotFound) => None,
+                    Err(error) => {
+                        this.documents.error =
+                            Some(format!("Couldn’t load document types. {error}"));
+                        None
+                    }
+                };
+                this.documents.form = Some(form::Form::new(version, choices, window, cx));
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn create_document(&mut self, cx: &mut Context<Self>) {
+        if self.documents.uncertain || self.documents.task.is_some() {
+            return;
+        }
+        let Some(form) = self.documents.form.as_ref() else {
+            return;
+        };
+        let input = match form.payload(cx) {
+            Ok(input) => input,
+            Err(error) => {
+                self.documents.error = Some(error.to_owned());
+                cx.notify();
+                return;
+            }
+        };
+        self.documents.writing = true;
+        self.document_io(
+            move |client, project| client.create_project_document(&project, &input),
+            |this, result, cx| match result {
+                Ok(_) => {
+                    this.documents.form = None;
+                    this.read_record(cx);
+                    this.read_documents(false, false, cx);
+                    cx.emit(DashboardEvent::Toast(Toast::info("Document created.")));
+                }
+                Err(error) => {
+                    this.documents.uncertain = matches!(error, PlanningWriteError::Unconfirmed);
+                    this.documents.error = Some(error.to_string());
+                }
+            },
+            cx,
+        );
+    }
+
+    fn open_project_document(&mut self, id: String, cx: &mut Context<Self>) {
+        self.document_io(
+            move |client, project| {
+                client.read_document(&DocumentTarget::Project {
+                    project,
+                    document: id,
+                })
+            },
+            |this, result, _| match result {
+                Ok(content) => this.documents.reader = Some(content),
+                Err(error) => this.documents.error = Some(error.to_string()),
+            },
+            cx,
+        );
+    }
+
+    fn attach_project_document(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(page) = self.documents.candidates.as_ref() else {
+            return;
+        };
+        if self.documents.writing || self.documents.task.is_some() || !page.can_change_references {
+            return;
+        }
+        let version = page.version;
+        self.documents.writing = true;
+        self.document_io(
+            move |client, project| {
+                client.change_project_document_reference(&project, &id, version, true)
+            },
+            |this, result, cx| match result {
+                Ok(()) => {
+                    this.read_record(cx);
+                    this.read_documents(false, false, cx);
+                }
+                Err(error) => {
+                    this.documents.error = Some(error.to_string());
+                    this.documents.candidates = None;
+                }
+            },
+            cx,
+        );
+    }
+
+    fn document_io<T, E>(
+        &mut self,
+        work: impl FnOnce(Client, String) -> Result<T, E> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T, E>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        E: From<Error> + Send + 'static,
+    {
+        let Some(project) = self.selected.clone() else {
+            return;
+        };
+        let account = self.account;
+        let target = project.clone();
+        self.documents.error = None;
+        let pending = cx.background_spawn(async move {
+            let client = Client::new()?;
+            if signed_in_generation() != account {
+                return Err(Error::SignInNeeded.into());
+            }
+            work(client, target)
+        });
+        self.documents.task = Some(cx.spawn(async move |this, cx| {
+            let result = pending.await;
+            _ = this.update(cx, |this, cx| {
+                if this.selected.as_deref() == Some(&project)
+                    && signed_in_generation() == account
+                    && this.tab == Tab::Documents
+                {
+                    this.documents.task = None;
+                    this.documents.writing = false;
+                    done(this, result, cx);
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+}

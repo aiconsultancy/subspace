@@ -91,6 +91,18 @@ fn reference_links_round_trip_and_reject_anything_else() {
 }
 
 #[test]
+fn document_references_keep_their_revision_in_plain_and_formatted_messages() {
+    let text = "Read TST-DOC-12 revision 5 and TST-DOC-3.";
+    let plain = refs(text, &mentions());
+    assert_eq!(&text[plain[0].0.clone()], "TST-DOC-12 revision 5");
+    assert_eq!(ref_url(&plain[0].1), "subspace-document:TST-DOC-12/5");
+    assert_eq!(ref_url(&plain[1].1), "subspace-document:TST-DOC-3");
+    let formatted = markdown("**TST-DOC-12 revision 5** and `TST-DOC-3`.").unwrap();
+    assert!(formatted.contains("(subspace-document:TST-DOC-12/5)"));
+    assert!(!formatted.contains("(subspace-document:TST-DOC-3)"));
+}
+
+#[test]
 fn a_report_keeps_its_lines_lists_code_and_links() {
     let text = "**Nightly report** for #ops-deck\n\
                 **What happened:** `orbit-api` deployed\n\

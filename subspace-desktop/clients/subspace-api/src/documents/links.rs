@@ -1,0 +1,150 @@
+use std::sync::OnceLock;
+
+use markdown::{ParseOptions, mdast::Node};
+use regex::{Captures, Regex};
+
+const SCHEME: &str = "subspace-document:";
+const IDENTIFIER: &str = r"[a-z][a-z0-9]{1,9}-doc-[1-9][0-9]{0,9}";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentLink {
+    pub identifier: String,
+    pub revision: Option<u32>,
+}
+
+impl DocumentLink {
+    /// A document reference as it appears in prose or chat.
+    pub fn parse(text: &str) -> Option<Self> {
+        static FULL: OnceLock<Option<Regex>> = OnceLock::new();
+        let pattern = FULL.get_or_init(|| {
+            Regex::new(&format!(r"(?i)^({IDENTIFIER})(?:/([1-9][0-9]{{0,9}}))?$")).ok()
+        });
+        from_match(&pattern.as_ref()?.captures(text)?)
+    }
+
+    pub fn from_url(url: &str) -> Option<Self> {
+        Self::parse(url.strip_prefix(SCHEME)?)
+    }
+
+    pub fn url(&self) -> String {
+        let mut url = format!("{SCHEME}{}", self.identifier);
+        if let Some(number) = self.revision {
+            url.push('/');
+            url.push_str(&number.to_string());
+        }
+        url
+    }
+
+    /// Consume a prose revision after a bare identifier in a single line.
+    pub fn with_revision_suffix(mut self, text: &str) -> (Self, usize) {
+        if self.revision.is_some() {
+            return (self, 0);
+        }
+        static SUFFIX: OnceLock<Option<Regex>> = OnceLock::new();
+        let pattern =
+            SUFFIX.get_or_init(|| Regex::new(r"(?i)^[ \t]+revision[ \t]+([1-9][0-9]{0,9})\b").ok());
+        if let Some(found) = pattern.as_ref().and_then(|pattern| pattern.captures(text))
+            && let Ok(number) = found[1].parse()
+        {
+            self.revision = Some(number);
+            return (self, found[0].len());
+        }
+        (self, 0)
+    }
+}
+
+fn from_match(found: &Captures<'_>) -> Option<DocumentLink> {
+    let revision = match found.get(2) {
+        Some(number) => Some(number.as_str().parse().ok()?),
+        None => None,
+    };
+    Some(DocumentLink {
+        identifier: found[1].to_ascii_uppercase(),
+        revision,
+    })
+}
+
+/// Links bare document references in Markdown, leaving existing links and
+/// code alone. A named revision opens that revision directly.
+pub fn link_markdown(markdown: &str) -> String {
+    if !markdown.to_ascii_lowercase().contains("-doc-") {
+        return markdown.to_owned();
+    }
+    let Ok(tree) = markdown::to_mdast(markdown, &ParseOptions::gfm()) else {
+        return markdown.to_owned();
+    };
+    let mut edits = Vec::new();
+    collect(&tree, markdown, &mut edits);
+    let mut result = markdown.to_owned();
+    for (start, end, link) in edits.into_iter().rev() {
+        let label = &markdown[start..end];
+        result.replace_range(start..end, &format!("[{label}]({})", link.url()));
+    }
+    result
+}
+
+fn collect(node: &Node, markdown: &str, edits: &mut Vec<(usize, usize, DocumentLink)>) {
+    match node {
+        Node::Link(_) | Node::LinkReference(_) | Node::Image(_) | Node::ImageReference(_) => {}
+        Node::Text(text) => {
+            if let Some(position) = &text.position {
+                let start = position.start.offset;
+                let end = position.end.offset;
+                if let Some(source) = markdown.get(start..end) {
+                    collect_text(source, start, edits);
+                }
+            }
+        }
+        _ => {
+            if let Some(children) = node.children() {
+                for child in children {
+                    collect(child, markdown, edits);
+                }
+            }
+        }
+    }
+}
+
+fn collect_text(source: &str, offset: usize, edits: &mut Vec<(usize, usize, DocumentLink)>) {
+    static PROSE: OnceLock<Option<Regex>> = OnceLock::new();
+    let Some(pattern) = PROSE.get_or_init(|| {
+        Regex::new(&format!(
+            r"(?i)\b({IDENTIFIER})(?:(?:/|[ \t]+revision[ \t]+)([1-9][0-9]{{0,9}}))?\b"
+        ))
+        .ok()
+    }) else {
+        return;
+    };
+    for found in pattern.captures_iter(source) {
+        let Some(span) = found.get(0) else { continue };
+        if source[..span.start()].ends_with(['-', '/', '\\', '@'])
+            || source[span.end()..].starts_with(['-', '/', '@'])
+        {
+            continue;
+        }
+        if let Some(link) = from_match(&found) {
+            edits.push((offset + span.start(), offset + span.end(), link));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DocumentLink, link_markdown};
+
+    #[test]
+    fn links_bare_and_pinned_documents_without_rewriting_code_or_links() {
+        let input = "See **TST-DOC-12 revision 5**, TST-DOC-3, `TST-DOC-4`, and [TST-DOC-5](https://example.test).";
+        assert_eq!(
+            link_markdown(input),
+            "See **[TST-DOC-12 revision 5](subspace-document:TST-DOC-12/5)**, [TST-DOC-3](subspace-document:TST-DOC-3), `TST-DOC-4`, and [TST-DOC-5](https://example.test)."
+        );
+        assert_eq!(
+            DocumentLink::from_url("subspace-document:tst-doc-12/5")
+                .unwrap()
+                .revision,
+            Some(5)
+        );
+        assert!(DocumentLink::from_url("subspace-document:TST-DOC-12/0").is_none());
+    }
+}

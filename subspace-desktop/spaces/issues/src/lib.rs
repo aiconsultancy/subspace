@@ -6,6 +6,7 @@ mod back;
 mod board;
 mod detail;
 mod docks;
+mod documents;
 mod editing;
 mod filter_menu;
 mod filters;
@@ -103,6 +104,7 @@ pub struct Issues {
     search_fallback: board::SearchFallback,
     listing: Listing,
     peek: Option<peek::SelectionRead>,
+    document: Option<documents::Reader>,
     /// Each issue row's group and position in the listing.
     index: HashMap<SharedString, (usize, usize)>,
     branch_guides: HashMap<SharedString, u8>,
@@ -289,7 +291,7 @@ impl Dashboard for Issues {
     }
 
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
-        self.open_issue_link(url, cx)
+        self.open_document_link(url, cx) || self.open_issue_link(url, cx)
     }
 
     fn arrived_from(

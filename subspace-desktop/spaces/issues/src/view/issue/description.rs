@@ -9,7 +9,6 @@ use gpui_kit::{
 };
 use subspace_api_client::model::IssueDetail;
 use subspace_framework::dashboard::Tokens;
-use subspace_framework::dashboard::rich::rich_text_prepared;
 use subspace_framework::lucide::IconName;
 
 use super::{panel, section_heading};
@@ -47,13 +46,10 @@ pub(super) fn render(
             })
             .child(match &issues.issue_view.description {
                 Some(text) => crate::media::view::markdown(
-                    rich_text_prepared(
+                    crate::documents::markdown(
                         format!("issue-description:{}", detail.fields.id),
-                        text.clone(),
-                        |url, _, _| {
-                            subspace_framework::dashboard::links::safe_url(url).is_none()
-                                || url.starts_with("subspace-search:")
-                        },
+                        text,
+                        cx,
                     ),
                     issues,
                 )

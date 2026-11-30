@@ -153,7 +153,7 @@ fn reading_with_options(
     parts.extend(
         peek::prose(detail)
             .into_iter()
-            .map(|(title, text)| section(title, text, tokens)),
+            .map(|(title, text)| section(title, text, tokens, cx)),
     );
     parts.extend(
         relations
@@ -288,7 +288,13 @@ fn heading(detail: &DecisionDetail, tokens: &Tokens, cx: &Context<Decisions>) ->
 }
 
 /// One section of the decision, its text as Markdown.
-fn section(title: &'static str, text: &str, tokens: &Tokens) -> AnyElement {
+fn section(
+    title: &'static str,
+    text: &str,
+    tokens: &Tokens,
+    cx: &Context<Decisions>,
+) -> AnyElement {
+    let owner = cx.weak_entity();
     v_flex()
         .id(SharedString::from(format!("decisions-section:{title}")))
         .test_support()
@@ -302,10 +308,19 @@ fn section(title: &'static str, text: &str, tokens: &Tokens) -> AnyElement {
                 .child(title),
         )
         .child(
-            rich::rich_text(
+            rich::rich_text_prepared(
                 SharedString::from(format!("decisions-prose:{title}")),
-                rich::Format::Markdown,
-                text,
+                subspace_api_client::documents::link_markdown(&rich::prepare_markdown(text)),
+                move |url, _, cx| {
+                    let Some(link) = subspace_api_client::documents::DocumentLink::from_url(url)
+                    else {
+                        return false;
+                    };
+                    _ = owner.update(cx, |this, cx| {
+                        crate::open_issue::open_document(link, this, cx)
+                    });
+                    true
+                },
             )
             .chat(MenuChat::Off),
         )

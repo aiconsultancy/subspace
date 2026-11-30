@@ -24,6 +24,7 @@ pub(crate) struct Pages {
     pub(crate) overview_scroll: ScrollHandle,
     pub(crate) list_scroll: ScrollHandle,
     pub(crate) detail_scroll: ScrollHandle,
+    pub(crate) documents_scroll: ScrollHandle,
     pub(crate) issues: HashMap<String, Result<Vec<IssueListItem>, Error>>,
     pub(crate) preview_issues: HashMap<String, Result<IssuePreview, Error>>,
     pending: HashMap<(String, IssueRead), Task<()>>,
@@ -52,6 +53,7 @@ impl Pages {
             (true, _) => &self.detail_scroll,
             (_, Tab::Overview) => &self.overview_scroll,
             (_, Tab::Milestones) => &self.list_scroll,
+            (_, Tab::Documents) => &self.documents_scroll,
         }
     }
 }
@@ -147,6 +149,7 @@ impl Projects {
         let previous = match detail.from {
             Tab::Overview => "overview",
             Tab::Milestones => "milestones",
+            Tab::Documents => "documents",
         };
         let offset = f32::from(self.milestone_pages.detail_scroll.offset().y);
         let account = self
@@ -305,6 +308,7 @@ fn return_parts(key: &str) -> Option<(Option<u64>, &str, &str, Tab, f32)> {
     let tab = match from {
         "overview" => Tab::Overview,
         "milestones" => Tab::Milestones,
+        "documents" => Tab::Documents,
         _ => return None,
     };
     let offset: f32 = offset.parse().ok()?;

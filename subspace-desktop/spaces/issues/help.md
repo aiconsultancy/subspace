@@ -313,6 +313,14 @@ unclear; a failed check does not mean the upload failed. If an upload was
 refused, **Retry** sends it only when you choose that action. File chips show
 the name, type and size. Attachment drafts stay in memory.
 
+Open **Documents** on the issue details page to read a document and see its
+revision. These are Markdown records with revision history. **Attachments**
+holds files uploaded to the issue.
+
+Select a document reference such as `TST-DOC-2` in Issues, Decisions, or
+Channels to open the current revision. Use `TST-DOC-2 revision 5` or
+`TST-DOC-2/5` to open a specific revision.
+
 Choose a text or Markdown file, in **Attachments** or where a description or
 comment refers to it, to read it in a panel beside the issue. Markdown looks as
 it does in descriptions: remote images stay links, and only web and email links

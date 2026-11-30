@@ -228,6 +228,9 @@ fn conversation_event(
             crate::reveal::open_thread(board, (&buffer.network, channel), id, window, cx);
         }
         ConversationEvent::Open(Ref::Issue(identifier)) => issues::open(identifier, &buffer, cx),
+        ConversationEvent::Open(Ref::Document(link)) => {
+            issues::open_document(link, &buffer, cx);
+        }
         ConversationEvent::Open(Ref::Decision(identifier)) => {
             crate::decision_references::open(board, identifier, &buffer, cx);
         }

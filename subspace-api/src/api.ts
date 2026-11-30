@@ -38,6 +38,7 @@ import {
 import { commentGroup, commentHandlers } from "./comment-mutations";
 import { type Config } from "./config";
 import { documentGroup, documentHandlers } from "./documents";
+import { projectDocumentGroup, projectDocumentHandlers } from "./project-documents";
 import { reviewGroup, reviewHandlers } from "./reviews";
 import { cycleGroup, cycleHandlers } from "./cycles";
 import { decisionGroup, decisionHandlers } from "./decisions";
@@ -366,6 +367,7 @@ const groups = [
   mediaGroup,
   decisionGroup,
   documentGroup,
+  projectDocumentGroup,
   reviewGroup,
   githubGroup,
 ] as const;
@@ -389,6 +391,7 @@ const api = HttpApi.make("subspace")
     mediaGroup,
     decisionGroup,
     documentGroup,
+    projectDocumentGroup,
     reviewGroup,
     githubGroup,
     githubEventGroup,
@@ -662,6 +665,7 @@ function handlerLayers(hiddenTools: ReadonlySet<string>) {
     HttpApiBuilder.group(api, "media", mediaHandlers),
     HttpApiBuilder.group(api, "decisions", decisionHandlers),
     HttpApiBuilder.group(api, "documents", documentHandlers),
+    HttpApiBuilder.group(api, "projectDocuments", projectDocumentHandlers),
     HttpApiBuilder.group(api, "reviews", reviewHandlers),
     HttpApiBuilder.group(api, "github", githubHandlers),
     HttpApiBuilder.group(api, "githubWebhook", githubEventHandlers),
