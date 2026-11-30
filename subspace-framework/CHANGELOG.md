@@ -4,6 +4,23 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.12.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.11.0...subspace-framework-v0.12.0) (2026-11-30)
+
+
+### Features
+
+* **channels:** integrate recovered crew details ([5d52c2b](https://github.com/aiconsultancy/subspace/commit/5d52c2bca64edab04a3f93284c136a5573e3e455))
+* **framework:** let a font role name a family list ([e12886a](https://github.com/aiconsultancy/subspace/commit/e12886a0c22c2e66f0dcef53987ed531727d5558))
+* **irc:** open crew details inside the Ship tab ([a78e1c5](https://github.com/aiconsultancy/subspace/commit/a78e1c5977d738a5dceacb83c242522123be9975))
+
+
+### Bug Fixes
+
+* **channels:** polish the crew inspector layout ([32d9c93](https://github.com/aiconsultancy/subspace/commit/32d9c932df7998c3b15ea883479e10c5131b1a7b))
+* **desktop:** open Channels inspector records and restore macOS dragging ([12a854d](https://github.com/aiconsultancy/subspace/commit/12a854df7996fff800d815fe4b373602baf2a59d))
+* **framework:** support wider inspector fact labels ([6982c6f](https://github.com/aiconsultancy/subspace/commit/6982c6fee8a37bed11ca0739810f7bb934b4ea3a))
+* **shell:** allow dragging across empty macOS title bar space ([dfc2fb8](https://github.com/aiconsultancy/subspace/commit/dfc2fb8fbf3cf2299a221cd99be8e969b1e9ee8e))
+
 ## [0.11.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.10.1...subspace-framework-v0.11.0) (2026-11-29)
 
 
