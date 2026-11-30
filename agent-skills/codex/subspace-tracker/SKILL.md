@@ -250,7 +250,9 @@ the tracker when the choice applies to the whole work stream.
   continuing an IRC thread, send a separate reply for each decision. Put exactly
   `Decision requested: D-00042-EXA` on the first line, using the actual
   reference. Put greetings, mentions, the current version, recommendation,
-  reason and choices on later lines. At expiry, the IRC card links to the
+  reason and choices in plain text on later lines. If the IRC sender cannot
+  keep multiple lines in one message, send the marker alone and give the
+  details in a reply to that message. At expiry, the IRC card links to the
   proposal in Decisions. Keep it proposed and pause the dependent work
   until a human records the outcome. When dispatch reports the outcome,
   read the decision status and any selected option.
