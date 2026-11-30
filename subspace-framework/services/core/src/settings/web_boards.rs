@@ -48,11 +48,15 @@ impl SettingsFile {
     }
 
     /// Accepts immediate `webBoards` changes without accepting unrelated edits.
-    /// The caller retains its draft inputs. A conflict leaves this snapshot intact.
+    /// Retains native Space snapshots and secret declarations. A conflict leaves
+    /// the editor's snapshot intact.
     pub fn rebase_web_boards(&mut self) -> Result<(), SettingsError> {
-        let current = Self::open(&self.file)?;
+        let current = Self::open_with(&self.file, &self.renames)?;
         validate_rebase(self, &current)?;
-        *self = current;
+        self.original = current.original;
+        self.root = current.root;
+        self.values = current.values;
+        self.github_token_present = current.github_token_present;
         Ok(())
     }
 }

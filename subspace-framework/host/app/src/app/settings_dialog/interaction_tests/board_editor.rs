@@ -78,9 +78,12 @@ fn child_editor_typing_notifies_settings_and_footer_save_publishes_live_values(
         )
     });
     assert_eq!(
-        subspace_core::config::load_with_boards(&root.path().join("config.json"), ["fixture"])
-            .0
-            .board_settings["fixture"]["ordered"],
+        subspace_core::config::load_with_boards(
+            &root.path().join("config.json"),
+            [("fixture", vec![])],
+        )
+        .0
+        .board_settings["fixture"]["ordered"],
         json!(["second", "edited first"])
     );
 }

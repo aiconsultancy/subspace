@@ -34,6 +34,7 @@ Layout and UI
 Settings and configuration
 - [ ] `settings()` description; notifications and background updates opt-ins decided
 - [ ] Service connections (`connection_settings`) or the board's own config file and editor
+- [ ] Secret keys in the per-Space file declared and never loaded into UI state
 - [ ] Feature flags for experiments
 
 Data caching and refresh

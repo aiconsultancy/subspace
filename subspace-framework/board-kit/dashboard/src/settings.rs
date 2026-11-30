@@ -8,7 +8,7 @@ mod fields;
 use subspace_core::features::FeatureSpec;
 use subspace_lucide::IconName;
 
-pub use connection::{ConnectionField, ConnectionSettings, ConnectionToken};
+pub use connection::{ConnectionField, ConnectionSettings, ConnectionToken, SecretField};
 pub use editor::{BoardSettingsEditor, SettingsEditor, SettingsEditorFactory};
 pub use fields::{BoardFields, FieldKind, FieldSpec, MAX_FIELD_TEXT_CHARS, PermissionSpec};
 
