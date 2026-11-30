@@ -8,6 +8,8 @@
 
 use std::ops::Range;
 
+use subspace_api_client::documents::{DocumentLink, supports_references};
+
 mod issue;
 mod link;
 mod markdown;
@@ -141,11 +143,10 @@ pub(super) fn classify(word: &str, tail: &str, mentions: &Mentions, first: bool)
         .or_else(|| named(core, start, mentions))
         .or_else(|| decision(core, start, mentions))
         .or_else(|| {
-            if subspace_api_client::backend() != subspace_api_client::Backend::Subspace {
+            if !supports_references() {
                 return None;
             }
-            let link = subspace_api_client::documents::DocumentLink::parse(core)
-                .or_else(|| subspace_api_client::documents::DocumentLink::from_url(core))?;
+            let link = DocumentLink::parse(core).or_else(|| DocumentLink::from_url(core))?;
             let end = start + core.len();
             let (link, suffix) = if end == word.len() {
                 link.with_revision_suffix(tail)?

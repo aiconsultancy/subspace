@@ -60,7 +60,11 @@ export function conversations(
       ],
       [
         "aurora-admiral",
-        `Keep the corridor pinned for the pilot. Use ${navigationChecklist} to check the cold-pass numbers before posting them on ${ref("NAV")}.`,
+        `Keep the corridor pinned for the pilot. Put the viewport decision and the cold-pass numbers on ${ref("NAV")}.`,
+      ],
+      [
+        "aurora-admiral",
+        `Use ${navigationChecklist} to check the evidence for the pilot handover.`,
       ],
     ],
     "#aurora-orion": [

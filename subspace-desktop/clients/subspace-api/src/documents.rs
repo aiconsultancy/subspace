@@ -13,6 +13,11 @@ pub use projects::{
 use crate::{Backend, Client, Error, model::Page};
 use serde::Deserialize;
 
+/// Whether the configured tracker understands numbered document references.
+pub fn supports_references() -> bool {
+    crate::has_backend() && crate::backend() == Backend::Subspace
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentSummary {

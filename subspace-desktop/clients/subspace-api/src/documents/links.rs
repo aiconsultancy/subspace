@@ -85,7 +85,7 @@ pub fn link_markdown(markdown: &str) -> String {
 
 /// Apply inline links and return the distinct document targets in reading order.
 pub fn linked_markdown(markdown: &str) -> (String, Vec<DocumentLink>) {
-    if crate::backend() != crate::Backend::Subspace {
+    if !super::supports_references() {
         return (markdown.to_owned(), Vec::new());
     }
     if !markdown.to_ascii_lowercase().contains("-doc-") {
