@@ -315,7 +315,17 @@ the name, type and size. Attachment drafts stay in memory.
 
 Open **Documents** on the issue details page to read a document and see its
 revision. These are Markdown records with revision history. **Attachments**
-holds files uploaded to the issue.
+holds files uploaded to the issue. Choose **Add attachment** to upload a file,
+select an image thumbnail to open it, or choose **Save** to download a copy.
+An image listed under Attachments appears there once, and any inline links to
+it still work.
+
+An attachment used in an issue description, a comment or a document revision
+shows why it is linked. Where the server supports recovery, **Remove** hides an
+eligible attachment and keeps its contents. Choose **Undo** immediately or
+expand **Removed attachments** on the issue and choose **Restore** later.
+When an older Subspace API offers only permanent deletion, the action reads
+**Delete permanently**.
 
 Select a document reference such as `TST-DOC-2` in Issues, Decisions, or
 Channels to open the current revision. Use `TST-DOC-2 revision 5` or

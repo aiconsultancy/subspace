@@ -1,16 +1,21 @@
+mod gallery;
+
+pub(super) use gallery::attachment_thumbnail;
+pub(crate) use gallery::panel;
+
 use super::{Preview, key};
 use crate::Issues;
-use gpui_kit::component::{Sizable as _, button::ButtonVariants as _, h_flex, v_flex};
+use gpui_kit::component::{Sizable as _, button::ButtonVariants as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement as _, ObjectFit,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    TestSupportExt as _, canvas, img, rems,
+    AnyElement, App, Context, Div, IntoElement as _, ObjectFit, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, canvas,
+    img, rems,
 };
-use subspace_api_client::{hub::IssueSnapshot, model::IssueMedia};
+use subspace_api_client::model::IssueMedia;
 use subspace_framework::dashboard::{
     Tokens,
-    action::{ActionState, Intent, action_button},
+    action::{Intent, action_button},
     icon_button::IconButton,
 };
 use subspace_framework::lucide::IconName;
@@ -169,67 +174,6 @@ pub(super) fn preview_body(
                 .into_any_element()
         }
     }
-}
-
-pub(crate) fn panel(
-    issues: &Issues,
-    open: &IssueSnapshot,
-    cx: &mut Context<Issues>,
-) -> Option<AnyElement> {
-    let images = open.images();
-    if !images.is_visible() {
-        return None;
-    }
-    let tokens = Tokens::current(cx);
-    let mut panel = v_flex()
-        .id("issue-images")
-        .test_support()
-        .gap_3()
-        .min_w_0()
-        .child(crate::view::section_heading(
-            format!(
-                "Images · {}{}",
-                images.items().len(),
-                if images.is_partial() { "+" } else { "" }
-            ),
-            IconName::Images,
-            &tokens,
-        ));
-    panel = panel.child(
-        h_flex().items_start().gap_2().flex_wrap().children(
-            images
-                .items()
-                .iter()
-                .map(|image| tile(issues, image.media.clone(), &image.alt_text, false, cx)),
-        ),
-    );
-    if images.is_loading() || images.is_failed() || images.has_more() {
-        let label = if images.is_failed() {
-            "Retry"
-        } else if images.is_loading() {
-            "Loading images…"
-        } else {
-            "Look further for images"
-        };
-        let button = action_button(
-            "issue-images-more",
-            Intent::Neutral,
-            Some(IconName::Images),
-            label,
-        )
-        .small()
-        .on_click(cx.listener(|this, _, _, _| {
-            if let Some(hub) = &this.hub {
-                let _ = hub.load_images(None);
-            }
-        }));
-        panel = panel.child(if images.is_loading() {
-            ActionState::Busy.apply(button)
-        } else {
-            button
-        });
-    }
-    Some(panel.into_any_element())
 }
 
 pub(crate) use super::viewer::render as viewer;

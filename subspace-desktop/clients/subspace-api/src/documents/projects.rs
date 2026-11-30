@@ -12,6 +12,8 @@ pub struct ProjectDocument {
     pub revision_number: u32,
     pub archived_at: Option<String>,
     pub document_type: Option<DocumentType>,
+    #[serde(default, alias = "lastSavedAt")]
+    pub last_edited_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, alias = "alreadyAttached")]
     pub already_referenced: bool,
 }
@@ -64,6 +66,26 @@ pub enum TypeChange {
 
 // qual:allow(coupling, oi) reason: "The document transport uses the Client's existing authenticated request boundary."
 impl Client {
+    pub fn recent_project_documents(&self, project: &str) -> Result<Vec<ProjectDocument>, Error> {
+        const RECENT_COUNT: usize = 10;
+        #[derive(Deserialize)]
+        struct Recent {
+            items: Vec<ProjectDocument>,
+        }
+        self.current()?;
+        let mut path = self.project_document_path(project);
+        let query = [("limit".into(), RECENT_COUNT.to_string())];
+        let recent: Recent = match self.service() {
+            Backend::Subspace => {
+                path.push("recent");
+                self.get(&path, &[])?
+            }
+            Backend::Nett => self.get(&path, &query)?,
+        };
+        self.current()?;
+        Ok(recent.items.into_iter().take(RECENT_COUNT).collect())
+    }
+
     pub fn project_documents(
         &self,
         project: &str,

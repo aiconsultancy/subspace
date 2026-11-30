@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { Database } from "../db";
 import type { Member } from "../identity";
@@ -13,7 +13,16 @@ import {
   projectDocuments as documents,
   projects,
 } from "../schema";
-import { dateTimeOrNull, Line, PageQuery, pageOf, Paragraph, Timestamp, Uuid } from "../validation";
+import {
+  dateTime,
+  dateTimeOrNull,
+  Line,
+  PageQuery,
+  pageOf,
+  Paragraph,
+  Timestamp,
+  Uuid,
+} from "../validation";
 import { readType, TypeSummary } from "./types";
 
 const Summary = Schema.Struct({
@@ -33,6 +42,9 @@ const List = Schema.Struct({
 export const DocumentList = Schema.Struct({ ...List.fields, ...pageOf(Summary).fields });
 const Candidate = Schema.Struct({ ...Summary.fields, alreadyReferenced: Schema.Boolean });
 export const CandidateList = Schema.Struct({ ...List.fields, ...pageOf(Candidate).fields });
+export const RecentDocuments = Schema.Struct({
+  items: Schema.Array(Schema.Struct({ ...Summary.fields, lastEditedAt: Timestamp })),
+});
 export const ListQuery = Schema.Struct(PageQuery);
 export const NewDocument = Schema.Struct({
   title: Summary.fields.title,
@@ -84,7 +96,10 @@ function summary({ document, title, documentType }: Link) {
 function documentRows<
   T extends Record<
     string,
-    typeof revisions.title | typeof revisions.content | typeof links.documentId
+    | typeof revisions.title
+    | typeof revisions.content
+    | typeof revisions.createdAt
+    | typeof links.documentId
   >,
 >(db: Db, fields: T) {
   return db
@@ -162,6 +177,19 @@ export function getProjectDocument(member: Member, reference: string, document: 
       .where(and(eq(documents.organisationId, member.organisationId), eq(documents.id, document)));
     if (!row) return yield* Effect.fail(problem(404, "Document not found on this project."));
     return { ...summary(row), content: row.content };
+  });
+}
+
+export function recentProjectDocuments(member: Member, reference: string) {
+  return Effect.gen(function* () {
+    const db = yield* Database;
+    const { project } = yield* readProject(db, member, reference);
+    const rows = yield* documentRows(db, { title: revisions.title, edited: revisions.createdAt })
+      .innerJoin(links, and(linkScope(member, project.id), eq(links.documentId, documents.id)))
+      .where(eq(documents.organisationId, member.organisationId))
+      .orderBy(desc(revisions.createdAt), desc(documents.id))
+      .limit(10);
+    return { items: rows.map((row) => ({ ...summary(row), lastEditedAt: dateTime(row.edited) })) };
   });
 }
 

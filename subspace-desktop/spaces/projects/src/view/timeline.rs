@@ -4,12 +4,13 @@ use chrono::NaiveDate;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    StatefulInteractiveElement as _, Styled as _, div, px, relative,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, relative,
 };
 use subspace_api_client::projects::{Milestone, MilestoneStatus, PlanningProject};
 use subspace_framework::dashboard::{
     Tokens,
     action::{Intent, action_button},
+    animated_collapsible::AnimatedCollapsible,
 };
 use subspace_framework::lucide::IconName;
 
@@ -35,21 +36,39 @@ pub(super) fn render(
     let mut ordered: Vec<_> = rows.iter().collect();
     ordered.sort_by_key(|row| row.target_date.as_deref().unwrap_or("9999-12-31"));
     v_flex()
-        .gap_3()
-        .child(timeline_axis(&dates, rows, tokens, cx))
         .child(
-            h_flex()
-                .flex_wrap()
-                .gap_2()
-                .children(ordered.into_iter().map(|row| milestone_marker(row, cx))),
+            v_flex()
+                .gap_3()
+                .child(timeline_axis(&dates, rows, tokens, cx))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(ordered.into_iter().map(|row| milestone_marker(row, cx))),
+                ),
         )
-        .children(
-            this.milestone_pages
-                .preview
-                .as_deref()
-                .and_then(|id| linked_issues::preview(this, id, tokens)),
-        )
+        .children(hover_preview(this, tokens, cx))
         .into_any_element()
+}
+
+fn hover_preview(this: &Projects, tokens: &Tokens, cx: &Context<Projects>) -> Option<AnyElement> {
+    let preview = this.milestone_pages.preview.as_ref()?;
+    if !preview.disclosure.is_visible(cx) {
+        return None;
+    }
+    let body = linked_issues::preview(this, &preview.milestone, tokens)?;
+    Some(
+        div()
+            .id("timeline-milestone-preview")
+            .test_support()
+            .w_full()
+            .child(AnimatedCollapsible::new(
+                "milestone-preview-disclosure",
+                &preview.disclosure,
+                div().w_full().pt_3().child(body),
+            ))
+            .into_any_element(),
+    )
 }
 
 fn milestone_marker(row: &Milestone, cx: &Context<Projects>) -> impl IntoElement {

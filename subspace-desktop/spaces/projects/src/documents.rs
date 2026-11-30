@@ -1,10 +1,12 @@
 mod form;
+mod recent;
 pub(crate) mod settings;
 mod view;
 
+pub(crate) use recent::Recent;
 pub(crate) use view::render;
 
-use gpui_kit::{AppContext as _, Context, Task, Window};
+use gpui_kit::{AppContext as _, Context, ScrollHandle, Task, Window};
 use subspace_api_client::{
     Client, Error,
     documents::{DocumentContent, DocumentTarget, ProjectDocuments},
@@ -17,12 +19,14 @@ use crate::{Projects, Tab};
 
 #[derive(Default)]
 pub(crate) struct Documents {
+    pub(crate) recent: Recent,
     list: Option<ProjectDocuments>,
     candidates: Option<ProjectDocuments>,
     choosing: bool,
     form: Option<form::Form>,
-    reader: Option<DocumentContent>,
-    error: Option<String>,
+    pub(crate) reader: Option<DocumentContent>,
+    pub(crate) reader_scroll: ScrollHandle,
+    pub(crate) error: Option<String>,
     task: Option<Task<()>>,
     writing: bool,
     uncertain: bool,
@@ -40,6 +44,37 @@ impl Documents {
 
 // qual:allow(coupling, oi) reason: "The project owns the scope and task lifetime for its documents panel."
 impl Projects {
+    pub(crate) fn read_recent_documents(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.selected.clone().filter(|_| self.tab == Tab::Overview) else {
+            return;
+        };
+        let account = self.account;
+        let target = project.clone();
+        let read = cx.background_spawn(async move {
+            let client = Client::new()?;
+            if signed_in_generation() != account {
+                return Err(Error::SignInNeeded);
+            }
+            client.recent_project_documents(&target)
+        });
+        self.documents.recent.task = Some(cx.spawn(async move |owner, cx| {
+            let result = read.await;
+            _ = owner.update(cx, |this, cx| {
+                if this.selected.as_deref() == Some(&project)
+                    && this.tab == Tab::Overview
+                    && signed_in_generation() == account
+                {
+                    let recent = &mut this.documents.recent;
+                    recent.task = None;
+                    if !matches!(result, Err(Error::Network)) || recent.result.is_none() {
+                        recent.result = Some(result);
+                    }
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub(crate) fn show_documents(&mut self, cx: &mut Context<Self>) {
         self.documents = Documents::default();
         self.read_documents(false, false, cx);
@@ -179,7 +214,10 @@ impl Projects {
         );
     }
 
-    fn open_project_document(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn open_project_document(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.documents.busy() {
+            return;
+        }
         self.document_io(
             move |client, project| {
                 client.read_document(&DocumentTarget::Project {
@@ -188,7 +226,10 @@ impl Projects {
                 })
             },
             |this, result, _| match result {
-                Ok(content) => this.documents.reader = Some(content),
+                Ok(content) => {
+                    this.documents.reader_scroll = ScrollHandle::new();
+                    this.documents.reader = Some(content);
+                }
                 Err(error) => this.documents.error = Some(error.to_string()),
             },
             cx,
@@ -236,6 +277,7 @@ impl Projects {
         };
         let account = self.account;
         let target = project.clone();
+        let tab = self.tab;
         self.documents.error = None;
         let pending = cx.background_spawn(async move {
             let client = Client::new()?;
@@ -249,7 +291,7 @@ impl Projects {
             _ = this.update(cx, |this, cx| {
                 if this.selected.as_deref() == Some(&project)
                     && signed_in_generation() == account
-                    && this.tab == Tab::Documents
+                    && this.tab == tab
                 {
                     this.documents.task = None;
                     this.documents.writing = false;

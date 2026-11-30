@@ -33,6 +33,7 @@ pub(super) enum Task {
     Milestone(String, String),
     Images(String, Option<String>),
     Files(String, Option<String>),
+    RemovedFiles(String, Option<String>, u64),
     MediaBytes(super::files::FileRead),
     /// Sub-issues past the first page, for that collection's epoch.
     Children(crate::IssueQuery, u64),
@@ -120,6 +121,7 @@ impl Job {
                     && state.media_revision == self.media_revision
             }
             Task::Issue(_)
+            | Task::RemovedFiles(..)
             | Task::Milestone(..)
             | Task::MediaBytes(_)
             | Task::Children(..)
@@ -253,6 +255,9 @@ fn dispatch(shared: &Shared, job: Job) {
         } => super::activity::load(shared, &job, (query, *section, cursor.as_deref())),
         Task::Images(issue, cursor) => super::images::load(shared, &job, issue, cursor.as_deref()),
         Task::Files(issue, cursor) => super::files::load(shared, &job, issue, cursor.as_deref()),
+        Task::RemovedFiles(issue, cursor, scan) => {
+            super::files::recovery::load(shared, &job, issue, cursor.as_deref(), *scan)
+        }
         Task::MediaBytes(request) => super::files::bytes(shared, &job, request),
         Task::Issue(identifier) => detail::load(shared, &job, identifier),
         Task::Milestone(project, id) => detail::milestone::load(shared, &job, project, id),

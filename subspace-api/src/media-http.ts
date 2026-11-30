@@ -13,7 +13,9 @@ import {
   issueBytes,
   listFiles,
   listImages,
+  listRemovedFiles,
   resolveUploads,
+  restoreFile,
 } from "./media";
 import {
   Attachment,
@@ -90,6 +92,17 @@ export const mediaGroup = HttpApiGroup.make("media")
       success: Attachment.pipe(HttpApiSchema.status(201)),
       error: endpointErrors,
     }),
+    HttpApiEndpoint.get("removedAttachments", "/issues/:reference/attachments/removed", {
+      params: issueParams,
+      query: PageQuery,
+      success: pageOf(Attachment),
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.post("restoreAttachment", "/issues/:reference/attachments/:id/restore", {
+      params: { ...issueParams, ...mediaParams },
+      success: Schema.Boolean,
+      error: endpointErrors,
+    }),
     HttpApiEndpoint.get("imageBytes", "/issues/media/:id", {
       params: mediaParams,
       success: mediaBody,
@@ -106,6 +119,11 @@ export const mediaGroup = HttpApiGroup.make("media")
       error: endpointErrors,
     }),
     HttpApiEndpoint.delete("deleteFile", "/issues/attachments/:id", {
+      params: mediaParams,
+      success: Schema.Boolean,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.post("removeFile", "/issues/attachments/:id/remove", {
       params: mediaParams,
       success: Schema.Boolean,
       error: endpointErrors,
@@ -156,6 +174,18 @@ export const mediaHandlers = (
         Effect.flatMap(CurrentMember, (member) => addFile(member, params.reference, payload.file)),
       ),
     )
+    .handle("removedAttachments", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          listRemovedFiles(member, params.reference, query),
+        ),
+      ),
+    )
+    .handle("restoreAttachment", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => restoreFile(member, params.reference, params.id)),
+      ),
+    )
     .handle("imageBytes", ({ params }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => issueBytes(member, params.id, "image"))),
     )
@@ -167,4 +197,9 @@ export const mediaHandlers = (
     )
     .handle("deleteFile", ({ params }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => deleteMedia(member, params.id, "file"))),
+    )
+    .handle("removeFile", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => deleteMedia(member, params.id, "file", true)),
+      ),
     );

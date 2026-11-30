@@ -119,17 +119,26 @@ fn content_body(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) ->
 
 fn content(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) -> AnyElement {
     let body = content_body(this, tokens, cx);
-    v_flex()
-        .id(match (this.milestone_pages.detail.is_some(), this.tab) {
+    let (id, scroll) = if this.documents.reader.is_some() {
+        (
+            "project-document-reader-scroll",
+            &this.documents.reader_scroll,
+        )
+    } else {
+        let id = match (this.milestone_pages.detail.is_some(), this.tab) {
             (true, _) => "project-milestone-detail-scroll",
             (_, Tab::Overview) => "project-overview-scroll",
             (_, Tab::Milestones) => "project-milestones-scroll",
             (_, Tab::Documents) => "project-documents-scroll",
-        })
+        };
+        (id, this.milestone_pages.scroll(this.tab))
+    };
+    v_flex()
+        .id(id)
         .size_full()
         .min_h_0()
         .overflow_y_scroll()
-        .track_scroll(this.milestone_pages.scroll(this.tab))
+        .track_scroll(scroll)
         .child(
             h_flex().w_full().justify_center().child(
                 v_flex()
@@ -174,6 +183,9 @@ fn record_body(
     let project = &record.project;
     if let Some(detail) = &this.milestone_pages.detail {
         return milestones::detail(this, &detail.milestone, &project.name, tokens, cx);
+    }
+    if this.tab == Tab::Overview && this.documents.reader.is_some() {
+        return crate::documents::render(this, tokens, cx);
     }
     let initiative_name = project
         .initiative

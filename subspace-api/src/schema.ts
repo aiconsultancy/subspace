@@ -888,7 +888,7 @@ export const uploads = pgTable(
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
     kind: text({ enum: ["chat", "image", "file"] }).notNull(),
-    state: text({ enum: ["pending", "ready", "deleted"] })
+    state: text({ enum: ["pending", "ready", "removed", "deleted"] })
       .notNull()
       .default("pending"),
     fileName: text("file_name").notNull(),

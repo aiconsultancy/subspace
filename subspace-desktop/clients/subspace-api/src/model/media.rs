@@ -38,7 +38,9 @@ impl IssueMedia {
     /// Which files the Attachments panel can save. NETT managed media is
     /// not a standalone attachment; Subspace stores its files together.
     pub fn can_save_attachment(&self) -> bool {
-        self.is_standalone() || self.is_subspace_file()
+        self.is_standalone()
+            || self.is_subspace_file()
+            || (self.binding == MediaBinding::Subspace && self.kind == "image")
     }
 
     /// Only an explicit server decision enables removal of a Subspace file.
@@ -48,7 +50,7 @@ impl IssueMedia {
 
     /// Why a listed Subspace file can be saved but not removed.
     pub fn attachment_removal_notice(&self) -> Option<&'static str> {
-        if !self.is_subspace_file() {
+        if self.binding != MediaBinding::Subspace {
             return None;
         }
         match self.removal {

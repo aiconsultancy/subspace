@@ -1,6 +1,7 @@
 //! An open issue's attachments: the list, read page by page, its files'
 //! bytes, and the standalone attachments added to it or removed from it.
 mod bytes;
+pub(super) mod recovery;
 mod removal;
 mod uploads;
 
@@ -55,6 +56,7 @@ pub struct FilesSnapshot {
     removing: std::collections::HashSet<String>,
     /// What happened to the last add or remove, when it needs saying.
     notice: Option<&'static str>,
+    pub recovery: recovery::RemovedAttachments,
 }
 
 impl FilesSnapshot {
@@ -66,6 +68,7 @@ impl FilesSnapshot {
             items: std::mem::take(&mut self.items),
             removing: std::mem::take(&mut self.removing),
             notice: self.notice.take(),
+            recovery: std::mem::take(&mut self.recovery),
             endpoint: match self.endpoint {
                 Endpoint::Listed => Endpoint::Listed,
                 Endpoint::Unknown | Endpoint::Missing => Endpoint::Unknown,
