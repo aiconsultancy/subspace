@@ -60,6 +60,23 @@ listener. Local Compose opts in and publishes to loopback. Its
 container. Use that setting only with loopback port publishing and a trusted
 container network. The default server provider outside Compose is WorkOS.
 
+## Issue attachments and recent project documents
+
+Standalone issue attachments are listed at `GET /api/v1/issues/{reference}/attachments`.
+Their `removal` field is `available`, `linked` or `archived`.
+`POST /api/v1/issues/attachments/{id}/remove` removes an eligible file from the
+active list and makes its download unavailable. The API retains its bytes
+and identifier. Use `GET /api/v1/issues/{reference}/attachments/removed` to
+list removed files, and `POST /api/v1/issues/{reference}/attachments/{id}/restore`
+to restore one to the same issue. Restore returns whether it changed the file.
+Use `DELETE /api/v1/issues/attachments/{id}` for permanent cleanup, such as
+discarding an unposted comment attachment.
+
+`GET /api/v1/projects/{project}/documents/recent` returns the ten documents
+linked to the project with the newest current revisions. Each summary includes
+`lastEditedAt`, the timestamp of that revision. Adding a reference to a
+project leaves the document's edit date intact.
+
 ## External sign-in
 
 Send the provider's **access token** in `Authorization: Bearer <token>`. The API

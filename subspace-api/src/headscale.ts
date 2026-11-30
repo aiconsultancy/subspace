@@ -1,6 +1,6 @@
 import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { Effect, Redacted } from "effect";
-import { lockOrganisation } from "./agent-credentials";
+import { lockOrganisation } from "./organisation-lock";
 import { Database } from "./db";
 import { effectiveRole, otherSignInRoleSource } from "./identity";
 import { issuerRefusal, signsIn } from "./pairing-invites";

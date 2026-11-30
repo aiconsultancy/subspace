@@ -106,7 +106,7 @@ fn page_unit(this: &Projects, tab: Tab, owner: WeakEntity<Projects>) -> Option<O
 
 /// Shows the open project's overview or its milestones, leaving a
 /// milestone's page.
-fn show_page(this: &mut Projects, tab: Tab, cx: &mut Context<Projects>) {
+pub(super) fn show_page(this: &mut Projects, tab: Tab, cx: &mut Context<Projects>) {
     if this.editing_held() || (this.tab == tab && this.milestone_pages.detail.is_none()) {
         return;
     }
@@ -117,6 +117,7 @@ fn show_page(this: &mut Projects, tab: Tab, cx: &mut Context<Projects>) {
         this.show_documents(cx);
     } else {
         this.documents = Default::default();
+        this.read_recent_documents(cx);
     }
     cx.notify();
 }

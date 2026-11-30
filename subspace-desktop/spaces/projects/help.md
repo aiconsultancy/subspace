@@ -19,11 +19,17 @@ Select a project in the navigator. **Overview** shows the project timeline,
 description and latest update. The inspector shows the status, health,
 priority, lead and dates in both **Overview** and **Milestones**.
 
+**Recent documents** shows up to ten documents linked to this project, with
+the most recently edited first. Select a title to read it, then use **Back to
+overview** to return. **See all documents** opens the project's **Documents** tab.
+
 The initiative and project views share one toolbar. When you open a
 milestone, **Back** leads the toolbar. In a narrow window, the project
 views can move into the toolbar menu.
 
-Hover over a milestone on the timeline to see a preview of its linked issues and their statuses. Select a milestone to open its details.
+Hover over a milestone on the timeline to preview its linked issues and their
+statuses. The preview grows to fit as the issues load. Select a milestone to
+open its details.
 
 ## Toolbar and filters
 

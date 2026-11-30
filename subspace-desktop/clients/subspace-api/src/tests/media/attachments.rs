@@ -104,7 +104,7 @@ fn saving_a_subspace_file_uses_the_attachment_route_not_the_descriptor_url() {
 fn a_subspace_delete_conflict_keeps_the_file_and_refreshes_its_removal_state() {
     let linked = Arc::new(AtomicBool::new(false));
     let mock = Mock::new(move |req| {
-        if req.method == "DELETE" && req.path == "/api/v1/issues/attachments/file" {
+        if req.method == "POST" && req.path == "/api/v1/issues/attachments/file/remove" {
             linked.store(true, Ordering::SeqCst);
             return (409, "{}".into());
         }
@@ -147,9 +147,54 @@ fn a_subspace_delete_conflict_keeps_the_file_and_refreshes_its_removal_state() {
     assert_eq!(
         mock.requests()
             .iter()
-            .filter(|req| req.method == "DELETE")
+            .filter(|req| req.path == "/api/v1/issues/attachments/file/remove")
             .count(),
         1
+    );
+    hub.stop();
+}
+
+#[test]
+fn reversible_removal_on_an_old_server_never_falls_back_to_delete() {
+    let mock = Mock::new(|req| {
+        let path = req.path.split('?').next().unwrap();
+        match (req.method.as_str(), path) {
+            ("POST", "/api/v1/issues/attachments/file/remove") => (404, "{}".into()),
+            ("DELETE", "/api/v1/issues/attachments/file") => (200, "true".into()),
+            ("GET", "/api/v1/issues/SUB-1/attachments/removed") => (404, "{}".into()),
+            ("GET", "/api/v1/issues/SUB-1/attachments") => {
+                let mut file = descriptor("file");
+                file["kind"] = json!("file");
+                file["removal"] = json!("available");
+                (200, support::page(vec![file], None))
+            }
+            _ => support::common(req),
+        }
+    });
+    let hub = connected(&mock);
+    hub.load_attachments().unwrap();
+    hub.load_removed_attachments(false).unwrap();
+    support::wait(&hub, |snapshot| {
+        let files = snapshot.issue().unwrap().files();
+        files.recovery.legacy_removal_only() && !files.items().is_empty()
+    });
+    hub.remove_attachment("file");
+    support::wait(&hub, |snapshot| {
+        snapshot.issue().unwrap().files().notice().is_some()
+    });
+    assert!(
+        mock.requests()
+            .iter()
+            .all(|request| request.method != "DELETE")
+    );
+    hub.delete_legacy_attachment("file");
+    support::wait(&hub, |snapshot| {
+        !snapshot.issue().unwrap().files().removing("file")
+    });
+    assert!(
+        mock.requests()
+            .iter()
+            .any(|request| request.method == "DELETE")
     );
     hub.stop();
 }

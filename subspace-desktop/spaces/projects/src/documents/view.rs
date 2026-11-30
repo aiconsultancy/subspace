@@ -11,7 +11,7 @@ use subspace_framework::dashboard::{Tokens, feedback, rich, row_menu::MenuChat};
 use subspace_framework::lucide::IconName;
 
 use super::Documents;
-use crate::Projects;
+use crate::{Projects, Tab};
 
 pub(crate) fn render(projects: &Projects, tokens: &Tokens, cx: &Context<Projects>) -> AnyElement {
     let docs = &projects.documents;
@@ -33,7 +33,9 @@ pub(crate) fn render(projects: &Projects, tokens: &Tokens, cx: &Context<Projects
             .into_any_element();
     }
     if let Some(document) = &docs.reader {
-        return page.child(reader(document, tokens, cx)).into_any_element();
+        return page
+            .child(reader(document, projects.tab, tokens, cx))
+            .into_any_element();
     }
     if docs.task.is_some() && docs.list.is_none() {
         return page
@@ -52,7 +54,12 @@ pub(crate) fn render(projects: &Projects, tokens: &Tokens, cx: &Context<Projects
     .into_any_element()
 }
 
-fn reader(document: &DocumentContent, tokens: &Tokens, cx: &Context<Projects>) -> impl IntoElement {
+fn reader(
+    document: &DocumentContent,
+    tab: Tab,
+    tokens: &Tokens,
+    cx: &Context<Projects>,
+) -> impl IntoElement {
     v_flex()
         .gap_3()
         .child(
@@ -60,7 +67,11 @@ fn reader(document: &DocumentContent, tokens: &Tokens, cx: &Context<Projects>) -
                 "project-document-back",
                 Intent::Quiet,
                 Some(IconName::ArrowLeft),
-                "Back to documents",
+                if tab == Tab::Overview {
+                    "Back to overview"
+                } else {
+                    "Back to documents"
+                },
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.documents.reader = None;

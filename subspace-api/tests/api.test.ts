@@ -228,6 +228,49 @@ describe.skipIf(!baseUrl)("desktop API against Compose PostgreSQL", () => {
     );
   });
 
+  test("recent project documents are capped and ordered by their revision dates", async () => {
+    const organisation = `recent-documents-${runId}`;
+    const admin = await signIn("admin@example.com", organisation);
+    const ordinary = await signIn("member@example.com", organisation);
+    const source = await json<Item>(201, "/projects", admin, "POST", {
+      key: "REC",
+      name: "Recent document fixtures",
+    });
+    const target = await json<Item>(201, "/projects", admin, "POST", {
+      key: "REF",
+      name: "Shared document fixtures",
+    });
+    const sourcePath = `/projects/${source.id}/documents`;
+    const targetPath = `/projects/${target.id}/documents`;
+    const add = (path: string, version: number, title: string) =>
+      json<{ id: string }>(201, path, admin, "POST", {
+        title,
+        content: "Example document.",
+        version,
+      });
+    const documents: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      const document = await add(sourcePath, source.version + i, `Runbook ${20 - i}`);
+      documents.unshift(document.id);
+    }
+    const unrelated = await add(targetPath, target.version, "Other project document");
+    const sharedId = documents[documents.length - 1]!;
+    await json(200, `${targetPath}/attach`, admin, "POST", {
+      version: target.version + 1,
+      documentIds: [sharedId],
+    });
+
+    type Recent = { items: { id: string; lastEditedAt: string }[] };
+    const recent = await json<Recent>(200, `${sourcePath}/recent`, ordinary);
+    expect(recent.items.map(({ id }) => id)).toEqual(documents.slice(0, 10));
+    const shared = await json<Recent>(200, `${targetPath}/recent`, ordinary);
+    expect(shared.items.map(({ id }) => id)).toEqual([unrelated.id, sharedId]);
+    expect(Date.parse(shared.items[0]!.lastEditedAt)).toBeGreaterThan(
+      Date.parse(shared.items[1]!.lastEditedAt),
+    );
+    await json(404, `${sourcePath}/recent`, other);
+  });
+
   test("idempotent filing survives a lost response, concurrent retries, and a mode change", async () => {
     const pilotOrg = `monitor-${runId}`;
     const pilotAdmin = await signIn("admin@example.com", pilotOrg);
@@ -880,6 +923,50 @@ describe.skipIf(!baseUrl)("desktop API against Compose PostgreSQL", () => {
       [description.mediaId]: "linked",
       [revision.mediaId]: "linked",
     });
+  });
+
+  test("removed attachments leave the active list and restore the same bytes and reference", async () => {
+    const issue = await createIssue("Recoverable attachments");
+    const unrelated = await createIssue("Unrelated issue");
+    const prefix = `/issues/${issue.id}/attachments`;
+    const removedPath = `${prefix}/removed`;
+    const file = await attachment(prefix, "sketch.gif", new Blob([gif], { type: "image/gif" }));
+    const discarded = await attachment(
+      prefix,
+      "draft.txt",
+      new Blob(["Unposted"], { type: "text/plain" }),
+    );
+    const filePath = `/issues/attachments/${file.mediaId}`;
+    const restorePath = `${prefix}/${file.mediaId}/restore`;
+    expect(
+      await json(200, `/issues/attachments/${discarded.mediaId}/remove`, ordinary, "POST", {}),
+    ).toBe(true);
+    expect(await json(200, `/issues/attachments/${discarded.mediaId}`, admin, "DELETE", {})).toBe(
+      true,
+    );
+    await json(404, `${prefix}/${discarded.mediaId}/restore`, admin, "POST", {});
+    expect(await json(200, `${filePath}/remove`, admin, "POST", {})).toBe(true);
+    expect(await json(200, `${filePath}/remove`, admin, "POST", {})).toBe(false);
+    expect(await json(200, prefix, admin)).toMatchObject({ items: [] });
+    expect((await request(filePath, {}, ordinary)).status).toBe(404);
+    expect(await json(200, removedPath, ordinary)).toMatchObject({
+      items: [{ mediaId: file.mediaId, kind: "file", url: file.url }],
+    });
+    await json(404, removedPath, other);
+    await json(
+      404,
+      `/issues/${unrelated.id}/attachments/${file.mediaId}/restore`,
+      admin,
+      "POST",
+      {},
+    );
+    expect(await json(200, restorePath, admin, "POST", {})).toBe(true);
+    expect(await json(200, restorePath, admin, "POST", {})).toBe(false);
+    expect(await json(200, removedPath, admin)).toMatchObject({ items: [] });
+    expect(await removalStates(prefix)).toEqual({ [file.mediaId]: "available" });
+    const restored = await request(filePath, {}, ordinary);
+    expect(restored.status).toBe(200);
+    expect(Buffer.from(await restored.arrayBuffer())).toEqual(gif);
   });
 
   test("raster attachments are validated, downloaded as files, and protected in both Markdown forms", async () => {

@@ -172,6 +172,29 @@ impl Client {
             .map_err(|_| UploadError::Cleanup)
     }
 
+    pub(crate) fn restore_attachment(&self, issue: &str, id: &str) -> Result<(), UploadError> {
+        let url = self
+            .endpoint(&["issues", issue, "attachments", id, "restore"], &[])
+            .map_err(|_| UploadError::Removed)?;
+        let response = self.media_write("POST", &url, "application/json", b"{}")?;
+        transport::read_json::<bool>(response)
+            .map(|_| ())
+            .map_err(|_| UploadError::Checking)
+    }
+
+    pub(crate) fn remove_issue_attachment(&self, media: &IssueMedia) -> Result<(), UploadError> {
+        if let AttachmentProtocol::NettStandalone = self.attachment_protocol() {
+            return self.nett_delete_media(media);
+        }
+        let url = self
+            .endpoint(&["issues", "attachments", &media.media_id, "remove"], &[])
+            .map_err(|_| UploadError::Removed)?;
+        let response = self.media_write("POST", &url, "application/json", b"{}")?;
+        transport::read_json::<bool>(response)
+            .map(|_| ())
+            .map_err(|_| UploadError::Checking)
+    }
+
     fn media_write(
         &self,
         method: &str,

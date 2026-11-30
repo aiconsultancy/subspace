@@ -57,6 +57,7 @@ pub(crate) struct MediaView {
     viewer: Option<viewer::Viewer>,
     /// The attachment panel beside the issue page.
     text: Option<text::TextViewer>,
+    removed_attachments_open: bool,
     anchors: HashMap<String, ScrollAnchor>,
     focus: HashMap<String, FocusHandle>,
 }
@@ -70,6 +71,7 @@ impl Default for MediaView {
             revision: None,
             viewer: None,
             text: None,
+            removed_attachments_open: false,
             anchors: HashMap::new(),
             focus: HashMap::new(),
         }
@@ -94,6 +96,7 @@ impl MediaView {
     }
 
     pub(crate) fn close_issue(&mut self) {
+        self.removed_attachments_open = false;
         for id in self.tasks.keys() {
             self.cache.remove(id);
         }
@@ -165,19 +168,27 @@ impl Issues {
         if *issue.status() == IssueStatus::Loaded {
             self.read_image_anchor();
             self.media_anchors(snapshot, cx);
-            if issue.images().is_idle()
-                && let Some(hub) = &self.hub
-            {
-                let _ = hub.load_images(None);
-            }
-            if issue.files().is_idle()
-                && let Some(hub) = &self.hub
-            {
-                _ = hub.load_attachments();
-            }
+            self.load_media_lists(issue);
             self.follow_viewer(issue);
             self.ensure_viewer_image(cx);
             self.read_text(cx);
+        }
+    }
+
+    fn load_media_lists(&self, issue: &subspace_api_client::hub::IssueSnapshot) {
+        let Some(hub) = &self.hub else {
+            return;
+        };
+        if issue.images().is_idle() {
+            _ = hub.load_images(None);
+        }
+        if issue.files().is_idle() {
+            _ = hub.load_attachments();
+        }
+        if issue.files().recovery.is_idle()
+            && hub.service() == subspace_api_client::Backend::Subspace
+        {
+            _ = hub.load_removed_attachments(false);
         }
     }
 

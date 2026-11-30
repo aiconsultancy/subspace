@@ -76,6 +76,7 @@ impl Projects {
         let Some(id) = self.selected.clone() else {
             return;
         };
+        self.read_recent_documents(cx);
         let account = self.account;
         self.retained = None;
         let cached_id = id.clone();

@@ -2,6 +2,7 @@
 //! A text or Markdown file opens in the attachment panel beside the page.
 //! The panel adds and saves files, and removes files the service lets go.
 mod disk;
+mod recovery;
 mod uploads;
 
 use crate::Issues;
@@ -62,29 +63,22 @@ pub(crate) fn panel(
             .hub
             .as_ref()
             .is_some_and(|hub| files.accepts_files(hub.attachment_protocol()));
-    let rows = listed(files, standalone);
-    if rows.is_empty() && !files.is_failed() && !actions && files.uploads().is_empty() {
+    let rows = listed(files);
+    let tokens = Tokens::current(cx);
+    let recovery = recovery::section(issues, open, &tokens, cx);
+    if rows.is_empty()
+        && !files.is_failed()
+        && !actions
+        && files.uploads().is_empty()
+        && recovery.is_none()
+    {
         return None;
     }
-    let tokens = Tokens::current(cx);
-    let mut panel = v_flex().gap_3().child(crate::view::section_heading(
-        "Attachments",
-        IconName::Paperclip,
-        &tokens,
-    ));
-    for media in rows {
-        let held = issues
-            .hub
-            .as_ref()
-            .is_some_and(|hub| hub.comment_holds_attachment(media));
-        panel = panel.child(row(
-            media,
-            files.removing(&media.media_id),
-            actions,
-            held,
-            cx,
-        ));
-    }
+    let heading = heading(rows.len(), files.has_more(), actions, &tokens, cx);
+    let mut panel = v_flex().gap_3().child(heading).children(
+        rows.into_iter()
+            .map(|media| row(issues, media, files, actions, cx)),
+    );
     for upload in files.uploads() {
         panel = panel.child(uploads::row(upload, &tokens, cx));
     }
@@ -100,7 +94,7 @@ pub(crate) fn panel(
                 .notice()
                 .map(|notice| message("attachment-notice", notice, &tokens)),
         )
-        .when(actions, |panel| panel.child(add_button(cx)))
+        .children(recovery)
         .when(files.is_failed(), |panel| {
             panel
                 .child("Couldn’t load attachments")
@@ -109,14 +103,26 @@ pub(crate) fn panel(
     Some(panel.into_any_element())
 }
 
-/// The files the panel lists: standalone attachments of every kind, a GIF
-/// included, where NETT serves them; otherwise only files, as the images
-/// panel shows the images.
-fn listed(files: &FilesSnapshot, standalone: bool) -> Vec<&IssueMedia> {
+fn heading(count: usize, more: bool, actions: bool, tokens: &Tokens, cx: &Context<Issues>) -> Div {
+    let title = format!("Attachments · {count}{}", if more { "+" } else { "" });
+    h_flex()
+        .justify_between()
+        .gap_2()
+        .flex_wrap()
+        .child(crate::view::section_heading(
+            title,
+            IconName::Paperclip,
+            tokens,
+        ))
+        .children(actions.then(|| add_button(cx)))
+}
+
+/// The attachment endpoint owns the rows, including images it lists.
+fn listed(files: &FilesSnapshot) -> Vec<&IssueMedia> {
     files
         .items()
         .iter()
-        .filter(|media| media.kind == "file" || (standalone && media.is_standalone()))
+        .filter(|media| matches!(media.kind.as_str(), "file" | "image"))
         .collect()
 }
 
@@ -139,7 +145,7 @@ fn add_button(cx: &Context<Issues>) -> impl IntoElement {
         "attachment-add",
         Intent::Neutral,
         Some(IconName::Plus),
-        "Add file",
+        "Add attachment",
     )
     .on_click(cx.listener(|this, _, _, cx| this.pick_attachment(cx)))
 }
@@ -168,15 +174,17 @@ fn label(media: &IssueMedia) -> String {
 }
 
 fn row(
+    issues: &Issues,
     media: &IssueMedia,
-    removing: bool,
+    files: &FilesSnapshot,
     actions: bool,
-    held: bool,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
     let tokens = Tokens::current(cx);
     let label = label(media);
-    let shown = if super::text::viewable(media) {
+    let shown = if subspace_api_client::media::supported_image(&media.content_type) {
+        raster_button(issues, media, label, &tokens, cx)
+    } else if super::text::viewable(media) {
         open_button(media.clone(), label, "attachment-open", cx)
     } else {
         subspace_framework::dashboard::media::file_chip(label, &tokens).into_any_element()
@@ -184,13 +192,22 @@ fn row(
     if !(actions && media.can_save_attachment()) {
         return shown;
     }
+    let held = issues
+        .hub
+        .as_ref()
+        .is_some_and(|hub| hub.comment_holds_attachment(media));
     let layout = h_flex()
         .min_w_0()
         .gap_2()
         .child(div().flex_1().min_w_0().child(shown))
         .child(save_button(media, cx))
         .when(!held && media.can_remove_attachment(), |row| {
-            row.child(remove_button(media.clone(), removing, cx))
+            row.child(remove_button(
+                media.clone(),
+                files.removing(&media.media_id),
+                files.recovery.legacy_removal_only(),
+                cx,
+            ))
         });
     let reason = held
         .then_some("Used by your unposted comment.")
@@ -209,6 +226,31 @@ fn row(
     layout.into_any_element()
 }
 
+fn raster_button(
+    issues: &Issues,
+    media: &IssueMedia,
+    label: String,
+    tokens: &Tokens,
+    cx: &Context<Issues>,
+) -> AnyElement {
+    let file = media.clone();
+    subspace_framework::dashboard::action::row_button(
+        format!("attachment-open-image:{}", media.media_id),
+        format!("Open {}", media.file_name),
+        h_flex()
+            .min_w_0()
+            .gap_2()
+            .child(super::view::attachment_thumbnail(issues, media, tokens))
+            .child(div().min_w_0().truncate().child(label)),
+    )
+    .h_auto()
+    .py_1()
+    .on_click(cx.listener(move |this, _, window, cx| {
+        this.open_image(file.clone(), file.file_name.clone(), window, cx);
+    }))
+    .into_any_element()
+}
+
 fn save_button(media: &IssueMedia, cx: &Context<Issues>) -> impl IntoElement {
     let media = media.clone();
     action_button(
@@ -221,19 +263,32 @@ fn save_button(media: &IssueMedia, cx: &Context<Issues>) -> impl IntoElement {
     .on_click(cx.listener(move |this, _, _, cx| this.save_attachment(media.clone(), cx)))
 }
 
-fn remove_button(media: IssueMedia, removing: bool, cx: &Context<Issues>) -> impl IntoElement {
+fn remove_button(
+    media: IssueMedia,
+    removing: bool,
+    permanent: bool,
+    cx: &Context<Issues>,
+) -> impl IntoElement {
     let remove = action_button(
         format!("attachment-remove:{}", media.media_id),
         Intent::Quiet,
         Some(IconName::Trash),
-        "Remove",
+        if permanent {
+            "Delete permanently"
+        } else {
+            "Remove"
+        },
     )
     .small()
     .on_click(cx.listener(move |this, _, _, _| {
         if let Some(hub) = &this.hub
             && !hub.comment_holds_attachment(&media)
         {
-            hub.remove_attachment(&media.media_id);
+            if permanent {
+                hub.delete_legacy_attachment(&media.media_id);
+            } else {
+                hub.remove_attachment(&media.media_id);
+            }
         }
     }));
     if removing {

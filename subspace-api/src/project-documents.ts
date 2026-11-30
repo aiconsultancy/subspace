@@ -15,6 +15,8 @@ import {
   ListQuery,
   NewDocument,
   ProjectDocument,
+  RecentDocuments,
+  recentProjectDocuments,
 } from "./project-documents/records";
 import {
   EditType,
@@ -34,6 +36,7 @@ const error = endpointErrors;
 export const projectDocumentGroup = HttpApiGroup.make("projectDocuments")
   .add(
     HttpApiEndpoint.get("list", base, { params, query: ListQuery, success: DocumentList, error }),
+    HttpApiEndpoint.get("recent", `${base}/recent`, { params, success: RecentDocuments, error }),
     HttpApiEndpoint.get("candidates", `${base}/candidates`, {
       params,
       query: ListQuery,
@@ -84,6 +87,11 @@ export const projectDocumentHandlers = (
   handles: HttpApiBuilder.Handlers.FromGroup<typeof projectDocumentGroup>,
 ) =>
   handles
+    .handle("recent", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => recentProjectDocuments(member, params.project)),
+      ),
+    )
     .handle("list", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
