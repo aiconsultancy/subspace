@@ -190,6 +190,7 @@ fn reading_a_channel_preserves_an_offscreen_threads_unread_reply_in_comms(cx: &m
     let room = channel("#example-ship");
     let mut root = message(&room, "mira", "Earlier discussion", 1);
     root.id = Some("earlier".into());
+    root.own = true;
     inject(
         &hub,
         vec![
@@ -210,6 +211,45 @@ fn reading_a_channel_preserves_an_offscreen_threads_unread_reply_in_comms(cx: &m
         assert_eq!(hub.state.buffer(&room).unwrap().unread, 0);
         assert_eq!(hub.comms.unread(), (1, false));
         assert_eq!(hub.comms.summaries()[0].key.root, "earlier");
+    });
+}
+
+#[gpui_kit::test]
+fn comms_only_includes_mentions_and_replies_after_participating(cx: &mut TestAppContext) {
+    let (_, hub, cx) = mount(cx, settings());
+    let room = channel("#example-ship");
+    let mut root = message(&room, "mira", "Planning", 1);
+    root.id = Some("plan".into());
+    let mut other_reply = message(&room, "crew", "An ordinary reply", 2);
+    other_reply.id = Some("other".into());
+    other_reply.reply_to = root.id.clone();
+    inject(&hub, vec![Event::Line(root), Event::Line(other_reply)], cx);
+    hub.read_with(cx, |hub, _| {
+        assert_eq!(hub.comms.unread(), (0, false));
+        assert!(hub.comms.summaries().is_empty());
+    });
+
+    let mut mention = message(&room, "crew", "@subspace can you check?", 3);
+    mention.id = Some("mention".into());
+    mention.reply_to = Some("plan".into());
+    mention.highlight = true;
+    inject(&hub, vec![Event::Line(mention)], cx);
+    hub.read_with(cx, |hub, _| assert_eq!(hub.comms.unread(), (1, true)));
+
+    let mut own = message(&room, "subspace", "I will check", 4);
+    own.id = Some("own".into());
+    own.reply_to = Some("mention".into());
+    own.own = true;
+    let mut followup = message(&room, "mira", "The logs are ready", 5);
+    followup.id = Some("followup".into());
+    followup.reply_to = Some("own".into());
+    inject(&hub, vec![Event::Line(own), Event::Line(followup)], cx);
+    hub.read_with(cx, |hub, _| {
+        assert_eq!(hub.comms.unread(), (2, true));
+        let rows = hub.comms.summaries();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key.root, "plan");
+        assert!(rows[0].mentions && rows[0].replies);
     });
 }
 

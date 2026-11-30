@@ -22,6 +22,7 @@ use crate::{agent_tools, notice, store};
 const AROUND: u16 = 50;
 
 mod account;
+pub(crate) mod audit;
 mod captain_notifications;
 mod configuration;
 mod persist;
@@ -450,7 +451,7 @@ impl Hub {
         self.save_removed(cx);
         save_directories(self, cx);
         for item in attention {
-            if !self.in_view(&item.buffer) {
+            if !self.in_view(&item.buffer) && !audit::is_fleet_audit(self, &item.buffer, cx) {
                 self.raise(&item, cx);
             }
         }

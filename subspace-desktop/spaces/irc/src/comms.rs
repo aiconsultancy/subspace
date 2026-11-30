@@ -66,8 +66,17 @@ impl Inbox {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn summaries(&self) -> Vec<Rc<Summary>> {
-        let mut rows: Vec<_> = self.rows().cloned().collect();
+        self.summaries_for(|_| true)
+    }
+
+    pub(crate) fn summaries_for(&self, include: impl Fn(&BufferKey) -> bool) -> Vec<Rc<Summary>> {
+        let mut rows: Vec<_> = self
+            .rows()
+            .filter(|row| include(&row.key.buffer))
+            .cloned()
+            .collect();
         rows.sort_by(|a, b| {
             b.time
                 .cmp(&a.time)
@@ -77,10 +86,17 @@ impl Inbox {
         rows
     }
 
+    #[cfg(test)]
     pub(crate) fn unread(&self) -> (usize, bool) {
-        self.rows().fold((0, false), |(count, at), row| {
-            (count + row.unread(), at || row.unread_mention())
-        })
+        self.unread_for(|_| true)
+    }
+
+    pub(crate) fn unread_for(&self, include: impl Fn(&BufferKey) -> bool) -> (usize, bool) {
+        self.rows()
+            .filter(|row| include(&row.key.buffer))
+            .fold((0, false), |(count, at), row| {
+                (count + row.unread(), at || row.unread_mention())
+            })
     }
 
     pub(crate) fn read(&mut self, key: Option<&Key>) {
@@ -123,7 +139,7 @@ impl Channel {
         self.unread.retain(|seq| loaded.contains(seq));
         self.unread
             .extend(buffer.unread_entries.difference(&self.read).copied());
-        self.summaries = summaries(key, buffer, (&self.unread, &self.read))
+        self.summaries = summaries(key, buffer, &self.unread)
             .into_values()
             .map(Rc::new)
             .collect();
@@ -143,11 +159,7 @@ impl Channel {
     }
 }
 
-fn summaries(
-    key: &BufferKey,
-    buffer: &Buffer,
-    (unread, read): (&HashSet<i64>, &HashSet<i64>),
-) -> HashMap<String, Summary> {
+fn summaries(key: &BufferKey, buffer: &Buffer, unread: &HashSet<i64>) -> HashMap<String, Summary> {
     let entries = buffer
         .entries
         .iter()
@@ -157,21 +169,19 @@ fn summaries(
         .clone()
         .filter_map(|entry| Some((entry.line.id.as_deref()?, entry)))
         .collect();
-    let participated: HashSet<_> = entries
-        .clone()
-        .filter(|entry| entry.line.own)
-        .filter_map(|entry| roots.root(&entry.line))
-        .collect();
-    let recent = entries
-        .filter(|entry| !entry.line.own && !buffer.folded.contains(&entry.seq))
-        .filter_map(|entry| {
-            let root = roots.root(&entry.line)?;
-            let reply = entry.line.reply_to.is_some()
-                && (participated.contains(root)
-                    || unread.contains(&entry.seq)
-                    || read.contains(&entry.seq));
-            (entry.highlight || reply).then_some((root, entry, reply))
-        });
+    let mut participated = HashSet::new();
+    let recent = entries.filter_map(|entry| {
+        let root = roots.root(&entry.line)?;
+        if entry.line.own {
+            participated.insert(root);
+            return None;
+        }
+        if buffer.folded.contains(&entry.seq) {
+            return None;
+        }
+        let reply = entry.line.reply_to.is_some() && participated.contains(root);
+        (entry.highlight || reply).then_some((root, entry, reply))
+    });
     collect_summaries(key, &original, recent, unread)
 }
 

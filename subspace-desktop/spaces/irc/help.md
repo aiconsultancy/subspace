@@ -701,8 +701,8 @@ messages or searchable.
 ### Read notifications in Comms
 
 Open **Comms** at the top of the Channels navigator. It shows one row per
-thread with a mention or an unread reply. It also keeps activity from
-threads you have taken part in. Unread rows have an accent tint. The
+thread with a mention or a reply after you posted in that thread.
+Unread rows have an accent tint. The
 right-hand column counts unread activity, and **@** marks unread mentions.
 Hover over a row to read the latest message with its formatting. Scroll
 inside the preview when the message is long. Use **Mentions**, **Replies**,

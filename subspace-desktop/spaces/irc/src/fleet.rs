@@ -131,10 +131,16 @@ impl Roster {
         let fleets = initiatives
             .iter()
             .filter_map(|initiative| initiative.fleet.as_ref());
-        Self {
-            fleets: places::places(initiatives),
-            ..Self::new(fleets)
+        let mut roster = Self::new(fleets);
+        roster.fleets = places::places(initiatives);
+        for channel in roster
+            .fleets
+            .iter()
+            .filter_map(places::configured_legacy_audit)
+        {
+            roster.channels.entry(channel).or_insert(ChannelKind::Audit);
         }
+        roster
     }
 
     /// The fleets on the network, in the catalogue's order.

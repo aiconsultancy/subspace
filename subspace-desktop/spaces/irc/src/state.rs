@@ -489,8 +489,14 @@ impl IrcState {
     }
 
     /// Switcher badge: every highlight plus unread private messages.
+    #[cfg(test)]
     pub fn attention_count(&self) -> usize {
+        self.attention_count_for(|_| true)
+    }
+
+    pub(crate) fn attention_count_for(&self, include: impl Fn(&BufferKey) -> bool) -> usize {
         self.buffers()
+            .filter(|(key, _)| include(key))
             .map(|(key, buffer)| match key.target {
                 Target::Query(_) => buffer.highlights.max(buffer.unread),
                 _ => buffer.highlights,

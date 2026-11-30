@@ -12,6 +12,7 @@ use subspace_framework::dashboard::segmented::{self, Segment};
 use subspace_framework::dashboard::{Tokens, feedback, workspace};
 
 use crate::comms::{Key, Summary};
+use crate::hub::audit;
 use crate::{Irc, dock, reveal};
 
 mod preview;
@@ -48,7 +49,7 @@ pub(super) fn nav(board: &Irc, cx: &App) -> workspace::NavRow {
     let (count, mentions) = board
         .hub
         .as_ref()
-        .map_or((0, false), |hub| hub.read(cx).comms.unread());
+        .map_or((0, false), |hub| audit::comms_unread(hub.read(cx), cx));
     let owner = board.me.clone();
     let mut row = workspace::NavRow::new("irc-comms-nav", NAME)
         .icon(IconName::Inbox)
@@ -102,7 +103,11 @@ pub(super) fn pane(board: &Irc, cx: &mut Context<Irc>) -> workspace::Pane {
         .hub
         .as_ref()
         .into_iter()
-        .flat_map(|hub| hub.read(cx).comms.summaries())
+        .flat_map(|hub| {
+            let hub = hub.read(cx);
+            hub.comms
+                .summaries_for(|key| !audit::is_fleet_audit(hub, key, cx))
+        })
         .filter(|row| board.comms.accepts(row))
         .collect();
     pane = pane.child(filters(board, cx));
@@ -135,7 +140,7 @@ fn heading(board: &Irc, cx: &Context<Irc>) -> workspace::Toolbar {
     let count = board
         .hub
         .as_ref()
-        .map_or(0, |hub| hub.read(cx).comms.unread().0);
+        .map_or(0, |hub| audit::comms_unread(hub.read(cx), cx).0);
     let label = h_flex()
         .gap_2()
         .text_color(tokens.fg_strong)
