@@ -47,6 +47,7 @@ impl Projects {
         self.blocked_write = false;
         self.tab = Tab::Overview;
         self.milestone_pages = milestone_page::Pages::default();
+        self.documents = Default::default();
         self.initiative_menu = None;
         if self.active {
             self.refresh(cx);
@@ -57,7 +58,7 @@ impl Projects {
     /// Whether an editor is open or a write is under way, which holds the
     /// selection, refreshes and the initiative choice.
     pub(crate) fn editing_held(&self) -> bool {
-        self.editor.is_some() || self.write_task.is_some()
+        self.editor.is_some() || self.write_task.is_some() || self.documents.stays_open()
     }
 
     pub(super) fn reconcile_selection(&mut self, cx: &mut Context<Self>) {
@@ -76,6 +77,7 @@ impl Projects {
             return;
         }
         self.selected = first.map(|row| row.id.clone());
+        self.documents = Default::default();
         self.record = None;
         self.retained = None;
         self.error = None;
@@ -102,14 +104,12 @@ impl Projects {
     }
 
     pub(super) fn select(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.selected.as_deref() == Some(id)
-            || self.editor.is_some()
-            || self.write_task.is_some()
-        {
+        if self.selected.as_deref() == Some(id) || self.editing_held() {
             return;
         }
         self.search_destination = None;
         self.selected = Some(id.to_owned());
+        self.documents = Default::default();
         self.record = None;
         self.retained = None;
         self.error = None;

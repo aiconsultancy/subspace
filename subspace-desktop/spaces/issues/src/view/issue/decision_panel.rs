@@ -18,7 +18,6 @@ use subspace_framework::dashboard::{
     action::{Intent, action_button, icon_button},
     feedback,
     panel::clamp_width,
-    rich::rich_text_prepared,
     truncated,
 };
 use subspace_framework::lucide::IconName;
@@ -197,14 +196,19 @@ fn content(
         .min_w_0()
         .gap_4()
         .child(sections::summary(detail, tokens))
-        .children(panel.markdown.as_ref().map(|fields| prose(fields, tokens)))
+        .children(
+            panel
+                .markdown
+                .as_ref()
+                .map(|fields| prose(fields, tokens, cx)),
+        )
         .child(sections::provenance(detail, &panel.scroll, tokens))
         .children(sections::related(detail, &panel.scroll, tokens, cx))
 }
 
 const HEADINGS: [&str; 5] = ["Decision", "Context", "Why", "Implications", "Alternatives"];
 
-fn prose(fields: &[SharedString; 5], tokens: &Tokens) -> Div {
+fn prose(fields: &[SharedString; 5], tokens: &Tokens, cx: &Context<Issues>) -> Div {
     sections::section(tokens)
         .gap_3()
         .children(HEADINGS.into_iter().zip(fields).map(|(label, source)| {
@@ -212,10 +216,7 @@ fn prose(fields: &[SharedString; 5], tokens: &Tokens) -> Div {
             let text = if source.trim().is_empty() {
                 feedback::empty_line(tokens, id, "Not recorded").into_any_element()
             } else {
-                rich_text_prepared(id, source.clone(), |url, _, _| {
-                    subspace_framework::dashboard::links::safe_url(url).is_none()
-                })
-                .into_any_element()
+                crate::documents::markdown(id, source, cx).into_any_element()
             };
             v_flex()
                 .gap_1()

@@ -4,6 +4,7 @@ mod activity;
 mod comments;
 mod decision;
 mod decisions;
+mod documents;
 mod files;
 mod images;
 mod issue;

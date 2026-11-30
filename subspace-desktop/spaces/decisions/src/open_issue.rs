@@ -53,6 +53,31 @@ pub(crate) fn open(identifier: &str, decisions: &mut Decisions, cx: &mut Context
     cx.emit(event);
 }
 
+pub(crate) fn open_document(
+    link: subspace_api_client::documents::DocumentLink,
+    decisions: &mut Decisions,
+    cx: &mut Context<Decisions>,
+) {
+    if decisions.follow_account(cx) {
+        return;
+    }
+    if contracts::request(ID, &CurrentScope, cx)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        cx.emit(DashboardEvent::Toast(Toast::info(unavailable(
+            &link.identifier,
+        ))));
+        return;
+    }
+    cx.emit(DashboardEvent::Navigate(BoardNavigation {
+        responder: MessageKey::request::<CurrentScope>(),
+        url: link.url().into(),
+        origin: page::issue_origin(decisions),
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use subspace_framework::contracts::issues::IssueScope;

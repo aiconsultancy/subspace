@@ -112,7 +112,7 @@ pub(super) fn inline(text: &str, mentions: &Mentions, first: bool) -> Inline {
             .or_else(|| {
                 let end = || word_end(&spaces, at, ahead, text.len());
                 word_start
-                    .then(|| reference(&text[at..end()], mentions, addressing))
+                    .then(|| reference(&text[at..], end() - at, mentions, addressing))
                     .flatten()
             })
             .unwrap_or_else(|| literal(text, at));
@@ -157,8 +157,8 @@ fn word_end(spaces: &[usize], at: usize, ahead: &[Marker], len: usize) -> usize 
 /// word as typed, with any opening bracket or quote before it. A URL links
 /// to what the link policy opens, written by [`spans::destination`]; one
 /// with an angle bracket, or that the policy would not open, is not a link.
-fn reference(word: &str, mentions: &Mentions, first: bool) -> Option<Piece> {
-    let (range, target, found) = match classify(word, mentions, first)? {
+fn reference(word: &str, end: usize, mentions: &Mentions, first: bool) -> Option<Piece> {
+    let (range, target, found) = match classify(&word[..end], &word[end..], mentions, first)? {
         Found::Url(range) if word[range.clone()].contains(NOT_IN_URL) => return None,
         Found::Url(range) => {
             let target = spans::destination(&word[range.clone()])?;

@@ -82,6 +82,7 @@ pub(super) fn glyph(found: &Opens, look: Option<Look>, tokens: &Tokens) -> Optio
     let glyph = match found {
         Opens::Ref(Ref::PullRequest(_)) => IconName::GitPullRequest,
         Opens::Ref(Ref::Decision(_)) => IconName::Scale,
+        Opens::Ref(Ref::Document(_)) => IconName::FileText,
         Opens::Ref(Ref::Thread(..)) => IconName::MessageSquare,
         _ => return None,
     };

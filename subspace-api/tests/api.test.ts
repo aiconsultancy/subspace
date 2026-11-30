@@ -114,6 +114,120 @@ describe.skipIf(!baseUrl)("desktop API against Compose PostgreSQL", () => {
     defaultStateId = project.defaultStateId;
   });
 
+  test("project documents preserve shared content, type assignments and project versions", async () => {
+    const organisation = `documents-${runId}`;
+    const admin = await signIn("admin@example.com", organisation);
+    const ordinary = await signIn("member@example.com", organisation);
+    const types = "/project-document-types";
+    const source = await json<Item>(201, "/projects", admin, "POST", {
+      key: "DOCS",
+      name: "Document source",
+    });
+    const target = await json<Item>(201, "/projects", admin, "POST", {
+      key: "DEST",
+      name: "Document destination",
+    });
+    const sourcePath = "/projects/DOCS/documents";
+    const targetPath = `/projects/${target.id}/documents`;
+    type Type = Item & { isActive: boolean };
+    type Document = {
+      id: string;
+      title: string;
+      content: string;
+      revisionNumber: number;
+      version: number;
+      documentType: Pick<Type, "id" | "name" | "isActive"> | null;
+    };
+    await json(403, types, ordinary, "POST", { name: "Runbook" });
+    const type = await json<Type>(201, types, admin, "POST", { name: "  Runbook  " });
+    expect(type).toMatchObject({ name: "Runbook", isActive: true, version: 1 });
+    await json(409, types, admin, "POST", { name: "runbook" });
+    expect((await json<Page<Type> & { canManage: boolean }>(200, types, ordinary)).canManage).toBe(
+      false,
+    );
+
+    const payload = {
+      title: "Example runbook",
+      content: "# Operation\n\nFollow the checklist.",
+      version: source.version,
+      documentTypeId: type.id,
+    };
+    await json(403, sourcePath, ordinary, "POST", payload);
+    const doc = await json<Document>(201, sourcePath, admin, "POST", payload);
+    expect(doc).toMatchObject({
+      title: payload.title,
+      content: payload.content,
+      revisionNumber: 1,
+      version: 1,
+      documentType: { id: type.id, name: type.name, isActive: true },
+    });
+    await json(409, sourcePath, admin, "POST", payload);
+    await json(404, `${sourcePath}/${doc.id}`, other);
+    const listing = await json<Page<Document> & { version: number; canCreate: boolean }>(
+      200,
+      sourcePath,
+      ordinary,
+    );
+    expect(listing.version).toBe(source.version + 1);
+    expect(listing.canCreate).toBe(false);
+    expect(listing.items.map(({ id }) => id)).toEqual([doc.id]);
+
+    const candidates = await json<Page<Document & { alreadyReferenced: boolean }>>(
+      200,
+      `${targetPath}/candidates?limit=1`,
+      admin,
+    );
+    expect(candidates.items).toMatchObject([{ id: doc.id, alreadyReferenced: false }]);
+    await json(404, `${targetPath}/${doc.id}`, admin);
+    const attach = { version: target.version, documentIds: [doc.id] };
+    const attached = await json<{ version: number }>(
+      200,
+      `${targetPath}/attach`,
+      admin,
+      "POST",
+      attach,
+    );
+    expect(attached.version).toBe(target.version + 1);
+    await json(409, `${targetPath}/attach`, admin, "POST", attach);
+    const noop = await json<{ version: number }>(200, `${targetPath}/attach`, admin, "POST", {
+      ...attach,
+      version: attached.version,
+    });
+    expect(noop).toEqual(attached);
+    expect(await json<Document>(200, `${targetPath}/${doc.id}`, ordinary)).toEqual(doc);
+
+    const retired = await json<Type>(200, `${types}/${type.id}`, admin, "PUT", {
+      version: type.version,
+      isActive: false,
+    });
+    await json(409, `${types}/${type.id}`, admin, "PUT", {
+      version: type.version,
+      name: "Renamed",
+    });
+    await json(404, `${types}/${type.id}`, other, "PUT", {
+      version: retired.version,
+      name: "Renamed",
+    });
+    expect((await json<Page<Type>>(200, types, ordinary)).items.map(({ id }) => id)).not.toContain(
+      type.id,
+    );
+    expect(
+      (await json<Page<Type>>(200, `${types}?includeRetired=true`, admin)).items,
+    ).toContainEqual(retired);
+    const existing = await json<Document>(200, `${sourcePath}/${doc.id}`, ordinary);
+    expect(existing.documentType?.isActive).toBe(false);
+    await json(404, sourcePath, admin, "POST", { ...payload, version: listing.version });
+    const detached = await json<{ version: number }>(200, `${targetPath}/detach`, admin, "POST", {
+      version: attached.version,
+      documentIds: [doc.id],
+    });
+    expect(detached.version).toBe(attached.version + 1);
+    await json(404, `${targetPath}/${doc.id}`, ordinary);
+    expect((await json<Document>(200, `${sourcePath}/${doc.id}`, ordinary)).content).toBe(
+      doc.content,
+    );
+  });
+
   test("idempotent filing survives a lost response, concurrent retries, and a mode change", async () => {
     const pilotOrg = `monitor-${runId}`;
     const pilotAdmin = await signIn("admin@example.com", pilotOrg);
@@ -734,6 +848,18 @@ describe.skipIf(!baseUrl)("desktop API against Compose PostgreSQL", () => {
       baseRevision: 1,
       content: "The current revision does not link to a file.",
     });
+    const listOfDocuments = await json<Page<{ reference: string; revision: number }>>(
+      200,
+      `${prefix}/documents`,
+      admin,
+    );
+    expect(listOfDocuments.items).toMatchObject([{ reference: doc.reference, revision: 2 }]);
+    const pinned = await json<{ number: number; content: string }>(
+      200,
+      `/documents/${doc.reference.toLowerCase()}/revisions/1`,
+      admin,
+    );
+    expect(pinned).toMatchObject({ number: 1, content: `[Example](${revision.url})` });
     expect(await removalStates(list)).toEqual({
       [description.mediaId]: "linked",
       [comment.mediaId]: "linked",

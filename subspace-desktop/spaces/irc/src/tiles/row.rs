@@ -55,6 +55,8 @@ fn tile(entry: &Entry, found: &Ref, context: &RowContext, cx: &App) -> Option<An
     match found {
         Ref::Issue(identifier) => Some(crate::issues::slot(entry, identifier, context, cx)),
         Ref::PullRequest(found) => crate::pull_requests::slot(entry, found, context, cx),
-        Ref::Channel(_) | Ref::Nick(_) | Ref::Decision(_) | Ref::Thread(..) => None,
+        Ref::Channel(_) | Ref::Nick(_) | Ref::Decision(_) | Ref::Document(_) | Ref::Thread(..) => {
+            None
+        }
     }
 }
