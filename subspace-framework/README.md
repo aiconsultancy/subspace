@@ -27,6 +27,7 @@ Status: early (0.1). The API will change between minor versions.
 | `report-issue` | `report_issue`, and **Report issue** in the shell (implies `host`) | Apps that take issue reports into their GitHub repository |
 | `search-onnx` | `search_onnx` | Local ONNX reranking for full-text search |
 | `component-gallery` | `component_gallery` | Apps that include the component catalogue Space |
+| `gpu-view` | `dashboard::gpu_view`, with wgpu (implies `space`) | Spaces that draw their content with their own GPU renderer |
 | `test-support` | `client_test_support`, plus each enabled crate's test helpers | Dev-dependencies only |
 | `capture` | the shell's screenshot capture build (implies `host`) | Debug capture builds |
 | `gpui-kit-text-patch` | Selectable find-in-page matches and Markdown link context actions (implies `space`) | App workspaces using the vendored `gpui-base` 0.9.1 patch |

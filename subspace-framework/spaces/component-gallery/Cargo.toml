@@ -16,7 +16,7 @@ test-support = []
 [dependencies]
 subspace-charts.workspace = true
 subspace-core.workspace = true
-subspace-dashboard.workspace = true
+subspace-dashboard = { workspace = true, features = ["gpu-view"] }
 subspace-lucide.workspace = true
 gpui-kit.workspace = true
 
