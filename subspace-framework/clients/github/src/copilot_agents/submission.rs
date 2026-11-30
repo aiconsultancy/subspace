@@ -10,12 +10,12 @@ use super::{
 };
 use crate::{Client, transport};
 
-pub(super) fn start(
+pub(super) fn start<K: AsRef<str> + Clone>(
     client: &Client,
-    input: &StartTask,
+    input: &StartTask<K>,
     scope: &TaskScope,
     submission: &Submission,
-) -> Result<Task, Error> {
+) -> Result<Task<K>, Error> {
     let repo = validate_start(input, scope)?;
     submission
         .remaining()
@@ -46,7 +46,7 @@ pub(super) fn start(
     let id = raw.get("id").and_then(Value::as_str).unwrap_or_default();
     validate_task_id(id).map_err(|_| transport::unexpected("task creation response"))?;
     let pulls = work.resolve_pull_artifacts(&repo, std::slice::from_ref(&raw));
-    Ok(to_task(&repo, &raw, input.subject.clone(), &pulls))
+    Ok(to_task(&repo, &raw, None, &pulls).with_subject(input.subject.clone()))
 }
 
 pub(super) fn post(

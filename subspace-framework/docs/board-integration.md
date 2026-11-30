@@ -668,6 +668,12 @@ Two kinds of traffic leave a board, and they work differently.
 
 ### Framework paths
 
+An app can register its own Copilot cloud-task subject kinds before Spaces
+start. Every task store in the process uses that registration. The GitHub
+client also provides bounded REST pages and open-PR lookup for app-owned
+evidence. See [Copilot cloud tasks](copilot-cloud-tasks.md) for persistence,
+dispatch handling and the app's data-projection responsibilities.
+
 | Mechanism | Direction | Who sends | Who receives | How it is routed | Declared? |
 | --- | --- | --- | --- | --- | --- |
 | `DashboardEvent` | Board to shell | Any board, `cx.emit(…)` | The shell only | `SubspaceApp::dashboard_subscriptions` subscribes to every board and `on_dashboard_event` (`host/app/src/app.rs`) acts on it, tagged with the board ID | The enum is fixed in board-kit; which board emits which variant is implicit |

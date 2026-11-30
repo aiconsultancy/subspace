@@ -79,6 +79,9 @@ an error that asks you to close one first.
 
 ## Cloud agent replay
 
+For app-owned cloud task subjects, saved references and dispatch handling, see
+[Copilot cloud tasks](copilot-cloud-tasks.md).
+
 **Open in chat** on a cloud task in the Copilot Agents dashboard replays that task's last
 session in its own tab. Subspace connects to the task id and resumes what Copilot
 reports, with no tools, no permission handler and no workspace: nothing in the

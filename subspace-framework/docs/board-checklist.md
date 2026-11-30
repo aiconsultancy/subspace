@@ -51,6 +51,7 @@ Search
 Agent tools, MCP and CLI
 - [ ] Read tool, and write tool with per-call approval, or "no tools because …"
 - [ ] App-only tools built only for `ToolHost::App`
+- [ ] Cloud-task subject kinds registered before Spaces start; task references and unknown dispatch outcomes handled, or not applicable because no cloud tasks
 - [ ] Tools and actions listed in docs/mcp.md
 
 Chat context
