@@ -143,3 +143,30 @@ fn a_listed_replacement_keeps_the_joined_legacy_channel_available() {
         owned(&[("Aurora", &["shipmate"]), ("Other", &["Server"])])
     );
 }
+
+#[test]
+fn recorded_legacy_audit_joins_the_standard_rooms_above_ships() {
+    let state = joined([
+        channel("#aurora-fleet-starbase"),
+        channel("#aurora-fleet-command"),
+        channel("#Aurora-Fleet-Audit"),
+        channel("#aurora-lyra"),
+    ]);
+    let one = rosters(json!([{
+        "id": "nav", "name": "Navigation", "channels": "#aurora-fleet-audit",
+        "fleet": {
+            "id": "aurora", "slug": "aurora", "name": "Aurora",
+            "starbaseChannel": "#aurora-fleet-starbase", "commandChannel": "#aurora-fleet-command",
+            "agents": [{"userId": "captain", "name": "lyra", "ircNick": "aurora-lyra",
+                        "rank": "captain", "available": true}]
+        }
+    }]));
+    let groups = layout(&state, &one, &Default::default());
+    assert_eq!(
+        outline(&groups),
+        owned(&[
+            ("Aurora", &["starbase", "command", "fleet-audit", "lyra"]),
+            ("Other", &["Server"]),
+        ])
+    );
+}

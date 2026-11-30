@@ -8,6 +8,12 @@ use super::{Session, send::REPLY};
 use crate::model::{Line, LineKind, Target};
 use crate::proto::Message;
 
+/// Whether a server account tag identifies our signed-in account.
+pub(super) fn account_is_own(session: &Session, account: Option<&str>) -> Option<bool> {
+    let (theirs, mine) = account.zip(session.reg.account.as_deref())?;
+    Some(session.fold(theirs) == session.fold(mine))
+}
+
 /// A line caused by `message`, in `target`'s buffer.
 pub(super) fn line(
     session: &Session,
@@ -17,7 +23,17 @@ pub(super) fn line(
     text: String,
 ) -> Line {
     let from = message.nick().map(str::to_string);
-    let own = from.as_deref().is_some_and(|nick| session.is_own(nick));
+    let account = message.tag("account");
+    let by_nick = || from.as_deref().is_some_and(|nick| session.is_own(nick));
+    let own = if matches!(&target, Target::Channel(_))
+        && matches!(
+            kind,
+            LineKind::Privmsg | LineKind::Notice | LineKind::Action
+        ) {
+        account_is_own(session, account).unwrap_or_else(by_nick)
+    } else {
+        by_nick()
+    };
     let highlight = highlight(
         own,
         kind,
@@ -39,7 +55,7 @@ pub(super) fn line(
             .unwrap_or(session.now),
         kind,
         from,
-        account: message.tag("account").map(str::to_string),
+        account: account.map(str::to_string),
         text,
         highlight,
         own,

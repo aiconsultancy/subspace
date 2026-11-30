@@ -326,7 +326,7 @@ impl Dashboard for Irc {
         if view::closed(self, cx) {
             return None;
         }
-        let count = self.hub.as_ref()?.read(cx).state.attention_count();
+        let count = hub::audit::attention_count(self.hub.as_ref()?.read(cx), cx);
         (count > 0).then(|| count.to_string().into())
     }
 

@@ -22,7 +22,7 @@
 //! unknown and draw as a plain person or channel. A crew member's channel is
 //! its ship's recorded one, else that of its ship's only active captain.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use subspace_api_client::model::{AgentRank, Fleet, FleetAgent, MemberInitiative};
@@ -85,8 +85,16 @@ impl Roster {
     /// The roles of `fleets`, the fleets whose IRC server the network is.
     /// Pass none for a network that serves no fleet.
     /// A fleet that several initiatives share counts once.
+    #[cfg(test)]
     pub(crate) fn new<'a>(fleets: impl IntoIterator<Item = &'a Fleet>) -> Self {
-        let (agents, channels) = distinct(fleets).into_iter().map(Names::of).fold(
+        Self::with_places(fleets, Vec::new())
+    }
+
+    fn with_places<'a>(
+        fleets: impl IntoIterator<Item = &'a Fleet>,
+        places: Vec<FleetPlace>,
+    ) -> Self {
+        let (agents, mut channels) = distinct(fleets).into_iter().map(Names::of).fold(
             (Vec::new(), Vec::new()),
             |(mut agents, mut channels), names| {
                 agents.extend(names.agents);
@@ -94,13 +102,25 @@ impl Roster {
                 (agents, channels)
             },
         );
+        // Include both sides of a role collision before resolving channel kinds.
+        let claimed: HashSet<_> = channels
+            .iter()
+            .map(|(name, _)| name.to_ascii_lowercase())
+            .collect();
+        channels.extend(
+            places
+                .iter()
+                .filter_map(places::configured_legacy_audit)
+                .filter(|name| !claimed.contains(name))
+                .map(|name| (name, ChannelKind::Audit)),
+        );
         let admirals = admirals(&agents);
         let agents = unclaimed_twice(agents);
         let channels = crewed(unclaimed_twice(channels), &agents);
         Self {
             agents,
             channels,
-            fleets: Vec::new(),
+            fleets: places,
             admirals,
             loading: false,
         }
@@ -131,10 +151,7 @@ impl Roster {
         let fleets = initiatives
             .iter()
             .filter_map(|initiative| initiative.fleet.as_ref());
-        Self {
-            fleets: places::places(initiatives),
-            ..Self::new(fleets)
-        }
+        Self::with_places(fleets, places::places(initiatives))
     }
 
     /// The fleets on the network, in the catalogue's order.

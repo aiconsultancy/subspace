@@ -50,6 +50,25 @@ fn messages_carry_time_id_account_and_highlights() {
 }
 
 #[test]
+fn message_ownership_uses_the_account_when_the_nick_differs() {
+    let mut session = in_channel(ALL_CAPS);
+    feed(
+        &mut session,
+        &[":ergo.test 900 subspace subspace!u@h me-account :You are now logged in as me-account"],
+    );
+    let out = feed(
+        &mut session,
+        &[
+            "@account=me-account :oldnick!u@h PRIVMSG #c :My post",
+            "@account=someone-else :subspace!u@h PRIVMSG #c :Their post",
+        ],
+    );
+    let messages = lines(&out);
+    assert!(messages[0].own);
+    assert!(!messages[1].own);
+}
+
+#[test]
 fn private_messages_open_queries_and_early_notices_go_to_the_server() {
     let mut session = Session::new(config(), Carry::default());
     session.start(now());
