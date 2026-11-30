@@ -149,12 +149,25 @@ pub(super) fn validate_acp_feature(
     .into())
 }
 
+pub(super) fn validate_chat_engine_change(
+    engine: ChatEngine,
+    saved_engine: ChatEngine,
+    pi_enabled: bool,
+    acp_enabled: bool,
+) -> Result<(), String> {
+    if engine == saved_engine {
+        return Ok(());
+    }
+    validate_chat_feature(engine, pi_enabled, &PI_CHAT)?;
+    validate_acp_feature(engine, acp_enabled, &ACP_CHAT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         acp_agent_from_label, acp_engine_label, chat_engine_from_label, chat_engine_labels,
         copilot_kept, copilot_selection, kept_engine, pi_engine_label, pi_save_error,
-        validate_acp_feature, validate_chat_feature,
+        validate_acp_feature, validate_chat_engine_change, validate_chat_feature,
     };
     use subspace_core::config::{AcpAgent, ChatEngine};
     use subspace_core::features::{ACP_CHAT, FeatureSpec, FeatureStage, PI_CHAT};
@@ -248,5 +261,23 @@ mod tests {
         assert!(validate_acp_feature(ChatEngine::Copilot, false, &ACP_CHAT).is_ok());
         let error = validate_acp_feature(ChatEngine::Acp, false, &ACP_CHAT).unwrap_err();
         assert!(error.contains("Experiments"), "{error}");
+    }
+
+    #[test]
+    fn unchanged_chat_engine_does_not_block_saving_other_settings() {
+        assert!(validate_chat_engine_change(ChatEngine::Pi, ChatEngine::Pi, false, false).is_ok());
+        assert!(
+            validate_chat_engine_change(ChatEngine::Acp, ChatEngine::Acp, false, false).is_ok()
+        );
+        assert!(
+            validate_chat_engine_change(ChatEngine::Pi, ChatEngine::Off, false, true)
+                .unwrap_err()
+                .contains("experimental and disabled")
+        );
+        assert!(
+            validate_chat_engine_change(ChatEngine::Acp, ChatEngine::Off, true, false)
+                .unwrap_err()
+                .contains("experimental and disabled")
+        );
     }
 }

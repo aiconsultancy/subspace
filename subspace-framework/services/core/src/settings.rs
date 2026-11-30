@@ -106,7 +106,7 @@ impl SettingsFile {
         };
         crate::former_ids::rename_config(&mut root, renames);
         let (config, notices) = match original.as_deref() {
-            None => (Config::default(), Vec::new()),
+            None => (Config::with_product_defaults(), Vec::new()),
             Some(text) => config::parse_with(text, file, renames),
         };
         if notices

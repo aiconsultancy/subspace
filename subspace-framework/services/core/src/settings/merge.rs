@@ -43,8 +43,15 @@ fn write_app_values(
     v: &ServiceSettings,
 ) -> Result<(), SettingsError> {
     let mut chat = section(root, "chat");
-    let engine = serde_json::to_value(v.chat_engine)?;
-    chat.insert("engine".into(), engine);
+    let engine_is_explicit = matches!(
+        chat.get("engine").and_then(Value::as_str),
+        Some("off" | "copilot" | "pi" | "acp")
+    );
+    if v.chat_engine != config::default_chat_engine() || engine_is_explicit {
+        chat.insert("engine".into(), serde_json::to_value(v.chat_engine)?);
+    } else {
+        chat.remove("engine");
+    }
     write_acp_agent(&mut chat, v)?;
     root.insert("chat".into(), chat.into());
     write_board_order(root, &v.board_order);

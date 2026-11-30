@@ -28,7 +28,6 @@ pub use mcp::{McpFieldError, McpSettings};
 pub use notice::{Notice, NoticeKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-// qual:allow(srp, god_struct) reason: "The parsed product configuration groups independent service credentials and board preferences; consumers intentionally read only their own fields."
 pub struct Config {
     /// The `terminal` object as the file has it. The terminal panel reads
     /// its own keys, such as `fontFamily` and `fontSize`.
@@ -94,6 +93,23 @@ impl ChatEngine {
     }
 }
 
+/// The engine a product chose for configs that name none. Unset means off.
+static DEFAULT_CHAT_ENGINE: std::sync::OnceLock<ChatEngine> = std::sync::OnceLock::new();
+
+/// Sets the chat engine used when `config.json` has no valid `chat.engine`.
+/// An explicit value in the file, including `off`, always wins, and the
+/// default is never written to the file. The first call wins; later calls
+/// change nothing and return `false`. Call it before any config loads.
+// qual:api
+pub fn configure_default_chat_engine(engine: ChatEngine) -> bool {
+    DEFAULT_CHAT_ENGINE.set(engine).is_ok()
+}
+
+/// The configured product default, else [`ChatEngine::Off`].
+pub(crate) fn default_chat_engine() -> ChatEngine {
+    DEFAULT_CHAT_ENGINE.get().copied().unwrap_or_default()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChatConfig {
     pub engine: ChatEngine,
@@ -123,6 +139,12 @@ pub struct GitHub {
 }
 
 impl Config {
+    pub(crate) fn with_product_defaults() -> Self {
+        let mut config = Self::default();
+        config.chat.engine = default_chat_engine();
+        config
+    }
+
     /// Whether the product may show and serve the board `id`. Every board of
     /// the product is active unless the config file sets it to `false`.
     pub fn board_enabled(&self, id: &str) -> bool {
@@ -197,10 +219,12 @@ pub fn place() -> String {
 pub fn load(file: &Path) -> (Config, Vec<Notice>) {
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Default::default(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return (Config::with_product_defaults(), Vec::new());
+        }
         Err(error) => {
             let notice = warning(file, format!("cannot read the file: {error}"));
-            return (Config::default(), vec![notice]);
+            return (Config::with_product_defaults(), vec![notice]);
         }
     };
     let (mut config, mut notices) = parse(&text, file);

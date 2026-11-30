@@ -40,7 +40,7 @@ impl Parser<'_> {
     }
 
     fn config(&mut self, text: &str, renames: &crate::former_ids::Renames) -> Config {
-        let mut config = Config::default();
+        let mut config = Config::with_product_defaults();
         let mut root = match serde_json::from_str::<Value>(text) {
             Ok(Value::Object(root)) => root,
             Ok(_) => {
