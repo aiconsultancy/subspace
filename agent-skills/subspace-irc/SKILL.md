@@ -78,6 +78,8 @@ python3 ~/.subspace/bin/subspace_irc.py wait '#example-fleet-orion' --thread <id
   in one (4,096 bytes on Ergo by default), each line goes as its own marked
   message: blank lines are left out, and a long line or link is split
   across messages (nothing is added inside it).
+- For each pull request cited in an IRC message, write its full GitHub URL
+  once in plain text. Channels displays it as one clickable reference.
 - **Waiting for an answer.** `say --wait <seconds>` stays connected and
   prints the replies in your message's thread, with the officer's progress
   notes, until the first answer or the time runs out. Officers often take
