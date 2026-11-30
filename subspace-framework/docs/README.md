@@ -115,6 +115,8 @@ If you want to build a Space or know what the Framework offers one, read
   toolbar's focus, scrolling menu and general icon button, both
   strip sides' menu-button room, pane tabs at the strip's height, and the
   menu bar's command tests (closes #164, #165, #167, #168 and #174).
+- [Failed-state actions for list Spaces](changes/list-failed-actions/README.md):
+  `ListDashboard::failed_actions` and `failed_note` before Retry.
 - [Records a board hides from search](changes/search-hidden-records/README.md):
   `Service::set_hidden` and `Service::shows`, asked while every search
   selects candidates, by related items and citation reads, and by the Search

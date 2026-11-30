@@ -30,7 +30,18 @@ fn with_list_keys<D: ListDashboard>(list: Stateful<Div>, cx: &mut Context<D>) ->
     .on_action(cx.listener(|this: &mut D, _: &SelectLast, _, cx| {
         update(this, cx, |list| list.select_end(true));
     }))
-    .on_action(cx.listener(|this: &mut D, _: &Activate, _, cx| activate(this, cx)))
+    .on_action(cx.listener(|this: &mut D, _: &Activate, window, cx| {
+        if window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains(scroll_lines::RECOVERY_CONTEXT))
+        {
+            // Let the focused control receive the original Enter key.
+            cx.propagate();
+        } else {
+            activate(this, cx);
+        }
+    }))
     .on_action(cx.listener(|this: &mut D, _: &CloseDetail, _, cx| {
         update(this, cx, ListState::close_detail);
     }))

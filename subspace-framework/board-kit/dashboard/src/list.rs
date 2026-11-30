@@ -291,7 +291,6 @@ impl ListState {
         &self.status
     }
 
-    // qual:api
     // qual:allow(dry, boilerplate) reason: "This setter is the public write boundary for private load state; exposing the field would make its representation part of the API."
     pub fn set_status(&mut self, status: LoadStatus) {
         self.status = status;
@@ -538,6 +537,19 @@ pub trait ListDashboard: Dashboard {
     /// which opens the board's settings; override when the board itself
     /// owns the next step, such as choosing repositories.
     fn empty_actions(&self, _cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
+        None
+    }
+
+    /// The failed state's own actions, before Retry (and Configure when no
+    /// rows show), such as a sign-in that ends the failure. The first leads,
+    /// and Retry steps back to neutral. None by default.
+    fn failed_actions(&self, _cx: &mut Context<Self>) -> Vec<AnyElement> {
+        Vec::new()
+    }
+
+    /// A line under the failed state, such as the progress of a sign-in that
+    /// one of [`ListDashboard::failed_actions`] started. None by default.
+    fn failed_note(&self, _tokens: &crate::Tokens, _cx: &mut Context<Self>) -> Option<AnyElement> {
         None
     }
 

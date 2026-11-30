@@ -1,14 +1,22 @@
 //! The lines of a list's scroll container: the load states, the group
 //! headers and their rows, and the blank space under the last line.
 
-use gpui_kit::{AnyElement, App, ClickEvent, Context, IntoElement, SharedString, Styled, Window};
+use gpui_kit::{
+    AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled, Window,
+};
 use gpui_kit::{div, px};
 
 use super::super::{COMFORTABLE_ROW_SCALE, Group, LIST_TAIL_HEIGHT_PX, ListDashboard, LoadStatus};
 use super::captions::with_caption;
 use super::rows::{group_row, item_row, with_note};
+use crate::action::Intent;
 use crate::feedback::{self, Words};
+use crate::reveal_focus;
 use crate::tokens::Tokens;
+use subspace_lucide::IconName;
+
+pub(super) const RECOVERY_CONTEXT: &str = "ListRecovery";
 
 /// One group's lines: its header, then its rows, captions and note unless
 /// folded. A caption shares the element of the row under it, and the note
@@ -103,28 +111,68 @@ pub(super) fn lines<D: ListDashboard>(
             (vec![feedback::skeleton(&rows).into_any_element()], 0)
         }
         LoadStatus::Failed { title, message } if bare => {
-            let actions = [
-                feedback::retry_action("list-error-retry", retry),
-                feedback::configure_action("list-error-configure"),
-            ];
+            let mut actions = recovery_actions(this, "list-error-retry".into(), retry, cx);
+            actions.push(
+                reveal_focus::scope(
+                    "list-error-configure",
+                    list.scroll_handle(),
+                    feedback::configure_action("list-error-configure"),
+                )
+                .into_any_element(),
+            );
             let words = words(this, title.clone(), message.clone());
-            let box_ = feedback::error_box_words(tokens, "list-error", words, actions);
+            let box_ = feedback::error_box_words(tokens, "list-error", words, actions)
+                .key_context(RECOVERY_CONTEXT)
+                .children(this.failed_note(tokens, cx));
             (vec![box_.into_any_element()], 0)
         }
         LoadStatus::Failed { title, message } => {
             let retry_id = feedback::text_key("list-banner", "banner", "retry", title);
+            let actions = recovery_actions(this, retry_id.into(), retry, cx);
             let words = words(this, title.clone(), message.clone());
-            let banner = feedback::error_banner_words(
-                tokens,
-                "list-banner",
-                words,
-                [feedback::retry_action(retry_id, retry)],
-            );
+            let banner = feedback::error_banner_words(tokens, "list-banner", words, actions)
+                .key_context(RECOVERY_CONTEXT);
             let mut lines = vec![banner.into_any_element()];
+            lines.extend(this.failed_note(tokens, cx));
+            let first_row = lines.len();
             lines.append(&mut group_lines(this, tokens, cx));
-            (lines, 1)
+            (lines, first_row)
         }
         _ => (group_lines(this, tokens, cx), 0),
+    }
+}
+
+fn recovery_actions<D: ListDashboard>(
+    this: &D,
+    retry_id: SharedString,
+    retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &mut Context<D>,
+) -> Vec<AnyElement> {
+    let actions = this.failed_actions(cx);
+    let retry = failed_retry(retry_id.clone(), !actions.is_empty(), retry);
+    let scroll = this.list().scroll_handle();
+    actions
+        .into_iter()
+        .enumerate()
+        .map(|(index, action)| {
+            reveal_focus::scope(format!("list-failed-action-{index}"), scroll, action)
+                .into_any_element()
+        })
+        .chain([reveal_focus::scope(retry_id, scroll, retry).into_any_element()])
+        .collect()
+}
+
+/// Retry, which steps back to neutral when the dashboard's own failed-state
+/// action, such as a sign-in, leads.
+fn failed_retry(
+    id: SharedString,
+    after_others: bool,
+    retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> crate::icon_button::IconButton {
+    if after_others {
+        feedback::recovery_action(id, Intent::Neutral, IconName::RotateCw, "Retry", retry)
+    } else {
+        feedback::retry_action(id, retry)
     }
 }
 
@@ -135,3 +183,7 @@ fn words<D: ListDashboard>(this: &D, title: SharedString, message: SharedString)
         ..Words::new(title, message)
     }
 }
+
+#[cfg(test)]
+#[path = "scroll_lines_tests.rs"]
+mod tests;
