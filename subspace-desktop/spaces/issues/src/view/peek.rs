@@ -1,14 +1,14 @@
-//! The inspector beside the list: a peek of the selected issue, drawn from
-//! the row the list already holds. One click on a row selects it and fills
-//! the peek; Open, a double click or Enter opens the issue page.
+//! The inspector beside the list: the selected issue's title, summary and
+//! properties, supplemented by the detail read for that row.
 
 use chrono::Utc;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, div,
 };
+use subspace_api_client::model::IssueFields;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::dates::relative_time;
 use subspace_framework::dashboard::rich::plain_text_with;
@@ -17,10 +17,9 @@ use subspace_framework::dashboard::workspace::{self, Inspector};
 use subspace_framework::dashboard::{Tokens, feedback, heading_font};
 use subspace_framework::lucide::IconName;
 
+use super::issue::{properties, record, relations};
 use crate::Issues;
 use crate::docks::Dock;
-use crate::peek::Peek;
-use crate::view::lanes;
 
 /// The inspector's title before an issue is selected.
 const NO_SELECTION_TITLE: &str = "Issue";
@@ -47,8 +46,6 @@ pub(super) fn inspector(issues: &Issues, cx: &mut Context<Issues>) -> Inspector 
                     )),
             );
     };
-    let age = relative_time(&item.fields.last_activity_at, Utc::now());
-    let peek = crate::peek::peek(item, &issues.projects, &age);
     let open = action_button(
         "issues-peek-open",
         Intent::Neutral,
@@ -56,43 +53,60 @@ pub(super) fn inspector(issues: &Issues, cx: &mut Context<Issues>) -> Inspector 
         "Open",
     )
     .on_click(cx.listener(move |this, _, _, cx| this.open_row(&key, cx)));
-    Inspector::new("issues-peek", peek.identifier.clone())
+    Inspector::new("issues-peek", item.fields.identifier.clone())
         .action(open)
         .on_close("Close inspector", close)
-        .children(body(&peek, cx))
+        .children(body(issues, &item.fields, cx))
 }
 
-/// The state, title and summary, the properties, then the latest change.
-fn body(peek: &Peek, cx: &App) -> Vec<AnyElement> {
+fn body(issues: &Issues, fields: &IssueFields, cx: &mut Context<Issues>) -> Vec<AnyElement> {
     let tokens = Tokens::current(cx);
+    let preview = issues.peek.as_ref().and_then(|read| read.result.as_ref());
+    let loading = issues.peek.as_ref().is_some_and(|read| read.loading);
     let mut parts = vec![
-        lead(peek, &tokens, cx).into_any_element(),
-        properties(peek, cx),
+        lead(fields, &tokens, cx).into_any_element(),
+        workspace::section("Properties", cx)
+            .child(properties::preview(
+                fields,
+                &issues.projects,
+                issues.peek.as_ref(),
+                &tokens,
+                cx,
+            ))
+            .into_any_element(),
     ];
-    parts.extend(peek.activity.as_deref().map(|activity| {
+    if let Some(preview) = preview {
+        parts.push(relations::render(&preview.detail, None, &tokens, cx));
+        parts.push(record::render(&preview.detail, &tokens, cx));
+    } else if issues.peek.is_some() {
+        let message = if loading {
+            "Loading relations and record…"
+        } else {
+            "Couldn’t load relations and record."
+        };
+        parts.push(
+            div()
+                .text_color(tokens.muted)
+                .text_size(tokens.secondary_size())
+                .child(message)
+                .into_any_element(),
+        );
+    }
+    parts.extend(fields.last_activity.as_ref().map(|activity| {
+        let age = relative_time(&fields.last_activity_at, Utc::now());
+        let words = crate::activity_words::summary(Some(activity), &age);
         workspace::section("Latest activity", cx)
-            .child(text("issues-peek-activity", activity, &tokens))
+            .child(text("issues-peek-activity", &words, &tokens))
             .test_support()
             .into_any_element()
     }));
     parts
 }
 
-fn lead(peek: &Peek, tokens: &Tokens, cx: &App) -> Div {
-    let (icon, tone) = lanes::state_icon(peek.state_kind);
-    let colour = tokens.tone(tone);
-    let state = h_flex()
-        .id("issues-peek-state")
-        .aria_label(peek.state.clone())
-        .test_support()
-        .gap_1p5()
-        .text_size(tokens.secondary_size())
-        .text_color(colour)
-        .child(Icon::from(icon).xsmall().text_color(colour))
-        .child(peek.state.clone());
+fn lead(fields: &IssueFields, tokens: &Tokens, cx: &App) -> Div {
     let title = div()
         .id("issues-peek-title")
-        .aria_label(peek.title.clone())
+        .aria_label(fields.title.clone())
         .test_support()
         .font_family(heading_font(cx))
         .text_size(tokens.heading_font)
@@ -100,33 +114,22 @@ fn lead(peek: &Peek, tokens: &Tokens, cx: &App) -> Div {
         .text_color(tokens.fg_strong)
         .child(plain_text_with(
             "issues-peek-title-text",
-            &peek.title,
+            &fields.title,
             MenuChat::Off,
         ));
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .child(state)
-        .child(title)
-        .children(
-            peek.summary
-                .as_deref()
-                .map(|summary| text("issues-peek-summary", summary, tokens)),
-        )
-}
-
-/// Priority, assignee and project, then labels and the due date when the
-/// issue has them.
-fn properties(peek: &Peek, cx: &App) -> AnyElement {
-    workspace::section("Properties", cx)
-        .children(
-            peek.facts
-                .iter()
-                .map(|(label, value)| workspace::fact(*label, value.clone(), cx).test_support()),
-        )
-        .test_support()
-        .into_any_element()
+    v_flex().w_full().min_w_0().gap_2().child(title).children(
+        fields
+            .summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|summary| !summary.is_empty())
+            .map(|summary| {
+                text("issues-peek-summary-text", summary, tokens)
+                    .id("issues-peek-summary")
+                    .aria_label(summary.to_owned())
+                    .test_support()
+            }),
+    )
 }
 
 /// Issue text: selectable, and never offered to chat.

@@ -7,13 +7,23 @@ use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, TestSupportExt as _,
 };
-use subspace_api_client::model::{IssueDetail, Person, Project};
+use subspace_api_client::model::{IssueDetail, IssueFields, Person, Project};
 use subspace_framework::dashboard::action::{Intent, icon_button};
-use subspace_framework::dashboard::{Glyph, Tokens, avatar, rich, truncated};
+use subspace_framework::dashboard::{Tokens, avatar};
 use subspace_framework::lucide::IconName;
 
-pub(super) fn facts(detail: &IssueDetail, projects: &[Project]) -> Vec<Fact> {
-    let f = &detail.fields;
+mod labels;
+mod preview;
+pub(in crate::view) use preview::render as preview;
+
+#[derive(Default)]
+struct LinkedNames<'a> {
+    parent: Option<&'a str>,
+    milestone: Option<&'a str>,
+    loading: bool,
+}
+
+fn facts(f: &IssueFields, projects: &[Project], names: &LinkedNames<'_>) -> Vec<Fact> {
     let labels = if f.labels.is_empty() {
         "No labels".into()
     } else {
@@ -44,7 +54,7 @@ pub(super) fn facts(detail: &IssueDetail, projects: &[Project]) -> Vec<Fact> {
         Fact::new("Labels", labels),
         Fact::new("Due date", f.due_date.as_deref().unwrap_or("No due date")),
     ]);
-    facts.extend(context(detail, projects));
+    facts.extend(context(f, projects, names));
     // The projects contract exposes no estimate/cycle capability flags. Populated
     // issue values are the only positive signal; never invent empty controls.
     facts.extend(f.estimate.map(|n| Fact::new("Estimate", n.to_string())));
@@ -56,8 +66,7 @@ pub(super) fn facts(detail: &IssueDetail, projects: &[Project]) -> Vec<Fact> {
     facts
 }
 
-fn context(detail: &IssueDetail, projects: &[Project]) -> Vec<Fact> {
-    let f = &detail.fields;
+fn context(f: &IssueFields, projects: &[Project], names: &LinkedNames<'_>) -> Vec<Fact> {
     let project = projects.iter().find(|project| project.id == f.project_id);
     let namespace = project.map_or_else(
         || f.project_key.clone(),
@@ -81,25 +90,23 @@ fn context(detail: &IssueDetail, projects: &[Project]) -> Vec<Fact> {
     facts.extend([
         Fact::new(
             "Milestone",
-            if f.milestone_id.is_some() {
-                "Unavailable"
-            } else {
+            names.milestone.unwrap_or(if f.milestone_id.is_none() {
                 "No milestone"
-            },
+            } else if names.loading {
+                "Loading milestone…"
+            } else {
+                "Unavailable"
+            }),
         ),
         Fact::new(
             "Parent",
-            detail.parent.as_ref().map_or_else(
-                || {
-                    if f.parent_id.is_some() {
-                        "Unavailable"
-                    } else {
-                        "No parent"
-                    }
-                    .into()
-                },
-                |p| p.identifier.clone(),
-            ),
+            names.parent.unwrap_or(if f.parent_id.is_none() {
+                "No parent"
+            } else if names.loading {
+                "Loading parent…"
+            } else {
+                "Unavailable"
+            }),
         ),
         Fact::new(
             "Type",
@@ -123,21 +130,30 @@ pub(super) fn render(
     tokens: &Tokens,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
-    let rows = facts(detail, &issues.projects).into_iter().map(|mut fact| {
-        if fact.label == "Milestone"
-            && let Some(name) = milestone_label(issues)
-        {
-            fact.value = name.to_owned();
-        }
-        let inline = crate::editing::view::inline_row(issues, fact.label, tokens, cx)
-            .or_else(|| crate::project_move::view::inline(issues, fact.label, tokens, cx));
-        if let Some(inline) = inline {
-            return panel::fact_row(fact.label, "Editing".into(), "property", tokens)
-                .child(inline)
-                .into_any_element();
-        }
-        property_row(issues, fact, detail, tokens, cx)
-    });
+    let names = LinkedNames {
+        parent: detail
+            .parent
+            .as_ref()
+            .map(|parent| parent.identifier.as_str()),
+        milestone: milestone_label(issues),
+        loading: false,
+    };
+    let rows = facts(&detail.fields, &issues.projects, &names)
+        .into_iter()
+        .map(|fact| {
+            let inline = crate::editing::view::inline_row(issues, fact.label, tokens, cx)
+                .or_else(|| crate::project_move::view::inline(issues, fact.label, tokens, cx));
+            if let Some(inline) = inline {
+                return panel::fact_row(fact.label, "Editing".into(), "property", tokens)
+                    .child(inline)
+                    .into_any_element();
+            }
+            property_row(issues, fact, detail, tokens, cx)
+        });
+    grid(rows)
+}
+
+fn grid<E: IntoElement>(rows: impl IntoIterator<Item = E>) -> AnyElement {
     // Plain compact rows: the inspector's title, or the caption above them
     // at the end of the reading column, names them.
     gpui_kit::div()
@@ -162,7 +178,7 @@ fn property_row(
         .then(|| EditTarget::property(fact.label, detail.fields.kind == "tracker"))
         .flatten();
     let disabled = issues.inline_field_active();
-    let value = value(&fact, detail, tokens, cx);
+    let value = value(&fact, &detail.fields, detail.parent.is_some(), tokens, cx);
     panel::fact_row(fact.label, fact.value, "property", tokens)
         .when_some(target.filter(|_| !disabled), |row, target| {
             row.on_click(cx.listener(move |this, event, window, cx| {
@@ -205,13 +221,18 @@ fn edit_action(
     panel::quiet_until_hover(button, panel::hover_group("property", label))
 }
 
-fn value(fact: &Fact, detail: &IssueDetail, tokens: &Tokens, cx: &Context<Issues>) -> AnyElement {
+fn value(
+    fact: &Fact,
+    fields: &IssueFields,
+    has_parent: bool,
+    tokens: &Tokens,
+    cx: &Context<Issues>,
+) -> AnyElement {
     let id = SharedString::from(format!("issue-property-value:{}", fact.label));
     match fact.label {
         "State" => {
-            let (icon, tone) = crate::view::lanes::state_icon(crate::model::StateKind::parse(
-                &detail.fields.state.kind,
-            ));
+            let (icon, tone) =
+                crate::view::lanes::state_icon(crate::model::StateKind::parse(&fields.state.kind));
             marked(
                 Icon::from(icon).xsmall().text_color(tokens.tone(tone)),
                 id,
@@ -220,25 +241,23 @@ fn value(fact: &Fact, detail: &IssueDetail, tokens: &Tokens, cx: &Context<Issues
             )
         }
         "Priority" => {
-            let priority = IssuePriority::from_value(detail.fields.priority).look();
+            let priority = IssuePriority::from_value(fields.priority).look();
             let icon = Icon::from(priority.icon)
                 .xsmall()
                 .text_color(tokens.tone(priority.tone));
             marked(icon, id, fact, tokens)
         }
-        "Owner" if detail.fields.owner.is_some() => {
+        "Owner" if fields.owner.is_some() => {
             let shield = Icon::from(IconName::Shield)
                 .xsmall()
                 .text_color(tokens.muted);
             marked(shield, id, fact, tokens)
         }
-        "Assignee" if detail.fields.assignee.is_some() => {
+        "Assignee" if fields.assignee.is_some() => {
             marked(avatar::member(fact.value.clone(), tokens), id, fact, tokens)
         }
-        "Labels" if !detail.fields.labels.is_empty() => labels(&detail.fields.labels, tokens),
-        "Parent" if detail.parent.is_some() => {
-            marked(parent_link(&fact.value, cx), id, fact, tokens)
-        }
+        "Labels" if !fields.labels.is_empty() => labels::render(&fields.labels, tokens),
+        "Parent" if has_parent => marked(parent_link(&fact.value, cx), id, fact, tokens),
         _ => panel::value(id, fact.value.clone(), tokens).into_any_element(),
     }
 }
@@ -268,48 +287,6 @@ fn marked(mark: impl IntoElement, id: SharedString, fact: &Fact, tokens: &Tokens
         .gap_1()
         .child(gpui_kit::div().flex_shrink_0().child(mark))
         .child(panel::value(id, fact.value.clone(), tokens))
-        .into_any_element()
-}
-
-/// The labels, wrapping onto more lines. A label longer than the panel is
-/// cut with an ellipsis, and its whole name is in the tooltip.
-fn labels(labels: &[subspace_api_client::model::Label], tokens: &Tokens) -> AnyElement {
-    h_flex()
-        .id("issue-property-labels")
-        .test_support()
-        .flex_1()
-        .min_w_0()
-        .flex_wrap()
-        .gap_x_2()
-        .gap_y_1()
-        .children(labels.iter().map(|label| {
-            let colour = crate::view::lanes::label_rgb(&label.color)
-                .map_or(tokens.muted, |rgb| tokens.glyph(&Glyph::rgb("●", rgb)));
-            h_flex()
-                .id(SharedString::from(format!("issue-label:{}", label.id)))
-                .test_support()
-                .min_w_0()
-                .max_w_full()
-                .overflow_hidden()
-                .gap_1()
-                .child(
-                    gpui_kit::div()
-                        .flex_shrink_0()
-                        .size_2()
-                        .rounded_full()
-                        .bg(colour),
-                )
-                .child(
-                    gpui_kit::div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(truncated::styled(
-                            SharedString::from(format!("issue-label-name:{}", label.id)),
-                            label.name.clone(),
-                            rich::plain_text(format!("issue-label-text:{}", label.id), &label.name),
-                        )),
-                )
-        }))
         .into_any_element()
 }
 

@@ -10,6 +10,8 @@ mod issue;
 mod issue_writes;
 mod live;
 pub use live::LiveStatus;
+mod peek;
+pub use peek::IssuePeek;
 mod pull_requests;
 pub use files::{AttachmentTarget, AttachmentUpload, FilesSnapshot};
 pub use images::ImagesSnapshot;

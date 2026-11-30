@@ -63,8 +63,9 @@ colours. A narrow list omits label chips.
 A group loads another page when you move near its end. **Show more** reads
 the next page; a failed page offers **Retry**.
 
-Click a row to select it. The inspector then shows the issue's state, title,
-summary, priority, assignee, project, labels, due date and latest activity.
+Click a row to select it. The inspector shows the issue or tracker's title
+and summary, then the same properties as its issue page, including the
+owner and coloured labels. It also shows relations, record and latest activity.
 Double-click the row, press Enter, or choose **Open** on the selected row or
 in the inspector's header to open the issue page.
 

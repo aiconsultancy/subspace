@@ -15,10 +15,10 @@ mod notices;
 mod page;
 mod paging;
 pub(crate) mod panel;
-mod properties;
+pub(super) mod properties;
 mod pull_requests;
-mod record;
-mod relations;
+pub(super) mod record;
+pub(super) mod relations;
 mod subissues;
 mod summary;
 mod timeline;
@@ -50,7 +50,6 @@ use subspace_framework::lucide::IconName;
 const SECTION_GAP_REM: f32 = 1.5;
 
 pub(crate) use panel::section_heading;
-pub(crate) use record::format_date;
 
 use crate::Issues;
 use crate::docks::Dock;
@@ -209,7 +208,7 @@ fn side_column(
         .tab_group()
         .gap(rems(SECTION_GAP_REM))
         .child(properties)
-        .child(relations::render(detail, open, tokens, cx))
+        .child(relations::render(detail, Some(open), tokens, cx))
         .child(record::render(detail, tokens, cx))
         .into_any_element()
 }

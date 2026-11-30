@@ -15,6 +15,7 @@ pub(super) enum Task {
     ReloadProjects,
     List(ListQuery),
     SearchProbe(super::search::Probe),
+    IssuePeek(super::peek::Read),
     ListCounts(ListQuery),
     /// A group's next page for list installation `list`.
     Page {
@@ -237,6 +238,7 @@ fn dispatch(shared: &Shared, job: Job) {
         Task::RefreshProjects(revision) => connection::refresh_projects(shared, &job, *revision),
         Task::List(query) => list::load(shared, &job, query),
         Task::SearchProbe(probe) => super::search::probe(shared, &job, probe),
+        Task::IssuePeek(read) => super::peek::load(shared, &job, read),
         Task::ListCounts(query) => list::counts(shared, &job, query),
         Task::Page {
             query,

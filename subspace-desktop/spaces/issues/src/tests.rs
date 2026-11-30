@@ -15,6 +15,7 @@ mod keyboard;
 mod list_filters;
 mod live_reread;
 pub(crate) mod offline;
+mod peek;
 mod reads;
 mod search;
 mod storage;

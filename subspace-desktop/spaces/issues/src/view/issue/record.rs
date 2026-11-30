@@ -74,7 +74,7 @@ pub(crate) fn format_date(value: &str) -> String {
 }
 
 /// The record under a quiet caption, in compact fact rows.
-pub(super) fn render(detail: &IssueDetail, tokens: &Tokens, cx: &App) -> AnyElement {
+pub(in crate::view) fn render(detail: &IssueDetail, tokens: &Tokens, cx: &App) -> AnyElement {
     div()
         .id("issue-record")
         .aria_label("Record")

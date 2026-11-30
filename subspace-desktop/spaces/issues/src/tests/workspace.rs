@@ -157,14 +157,14 @@ fn keys_select_a_row_into_the_peek_and_only_the_selected_row_offers_open(cx: &mu
         Some("SUB-955")
     );
     assert_eq!(
-        label(cx, "issues-peek-state").as_deref(),
-        Some("In Progress")
+        label(cx, "issue-property:State").as_deref(),
+        Some("State: In Progress")
     );
     for id in [
         "issues-peek-open",
-        "inspector-fact:Priority",
-        "inspector-fact:Assignee",
-        "inspector-fact:Project",
+        "issue-property:Priority",
+        "issue-property:Assignee",
+        "issue-property:Project",
     ] {
         assert!(has(cx, id), "{id}");
     }
