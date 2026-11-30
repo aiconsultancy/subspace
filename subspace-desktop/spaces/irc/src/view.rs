@@ -280,7 +280,7 @@ impl ListDashboard for Irc {
 
     /// Every row with unread lines reads emphasised.
     fn row_emphasis(&self, row: &Row, cx: &App) -> bool {
-        !row.trailing.is_empty() && navigator::unread(self, &row.key, cx)
+        navigator::unread(self, row, cx)
     }
 
     fn row_accessible_label(&self, row: &Row, cx: &App) -> SharedString {

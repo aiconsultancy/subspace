@@ -50,7 +50,7 @@ struct Channel {
     unread: HashSet<i64>,
     read: HashSet<i64>,
     /// The first own message in a known thread, by root or own message ID.
-    participated: HashMap<String, i64>,
+    participated: HashMap<String, (DateTime<Utc>, i64)>,
     summaries: Vec<Rc<Summary>>,
 }
 
@@ -165,7 +165,7 @@ fn summaries(
     key: &BufferKey,
     buffer: &Buffer,
     unread: &HashSet<i64>,
-    participated: &mut HashMap<String, i64>,
+    participated: &mut HashMap<String, (DateTime<Utc>, i64)>,
 ) -> HashMap<String, Summary> {
     let entries = buffer
         .entries
@@ -178,10 +178,12 @@ fn summaries(
         .collect();
     let recent = entries.filter_map(|entry| {
         let root = roots.root(&entry.line)?;
+        // Around and reconnect history can be inserted with newer sequence numbers.
+        let order = (entry.line.time, entry.seq);
         if entry.line.own {
             for id in std::iter::once(root).chain(entry.line.id.as_deref()) {
-                let first = participated.entry(id.to_owned()).or_insert(entry.seq);
-                *first = (*first).min(entry.seq);
+                let first = participated.entry(id.to_owned()).or_insert(order);
+                *first = (*first).min(order);
             }
             return None;
         }
@@ -189,9 +191,7 @@ fn summaries(
             return None;
         }
         let reply = entry.line.reply_to.is_some()
-            && participated
-                .get(root)
-                .is_some_and(|first| *first < entry.seq);
+            && participated.get(root).is_some_and(|first| *first < order);
         (entry.highlight || reply).then_some((root, entry, reply))
     });
     collect_summaries(key, &original, recent, unread)

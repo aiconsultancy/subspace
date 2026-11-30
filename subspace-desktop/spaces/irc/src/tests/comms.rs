@@ -5,6 +5,7 @@ use subspace_client_irc::{Command, ConnectionStatus, Event};
 use super::{inject, mount, settings};
 use crate::fixtures::{channel, message};
 
+mod history;
 mod preview;
 
 #[gpui_kit::test]

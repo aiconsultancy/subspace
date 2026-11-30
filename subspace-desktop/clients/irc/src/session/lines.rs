@@ -25,10 +25,11 @@ pub(super) fn line(
     let from = message.nick().map(str::to_string);
     let account = message.tag("account");
     let by_nick = || from.as_deref().is_some_and(|nick| session.is_own(nick));
-    let own = if matches!(
-        kind,
-        LineKind::Privmsg | LineKind::Notice | LineKind::Action
-    ) {
+    let own = if matches!(&target, Target::Channel(_))
+        && matches!(
+            kind,
+            LineKind::Privmsg | LineKind::Notice | LineKind::Action
+        ) {
         account_is_own(session, account).unwrap_or_else(by_nick)
     } else {
         by_nick()
