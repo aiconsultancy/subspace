@@ -118,7 +118,7 @@ fn legacy_channels(
 
 /// The former audit name, if the fleet's initiative still lists it.
 pub(super) fn configured_legacy_audit(place: &FleetPlace) -> Option<String> {
-    let channel = legacy_audit(place.slug.as_deref()?);
+    let channel = legacy_audit(super::slug(place.slug.as_deref()?)?);
     place.holds(&channel).then_some(channel)
 }
 

@@ -253,6 +253,35 @@ fn comms_only_includes_mentions_and_replies_after_participating(cx: &mut TestApp
     });
 }
 
+#[gpui_kit::test]
+fn comms_remembers_threads_you_posted_in_after_old_lines_are_evicted(cx: &mut TestAppContext) {
+    let (_, hub, cx) = mount(cx, settings());
+    let room = channel("#example-ship");
+    let mut root = message(&room, "subspace", "Plan", 1);
+    root.id = Some("old-plan".into());
+    root.own = true;
+    inject(&hub, vec![Event::Line(root)], cx);
+    let filler = (2..=2100)
+        .map(|time| Event::Line(message(&room, "crew", "Elsewhere", time)))
+        .collect();
+    inject(&hub, filler, cx);
+    hub.read_with(cx, |hub, _| {
+        let buffer = hub.state.buffer(&room).unwrap();
+        assert!(
+            !buffer
+                .entries
+                .iter()
+                .any(|entry| entry.line.id.as_deref() == Some("old-plan"))
+        );
+    });
+
+    let mut reply = message(&room, "mira", "Returning to the plan", 2101);
+    reply.id = Some("new-reply".into());
+    reply.reply_to = Some("old-plan".into());
+    inject(&hub, vec![Event::Line(reply)], cx);
+    hub.read_with(cx, |hub, _| assert_eq!(hub.comms.unread(), (1, false)));
+}
+
 fn requested_history(commands: &[Command], destination: &subspace_client_irc::BufferKey) -> bool {
     commands.iter().any(|command| {
         matches!(

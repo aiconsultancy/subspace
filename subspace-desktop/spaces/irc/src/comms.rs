@@ -49,6 +49,8 @@ struct Channel {
     stamp: Option<(usize, i64, i64, usize)>,
     unread: HashSet<i64>,
     read: HashSet<i64>,
+    /// The first own message in a known thread, by root or own message ID.
+    participated: HashMap<String, i64>,
     summaries: Vec<Rc<Summary>>,
 }
 
@@ -139,7 +141,7 @@ impl Channel {
         self.unread.retain(|seq| loaded.contains(seq));
         self.unread
             .extend(buffer.unread_entries.difference(&self.read).copied());
-        self.summaries = summaries(key, buffer, &self.unread)
+        self.summaries = summaries(key, buffer, &self.unread, &mut self.participated)
             .into_values()
             .map(Rc::new)
             .collect();
@@ -159,7 +161,12 @@ impl Channel {
     }
 }
 
-fn summaries(key: &BufferKey, buffer: &Buffer, unread: &HashSet<i64>) -> HashMap<String, Summary> {
+fn summaries(
+    key: &BufferKey,
+    buffer: &Buffer,
+    unread: &HashSet<i64>,
+    participated: &mut HashMap<String, i64>,
+) -> HashMap<String, Summary> {
     let entries = buffer
         .entries
         .iter()
@@ -169,17 +176,22 @@ fn summaries(key: &BufferKey, buffer: &Buffer, unread: &HashSet<i64>) -> HashMap
         .clone()
         .filter_map(|entry| Some((entry.line.id.as_deref()?, entry)))
         .collect();
-    let mut participated = HashSet::new();
     let recent = entries.filter_map(|entry| {
         let root = roots.root(&entry.line)?;
         if entry.line.own {
-            participated.insert(root);
+            for id in std::iter::once(root).chain(entry.line.id.as_deref()) {
+                let first = participated.entry(id.to_owned()).or_insert(entry.seq);
+                *first = (*first).min(entry.seq);
+            }
             return None;
         }
         if buffer.folded.contains(&entry.seq) {
             return None;
         }
-        let reply = entry.line.reply_to.is_some() && participated.contains(root);
+        let reply = entry.line.reply_to.is_some()
+            && participated
+                .get(root)
+                .is_some_and(|first| *first < entry.seq);
         (entry.highlight || reply).then_some((root, entry, reply))
     });
     collect_summaries(key, &original, recent, unread)

@@ -177,7 +177,9 @@ fn fleet_row(entry: &Entry<'_>, fleet: &Fleet<'_>, layout: &mut Layout) -> Row {
         Some(ChannelKind::Starbase) => "starbase".into(),
         Some(ChannelKind::Command) => "command".into(),
         Some(ChannelKind::Audit) => {
-            row.trailing.clear();
+            if matches!(entry, Entry::Buffer(..)) {
+                row.trailing.clear();
+            }
             "fleet-audit".into()
         }
         _ => short_name(fleet.place.slug.as_deref(), name)

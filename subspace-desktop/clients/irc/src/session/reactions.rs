@@ -214,10 +214,7 @@ fn parse(session: &Session, message: &Message, target: Target, history: bool) ->
 /// accounts falls back to our current nick; history never does, because
 /// someone else may have held that nick when the reaction was made.
 fn ours(session: &Session, nick: &str, account: Option<&str>, history: bool) -> bool {
-    match (account, session.reg.account.as_deref()) {
-        (Some(theirs), Some(mine)) => session.fold(theirs) == session.fold(mine),
-        _ => !history && session.is_own(nick),
-    }
+    lines::account_is_own(session, account).unwrap_or_else(|| !history && session.is_own(nick))
 }
 
 /// The reaction and whether it was added; `None` unless a `TAGMSG` has
