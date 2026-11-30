@@ -233,18 +233,33 @@ fn each_conversation_decides_its_own_tiles() {
 }
 
 #[test]
-fn candidates_are_issues_and_pull_requests_once_each_in_order() {
+fn candidates_keep_each_issue_pull_request_and_document_revision_once_in_order() {
+    use subspace_api_client::documents::DocumentLink;
+
     let pr_ref = |url: &str| Ref::PullRequest(PrRef::from_url(url).expect("a pull request URL"));
+    let current = DocumentLink::parse("NAV-DOC-1").unwrap();
+    let pinned = DocumentLink::parse("NAV-DOC-1/5").unwrap();
     let found = candidates([
         Ref::Nick("wren".into()),
         Ref::Issue("NAV-7".into()),
+        Ref::Document(pinned.clone()),
         pr_ref("https://github.com/acme/web/pull/492"),
         Ref::Channel("#aurora".into()),
         Ref::Issue("NAV-7".into()),
+        Ref::Document(pinned.clone()),
+        Ref::Document(current.clone()),
         pr_ref("https://github.com/Acme/Web/pull/492"),
     ]);
     let keys: Vec<_> = found.iter().filter_map(TileRef::of).collect();
-    assert_eq!(keys, vec![issue("NAV-7"), pr("acme/web#492")]);
+    assert_eq!(
+        keys,
+        vec![
+            issue("NAV-7"),
+            TileRef::Document(pinned),
+            pr("acme/web#492"),
+            TileRef::Document(current),
+        ],
+    );
 }
 
 #[test]

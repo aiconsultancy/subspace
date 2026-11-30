@@ -3,7 +3,11 @@ import type { SeedIssue } from "./api";
 // Each fleet's standard channels: people talk to the rear admiral in Starbase,
 // the rear admiral and the captains coordinate in command, and people talk to
 // a captain in its ship channel, #<fleet>-<captain-id>.
-export function conversations(projectIssues: Map<string, SeedIssue[]>, screenshot: string) {
+export function conversations(
+  projectIssues: Map<string, SeedIssue[]>,
+  screenshot: string,
+  navigationChecklist: string,
+) {
   function ref(key: string, number = 1) {
     return projectIssues.get(key)![number - 1]!.identifier;
   }
@@ -56,7 +60,7 @@ export function conversations(projectIssues: Map<string, SeedIssue[]>, screensho
       ],
       [
         "aurora-admiral",
-        `Keep the corridor pinned for the pilot. Put the viewport decision and the cold-pass numbers on ${ref("NAV")}.`,
+        `Keep the corridor pinned for the pilot. Use ${navigationChecklist} to check the cold-pass numbers before posting them on ${ref("NAV")}.`,
       ],
     ],
     "#aurora-orion": [

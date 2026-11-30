@@ -6,13 +6,21 @@ use regex::{Captures, Regex};
 const SCHEME: &str = "subspace-document:";
 const IDENTIFIER: &str = r"[a-z][a-z0-9]{1,9}-doc-[1-9][0-9]{0,9}";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DocumentLink {
     pub identifier: String,
     pub revision: Option<u32>,
 }
 
 impl DocumentLink {
+    /// Keep a pinned revision identifiable when cards for both versions are visible.
+    pub fn label(&self) -> String {
+        self.revision.map_or_else(
+            || self.identifier.clone(),
+            |revision| format!("{} · Rev {revision}", self.identifier),
+        )
+    }
+
     /// A document reference as it appears in prose or chat.
     pub fn parse(text: &str) -> Option<Self> {
         static FULL: OnceLock<Option<Regex>> = OnceLock::new();
@@ -72,28 +80,56 @@ fn from_match(found: &Captures<'_>) -> Option<DocumentLink> {
 /// Links bare document references in Markdown, leaving existing links and
 /// code alone. A named revision opens that revision directly.
 pub fn link_markdown(markdown: &str) -> String {
+    linked_markdown(markdown).0
+}
+
+/// Apply inline links and return the distinct document targets in reading order.
+pub fn linked_markdown(markdown: &str) -> (String, Vec<DocumentLink>) {
     if crate::backend() != crate::Backend::Subspace {
-        return markdown.to_owned();
+        return (markdown.to_owned(), Vec::new());
     }
     if !markdown.to_ascii_lowercase().contains("-doc-") {
-        return markdown.to_owned();
+        return (markdown.to_owned(), Vec::new());
     }
     let Ok(tree) = markdown::to_mdast(markdown, &ParseOptions::gfm()) else {
-        return markdown.to_owned();
+        return (markdown.to_owned(), Vec::new());
     };
     let mut edits = Vec::new();
-    collect(&tree, markdown, &mut edits);
+    let mut links = Vec::new();
+    collect(&tree, markdown, &mut edits, &mut links);
+    links.extend(edits.iter().map(|(start, _, link)| (*start, link.clone())));
+    links.sort_by_key(|(start, _)| *start);
+    let mut seen = std::collections::HashSet::new();
+    let links = links
+        .into_iter()
+        .filter_map(|(_, link)| seen.insert(link.clone()).then_some(link))
+        .collect();
     let mut result = markdown.to_owned();
     for (start, end, link) in edits.into_iter().rev() {
         let label = &markdown[start..end];
         result.replace_range(start..end, &format!("[{label}]({})", link.url()));
     }
-    result
+    (result, links)
 }
 
-fn collect(node: &Node, markdown: &str, edits: &mut Vec<(usize, usize, DocumentLink)>) {
+fn collect(
+    node: &Node,
+    markdown: &str,
+    edits: &mut Vec<(usize, usize, DocumentLink)>,
+    links: &mut Vec<(usize, DocumentLink)>,
+) {
     match node {
-        Node::Link(_) | Node::LinkReference(_) | Node::Image(_) | Node::ImageReference(_) => {}
+        Node::Link(node) => {
+            if let Some(link) = DocumentLink::from_url(&node.url) {
+                links.push((
+                    node.position
+                        .as_ref()
+                        .map_or(0, |position| position.start.offset),
+                    link,
+                ));
+            }
+        }
+        Node::LinkReference(_) | Node::Image(_) | Node::ImageReference(_) => {}
         Node::Text(text) => {
             if let Some(position) = &text.position {
                 let start = position.start.offset;
@@ -106,7 +142,7 @@ fn collect(node: &Node, markdown: &str, edits: &mut Vec<(usize, usize, DocumentL
         _ => {
             if let Some(children) = node.children() {
                 for child in children {
-                    collect(child, markdown, edits);
+                    collect(child, markdown, edits, links);
                 }
             }
         }
@@ -145,7 +181,16 @@ fn collect_text(source: &str, offset: usize, edits: &mut Vec<(usize, usize, Docu
 
 #[cfg(test)]
 mod tests {
-    use super::{DocumentLink, link_markdown};
+    use super::{DocumentLink, link_markdown, linked_markdown};
+
+    #[test]
+    fn cards_follow_distinct_targets_in_prose_and_links_in_reading_order() {
+        let text = "See [checklist](subspace-document:tst-doc-2/4), TST-DOC-3, TST-DOC-2 revision 4, TST-DOC-2 and `TST-DOC-5`.";
+        let (markup, targets) = linked_markdown(text);
+        assert!(markup.starts_with("See [checklist](subspace-document:tst-doc-2/4)"));
+        let labels: Vec<_> = targets.iter().map(DocumentLink::label).collect();
+        assert_eq!(labels, ["TST-DOC-2 · Rev 4", "TST-DOC-3", "TST-DOC-2"]);
+    }
 
     #[test]
     fn links_bare_and_pinned_documents_without_rewriting_code_or_links() {

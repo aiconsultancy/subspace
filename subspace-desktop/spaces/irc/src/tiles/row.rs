@@ -55,8 +55,15 @@ fn tile(entry: &Entry, found: &Ref, context: &RowContext, cx: &App) -> Option<An
     match found {
         Ref::Issue(identifier) => Some(crate::issues::slot(entry, identifier, context, cx)),
         Ref::PullRequest(found) => crate::pull_requests::slot(entry, found, context, cx),
-        Ref::Channel(_) | Ref::Nick(_) | Ref::Decision(_) | Ref::Document(_) | Ref::Thread(..) => {
-            None
+        Ref::Document(link) => {
+            let claim = context.claim.clone();
+            let id = format!("irc-line:{}:document-tile:{}", entry.seq, link.label());
+            Some(subspace_api_client::documents::previews::tile(
+                id,
+                link.clone(),
+                move |link, window, cx| claim(&Ref::Document(link.clone()), window, cx),
+            ))
         }
+        Ref::Channel(_) | Ref::Nick(_) | Ref::Decision(_) | Ref::Thread(..) => None,
     }
 }

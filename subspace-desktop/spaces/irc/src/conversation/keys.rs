@@ -383,6 +383,9 @@ fn move_to(
             window,
             cx,
         )),
+        Some(Opens::Ref(Ref::Document(link))) => Some(
+            subspace_api_client::documents::previews::document_tooltip(&link, cx),
+        ),
         _ => None,
     };
     this.keyboard.card = card;

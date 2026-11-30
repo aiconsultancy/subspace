@@ -1124,6 +1124,8 @@ class Fixture(IssueWrites):
         if body is None:
             image = next((m for m in self.media.values() if m['issueId'] == row['id'] and m['kind'] == 'image' and not m['deleted']), None)
             body = '## Fixture workspace\n\nRead issues and post text comments.\n'
+            if row['identifier'] == 'SUB-1':
+                body += '\nSee SUB-DOC-1 revision 1 for the setup checklist.\n'
             if image:
                 body += f'\n![Workspace sketch](nett-media:{image["id"]})\n'
         return body

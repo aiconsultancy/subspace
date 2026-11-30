@@ -1,5 +1,5 @@
 //! Tiles once: within one conversation, the first message to show a tile
-//! for an issue or a pull request keeps it, and every later mention is only
+//! for an issue, pull request or document keeps it, and every later mention is only
 //! the inline reference chip in the text.
 //!
 //! "First" is decided once and is sticky. Whenever the conversation syncs
@@ -23,7 +23,7 @@
 //!   before (those messages change anyway, as their text gains chips), so
 //!   every held message is read again then, and issues are claimed afresh
 //!   within the new scope: an identifier another tracker recognised keeps
-//!   no claim. Pull requests keep their owners.
+//!   no claim. Pull requests and documents keep their owners.
 //!
 //! Owners live in the hub per conversation (`BufferKey`) for the session,
 //! in memory only: closing and reopening a conversation keeps them, and a
@@ -38,6 +38,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use subspace_api_client::documents::DocumentLink;
 use subspace_client_irc::BufferKey;
 
 use crate::markup::Ref;
@@ -49,12 +50,12 @@ pub(crate) const HOVER_WIDTH_REM: f32 =
 pub(crate) use frame::{Lead, Slot, loading, meter, slot, tile, unresolved};
 pub(crate) use row::row;
 
-/// A reference a tile can show, by its stable identity: an issue's
-/// identifier or a pull request's canonical `owner/repo#n`.
+/// A reference a tile can show, by its stable identity.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum TileRef {
     Issue(String),
     PullRequest(String),
+    Document(DocumentLink),
 }
 
 impl TileRef {
@@ -63,17 +64,13 @@ impl TileRef {
         match found {
             Ref::Issue(identifier) => Some(Self::Issue(identifier.clone())),
             Ref::PullRequest(found) => Some(Self::PullRequest(found.key.clone())),
-            Ref::Channel(_)
-            | Ref::Nick(_)
-            | Ref::Decision(_)
-            | Ref::Document(_)
-            | Ref::Thread(..) => None,
+            Ref::Document(link) => Some(Self::Document(link.clone())),
+            Ref::Channel(_) | Ref::Nick(_) | Ref::Decision(_) | Ref::Thread(..) => None,
         }
     }
 }
 
-/// The references of a message that could show a tile: its issues and pull
-/// requests, each once, in reading order.
+/// The references of a message that could show a tile, each once in reading order.
 pub(crate) fn candidates(found: impl IntoIterator<Item = Ref>) -> Vec<Ref> {
     let mut seen = HashSet::new();
     found
@@ -124,7 +121,7 @@ impl TileOwners {
     /// no identifier keeps a claim another scope made.
     pub fn release_issues(&mut self) {
         self.0
-            .retain(|found, _| matches!(found, TileRef::PullRequest(_)));
+            .retain(|found, _| !matches!(found, TileRef::Issue(_)));
     }
 
     /// Whether any claim's message is missing from `held`.

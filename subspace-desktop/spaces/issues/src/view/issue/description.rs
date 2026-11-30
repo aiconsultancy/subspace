@@ -2,7 +2,7 @@
 //! The heading is plain semibold text; the Edit pencil stays quiet until the
 //! section is under the pointer or the pencil has keyboard focus.
 
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div,
@@ -45,15 +45,18 @@ pub(super) fn render(
                 )
             })
             .child(match &issues.issue_view.description {
-                Some(text) => crate::media::view::markdown(
-                    crate::documents::markdown(
+                Some(text) => {
+                    let (markdown, tiles) = crate::documents::markdown_with_tiles(
                         format!("issue-description:{}", detail.fields.id),
                         text,
                         cx,
-                    ),
-                    issues,
-                )
-                .into_any_element(),
+                    );
+                    v_flex()
+                        .min_w_0()
+                        .child(crate::media::view::markdown(markdown, issues))
+                        .children(tiles)
+                        .into_any_element()
+                }
                 None => panel::empty("No description", tokens).into_any_element(),
             }),
     )

@@ -131,6 +131,9 @@ pub(super) fn handlers(context: &RowContext, styled: Option<Styled>) -> RefHandl
             }
             Ref::Issue(identifier) => Some(issues::tooltip(identifier, hub.clone(), window, cx)),
             Ref::PullRequest(found) => Some(pull_requests::tooltip(found, hub.clone(), window, cx)),
+            Ref::Document(link) => Some(
+                subspace_api_client::documents::previews::document_tooltip(link, cx),
+            ),
             _ => None,
         }),
         styled,

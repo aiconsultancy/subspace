@@ -320,6 +320,8 @@ holds files uploaded to the issue.
 Select a document reference such as `TST-DOC-2` in Issues, Decisions, or
 Channels to open the current revision. Use `TST-DOC-2 revision 5` or
 `TST-DOC-2/5` to open a specific revision.
+The document tile shows the number, title and opening text. Hover over it
+to read more or select it to open the reader.
 
 Choose a text or Markdown file, in **Attachments** or where a description or
 comment refers to it, to read it in a panel beside the issue. Markdown looks as

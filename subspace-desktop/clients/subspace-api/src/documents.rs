@@ -2,8 +2,9 @@
 //! and are independent of the issue's uploaded files.
 
 mod links;
+pub mod previews;
 mod projects;
-pub use links::{DocumentLink, link_markdown};
+pub use links::{DocumentLink, link_markdown, linked_markdown};
 pub use projects::{
     DocumentType, DocumentTypeRow, DocumentTypes, NewProjectDocument, ProjectDocument,
     ProjectDocuments, TypeChange,

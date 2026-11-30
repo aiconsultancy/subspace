@@ -321,7 +321,10 @@ Select an image to see it full size.
 <td width="50%" valign="top"><a href="docs/assets/screenshots/desktop-issues-twilight-two.png"><img src="docs/assets/screenshots/desktop-issues-twilight-two.png" width="440" alt="The Issues Space listing issues by workflow state, with views, projects and initiatives in the navigator and the selected tracker in the inspector"></a><br><b>Issues.</b> Grouped by workflow state, with the selected tracker in the inspector.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><a href="docs/assets/screenshots/desktop-issue-page-twilight-two.png"><img src="docs/assets/screenshots/desktop-issue-page-twilight-two.png" width="440" alt="A tracker issue open in a tab, with an image, an attachment, its sub-issues and linked pull requests, and its properties in the inspector"></a><br><b>An issue.</b> A tracker with an image, an attached document, sub-issues and its pull requests.</td>
+<td width="50%" valign="top"><a href="docs/assets/screenshots/desktop-issue-page-twilight-two.png"><img src="docs/assets/screenshots/desktop-issue-page-twilight-two.png" width="440" alt="A tracker issue open in a tab, with an image, an attachment, its sub-issues and linked pull requests, and its properties in the inspector"></a><br><b>An issue.</b> A tracker with an image, an attachment, sub-issues and its pull requests.</td>
+<td width="50%" valign="top"><a href="subspace-desktop/docs/changes/desktop-documents/evidence/document-reader.png"><img src="subspace-desktop/docs/changes/desktop-documents/evidence/document-reader.png" width="440" alt="A versioned Markdown document open in the Subspace reader"></a><br><b>Document reader.</b> Read a document and see which revision is open.</td>
+</tr>
+<tr>
 <td width="50%" valign="top"><a href="docs/assets/screenshots/desktop-decisions-twilight-two.png"><img src="docs/assets/screenshots/desktop-decisions-twilight-two.png" width="440" alt="The Decisions Space listing decisions by status, with filters for people and agents and the selected decision's maker, linked issues and evidence in the inspector"></a><br><b>Decisions.</b> What was decided, by a person or an agent, and what superseded it.</td>
 </tr>
 </table>
