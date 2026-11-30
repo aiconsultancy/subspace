@@ -38,7 +38,7 @@ impl SelectItem for Choice {
 }
 
 pub(super) struct Form {
-    version: u32,
+    pub(super) version: Option<u32>,
     title: Entity<InputState>,
     content: Entity<TextareaState>,
     choices: Option<Entity<SelectState<SearchableVec<Choice>>>>,
@@ -79,7 +79,7 @@ impl Form {
         });
         title.read(cx).focus_handle(cx).focus(window, cx);
         Self {
-            version,
+            version: Some(version),
             title,
             content,
             choices,
@@ -101,7 +101,9 @@ impl Form {
         Ok(NewProjectDocument {
             title,
             content,
-            version: self.version,
+            version: self
+                .version
+                .ok_or("Reload the project before submitting this draft.")?,
             type_id: self
                 .choices
                 .as_ref()
@@ -116,7 +118,7 @@ pub(super) fn render(
     projects: &Projects,
     cx: &Context<Projects>,
 ) -> impl gpui_kit::IntoElement {
-    let busy = projects.documents.writing;
+    let busy = projects.documents.busy();
     v_flex()
         .gap_3()
         .child(fields::form_field(
@@ -142,9 +144,19 @@ pub(super) fn render(
                         None,
                         "Create document",
                     )
-                    .disabled(busy || projects.documents.uncertain)
+                    .disabled(busy || projects.documents.uncertain || form.version.is_none())
                     .on_click(cx.listener(|this, _, _, cx| this.create_document(cx))),
                 )
+                .children(form.version.is_none().then(|| {
+                    action_button(
+                        "project-document-reload",
+                        Intent::Quiet,
+                        None,
+                        "Reload project",
+                    )
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.read_documents(false, false, cx)))
+                }))
                 .child(
                     action_button("project-document-cancel", Intent::Quiet, None, "Cancel")
                         .disabled(busy)

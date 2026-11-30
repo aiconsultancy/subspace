@@ -26,8 +26,8 @@ const TypeName = Schema.Trim.pipe(Schema.decodeTo(Line(120)));
 export const NewType = Schema.Struct({ name: TypeName });
 export const EditType = Schema.Struct({
   version: Version,
-  name: Schema.optional(TypeName),
-  isActive: Schema.optional(Schema.Boolean),
+  name: Schema.optionalKey(TypeName),
+  isActive: Schema.optionalKey(Schema.Boolean),
 });
 
 function canManage(member: Member) {

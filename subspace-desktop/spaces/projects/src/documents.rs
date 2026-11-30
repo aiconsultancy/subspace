@@ -79,6 +79,12 @@ impl Projects {
                             previous.items.append(&mut page.items);
                             previous.next_cursor = page.next_cursor;
                         } else {
+                            if !candidates
+                                && page.can_create.unwrap_or(page.can_change_references)
+                                && let Some(form) = docs.form.as_mut()
+                            {
+                                form.version = Some(page.version);
+                            }
                             *current = Some(page);
                         }
                     }
@@ -160,6 +166,11 @@ impl Projects {
                     cx.emit(DashboardEvent::Toast(Toast::info("Document created.")));
                 }
                 Err(error) => {
+                    if matches!(error, PlanningWriteError::Conflict)
+                        && let Some(form) = this.documents.form.as_mut()
+                    {
+                        form.version = None;
+                    }
                     this.documents.uncertain = matches!(error, PlanningWriteError::Unconfirmed);
                     this.documents.error = Some(error.to_string());
                 }

@@ -29287,24 +29287,10 @@
                     "maximum": 2147483647
                   },
                   "name": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
+                    "type": "string"
                   },
                   "isActive": {
-                    "anyOf": [
-                      {
-                        "type": "boolean"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -38011,126 +37997,6 @@
         "description": "An organisation administrator revokes one of a person's devices. Its next API request and its next IRC sign-in are refused; the person's other devices keep working. What the device issued is revoked with it: its pending pairing invites, and the devices paired with its invites, and in turn what they issued. A revoked device is returned unchanged, after anything it issued is revoked. Its problems are about:blank."
       }
     },
-    "/api/v1/me/pairing": {
-      "get": {
-        "tags": [
-          "invites"
-        ],
-        "operationId": "invites.pairingInviteOptions",
-        "parameters": [],
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "headscaleCoordinator": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Problem400",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem400"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Problem401",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem401"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Problem403",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem403"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Problem404",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem404"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Problem409",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem409"
-                }
-              }
-            }
-          },
-          "410": {
-            "description": "Problem410",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem410"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Problem500",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem500"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Problem503",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem503"
-                }
-              }
-            }
-          }
-        },
-        "description": "Managed device enrolment options for the signed-in organisation."
-      }
-    },
     "/api/v1/pairing/invites": {
       "post": {
         "tags": [
@@ -42316,6 +42182,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/DeviceTokenProfile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "headscaleCoordinator": {
+            "anyOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"

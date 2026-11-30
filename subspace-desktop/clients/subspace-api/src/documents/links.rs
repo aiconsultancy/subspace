@@ -36,20 +36,25 @@ impl DocumentLink {
     }
 
     /// Consume a prose revision after a bare identifier in a single line.
-    pub fn with_revision_suffix(mut self, text: &str) -> (Self, usize) {
+    pub fn with_revision_suffix(mut self, text: &str) -> Option<(Self, usize)> {
         if self.revision.is_some() {
-            return (self, 0);
+            return Some((self, 0));
         }
         static SUFFIX: OnceLock<Option<Regex>> = OnceLock::new();
-        let pattern =
-            SUFFIX.get_or_init(|| Regex::new(r"(?i)^[ \t]+revision[ \t]+([1-9][0-9]{0,9})\b").ok());
-        if let Some(found) = pattern.as_ref().and_then(|pattern| pattern.captures(text))
-            && let Ok(number) = found[1].parse()
-        {
+        let pattern = SUFFIX.get_or_init(|| Regex::new(r"(?i)^[ \t]+revision[ \t]+([^\s]+)").ok());
+        if let Some(found) = pattern.as_ref().and_then(|pattern| pattern.captures(text)) {
+            let token = found.get(1)?;
+            let digits = token.as_str().trim_end_matches([
+                '.', ',', ':', ';', '!', '?', ')', ']', '}', '"', '\'', '*', '_', '~', '…',
+            ]);
+            if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            let number = digits.parse::<u32>().ok().filter(|number| *number != 0)?;
             self.revision = Some(number);
-            return (self, found[0].len());
+            return Some((self, token.start() + digits.len()));
         }
-        (self, 0)
+        Some((self, 0))
     }
 }
 
@@ -67,6 +72,9 @@ fn from_match(found: &Captures<'_>) -> Option<DocumentLink> {
 /// Links bare document references in Markdown, leaving existing links and
 /// code alone. A named revision opens that revision directly.
 pub fn link_markdown(markdown: &str) -> String {
+    if crate::backend() != crate::Backend::Subspace {
+        return markdown.to_owned();
+    }
     if !markdown.to_ascii_lowercase().contains("-doc-") {
         return markdown.to_owned();
     }
@@ -108,10 +116,7 @@ fn collect(node: &Node, markdown: &str, edits: &mut Vec<(usize, usize, DocumentL
 fn collect_text(source: &str, offset: usize, edits: &mut Vec<(usize, usize, DocumentLink)>) {
     static PROSE: OnceLock<Option<Regex>> = OnceLock::new();
     let Some(pattern) = PROSE.get_or_init(|| {
-        Regex::new(&format!(
-            r"(?i)\b({IDENTIFIER})(?:(?:/|[ \t]+revision[ \t]+)([1-9][0-9]{{0,9}}))?\b"
-        ))
-        .ok()
+        Regex::new(&format!(r"(?i)\b({IDENTIFIER})(?:/([1-9][0-9]{{0,9}}))?\b")).ok()
     }) else {
         return;
     };
@@ -122,8 +127,18 @@ fn collect_text(source: &str, offset: usize, edits: &mut Vec<(usize, usize, Docu
         {
             continue;
         }
-        if let Some(link) = from_match(&found) {
-            edits.push((offset + span.start(), offset + span.end(), link));
+        let rest = &source[span.end()..];
+        if found.get(2).is_some()
+            && rest
+                .strip_prefix('.')
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        {
+            continue;
+        }
+        if let Some((link, suffix)) =
+            from_match(&found).and_then(|link| link.with_revision_suffix(rest))
+        {
+            edits.push((offset + span.start(), offset + span.end() + suffix, link));
         }
     }
 }
@@ -146,5 +161,11 @@ mod tests {
             Some(5)
         );
         assert!(DocumentLink::from_url("subspace-document:TST-DOC-12/0").is_none());
+    }
+
+    #[test]
+    fn invalid_revision_numbers_do_not_open_another_revision() {
+        let source = "TST-DOC-2 revision 0, TST-DOC-2 revision 5.1, TST-DOC-2/5.1. TST-DOC-2 revision .5 and TST-DOC-2 revision 5e2.";
+        assert_eq!(link_markdown(source), source);
     }
 }
