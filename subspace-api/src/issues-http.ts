@@ -32,6 +32,7 @@ import {
 } from "./issues";
 import { MovePreview, MoveQuery, MoveRequest, MoveResult, moveIssue, previewMove } from "./moves";
 import { endpointErrors } from "./problems";
+import { editProject } from "./project-updates";
 import {
   assignProject,
   ProjectAssignment,
@@ -40,7 +41,6 @@ import {
   createProject,
   Cycle,
   getProject,
-  editProject,
   ProjectUpdate,
   Label,
   LabelInput,

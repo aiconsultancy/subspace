@@ -666,7 +666,9 @@ function activePeople(
   fields: { ownerId?: string | null; assigneeId?: string | null },
 ) {
   return Effect.gen(function* () {
-    const ids = [...new Set([fields.ownerId, fields.assigneeId].filter((id) => id != null))];
+    const ownerId = fields.ownerId?.toLowerCase();
+    const assigneeId = fields.assigneeId?.toLowerCase();
+    const ids = [...new Set([ownerId, assigneeId].filter((id) => id !== undefined))];
     if (!ids.length) return false;
     const valid = yield* db
       .select({ id: users.id, agentRank: users.agentRank })
@@ -678,17 +680,14 @@ function activePeople(
           inArray(users.id, ids),
         ),
       );
-    if (
-      valid.length !== ids.length ||
-      valid.some((user) => user.id === fields.ownerId && user.agentRank)
-    )
+    if (valid.length !== ids.length || valid.some((user) => user.id === ownerId && user.agentRank))
       return yield* Effect.fail(
         problem(
           400,
           "Owners must be active humans and assignees must be active organisation members.",
         ),
       );
-    return valid.some((user) => user.id === fields.assigneeId && user.agentRank !== null);
+    return valid.some((user) => user.id === assigneeId && user.agentRank !== null);
   });
 }
 
@@ -1190,7 +1189,8 @@ export const editIssue = (member: Member, reference: string, payload: typeof Edi
           terminal: yield* terminalAfterEdit(tx, member, issue, state, relations?.duplicateOf),
         });
         const assignsAgent = yield* activePeople(tx, member, editable);
-        const changesAgent = assignsAgent && editable.assigneeId !== issue.assigneeId;
+        const changesAgent =
+          assignsAgent && editable.assigneeId?.toLowerCase() !== issue.assigneeId;
         let addsFrontend = false;
         if (project.requireFrontendDesignApproval && labelIds) {
           const before = yield* hasFrontendLabel(

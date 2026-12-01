@@ -149,12 +149,18 @@ export function setRequirements(
             problem(409, "The project is archived or its version is stale.", project.version),
           );
         const version = project.version + 1;
-        yield* tx
+        const [updated] = yield* tx
           .update(projects)
           .set({ version, updatedAt: sql`now()` })
           .where(
-            and(eq(projects.organisationId, member.organisationId), eq(projects.id, project.id)),
-          );
+            and(
+              eq(projects.organisationId, member.organisationId),
+              eq(projects.id, project.id),
+              eq(projects.version, input.version),
+            ),
+          )
+          .returning({ id: projects.id });
+        if (!updated) return yield* Effect.fail(problem(409, "The project version is stale."));
         const kinds = yield* writeReviewRequirements(tx, member, project.id, version, input.kinds);
         return { project: project.key, version, kinds };
       }),

@@ -48,7 +48,7 @@ pub(in super::super) fn render(
                 dialog::footer()
                     .child(
                         dialog_button("project-cancel", Intent::Neutral, None, "Cancel")
-                            .disabled(busy)
+                            .disabled(busy || form.workflow_pending(cx))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.dismiss_editor(window, cx)),
                             ),

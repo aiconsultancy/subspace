@@ -889,7 +889,14 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
       name: "Tried stale policy",
       requiredHumanApprovalTypes: [],
     });
-    const issue = await createIssue("Approval fixture", "admin", { projectId: project.id });
+    const tracker = await createIssue("Approval tracker fixture", "admin", {
+      projectId: project.id,
+      type: "tracker",
+    });
+    const issue = await createIssue("Approval fixture", "admin", {
+      projectId: project.id,
+      parentId: tracker.id,
+    });
     const issuePath = `/issues/${issue.id}`;
     const gate = `${issuePath}/human-approval-status`;
     const doc = (title: string, type: string, documentTypeId?: string) =>
@@ -1010,17 +1017,91 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
       baseRevision: 3,
       content: "New specification after work started",
     });
-    const agent = await call<{ userId: string }>(200, "/me", "crew");
-    const handoff = async (status: number) => {
-      const current = await call<Versioned>(200, issuePath);
-      return call(status, issuePath, "admin", "PATCH", {
+    const agentId = members.get("crew")!.toUpperCase();
+    const handoff = async (status: number, viaTracker = false) => {
+      const path = viaTracker ? `/issues/${tracker.id}` : issuePath;
+      const current = await call<Versioned>(200, path);
+      return call(status, path, "admin", "PATCH", {
         version: current.version,
-        assigneeId: agent.userId,
+        assigneeId: agentId,
+        ...(viaTracker && { assignUnassignedChildren: true }),
       });
     };
     await handoff(409);
+    await handoff(409, true);
+    const agentProposal = (await call<Status>(200, gate)).items[0]!;
+    await call(200, specification, "admin", "PUT", {
+      baseRevision: 4,
+      content: "Human updated the specification before review",
+    });
+    expect(await call(200, `/decisions/${agentProposal.decisionReference}`)).toMatchObject({
+      status: "superseded",
+      supersededBy: null,
+    });
+    expect((await call<Status>(200, gate)).items[0]).toMatchObject({
+      revision: 5,
+      status: "missing",
+      decisionReference: null,
+    });
+    await call(201, "/decisions", "captain", "POST", {
+      ...submit,
+      choices: {
+        ...submit.choices,
+        documentApproval: { ...submit.choices.documentApproval, documentRevision: 5 },
+      },
+    });
     await resolve((await call<Status>(200, gate)).items[0]!, "approve-document");
-    await handoff(200);
+    await handoff(200, true);
+    expect(await call(200, issuePath)).toMatchObject({
+      assignee: { userId: members.get("crew") },
+    });
+
+    const queued = await createIssue("Transfer approval fixture", "admin", {
+      projectId: project.id,
+    });
+    const queuedPath = `/issues/${queued.id}`;
+    await call(201, `${queuedPath}/documents`, "captain", "POST", {
+      title: "Transfer specification",
+      type: "spec",
+      content: "Pending at the source project",
+    });
+    const sourceProposal = (await call<Status>(200, `${queuedPath}/human-approval-status`))
+      .items[0]!;
+    const move = { destinationProjectId: projectId, version: queued.version };
+    const { token } = await call<{ token: string }>(
+      200,
+      `${queuedPath}/move-preview`,
+      "admin",
+      "POST",
+      move,
+    );
+    await call(200, `${queuedPath}/move`, "admin", "POST", { ...move, token });
+    expect(await call(200, `/decisions/${sourceProposal.decisionReference}`)).toMatchObject({
+      status: "superseded",
+      supersededBy: null,
+    });
+
+    const ready = await createIssue("Existing ready issue fixture", "admin", {
+      projectId: project.id,
+      readyForAgents: true,
+    });
+    const readyPath = `/issues/${ready.id}`;
+    await call(201, `${readyPath}/documents`, "captain", "POST", {
+      title: "Newly required document",
+      type: "requirements",
+      content: "Published before the rule was enabled",
+    });
+    expect(await call(200, readyPath)).toMatchObject({ readyForAgents: true });
+    const configuration = await call<Versioned>(200, projectPath);
+    await call(200, projectPath, "admin", "PUT", {
+      version: configuration.version,
+      name: "Human approval fixture",
+      requiredHumanApprovalTypes: ["spec", type.id, "requirements"],
+    });
+    expect(await call(200, readyPath)).toMatchObject({
+      readyForAgents: false,
+      humanApproval: { allMet: false, items: [{ status: "missing" }] },
+    });
   });
 
   test("documents keep immutable revisions and reviews apply only to their selected revision", async () => {

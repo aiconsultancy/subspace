@@ -148,6 +148,15 @@ impl Projects {
         project.version.map(|_| project)
     }
 
+    pub(super) fn retain_latest_project(&mut self, project: &PlanningProject) {
+        if let Some(Ok(record)) = &mut self.record
+            && record.project.id == project.id
+            && record.project.version < project.version
+        {
+            record.project = project.clone();
+        }
+    }
+
     fn writable_record(&self) -> Option<&Record> {
         let ready = !self.blocked_write
             && self.directory_task.is_none()

@@ -11,10 +11,10 @@ import { approvalType } from "./document-approval-policy";
 import { hasFrontendLabel, issueLabelIds, requireFrontendDesign } from "./frontend-design";
 import type { Member } from "./identity";
 import { Version } from "./initiative-contract";
-import { readIssue } from "./issues";
+import { addActivity, readIssue } from "./issues";
 import { problem } from "./problems";
 import { readProject } from "./projects";
-import { decisions, documentRevisions, issueDocuments, projects } from "./schema";
+import { decisions, documentRevisions, issueDocuments, issues, projects } from "./schema";
 import { Line, Uuid } from "./validation";
 
 type Db = (typeof Database)["Service"];
@@ -186,6 +186,55 @@ export function requireHumanApprovals(
   });
 }
 
+const isApprovalConflict = (error: unknown) =>
+  typeof error === "object" && error !== null && "status" in error && error.status === 409;
+
+export function clearHumanApprovalReadiness(db: Db, member: Member, issueId: string) {
+  return Effect.gen(function* () {
+    const cleared = yield* db
+      .update(issues)
+      .set({
+        readyForAgents: false,
+        version: sql`${issues.version} + 1`,
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(issues.organisationId, member.organisationId),
+          eq(issues.id, issueId),
+          eq(issues.readyForAgents, true),
+        ),
+      )
+      .returning({ id: issues.id });
+    if (cleared.length)
+      yield* addActivity(db, member, issueId, "issue.changed", { fields: ["readyForAgents"] });
+  });
+}
+
+export function reconcileHumanApprovalReadiness(
+  db: Db,
+  member: Member,
+  project: Project & { id: string },
+) {
+  return Effect.gen(function* () {
+    const ready = yield* db
+      .select({ id: issues.id, projectId: issues.projectId })
+      .from(issues)
+      .where(
+        and(
+          eq(issues.organisationId, member.organisationId),
+          eq(issues.projectId, project.id),
+          eq(issues.readyForAgents, true),
+          isNull(issues.archivedAt),
+        ),
+      );
+    for (const issue of ready)
+      yield* requireHumanApprovals(db, member, issue, project).pipe(
+        Effect.catchIf(isApprovalConflict, () => clearHumanApprovalReadiness(db, member, issue.id)),
+      );
+  });
+}
+
 export function humanApprovalStatus(member: Member, reference: string) {
   return Effect.gen(function* () {
     const db = yield* Database;
@@ -212,14 +261,7 @@ export function readHumanApprovalStatus(db: Db, member: Member, issue: Issue) {
     const frontendMet = frontend
       ? yield* requireFrontendDesign(db, member, issue, [], false).pipe(
           Effect.as(true),
-          Effect.catchIf(
-            (error) =>
-              typeof error === "object" &&
-              error !== null &&
-              "status" in error &&
-              error.status === 409,
-            () => Effect.succeed(false),
-          ),
+          Effect.catchIf(isApprovalConflict, () => Effect.succeed(false)),
         )
       : true;
     return {

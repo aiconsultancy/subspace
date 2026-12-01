@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
+import { supersedePendingApprovals } from "./decisions";
 import { estimatePoints } from "./estimates";
 import { requireMoveOwnership } from "./fleet-ownership";
 import { requireHumanApprovals } from "./human-approvals";
@@ -188,6 +189,12 @@ export const moveIssue = (member: Member, reference: string, input: typeof MoveR
           return yield* Effect.fail(problem(409, "The move changed. Request a fresh preview."));
         for (const issue of plan.approvalChecks)
           yield* requireHumanApprovals(tx, member, issue, plan.approvalPolicy);
+        yield* supersedePendingApprovals(
+          tx,
+          member,
+          plan.source.id,
+          plan.issues.map((row) => row.id),
+        );
         yield* tx.insert(issueAliases).values(
           plan.issues.map((row) => ({
             organisationId: member.organisationId,

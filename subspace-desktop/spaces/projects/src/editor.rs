@@ -169,14 +169,25 @@ impl Projects {
     }
 
     pub(super) fn dismiss_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.write_task.is_none() && self.editor.take().is_some() {
-            if !self.blocked_write {
-                self.error = None;
-            }
-            self.focus.focus(window, cx);
-            self.reconcile_selection(cx);
-            cx.notify();
+        if self.write_task.is_some()
+            || matches!(&self.editor, Some(Editor::Project(form)) if form.workflow_pending(cx))
+        {
+            return;
         }
+        let Some(editor) = self.editor.take() else {
+            return;
+        };
+        if let Editor::Project(form) = editor
+            && let Some(project) = form.workflow_project(cx)
+        {
+            self.retain_latest_project(project);
+        }
+        if !self.blocked_write {
+            self.error = None;
+        }
+        self.focus.focus(window, cx);
+        self.reconcile_selection(cx);
+        cx.notify();
     }
 
     pub(super) fn submit_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {

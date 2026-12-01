@@ -2,9 +2,9 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { Database } from "./db";
-import { queueDocumentApproval } from "./decisions";
+import { queueDocumentApproval, supersedePendingApprovals } from "./decisions";
 import { hasFrontendLabel, issueLabelIds } from "./frontend-design";
-import { appliesTo, readHumanApprovalStatus } from "./human-approvals";
+import { appliesTo, clearHumanApprovalReadiness, readHumanApprovalStatus } from "./human-approvals";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { localMedia } from "./issue-media";
@@ -105,33 +105,17 @@ function submitForApproval(
       document.type === "design" &&
       project.requireFrontendDesignApproval &&
       (yield* hasFrontendLabel(db, member, yield* issueLabelIds(db, member, document.issueId)));
-    if (!design && !appliesTo(document, project)) return;
-    if (member.agentRank) yield* queueDocumentApproval(db, member, project.id, document);
-    yield* clearDocumentReadiness(db, member, document.issueId);
-  });
-}
-
-function clearDocumentReadiness(db: Db, member: Member, issueId: string) {
-  return Effect.gen(function* () {
-    const cleared = yield* db
-      .update(issues)
-      .set({
-        readyForAgents: false,
-        version: sql`${issues.version} + 1`,
-        updatedAt: sql`now()`,
-      })
-      .where(
-        and(
-          eq(issues.organisationId, member.organisationId),
-          eq(issues.id, issueId),
-          eq(issues.readyForAgents, true),
-        ),
-      )
-      .returning({ id: issues.id });
-    if (cleared.length)
-      yield* addActivity(db, member, issueId, "issue.changed", {
-        fields: ["readyForAgents"],
+    const required = design || appliesTo(document, project);
+    if (required && member.agentRank) {
+      yield* queueDocumentApproval(db, member, project.id, document);
+    } else if (document.currentRevision > 1) {
+      yield* supersedePendingApprovals(db, member, project.id, [document.issueId], {
+        field: document.type === "design" ? "designApproval" : "documentApproval",
+        documentId: document.id,
+        documentRevision: document.currentRevision,
       });
+    }
+    if (required) yield* clearHumanApprovalReadiness(db, member, document.issueId);
   });
 }
 
@@ -419,7 +403,7 @@ export function changeDocument(
             (project.requireFrontendDesignApproval || project.requiredHumanApprovalTypes.length)
           ) {
             const approval = yield* readHumanApprovalStatus(tx, member, issue);
-            if (!approval.allMet) yield* clearDocumentReadiness(tx, member, issue.id);
+            if (!approval.allMet) yield* clearHumanApprovalReadiness(tx, member, issue.id);
           }
           yield* recordDocumentEvent(
             tx,
