@@ -111,9 +111,11 @@ Fleet Console reads Stargate's read-only Fleet API v1 with a bearer token:
 | Route | Used for |
 | --- | --- |
 | `GET /api/v1/fleet` | The first view of a fleet; every 30 s for the fleets you are not inside while the Fleets tier is open; **Test connection** |
-| `GET /api/v1/events` | Live updates: `fleet`, `ship`, `host`, `activity` and `heartbeat` events |
+| `GET /api/v1/events` | Live updates: `fleet`, `ship`, `host`, `activity` and `heartbeat` events; with `?agent=<id>` while an Activity view is open, also `agent-activity` |
 | `GET /api/v1/ships/{id}` | Fresh detail when you warp into a ship |
 | `GET /api/v1/ships/{id}/crew/{member}` | Full history on drill-in and every 30 seconds while the crew view is visible |
+| `GET /api/v1/agents/{id}/activity` | An officer's recent turns when its Activity view opens, and again whenever the view must catch up |
+| `GET /api/v1/agents/{id}/activity?turn=&item=&page=` | The pages of a large item, read when you ask for it |
 
 The event stream is read as a streamed `fetch` body, because `EventSource`
 cannot send an `Authorization` header. If it drops, Fleet Console reconnects
@@ -198,6 +200,112 @@ every permission off, like any installed web Space.
 replaces the warp with a short crossfade and stops orbits, the radar sweep
 and blinking.
 
+## Officer activity
+
+**Activity** in the rear admiral's and each captain's inspector section
+opens what that officer is doing: its recent turns, newest first, with the
+running turn expanded. Each turn shows its steps (model, settled tokens and
+cost), tool calls (name, full input, progress as it runs, full output and
+errors), reply text and reasoning text, updating live. **Back** or Escape
+closes it, as does moving to another tier; focus returns to the button.
+
+- **Nothing is cut.** Content is shown in full. Long text wraps, scrolls
+  inside its block and stays selectable. An item larger than 64 KiB arrives
+  paged: **Load in full** reads every page, one page at a time, and shows
+  it whole; if the item changes between pages the read starts again from
+  page 0, up to five times, and a page that is not the one asked for or
+  does not add up to the item's size stops the read with an error and
+  **Try again**. An item too large for the view (over 64 MiB, or more than
+  its budget) is read and shown a part (256 KiB) at a time, with First
+  part, Previous part, Next part and Last part, so every byte is still
+  reachable. Text longer than 64 KiB or 1,000 lines shows one section at a
+  time with First, Previous, Next and Last; a closed turn holds no items,
+  and an open one shows 20 at a time with **Earlier items** and **Later
+  items**. Each view has a 64 MiB memory budget. It is a cache budget
+  only: nothing is hidden or cut to keep within it. The snapshot's own
+  content is charged first and is never freed. Items read whole are charged
+  twice (the item and the copy drawn from it), plus, after **Show**, what
+  their section costs beyond that; a part is charged with the one section
+  it draws, at most 64 KiB as shown. What is drawn is charged as it shows,
+  markers included. An item read whole must fit beside the rest with both
+  copies; otherwise it is read in parts. One already on show that stops
+  fitting (the snapshot grew or **Show** needs more) is read in parts from
+  the part holding what it shows, and its section stays on show until that
+  part arrives. **Load the latest**, also when the newest version is too
+  large to read whole, reads the newest version from its first part
+  instead, also when the snapshot grows while it reads or after it failed,
+  and so does **Try again**; closing the turn meanwhile lets go of the
+  section but not of the read. Past the budget, the least recently opened item
+  read is freed and offers **Load in full** again; this frees only the
+  view's copy, never the item on the gateway.
+  A body with no room left shows "Not drawn, to stay within the view's
+  memory budget" with its size and **Show**; its turn stays open.
+  Bodies are drawn in this order: those asked for with **Show** (the latest
+  first), then those of turns opened by hand (the turn opened last first),
+  then those of the running turn, which opens by default. The latest thing
+  you asked for (a **Show**, a **Load** or another part) is never freed for
+  anything else; a later request ends that claim, so an earlier **Show**
+  goes back to its caption. A body still larger than the room draws one
+  section at a time. The view can go past 64 MiB only by its floor: the
+  snapshot's content, plus one incoming part (at most 256 KiB) and one
+  drawn section (at most 64 KiB), which, while the part is read, is the
+  one it replaces. A loaded item is not read again
+  by itself when it changes, as a running tool changes often: it says a
+  newer version is on the gateway and offers **Load the latest**; its body
+  stays as it is, so a selection in it survives. While the latest is read,
+  even in parts, the body on show stays, charged as before beside the
+  incoming part, and stays with the error and **Try again** if the read
+  fails. Items read belong to the stream's generation: when it changes,
+  they are dropped and their reads stop; a snapshot read again in the same
+  generation keeps them. When a tool call has both parsed and streamed
+  input, both show. Fields an item, its error or an output
+  part carries beyond those laid out show as **Other fields**, beside a
+  text part's text in a long one's sections too. An item or content of a
+  kind this console doesn't know, or that fails its checks, shows as JSON.
+- **Content is text.** Every value is set as text, never parsed as HTML.
+  Control characters (other than newline and tab) and bidi formatting
+  characters show as `⟨U+XXXX⟩` markers, in JSON keys and values too, so
+  content cannot hide or reorder itself; a copy is exactly what shows.
+  Sizes and sections count the text as it shows: each marker is 12 bytes,
+  and no section splits one. A
+  turn or item the console cannot read shows as the JSON it came as. Activity stays in memory only: it
+  is never stored or logged, never reaches chat or an agent's context, and
+  closing the view drops it. A change to the fleet's address or token drops
+  it too, and the view starts again from the new stream; removing the token
+  or the fleet closes the view.
+- **One stream.** The gateway allows eight event-stream viewers in total, so
+  the view never opens a second stream: the fleet's stream re-opens with
+  `?agent=<registration ID>` while the view is open and without it after.
+  The re-open is quiet (no Connecting pill) and resumes from the last event
+  ID. A gateway that refuses the parameter (400 or 404, or a ninth agent)
+  gets its plain stream back, and the view reads the snapshot every five
+  seconds instead, saying so.
+- **Joining.** The snapshot is read only after the stream has answered, as
+  the gateway registers the watch when the events response starts. Events
+  that arrive meanwhile are buffered, up to 512 events or 8 MiB (past
+  that they are dropped and the snapshot is read again); those at or below
+  the snapshot's
+  cursor are dropped. A `seq` that fails to rise, a new `generation`, an
+  item for an unknown turn and every stream re-open read the snapshot
+  again, one read at a time. A re-open, or the end of the stream that
+  carried the officer, lets go of a read still in flight, so one that
+  never answers cannot hold the next read behind it. A skipped `seq` is
+  not a gap. A turn the view
+  no longer holds is placed by its start time, so a late end for a turn
+  already dropped never shows as the newest. If that read
+  fails, the view keeps the last activity read, marked stale with the
+  error, holds changes rather than applying them and reads again by itself
+  after 1, 2, 4 … up to 30 seconds (or the gateway's `Retry-After`, up to
+  30), then applies the held changes newer than what it read. **Try again**
+  is offered throughout and waits for the current stream to answer.
+- **Messages.** "Some changes may be missing (the stream reconnected)" on a
+  turn the gateway saw its officer's stream reconnect in; "This officer's
+  backend isn't collected yet." when the gateway does not collect it; and
+  "Activity isn't available on this gateway." on a 404.
+
+The officer is identified by its registration ID: `fleet.admiral.id` for the
+rear admiral and `ship.captain.id` for a captain.
+
 ## Sample mode
 
 With no Subspace bridge (a plain browser), no address, or missing
@@ -205,9 +313,15 @@ permissions, Fleet Console shows clearly labelled sample fleets: two
 simulated fleets that keep changing and one that never answers, so the
 Fleets tier, the warp and the unavailable state are visible without setup.
 The samples use the same data shapes and event path as live fleets. The
-banner says what is missing.
+banner says what is missing. Each sample officer's **Activity** shows
+invented turns: a long, paged test log, a failed tool call whose output
+holds markup, a terminal escape and a bidi override, and a running turn that
+streams its tool progress and reply, then ends and starts another. Officers
+on a backend other than OpenCode, such as the sample rear admiral, show the
+not-collected message.
 
-To look at it in a browser, serve this folder and open it:
+To look at it in a browser, serve this folder and open
+`http://127.0.0.1:8765/`:
 
 ```sh
 python3 -m http.server --bind 127.0.0.1 8765
@@ -249,13 +363,19 @@ against the contract, alerts, the inspector's escaping, theme mapping, the
 quality governor, label dirty tracking, render batching, the fleet store
 and its failure modes, address validation, the source merge, per-fleet
 connections and poll timing, the Fleets layout, navigation and breadcrumb
-through L0, and the package rules.
+through L0, officer activity (decoding, page joins, the snapshot and event
+join, refetches, join order, the one stream's `agent` parameters, paged
+and part reads within a bounded budget, bounded rendering that never parses
+HTML and marks hidden characters), the pager, and the
+package rules.
 
 | Path | Purpose |
 | --- | --- |
 | `subspace-board.json`, `index.html`, `styles.css` | Manifest, page and styles |
 | `src/main.js` | Page wiring: mode, frame loop, navigation, inspector, bridge effects |
 | `src/api.js`, `src/live.js`, `src/sse.js`, `src/connection.js` | Fleet API client, event stream, SSE parser, connection states |
+| `src/activity.js`, `src/activity-view.js`, `src/activity-controller.js` | Officer activity: snapshot and event join, paged items; the Activity view; its lifecycle in the inspector |
+| `src/pager.js`, `src/budget.js` | Reading and showing a part at a time, fenced by revision; a view's byte budget, least recently opened first |
 | `src/contract.js`, `src/reducer.js`, `src/model.js` | Payload checks, state reducer, derived views |
 | `src/sample.js`, `src/sample-source.js` | Sample fleets and their simulation |
 | `src/fleet-sources.js`, `src/fleet-store.js`, `src/fleet-manager.js` | Fleet sources and their merge, the page's fleet list, one connection per fleet |
