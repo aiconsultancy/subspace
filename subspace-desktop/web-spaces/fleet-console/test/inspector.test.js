@@ -39,6 +39,16 @@ test("the ship panel shows the captain, queue, crew and features; an unavailable
   assert.match(shipPanel(model(state), "nowhere"), /Ship not found/);
 });
 
+test("ship summaries leave repository names to the crew checkout's Git section", async () => {
+  const state = await loadedState();
+  const summary = state.fleet.ships.find((ship) => ship.id === "galactica");
+  summary.repository = "example-org/assigned-repo";
+  const m = model(state);
+  assert.doesNotMatch(fleetPanel(m), /assigned-repo/);
+  assert.doesNotMatch(shipPanel(m, "galactica"), /assigned-repo|No GitHub repository/);
+  assert.match(crewPanel(m, "galactica", "starbuck"), /example-org\/subspace/);
+});
+
 test("the crew panel shows task, live status, git, pull request, projects, queue, subagents and outcomes", async () => {
   const html = crewPanel(model(await loadedState()), "galactica", "starbuck");
   for (const text of ["Current task", "Live status: observed", "Implementing", "feat/flt-212-tier-warp", "a3f91c2", "origin/main · 6 ahead · 0 behind", "3 changed files", "example-org/subspace", "#81", "draft", "Projects", "stargate", "Queued", "Subagents", "explore · path builder", "Recent outcomes", "Theme tones for the fleet board"]) {
@@ -62,6 +72,39 @@ test("API text is escaped everywhere it appears", async () => {
     assert.match(html, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/);
   }
   assert.equal(esc(`"'<>&`), "&quot;&#39;&lt;&gt;&amp;");
+});
+
+test("the last outcome has a compact preview and full formatted task text", async () => {
+  const state = await loadedState();
+  const member = state.ships.galactica.crewMembers[0];
+  const context = member.contexts[0];
+  const summary = [
+    "# Repair the relay",
+    "",
+    "1. **Check** the `relay-status` output.",
+    "   - Keep FEATURE__FLAG__DEFAULT visible.",
+    "2. Record the result.",
+    "",
+    "This outcome has enough detail to read in the expanded inspector. The preview leaves more room for the Git and project sections below.",
+    "",
+    "```text",
+    "online",
+    EVIL,
+    "````",
+    "",
+    "Finished.",
+  ].join("\n");
+  context.lastOutcome = { ...context.current, summary, status: "completed" };
+  context.current = null;
+  const html = crewPanel(model(state), "galactica", "starbuck");
+  assert.match(html, /No current task\.<\/p><\/section><section class="sec"><h3>Last outcome<\/h3>/);
+  assert.match(html, /<details class="task-disclosure" data-task-text="outcome:[^"]+">/);
+  const preview = html.match(/<summary[^>]*>(.*?)<\/summary>/s)?.[1];
+  assert.match(preview, /Repair the relay.*Show full text/);
+  assert.doesNotMatch(preview, /Finished|<strong>/);
+  assert.match(html, /<ol><li><strong>Check<\/strong> the <code>relay-status<\/code> output\.<ul><li>Keep FEATURE__FLAG__DEFAULT visible\.<\/li><\/ul><\/li><li>Record the result\.<\/li><\/ol>/);
+  assert.match(html, /<pre><code>online\n&lt;img[^\n]+&gt;<\/code><\/pre><p>Finished\.<\/p>/);
+  assert.doesNotMatch(html, /<img/);
 });
 
 test("issue tiles: available ones are buttons with glyphs; others degrade to quiet rows", () => {

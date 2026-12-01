@@ -87,7 +87,7 @@ export function buildShipTier(list, ctx, selection) {
   const members = ship.available && detail ? detail.crewMembers : [];
   const L = shipLayout(ctx.W, ctx.H, members.map((member) => member.id));
   const nodes = L.crew.map((node, i) => ({ ...node, view: crewView(members[i]) }));
-  drawFrame(list, ctx, ship.name, `[ship · ${ship.captain.transport} · ${ship.captain.backend}]`, `${ship.repository ?? "No GitHub repository"} · captain ${ship.captain.name}`);
+  drawFrame(list, ctx, ship.name, `[ship · ${ship.captain.transport} · ${ship.captain.backend}]`, `captain ${ship.captain.name}`);
   for (const f of [0.5, 1]) list.ellipse(L.C.x, L.C.y, L.rx * f, L.ry * f, ["line", f === 1 ? da(ctx, 0.6, 0.85) : da(ctx, 0.3, 0.5)], 1);
   if (ship.available) {
     drawCrewLinks(list, ctx, L, nodes);

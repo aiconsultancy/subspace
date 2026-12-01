@@ -12,6 +12,7 @@ export function focusSignature(element) {
   if (element?.dataset?.go) return `go|${element.dataset.go}|${element.dataset.ship ?? ""}|${element.dataset.crew ?? ""}|${element.dataset.fleet ?? ""}`;
   if (element?.dataset?.issue) return `issue|${element.dataset.issue}`;
   if (element?.dataset?.activity) return `activity|${element.dataset.activity}`;
+  if (element?.dataset?.taskText) return `task|${element.dataset.taskText}`;
   return null;
 }
 
@@ -24,6 +25,11 @@ export function selectionSignature(selection) {
 }
 
 function findBySignature(container, signature) {
+  if (signature.startsWith("task|")) {
+    const key = signature.slice("task|".length);
+    return Array.from(container.querySelectorAll("summary[data-task-text]"))
+      .find((node) => node.dataset.taskText === key) ?? null;
+  }
   const [kind, a, b, c, d = ""] = signature.split("|");
   const fleetMatches = (node) => d === "*" || (node.dataset.fleet ?? "") === d;
   const selector = { go: "[data-go]", issue: "[data-issue]", activity: "[data-activity]" }[kind];
@@ -71,7 +77,7 @@ export function createInspectorView({ inspector, regions, write }) {
       shownKey = key;
       shownHtml = stripTimes(html);
       const again = focus.signature ? findBySignature(inspector, focus.signature) : null;
-      if (again) again.focus();
+      if (again) again.focus({ preventScroll: !navigated });
       else if (focus.navigating && (navigated || document.activeElement === document.body)) inspector.querySelector("h2")?.focus({ preventScroll: true });
       return true;
     },

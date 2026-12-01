@@ -17,6 +17,11 @@ the corner pulls back out. Everything on the map is also reachable from the
 inspector beside it with the keyboard. With the map focused (click it or Tab
 to it), Shift+P shows or hides the frame-time readout.
 
+Long task updates and outcomes show a short preview in the crew inspector.
+Choose **Show full text** to read the complete text from the fleet, with its
+paragraphs, lists, emphasis and code. Expanded text stays open during updates
+to the same task.
+
 ## Fleets
 
 - **Your initiatives' fleets** come from Subspace: the fleets the Subspace

@@ -75,6 +75,7 @@ export function createChrome() {
   let lastStats = "";
   let lastCrumbs = "";
   let lastDepth = "";
+  let expandedTaskText = new Set();
 
   return {
     el,
@@ -144,7 +145,24 @@ export function createChrome() {
     },
     inspector(html, keepScroll) {
       const top = el.inspector.scrollTop;
+      if (!keepScroll) expandedTaskText.clear();
+      else {
+        for (const node of el.inspector.querySelectorAll("details[data-task-text]")) {
+          if (node.open) expandedTaskText.add(node.dataset.taskText);
+          else expandedTaskText.delete(node.dataset.taskText);
+        }
+      }
       el.inspector.innerHTML = html;
+      if (expandedTaskText.size) {
+        const present = new Set();
+        for (const node of el.inspector.querySelectorAll("[data-task-text]:not(summary)")) {
+          const key = node.dataset.taskText;
+          if (!expandedTaskText.has(key)) continue;
+          present.add(key);
+          if (node.tagName === "DETAILS") node.open = true;
+        }
+        expandedTaskText = present;
+      }
       el.inspector.scrollTop = keepScroll ? top : 0;
     },
     showTip(html, x, y, W, H) {
