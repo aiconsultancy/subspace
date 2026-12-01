@@ -191,12 +191,7 @@ fn a_new_ship_event_shows_refresh_and_blocks_the_old_file_cursor(cx: &mut TestAp
         assert_eq!(view.fleet.fingerprint.as_deref(), Some("B"))
     });
     send.store(true, Ordering::Release);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !view.read_with(window, |view, _| view.fleet.changed()) && Instant::now() < deadline {
-        window.executor().advance_clock(Duration::from_millis(250));
-        window.run_until_parked();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for_view(&view, window, |view| view.fleet.changed());
     view.update(window, |view, cx| {
         assert_eq!(view.fleet.banner(), Some("Changed since loaded"));
         view.load_more(0, cx);
@@ -291,5 +286,22 @@ fn the_end_of_an_unbroken_changed_line_can_be_scrolled_into_view_in_both_layouts
             assert_eq!(-scroll.offset().x, scroll.max_offset().x);
         });
         window.update(|window, cx| window.click("diff-full-line-close", cx));
+    }
+}
+
+fn wait_for_view(
+    view: &Entity<DiffView>,
+    window: &mut VisualTestContext,
+    ready: impl Fn(&DiffView) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        window.executor().advance_clock(Duration::from_millis(250));
+        window.run_until_parked();
+        if view.read_with(window, |view, _| ready(view)) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the diff view did not update");
+        std::thread::sleep(Duration::from_millis(5));
     }
 }

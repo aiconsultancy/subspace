@@ -39,7 +39,9 @@ fingerprint. An unchanged refresh keeps their results and retry countdowns.
 If the refresh fails temporarily, the diff stays visible with an inline
 **Retry**. Replacing or clearing the snapshot cancels
 outstanding reads. A mode or access change, or a confirmed unavailable diff,
-clears the previous result. A stale snapshot cancels file, byte and preview
+clears the previous result. An access refusal from the shared Fleet feed
+also clears it. A successful manual refresh can show the diff again. A
+stale snapshot cancels file, byte and preview
 reads but leaves already loaded content visible.
 Busy requests retry
 the same page up to twice, respecting a numeric `Retry-After`. If the wait is

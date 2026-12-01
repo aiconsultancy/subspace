@@ -1,7 +1,7 @@
 //! Connection changes and explicit refusals invalidate the visible snapshot.
 
 use gpui_kit::Context;
-use subspace_client_fleet::{Error, FleetAccess};
+use subspace_client_fleet::{Error, FleetAccess, FleetApi, FleetState, Link};
 
 use super::read_executor::diff_error;
 use super::{DiffSource, DiffView};
@@ -25,8 +25,13 @@ impl DiffView {
         let DiffSource::Fleet(source) = &self.source else {
             return false;
         };
+        let denial = feed_denial(&source.target.fleet, cx);
+        let newly_denied = std::mem::replace(&mut self.fleet.feed_denial, denial) != denial;
         if self.fleet.access.is_none() {
             return false;
+        }
+        if let Some(error) = denial.filter(|_| newly_denied) {
+            return self.reject_crew_access(error, cx);
         }
         let (access, error) = match source.connection(cx) {
             Ok((_, access)) => (Some(access), None),
@@ -50,5 +55,15 @@ impl DiffView {
         self.set_access(None, cx);
         self.error = Some(diff_error(error));
         true
+    }
+}
+
+// A refusal invalidates the content it preceded. A later explicit refresh
+// can prove access again even while the stopped feed still reports it.
+fn feed_denial(fleet: &str, cx: &gpui_kit::App) -> Option<Error> {
+    match FleetApi::current(cx)?.read(cx).state(fleet) {
+        FleetState::Followed(Link::TokenRefused) => Some(Error::TokenRefused),
+        FleetState::Followed(Link::Forbidden) => Some(Error::Forbidden),
+        _ => None,
     }
 }

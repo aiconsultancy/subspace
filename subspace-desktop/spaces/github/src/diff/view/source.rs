@@ -37,6 +37,7 @@ pub(crate) struct FleetSource {
 pub(super) struct FleetState {
     pub mode: DiffMode,
     pub access: Option<FleetAccess>,
+    pub feed_denial: Option<Error>,
     pub fingerprint: Option<String>,
     pub comparison: Option<String>,
     pub live_fingerprint: Option<String>,
