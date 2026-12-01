@@ -17,14 +17,12 @@ use subspace_framework::dashboard::badge::Pill;
 use subspace_framework::dashboard::{Tokens, Tone, dates, feedback, truncated, workspace};
 
 use super::reason;
-use super::{Front, crew, play};
+use super::{Front, activity, crew, play};
 use crate::Irc;
 use crate::live::ship::state_word;
 use crate::live::{CrewLine, ShipLive};
 
-/// The most people the Here now line names before it counts the rest.
-const HERE_NAMED: usize = 4;
-const HERE_AVATARS: usize = 2;
+mod here;
 
 /// The Ship tab's body for the ship of `captain`, the roster's captain of
 /// the channel in front.
@@ -32,6 +30,9 @@ pub(super) fn body(board: &Irc, front: &Front, captain: &str, cx: &mut Context<I
     let ship = front.ship();
     let content = board.ship_panel.content(front, ship.as_ref());
     let fleet = front.fleet_id.as_deref();
+    if let Some(turns) = activity::body(board, fleet, captain, cx) {
+        return turns;
+    }
     if let Some(detail) = crew::body(board, fleet, captain, ship.as_ref(), cx) {
         return detail;
     }
@@ -40,11 +41,14 @@ pub(super) fn body(board: &Irc, front: &Front, captain: &str, cx: &mut Context<I
     }
     let hub = board.hub.as_ref().map(|hub| hub.read(cx));
     let now = hub.map_or_else(Utc::now, |hub| hub.now);
-    let here = hub.map(|hub| here_now(board, hub)).unwrap_or_default();
+    let here = hub.map(|hub| here::nicks(board, hub)).unwrap_or_default();
     let route = ShipRoute {
         fleet,
         captain,
         board,
+        activity: content.ship.zip(fleet).map(|(shown, fleet)| {
+            activity::action(board, (fleet, captain, &shown.id), ship.is_some(), cx)
+        }),
     };
     v_flex()
         .w_full()
@@ -62,7 +66,7 @@ pub(super) fn body(board: &Irc, front: &Front, captain: &str, cx: &mut Context<I
             .test_support()
         }))
         .children(play::section(board, cx))
-        .children(here_section(&here, cx))
+        .children(here::section(&here, cx))
         .into_any_element()
 }
 
@@ -70,6 +74,7 @@ struct ShipRoute<'a> {
     fleet: Option<&'a str>,
     captain: &'a str,
     board: &'a Irc,
+    activity: Option<AnyElement>,
 }
 
 /// The card and the crew while the ship is live, else why not.
@@ -80,6 +85,7 @@ fn fleet_part(
         fleet,
         captain,
         board,
+        activity,
     }: ShipRoute<'_>,
     now: DateTime<Utc>,
     cx: &mut Context<Irc>,
@@ -90,7 +96,7 @@ fn fleet_part(
             .w_full()
             .min_w_0()
             .gap_4()
-            .child(card(ship, captain, cx))
+            .child(card(ship, captain, activity, cx))
             .child(crew_section(ship, fleet, now, board, cx))
             .into_any_element(),
         (None, Some((title, sentence))) => reason::view(title, sentence, cx),
@@ -103,7 +109,7 @@ fn fleet_part(
 
 /// The ship's header card: icon, name, `captain · model`, state, then the
 /// figures.
-fn card(ship: &ShipLive, captain: &str, cx: &App) -> AnyElement {
+fn card(ship: &ShipLive, captain: &str, activity: Option<AnyElement>, cx: &App) -> AnyElement {
     let tokens = Tokens::current(cx);
     let avatar = avatar::agent(
         "irc-inspector-captain",
@@ -156,6 +162,7 @@ fn card(ship: &ShipLive, captain: &str, cx: &App) -> AnyElement {
         .child(head)
         .children(facts)
         .children(unavailable)
+        .children(activity)
         .into_any_element()
 }
 
@@ -274,66 +281,4 @@ pub(crate) fn age(at: i64, now: DateTime<Utc>) -> String {
     DateTime::<Utc>::from_timestamp_millis(at)
         .map(|at| dates::age(&at.to_rfc3339(), now))
         .unwrap_or_default()
-}
-
-/// Who is in the channel in front, by nick, in the member list's order.
-fn here_now(board: &Irc, hub: &crate::hub::Hub) -> Vec<String> {
-    board
-        .dock
-        .focused
-        .as_ref()
-        .and_then(|buffer| hub.state.buffer(buffer))
-        .map(|held| {
-            held.members
-                .iter()
-                .map(|member| member.nick.clone())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// **Here now**: who is in the channel, named up to [`HERE_NAMED`].
-fn here_section(here: &[String], cx: &App) -> Option<AnyElement> {
-    if here.is_empty() {
-        return None;
-    }
-    let tokens = Tokens::current(cx);
-    let faces = h_flex().flex_shrink_0().gap_1().children(
-        here.iter()
-            .take(HERE_AVATARS)
-            .map(|nick| avatar::member(nick.clone(), &tokens)),
-    );
-    Some(
-        workspace::section(format!("Here now · {}", here.len()), cx)
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_2()
-                    .items_center()
-                    .child(faces)
-                    .child(
-                        truncated::text("irc-inspector-here", here_line(here))
-                            .flex_1()
-                            .text_size(tokens.secondary_size())
-                            .text_color(tokens.muted),
-                    ),
-            )
-            .into_any_element(),
-    )
-}
-
-/// `aurora-lyra, mira, tavi and 2 others`.
-pub(crate) fn here_line(here: &[String]) -> String {
-    let named = here
-        .iter()
-        .take(HERE_NAMED)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    match here.len().saturating_sub(HERE_NAMED) {
-        0 => named,
-        1 => format!("{named} and 1 other"),
-        rest => format!("{named} and {rest} others"),
-    }
 }
