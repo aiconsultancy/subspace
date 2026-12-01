@@ -86,7 +86,7 @@ impl SubspaceApp {
         {
             return;
         }
-        if !self.jig.read(cx).can_close() {
+        if !self.jig_can_close(cx) {
             return;
         }
         self.dismiss_shortcuts(window, cx);

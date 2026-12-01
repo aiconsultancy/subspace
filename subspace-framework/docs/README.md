@@ -127,6 +127,8 @@ If you want to build a Space or know what the Framework offers one, read
 - [Workspace hairlines](changes/workspace-hairlines/README.md): every strip
   along the top of the workspace exactly `strip_height` high, `Toolbar::strip`,
   and one line per edge, with the rules and layout tests that hold them.
+- [Faster first frame](changes/first-frame/README.md):
+  startup measurements, lazy Theme Designer and shared font enumeration.
 - [Log view virtualisation](changes/log-view-virtualisation/README.md):
   only the log rows in and near the viewport are built.
 - [Review follow-ups](changes/review-follow-ups/README.md): the overflow

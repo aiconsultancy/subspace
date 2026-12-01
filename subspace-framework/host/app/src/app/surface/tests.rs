@@ -227,8 +227,11 @@ fn assert_preview_cancelled(
 fn opening_logs_or_search_cancels_the_theme_designer_preview(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let window = open(root.path(), cx);
+    assert!(window.read_with(cx, |app, _| app.jig.is_none()).unwrap());
 
     let before = preview_density(window, cx);
+    let designer = window.read_with(cx, |app, _| app.jig.clone()).unwrap();
+    assert!(designer.is_some());
     update(window, cx, |app, window, cx| {
         app.open_log_view(&OpenLogView, window, cx)
     });
@@ -240,6 +243,14 @@ fn opening_logs_or_search_cancels_the_theme_designer_preview(cx: &mut TestAppCon
         app.open_full_text(&OpenSearchView, window, cx)
     });
     assert_eq!(showing(window, cx), Some("Search"));
+    assert_preview_cancelled(window, &before, cx);
+
+    let before = preview_density(window, cx);
+    assert_eq!(
+        window.read_with(cx, |app, _| app.jig.clone()).unwrap(),
+        designer
+    );
+    click(window, "jig-close", cx);
     assert_preview_cancelled(window, &before, cx);
 }
 

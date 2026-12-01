@@ -61,7 +61,7 @@ use subspace_chat::{ChatPanel, ChatPanelEvent, OPEN_KEY as CHAT_OPEN_KEY};
 use subspace_dashboard::overflow_toolbar::OverflowToolbar;
 use subspace_dashboard::{DashboardEvent, DashboardHandle, Toast, Wrap, prefs};
 
-use crate::jig::{Jig, JigEvent};
+use crate::jig::Jig;
 use crate::registry;
 use crate::settings::Settings;
 
@@ -164,7 +164,7 @@ pub struct SubspaceApp {
     help_dock: Option<Entity<help_dock::HelpDock>>,
     shortcuts_anchor: Entity<subspace_dashboard::anchored::Anchor>,
     shortcuts_origin: Option<gpui_kit::FocusHandle>,
-    jig: Entity<Jig>,
+    jig: Option<Entity<Jig>>,
     jig_open: JigOpen,
     settings: Option<Entity<Settings>>,
     #[cfg(feature = "report-issue")]
@@ -272,7 +272,6 @@ impl SubspaceApp {
         let active = active_index(&dashboards, prefs::get(cx, ACTIVE_KEY).as_deref());
         let recent = Self::recent_lists(&dashboards, cx);
         let subscriptions = Self::dashboard_subscriptions(&dashboards, window, cx);
-        let jig = cx.new(|cx| Jig::new(window, cx));
         let chat = cx.new(|cx| ChatPanel::new(window, cx));
         let chat_open = Self::restore_chat(&chat, window, cx);
         let layout = stored_shell(cx);
@@ -286,7 +285,7 @@ impl SubspaceApp {
             help_dock: None,
             shortcuts_anchor: cx.new(subspace_dashboard::anchored::Anchor::new),
             shortcuts_origin: None,
-            jig,
+            jig: None,
             jig_open: JigOpen::default(),
             settings: None,
             #[cfg(feature = "report-issue")]
@@ -452,10 +451,6 @@ impl SubspaceApp {
                     cx.notify();
                 },
             ),
-            cx.subscribe_in(&self.jig, window, |app, _, event, window, cx| {
-                let JigEvent::Close = event;
-                app.set_jig(false, window, cx);
-            }),
             cx.observe(&self.chat, |_, _, cx| cx.notify()),
             cx.observe_global::<crate::mcp::McpService>(|app, cx| app.show_mcp_toasts(cx)),
             cx.subscribe_in(
