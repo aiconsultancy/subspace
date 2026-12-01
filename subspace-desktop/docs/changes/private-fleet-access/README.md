@@ -105,3 +105,5 @@ During the same sign-in, reopening Settings after an invite finishes shows
 the save result and loads the updated member list. If the main window is
 reopened while the invite is still in progress, completion refreshes the
 member list in the reopened window.
+If the file could not be saved or a retry finds that the request already
+committed, Settings selects the member created by that request for recovery.

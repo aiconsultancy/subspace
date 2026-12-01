@@ -1,8 +1,11 @@
 //! Create and save device invites using the Settings page.
 use super::{InviteNetwork, Message, Page, error_message};
-use gpui_kit::{App, AppContext as _, Context, WeakEntity};
+use gpui_kit::{AppContext as _, Context};
 use std::{io::Write as _, path::Path};
-use subspace_api_client::{Client, Error, pairing::Invite};
+use subspace_api_client::{
+    Client, Error,
+    pairing::{Invite, MemberInvite},
+};
 use ureq::http::StatusCode;
 use uuid::Uuid;
 
@@ -19,7 +22,7 @@ enum SaveFailure {
     Retry(String),
     Uncertain,
     InvalidDetails,
-    CheckMembers(&'static str),
+    RecoverMember(Uuid, &'static str),
 }
 
 impl From<&str> for SaveFailure {
@@ -36,7 +39,14 @@ impl SaveFailure {
                 "Could not confirm the invite. Save again to retry this request.".into()
             }
             Self::InvalidDetails => "Enter a valid display name and optional email address.".into(),
-            Self::CheckMembers(message) => message.into(),
+            Self::RecoverMember(_, message) => message.into(),
+        }
+    }
+
+    fn recovery_member(&self) -> Option<Uuid> {
+        match self {
+            Self::RecoverMember(member, _) => Some(*member),
+            _ => None,
         }
     }
 }
@@ -82,7 +92,7 @@ impl Page {
                 Ok(Ok(None)) => None,
                 _ => Some(Err("Could not open the save dialog. Try again.".into())),
             };
-            cx.update(|cx| complete_invite(&page, result, new_member, cx));
+            _ = page.update(cx, |page, cx| page.finish_invite(result, new_member, cx));
         })
         .detach();
     }
@@ -92,22 +102,33 @@ impl Page {
         result: Option<Result<String, SaveFailure>>,
         new_member: bool,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         self.working = false;
-        let check_members = matches!(&result, Some(Ok(_) | Err(SaveFailure::CheckMembers(_))));
+        let recovery = match &result {
+            Some(Err(failure)) => failure.recovery_member(),
+            _ => None,
+        };
+        let check_members = new_member && (matches!(&result, Some(Ok(_))) || recovery.is_some());
         if new_member {
             self.finish_member_invite(&result, check_members);
         }
         self.message = result.map(|result| {
             let text = result.unwrap_or_else(SaveFailure::message);
             if new_member {
-                Message::MemberInvite(text)
+                Message::MemberInvite { text, recovery }
             } else {
                 Message::Device(text)
             }
         });
-        cx.notify();
-        new_member && check_members
+        if let Some(member) = recovery {
+            self.selected = Some(member);
+            self.devices.clear();
+        }
+        if check_members {
+            self.load_members(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn finish_member_invite(
@@ -125,23 +146,6 @@ impl Page {
                 _ => {}
             }
         }
-    }
-}
-
-fn complete_invite(
-    page: &WeakEntity<Page>,
-    result: Option<Result<String, SaveFailure>>,
-    new_member: bool,
-    cx: &mut App,
-) {
-    let refresh = page.update(cx, |this, cx| {
-        this.finish_invite(result, new_member, cx)
-            .then_some(this.window)
-    });
-    if let Ok(Some(window)) = refresh {
-        _ = window.update(cx, |_, window, cx| {
-            _ = page.update(cx, |this, cx| this.load_members(window, cx));
-        });
     }
 }
 
@@ -163,12 +167,13 @@ fn create_invite_file(
     let file = tempfile::NamedTempFile::new_in(parent)
         .map_err(|_| "Could not open the chosen folder. Try another location.")?;
     let api = Client::new().map_err(|error| SaveFailure::Retry(error_message(error)))?;
-    let invite = issue_invite(&api, &target, coordinator)?;
-    persist_invite(file, path, &invite, coordinator.is_some()).map_err(|()| match target {
-        Recipient::NewMember { .. } => SaveFailure::CheckMembers(
-            "The member was added. The invite could not be saved. Create a recovery invite for that member.",
+    let (invite, member) = issue_invite(&api, &target, coordinator)?;
+    persist_invite(file, path, &invite, coordinator.is_some()).map_err(|()| match member {
+        Some(member) => SaveFailure::RecoverMember(
+            member,
+            "The member was added. The invite could not be saved.",
         ),
-        Recipient::Device(_) => SaveFailure::from(
+        None => SaveFailure::from(
             "Could not save the issued invite. Choose another location and create a new invite.",
         ),
     })?;
@@ -182,32 +187,35 @@ fn issue_invite(
     api: &Client,
     target: &Recipient,
     coordinator: Option<&str>,
-) -> Result<Invite, SaveFailure> {
+) -> Result<(Invite, Option<Uuid>), SaveFailure> {
     match target {
-        Recipient::Device(member) => match coordinator {
+        Recipient::Device(member) => (match coordinator {
             Some(coordinator) => api.issue_headscale_invite(*member, coordinator),
             None => api.issue_device_invite(*member),
-        },
+        })
+        .map(|invite| (invite, None))
+        .map_err(|error| match (error, member) {
+            (Error::UnexpectedStatus(409), Some(_)) => {
+                "This member can already sign in. They can create an invite for their next device."
+                    .into()
+            }
+            (error, _) => SaveFailure::Retry(error_message(error)),
+        }),
         Recipient::NewMember {
             request,
             name,
             email,
-        } => api.issue_member_invite(*request, name, email.as_deref(), coordinator),
+        } => match api.issue_member_invite(*request, name, email.as_deref(), coordinator) {
+            Ok(MemberInvite::Issued { invite, member_id }) => Ok((invite, Some(member_id))),
+            Ok(MemberInvite::AlreadyCreated(member)) => Err(SaveFailure::RecoverMember(
+                member,
+                "The member was already added.",
+            )),
+            Err(Error::UnexpectedStatus(400)) => Err(SaveFailure::InvalidDetails),
+            Err(error) if creation_may_have_succeeded(error) => Err(SaveFailure::Uncertain),
+            Err(error) => Err(SaveFailure::Retry(error_message(error))),
+        },
     }
-    .map_err(|error| match (error, target) {
-        (Error::UnexpectedStatus(400), Recipient::NewMember { .. }) => SaveFailure::InvalidDetails,
-        (Error::UnexpectedStatus(409), Recipient::NewMember { .. }) => SaveFailure::CheckMembers(
-            "The member was already added. Create a recovery invite for that member.",
-        ),
-        (error, Recipient::NewMember { .. }) if creation_may_have_succeeded(error) => {
-            SaveFailure::Uncertain
-        }
-        (Error::UnexpectedStatus(409), Recipient::Device(Some(_))) => {
-            "This member can already sign in. They can create an invite for their next device."
-                .into()
-        }
-        (error, _) => SaveFailure::Retry(error_message(error)),
-    })
 }
 
 fn creation_may_have_succeeded(error: Error) -> bool {

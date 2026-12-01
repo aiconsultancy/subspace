@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { HttpApiSchema } from "effect/http-api";
+import { Uuid } from "./validation";
 
 const titles = {
   400: "Bad Request",
@@ -15,7 +16,10 @@ const titles = {
 
 type ProblemStatus = keyof typeof titles;
 
-const problemSchema = <Status extends ProblemStatus>(status: Status) =>
+const problemSchema = <Status extends ProblemStatus, Fields extends Schema.Struct.Fields>(
+  status: Status,
+  fields: Fields,
+) =>
   Schema.Struct({
     type: Schema.String,
     title: Schema.Literal(titles[status]),
@@ -25,6 +29,7 @@ const problemSchema = <Status extends ProblemStatus>(status: Status) =>
     correlationId: Schema.optional(Schema.String),
     errors: Schema.optional(Schema.Record(Schema.String, Schema.Array(Schema.String))),
     currentVersion: Schema.optional(Schema.Int),
+    ...fields,
   })
     .annotate({ identifier: `Problem${status}` })
     .pipe(
@@ -32,15 +37,15 @@ const problemSchema = <Status extends ProblemStatus>(status: Status) =>
       HttpApiSchema.asJson({ contentType: "application/problem+json" }),
     );
 
-export const BadRequest = problemSchema(400);
-export const Unauthorised = problemSchema(401);
-export const Forbidden = problemSchema(403);
-export const Missing = problemSchema(404);
-export const Conflict = problemSchema(409);
-export const Gone = problemSchema(410);
-export const TooManyRequests = problemSchema(429);
-export const InternalError = problemSchema(500);
-export const Unavailable = problemSchema(503);
+export const BadRequest = problemSchema(400, {});
+export const Unauthorised = problemSchema(401, {});
+export const Forbidden = problemSchema(403, {});
+export const Missing = problemSchema(404, {});
+export const Conflict = problemSchema(409, { memberId: Schema.optional(Uuid) });
+export const Gone = problemSchema(410, {});
+export const TooManyRequests = problemSchema(429, {});
+export const InternalError = problemSchema(500, {});
+export const Unavailable = problemSchema(503, {});
 
 export const endpointErrors = [
   BadRequest,
@@ -85,6 +90,8 @@ export const problemTypes = {
    * paired device, and pairs another device themselves (409).
    */
   memberSignsIn: "urn:subspace:problem:member-signs-in",
+  /** A retried new-member invite request that already committed (409). */
+  memberInviteExists: "urn:subspace:problem:member-invite-exists",
 } as const;
 type ProblemType = (typeof problemTypes)[keyof typeof problemTypes];
 const knownTypes: ReadonlySet<string> = new Set(Object.values(problemTypes));

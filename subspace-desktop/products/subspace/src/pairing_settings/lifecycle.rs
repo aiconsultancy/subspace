@@ -1,7 +1,10 @@
 //! Keep invite work and feedback available across Settings windows.
 use super::Page;
-use gpui_kit::{AnyView, App, AppContext as _, Context, Entity, Global, Window};
+use gpui_kit::{
+    AnyView, AnyWindowHandle, App, AppContext, Context, Entity, Global, WeakEntity, Window,
+};
 use subspace_api_client::signed_in_generation;
+use uuid::Uuid;
 
 /// Preserve an outstanding invite or its result for the current sign-in.
 struct RetainedPage {
@@ -23,7 +26,7 @@ pub(super) fn retained_page(window: &mut Window, cx: &mut App) -> AnyView {
             page.update(cx, |page, cx| {
                 page.attach_window(window, cx);
                 if !page.working {
-                    page.load_members(window, cx);
+                    page.load_members(cx);
                 }
             });
         }
@@ -41,13 +44,23 @@ pub(super) fn retained_page(window: &mut Window, cx: &mut App) -> AnyView {
 #[derive(Clone)]
 pub(super) enum Message {
     Device(String),
-    MemberInvite(String),
+    MemberInvite {
+        text: String,
+        recovery: Option<Uuid>,
+    },
 }
 
 impl Message {
     pub(super) fn text(&self) -> &str {
         match self {
-            Self::Device(text) | Self::MemberInvite(text) => text,
+            Self::Device(text) | Self::MemberInvite { text, .. } => text,
+        }
+    }
+
+    pub(super) fn recovery_member(&self) -> Option<Uuid> {
+        match self {
+            Self::MemberInvite { recovery, .. } => *recovery,
+            Self::Device(_) => None,
         }
     }
 }
@@ -62,7 +75,7 @@ impl Page {
     fn member_invite_message(&self) -> Option<Message> {
         self.message
             .as_ref()
-            .filter(|message| matches!(message, Message::MemberInvite(_)))
+            .filter(|message| matches!(message, Message::MemberInvite { .. }))
             .cloned()
     }
 
@@ -70,4 +83,20 @@ impl Page {
         self.window = window.window_handle();
         self.selection = Self::subscribe_selection(&self.people, window, cx);
     }
+}
+
+/// A Settings extension can receive data before it has rendered in this window.
+pub(super) fn update_page(
+    page: &WeakEntity<Page>,
+    handle: AnyWindowHandle,
+    cx: &mut impl AppContext,
+    update: impl FnOnce(&mut Page, &mut Window, &mut Context<Page>),
+) {
+    _ = handle.update(cx, |_, window, cx| {
+        _ = page.update(cx, |page, cx| {
+            if page.window == handle {
+                update(page, window, cx);
+            }
+        });
+    });
 }

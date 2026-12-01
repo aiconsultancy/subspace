@@ -1,4 +1,4 @@
-use crate::{Client, Error};
+use crate::{Client, Error, pairing::MemberInvite};
 use serde_json::{Value, json};
 use subspace_framework::{client_test_support::Mock, core::Secret};
 use uuid::Uuid;
@@ -109,6 +109,7 @@ fn a_new_member_invite_uses_the_admin_route() {
             201,
             json!({
                 "invite": format!("spair1.{}", "a".repeat(64)),
+                "memberId": MEMBER,
                 "expiresAt": "2090-01-01T00:00:00Z",
                 "network": {"coordinator": COORDINATOR, "key": "fictional-device-key"}
             })
@@ -117,7 +118,7 @@ fn a_new_member_invite_uses_the_admin_route() {
     });
     let client = super::client(&server);
     let request = Uuid::new_v4();
-    let invite = client
+    let result = client
         .issue_member_invite(
             request,
             "Example Member",
@@ -125,6 +126,10 @@ fn a_new_member_invite_uses_the_admin_route() {
             Some(COORDINATOR),
         )
         .unwrap();
+    let MemberInvite::Issued { invite, member_id } = result else {
+        panic!("expected a new invite");
+    };
+    assert_eq!(member_id, MEMBER);
     assert_eq!(invite.network().unwrap().coordinator(), COORDINATOR);
     let requests = server.requests();
     assert_eq!(requests.len(), 1);
@@ -139,4 +144,27 @@ fn a_new_member_invite_uses_the_admin_route() {
             "headscaleCoordinator": COORDINATOR
         })
     );
+}
+
+#[test]
+fn a_retry_identifies_the_member_only_for_the_typed_conflict() {
+    for (kind, expected) in [
+        ("urn:subspace:problem:member-invite-exists", Some(MEMBER)),
+        ("about:blank", None),
+    ] {
+        let server =
+            Mock::new(move |_| (409, json!({ "type": kind, "memberId": MEMBER }).to_string()));
+        let result = super::client(&server).issue_member_invite(
+            Uuid::new_v4(),
+            "Example Member",
+            None,
+            None,
+        );
+        match expected {
+            Some(id) => {
+                assert!(matches!(result, Ok(MemberInvite::AlreadyCreated(member)) if member == id))
+            }
+            None => assert!(matches!(result, Err(Error::UnexpectedStatus(409)))),
+        }
+    }
 }

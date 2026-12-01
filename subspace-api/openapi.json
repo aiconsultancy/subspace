@@ -38840,7 +38840,7 @@
             }
           }
         },
-        "description": "An organisation administrator issues a single-use pairing invite for a new person named by displayName (with an optional email and role, member by default), who is created and signs in only with paired devices until they link a provider account, or for an active person named by memberId who has no other way to sign in: no provider account and no device that was never revoked (201). Set requestId to a fresh UUID for a new person and reuse it on retry. A repeat of a committed request returns 409 without creating another person or revealing the earlier invite. The invite begins spair1. and expires after expiresInSeconds, 300 to 86400 (default 3600); the person's earlier pending invites are revoked. It is shown in this answer only, and is revoked with the device that signed the request, if one did. 404 when this API does not pair devices or the member is not a person of the organisation; 409 also covers a deactivated member or a person who signs in and can pair another device from /me/pairing/invites. Unlike redemption's, only two of these problems carry a type: urn:subspace:problem:pairing-unavailable (404) when this API does not pair devices, and urn:subspace:problem:member-signs-in (409) for a person who signs in. The others, including 400 for a malformed body, are about:blank.",
+        "description": "An organisation administrator issues a single-use pairing invite for a new person named by displayName (with an optional email and role, member by default), who is created and signs in only with paired devices until they link a provider account, or for an active person named by memberId who has no other way to sign in: no provider account and no device that was never revoked (201). Set requestId to a fresh UUID for a new person and reuse it on retry. A repeat of a committed request returns urn:subspace:problem:member-invite-exists (409) with the previous memberId, without creating another person or revealing the earlier invite. The invite begins spair1. and expires after expiresInSeconds, 300 to 86400 (default 3600); the person's earlier pending invites are revoked. It is shown in this answer only, and is revoked with the device that signed the request, if one did. urn:subspace:problem:pairing-unavailable (404) when this API does not pair devices; an unknown member of the organisation also returns 404. A deactivated member or a person who already signs in also returns 409, with urn:subspace:problem:member-signs-in for the latter. The other problems, including 400 for a malformed body, are about:blank.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -41866,6 +41866,18 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "memberId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                "format": "uuid"
               },
               {
                 "type": "null"

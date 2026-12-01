@@ -34,6 +34,7 @@ import {
   pairingUnavailable,
   problem,
   problemTypes,
+  typedProblem,
 } from "./problems";
 import { agentCredentials, pairingInvites, users } from "./schema";
 import { dateTime, dateTimeOrNull, Email, Line, Timestamp, Uuid } from "./validation";
@@ -235,7 +236,7 @@ const inviteCoordinator = (policy: InvitePolicy, caller: Caller, requested: stri
 const checkMemberInviteRequest = (tx: Db, caller: Caller, requestId: string) =>
   Effect.gen(function* () {
     const [previous] = yield* tx
-      .select({ id: pairingInvites.id })
+      .select({ memberId: pairingInvites.userId })
       .from(pairingInvites)
       .where(
         and(
@@ -244,9 +245,14 @@ const checkMemberInviteRequest = (tx: Db, caller: Caller, requestId: string) =>
         ),
       );
     if (previous)
-      return yield* Effect.fail(
-        problem(409, "A new member was already created by this invite request."),
-      );
+      return yield* Effect.fail({
+        ...typedProblem(
+          409,
+          problemTypes.memberInviteExists,
+          "This invite request already committed.",
+        ),
+        memberId: previous.memberId,
+      });
   });
 
 /**
@@ -431,7 +437,7 @@ export const inviteGroup = HttpApiGroup.make("invites")
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
-      `An organisation administrator issues a single-use pairing invite for a new person named by displayName (with an optional email and role, member by default), who is created and signs in only with paired devices until they link a provider account, or for an active person named by memberId who has no other way to sign in: no provider account and no device that was never revoked (201). Set requestId to a fresh UUID for a new person and reuse it on retry. A repeat of a committed request returns 409 without creating another person or revealing the earlier invite. ${lifetimes} 404 when this API does not pair devices or the member is not a person of the organisation; 409 also covers a deactivated member or a person who signs in and can pair another device from /me/pairing/invites. Unlike redemption's, only two of these problems carry a type: ${problemTypes.pairingUnavailable} (404) when this API does not pair devices, and ${problemTypes.memberSignsIn} (409) for a person who signs in. The others, including 400 for a malformed body, are about:blank.`,
+      `An organisation administrator issues a single-use pairing invite for a new person named by displayName (with an optional email and role, member by default), who is created and signs in only with paired devices until they link a provider account, or for an active person named by memberId who has no other way to sign in: no provider account and no device that was never revoked (201). Set requestId to a fresh UUID for a new person and reuse it on retry. A repeat of a committed request returns ${problemTypes.memberInviteExists} (409) with the previous memberId, without creating another person or revealing the earlier invite. ${lifetimes} ${problemTypes.pairingUnavailable} (404) when this API does not pair devices; an unknown member of the organisation also returns 404. A deactivated member or a person who already signs in also returns 409, with ${problemTypes.memberSignsIn} for the latter. The other problems, including 400 for a malformed body, are about:blank.`,
     ),
     HttpApiEndpoint.post("issueOwnPairingInvite", "/me/pairing/invites", {
       payload: NewOwnPairingInvite,

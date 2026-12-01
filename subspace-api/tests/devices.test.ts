@@ -177,6 +177,10 @@ describe.skipIf(!testDatabase)("devices, invites, IRC and linked accounts", () =
       );
       expect(first.status).toBe(201);
       expect(repeated.status).toBe(409);
+      expect(repeated.body).toMatchObject({
+        type: problemTypes.memberInviteExists,
+        memberId: first.body.memberId,
+      });
       expect(repeated.body).not.toHaveProperty("invite");
       const users = await database.client.query(
         "SELECT id FROM users WHERE organisation_id = (SELECT organisation_id FROM users WHERE id = $1) AND display_name = $2",
