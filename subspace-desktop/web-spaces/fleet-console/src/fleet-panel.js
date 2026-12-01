@@ -4,7 +4,7 @@
 
 import { normalizeEndpoint } from "./api.js";
 import { cleanName } from "./fleet-store.js";
-import { CORS_HELP, connectionHelp, describeConnection, tokenProblem } from "./connection.js";
+import { CORS_HELP, connectionHelp, describeConnection, initialConnection, tokenProblem } from "./connection.js";
 import { fleetStatus } from "./scene/landscape.js";
 import { esc } from "./html.js";
 
@@ -152,4 +152,27 @@ export function fleetForm({ mode, entry, blocker }) {
     <p class="form-status" id="fleet-status" role="status"></p>
     <div class="actions"><button class="btn" type="button" data-fleet-test>Test connection</button><button class="btn primary" type="submit">${editing ? "Save" : "Add fleet"}</button><button class="btn" type="button" data-fleet-cancel>Cancel</button></div>
   </form>`;
+}
+
+export function landscapeTooltip(hit, fleets) {
+  if (hit.kind === "hub") return `<b>Subspace</b><span>This desktop, reading ${fleets.length} fleets</span>`;
+  const fleet = fleets.find((entry) => entry.id === hit.fleet);
+  if (!fleet) return "";
+  return `<b>${esc(fleet.name)}</b><span>${esc(fleetStatus(fleet).text)}</span><span class="mono">${esc(fleet.entry.endpoint)}</span><em>Click to warp in</em>`;
+}
+
+/** What the toolbar pill and banner say: the active fleet inside a fleet, all fleets on the Fleets tier. */
+export function fleetConnectionDisplay({ sample, reason, fleets, active, connection, now }) {
+  if (sample) return describeConnection({ ...initialConnection(), status: "sample", reason }, {});
+  if (fleets) {
+    const bad = fleets.filter((fleet) => fleetStatus(fleet).bad).length;
+    const live = fleets.length - bad;
+    return { label: bad ? `${live} of ${fleets.length} live` : `Live · ${fleets.length} fleets`, tone: bad === fleets.length ? "red" : bad ? "yellow" : "green", banner: null };
+  }
+  const fleet = active;
+  if (fleet?.connection.reason === "no-token") {
+    const problem = tokenProblem(fleet.entry.problem, fleet.entry.origin);
+    return { label: "No token", tone: "red", banner: { title: `${fleet.name}: ${problem.title.charAt(0).toLowerCase()}${problem.title.slice(1)}`, body: problem.body, retry: Boolean(problem.retry) } };
+  }
+  return describeConnection(connection, { endpoint: active?.entry.endpoint ?? "", now });
 }

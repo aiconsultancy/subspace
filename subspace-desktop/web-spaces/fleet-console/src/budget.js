@@ -4,8 +4,9 @@
 // or cut to keep within it (SUB 20ce0349). Room is made before anything is
 // read or drawn: a reservation frees the least recently used other entries
 // until it fits. Nothing here reads or draws; the owner of
-// each entry says how to free it. Shared by every view that pages content
-// (officer activity, crew diffs), through `createPager` or directly.
+// each entry says how to free it. The console holds one, shared by every
+// view that pages content (officer activity, crew diffs; SUB decision
+// 75c3ed93 §3), each through its own `scope`, by `createPager` or directly.
 //
 // The budget alone decides what may take the total past the limit (SUB
 // decision 1c19f413): the pinned entries (the activity view's inline
@@ -14,6 +15,13 @@
 // make room for another entry; every other reservation fits beside them or
 // is refused. A new request ends the last one's claim: it is freed like any
 // other entry from then on.
+
+/**
+ * What a view holds content in: a budget of its own, or its `scope` of the
+ * console's (the same calls, less `scope`).
+ *
+ * @typedef {Omit<ReturnType<typeof createBudget>, "scope">} ViewBudget
+ */
 
 /**
  * @param {number} limit  bytes the view may hold in all
@@ -49,14 +57,22 @@ export function createBudget(limit) {
     return floor === null || floor + bytes <= limit;
   }
 
-  /** The least recently used entry that may be freed and that `skip` does not name, or null. */
+  /**
+   * An entry's place in the order entries are freed in, lowest first: least
+   * recently used first, except that an entry that yields (a whole read
+   * grown into free room) goes before any other.
+   */
+  const age = (entry) => (entry.yields ? entry.used - Number.MAX_SAFE_INTEGER : entry.used);
+
+  /** The first entry in that order that may be freed and that `skip` does not name, or null. */
   function oldestKey(skip) {
     let oldest = null;
     let oldestUsed = Infinity;
     for (const [key, entry] of entries) {
-      if (!kept(key) && !skip(key) && entry.used < oldestUsed) {
+      const used = age(entry);
+      if (!kept(key) && !skip(key) && used < oldestUsed) {
         oldest = key;
-        oldestUsed = entry.used;
+        oldestUsed = used;
       }
     }
     return oldest;
@@ -87,7 +103,7 @@ export function createBudget(limit) {
     // What stays held beside `key`, and the part of it never freed for `key` (null when `key` is part of that floor).
     let held = total - (entries.get(key)?.bytes ?? 0);
     let fixed = floorFor(key, pinned);
-    const byUse = [...entries.keys()].filter((other) => other !== key && !kept(other)).sort((a, b) => entries.get(a).used - entries.get(b).used);
+    const byUse = [...entries.keys()].filter((other) => other !== key && !kept(other)).sort((a, b) => age(entries.get(a)) - age(entries.get(b)));
     /** Count `bytesMore` more bytes (fewer when negative) under `other`. */
     const add = (other, bytesMore) => {
       held += bytesMore;
@@ -143,7 +159,7 @@ export function createBudget(limit) {
     total -= entry.bytes;
   }
 
-  return {
+  const budget = {
     limit,
     /** Bytes held now. At most `limit`, unless the pinned entries and the latest request (the floor) are larger. */
     get used() {
@@ -174,18 +190,18 @@ export function createBudget(limit) {
      * The keys that holding `bytes` under `key` would free, least recently
      * used first, freeing nothing: so an owner can let go of an entry in its
      * own way before `reserve` would evict it. None when `reserve` would
-     * refuse it, as it then frees nothing (SUB decision cf21d510); `pinned`
-     * as `reserve` takes it. `as` (key -> bytes) asks as if those entries
+     * refuse it or when `makeRoom` is false. `pinned` is as `reserve` takes it. `as` (key -> bytes) asks as if those entries
      * held those bytes instead, each reserved just now in that order: so an
      * owner can plan several changes before making any (SUB decision
      * 8346cf82).
      *
      * @param {string} key
      * @param {number} bytes
-     * @param {{pinned?: boolean, as?: Map<string, number>}} [options]
+     * @param {{pinned?: boolean, makeRoom?: boolean, as?: Map<string, number>}} [options]
      * @returns {string[]}
      */
-    wouldFree(key, bytes, { pinned = false, as = AS_HELD } = {}) {
+    wouldFree(key, bytes, { pinned = false, makeRoom: free = true, as = AS_HELD } = {}) {
+      if (!free) return [];
       const weighed = plan(key, bytes, pinned);
       for (const [other, size] of as) weighed.set(other, size);
       return weighed.freed();
@@ -214,19 +230,22 @@ export function createBudget(limit) {
      * Otherwise nothing is held, nothing is freed, and what `key` held
      * stays. Returns whether it is held. `makeRoom: false` frees nothing:
      * for a caller that fitted `bytes` to the room itself (the panel's
-     * drawn bodies).
+     * drawn bodies, a whole read grown into free room). `yields`: freed
+     * before every other entry whenever room is needed (a whole read that
+     * grew into free room gives it back first, SUB decisions feb0d839 and
+     * 75c3ed93 §3).
      *
      * @param {string} key
      * @param {number} bytes
      * @param {((key: string) => void)|null} evict
-     * @param {{pinned?: boolean, makeRoom?: boolean}} [options]
+     * @param {{pinned?: boolean, makeRoom?: boolean, yields?: boolean}} [options]
      */
-    reserve(key, bytes, evict, { pinned = false, makeRoom: free = true } = {}) {
+    reserve(key, bytes, evict, { pinned = false, makeRoom: free = true, yields = false } = {}) {
       if (!admits(key, bytes, pinned)) return false;
       release(key);
       const freed = free ? makeRoom(bytes, key, pinned) : [];
       clock += 1;
-      entries.set(key, { bytes, used: clock, evict, pinned });
+      entries.set(key, { bytes, used: clock, evict, pinned, yields });
       total += bytes;
       for (const call of freed) call();
       return true;
@@ -278,5 +297,62 @@ export function createBudget(limit) {
       total = 0;
       requested = null;
     },
+    /**
+     * This budget as one view sees it (SUB decision 75c3ed93 §3): the same
+     * limit, room, order and latest request as every other view's, its keys
+     * kept apart under `prefix`. Each view frees the others' least recently
+     * used entries as it frees its own, and never the latest request,
+     * whichever view made it. `wouldFree` names only this view's keys: the
+     * others' entries are refitted or freed by their own views. It and
+     * `reserve` take the same options and admit as the budget does
+     * (SUB decision cf21d510). `clear`
+     * gives up this view's keys only, and its claim to the latest request.
+     *
+     * @param {string} prefix
+     */
+    scope(prefix) {
+      const own = (key) => key.startsWith(prefix);
+      const outer = (key) => prefix + key;
+      const inner = (key) => key.slice(prefix.length);
+      const evictOf = (evict) => (evict ? (key) => evict(inner(key)) : evict);
+      return {
+        limit,
+        get used() {
+          return total;
+        },
+        get requested() {
+          return requested !== null && own(requested) ? inner(requested) : null;
+        },
+        has: (key) => budget.has(outer(key)),
+        bytes: (key) => budget.bytes(outer(key)),
+        request: (key) => budget.request(outer(key)),
+        fits: (key, bytes) => budget.fits(outer(key), bytes),
+        wouldFree(key, bytes, { as, ...options } = {}) {
+          const sized = as && new Map([...as].map(([entry, size]) => [outer(entry), size]));
+          return budget.wouldFree(outer(key), bytes, { ...options, as: sized }).filter(own).map(inner);
+        },
+        plan(key, bytes, options) {
+          const scoped = budget.plan(outer(key), bytes, options);
+          return {
+            set: (entry, size) => scoped.set(outer(entry), size),
+            delete: (entry) => scoped.delete(outer(entry)),
+            has: (entry) => scoped.has(outer(entry)),
+            keys: () => scoped.keys().map(inner),
+            freed: (without = null) => scoped.freed(without === null ? null : outer(without)).filter(own).map(inner),
+          };
+        },
+        reserve: (key, bytes, evict, options) => budget.reserve(outer(key), bytes, evictOf(evict), options),
+        freeOldest: (skip) => budget.freeOldest((key) => own(key) && skip(inner(key))),
+        touch: (key) => budget.touch(outer(key)),
+        shrink: (key, bytes) => budget.shrink(outer(key), bytes),
+        release: (key) => release(outer(key)),
+        releaseWhere: (match) => budget.releaseWhere((key) => own(key) && match(inner(key))),
+        clear() {
+          budget.releaseWhere(own);
+          if (requested !== null && own(requested)) requested = null;
+        },
+      };
+    },
   };
+  return budget;
 }

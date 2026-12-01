@@ -116,6 +116,8 @@ Fleet Console reads Stargate's read-only Fleet API v1 with a bearer token:
 | `GET /api/v1/ships/{id}/crew/{member}` | Full history on drill-in and every 30 seconds while the crew view is visible |
 | `GET /api/v1/agents/{id}/activity` | An officer's recent turns when its Activity view opens, and again whenever the view must catch up |
 | `GET /api/v1/agents/{id}/activity?turn=&item=&page=` | The pages of a large item, read when you ask for it |
+| `GET /api/v1/ships/{id}/crew/{member}/diff?project=&mode=&cursor=` | A crew member's changed files for one project when its diff view opens, page by page |
+| `GET /api/v1/ships/{id}/crew/{member}/diff/file?project=&mode=&path=&page=&at=&side=` | The next page of a long patch, or a page of a binary file's bytes, when you ask for it |
 
 The event stream is read as a streamed `fetch` body, because `EventSource`
 cannot send an `Authorization` header. If it drops, Fleet Console reconnects
@@ -221,7 +223,9 @@ closes it, as does moving to another tier; focus returns to the button.
   reachable. Text longer than 64 KiB or 1,000 lines shows one section at a
   time with First, Previous, Next and Last; a closed turn holds no items,
   and an open one shows 20 at a time with **Earlier items** and **Later
-  items**. Each view has a 64 MiB memory budget. It is a cache budget
+  items**. The console has one 64 MiB memory budget, shared by the
+  Activity and crew diff views; the latest request of either is never
+  freed for the other. It is a cache budget
   only: nothing is hidden or cut to keep within it. The snapshot's own
   content is charged first and is never freed. Items read whole are charged
   twice (the item and the copy drawn from it), plus, after **Show**, what
@@ -306,6 +310,41 @@ closes it, as does moving to another tier; focus returns to the button.
 The officer is identified by its registration ID: `fleet.admiral.id` for the
 rear admiral and `ship.captain.id` for a captain.
 
+## Crew diffs
+
+**View diff** on a project in a crew member's inspector card opens what that
+member has changed in its checkout: **All changes**, **Committed only** or
+**Uncommitted only**. It shows only when the gateway lists the
+`api.crewDiffs` feature as on and the project's Git state was read without
+an error. **Back** or Escape closes it, as does moving to another tier.
+
+- **Nothing is cut.** The whole file list is read before it shows, 200
+  files at a time on screen. A long patch shows one part (a gateway page)
+  at a time with **First part**, **Previous part**, **Next part** and, once
+  the count is known, **Last part**, each part 64 KiB or 1,000 lines on
+  screen at a time; a failed page keeps the part on show and offers **Retry
+  page**. A binary file's **Old bytes** and **New bytes** open a hex and
+  ASCII view read a part (a page of up to 1 MiB) at a time, 4 KiB on
+  screen, moving across parts as you page. Parts count against the
+  console's 64 MiB budget; one freed to make room is read again, at the
+  same snapshot, when shown. Images also offer a preview of up to 10 MiB
+  and 4,096 pixels a side, which takes only free room and gives it back
+  first; one that does not fit says so with its size. Long lines wrap.
+- **Content is text.** Every value is set as text, never parsed as HTML,
+  and control and bidi formatting characters show as `⟨U+XXXX⟩` markers.
+  Diffs stay in memory only, never reach chat, and closing the view drops
+  them.
+- **One snapshot.** Every page is read at the snapshot's fingerprint. When
+  the checkout moves on (the `ship` event's fingerprint changes, or the
+  gateway answers 409), the view says "Changed since loaded · Refresh" and
+  stops reading; a snapshot the gateway saw change while reading says
+  "Changed while loading · Refresh". Refresh, a mode change and closing the
+  view cancel what is still being read, including a read waiting to retry
+  while the gateway is busy.
+- **Messages.** "Diff not available" on a 404, as from a gateway older than
+  crew diffs or a member with no checkout; "No changes." for an empty
+  snapshot.
+
 ## Sample mode
 
 With no Subspace bridge (a plain browser), no address, or missing
@@ -318,7 +357,10 @@ invented turns: a long, paged test log, a failed tool call whose output
 holds markup, a terminal escape and a bidi override, and a running turn that
 streams its tool progress and reply, then ends and starts another. Officers
 on a backend other than OpenCode, such as the sample rear admiral, show the
-not-collected message.
+not-collected message. Each sample crew project's **View diff** shows an
+invented checkout: a patch in three pages, a rename, an untracked note with
+a bidi override and a long line, a PNG, a binary larger than one page with
+an empty old side, a submodule and a symbolic link.
 
 To look at it in a browser, serve this folder and open
 `http://127.0.0.1:8765/`:
@@ -366,8 +408,10 @@ connections and poll timing, the Fleets layout, navigation and breadcrumb
 through L0, officer activity (decoding, page joins, the snapshot and event
 join, refetches, join order, the one stream's `agent` parameters, paged
 and part reads within a bounded budget, bounded rendering that never parses
-HTML and marks hidden characters), the pager, and the
-package rules.
+HTML and marks hidden characters), the pager, crew diffs (the feature gate,
+status codes, cursor, patch and binary parts, the shared budget, the image
+preview's room, the fingerprint banner,
+cancellation and source changes), and the package rules.
 
 | Path | Purpose |
 | --- | --- |
@@ -375,7 +419,8 @@ package rules.
 | `src/main.js` | Page wiring: mode, frame loop, navigation, inspector, bridge effects |
 | `src/api.js`, `src/live.js`, `src/sse.js`, `src/connection.js` | Fleet API client, event stream, SSE parser, connection states |
 | `src/activity.js`, `src/activity-view.js`, `src/activity-controller.js` | Officer activity: snapshot and event join, paged items; the Activity view; its lifecycle in the inspector |
-| `src/pager.js`, `src/budget.js` | Reading and showing a part at a time, fenced by revision; a view's byte budget, least recently opened first |
+| `src/pager.js`, `src/budget.js` | Reading and showing a part at a time, fenced by revision; the console's byte budget, least recently opened first, shared by views through scopes |
+| `src/diff.js`, `src/diff-parts.js`, `src/diff-view.js`, `src/diff-controller.js`, `src/sample-diff.js` | Crew diffs: paged list, patch and binary parts; their part sources and patch lines; the diff view; its lifecycle in the inspector; the sample checkout |
 | `src/contract.js`, `src/reducer.js`, `src/model.js` | Payload checks, state reducer, derived views |
 | `src/sample.js`, `src/sample-source.js` | Sample fleets and their simulation |
 | `src/fleet-sources.js`, `src/fleet-store.js`, `src/fleet-manager.js` | Fleet sources and their merge, the page's fleet list, one connection per fleet |
