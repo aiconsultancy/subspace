@@ -23,7 +23,9 @@ impl Render for Irc {
         self.text_edge = workspace::text_edge(&Tokens::current(cx));
         let configured = configured(self, cx);
         let centre = pane(self, configured, window, cx);
-        let mut frame = workspace::Workspace::new("irc-workspace").pane(centre);
+        let mut frame = workspace::Workspace::new("irc-workspace")
+            .side_navigator()
+            .pane(centre);
         // Before there is a network the status bar has no switch to bring
         // the navigator back with, and the navigator's title names the Space.
         if self.dock.buffers_open() || !configured {
@@ -118,7 +120,7 @@ fn navigator(
     window: &mut Window,
     cx: &mut Context<Irc>,
 ) -> workspace::Navigator {
-    let navigator = workspace::Navigator::new(Irc::TITLE);
+    let navigator = workspace::Navigator::new(Irc::TITLE).side_only();
     if !configured {
         return navigator;
     }
@@ -129,8 +131,8 @@ fn navigator(
         .w_full()
         .bg(tokens.sidebar);
     navigator
-        .action(toolbar::navigator_join(board, cx))
-        .child(comms::nav(board, cx))
+        .overflow_action(toolbar::navigator_join_overflow(board, cx))
+        .row(comms::nav(board, cx))
         .child(buffers)
 }
 

@@ -29,6 +29,8 @@ pub(crate) enum StreamEnd {
     Protocol,
     /// Stargate closed the stream, as it does when its roster changes.
     Closed,
+    /// The watched officers changed: open it again with the new query.
+    Retarget,
 }
 
 pub(crate) fn http_client() -> Result<reqwest::Client, StreamEnd> {
@@ -52,16 +54,25 @@ pub(crate) fn http_client() -> Result<reqwest::Client, StreamEnd> {
     builder.build().map_err(|_| StreamEnd::Network)
 }
 
+/// Opens the stream, subscribed to the `agent-activity` events of each of
+/// `agents` (at most eight).
 pub(crate) async fn connect(
     http: &reqwest::Client,
     client: &FleetClient,
+    agents: &[String],
 ) -> Result<EventStream, StreamEnd> {
-    let url = client
+    let mut url = client
         .address()
         .url(&["events"])
         .map_err(StreamEnd::Refused)?;
     if !crate::operator_network::fleet_url_allowed(&url) {
         return Err(StreamEnd::Network);
+    }
+    if !agents.is_empty() {
+        let mut query = url.query_pairs_mut();
+        for agent in agents {
+            query.append_pair("agent", agent);
+        }
     }
     let mut request = http.get(url).header(ACCEPT, MEDIA_TYPE);
     if let Some(token) = client.token() {

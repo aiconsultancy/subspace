@@ -55,7 +55,9 @@ Select **Documents** in a project to read its linked Markdown documents. Use
 
 Use **New milestone** to add a milestone. Each milestone offers editing, moving and deleting. **Mark as done** completes it manually. **Reopen** is available for a manually completed milestone whose issues do not still complete it.
 
-Use **Edit project** in Overview to change the name, description, status, priority, start date or target date. The API checks your permission and the version you opened.
+Use **Edit project** in Overview to change the project's details. With the Subspace API, the same editor opens in **Settings → Projects**. Use **Approvals** to add model review requirements and turn on human approval for individual document types. An agent's new revision goes to Decisions automatically. A person reviews that exact revision before the issue starts or is marked ready for agents. The Design switch applies to frontend issues and requires screenshot evidence.
+
+Use **Issue workflow** on an existing project to edit statuses, estimates and cycles. Each workflow section has its own save action.
 
 ## Keyboard shortcuts
 
@@ -65,7 +67,7 @@ Use the app's Reload command to refresh Projects and Escape to dismiss an editor
 
 Projects is available in builds with an API backend.
 
-Open **Settings → Projects → Document types** to see the organisation's
+With the Subspace API, open **Settings → Projects** to create, edit, archive or restore a project. Use **Document types** to see the organisation's
 catalogue. Administrators can add, rename, retire and restore types. Retired
 types stay visible on documents already using them.
 
@@ -75,4 +77,4 @@ If a project or milestone changed while you were editing, keep a copy of your dr
 
 ## Limits
 
-Project updates, leads and initiative assignments are read-only here. Archived projects and their milestones are read-only.
+Project updates and archived projects' milestones are read-only here.

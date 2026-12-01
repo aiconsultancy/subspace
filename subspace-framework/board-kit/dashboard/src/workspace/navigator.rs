@@ -8,25 +8,36 @@
 //! chooses one, as a click does. A click chooses a row without taking the
 //! keyboard focus, so the list keys still move the Space's own list after it.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled, TestSupportExt as _, Window, div,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled,
+    TestSupportExt as _, Window,
 };
 use subspace_lucide::SvgIcon;
 
 use super::navigator_header::{self, Head};
+use crate::overflow_toolbar::OverflowUnit;
+
 use super::row_parts::{
     ClickHandler, MenuBuilder, count_mark, fill, row_focus, with_handlers, with_menu,
 };
-use super::{header, row_order, text_edge};
+use super::{row_order, text_edge};
 use crate::row_menu::GroupedMenu;
 use crate::tokens::Tokens;
 use crate::truncated;
+
+mod footer;
+mod overflow;
+mod row_render;
+mod sections;
+mod top;
+use row_render::leading_mark;
+pub use sections::nav_section;
 
 /// The leading dock: a header naming the Space, a scrolling body of sections
 /// and rows, and an optional footer. Add the body with `child` or `children`.
@@ -35,13 +46,22 @@ pub struct Navigator {
     title: SharedString,
     badge: Option<SharedString>,
     actions: Vec<AnyElement>,
-    children: Vec<AnyElement>,
+    children: Vec<NavigatorChild>,
+    overflow_actions: Vec<OverflowUnit>,
     footer: Option<AnyElement>,
+    side_only: bool,
     /// The Component gallery's preview of the title setting
     /// (`navigator_title::preview`).
     pub(super) title_preview: Option<bool>,
 }
 
+enum NavigatorChild {
+    Element(AnyElement),
+    Section(SharedString),
+    Row(NavRow),
+}
+
+// qual:allow(dry, boilerplate) reason: "Navigator keeps a fluent API consistent with other shared components; its element ownership is not a derive-builder concern."
 impl Navigator {
     /// `title` is the Space's name.
     pub fn new(title: impl Into<SharedString>) -> Self {
@@ -50,7 +70,9 @@ impl Navigator {
             badge: None,
             actions: Vec::new(),
             children: Vec::new(),
+            overflow_actions: Vec::new(),
             footer: None,
+            side_only: false,
             title_preview: None,
         }
     }
@@ -67,16 +89,51 @@ impl Navigator {
         self
     }
 
+    /// A trailing command that moves into the top navigator's native menu
+    /// when the strip is too narrow. On the side navigator it remains in the
+    /// header beside the other actions.
+    pub fn overflow_action(mut self, action: OverflowUnit) -> Self {
+        self.overflow_actions.push(action);
+        self
+    }
+
+    /// A section caption and the destinations that follow it.
+    pub fn section(mut self, label: impl Into<SharedString>) -> Self {
+        self.children.push(NavigatorChild::Section(label.into()));
+        self
+    }
+
+    /// Adds semantic destinations, retaining their labels, selection and
+    /// activation for the top navigator's native overflow menu.
+    pub fn rows(mut self, rows: impl IntoIterator<Item = NavRow>) -> Self {
+        self.children
+            .extend(rows.into_iter().map(NavigatorChild::Row));
+        self
+    }
+
+    /// Adds one semantic destination.
+    pub fn row(mut self, row: NavRow) -> Self {
+        self.children.push(NavigatorChild::Row(row));
+        self
+    }
+
     /// A line pinned under the body, such as the signed-in account.
     pub fn footer(mut self, footer: impl IntoElement) -> Self {
         self.footer = Some(footer.into_any_element());
+        self
+    }
+
+    /// Keeps this navigator's contents in the side-dock layout.
+    pub fn side_only(mut self) -> Self {
+        self.side_only = true;
         self
     }
 }
 
 impl ParentElement for Navigator {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.children.extend(elements);
+        self.children
+            .extend(elements.into_iter().map(NavigatorChild::Element));
     }
 }
 
@@ -85,6 +142,15 @@ impl RenderOnce for Navigator {
         // The rows draw after this, each taking its place in this navigator's
         // own row order.
         row_order::begin(window, cx);
+        if super::navigator_position::top(cx) && !self.side_only {
+            return top::strip(self, window, cx).into_any_element();
+        }
+        self.side(window, cx)
+    }
+}
+
+impl Navigator {
+    fn side(self, window: &mut Window, cx: &mut App) -> gpui_kit::AnyElement {
         let tokens = Tokens::current(cx);
         let tree_label = self.title.clone();
         // Settings › Layout can hide the title.
@@ -95,7 +161,15 @@ impl RenderOnce for Navigator {
             Head {
                 title: self.title,
                 badge: self.badge,
-                actions: self.actions,
+                actions: self
+                    .actions
+                    .into_iter()
+                    .chain(
+                        self.overflow_actions
+                            .into_iter()
+                            .map(|unit| (unit.inline)(window, cx)),
+                    )
+                    .collect(),
                 show_title,
             },
             window,
@@ -120,46 +194,24 @@ impl RenderOnce for Navigator {
                     .min_h_0()
                     .overflow_y_scroll()
                     .py_1()
-                    .children(self.children),
+                    .children(self.children.into_iter().map(|child| side_child(child, cx))),
             )
-            .children(self.footer.map(|footer| foot(footer, &tokens)))
+            .children(self.footer.map(|footer| footer::foot(footer, &tokens)))
+            .into_any_element()
     }
 }
 
-fn foot(footer: AnyElement, tokens: &Tokens) -> Stateful<Div> {
-    h_flex()
-        .id("workspace-navigator-footer")
-        .w_full()
-        .min_w_0()
-        .flex_shrink_0()
-        .gap_2()
-        .px(text_edge(tokens))
-        .py_2()
-        .border_t_1()
-        .border_color(tokens.sidebar_line)
-        .text_size(tokens.secondary_size())
-        .text_color(tokens.muted)
-        .child(footer)
-}
-
-/// A section label above a run of navigator rows, such as "Views". It shows
-/// in capitals; its accessible name and id keep the text as written.
-pub fn nav_section(label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
-    let tokens = Tokens::current(cx);
-    let label = label.into();
-    div()
-        .id(SharedString::from(format!("nav-section:{label}")))
-        .role(Role::Heading)
-        .aria_label(label.clone())
-        .w_full()
-        .flex_shrink_0()
-        .px(text_edge(&tokens))
-        .pt_3()
-        .pb_1()
-        .text_size(tokens.caption_size())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(tokens.muted)
-        .child(header::capitals(&label))
+fn side_child(child: NavigatorChild, cx: &App) -> AnyElement {
+    match child {
+        NavigatorChild::Element(element) => element,
+        NavigatorChild::Section(label) => sections::nav_section_at(label, false, cx)
+            .test_support()
+            .into_any_element(),
+        NavigatorChild::Row(mut row) => {
+            row.side_only = true;
+            row.into_any_element()
+        }
+    }
 }
 
 /// One navigator destination: a glyph, a label, and a count or a mark at the
@@ -173,11 +225,13 @@ pub struct NavRow {
     count: Option<SharedString>,
     trailing: Option<AnyElement>,
     selected: bool,
+    focus_stop: Option<Rc<Cell<bool>>>,
     quiet: bool,
     strong: bool,
     indent: u8,
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
+    side_only: bool,
 }
 
 // qual:allow(dry, boilerplate) reason: "A controlled row's facts are independent options; a builder keeps call sites readable."
@@ -192,11 +246,13 @@ impl NavRow {
             count: None,
             trailing: None,
             selected: false,
+            focus_stop: None,
             quiet: false,
             strong: false,
             indent: 0,
             on_click: None,
             menu: None,
+            side_only: false,
         }
     }
 
@@ -274,6 +330,9 @@ impl RenderOnce for NavRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = Tokens::current(cx);
         let (focus, rows) = row_focus(&self.key, self.on_click.is_some(), window, cx);
+        if super::navigator_position::top(cx) && !self.side_only {
+            return self.lozenge(focus, rows, window, cx).into_any_element();
+        }
         let ring = focus.is_focused(window) && window.last_input_was_keyboard();
         let group = SharedString::from(format!("nav-row:{}", self.key));
         let title_id = SharedString::from(format!("nav-row-title:{}", self.key));
@@ -309,36 +368,6 @@ impl RenderOnce for NavRow {
         let row = with_handlers(row, focus, rows, self.on_click.clone());
         // The selected row is already the one its menu acts on.
         let select = self.on_click.filter(|_| !self.selected);
-        with_menu(row, self.menu, select)
+        with_menu(row, self.menu, select).into_any_element()
     }
-}
-
-impl NavRow {
-    /// Strong for the selected row or a parent row, muted for a quiet one.
-    fn text_colour(&self, tokens: &Tokens) -> Hsla {
-        if self.selected || self.strong {
-            tokens.fg_strong
-        } else if self.quiet {
-            tokens.muted
-        } else {
-            tokens.fg
-        }
-    }
-}
-
-/// The element before the label: the row's own, or its glyph, muted.
-fn leading_mark(
-    leading: Option<AnyElement>,
-    icon: Option<SvgIcon>,
-    tokens: &Tokens,
-) -> Option<AnyElement> {
-    leading.or_else(|| {
-        icon.map(|icon| {
-            Icon::from(icon)
-                .xsmall()
-                .flex_shrink_0()
-                .text_color(tokens.muted)
-                .into_any_element()
-        })
-    })
 }

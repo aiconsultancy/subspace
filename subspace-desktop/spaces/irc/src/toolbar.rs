@@ -7,13 +7,12 @@
 //! the members.
 
 use gpui_kit::component::{Disableable as _, menu::PopupMenuItem};
-use gpui_kit::{App, Context, Entity, IntoElement as _, Window};
+use gpui_kit::{App, ClickEvent, Context, Entity, IntoElement as _, Window};
 use subspace_client_irc::{BufferKey, Command, ConnectionStatus, NetworkId};
 use subspace_framework::dashboard::Dashboard as _;
 use subspace_framework::dashboard::action::{Intent, action_button, icon_button};
 use subspace_framework::dashboard::anchored;
 use subspace_framework::dashboard::find_in_page;
-use subspace_framework::dashboard::icon_button::IconButton;
 use subspace_framework::dashboard::overflow_toolbar::{OverflowToolbar, OverflowUnit, PopupEntry};
 use subspace_framework::dashboard::panel::IconName;
 
@@ -182,9 +181,7 @@ fn join(board: &Irc, unavailable: Option<&'static str>) -> Control {
     }
 }
 
-/// The navigator header's Join: the same dialog behind a glyph, unavailable
-/// for the same reasons as **Join…**.
-pub(crate) fn navigator_join(board: &Irc, cx: &mut Context<Irc>) -> IconButton {
+pub(crate) fn navigator_join_overflow(board: &Irc, cx: &mut Context<Irc>) -> OverflowUnit {
     const LABEL: &str = "Join a channel";
     let network = board.selected_network();
     let unavailable = board.hub.as_ref().and_then(|hub| {
@@ -192,10 +189,31 @@ pub(crate) fn navigator_join(board: &Irc, cx: &mut Context<Irc>) -> IconButton {
         let known = network.as_ref().and_then(|id| state.network(id));
         join_unavailable(known.map(|known| &known.status))
     });
-    icon_button("irc-navigator-join", Intent::Quiet, IconName::Plus, LABEL)
-        .disabled(unavailable.is_some())
-        .tooltip(unavailable.unwrap_or(LABEL))
-        .on_click(cx.listener(|board, _, window, cx| join::open(board, window, cx)))
+    let on_click = std::rc::Rc::new(
+        cx.listener(|board, _: &ClickEvent, window, cx| join::open(board, window, cx)),
+    );
+    let disabled = unavailable.is_some();
+    let tooltip = unavailable.unwrap_or(LABEL);
+    let inline_click = on_click.clone();
+    let menu_click = on_click;
+    OverflowUnit::inline(
+        "irc-navigator-join",
+        OverflowUnit::UNMEASURED_WIDTH,
+        move |_, _| {
+            let on_click = inline_click.clone();
+            icon_button("irc-navigator-join", Intent::Quiet, IconName::Plus, LABEL)
+                .disabled(disabled)
+                .tooltip(tooltip)
+                .on_click(move |event, window, cx| on_click(event, window, cx))
+        },
+        vec![PopupEntry::new(move || {
+            let on_click = menu_click.clone();
+            PopupMenuItem::new(LABEL)
+                .icon(IconName::Plus)
+                .disabled(disabled)
+                .on_click(move |event, window, cx| on_click(event, window, cx))
+        })],
+    )
 }
 
 /// The More menu: the network's commands, Connect or Disconnect and

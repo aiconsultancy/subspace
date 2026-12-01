@@ -12,7 +12,8 @@ pub(crate) mod view;
 #[cfg(test)]
 mod tests;
 
-use gpui_kit::{App, FocusHandle, KeyBinding, Task, actions};
+use gpui_kit::component::input::TextareaState;
+use gpui_kit::{App, Entity, FocusHandle, KeyBinding, Task, actions};
 use subspace_api_client::Backend;
 use subspace_api_client::decision_writes::DecisionReview;
 use subspace_api_client::model::DecisionDetail;
@@ -60,6 +61,7 @@ enum Phase {
 
 pub(crate) struct Editor {
     mode: Mode,
+    revision_notes: Option<Entity<TextareaState>>,
     phase: Phase,
     lease: Lease,
     focus: FocusHandle,
@@ -83,9 +85,18 @@ impl Editor {
         let (draft, target) = match &self.mode {
             Mode::Draft { draft, target } => (draft, target),
             Mode::Review { target, review, .. } => {
+                let review = match &self.revision_notes {
+                    Some(input) => {
+                        let value = input.read(cx).value();
+                        let notes = DecisionReview::valid_revision_notes(&value)
+                            .ok_or(Problem::RevisionNotes)?;
+                        DecisionReview::RequestChanges(notes.to_owned())
+                    }
+                    None => review.clone(),
+                };
                 return Ok(Job::Review {
                     target: target.clone(),
-                    review: review.clone(),
+                    review,
                 });
             }
         };

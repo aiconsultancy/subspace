@@ -5,14 +5,18 @@ mod projection;
 mod runtime_tests;
 mod view;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::action::Intent;
 use crate::anchored::Anchor;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::{
+    Disableable as _,
+    menu::{PopupMenu, PopupMenuItem},
+};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, IntoElement,
-    MouseDownEvent, Pixels, SharedString, WeakEntity, Window,
+    MouseDownEvent, Pixels, SharedString, WeakEntity, Window, px,
 };
 use subspace_lucide::IconName;
 
@@ -68,7 +72,19 @@ pub struct OverflowUnit {
     pub key: SharedString,
     pub measured_width: f32,
     pub inline: InlineBuilder,
+    /// Optional layout-only presentation. It must not register focus or
+    /// perform other render-time effects.
+    pub measure: Option<InlineBuilder>,
     pub popup_entries: Vec<PopupEntry>,
+    pub(crate) roving_focus: Option<RovingFocus>,
+}
+
+#[derive(Clone)]
+pub(crate) struct RovingFocus {
+    pub(crate) focus: Option<FocusHandle>,
+    pub(crate) focus_builder: Rc<dyn Fn(&mut Window, &mut App) -> FocusHandle>,
+    pub(crate) selected: bool,
+    pub(crate) tab_stop: Rc<Cell<bool>>,
 }
 
 impl OverflowUnit {
@@ -86,7 +102,9 @@ impl OverflowUnit {
             key: key.into(),
             measured_width,
             inline,
+            measure: None,
             popup_entries,
+            roving_focus: None,
         }
     }
 
@@ -108,6 +126,30 @@ impl OverflowUnit {
         )
     }
 
+    /// Supplies a side-effect-free presentation for measuring this unit.
+    pub fn with_measure(
+        mut self,
+        measure: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.measure = Some(Rc::new(measure));
+        self
+    }
+
+    pub(crate) fn with_roving_focus(
+        mut self,
+        focus_builder: impl Fn(&mut Window, &mut App) -> FocusHandle + 'static,
+        selected: bool,
+        tab_stop: Rc<Cell<bool>>,
+    ) -> Self {
+        self.roving_focus = Some(RovingFocus {
+            focus: None,
+            focus_builder: Rc::new(focus_builder),
+            selected,
+            tab_stop,
+        });
+        self
+    }
+
     /// A quiet glyph button named `id` and labelled `label` while it fits,
     /// else a menu entry with the same glyph and label. Both run `on_click`.
     pub fn icon_button(
@@ -116,12 +158,25 @@ impl OverflowUnit {
         label: &'static str,
         on_click: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
+        Self::icon_button_with_disabled(id, icon, label, false, on_click)
+    }
+
+    /// As [`Self::icon_button`], with the same disabled state inline and in
+    /// the native menu.
+    pub fn icon_button_with_disabled(
+        id: &'static str,
+        icon: IconName,
+        label: &'static str,
+        disabled: bool,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
         let on_click: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(on_click);
         let menu_click = on_click.clone();
         let entry = PopupEntry::new(move || {
             let run = menu_click.clone();
             PopupMenuItem::new(label)
                 .icon(icon)
+                .disabled(disabled)
                 .on_click(move |_, window, cx| run(window, cx))
         });
         Self::inline(
@@ -130,6 +185,7 @@ impl OverflowUnit {
             move |_, _| {
                 let run = on_click.clone();
                 crate::action::icon_button(id, Intent::Quiet, icon, label)
+                    .disabled(disabled)
                     .on_click(move |_, window, cx| run(window, cx))
             },
             vec![entry],
@@ -265,6 +321,11 @@ impl OverflowToolbar {
     /// first render this uses the supplied width estimates.
     pub fn content_width(&self) -> f32 {
         self.widths.iter().sum::<f32>() + self.gap * self.widths.len().saturating_sub(1) as f32
+    }
+
+    /// The minimum row width that can hold its overflow trigger and preceding gap.
+    pub(crate) fn trigger_min_width(&self) -> Pixels {
+        px(self.chevron_width + self.gap)
     }
 
     /// Replace the semantic units when their source state changes. Existing keyed

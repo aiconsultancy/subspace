@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 import { problem } from "./problems";
-import { Line } from "./validation";
+import { Line, Paragraph, Uuid } from "./validation";
 
 const OptionId = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,39}$/u));
 const DecisionOption = Schema.Struct({
@@ -9,10 +9,39 @@ const DecisionOption = Schema.Struct({
   description: Schema.optional(Line(400)),
 });
 
+export const approveDesign = "approve-design";
+export const approveDocument = "approve-document";
+export const requestDesignChanges = "request-changes";
+export const DesignApproval = Schema.Struct({
+  issueId: Uuid,
+  documentId: Uuid,
+  documentRevision: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 })),
+  documentReference: Schema.optional(Line(50)),
+  revisionNotes: Schema.optional(Paragraph(2000)),
+});
+
 export const DecisionChoices = Schema.Struct({
   options: Schema.Array(DecisionOption).check(Schema.isMinLength(2), Schema.isMaxLength(10)),
   recommendedOptionId: OptionId,
+  designApproval: Schema.optional(DesignApproval),
+  documentApproval: Schema.optional(DesignApproval),
 });
+
+export function approvalTarget(choices: typeof DecisionChoices.Type | null | undefined) {
+  if (choices?.designApproval)
+    return {
+      field: "designApproval" as const,
+      target: choices.designApproval,
+      approve: approveDesign,
+    };
+  if (choices?.documentApproval)
+    return {
+      field: "documentApproval" as const,
+      target: choices.documentApproval,
+      approve: approveDocument,
+    };
+  return undefined;
+}
 
 export const ChatAnswerSource = Schema.Struct({
   kind: Schema.Literals(["ircMessage", "slackMessage"]),
@@ -22,6 +51,7 @@ export const ChatAnswerSource = Schema.Struct({
 export const ChoiceResolutionFields = {
   selectedOptionId: Schema.optional(OptionId),
   chatAnswerSource: Schema.optional(ChatAnswerSource),
+  revisionNotes: Schema.optional(Paragraph(2000)),
 };
 
 export function validateChoices(choices: typeof DecisionChoices.Type) {
@@ -29,6 +59,13 @@ export function validateChoices(choices: typeof DecisionChoices.Type) {
   if (ids.size !== choices.options.length || !ids.has(choices.recommendedOptionId))
     return Effect.fail(
       problem(400, "Give each option a unique ID and recommend one of those options."),
+    );
+  const approval = approvalTarget(choices);
+  if (choices.designApproval && choices.documentApproval)
+    return Effect.fail(problem(400, "A decision can approve one document revision."));
+  if (approval && (ids.size !== 2 || !ids.has(approval.approve) || !ids.has(requestDesignChanges)))
+    return Effect.fail(
+      problem(400, "A document approval needs Approve and Request changes choices."),
     );
   return Effect.void;
 }
@@ -38,6 +75,7 @@ type Resolution = {
   version?: number | undefined;
   selectedOptionId?: string | undefined;
   chatAnswerSource?: typeof ChatAnswerSource.Type | undefined;
+  revisionNotes?: string | undefined;
 };
 
 type Proposal = {
@@ -50,9 +88,9 @@ type Proposal = {
 export function resolveChoice(proposal: Proposal, answer: Resolution, isAgent: boolean, now: Date) {
   return Effect.gen(function* () {
     const { choices, chatExpiresAt, version } = proposal;
-    const { status, selectedOptionId, chatAnswerSource } = answer;
+    const { status, selectedOptionId, chatAnswerSource, revisionNotes } = answer;
     if (!choices) {
-      if (selectedOptionId || chatAnswerSource)
+      if (selectedOptionId || chatAnswerSource || revisionNotes !== undefined)
         return yield* Effect.fail(problem(400, "This decision does not have selectable options."));
       return {};
     }
@@ -63,6 +101,24 @@ export function resolveChoice(proposal: Proposal, answer: Resolution, isAgent: b
       );
     if (chatAnswerSource && (!chatExpiresAt || chatExpiresAt <= now))
       return yield* Effect.fail(problem(409, "Answer this question in Decisions.", version));
+    const approval = approvalTarget(choices);
+    if (approval) {
+      if (status === "rejected" && selectedOptionId === requestDesignChanges) {
+        const notes = revisionNotes?.trim();
+        if (!notes) return yield* Effect.fail(problem(400, "Describe the requested changes."));
+        return {
+          selectedOptionId,
+          chatAnswerSource: null,
+          choices: { ...choices, [approval.field]: { ...approval.target, revisionNotes: notes } },
+        };
+      }
+      if (status !== "accepted" || selectedOptionId !== approval.approve)
+        return yield* Effect.fail(problem(400, "Approve the document or request changes."));
+    }
+    if (revisionNotes !== undefined)
+      return yield* Effect.fail(
+        problem(400, "Revision notes belong to an approval changes request."),
+      );
     if (status === "rejected" && selectedOptionId)
       return yield* Effect.fail(problem(400, "Reject the proposal without selecting an option."));
     if (status === "accepted" && !selectedOptionId)

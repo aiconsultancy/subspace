@@ -192,8 +192,13 @@ reaches them.
 
 Open **Settings › Headscale** on a paired device. You can see and revoke
 your own devices and invite another one. Fleet administrators can also
-issue recovery invites for existing members who have lost access. To invite
-someone new, use the administrator's [pairing invite endpoint](../subspace-api/README.md#invites).
+issue recovery invites for existing members who have lost access. Choose
+**Invite new member** when the server offers it, enter their display name
+and optional email, and save the invite file. The recipient joins as a
+member. If a request times out, retry from the same form. If the member
+was already added, choose them from the member list to issue a recovery
+invite. Administrators can also use the
+[pairing invite endpoint](../subspace-api/README.md#invites).
 
 To let Desktop issue a single enrolment file for a new device, enable
 managed Headscale on the Subspace API. Configure the following on the API
@@ -325,8 +330,16 @@ sudo ./install.sh cliproxy-management \
 ```
 
 Include `gateway.conf` inside that fleet's HTTPS server block, replacing
-any existing management API location that overlaps it. Keep the host
-private. Test the configuration with `nginx -t` before reloading.
+any existing management API location that overlaps it. Keep the include
+root-owned with mode 0600. If the output directory was created with a
+restrictive umask, grant the Nginx worker group search permission on
+that directory so it can serve `bootstrap.js`. Set `proxy_ssl_verify_depth`
+in the server block to match the API's trusted certificate chain if it
+has more than one intermediate.
+
+Keep the host private. Run `nginx -t` before reloading and check that
+`/subspace-management/bootstrap.js` returns HTTP 200. An unauthenticated
+request to `/paired-management.html` redirects to sign-in.
 
 In the Desktop network profile for this fleet, set `cli_proxy_api` to
 `https://proxy.fleet.example.com/paired-management.html` and set

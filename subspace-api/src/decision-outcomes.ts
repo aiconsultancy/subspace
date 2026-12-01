@@ -13,6 +13,9 @@ export const DecisionOutcome = Schema.Struct({
   recordedByUserId: Uuid,
   status: Schema.Literals(["accepted", "rejected"]),
   createdAt: Timestamp,
+  designDocument: Schema.optional(Schema.String),
+  designRevision: Schema.optional(Schema.Int),
+  revisionNotes: Schema.optional(Schema.String),
 });
 
 function canDispatch(member: Member, fleetId: string) {
@@ -44,6 +47,7 @@ export function listDecisionOutcomes(
       .select({
         id: decisionOutcomes.decisionId,
         identifier: decisions.identifier,
+        choices: decisions.choices,
         recordedByUserId: decisionOutcomes.recordedById,
         status: decisionOutcomes.status,
         createdAt: decisionOutcomes.createdAt,
@@ -82,13 +86,21 @@ export function listDecisionOutcomes(
     const selected = rows.slice(0, limit);
     const last = selected.at(-1);
     return {
-      items: selected.map((row) => ({
-        id: row.id,
-        identifier: row.identifier,
-        recordedByUserId: row.recordedByUserId,
-        status: row.status,
-        createdAt: dateTime(row.createdAt),
-      })),
+      items: selected.map((row) => {
+        const design = row.choices?.designApproval;
+        return {
+          id: row.id,
+          identifier: row.identifier,
+          recordedByUserId: row.recordedByUserId,
+          status: row.status,
+          createdAt: dateTime(row.createdAt),
+          ...(design && {
+            designDocument: design.documentReference,
+            designRevision: design.documentRevision,
+            revisionNotes: design.revisionNotes,
+          }),
+        };
+      }),
       nextCursor: last && rows.length > limit ? encodeCursor(last.cursorTime, last.id) : null,
     };
   });

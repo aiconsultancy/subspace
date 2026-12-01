@@ -174,7 +174,7 @@ impl FleetClient {
         self.get_json(&url, limit, limit_error)
     }
 
-    fn get_json<T: DeserializeOwned>(
+    pub(crate) fn get_json<T: DeserializeOwned>(
         &self,
         url: &url::Url,
         limit: u64,

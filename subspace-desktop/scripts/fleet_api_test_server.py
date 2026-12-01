@@ -538,6 +538,7 @@ def castor(c):
 def gateway_features():
     return [feature('dashboard', 'Dashboard', True), feature('dashboard.groupAccess', 'Shared dashboard socket', False),
             feature('api', 'Fleet API', True), feature('api.crewDiffs', 'Crew diffs', True, True),
+            feature('api.agentActivity', 'Officer activity', True, True),
             feature('cronjobs', 'File-backed cron', True),
             feature('waiting', 'Turn waiting notices', True, True), feature('transcription', 'Transcription', False),
             feature('notifications.updateNotice', 'Update notices', True),
@@ -550,12 +551,60 @@ def gateway_features():
             feature('maintenance.stargate.requireTreeCheck', 'Release archive tree check', True, True)]
 
 
+def officer_activity(agent, backend, started, query):
+    """A stable running turn and a tool log too large for one item page."""
+    def item(identifier, seq, kind, status, **fields):
+        return dict(id=identifier, seq=seq, kind=kind, status=status,
+                    startedAt=started + seq * 1000, updatedAt=started + seq * 1000, **fields)
+
+    turn_id = 'turn-chart-preview'
+    large = item('i4', 4, 'tool', 'completed', callId='call-check', name='run_checks',
+                 input={'suite': 'navigation'}, executed=True,
+                 content=[{'type': 'text', 'text': 'Navigation check passed.\n' * 2800}])
+    raw = json.dumps(large, separators=(',', ':'), ensure_ascii=True)
+    page_size = 64 * 1024
+    pages = (len(raw) + page_size - 1) // page_size
+    if not set(query) <= {'turn', 'item', 'page'} or any(len(values) != 1 for values in query.values()):
+        return 400, dict(error='Invalid activity query.')
+    if query.get('turn', [turn_id])[0] != turn_id:
+        return 404, dict(error='Unknown turn.')
+    if 'item' in query or 'page' in query:
+        if query.get('item') != [large['id']]:
+            return 404, dict(error='Unknown item.')
+        page_text = query.get('page', ['0'])[0]
+        if not page_text.isascii() or not page_text.isdecimal() or len(page_text) > 10:
+            return 400, dict(error='Invalid activity page.')
+        page = int(page_text)
+        if page >= pages:
+            return 404, dict(error='Unknown activity page.')
+        start = page * page_size
+        return 200, dict(agent=agent, turn=turn_id, item=large['id'], seq=large['seq'],
+                         page=page, pages=pages, bytes=len(raw), data=raw[start:start + page_size])
+
+    items = [
+        item('i1', 1, 'step', 'running', model=dict(provider='example', id='navigation-model')),
+        item('i2', 2, 'reasoning', 'completed', text='Check the chart fixture before changing how waypoints are drawn.'),
+        item('i3', 3, 'tool', 'completed', callId='call-read', name='read_file',
+             input={'path': 'fixtures/chart.json'}, executed=True,
+             content=[{'type': 'text', 'text': '12 waypoints loaded.'}]),
+        {key: large[key] for key in
+         ('id', 'seq', 'kind', 'status', 'startedAt', 'updatedAt', 'callId', 'name')}
+        | {'paged': {'bytes': len(raw), 'pages': pages}},
+        item('i5', 5, 'text', 'streaming', text='The chart fixture is loaded. I am checking its waypoint labels.'),
+    ]
+    turn = dict(id=turn_id, seq=5, status='running', startedAt=started,
+                updatedAt=started + 5000, items=items)
+    return 200, dict(agent=dict(id=agent, role='captain', backend=backend, collected=True),
+                     turns=[turn], cursor=dict(generation='fixture-activity', seq=5))
+
+
 class Fleet:
     """The aurora fleet and a small simulation that keeps it working."""
 
     def __init__(self, now=None, seed=7, crew_detail_mode='full'):
         now = int(now if now is not None else time.time() * 1000)
         self.clock = Clock(now)
+        self.activity_started = now - 60_000
         self.random = random.Random(seed)
         self.pr_number = 420
         self.crew_detail_mode = crew_detail_mode
@@ -900,6 +949,13 @@ class Handler(BaseHTTPRequestHandler):
             fleet.set_now(time.time() * 1000)
             if route == ['fleet']:
                 return self.reply(200, fleet.overview(), head)
+            if len(route) == 3 and route[0] == 'agents' and route[2] == 'activity':
+                ship = fleet.ship(route[1])
+                if ship is None:
+                    return self.reply(404, dict(error='Unknown captain.'), head)
+                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                status, value = officer_activity(route[1], ship['captain']['backend'], fleet.activity_started, query)
+                return self.reply(status, value, head)
             if len(route) == 2 and route[0] == 'ships':
                 value = fleet.ship(route[1])
                 return self.reply(200 if value else 404, value or dict(error='Unknown ship.'), head)

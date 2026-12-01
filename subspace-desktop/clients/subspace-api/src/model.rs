@@ -13,7 +13,7 @@ pub use decision::{
     AgentRank, DecisionChatSource, DecisionChoices, DecisionDetail, DecisionEvidenceKind,
     DecisionIssue, DecisionIssues, DecisionListItem, DecisionMakerType, DecisionMember,
     DecisionOption, DecisionProvenance, DecisionRevision, DecisionRevisionDetail, DecisionScope,
-    DecisionStatus, DecisionSummary,
+    DecisionStatus, DecisionSummary, DesignApproval,
 };
 pub use initiative::{Fleet, FleetAgent, FleetShip, MemberInitiative};
 pub use media::IssueMedia;
@@ -163,6 +163,27 @@ pub struct IssueDetail {
     pub duplicate_of: Option<IssueReference>,
     pub children: Option<Page<IssueListItem>>,
     pub relations: Option<Page<Relation>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_approval: Option<HumanApprovalStatus>,
+}
+
+#[derive(Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HumanApprovalStatus {
+    pub all_met: bool,
+    pub frontend_design_required: bool,
+    pub items: Vec<HumanApprovalItem>,
+}
+
+#[derive(Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HumanApprovalItem {
+    pub document_id: String,
+    pub document_reference: String,
+    pub title: String,
+    pub revision: u32,
+    pub status: String,
+    pub decision_reference: Option<String>,
 }
 
 /// Active members may have canRead or cannotRead status. notMember has no name.

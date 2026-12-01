@@ -10,8 +10,12 @@ pub use projects::{
     ProjectDocuments, TypeChange,
 };
 
-use crate::{Backend, Client, Error, model::Page};
+use crate::{
+    Backend, Client, Error, PageRequest,
+    model::{IssueMedia, Page},
+};
 use serde::Deserialize;
+use std::collections::HashSet;
 
 /// Whether the configured tracker understands numbered document references.
 pub fn supports_references() -> bool {
@@ -33,12 +37,19 @@ pub struct DocumentSummary {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DocumentContent {
+    pub issue_id: Option<String>,
     pub title: String,
     #[serde(alias = "body")]
     pub content: String,
     #[serde(alias = "number", alias = "revisionNumber")]
     pub revision: u32,
+}
+
+pub struct DocumentRead {
+    pub document: DocumentContent,
+    pub screenshots: Result<Vec<IssueMedia>, Error>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +101,53 @@ impl Client {
         };
         self.current()?;
         Ok(content)
+    }
+
+    pub(crate) fn document_images(
+        &self,
+        target: &DocumentTarget,
+        document: &DocumentContent,
+    ) -> Result<Vec<IssueMedia>, Error> {
+        let DocumentTarget::Reference(link) = target else {
+            return Ok(vec![]);
+        };
+        let mut wanted = links::managed_image_ids(&document.content);
+        if wanted.is_empty() {
+            return Ok(vec![]);
+        }
+        let issue_id = match &document.issue_id {
+            Some(id) => Some(id.clone()),
+            None if link.revision.is_some() => {
+                let latest: DocumentContent = self.get(&["documents", &link.identifier], &[])?;
+                latest.issue_id
+            }
+            None => None,
+        };
+        let Some(issue) = issue_id else {
+            return Ok(vec![]);
+        };
+        let mut images = Vec::new();
+        let mut request = PageRequest::default();
+        let mut cursors = HashSet::new();
+        while !wanted.is_empty() {
+            self.current()?;
+            let page = self.issue_images(&issue, &request)?;
+            images.extend(
+                page.items
+                    .into_iter()
+                    .filter(|item| item.issue_id == issue && wanted.remove(item.id.as_str()))
+                    .map(|item| item.descriptor()),
+            );
+            let Some(cursor) = page
+                .next_cursor
+                .filter(|cursor| cursors.insert(cursor.clone()))
+            else {
+                break;
+            };
+            request.cursor = Some(cursor);
+        }
+        self.current()?;
+        Ok(images)
     }
 
     fn project_document(&self, project: &str, document: &str) -> Result<DocumentContent, Error> {

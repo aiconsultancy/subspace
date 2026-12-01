@@ -17,7 +17,7 @@ impl OverflowToolbar {
             .units
             .iter()
             .map(|unit| {
-                let mut element = (unit.inline)(window, cx);
+                let mut element = (unit.measure.as_ref().unwrap_or(&unit.inline))(window, cx);
                 let measured = element.layout_as_root(
                     size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
                     window,
@@ -71,6 +71,63 @@ impl OverflowToolbar {
                 popup.rebuild(window, cx, |menu, _, _| Self::popup(menu, items));
             } else {
                 cx.notify();
+            }
+        });
+    }
+
+    fn prepare_roving_focus(&mut self, window: &mut Window, cx: &mut App) {
+        // Resolve handles in the toolbar's render scope so they match the
+        // handles created by each visible unit's inline builder.
+        for row in self
+            .units
+            .iter_mut()
+            .filter_map(|unit| unit.roving_focus.as_mut())
+        {
+            row.focus = Some((row.focus_builder)(window, cx));
+        }
+    }
+
+    fn handoff_hidden_focus(&self, window: &mut Window, cx: &mut App) {
+        // Called during prepaint so both focus handles still belong to this frame.
+        let plan = self.plan();
+        let Some((source_index, source)) =
+            self.units.iter().enumerate().find_map(|(index, unit)| {
+                unit.roving_focus
+                    .as_ref()
+                    .and_then(|row| row.focus.as_ref())
+                    .filter(|focus| focus.is_focused(window))
+                    .map(|focus| (index, focus.clone()))
+            })
+        else {
+            return;
+        };
+        if source_index < plan.visible {
+            return;
+        }
+        let visible_rows: Vec<_> = self.units[..plan.visible]
+            .iter()
+            .filter_map(|unit| unit.roving_focus.as_ref())
+            .collect();
+        let fallback = visible_rows
+            .iter()
+            .find(|row| row.selected)
+            .or_else(|| visible_rows.first());
+        let focus = fallback.and_then(|row| row.focus.clone()).or_else(|| {
+            plan.has_overflow()
+                .then(|| self.anchor.as_ref().map(|anchor| anchor.focus_handle(cx)))
+                .flatten()
+        });
+        let Some(focus) = focus else {
+            return;
+        };
+        let toolbar_focus = self.focus.clone();
+        window.defer(cx, move |window, cx| {
+            let current = window.focused(cx);
+            if current
+                .as_ref()
+                .is_none_or(|current| current == &source || toolbar_focus.as_ref() == Some(current))
+            {
+                window.focus(&focus, cx);
             }
         });
     }
@@ -160,6 +217,7 @@ impl Render for OverflowToolbar {
         self.gap = device_grid(size.gap(), window);
         self.chevron_width = device_grid(size.overflow_width(), window);
         self.measure_units(window, cx);
+        self.prepare_roving_focus(window, cx);
         let anchor = self
             .anchor
             .get_or_insert_with(|| cx.new(crate::anchored::Anchor::new))
@@ -170,6 +228,7 @@ impl Render for OverflowToolbar {
             .clone();
         self.refresh_popup(&anchor, window, cx);
         let plan = self.plan();
+        self.update_roving_focus(plan.visible);
         let mut children = inline_units(&self.units[..plan.visible], window, cx);
         if plan.has_overflow() {
             children.push(self.more_button(anchor, cx).into_any_element());
@@ -200,10 +259,31 @@ impl Render for OverflowToolbar {
                         // Native accessibility actions can finish on this first measured frame.
                         window.request_animation_frame();
                     }
+                    toolbar.handoff_hidden_focus(window, cx);
                 });
             })
             .children(children);
         clip(row, focus, self.background_press.clone())
+    }
+}
+
+impl OverflowToolbar {
+    /// Keep one visible destination as the tab stop.
+    fn update_roving_focus(&self, visible: usize) {
+        let visible_rows: Vec<_> = self.units[..visible]
+            .iter()
+            .filter_map(|unit| unit.roving_focus.as_ref())
+            .collect();
+        let selected = visible_rows.iter().position(|row| row.selected);
+        let tab_stop = selected.or_else(|| (!visible_rows.is_empty()).then_some(0));
+        for (row_index, row) in self
+            .units
+            .iter()
+            .filter_map(|unit| unit.roving_focus.as_ref())
+            .enumerate()
+        {
+            row.tab_stop.set(tab_stop == Some(row_index));
+        }
     }
 }
 

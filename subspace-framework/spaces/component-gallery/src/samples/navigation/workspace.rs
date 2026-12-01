@@ -14,6 +14,7 @@ use gpui_kit::{
 use subspace_dashboard::action::{self, Intent};
 use subspace_dashboard::fields;
 use subspace_dashboard::icon_button::IconButton;
+use subspace_dashboard::overflow_toolbar::OverflowUnit;
 use subspace_dashboard::row_menu::{GroupedMenu, MenuCommand, MenuGroup};
 use subspace_dashboard::tabs::{self, TabSpec};
 use subspace_dashboard::toolbar_label::{self, ToolbarLabel};
@@ -145,15 +146,15 @@ pub(in crate::samples) fn navigators(
 }
 
 /// A short navigator for the hidden-title samples.
-fn hidden_title_navigator(cx: &App) -> Navigator {
+fn hidden_title_navigator(_: &App) -> Navigator {
     Navigator::new("Issues")
-        .child(workspace::nav_section("Views", cx))
-        .child(
+        .section("Views")
+        .row(
             row("gallery-sample:navrow-hidden-mine", "My issues")
                 .icon(IconName::User)
                 .selected(true),
         )
-        .child(row("gallery-sample:navrow-hidden-active", "Active").icon(IconName::CircleDot))
+        .row(row("gallery-sample:navrow-hidden-active", "Active").icon(IconName::CircleDot))
 }
 
 /// The navigator's New issue header action.
@@ -192,57 +193,62 @@ fn channel_menu(_: &mut Window, _: &mut App) -> GroupedMenu {
     GroupedMenu::new().with(open).with(leave)
 }
 
-fn views_navigator(cx: &App) -> Navigator {
-    let new_issue = new_issue_button("gallery-sample:navigator-new");
+fn views_navigator(_: &App) -> Navigator {
     Navigator::new("Issues")
         .badge("Alpha")
-        .action(new_issue)
-        .child(workspace::nav_section("Views", cx))
-        .child(
+        .overflow_action(OverflowUnit::icon_button(
+            "gallery-sample:navigator-new",
+            IconName::Plus,
+            "New issue",
+            |_, _| {},
+        ))
+        .section("Views")
+        .row(
             row("gallery-sample:navrow-mine", "My issues")
                 .icon(IconName::User)
                 .count("4")
                 .selected(true),
         )
-        .child(row("gallery-sample:navrow-active", "Active").icon(IconName::CircleDot))
-        .child(
+        .row(row("gallery-sample:navrow-active", "Active").icon(IconName::CircleDot))
+        .row(
             row("gallery-sample:navrow-backlog", "Backlog")
                 .icon(IconName::Inbox)
                 .count("12"),
         )
-        .child(
+        .row(
             row("gallery-sample:navrow-done", "Done")
                 .icon(IconName::CircleCheck)
                 .quiet(true),
         )
-        .child(workspace::nav_section("Projects", cx))
-        .child(
+        .section("Projects")
+        .row(
             row("gallery-sample:navrow-harbour", "Harbour")
                 .icon(IconName::Folder)
                 .count("7"),
         )
-        .child(
+        .row(
             row("gallery-sample:navrow-lighthouse", "Lighthouse")
                 .icon(IconName::Folder)
                 .quiet(true),
         )
 }
 
-fn networks_navigator(tokens: &Tokens, cx: &App) -> Navigator {
+fn networks_navigator(tokens: &Tokens, _: &App) -> Navigator {
     let unread = tabs::unread_dot(tokens);
     let person = avatar::member("Ada Example", tokens);
     let account = rich::plain_text("gallery-sample:navigator-account", "Signed in as octo-dev");
     Navigator::new("Channels")
-        .child(workspace::nav_section("Networks", cx))
-        .child(
+        .side_only()
+        .section("Networks")
+        .row(
             row("gallery-sample:navrow-network", "Example network")
                 .strong(true)
                 .count("Connected"),
         )
-        .child(channel("gallery-sample:navrow-general", "general"))
-        .child(channel("gallery-sample:navrow-ops", "ops").trailing(unread))
-        .child(workspace::nav_section("Direct messages", cx))
-        .child(row("gallery-sample:navrow-ada", "Ada Example").leading(person))
+        .row(channel("gallery-sample:navrow-general", "general"))
+        .row(channel("gallery-sample:navrow-ops", "ops").trailing(unread))
+        .section("Direct messages")
+        .row(row("gallery-sample:navrow-ada", "Ada Example").leading(person))
         .footer(account)
 }
 

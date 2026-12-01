@@ -157,6 +157,7 @@ fn choice_and_input_builders_caption_every_state(cx: &mut TestAppContext) {
     let items = captions(cx, |g, t, w, cx| {
         vec![
             choices::segmented_controls(g, t, w, cx),
+            choices::lozenges::lozenge_groups(g, t, w, cx),
             choices::tab_bars(g, t, w, cx),
             choices::dock::samples(g, t, w, cx),
             choices::unread_marks(g, t, w, cx),

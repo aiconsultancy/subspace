@@ -5,7 +5,6 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::{AnyElement, App, Context, IntoElement as _, ParentElement as _, Window};
 use subspace_framework::dashboard::anchored::{self, Dropdown};
@@ -52,13 +51,16 @@ fn view_tab(view: ViewTab) -> TabBar {
 fn navigator(this: &Workbench, view: ViewTab, cx: &mut Context<Workbench>) -> Navigator {
     let on_show = on_show(cx);
     let creating_blocked = this.projects.read(cx).busy();
-    let navigator = shell::navigator(this.shell(), view, on_show, cx).action(
-        shell::new_project_action()
-            .disabled(creating_blocked)
-            .on_click(cx.listener(|this, _, window, cx| this.new_project(window, cx))),
+    let navigator = shell::navigator(this.shell(), view, on_show, cx).overflow_action(
+        shell::new_project_overflow_action(
+            creating_blocked,
+            cx.listener(|this, _, window, cx| this.new_project(window, cx)),
+        ),
     );
     if view == ViewTab::Environments {
-        navigator.children(environment_rows(this, cx))
+        navigator
+            .section("Environments")
+            .rows(environment_rows(this, cx))
     } else {
         navigator
     }

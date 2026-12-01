@@ -142,6 +142,33 @@ pub struct DecisionDetail {
 pub struct DecisionChoices {
     pub options: Vec<DecisionOption>,
     pub recommended_option_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_approval: Option<DesignApproval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_approval: Option<DesignApproval>,
+}
+
+impl DecisionChoices {
+    pub fn approval(&self) -> Option<(&DesignApproval, bool)> {
+        self.design_approval
+            .as_ref()
+            .map(|target| (target, true))
+            .or_else(|| {
+                self.document_approval
+                    .as_ref()
+                    .map(|target| (target, false))
+            })
+    }
+}
+
+#[derive(Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignApproval {
+    pub issue_id: String,
+    pub document_id: String,
+    pub document_revision: u32,
+    pub document_reference: Option<String>,
+    pub revision_notes: Option<String>,
 }
 
 #[derive(Clone, Deserialize, serde::Serialize)]

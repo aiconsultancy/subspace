@@ -59,6 +59,26 @@ class FleetFixtureTests(unittest.TestCase):
     def diff(self, route=WREN_DIFF, **params):
         return self.get(route + '?' + urlencode(params))[:2]
 
+    def test_officer_activity_snapshot_and_tool_pages(self):
+        path = '/api/v1/agents/aurora-lyra/activity'
+        status, snapshot, _ = self.get(path)
+        self.assertEqual(status, 200)
+        self.assertEqual(snapshot['agent']['id'], 'aurora-lyra')
+        self.assertTrue(snapshot['agent']['collected'])
+        turn = snapshot['turns'][0]
+        item = next(entry for entry in turn['items'] if entry.get('paged'))
+        raw = []
+        params = dict(turn=turn['id'], item=item['id'])
+        for index in range(item['paged']['pages']):
+            status, page, _ = self.get(path + '?' + urlencode(dict(params, page=index)))
+            self.assertEqual((status, page['page'], page['seq']), (200, index, item['seq']))
+            raw.append(page['data'])
+        joined = ''.join(raw)
+        self.assertEqual(len(joined.encode()), item['paged']['bytes'])
+        self.assertEqual(json.loads(joined)['id'], item['id'])
+        status, _, _ = self.get(path + '?' + urlencode(dict(params, page=len(raw))))
+        self.assertEqual(status, 404)
+
     def test_crew_diff_list_pages_and_modes_share_a_fingerprint(self):
         project = 'navigation-console'
         status, first = self.diff(project=project, mode='branch')

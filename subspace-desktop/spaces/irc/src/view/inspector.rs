@@ -11,7 +11,7 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Styled as _, TestSupportExt as _,
 };
-use subspace_client_fleet::FleetState;
+use subspace_client_fleet::{FleetState, Link};
 use subspace_client_irc::{BufferKey, Target};
 use subspace_framework::dashboard::workspace::{self, InspectorTab as ShellTab};
 use subspace_framework::dashboard::{Tokens, feedback};
@@ -21,6 +21,7 @@ use crate::live::{self, FleetLive};
 use crate::members::MemberList;
 use crate::{Irc, dock};
 
+pub(crate) mod activity;
 pub(crate) mod crew;
 mod panel;
 mod play;
@@ -148,6 +149,47 @@ pub(crate) fn sync_ship(board: &mut Irc, cx: &mut Context<Irc>) {
     ShipPanel::sync(ship, board, cx);
 }
 
+/// Closes the captain's turns once they no longer belong to the ship in
+/// front: the channel's fleet changed, or the ship left the live fleet
+/// (the fleet is no longer live, or its overview lists no such ship, or
+/// lists it under another registration ID).
+pub(crate) fn drop_stale_activity(board: &mut Irc, cx: &mut Context<Irc>) {
+    let Some(selected) = activity::selected(board) else {
+        return;
+    };
+    if stale_activity(front(board, cx).as_ref(), &selected) {
+        activity::close(board, cx);
+    }
+}
+
+/// Whether turns opened for `(fleet, captain, agent)` no longer belong to
+/// the ship in `front`.
+fn stale_activity(
+    front: Option<&Front>,
+    (fleet, captain, agent): &(String, String, String),
+) -> bool {
+    let Some(front) = front else {
+        return true;
+    };
+    if front.fleet_id.as_deref() != Some(fleet.as_str())
+        || !matches!(&front.subject, Subject::Ship { captain: current } if current.eq_ignore_ascii_case(captain))
+    {
+        return true;
+    }
+    let Some(live) = &front.fleet else {
+        return false;
+    };
+    match state_of(Some(live)) {
+        FleetState::Ready
+        | FleetState::Checking
+        | FleetState::Followed(Link::Connecting | Link::Reconnecting | Link::Unreachable) => false,
+        state if state.is_live() => {
+            live.listed() && !live.kept() && live.ship(captain).is_none_or(|ship| ship.id != *agent)
+        }
+        _ => true,
+    }
+}
+
 /// Asks for the answers of what the Ship tab's **In play here** lists.
 pub(crate) fn want_in_play(board: &Irc, cx: &mut Context<Irc>) {
     play::want(board, cx);
@@ -155,6 +197,9 @@ pub(crate) fn want_in_play(board: &Irc, cx: &mut Context<Irc>) {
 
 pub(crate) fn select_tab(board: &mut Irc, tab: InspectorTab, cx: &mut Context<Irc>) {
     board.inspector_tab = tab;
+    if tab != InspectorTab::Subject {
+        activity::close(board, cx);
+    }
     crew::visibility_changed(board, cx);
     want_in_play(board, cx);
     cx.notify();
@@ -237,6 +282,8 @@ fn tabbed(board: &Irc, cx: &mut Context<Irc>) -> Option<workspace::Inspector> {
             let inspector = if let Subject::Ship { captain } = &front.subject {
                 let selection = crew::selected_on_ship(board, front.fleet_id.as_deref(), captain);
                 let scroll = selection.map_or(&board.ship_panel.scroll, |detail| &detail.scroll);
+                let scroll = activity::selected_on_ship(board, front.fleet_id.as_deref(), captain)
+                    .map_or(scroll, |turns| &turns.scroll);
                 inspector.track_scroll(scroll)
             } else {
                 inspector

@@ -1,8 +1,15 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
-import { recordAudit } from "./audit";
 import { Database } from "./db";
+import {
+  Model,
+  Reasoning,
+  ReviewRequirement as Requirement,
+  ReviewRequirements as Kinds,
+  ReviewRequirementsInput,
+  writeReviewRequirements,
+} from "./model-review-policy";
 import { documentRevision, readDocument, ReviewKind } from "./documents";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
@@ -32,31 +39,10 @@ import {
   Uuid,
 } from "./validation";
 
-const Reasoning = Schema.Literals(reviewReasoning);
 const Verdict = Schema.Literals(reviewVerdicts);
-const Model = Line(100).check(Schema.isPattern(/[\p{L}\p{N}]/u));
-const Requirement = Schema.Struct({ model: Model, reasoning: Schema.NullOr(Reasoning) });
-const Requirements = Schema.Array(Requirement).check(Schema.isMaxLength(10));
-const Kinds = Schema.Struct({
-  spec: Requirements,
-  requirements: Requirements,
-  design: Requirements,
-  general: Requirements,
-});
-const RequirementInput = Schema.Array(
-  Schema.Struct({
-    model: Model,
-    reasoning: Schema.optional(Schema.NullOr(Reasoning)),
-  }),
-).check(Schema.isMaxLength(10));
 export const RequirementsInput = Schema.Struct({
   version: Version,
-  kinds: Schema.Struct({
-    spec: Schema.optional(RequirementInput),
-    requirements: Schema.optional(RequirementInput),
-    design: Schema.optional(RequirementInput),
-    general: Schema.optional(RequirementInput),
-  }),
+  kinds: ReviewRequirementsInput,
 });
 const ProjectRequirements = Schema.Struct({ project: Ref, version: Version, kinds: Kinds });
 const target = {
@@ -162,41 +148,20 @@ export function setRequirements(
           return yield* Effect.fail(
             problem(409, "The project is archived or its version is stale.", project.version),
           );
-        const kinds: typeof projectReviewRequirements.$inferSelect.kinds = {
-          spec: [],
-          requirements: [],
-          design: [],
-          general: [],
-        };
-        for (const kind of ["spec", "requirements", "design", "general"] as const) {
-          kinds[kind] =
-            input.kinds[kind]?.map(({ model, reasoning }) => ({
-              model,
-              reasoning: reasoning ?? null,
-            })) ?? [];
-        }
         const version = project.version + 1;
-        yield* tx
+        const [updated] = yield* tx
           .update(projects)
           .set({ version, updatedAt: sql`now()` })
           .where(
-            and(eq(projects.organisationId, member.organisationId), eq(projects.id, project.id)),
-          );
-        yield* tx
-          .insert(projectReviewRequirements)
-          .values({ organisationId: member.organisationId, projectId: project.id, kinds })
-          .onConflictDoUpdate({
-            target: [projectReviewRequirements.organisationId, projectReviewRequirements.projectId],
-            set: { kinds },
-          });
-        yield* recordAudit(tx, member, {
-          action: "projectReviewRequirementsUpdated",
-          projectId: project.id,
-          entityType: "Project",
-          entityId: project.id,
-          summary: "Changed project review requirements.",
-          changes: { version },
-        });
+            and(
+              eq(projects.organisationId, member.organisationId),
+              eq(projects.id, project.id),
+              eq(projects.version, input.version),
+            ),
+          )
+          .returning({ id: projects.id });
+        if (!updated) return yield* Effect.fail(problem(409, "The project version is stale."));
+        const kinds = yield* writeReviewRequirements(tx, member, project.id, version, input.kinds);
         return { project: project.key, version, kinds };
       }),
     ),

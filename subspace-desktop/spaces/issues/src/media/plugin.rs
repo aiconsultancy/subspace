@@ -8,13 +8,33 @@ pub(crate) fn install(
     text: subspace_framework::dashboard::rich::RichText,
     owner: &WeakEntity<Issues>,
 ) -> subspace_framework::dashboard::rich::RichText {
+    with_source(text, owner, false)
+}
+
+pub(crate) fn document(
+    text: subspace_framework::dashboard::rich::RichText,
+    owner: &WeakEntity<Issues>,
+) -> subspace_framework::dashboard::rich::RichText {
+    with_source(text, owner, true)
+}
+
+fn with_source(
+    text: subspace_framework::dashboard::rich::RichText,
+    owner: &WeakEntity<Issues>,
+    document: bool,
+) -> subspace_framework::dashboard::rich::RichText {
     let owner = owner.clone();
     text.native(move |text, _| {
-        text.markdown_extensions(MarkdownExtensions::default().plugin(MediaPlugin(owner)))
+        text.markdown_extensions(
+            MarkdownExtensions::default().plugin(MediaPlugin { owner, document }),
+        )
     })
 }
 
-struct MediaPlugin(WeakEntity<Issues>);
+struct MediaPlugin {
+    owner: WeakEntity<Issues>,
+    document: bool,
+}
 
 #[derive(Clone)]
 struct MediaNode {
@@ -53,13 +73,21 @@ impl MarkdownPlugin for MediaPlugin {
         let Some(media) = node.data::<MediaNode>() else {
             return gpui_kit::div().into_any_element();
         };
+        if self.document {
+            return self
+                .owner
+                .update(cx, |issues, cx| {
+                    crate::documents::evidence::screenshot(issues, &media.id, &media.label, cx)
+                })
+                .unwrap_or_else(|_| gpui_kit::div().into_any_element());
+        }
         if !media.image {
             return self
-                .0
+                .owner
                 .update(cx, |issues, cx| file(issues, media, cx))
                 .unwrap_or_else(|_| super::view::file_chip(&media.label, cx).into_any_element());
         }
-        self.0
+        self.owner
             .update(cx, |issues, cx| {
                 let descriptor = super::view::descriptor(issues, &media.id);
                 match descriptor {

@@ -15,6 +15,7 @@ use subspace_framework::dashboard::contracts::{self, BoardContracts, Declaration
 
 pub(crate) const DECLARATIONS: BoardContracts = BoardContracts::new(&[
     Declaration::requests::<subspace_framework::contracts::github::OpenPullRequest>(),
+    Declaration::requests::<subspace_framework::contracts::decisions::OpenDecision>(),
     Declaration::responds::<CurrentScope>(),
     Declaration::responds::<Resolve>(),
     Declaration::responds::<Refresh>(),

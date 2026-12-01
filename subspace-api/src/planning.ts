@@ -3,7 +3,7 @@ import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
-import { CurrentMember, type Member } from "./identity";
+import { CurrentMember, isAdministrator, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { Mention } from "./issue-contract";
 import { addActivity, lockIssues } from "./issues";
@@ -60,6 +60,25 @@ export function changeLabel(member: Member, id: string, input: typeof LabelInput
           .from(labels)
           .where(and(eq(labels.organisationId, member.organisationId), eq(labels.id, id)));
         if (!before) return yield* Effect.fail(problem(404, "Label not found."));
+        if (
+          !isAdministrator(member) &&
+          (before.name.toLowerCase() === "frontend") !== (input.name.toLowerCase() === "frontend")
+        ) {
+          const [policy] = yield* tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(
+              and(
+                eq(projects.organisationId, member.organisationId),
+                eq(projects.requireFrontendDesignApproval, true),
+              ),
+            )
+            .limit(1);
+          if (policy)
+            return yield* Effect.fail(
+              problem(403, "Ask an organisation administrator to rename the frontend label."),
+            );
+        }
         const [conflict] = yield* tx
           .select({ id: labels.id })
           .from(labels)

@@ -4,6 +4,7 @@ import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
 import { EstimateScale, nearestEstimate } from "./estimates";
+import { requireHumanApprovals } from "./human-approvals";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import {
@@ -225,6 +226,8 @@ export function deleteState(
             issue.type === "tracker" && replacement!.type !== state.type
               ? siblings[0]!
               : replacement!;
+          if (issue.type !== "tracker" && state.type !== "started" && next.type === "started")
+            yield* requireHumanApprovals(tx, member, issue, project);
           const cleared = clearReadyForAgents(issue, isTerminalState(next.type));
           yield* tx
             .update(issues)

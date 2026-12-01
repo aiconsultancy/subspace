@@ -167,7 +167,11 @@ fn line(field: &Entity<InputState>, label: &'static str, sending: bool) -> gpui_
     )
 }
 
-fn paragraph(field: &Entity<TextareaState>, label: &'static str, sending: bool) -> gpui_kit::Div {
+pub(super) fn paragraph(
+    field: &Entity<TextareaState>,
+    label: &'static str,
+    sending: bool,
+) -> gpui_kit::Div {
     fields::form_field(label, fields::textarea(field, label).disabled(sending))
 }
 

@@ -88,6 +88,8 @@ If you want to build a Space or know what the Framework offers one, read
 - [Hide the Space title in the navigator](changes/navigator-title-setting/README.md):
   the Settings › Layout switch, `ProductBuild::navigator_title` and the
   navigator without its header.
+- [Top navigator overflow](changes/top-navigator-overflow/intent.md): semantic
+  destinations and declared actions in a narrow top-position navigator.
 - [Embedded fonts](changes/bundled-fonts/README.md): `ProductBuild::fonts`,
   registration before the theme, and automatic choices that keep the
   platform's fonts.
@@ -145,3 +147,5 @@ If you want to build a Space or know what the Framework offers one, read
   `feedback::text_skeleton`, placeholder lines for prose that is still loading.
 - [Copilot task queue](changes/copilot-task-queue/README.md):
   `core::copilot_task_queue` and the Copilot Agents Queue view.
+- [Navigator at the top](changes/navigator-position-top/README.md):
+  Settings › Layout › Navigator position and `lozenge::LozengeGroup`.

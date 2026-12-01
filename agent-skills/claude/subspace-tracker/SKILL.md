@@ -235,6 +235,15 @@ the tracker when the choice applies to the whole work stream.
   The default `status` is `proposed`. Use it while a choice needs approval,
   and use `accepted` when the authorised maker has decided. Record a
   rejection only when it was decided.
+- **Request approval for a design.** Keep the frontend issue unstarted.
+  Upload screenshots to the issue and embed them in the current design
+  document. When `stargate_serve` is available, you can publish an
+  interactive preview under a revision-specific name and link it on the
+  issue. It expires after seven days. Include the screenshots for approval.
+  Propose `choices.designApproval` with the issue ID, design document ID
+  and exact revision, using `approve-design` and `request-changes` as
+  option IDs. A human responds in Decisions. Read any revision notes
+  from the decision and seek approval for the revised design.
 - **Ask for a choice in chat.** For a decision that blocks work, the captain
   records a proposal with `choices.options` (stable IDs, labels and optional
   descriptions) and `choices.recommendedOptionId`. Set

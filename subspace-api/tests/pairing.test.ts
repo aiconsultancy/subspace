@@ -1000,9 +1000,12 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
       const path = "/api/v1/me/pairing";
       expect((await managed.call(path)).status).toBe(401);
       const own = await managed.call(path, await deviceToken(key, deviceAudience));
-      expect(await own.json()).toEqual({ headscaleCoordinator: coordinator });
+      expect(await own.json()).toEqual({
+        headscaleCoordinator: coordinator,
+        memberInviteRequests: true,
+      });
       const outside = await managed.call(path, await deviceToken(outsiderKey, deviceAudience));
-      expect(await outside.json()).toEqual({});
+      expect(await outside.json()).toEqual({ memberInviteRequests: true });
     } finally {
       await managed.close();
     }

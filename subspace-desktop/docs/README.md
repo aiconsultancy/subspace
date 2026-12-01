@@ -217,6 +217,7 @@ record. [Change records](changes/README.md) explains the convention.
 - [Markdown compatibility with GPUI Fast](changes/markdown-gpui-fast/README.md) restores the editor build and scrolling after the Framework upgrade.
 - [Tracker parent picker in the Component gallery](changes/gallery-tracker-picker/README.md) shows search, paging and selection using local fixtures.
 - [Wider issue editor](changes/wider-issue-editor/README.md): a larger issue form with Markdown and Plain text editing.
+- [Project settings and document approval](changes/project-settings-approvals/README.md) covers the project editor and revision approvals in Decisions.
 - [Issue Activity data](changes/issue-activity-data/README.md) and
   [Issue Activity pane](changes/issue-activity-pane/README.md): data retrieval,
   refresh and the Issues Space view.
@@ -254,6 +255,9 @@ record. [Change records](changes/README.md) explains the convention.
 - [Channels navigator, request lines and composer hints](changes/channels-navigator-and-requests/README.md):
   the navigator grouped by fleet with a People section, request status lines
   that settle into `Done in …`, and the composer's hint row with `/ask`.
+- [Top navigator overflow](changes/top-navigator-overflow/intent.md):
+  semantic destinations and declared actions in a narrow top-position
+  navigator, while Channels keeps its grouped buffer list generic.
 - [Channels crew details](changes/channels-crew-details/README.md): open a
   crew member from the Ship tab to see their current work and project state.
 - [Channels fleet live](changes/channels-fleet-live/README.md): each
@@ -261,6 +265,9 @@ record. [Change records](changes/README.md) explains the convention.
   header pill and the Ship, Starbase and People inspector tabs.
 - [Open records from the Channels inspector](changes/channels-inspector-links/README.md):
   issue and pull request navigation from the Ship tab.
+- [Channels officer activity](changes/channels-officer-activity/README.md):
+  the captain's turns from the Ship tab's Activity action, joined live from
+  the fleet's one event stream, with paged items loaded in full.
 - [Channels Thread tab](changes/channels-thread-tab/README.md): the
   inspector's Thread tab with a request's status timeline and its replies,
   reply counts and status lines that open it, and reply mode.

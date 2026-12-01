@@ -16,6 +16,7 @@ mod hold;
 mod keychain;
 mod ordering;
 mod retries;
+mod watch;
 
 const HOME: &str = "https://fleet.example.com";
 

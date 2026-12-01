@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "08e22d07-e8af-4ef0-a98c-4b509f041470",
+  "prevIds": [
+    "c915ea1f-522a-493e-b01d-05f2aa07d664"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "projects",
+        "require_frontend_design_approval"
+      ],
+      "writes": [
+        "s|col|public.projects.require_frontend_design_approval",
+        "n|col|public.projects.require_frontend_design_approval",
+        "e|col|public.projects.require_frontend_design_approval"
+      ],
+      "reads": [
+        "n|tbl|public.projects",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "projects",
+        "name": "require_frontend_design_approval",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

@@ -198,11 +198,22 @@ impl Decisions {
             return;
         };
         let focus = cx.focus_handle();
-        if matches!(mode, Mode::Review { .. }) {
+        let revision_notes = matches!(
+            mode,
+            Mode::Review {
+                review: DecisionReview::RequestChanges(_),
+                ..
+            }
+        )
+        .then(|| super::draft::paragraph("", "Describe what needs to change", window, cx));
+        if let Some(notes) = &revision_notes {
+            notes.read(cx).focus_handle(cx).focus(window, cx);
+        } else if matches!(mode, Mode::Review { .. }) {
             focus.focus(window, cx);
         }
         self.author = Some(Editor {
             mode,
+            revision_notes,
             phase: Phase::Ready,
             lease,
             focus,

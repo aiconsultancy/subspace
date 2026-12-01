@@ -9,6 +9,7 @@ use gpui_kit::{
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 use subspace_dashboard::icon_button::IconButton;
+use subspace_dashboard::lozenge::{Lozenge, LozengeGroup};
 use subspace_dashboard::toggle::toggle_row;
 use subspace_dashboard::{Tokens, anchored};
 use subspace_lucide::IconName;
@@ -26,6 +27,7 @@ pub(super) fn render(
         .gap_4()
         .child(board_order(settings, tokens, cx))
         .child(board_navigation(settings, tokens, cx))
+        .child(navigator_position(settings, tokens, cx))
         .child(navigator_title(settings, tokens, cx))
         .children(terminal_layout(settings, tokens, cx))
         .child(toolbar_menu_row(settings, tokens, cx))
@@ -92,6 +94,28 @@ fn board_navigation(settings: &Settings, tokens: &Tokens, cx: &mut Context<Setti
             }))),
     )
     .child(note(tokens, "Choose horizontal tabs or a vertical Space navigation rail. The icon-only option applies to the vertical rail."))
+}
+
+/// Where each Space's navigator sits: in a column at the side, or as a row
+/// of lozenges above the panes.
+fn navigator_position(settings: &Settings, tokens: &Tokens, cx: &mut Context<Settings>) -> Div {
+    let top = settings.board_navigation.navigator_top;
+    labelled(
+        "Navigator position",
+        LozengeGroup::new("navigator-position", "Navigator position")
+            .item(Lozenge::new("side", "Side").icon(IconName::PanelLeft))
+            .item(Lozenge::new("top", "Top").icon(IconName::PanelTop))
+            .selected(Some(usize::from(top)))
+            .on_select(cx.listener(|settings, index: &usize, _, cx| {
+                settings.board_navigation.navigator_top = *index == 1;
+                cx.notify();
+            })),
+    )
+    .gap_2()
+    .child(note(
+        tokens,
+        "At the top, a Space's views show as a row of buttons above its panes instead of a column at the left. Section names show between the buttons, and nested rows show in the same row.",
+    ))
 }
 
 /// Whether each Space's navigator starts with the Space's title.

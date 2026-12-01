@@ -704,6 +704,406 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
     await call(409, path, "member", "PUT", { body: "Deleted comment" });
   });
 
+  test("frontend design approval requires a human approval of the current revision with an issue image", async () => {
+    const project = await call<Versioned & { requireFrontendDesignApproval: boolean }>(
+      201,
+      "/projects",
+      "admin",
+      "POST",
+      { key: "FEA", name: "Frontend fixture" },
+    );
+    expect(project.requireFrontendDesignApproval).toBe(false);
+    expect(
+      await call(200, `/projects/${project.id}`, "admin", "PUT", {
+        version: project.version,
+        name: "Frontend fixture",
+        requireFrontendDesignApproval: true,
+      }),
+    ).toMatchObject({ requireFrontendDesignApproval: true });
+    const label = await call<{ id: string }>(201, "/labels", "admin", "POST", {
+      name: "Frontend",
+      color: "#446688",
+    });
+    const issue = await createIssue("Frontend fixture", "admin", {
+      projectId: project.id,
+      labelIds: [label.id],
+    });
+    const states = await call<Page<{ id: string; type: string }>>(
+      200,
+      `/projects/${project.id}/workflow-states`,
+    );
+    const started = states.items.find(({ type }) => type === "started")!.id;
+    const issuePath = `/issues/${issue.id}`;
+    const start = (expected: number, labels?: string[]) =>
+      call(expected, issuePath, "admin", "PATCH", {
+        version: issue.version,
+        stateId: started,
+        labelIds: labels,
+      });
+
+    await start(409, []);
+
+    const sourceStates = await call<Page<{ id: string; type: string }>>(
+      200,
+      `/projects/${projectId}/workflow-states`,
+    );
+    const startedElsewhere = await createIssue("Started in another project", "admin", {
+      labelIds: [label.id],
+      stateId: sourceStates.items.find(({ type }) => type === "started")!.id,
+    });
+    const move = { destinationProjectId: project.id, version: startedElsewhere.version };
+    const sourcePath = `/issues/${startedElsewhere.id}`;
+    const { token } = await call<{ token: string }>(
+      200,
+      `${sourcePath}/move-preview`,
+      "admin",
+      "POST",
+      move,
+    );
+    await call(409, `${sourcePath}/move`, "admin", "POST", { ...move, token });
+    expect(await call(200, sourcePath)).toMatchObject({ version: startedElsewhere.version });
+
+    const workflow = `/projects/${project.id}/workflow-states`;
+    const enabled = await call<Versioned>(200, `/projects/${project.id}`);
+    const holding = { name: "Design holding", type: "unstarted", isDefault: false };
+    const configured = await call<Versioned>(200, workflow, "admin", "PUT", {
+      version: enabled.version,
+      states: [...states.items, holding],
+    });
+    const configuredStates = await call<Page<{ id: string; name: string }>>(200, workflow);
+    const holdingId = configuredStates.items.find(({ name }) => name === holding.name)!.id;
+    const held = await createIssue("Waiting on a design", "admin", {
+      projectId: project.id,
+      labelIds: [label.id],
+      stateId: holdingId,
+    });
+    await call(
+      409,
+      `${workflow}/${holdingId}?version=${configured.version}&replacementStateId=${started}`,
+      "admin",
+      "DELETE",
+    );
+    expect(await call(200, `/issues/${held.id}`)).toMatchObject({ state: { id: holdingId } });
+
+    const design = await call<{ id: string; reference: string }>(
+      201,
+      `${issuePath}/documents`,
+      "admin",
+      "POST",
+      {
+        type: "design",
+        title: "Interface",
+        content: "No screenshots yet",
+      },
+    );
+    const review = async (revision: number, option: string, revisionNotes?: string) => {
+      const proposal = await call<Versioned>(201, "/decisions", "captain", "POST", {
+        projectId: project.id,
+        title: "Fixture design approval",
+        decision: `Review ${design.reference} revision ${revision}`,
+        decidedOn: "2026-11-30",
+        choices: {
+          designApproval: { issueId: issue.id, documentId: design.id, documentRevision: revision },
+          options: [
+            { id: "approve-design", label: "Approve" },
+            { id: "request-changes", label: "Request changes" },
+          ],
+          recommendedOptionId: "approve-design",
+        },
+      });
+      const payload = {
+        status: option === "approve-design" ? "accepted" : "rejected",
+        version: proposal.version,
+        selectedOptionId: option,
+      };
+      await call(403, `/decisions/${proposal.id}/status`, "captain", "PUT", payload);
+      if (option === "request-changes")
+        await call(400, `/decisions/${proposal.id}/status`, "admin", "PUT", payload);
+      expect(
+        await call(200, `/decisions/${proposal.id}/status`, "admin", "PUT", {
+          ...payload,
+          revisionNotes,
+        }),
+      ).toMatchObject({
+        selectedOptionId: option,
+        choices: {
+          designApproval: {
+            documentId: design.id,
+            documentReference: design.reference,
+            documentRevision: revision,
+            ...(revisionNotes && { revisionNotes }),
+          },
+        },
+      });
+    };
+    await review(1, "approve-design");
+    await call(409, issuePath, "admin", "PATCH", { version: issue.version, readyForAgents: true });
+
+    const form = new FormData();
+    const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+    form.append("file", new Blob([gif], { type: "image/gif" }), "example.gif");
+    const upload = await fetch(`${origin}/api/v1${issuePath}/images`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${tokens.get("admin")}` },
+      body: form,
+    });
+    expect(upload.status).toBe(201);
+    const { id } = (await upload.json()) as { id: string };
+    await call(200, `/documents/${design.reference}`, "captain", "PUT", {
+      baseRevision: 1,
+      content: `![Fixture interface](nett-media:${id})`,
+    });
+    expect(await call(200, issuePath)).toMatchObject({
+      humanApproval: { items: [{ documentId: design.id, revision: 2, status: "proposed" }] },
+    });
+    await review(2, "request-changes", "Show the empty state.");
+    await start(409);
+    await call(200, `/documents/${design.reference}`, "captain", "PUT", {
+      baseRevision: 2,
+      content: `![Fixture interface and empty state](nett-media:${id})\n\nThe empty state explains how to add the first item.`,
+    });
+    await review(3, "approve-design");
+    expect(await start(200)).toMatchObject({ state: { id: started } });
+  });
+
+  test("agents automatically queue human approvals for every required document type", async () => {
+    const type = await call<Versioned>(201, "/project-document-types", "admin", "POST", {
+      name: "Runbook approval fixture",
+    });
+    const project = await call<Versioned>(201, "/projects", "admin", "POST", {
+      key: "HAP",
+      name: "Human approval fixture",
+      requiredHumanApprovalTypes: ["spec", type.id],
+      reviewRequirements: { spec: [{ model: "fixture-model", reasoning: "high" }] },
+    });
+    const projectPath = `/projects/${project.id}`;
+    expect(await call(200, projectPath)).toMatchObject({
+      requiredHumanApprovalTypes: [type.id, "spec"].sort(),
+    });
+    expect(await call(200, `${projectPath}/review-requirements`)).toMatchObject({
+      version: project.version,
+      kinds: { spec: [{ model: "fixture-model", reasoning: "high" }] },
+    });
+    await call(409, projectPath, "admin", "PUT", {
+      version: project.version + 1,
+      name: "Tried stale policy",
+      requiredHumanApprovalTypes: [],
+    });
+    const tracker = await createIssue("Approval tracker fixture", "admin", {
+      projectId: project.id,
+      type: "tracker",
+    });
+    const issue = await createIssue("Approval fixture", "admin", {
+      projectId: project.id,
+      parentId: tracker.id,
+    });
+    const issuePath = `/issues/${issue.id}`;
+    const gate = `${issuePath}/human-approval-status`;
+    const doc = (title: string, type: string, documentTypeId?: string) =>
+      call<{ id: string; reference: string }>(201, `${issuePath}/documents`, "captain", "POST", {
+        title,
+        type,
+        content: "Published by the agent",
+        documentTypeId,
+      });
+    const spec = await doc("Specification fixture", "spec");
+    const runbook = await doc("Runbook fixture", "general", type.id);
+    await doc("Unrestricted document fixture", "requirements");
+    type Status = {
+      allMet: boolean;
+      items: Array<{ documentId: string; decisionReference: string; status: string }>;
+    };
+    const pending = await call<Status>(200, gate);
+    expect(pending.allMet).toBe(false);
+    expect(pending.items.map((row) => row.documentId)).toEqual([spec.id, runbook.id]);
+    expect(pending.items.map((row) => row.status)).toEqual(["proposed", "proposed"]);
+    await call(404, gate, "other");
+    const submit = {
+      projectId: project.id,
+      title: "Duplicate approval request",
+      decision: "Review this revision",
+      decidedOn: "2026-12-01",
+      choices: {
+        documentApproval: { issueId: issue.id, documentId: spec.id, documentRevision: 1 },
+        options: [
+          { id: "approve-document", label: "Approve document" },
+          { id: "request-changes", label: "Request changes" },
+        ],
+        recommendedOptionId: "approve-document",
+      },
+    };
+    await call(403, "/decisions", "admin", "POST", submit);
+    expect(await call(201, "/decisions", "captain", "POST", submit)).toMatchObject({
+      identifier: pending.items[0]!.decisionReference,
+    });
+    const resolve = async (
+      item: Status["items"][number],
+      option: "approve-document" | "request-changes",
+    ) => {
+      const path = `/decisions/${item.decisionReference}`;
+      const decision = await call<Versioned>(200, path);
+      const payload = {
+        version: decision.version,
+        status: option === "approve-document" ? "accepted" : "rejected",
+        selectedOptionId: option,
+        revisionNotes: option === "request-changes" ? "Recheck the escalation step." : undefined,
+      };
+      await call(403, `${path}/status`, "captain", "PUT", payload);
+      return call(200, `${path}/status`, "admin", "PUT", payload);
+    };
+    const offer = async (status: number) => {
+      const current = await call<Versioned>(200, issuePath);
+      return call(status, issuePath, "admin", "PATCH", {
+        version: current.version,
+        readyForAgents: true,
+      });
+    };
+    await offer(409);
+    await resolve(pending.items[0]!, "approve-document");
+    await offer(409);
+    await resolve(pending.items[1]!, "request-changes");
+    expect(await call(200, gate)).toMatchObject({
+      items: [{ status: "approved" }, { status: "changesRequested" }],
+    });
+    await call(403, `/documents/${runbook.reference}/archive`, "captain", "POST", {});
+    await call(200, `/documents/${runbook.reference}`, "captain", "PUT", {
+      baseRevision: 1,
+      content: "Agent addressed the requested changes",
+    });
+    const revised = await call<Status>(200, gate);
+    expect(revised.items[1]).toMatchObject({ status: "proposed", revision: 2 });
+    expect(revised.items[1]!.decisionReference).not.toBe(pending.items[1]!.decisionReference);
+    await resolve(revised.items[1]!, "approve-document");
+    expect(await call(200, gate)).toMatchObject({ allMet: true });
+    await offer(200);
+    await call(200, `/documents/${spec.reference}`, "captain", "PUT", {
+      baseRevision: 1,
+      content: "Updated specification after approval",
+    });
+    expect(await call(200, issuePath)).toMatchObject({
+      readyForAgents: false,
+      humanApproval: {
+        allMet: false,
+        items: [{ revision: 2, status: "proposed" }, { status: "approved" }],
+      },
+    });
+    await offer(409);
+
+    const specification = `/documents/${spec.reference}`;
+    await call(200, `${specification}/archive`, "admin", "POST", {});
+    await offer(200);
+    await call(200, `${specification}/unarchive`, "admin", "POST", {});
+    expect(await call(200, issuePath)).toMatchObject({ readyForAgents: false });
+
+    const pendingRevision = (await call<Status>(200, gate)).items[0]!;
+    await call(200, specification, "captain", "PUT", {
+      baseRevision: 2,
+      content: "Further specification updates before the reviewer answered",
+    });
+    const newerRevision = (await call<Status>(200, gate)).items[0]!;
+    expect(await call(200, `/decisions/${pendingRevision.decisionReference}`)).toMatchObject({
+      status: "superseded",
+      supersededBy: { identifier: newerRevision.decisionReference },
+    });
+    await resolve(newerRevision, "approve-document");
+    const workflow = await call<{ items: Array<{ id: string; type: string }> }>(
+      200,
+      `${projectPath}/workflow-states`,
+    );
+    const started = workflow.items.find(({ type }) => type === "started")!;
+    const current = await call<Versioned>(200, issuePath);
+    await call(200, issuePath, "admin", "PATCH", { version: current.version, stateId: started.id });
+    await call(200, specification, "captain", "PUT", {
+      baseRevision: 3,
+      content: "New specification after work started",
+    });
+    const agentId = members.get("crew")!.toUpperCase();
+    const handoff = async (status: number, viaTracker = false) => {
+      const path = viaTracker ? `/issues/${tracker.id}` : issuePath;
+      const current = await call<Versioned>(200, path);
+      return call(status, path, "admin", "PATCH", {
+        version: current.version,
+        assigneeId: agentId,
+        ...(viaTracker && { assignUnassignedChildren: true }),
+      });
+    };
+    await handoff(409);
+    await handoff(409, true);
+    const agentProposal = (await call<Status>(200, gate)).items[0]!;
+    await call(200, specification, "admin", "PUT", {
+      baseRevision: 4,
+      content: "Human updated the specification before review",
+    });
+    expect(await call(200, `/decisions/${agentProposal.decisionReference}`)).toMatchObject({
+      status: "superseded",
+      supersededBy: null,
+    });
+    expect((await call<Status>(200, gate)).items[0]).toMatchObject({
+      revision: 5,
+      status: "missing",
+      decisionReference: null,
+    });
+    await call(201, "/decisions", "captain", "POST", {
+      ...submit,
+      choices: {
+        ...submit.choices,
+        documentApproval: { ...submit.choices.documentApproval, documentRevision: 5 },
+      },
+    });
+    await resolve((await call<Status>(200, gate)).items[0]!, "approve-document");
+    await handoff(200, true);
+    expect(await call(200, issuePath)).toMatchObject({
+      assignee: { userId: members.get("crew") },
+    });
+
+    const queued = await createIssue("Transfer approval fixture", "admin", {
+      projectId: project.id,
+    });
+    const queuedPath = `/issues/${queued.id}`;
+    await call(201, `${queuedPath}/documents`, "captain", "POST", {
+      title: "Transfer specification",
+      type: "spec",
+      content: "Pending at the source project",
+    });
+    const sourceProposal = (await call<Status>(200, `${queuedPath}/human-approval-status`))
+      .items[0]!;
+    const move = { destinationProjectId: projectId, version: queued.version };
+    const { token } = await call<{ token: string }>(
+      200,
+      `${queuedPath}/move-preview`,
+      "admin",
+      "POST",
+      move,
+    );
+    await call(200, `${queuedPath}/move`, "admin", "POST", { ...move, token });
+    expect(await call(200, `/decisions/${sourceProposal.decisionReference}`)).toMatchObject({
+      status: "superseded",
+      supersededBy: null,
+    });
+
+    const ready = await createIssue("Existing ready issue fixture", "admin", {
+      projectId: project.id,
+      readyForAgents: true,
+    });
+    const readyPath = `/issues/${ready.id}`;
+    await call(201, `${readyPath}/documents`, "captain", "POST", {
+      title: "Newly required document",
+      type: "requirements",
+      content: "Published before the rule was enabled",
+    });
+    expect(await call(200, readyPath)).toMatchObject({ readyForAgents: true });
+    const configuration = await call<Versioned>(200, projectPath);
+    await call(200, projectPath, "admin", "PUT", {
+      version: configuration.version,
+      name: "Human approval fixture",
+      requiredHumanApprovalTypes: ["spec", type.id, "requirements"],
+    });
+    expect(await call(200, readyPath)).toMatchObject({
+      readyForAgents: false,
+      humanApproval: { allMet: false, items: [{ status: "missing" }] },
+    });
+  });
+
   test("documents keep immutable revisions and reviews apply only to their selected revision", async () => {
     const issue = await createIssue("Document fixture");
     const project = await call<Versioned>(200, `/projects/${projectId}`);

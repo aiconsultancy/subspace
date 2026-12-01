@@ -91,6 +91,7 @@ import {
   setIssueArchived,
 } from "./issues";
 import { handleDb } from "./middleware";
+import { listTypes as listProjectDocumentTypes, TypeQuery } from "./project-documents/types";
 import {
   chooseSubscription,
   listNotifications,
@@ -474,10 +475,16 @@ export const mcpTools = {
     (member, { document }) => getDocument(member, document),
   ),
   subspace_create_document: tool(
-    "Create a versioned document on an issue.",
+    "Create a versioned document on an issue. For a custom type, set type to general and use documentTypeId from subspace_list_project_document_types. Agent revisions that require human approval are sent to Decisions automatically.",
     false,
     Schema.Struct({ ...issue, ...CreateDocument.fields }),
     (member, { issue, ...input }) => createDocument(member, issue, input),
+  ),
+  subspace_list_project_document_types: tool(
+    "List organisation document types and their stable IDs. Retired types cannot be newly assigned.",
+    true,
+    TypeQuery,
+    listProjectDocumentTypes,
   ),
   subspace_update_document: tool(
     "Save a new revision of a document.",

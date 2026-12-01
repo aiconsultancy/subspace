@@ -58,7 +58,7 @@ impl Render for Projects {
 }
 
 fn navigator(this: &Projects, cx: &Context<Projects>) -> workspace::Navigator {
-    workspace::Navigator::new("Projects").children(this.visible_projects().map(|project| {
+    workspace::Navigator::new("Projects").rows(this.visible_projects().map(|project| {
         let id = project.id.clone();
         let selected = this.selected.as_ref() == Some(&id);
         let row = workspace::NavRow::new(format!("project:{id}"), project.name.clone())
