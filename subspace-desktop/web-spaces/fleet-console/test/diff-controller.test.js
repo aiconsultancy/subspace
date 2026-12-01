@@ -113,7 +113,9 @@ test("diff controller: changes share one frame, and observe follows the ship eve
   assert.equal(panel.updates.length, drawn + 1);
   ships.galactica.crewMembers[0].contexts[1].git.fingerprint = "fp-next";
   controller.observe();
-  assert.deepEqual(watcher.observed, ["fp-default", "fp-next"]);
+  ships.galactica.crewMembers[0].contexts[1].git.fingerprint = "fp-default";
+  controller.observe();
+  assert.deepEqual(watcher.observed, ["fp-default", "fp-next", "fp-default"], "both live changes reach the watcher before any redraw");
   assert.match(log.announced[0], /the default project for Starbuck/);
 });
 
