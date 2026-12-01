@@ -2,9 +2,9 @@
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Render, Styled as _, TestAppContext, TestSupportExt as _,
-    VisualTestContext, Window, div, point, px,
+    Bounds, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
+    Render, Styled as _, TestAppContext, TestSupportExt as _, VisualTestContext, Window, div,
+    point, px,
 };
 
 use super::{PANE_MIN_WIDTH_PX, Workspace, inspector_width, navigator_width};
@@ -120,7 +120,7 @@ fn dragging_a_yielding_dock_outward_widens_its_saved_preference(cx: &mut TestApp
             window.render_frame(cx);
             window.find(handle).bounds().center()
         });
-        let step = |amount| point(start.x + px(direction * amount), start.y);
+        let step = |amount: f32| point(start.x + px(direction * amount), start.y);
         cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
         cx.simulate_mouse_move(step(10.), Some(MouseButton::Left), Default::default());
         cx.simulate_mouse_move(step(20.), Some(MouseButton::Left), Default::default());
