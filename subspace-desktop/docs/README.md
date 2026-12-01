@@ -196,6 +196,8 @@ shared quick-start fragments live in `subspace/includes/`.
 - [Fleet API client and shared fleet tokens](changes/fleet-api-client/README.md):
   native reads and the event stream of each initiative's fleet, one token
   per fleet in Settings › Fleets, and the built-in Fleet Console's share.
+- [OfficerCode](changes/officer-code/README.md): the private OpenCode Space for
+  the officers of the selected fleet.
 - [Subspace API, accounts and fleets](changes/subspace-api-accounts/README.md):
   the Issues client, provider-neutral sign-in, initiative and fleet switching
   in Channels, and what came across from a downstream fork.

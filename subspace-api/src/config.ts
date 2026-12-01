@@ -446,9 +446,14 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     .split(",")
     .map((id) => id.trim().toLowerCase())
     .filter(Boolean);
+  const officerCodeFleets = (env.FLEET_OFFICER_CODE_FLEETS ?? "")
+    .split(",")
+    .map((id) => id.trim().toLowerCase())
+    .filter(Boolean);
+  const operatorFleets = [...managementFleets, ...officerCodeFleets];
   if (
-    managementFleets.some((id) => !isUuid(id)) ||
-    Boolean(managementSecret) !== managementFleets.length > 0 ||
+    operatorFleets.some((id) => !isUuid(id)) ||
+    Boolean(managementSecret) !== operatorFleets.length > 0 ||
     (managementSecret && !providers.has("pairing"))
   ) {
     throw new Error("Fleet management needs pairing, a session secret and a list of fleet UUIDs.");
@@ -483,6 +488,7 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
       ? {
           secret: Redacted.make(managementSecret),
           fleets: new Set(managementFleets),
+          officerCodeFleets: new Set(officerCodeFleets),
           entraAdminRole: adminRole,
         }
       : null,

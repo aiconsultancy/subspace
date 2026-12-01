@@ -45,6 +45,7 @@
 #   CAPTURE_CHANGE_AFTER=<s>   the fixture retitles SUB-1 after <s> seconds, as a change elsewhere
 #   CAPTURE_FLEET=1            the fixture adds the neutral FLT project and the demo world's NAV, MAP,
 #                              WARP and RELAY issues for web Space evidence
+#   CAPTURE_FLEET_SITES=<file> copy a fictional fleet-sites.json beside the fixture connection file
 #   CAPTURE_FLEET_API=1        a fictional Stargate Fleet API (the aurora fleet) on loopback; saves the
 #                              Settings > Fleets token and configures the built-in Fleet Console on
 #                              macOS. With CAPTURE_FLEET=1 the API's aurora fleet records the address
@@ -226,6 +227,10 @@ chmod 755 "$fixture/bin/gh"
 if [ -n "${CAPTURE_AGENTSVIEW_CONFIG:-}" ]; then
     mkdir -m 700 "$config_dir/agentsview"
     install -m 600 "$CAPTURE_AGENTSVIEW_CONFIG" "$config_dir/agentsview/config.json"
+fi
+
+if [ -n "${CAPTURE_FLEET_SITES:-}" ]; then
+    install -m 600 "$CAPTURE_FLEET_SITES" "$config_dir/fleet-sites.json"
 fi
 
 # A first run has neither file: the app records a new install's theme.

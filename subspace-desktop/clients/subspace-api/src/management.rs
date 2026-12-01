@@ -21,8 +21,20 @@ impl ManagementSession {
 // qual:allow(coupling, oi) reason: "This signed HTTP boundary composes the account lease, single management request and typed response."
 impl Client {
     pub fn management_session(&self, fleet: uuid::Uuid) -> Result<ManagementSession, Error> {
+        self.fleet_web_session(fleet, "management-session")
+    }
+
+    pub fn officer_code_session(&self, fleet: uuid::Uuid) -> Result<ManagementSession, Error> {
+        self.fleet_web_session(fleet, "officer-code-session")
+    }
+
+    fn fleet_web_session(
+        &self,
+        fleet: uuid::Uuid,
+        service: &str,
+    ) -> Result<ManagementSession, Error> {
         self.pairing_available()?;
-        let url = self.endpoint(&["fleets", &fleet.to_string(), "management-session"], &[])?;
+        let url = self.endpoint(&["fleets", &fleet.to_string(), service], &[])?;
         let response =
             transport::post_json(self, &url, &serde_json::json!({}), transport::READ_TIMEOUT)
                 .map_err(|_| Error::Network)?;

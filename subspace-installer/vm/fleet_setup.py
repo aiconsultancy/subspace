@@ -1332,7 +1332,7 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
             crew["model"] = model
     # Keep anything the operator added by hand, such as private repositories, GitHub Apps or stakeholders.
     for key in ("harness", "stakeholders", "usage", "medical", "maintenance",
-                "githubPolicy", "dashboard", "proxy", "agentsview", "screenshots", "memory"):
+                "githubPolicy", "dashboard", "proxy", "agentsview", "screenshots", "memory", "officerCode"):
         if key in previous:
             config[key] = previous[key]
     preview = {**previous.get("mockupPreviews", {}), **answers.get("mockupPreviews", {})}

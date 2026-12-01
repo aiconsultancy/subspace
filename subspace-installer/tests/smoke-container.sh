@@ -50,6 +50,10 @@ python3 /installer/tests/fixture.py check_shape "$work" uncommissioned
 python3 /installer/tests/fixture.py officer_file_tools "$work"
 python3 -B /installer/tests/policy_test.py
 python3 -B /installer/tests/private_network_test.py
+test -x "$app/bin/caddy"
+test "$(stat -c '%U %G %a' "$etc/officer-code/Caddyfile")" = 'root ss-fleet-officer-code 640'
+test "$(jq -r '.[] | .officer_code.atlas.url' "$etc/officer-code-sites.json")" = 'https://atlas.code.fleet.example.com'
+PATH="$app/bin:$PATH" python3 -B /installer/tests/officer_code_gateway_test.py
 python3 -B /installer/tests/medical_test.py
 (
     cd -- /

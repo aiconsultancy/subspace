@@ -196,6 +196,7 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
         IRC_CREDENTIAL_SECRET: "an example credential secret of at least 32 bytes",
         IRC_AUTH_SERVERS: "irc.example.com:6697",
         FLEET_MANAGEMENT_FLEETS: managedFleet,
+        FLEET_OFFICER_CODE_FLEETS: managedFleet,
         FLEET_MANAGEMENT_SESSION_SECRET: "an example fleet session secret of at least 32 bytes",
       },
       tenant.fetchRemote,
@@ -1082,6 +1083,18 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     const { session, expiresIn } = (await issued.json()) as { session: string; expiresIn: number };
     expect(expiresIn).toBe(300);
     expect((await api.call(`${path}/check`, session)).status).toBe(204);
+    const officerPath = `/api/v1/fleets/${managedFleet}/officer-code-session`;
+    expect((await api.call(officerPath, undefined, "POST")).status).toBe(401);
+    const officerIssued = await api.call(
+      officerPath,
+      await deviceToken(key, deviceAudience),
+      "POST",
+    );
+    expect(officerIssued.status).toBe(200);
+    const { session: officerSession } = (await officerIssued.json()) as { session: string };
+    expect((await api.call(`${officerPath}/check`, officerSession)).status).toBe(204);
+    expect((await api.call(`${officerPath}/check`, session)).status).toBe(401);
+    expect((await api.call(`${path}/check`, officerSession)).status).toBe(401);
     const [payload, signature] = session.split(".");
     const changed = payload!.startsWith("A") ? "B" : "A";
     expect(
@@ -1091,6 +1104,7 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     await database.client.query("UPDATE users SET role = 'member' WHERE id = $1", [owner.id]);
     try {
       expect((await api.call(`${path}/check`, session)).status).toBe(403);
+      expect((await api.call(`${officerPath}/check`, officerSession)).status).toBe(403);
       expect((await api.call(path, await deviceToken(key, deviceAudience), "POST")).status).toBe(
         403,
       );
@@ -1102,5 +1116,6 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
       [key.fingerprint],
     );
     expect((await api.call(`${path}/check`, session)).status).toBe(403);
+    expect((await api.call(`${officerPath}/check`, officerSession)).status).toBe(403);
   });
 });

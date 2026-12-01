@@ -96,30 +96,34 @@ fn configured_registration(board: &WebBoard) -> BoardRegistration {
 fn private_registrations(config: &Config) -> impl Iterator<Item = BoardRegistration> + '_ {
     use subspace_web_board::fleet_sites::Service;
 
-    [Service::CliProxyApi, Service::Previews]
-        .into_iter()
-        .filter(move |service| {
-            service.available()
-                && config
-                    .web_boards
-                    .iter()
-                    .all(|board| board.id != service.id())
-        })
-        .map(|service| {
-            BoardRegistration::configured::<subspace_web_board::WebBoard>(
-                service.id(),
-                service.title(),
-                "A private service on the selected initiative’s fleet",
-                move |window, cx| {
-                    subspace_web_board::create_fleet_site(
-                        service,
-                        crate::cli_proxy::management,
-                        window,
-                        cx,
-                    )
-                },
-            )
-        })
+    [
+        Service::CliProxyApi,
+        Service::Previews,
+        Service::OfficerCode,
+    ]
+    .into_iter()
+    .filter(move |service| {
+        service.available()
+            && config
+                .web_boards
+                .iter()
+                .all(|board| board.id != service.id())
+    })
+    .map(|service| {
+        BoardRegistration::configured::<subspace_web_board::WebBoard>(
+            service.id(),
+            service.title(),
+            "A private service on the selected initiative’s fleet",
+            move |window, cx| {
+                subspace_web_board::create_fleet_site(
+                    service,
+                    crate::cli_proxy::session_factory(service),
+                    window,
+                    cx,
+                )
+            },
+        )
+    })
 }
 
 #[cfg(test)]

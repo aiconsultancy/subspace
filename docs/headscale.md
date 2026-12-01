@@ -151,6 +151,65 @@ sudo ./install.sh headscale-router --operator-gateway 10.20.0.6 \
 Verify the gateway's trusted HTTPS origins from an operator device. Verify
 that an ordinary workstation cannot reach the gateway.
 
+### OfficerCode
+
+OfficerCode is an optional macOS Space for paired fleet administrators. It
+follows the active initiative and opens one officer's OpenCode Web UI at a
+time. Each officer's existing OpenCode service keeps its own Linux user,
+workspace and sessions.
+
+On the Subspace API, include the fleet UUID in `FLEET_OFFICER_CODE_FLEETS`
+and configure the existing `FLEET_MANAGEMENT_SESSION_SECRET_FILE` (or its
+environment-value equivalent). Enable the `pairing` sign-in provider. The API
+issues five-minute sessions and checks that the paired device and administrator
+role are still active. CLIProxyAPI and OfficerCode sessions have separate
+scopes.
+
+On the fleet VM, add this block to the installer's `fleet.json`. Use the
+private operator gateway address advertised by the Headscale router. Arrange
+trusted certificates for the exact officer names or a wildcard for the
+configured suffix and set `apiOrigin` to an address the VM can reach. Caddy
+binds the private address on HTTPS port 443. Reapply the installer when the
+certificate is renewed so Caddy receives the updated files.
+Use a distinct `domain` suffix for each fleet so their officer addresses can
+coexist in one Desktop profile.
+
+```json
+"officerCode": {
+  "address": "10.20.0.6",
+  "domain": "code.fleet.example.com",
+  "fleetId": "00000000-0000-4000-8000-000000000001",
+  "apiOrigin": "https://api.example.com",
+  "tlsCertificate": "/etc/private-tls/officer-code.crt",
+  "tlsPrivateKey": "/etc/private-tls/officer-code.key"
+}
+```
+
+If the private gateway already terminates HTTPS on that address, use
+`"proxyPort": 8092, "proxyUser": "www-data"` in place of the two TLS
+fields. Caddy then binds loopback on that port. Configure an HTTPS virtual
+host for each generated name on the existing gateway and forward it to
+`127.0.0.1:8092`, preserving the request `Host`, cookies and streaming
+responses. Use the existing gateway's Linux service user in `proxyUser`.
+Keep port 443 private to operator devices. The browser sends the scoped
+Subspace session cookie, and only Caddy sends the engine password to the
+officer's loopback service.
+If the VM uses the guided installer's default inbound firewall, retain its
+private TCP 443 allowance or use the existing private ingress policy.
+
+Review the installer dry run before applying. Merge the generated
+`/etc/subspace-fleet/officer-code-sites.json` into each operator's
+`fleet_sites` map in `embedded-network.json`, keeping the other service
+addresses in that map. Merge the entries from
+`/etc/subspace-fleet/officer-code-network.json` into the matching coordinator's
+`operator_https` map.
+Restart Subspace and open **OfficerCode** for an initiative on that fleet. Check
+that switching officers shows their separate OpenCode sessions. Verify that
+the addresses are inaccessible to an ordinary workstation and that the
+gateway rejects new requests using an expired or revoked operator session.
+The gateway checks a streaming connection when it opens. The Desktop closes
+its WebView if it loses the session or cannot renew it.
+
 ## Enrol Subspace Desktop
 
 For each workstation, create a fresh key for the `workstation` user. The
