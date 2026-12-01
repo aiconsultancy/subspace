@@ -271,3 +271,5 @@ Captured in the Twilight Two desktop theme with Fleet Console's sample fleet.
 
 - [Crew inspector before the diff viewer](evidence/before.png)
 - [All changes for a sample crew checkout](evidence/crew-diff.png)
+- [First part of a paged patch](evidence/patch.png)
+- [Binary file as hex and ASCII](evidence/hex.png)
