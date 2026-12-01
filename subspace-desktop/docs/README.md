@@ -267,6 +267,8 @@ record. [Change records](changes/README.md) explains the convention.
 - [Channels officer activity](changes/channels-officer-activity/README.md):
   the captain's turns from the Ship tab's Activity action, joined live from
   the fleet's one event stream, with paged items loaded in full.
+- [Officer model and reasoning](changes/channels-officer-model/README.md)
+  shows the captain's configured model and reasoning in the Ship tab.
 - [Channels Thread tab](changes/channels-thread-tab/README.md): the
   inspector's Thread tab with a request's status timeline and its replies,
   reply counts and status lines that open it, and reply mode.

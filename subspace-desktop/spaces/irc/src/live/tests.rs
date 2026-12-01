@@ -21,7 +21,7 @@ fn overview() -> FleetOverview {
         "ships": [
             {"id": "aurora-lyra", "name": "Lyra", "available": true,
              "captain": {"id": "aurora-lyra", "name": "aurora-lyra", "role": "captain",
-                         "model": "claude-opus-5-5", "activity": "running",
+                         "model": "claude-opus-5-5", "reasoningEffort": "high", "activity": "running",
                          "queue": {"queued": 2, "running": 3, "done": 128}},
              "crew": {"people": 4, "busy": 3, "queued": 2}},
             {"id": "aurora-orion", "name": "Orion", "available": true,

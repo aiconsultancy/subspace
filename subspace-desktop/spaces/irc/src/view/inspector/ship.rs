@@ -188,15 +188,21 @@ pub(super) fn state_tone(activity: Activity) -> Tone {
         .map_or(Tone::Muted, |(_, tone)| *tone)
 }
 
-/// The card's figures, each only when the API gives it: crew busy,
-/// queued and done.
+/// The facts the API gives the card about the captain and crew.
 pub(crate) fn figures(ship: &ShipLive) -> Vec<(&'static str, String)> {
+    let reasoning = ship
+        .reasoning_effort
+        .clone()
+        .map(|effort| ("Reasoning", effort));
     let busy = ship
         .crew
         .map(|(busy, people)| ("Crew busy", format!("{busy} of {people}")));
     let queued = ship.queued.map(|queued| ("Queued", queued.to_string()));
     let done = ship.done.map(|done| ("Done", done.to_string()));
-    [busy, queued, done].into_iter().flatten().collect()
+    [reasoning, busy, queued, done]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// **Crew**: each member, what they are on and since when.

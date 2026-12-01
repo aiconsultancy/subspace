@@ -56,6 +56,8 @@ pub struct Captain {
     pub transport: String,
     pub backend: String,
     pub model: Option<String>,
+    /// The configured reasoning level, when the gateway knows one.
+    pub reasoning_effort: Option<String>,
     /// Jobs by status, such as `queued`, `running` and `done`.
     pub queue: BTreeMap<String, u64>,
     pub activity: Activity,

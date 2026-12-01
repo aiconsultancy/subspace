@@ -846,6 +846,9 @@ message input says what changed, or why the tracker refused; a refused
 command stays in the message input. The issue's tile and **In play here**
 show the change once the Issues Space has read it again.
 
+The inspector's **Ship** tab shows the captain's configured model and reasoning
+level when the Fleet API provides them.
+
 Select a row in **In play here** on the inspector's **Ship** tab to open
 its issue or pull request. **Back** in Issues or PRs returns you to the
 channel. With PRs switched off, pull requests open in your browser.
