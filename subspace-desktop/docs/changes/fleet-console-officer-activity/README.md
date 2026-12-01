@@ -522,3 +522,10 @@ ignores the change left out. It now multiplies within 32 bits
 budgets differ; with the old generator it reports 118. The reference now
 fails on that floor too, and each of the nine mutations of the plan still
 fails at least one test.
+
+## Screenshots
+
+Twilight Two in the capture build, using the sample crew and captain activity.
+
+- [Captain inspector on the target branch](evidence/before.png)
+- [Captain activity with a running turn](evidence/captain-activity.png)
