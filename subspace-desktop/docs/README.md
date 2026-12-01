@@ -252,6 +252,9 @@ record. [Change records](changes/README.md) explains the convention.
 - [Channels navigator, request lines and composer hints](changes/channels-navigator-and-requests/README.md):
   the navigator grouped by fleet with a People section, request status lines
   that settle into `Done in …`, and the composer's hint row with `/ask`.
+- [Top navigator overflow](changes/top-navigator-overflow/intent.md):
+  semantic destinations and declared actions in a narrow top-position
+  navigator, while Channels keeps its grouped buffer list generic.
 - [Channels crew details](changes/channels-crew-details/README.md): open a
   crew member from the Ship tab to see their current work and project state.
 - [Channels fleet live](changes/channels-fleet-live/README.md): each

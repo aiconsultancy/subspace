@@ -8,15 +8,13 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::h_flex;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::{App, Div, ParentElement as _, Styled as _, Window};
-use subspace_framework::dashboard::Tokens;
-use subspace_framework::dashboard::action::{Intent, icon_button, menu_button};
+use gpui_kit::{App, ClickEvent, Window};
+use subspace_framework::dashboard::action::menu_button;
 use subspace_framework::dashboard::icon_button::IconButton;
+use subspace_framework::dashboard::overflow_toolbar::OverflowUnit;
 use subspace_framework::dashboard::panel::IconName;
-use subspace_framework::dashboard::tabs::{self as dashboard_tabs, TabSpec};
-use subspace_framework::dashboard::workspace::{self, Navigator};
+use subspace_framework::dashboard::workspace::{NavRow, Navigator};
 
 /// The Space's name, which is the navigator's title.
 const SPACE_TITLE: &str = "Space Lab";
@@ -130,46 +128,50 @@ pub(crate) enum ShellRequest {
 /// Shows a view, from the switch or the view menu.
 pub(crate) type OnShow = Rc<dyn Fn(ViewTab, &mut Window, &mut App)>;
 
-/// The navigator every view starts from: the Space's name and stage in its
-/// header, then the view switch. The caller adds its header action, its list
-/// and its footer.
-pub(crate) fn navigator(shell: Shell, current: ViewTab, on_show: OnShow, cx: &App) -> Navigator {
+/// The navigator every view starts from: the Space's name and stage, then
+/// the views. The caller adds its header action, list and footer.
+pub(crate) fn navigator(shell: Shell, current: ViewTab, on_show: OnShow, _: &App) -> Navigator {
     Navigator::new(SPACE_TITLE)
         .badge(STAGE)
-        .child(view_switch(shell.views, current, on_show, cx))
+        .section("Views")
+        .rows(view_rows(shell.views, current, on_show))
 }
 
-/// The switch between the Space's views, at the navigator's text edge.
-fn view_switch(views: &'static [ViewTab], current: ViewTab, on_show: OnShow, cx: &App) -> Div {
-    let tokens = Tokens::current(cx);
+/// The Space's views, as semantic navigator destinations.
+fn view_rows(views: &'static [ViewTab], current: ViewTab, on_show: OnShow) -> Vec<NavRow> {
     let selected = views
         .iter()
         .position(|view| *view == current)
         .unwrap_or_default();
-    // Text-only tabs, so the default pair fits the navigator's default width.
-    let tabs = dashboard_tabs::tab_bar("workbench-tabs")
-        .selected_index(selected)
-        .children(
-            views
-                .iter()
-                .map(|view| dashboard_tabs::tab(TabSpec::plain(view.label()))),
-        )
-        .on_click(move |index: &usize, window: &mut Window, cx: &mut App| {
-            on_show(view_at(views, *index), window, cx);
-        });
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .flex_shrink_0()
-        .px(workspace::text_edge(&tokens))
-        .py_2()
-        .child(tabs)
+    views
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            let view = view_at(views, index);
+            let on_show = on_show.clone();
+            NavRow::new(format!("space-lab-view:{}", view.label()), view.label())
+                .icon(view.icon())
+                .selected(index == selected)
+                .on_click(move |_, window, cx| {
+                    on_show(view, window, cx);
+                })
+        })
+        .collect()
 }
 
 /// The navigator's New project action. The caller adds its state and
 /// handler.
-pub(crate) fn new_project_action() -> IconButton {
-    icon_button("project-new", Intent::Quiet, IconName::Plus, NEW_PROJECT)
+pub(crate) fn new_project_overflow_action(
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> OverflowUnit {
+    OverflowUnit::icon_button_with_disabled(
+        "project-new",
+        IconName::Plus,
+        NEW_PROJECT,
+        disabled,
+        move |window, cx| on_click(&ClickEvent::default(), window, cx),
+    )
 }
 
 /// The trigger of the view menu, which stands in for the navigator while it

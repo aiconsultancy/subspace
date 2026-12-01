@@ -70,6 +70,7 @@ struct LayoutDraft {
     navigation: Option<String>,
     collapsed: bool,
     navigator_title: bool,
+    navigator_top: bool,
     terminal: Option<super::terminal::TerminalSnapshot>,
     toolbar: ToolbarDraft,
 }
@@ -154,6 +155,7 @@ impl Settings {
                 navigation: selection(&self.board_navigation.mode, cx),
                 collapsed: self.board_navigation.collapsed,
                 navigator_title: self.board_navigation.navigator_title,
+                navigator_top: self.board_navigation.navigator_top,
                 terminal: self.terminal.as_ref().map(|terminal| terminal.snapshot(cx)),
                 toolbar: self.toolbar,
             },

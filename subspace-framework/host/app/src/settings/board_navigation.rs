@@ -2,16 +2,19 @@ use super::Settings;
 use super::form::{Choice, choice};
 use crate::app::navigation::{self, NavigationMode};
 use gpui_kit::{App, Context, Window};
-use subspace_dashboard::workspace::navigator_title;
+use subspace_dashboard::workspace::{navigator_position, navigator_title};
 
 pub(super) struct NavigationDraft {
     pub(super) mode: Choice,
     pub(super) collapsed: bool,
     /// Whether navigators show the Space's title.
     pub(super) navigator_title: bool,
+    /// Whether navigators sit in a strip above the panes.
+    pub(super) navigator_top: bool,
     initial_mode: NavigationMode,
     initial_collapsed: bool,
     initial_navigator_title: bool,
+    initial_navigator_top: bool,
 }
 
 impl NavigationDraft {
@@ -19,6 +22,7 @@ impl NavigationDraft {
         let initial_mode = navigation::read_mode(cx);
         let initial_collapsed = navigation::read_collapsed_preference(cx);
         let initial_navigator_title = navigator_title::shown(cx);
+        let initial_navigator_top = navigator_position::top(cx);
         let mode = choice(
             vec!["Horizontal tabs".to_owned(), "Vertical tabs".to_owned()],
             Some(mode_label(initial_mode)),
@@ -30,9 +34,11 @@ impl NavigationDraft {
             mode,
             collapsed: initial_collapsed,
             navigator_title: initial_navigator_title,
+            navigator_top: initial_navigator_top,
             initial_mode,
             initial_collapsed,
             initial_navigator_title,
+            initial_navigator_top,
         }
     }
 
@@ -58,22 +64,28 @@ impl NavigationDraft {
         }
     }
 
-    /// Applies the drafted navigator title choice, if it changed. Settings
-    /// runs it inside the state file write, which restores the preferences
-    /// if the write fails, so a failed write keeps the live title.
+    /// Applies the drafted navigator title and position choices, if they
+    /// changed. Settings runs it inside the state file write, which restores
+    /// the preferences if the write fails, so a failed write keeps the live
+    /// navigators.
     pub(super) fn stage_title(&self) -> impl FnOnce(&mut App) + use<> {
         let change =
             (self.navigator_title != self.initial_navigator_title).then_some(self.navigator_title);
+        let top = (self.navigator_top != self.initial_navigator_top).then_some(self.navigator_top);
         move |cx| {
             if let Some(shown) = change {
                 navigator_title::set_shown(shown, cx);
             }
+            if let Some(top) = top {
+                navigator_position::set_top(top, cx);
+            }
         }
     }
 
-    /// Records that the state file now holds the drafted title choice.
+    /// Records that the state file now holds the drafted navigator choices.
     pub(super) fn title_saved(&mut self) {
         self.initial_navigator_title = self.navigator_title;
+        self.initial_navigator_top = self.navigator_top;
     }
 }
 

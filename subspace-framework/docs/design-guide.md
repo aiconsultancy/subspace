@@ -29,7 +29,7 @@ app imports it as `subspace_framework::dashboard::workspace`.
 
 | Zone | Holds | Never holds | Size |
 | --- | --- | --- | --- |
-| Navigator, the leading dock | The Space's name in its header (unless Settings › Layout hides it), then where you are looking: views, projects, networks, repositories, groups. The signed-in account may sit in its footer. | Filters, actions on the selection, the detail of an item. | `--nav-w` wide; header exactly the strip height; rows `--row-h` high |
+| Navigator, the leading dock | The Space's name in its header (unless Settings › Layout hides it), then where you are looking: views, projects, networks, repositories, groups. The signed-in account may sit in its footer. | Filters, actions on the selection, the detail of an item. | `--nav-w` wide; header exactly the strip height; rows `--row-h` high. At the top (Settings › Layout), one strip exactly the strip height across the panes |
 | Tab strip, the top of the pane | What is open: the list or view on show, and an opened item beside it. | The Space's views; those are navigator rows. | exactly the strip height |
 | Toolbar, under the tab strip | Search and filters on the leading side, actions for what is open on the trailing side. | A Space title, a line of context, selection actions outside the [Decisions exception](#contextual-action-in-decisions), the dock switches. | at least `--toolbar-h` high; exactly the strip height when it heads a pane with no tab strip (`Toolbar::strip`) |
 | Content | The list, the page, the conversation or the graph. | A heading for the Space, its own outer padding. | the rest of the pane |
@@ -92,7 +92,11 @@ controls, including the gap after **Add a Space**.
    menu's button, and the gaps between its items, while it holds anything;
    beyond that the trailing side yields the rest of the line, and a strip
    too narrow for both menu buttons clips the trailing one. A pane tab
-   bar's tabs are exactly the strip's height whatever the bar's size. Two
+   bar's tabs are exactly the strip's height whatever the bar's size. A
+   navigator at the top (Settings › Layout › Navigator position, saved as
+   `layout.navigator-position`) is one such strip across the list and
+   detail panes, with the hairline under it; the panes' strips below it
+   then line up with each other. Two
    horizontal lines within 5 px of each other across neighbouring panels
    are a defect: make them one line.
 4. **One line per edge.** Where two surfaces meet, exactly one of them
@@ -114,7 +118,13 @@ controls, including the gap after **Add a Space**.
    width. Reading content, such as an issue's body or a conversation, is no
    wider than `workspace::READING_WIDTH_PX` (760 px).
 6. **Views live in the navigator.** A Space's views are `NavRow`s. The tab
-   strip is for what is open, never for switching views.
+   strip is for what is open, never for switching views. A person can put
+   the navigator at the top instead of the side (`workspace::navigator_position`;
+   the side by default). Destinations in the top strip are lozenge buttons
+   in draw order, with quiet section captions and overflow for destinations
+   that do not fit. The hidden title names the group. A Space builds its
+   navigator the same way for either position. A custom hierarchy that
+   needs the side dock, such as Channels, stays there even when Top is chosen.
 7. **State goes to the status bar.** Account, connection, counts and sync
    time go through `Dashboard::status`. There is no large Space heading and
    no line of context above the content; the Space's name is the
@@ -196,6 +206,13 @@ only on these terms:
   A click chooses a row without taking the keyboard focus, so j and k keep
   driving the list. A row reached from the keyboard shows its focus as an
   accent border on its fill.
+- At the top, navigator rows are toggle buttons (`Role::Button`) in a
+  group (`Role::Group`) named after the Space. Tab reaches the selected
+  visible destination, the first available destination, or the overflow
+  trigger if every destination is hidden. Left and Right move focus
+  without loading a view; Enter or Space chooses it. Single choices outside
+  the navigator that are drawn as lozenges use
+  `lozenge::LozengeGroup`, where the arrows choose as they move.
 
 ### Contextual action in Decisions
 

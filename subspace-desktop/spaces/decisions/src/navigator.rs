@@ -151,27 +151,32 @@ pub(crate) fn render(this: &Decisions, cx: &Context<Decisions>) -> workspace::Na
         .filter(|project| crate::initiative::includes(project, this.initiative_id.as_deref()))
         .cloned()
         .collect();
-    workspace::Navigator::new(Decisions::TITLE)
-        .child(workspace::nav_section("Views", cx))
-        .children(
+    let navigator = workspace::Navigator::new(Decisions::TITLE)
+        .section("Views")
+        .rows(
             views(this.choice.view, loaded)
                 .into_iter()
                 .map(|entry| view_row(entry, cx)),
         )
-        .child(workspace::nav_section("Made by", cx))
-        .children(
+        .section("Made by")
+        .rows(
             makers(this.choice.maker, loaded)
                 .into_iter()
                 .map(|entry| maker_row(entry, cx)),
         )
-        .child(workspace::nav_section("Projects", cx))
-        .children(
+        .section("Projects")
+        .rows(
             projects(&this.choice.project, &scoped, loaded)
                 .into_iter()
                 .map(|entry| project_row(entry, cx)),
-        )
-        .children(crate::initiative::rows(this, cx))
-        .footer(account_line(this))
+        );
+    let initiatives = crate::initiative::rows(this, cx);
+    let navigator = if initiatives.is_empty() {
+        navigator
+    } else {
+        navigator.section("Initiatives").rows(initiatives)
+    };
+    navigator.footer(account_line(this))
 }
 
 /// The parts every row shares: its id, label, count and selection.

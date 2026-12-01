@@ -49,7 +49,7 @@ pub(super) fn list(
     head: Head,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
-    let shown = issues.shown_docks(&Tokens::current(cx));
+    let shown = issues.shown_docks(&Tokens::current(cx), cx);
     let pane = Pane::new("issues-pane")
         .when_some(toolbar(issues, head, shown, cx), |pane, toolbar| {
             // A screen standing in for the list names no view.

@@ -32,8 +32,9 @@ use std::time::Instant;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, rems,
+    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    div, rems,
 };
 use subspace_api_client::hub::{IssueSnapshot, IssueStatus, ReadError};
 use subspace_api_client::model::IssueDetail;
@@ -64,7 +65,7 @@ pub(super) fn render(
     cx: &mut Context<Issues>,
 ) -> AnyElement {
     let modal = issues.decision.is_some();
-    let shown = issues.shown_docks(tokens);
+    let shown = issues.shown_docks(tokens, cx);
     let strip = div().id("issue-tabs").child(open_tabs(issues, open, cx));
     let path =
         div()
@@ -192,7 +193,7 @@ fn side_column(
 ) -> AnyElement {
     // In the inspector its title names Properties; at the end of the
     // reading column a caption does.
-    let docked = issues.shown_docks(tokens).inspector;
+    let docked = issues.shown_docks(tokens, cx).inspector;
     let properties = properties::render(detail, issues, tokens, cx);
     let properties = if docked {
         properties
@@ -286,7 +287,7 @@ fn columns(
     tokens: &Tokens,
     cx: &mut Context<Issues>,
 ) -> Div {
-    let docked = issues.shown_docks(tokens).inspector;
+    let docked = issues.shown_docks(tokens, cx).inspector;
     let main = main_column(issues, detail, open, tokens, cx);
     let column = v_flex()
         .w_full()
@@ -329,8 +330,8 @@ fn main_column(
 
 /// Whether the page is narrow: the pane beside the docks, less an open
 /// attachment or decision panel, is narrower than the reading width.
-fn stacked(issues: &Issues, tokens: &Tokens) -> bool {
-    issues.pane_width(tokens) < READING_WIDTH_PX
+fn stacked(issues: &Issues, tokens: &Tokens, cx: &App) -> bool {
+    issues.pane_width(tokens, cx) < READING_WIDTH_PX
 }
 
 /// A section's title: semibold text at body size.

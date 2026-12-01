@@ -72,14 +72,22 @@ impl ProjectBrowser {
 
     fn navigator(&self, cx: &mut Context<Self>, tokens: &Tokens) -> Navigator {
         let on_show = on_show(cx);
-        shell::navigator(self.shell, ViewTab::Projects, on_show, cx)
-            .action(
-                shell::new_project_action()
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.begin_creating(window, cx))),
+        let navigator = shell::navigator(self.shell, ViewTab::Projects, on_show, cx)
+            .overflow_action(shell::new_project_overflow_action(
+                self.busy,
+                cx.listener(|this, _, window, cx| this.begin_creating(window, cx)),
+            ))
+            .section("Projects")
+            .footer(self.refresh_action(cx));
+        if self.projects.is_empty() {
+            navigator.child(self.project_list(cx, tokens))
+        } else {
+            navigator.rows(
+                self.projects
+                    .iter()
+                    .map(|project| self.project_row(project, cx)),
             )
-            .child(self.project_list(cx, tokens))
-            .footer(self.refresh_action(cx))
+        }
     }
 
     /// The projects, or a quiet line while there are none.

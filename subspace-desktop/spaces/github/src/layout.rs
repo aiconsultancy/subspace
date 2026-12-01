@@ -18,7 +18,7 @@ use subspace_framework::dashboard::menu::MenuOption;
 use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::tabs::{self as dashboard_tabs, TabBar, TabSpec};
 use subspace_framework::dashboard::workspace::{
-    NavRow, Navigator, Pane, SpaceDock, SpaceDocks, Toolbar, Workspace, nav_section, text_edge,
+    NavRow, Navigator, Pane, SpaceDock, SpaceDocks, Toolbar, Workspace, text_edge,
 };
 use subspace_framework::dashboard::{Dashboard as _, Tokens, prefs};
 
@@ -186,13 +186,11 @@ impl Github {
     /// then the account in the footer.
     fn navigator(&self, cx: &mut Context<Self>) -> Navigator {
         let mut navigator = Navigator::new("Pull requests")
-            .child(nav_section("Views", cx))
-            .children(self.view_rows(cx));
+            .section("Views")
+            .rows(self.view_rows(cx));
         let repositories = self.repository_rows(cx);
         if !repositories.is_empty() {
-            navigator = navigator
-                .child(nav_section("Repositories", cx))
-                .children(repositories);
+            navigator = navigator.section("Repositories").rows(repositories);
         }
         navigator.footer(self.account_footer(cx))
     }

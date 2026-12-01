@@ -142,7 +142,11 @@ pub(crate) fn trailing(issues: &Issues, row: &Row, cx: &App) -> Option<AnyElemen
         return more_retry(issues, group);
     }
     let item = issues.issue(&row.key)?;
-    let lanes = item_lanes(item, Lanes::for_width(issues.pane_width(&tokens)), &tokens);
+    let lanes = item_lanes(
+        item,
+        Lanes::for_width(issues.pane_width(&tokens, cx)),
+        &tokens,
+    );
     let selected = issues.list.selected() == Some(&row.key);
     Some(
         lanes

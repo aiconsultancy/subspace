@@ -1,5 +1,5 @@
-use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{Role, TestAppContext};
 use subspace_client_irc::{Command, ConnectionStatus, Event};
 
 use super::{inject, mount, settings};
@@ -7,6 +7,25 @@ use crate::fixtures::{channel, message};
 
 mod history;
 mod preview;
+
+#[gpui_kit::test]
+fn inactive_comms_is_a_side_tree_item_and_tab_stop_with_top_selected(cx: &mut TestAppContext) {
+    let (board, _, cx) = mount(cx, settings());
+    cx.update(|window, cx| {
+        subspace_framework::dashboard::workspace::navigator_position::set_top(true, cx);
+        board.update(cx, |_, cx| cx.notify());
+        window.render_frame(cx);
+        let row = window.find("irc-comms-nav");
+        assert_eq!(row.role(), Some(Role::TreeItem));
+        assert_eq!(row.selected(), Some(false));
+        let reached = (0..12).any(|_| {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            window.find("irc-comms-nav").focused() == Some(true)
+        });
+        assert!(reached, "Tab reaches the inactive side row");
+    });
+}
 
 #[gpui_kit::test]
 fn selecting_comms_opens_a_thread_without_reading_the_channel(cx: &mut TestAppContext) {

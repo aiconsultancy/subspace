@@ -39,7 +39,7 @@ fn content(issues: &mut Issues, window: &mut Window, cx: &mut Context<Issues>) -
     let list_inspector_visible = matches!(body, Body::List)
         && !issues.activity.visible
         && issues.issue_view.snapshot.is_none()
-        && issues.shown_docks(&tokens).inspector;
+        && issues.shown_docks(&tokens, cx).inspector;
     issues.sync_peek(list_inspector_visible, cx);
     let mut context = KeyContext::new_with_defaults(cx.platform_info().os);
     context.add(DASHBOARD_CONTEXT);
