@@ -7,7 +7,7 @@ use gpui_kit::component::{Colorize as _, Selectable as _};
 use gpui_kit::{App, Hsla, Styled as _, transparent_black};
 
 use crate::Tokens;
-use crate::glass::{CONTROL_PRESSED, CONTROL_REST, EDGE};
+use crate::glass::{CONTROL_PRESSED, CONTROL_REST, EDGE, tint};
 use crate::tokens::{ButtonFinish, ToolbarLook};
 
 /// A flat feedback fill relative to its tone: pressed is stronger than
@@ -54,7 +54,7 @@ pub fn paint(look: ToolbarLook, on: bool, tokens: &Tokens, glyph: Hsla) -> Paint
         (true, _) => (tokens.button_on, clear),
         (false, ButtonFinish::Flat) => (clear, clear),
         (false, ButtonFinish::Glass) => (
-            tokens.glass.opacity(CONTROL_REST * KIT_REST_MIX),
+            tint(tokens).opacity(CONTROL_REST * KIT_REST_MIX),
             tokens.glass_rim.opacity(EDGE),
         ),
     };

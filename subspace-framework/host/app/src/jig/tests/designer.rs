@@ -85,9 +85,25 @@ fn edit_every_section(jig: WindowHandle<Jig>, cx: &mut TestAppContext) {
     use gpui_kit::component::slider::SliderEvent;
     slide(jig, "--row-font", 15., cx);
     slide(jig, "--row-h", 40., cx);
+    slide(jig, "--glass-fill-opacity", 60., cx);
+    slide(jig, "--glass-shadow-opacity", 40., cx);
+    slide(jig, "--glass-shadow-blur", 1.5, cx);
     open_section(jig, super::super::Section::Controls, cx);
+    jig.update(cx, |jig, _, _| {
+        jig.scroll
+            .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)))
+    })
+    .unwrap();
     cx.update_window(jig.into(), |_, window, cx| {
+        window.render_frame(cx);
         window.click("jig-switch--liquid-glass", cx);
+        let down = gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-4000.));
+        window.scroll(
+            "theme-designer-scroll",
+            gpui_kit::ScrollDelta::Pixels(down),
+            cx,
+        );
+        window.render_frame(cx);
         window.click(("--toolbar-button-rest", 1usize), cx);
         window.click(("--toolbar-button-hover", 1usize), cx);
     })
@@ -122,6 +138,9 @@ fn each_section_previews_live_without_save(cx: &mut TestAppContext) {
         let tokens = Tokens::current(cx);
         assert_eq!(tokens.row_height, gpui_kit::px(40.));
         assert!(tokens.controls.liquid_glass);
+        assert_eq!(tokens.controls.glass_fill_opacity, 0.6);
+        assert_eq!(tokens.controls.glass_shadow_opacity, 0.4);
+        assert_eq!(tokens.controls.glass_shadow_blur, gpui_kit::px(1.5));
         assert_eq!(tokens.controls.toolbar_look, GLASS);
         assert_eq!(tokens.button_hover, try_parse_color("#ffffff22").unwrap());
         let theme = Theme::global(cx);
@@ -151,6 +170,9 @@ fn save_keeps_every_section_in_the_theme_file(cx: &mut TestAppContext) {
     assert_eq!(density["--row-h"], "40px");
     assert_eq!(density["--row-font"], "15px");
     assert_eq!(density["--liquid-glass"], "1");
+    assert_eq!(density["--glass-fill-opacity"], "60%");
+    assert_eq!(density["--glass-shadow-opacity"], "40%");
+    assert_eq!(density["--glass-shadow-blur"], "1.5px");
     assert_eq!(density["--toolbar-button-rest"], "glass");
     assert_eq!(density["--toolbar-button-hover"], "glass");
     assert_eq!(saved.color("button-hover").as_deref(), Some("#ffffff22"));
@@ -242,6 +264,9 @@ fn section_resets_return_to_the_base_theme_live(cx: &mut TestAppContext) {
             "the base theme's row height"
         );
         assert!(!tokens.controls.liquid_glass);
+        assert_eq!(tokens.controls.glass_fill_opacity, 1.);
+        assert_eq!(tokens.controls.glass_shadow_opacity, 1.);
+        assert_eq!(tokens.controls.glass_shadow_blur, gpui_kit::px(3.));
         assert_eq!(tokens.controls.toolbar_look, ToolbarLook::FLAT);
         assert_ne!(tokens.button_hover, try_parse_color("#ffffff22").unwrap());
         let theme = Theme::global(cx);

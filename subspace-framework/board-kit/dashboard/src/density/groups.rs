@@ -102,6 +102,33 @@ pub const GROUPS: &[ControlGroup] = &[
         ],
     },
     ControlGroup {
+        name: "Glass material",
+        controls: &[
+            control("--liquid-glass", "Liquid glass", (0., 1., 1.), "", 0.),
+            control(
+                "--glass-fill-opacity",
+                "Glass fill strength",
+                (0., 100., 1.),
+                "%",
+                100.,
+            ),
+            control(
+                "--glass-shadow-opacity",
+                "Selected glass shadow strength",
+                (0., 100., 1.),
+                "%",
+                100.,
+            ),
+            control(
+                "--glass-shadow-blur",
+                "Shadow softness",
+                (0.5, crate::glass::LIFT_BLUR, 0.5),
+                "px",
+                crate::glass::LIFT_BLUR,
+            ),
+        ],
+    },
+    ControlGroup {
         name: "Toolbar buttons",
         controls: &button_role(
             [
@@ -164,7 +191,6 @@ pub const GROUPS: &[ControlGroup] = &[
     ControlGroup {
         name: "Control style",
         controls: &[
-            control("--liquid-glass", "Liquid glass", (0., 1., 1.), "", 0.),
             choice(
                 "--toolbar-button-rest",
                 "Toolbar buttons at rest",
@@ -186,7 +212,7 @@ const FINISHES: &[(&str, &str)] = &[("flat", "Flat"), ("glass", "Glass")];
 
 /// The indexes of the groups that hold control tokens: the button roles,
 /// dialogs and tabs, and the control style.
-pub const CONTROL_GROUPS: std::ops::Range<usize> = 5..11;
+pub const CONTROL_GROUPS: std::ops::Range<usize> = 5..12;
 
 /// One button role's height, horizontal padding, text size and corner radius,
 /// in pixels at [`super::REFERENCE_REM`].

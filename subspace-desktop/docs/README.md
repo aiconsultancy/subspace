@@ -182,6 +182,9 @@ shared quick-start fragments live in `subspace/includes/`.
 
 ## Change records
 
+- [Glass material controls](changes/glass-material-controls/README.md):
+  live tint and shadow controls, a selection edge, and matched theme captures.
+
 - [Pull-through search](changes/pull-through-search/spec.md) records local
   Search coverage, API toolbar queries, MCP reads and ONNX setup.
 

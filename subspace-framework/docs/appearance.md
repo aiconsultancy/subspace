@@ -216,6 +216,13 @@ pickers, as glass capsules, and tints destructive actions red rather than
 filling them. Primary actions keep the accent fill. GPUI cannot blur what lies
 behind a window's content, so glass is translucency over the bar, not a lens.
 
+**Glass fill strength** adjusts the capsule tint relative to the theme’s
+full effect. **Selected glass shadow strength** adjusts its lifting shadow without
+fading the rim or changing keyboard focus. **Shadow softness** adjusts how
+far the shadow blurs. These settings preserve the toolbar’s solid backdrop
+and do not blur content. The **Preview and contrast** section shows the
+selected Space using the same component as the title bar.
+
 A theme also sets the dialog frame's padding and gap and the least height of
 a board tab. The theme designer edits all of these and previews them live.
 
@@ -285,7 +292,7 @@ text role marks are not agent icons and do not change.
      motion, and the control, surface and tab radii.
    - **Controls**: each button kind's height, padding, text size and radius
      (see [Buttons](#buttons)), dialog padding and spacing, board-tab height,
-     the **Liquid glass** switch, **Flat** or **Glass** toolbar buttons at
+     the glass material controls, **Flat** or **Glass** toolbar buttons at
      rest and on hover, and GPUI Kit's radii for fields, menus and large
      surfaces.
    - **Colours**: surfaces (including lists, secondary and group-box

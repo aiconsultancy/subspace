@@ -6,8 +6,8 @@
 //! [`control`], and quiet glyph buttons take glass for the finishes the
 //! `--toolbar-button-rest` and `--toolbar-button-hover` tokens choose.
 //!
-//! GPUI paints no backdrop blur or refraction inside a window, so the glass is
-//! translucency over the title bar or sidebar, not a lens.
+//! Capsules are translucent fills over their host surface; only their
+//! lifting shadow is blurred.
 
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::{Selectable as _, Sizable as _};
@@ -28,6 +28,8 @@ const PRESSED: f32 = 0.8;
 /// The hairline around the capsule and the fainter lower rim, relative to
 /// the `glass-rim` tone. The upper rim takes the tone at full strength.
 pub(crate) const EDGE: f32 = 0.45;
+/// The selection boundary stays visible even on light chrome with no lift.
+const SELECTED_EDGE: f32 = 0.5;
 const LOWER_RIM: f32 = 0.3;
 /// A resting glass control's fill and upper rim, and the shade while
 /// pressed, relative to the `glass`, `glass-rim` and `glass-shadow` tones.
@@ -37,7 +39,7 @@ pub(crate) const CONTROL_PRESSED: f32 = 0.3;
 /// Physical shadow geometry: a one-pixel lift with a short falloff that stays
 /// inside [`SHADOW_BLEED`].
 const LIFT_Y: f32 = 1.;
-const LIFT_BLUR: f32 = 3.;
+pub(crate) const LIFT_BLUR: f32 = 3.;
 const RIM: f32 = 1.;
 /// Room the lifting shadow needs below and beside a capsule. Rows that clip
 /// their content, such as an overflow toolbar, wrap each capsule with
@@ -68,17 +70,28 @@ pub fn capsule_radius(height: Pixels, tokens: &Tokens) -> Pixels {
     height * HALF * tokens.nav_round.clamp(SQUARE, CAPSULE)
 }
 
+pub(crate) fn tint(tokens: &Tokens) -> Hsla {
+    tokens.glass.opacity(tokens.controls.glass_fill_opacity)
+}
+
 /// The glass of the current destination; `None` for every other one.
 pub fn material(selected: bool, tokens: &Tokens) -> Option<Material> {
     selected.then(|| Material {
         fill: linear_gradient(
             DOWNWARD,
-            linear_color_stop(tokens.glass.opacity(SHEEN_TOP), 0.),
-            linear_color_stop(tokens.glass.opacity(SHEEN_BOTTOM), 1.),
+            linear_color_stop(tint(tokens).opacity(SHEEN_TOP), 0.),
+            linear_color_stop(tint(tokens).opacity(SHEEN_BOTTOM), 1.),
         ),
-        edge: tokens.glass_rim.opacity(EDGE),
+        edge: tokens.fg_strong.opacity(SELECTED_EDGE),
         shadows: vec![
-            BoxShadow::new(px(0.), px(LIFT_Y), tokens.glass_shadow).blur_radius(px(LIFT_BLUR)),
+            BoxShadow::new(
+                px(0.),
+                px(LIFT_Y),
+                tokens
+                    .glass_shadow
+                    .opacity(tokens.controls.glass_shadow_opacity),
+            )
+            .blur_radius(tokens.controls.glass_shadow_blur),
             BoxShadow::new(px(0.), px(RIM), tokens.glass_rim).inset(),
             BoxShadow::new(px(0.), px(-RIM), tokens.glass_rim.opacity(LOWER_RIM)).inset(),
         ],
@@ -157,7 +170,7 @@ fn capsule(id: impl Into<ElementId>, height: Pixels, tokens: &Tokens, cx: &App) 
 /// geometry are kept; only the surface changes.
 pub fn control(button: Button, selected: bool, tokens: &Tokens, cx: &App) -> Button {
     let variant = ButtonCustomVariant::new(cx)
-        .color(tokens.glass.opacity(CONTROL_REST))
+        .color(tint(tokens).opacity(CONTROL_REST))
         .foreground(tokens.fg)
         .hover(tokens.glass)
         .active(tokens.glass_shadow.opacity(CONTROL_PRESSED))
@@ -201,9 +214,9 @@ fn dress(button: Button, material: Option<Material>) -> Button {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::px;
+    use gpui_kit::{Hsla, px, rgb};
 
-    use super::{accent_material, capsule_radius, label_color, material};
+    use super::{SELECTED_EDGE, accent_material, capsule_radius, label_color, material, tint};
     use crate::Tokens;
 
     #[test]
@@ -211,7 +224,7 @@ mod tests {
         let tokens = Tokens::one_dark();
         assert!(material(false, &tokens).is_none());
         let glass = material(true, &tokens).expect("the current item is glass");
-        assert!(glass.edge.a > 0. && glass.edge.a < tokens.glass_rim.a);
+        assert_eq!(glass.edge, tokens.fg_strong.opacity(SELECTED_EDGE));
         assert_eq!(
             glass.shadows.iter().filter(|shadow| shadow.inset).count(),
             2
@@ -231,6 +244,35 @@ mod tests {
             "the rim is stronger at the top"
         );
         assert_ne!(label_color(true, &tokens), label_color(false, &tokens));
+    }
+
+    #[test]
+    fn fading_glass_does_not_remove_selected_rims() {
+        let mut tokens = Tokens::one_dark();
+        let original = material(true, &tokens).expect("original selected glass");
+        tokens.controls.glass_fill_opacity = 0.;
+        tokens.controls.glass_shadow_opacity = 0.;
+        tokens.controls.glass_shadow_blur = px(1.);
+
+        let faded = material(true, &tokens).expect("faded selected glass");
+        assert_eq!(tint(&tokens).a, 0.);
+        assert_ne!(faded.fill, original.fill);
+        assert_eq!(faded.edge, original.edge);
+        assert_eq!(faded.shadows[0].color.a, 0.);
+        assert_eq!(faded.shadows[0].blur_radius, px(1.));
+        assert_eq!(faded.shadows[1..], original.shadows[1..]);
+    }
+
+    #[test]
+    fn selection_edge_remains_visible_on_light_chrome_without_fill_or_lift() {
+        let mut tokens = Tokens::one_dark();
+        tokens.chrome = Hsla::from(rgb(0xededea));
+        tokens.fg_strong = Hsla::from(rgb(0x1d1d1f));
+        tokens.controls.glass_fill_opacity = 0.;
+        tokens.controls.glass_shadow_opacity = 0.;
+
+        let selected = material(true, &tokens).expect("selected glass");
+        assert!(crate::contrast::ratio_over(selected.edge.into(), tokens.chrome.into()) >= 3.);
     }
 
     #[test]

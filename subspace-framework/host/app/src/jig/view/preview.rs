@@ -2,7 +2,7 @@
 
 use gpui_kit::component::{Theme, h_flex, v_flex};
 use gpui_kit::{App, Div, ParentElement, Styled, div};
-use subspace_dashboard::{Tokens, typography};
+use subspace_dashboard::{Tokens, glass, typography};
 
 use crate::theme::ThemeDocument;
 use subspace_dashboard::contrast;
@@ -19,6 +19,15 @@ pub(super) fn samples(cx: &App) -> Div {
         .gap_2()
         .child("Preview samples")
         .children(font_samples(cx))
+        .child(h_flex().bg(tokens.chrome).children(
+            [("Selected Space", true), ("Other Space", false)].map(|(label, selected)| {
+                glass::bleed(
+                    glass::nav_button(label, selected, tokens.controls.nav_height, &tokens, cx)
+                        .label(label)
+                        .tab_stop(false),
+                )
+            }),
+        ))
         .child(
             div()
                 .p_2()
@@ -26,7 +35,7 @@ pub(super) fn samples(cx: &App) -> Div {
                 .text_color(theme.accent_foreground)
                 .border_1()
                 .border_color(theme.list_active_border)
-                .child("Selected control"),
+                .child("Accent selection"),
         )
         .child(
             div()
