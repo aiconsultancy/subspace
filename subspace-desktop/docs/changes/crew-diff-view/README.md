@@ -100,6 +100,8 @@ content. The PRs Space’s GitHub path keeps its own account, links and marks.
 
 ## Screenshot evidence
 
+[Current macOS capture](evidence/native-all-changes.png) showing the comparison, file tree and both text and binary changes in Twilight Two.
+
 Linux native captures use the fictional Aurora Fleet API. Wren’s six-file
 tree combines two successful file-list requests.
 
