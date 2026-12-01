@@ -221,6 +221,8 @@ function scheduleData() {
 function onFleetChange(id, event) {
   if (id === app.manager?.active) {
     syncActive();
+    // Every accepted checkout update matters, even if the inspector draws only the last one.
+    if (["ship", "ship-detail", "crew-detail"].includes(event?.type)) diff.observe();
     if (event?.type === "activity") {
       app.freshActivity = true;
       if (event.data.member) requestRender();
@@ -711,7 +713,6 @@ function renderInspector(navigated, focus) {
     return;
   }
   if (diff.isOpen) {
-    diff.observe();
     diff.draw();
     return;
   }

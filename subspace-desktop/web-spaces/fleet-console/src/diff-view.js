@@ -416,11 +416,24 @@ export function createDiffPanel({ doc, watcher, onClose, urls = globalThis.URL }
     holder.appendChild(image);
   }
 
+  function replaceRegion(region, tree) {
+    const active = doc.activeElement;
+    const focused = active && region.contains(active);
+    const attribute = focused && active.getAttributeNames().find((name) => name.startsWith("data-diff-"));
+    region.replaceChildren(...(tree ? [mount(tree, doc)] : []));
+    if (!focused) return;
+
+    const matching = attribute ? [...region.querySelectorAll(`[${attribute}]`)]
+      .filter((node) => node.getAttribute(attribute) === active.getAttribute(attribute)) : [];
+    const replacement = matching.find((node) => node.getAttribute("aria-label") === active.getAttribute("aria-label")) ?? matching[0];
+    (replacement ?? root.querySelector("h2"))?.focus({ preventScroll: true });
+  }
+
   function redraw() {
     const { view, member } = last;
     const headerKey = JSON.stringify([view.status, view.mode, view.error?.message, view.banner, view.busy, view.diff?.fingerprint, view.diff?.computedAt, member.name]);
     if (headerKey !== keys.header) {
-      header.replaceChildren(mount(headerTree(view, member), doc));
+      replaceRegion(header, headerTree(view, member));
       keys.header = headerKey;
     }
     if (view.files !== files) {
@@ -439,8 +452,7 @@ export function createDiffPanel({ doc, watcher, onClose, urls = globalThis.URL }
     }
     const listKey = `${view.status}|${fileWindow}|${selected}`;
     if (listKey !== keys.list) {
-      const tree = fileListTree(view, fileWindow, selected);
-      list.replaceChildren(...(tree ? [mount(tree, doc)] : []));
+      replaceRegion(list, fileListTree(view, fileWindow, selected));
       keys.list = listKey;
     }
     const entry = view.status === "ready" ? view.files[selected] : null;
@@ -449,8 +461,7 @@ export function createDiffPanel({ doc, watcher, onClose, urls = globalThis.URL }
     const detailKey = `${view.status}|${selected}|${shown?.patch.changes}|${section}|${view.changed}|${open(view.binary)}|${open(view.preview)}`;
     if (detailKey !== keys.detail) {
       dropImage();
-      const tree = fileTree(view, entry, shown);
-      detail.replaceChildren(...(tree ? [mount(tree, doc)] : []));
+      replaceRegion(detail, fileTree(view, entry, shown));
       if (view.preview?.index === selected && view.preview.state === "ready") showImage(view.preview);
       keys.detail = detailKey;
     }
