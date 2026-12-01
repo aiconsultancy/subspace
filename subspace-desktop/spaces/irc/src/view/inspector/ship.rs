@@ -17,7 +17,7 @@ use subspace_framework::dashboard::badge::Pill;
 use subspace_framework::dashboard::{Tokens, Tone, dates, feedback, truncated, workspace};
 
 use super::reason;
-use super::{Front, crew, play};
+use super::{Front, activity, crew, play};
 use crate::Irc;
 use crate::live::ship::state_word;
 use crate::live::{CrewLine, ShipLive};
@@ -32,6 +32,12 @@ pub(super) fn body(board: &Irc, front: &Front, captain: &str, cx: &mut Context<I
     let ship = front.ship();
     let content = board.ship_panel.content(front, ship.as_ref());
     let fleet = front.fleet_id.as_deref();
+    if let Some(turns) = ship
+        .as_ref()
+        .and_then(|_| activity::body(board, fleet, captain, cx))
+    {
+        return turns;
+    }
     if let Some(detail) = crew::body(board, fleet, captain, ship.as_ref(), cx) {
         return detail;
     }
@@ -45,6 +51,10 @@ pub(super) fn body(board: &Irc, front: &Front, captain: &str, cx: &mut Context<I
         fleet,
         captain,
         board,
+        activity: ship
+            .as_ref()
+            .zip(fleet)
+            .map(|(ship, fleet)| activity::action(fleet, captain, &ship.id, cx)),
     };
     v_flex()
         .w_full()
@@ -70,6 +80,7 @@ struct ShipRoute<'a> {
     fleet: Option<&'a str>,
     captain: &'a str,
     board: &'a Irc,
+    activity: Option<AnyElement>,
 }
 
 /// The card and the crew while the ship is live, else why not.
@@ -80,6 +91,7 @@ fn fleet_part(
         fleet,
         captain,
         board,
+        activity,
     }: ShipRoute<'_>,
     now: DateTime<Utc>,
     cx: &mut Context<Irc>,
@@ -90,7 +102,7 @@ fn fleet_part(
             .w_full()
             .min_w_0()
             .gap_4()
-            .child(card(ship, captain, cx))
+            .child(card(ship, captain, activity, cx))
             .child(crew_section(ship, fleet, now, board, cx))
             .into_any_element(),
         (None, Some((title, sentence))) => reason::view(title, sentence, cx),
@@ -103,7 +115,7 @@ fn fleet_part(
 
 /// The ship's header card: icon, name, `captain · model`, state, then the
 /// figures.
-fn card(ship: &ShipLive, captain: &str, cx: &App) -> AnyElement {
+fn card(ship: &ShipLive, captain: &str, activity: Option<AnyElement>, cx: &App) -> AnyElement {
     let tokens = Tokens::current(cx);
     let avatar = avatar::agent(
         "irc-inspector-captain",
@@ -156,6 +168,7 @@ fn card(ship: &ShipLive, captain: &str, cx: &App) -> AnyElement {
         .child(head)
         .children(facts)
         .children(unavailable)
+        .children(activity)
         .into_any_element()
 }
 

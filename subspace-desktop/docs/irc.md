@@ -477,7 +477,11 @@ in `live.rs` and `live/`.
   The section asks for its own answers, as a tile's message may be out of
   view, but only while it is on screen (the Space in front, the inspector
   shown on a ship's Ship tab); and
-  **Here now**, the channel's members. **Starbase**: **Ships**, one row
+  **Here now**, the channel's members. The captain card's **Activity**
+  action shows the captain's turns, newest first, under **Back to Ship**.
+  Steps, tool calls and text update through the fleet's event stream.
+  See [Channels officer activity](changes/channels-officer-activity/README.md).
+  **Starbase**: **Ships**, one row
   each with the captain's icon, name, state and `avatar::crew_meter`.
   While the fleet is not live the tab says why in one sentence
   (`view/inspector/reason.rs`): the state's `label()` and its `help()`, and

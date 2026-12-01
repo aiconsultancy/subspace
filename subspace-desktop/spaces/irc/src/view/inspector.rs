@@ -21,6 +21,7 @@ use crate::live::{self, FleetLive};
 use crate::members::MemberList;
 use crate::{Irc, dock};
 
+pub(crate) mod activity;
 pub(crate) mod crew;
 mod panel;
 mod play;
@@ -148,6 +149,38 @@ pub(crate) fn sync_ship(board: &mut Irc, cx: &mut Context<Irc>) {
     ShipPanel::sync(ship, board, cx);
 }
 
+/// Closes the captain's turns once they no longer belong to the ship in
+/// front: the channel's fleet changed, or the ship left the live fleet
+/// (the fleet is no longer live, or its overview lists no such ship, or
+/// lists it under another registration ID).
+pub(crate) fn drop_stale_activity(board: &mut Irc, cx: &mut Context<Irc>) {
+    let Some(selected) = activity::selected(board) else {
+        return;
+    };
+    if stale_activity(front(board, cx).as_ref(), &selected) {
+        activity::close(board, cx);
+    }
+}
+
+/// Whether turns opened for `(fleet, captain, agent)` no longer belong to
+/// the ship in `front`.
+fn stale_activity(
+    front: Option<&Front>,
+    (fleet, captain, agent): &(String, String, String),
+) -> bool {
+    let Some(front) = front else {
+        return true;
+    };
+    if front.fleet_id.as_deref() != Some(fleet.as_str()) {
+        return true;
+    }
+    front
+        .fleet
+        .as_ref()
+        .and_then(|live| live.ship(captain))
+        .is_none_or(|ship| ship.id != *agent)
+}
+
 /// Asks for the answers of what the Ship tab's **In play here** lists.
 pub(crate) fn want_in_play(board: &Irc, cx: &mut Context<Irc>) {
     play::want(board, cx);
@@ -155,6 +188,9 @@ pub(crate) fn want_in_play(board: &Irc, cx: &mut Context<Irc>) {
 
 pub(crate) fn select_tab(board: &mut Irc, tab: InspectorTab, cx: &mut Context<Irc>) {
     board.inspector_tab = tab;
+    if tab != InspectorTab::Subject {
+        activity::close(board, cx);
+    }
     crew::visibility_changed(board, cx);
     want_in_play(board, cx);
     cx.notify();

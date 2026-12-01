@@ -99,6 +99,8 @@ pub struct Irc {
     /// The member selected within the Ship tab of the focused conversation.
     inspector_crew: Option<view::inspector::crew::Selection>,
     inspector_crew_focus: view::inspector::crew::CrewFocus,
+    /// The captain whose turns the Ship tab shows, while they are open.
+    inspector_activity: Option<view::inspector::activity::Selection>,
     /// The thread chosen in each conversation, for the inspector's Thread
     /// tab.
     threads: thread::Threads,
@@ -262,6 +264,8 @@ impl Dashboard for Irc {
         toolbar::close_menus(self, window, cx);
         self.dock.dismiss_message_menus(None, window, cx);
         join::close(self, window, cx);
+        // The turns close with the Space: no watch or read outlives it.
+        view::inspector::activity::close(self, cx);
         view::publish_visible(self, cx);
         live::watch::sync(self, cx);
     }

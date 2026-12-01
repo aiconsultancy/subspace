@@ -61,6 +61,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
         comms: Default::default(),
         inspector_crew: None,
         inspector_crew_focus: inspector::crew::CrewFocus::new(cx),
+        inspector_activity: None,
         threads: Default::default(),
         seen_groups: Default::default(),
         selection_group: None,
@@ -141,6 +142,7 @@ pub(crate) fn sync(board: &mut Irc, cx: &mut Context<Irc>) {
     publish_visible(board, cx);
     crate::reveal::settle(board, cx);
     crate::live::watch::sync(board, cx);
+    inspector::drop_stale_activity(board, cx);
     crate::thread::refresh(board, cx);
     inspector::sync_ship(board, cx);
     inspector::want_in_play(board, cx);
