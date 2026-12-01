@@ -165,7 +165,7 @@ session receives that text as its context (see
 Subspace is the user's desktop work dashboard. Each board shows one of their services; these tools act on the boards they have enabled.
 Enabled boards:
 - PRs (github): GitHub pull requests. Tools: github_read (read: scope, github_search, github_item, github_diff, refresh), github_write (write: github_comment, github_update_pr, github_review, github_assignees).
-- Copilot Agents (github-copilot-agents): GitHub Copilot agent tasks. Tools: github_copilot_agents_read (read: scope, tasks, task, refresh), github_copilot_agents_write (write: github_agent_task).
+- Copilot Agents (github-copilot-agents): GitHub Copilot agent tasks. Tools: github_copilot_agents_read (read: scope, tasks, task, refresh, queue), github_copilot_agents_write (write: github_agent_task).
 - Component gallery (component-gallery): Shared UI components in their states (developer). No tools.
 Shared tools: board_help (read: list, get, image), search_content (read), read_search_result (read), related_items (read), web_read (read).
 Rules: Read tools only read; call a read tool's scope action first …

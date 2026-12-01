@@ -30,7 +30,7 @@ compiled catalog.
 | Web research | `web_read` | — |
 | GitHub | `github_read` | `scope`, `github_search`, `github_item`, `github_diff`, `refresh` |
 | GitHub | `github_write` | `github_comment`, `github_update_pr`, `github_review`, `github_assignees` |
-| Copilot Agents | `github_copilot_agents_read` | `scope`, `tasks`, `task`, `refresh` |
+| Copilot Agents | `github_copilot_agents_read` | `scope`, `tasks`, `task`, `refresh`, `queue` |
 | Copilot Agents | `github_copilot_agents_write` | `github_agent_task` |
 | Actions | `actions_read` | `runs`, `run`, `jobs`, `deployments`, `releases` |
 | Issues, running app only | `issues_read` | `search`, `issue` |

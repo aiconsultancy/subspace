@@ -362,7 +362,7 @@ mod tests {
         );
         assert_eq!(
             tools[0].spec().input_schema()["properties"]["action"]["enum"],
-            json!(["scope", "tasks", "task", "refresh"])
+            json!(["scope", "tasks", "task", "refresh", "queue"])
         );
         assert_eq!(
             tools[1].spec().input_schema()["properties"]["operations"]["items"]["properties"]["action"]

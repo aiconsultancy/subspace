@@ -58,29 +58,42 @@ pub(super) fn post(
 ) -> Result<Value, Error> {
     let url = format!("{}{}", client.api_url, path);
     let body = body.to_string();
-    let send = |version| {
-        let credential = client
-            .credentials
-            .github(Some(login))
-            .map_err(|error| Error::Status {
-                status: status::BAD_GATEWAY,
-                message: error.to_string(),
-            })?;
+    let send = |version| -> Result<_, transport::PostFailure> {
+        let credential =
+            client
+                .credentials
+                .github(Some(login))
+                .map_err(|error| transport::PostFailure {
+                    error: Error::Status {
+                        status: status::BAD_GATEWAY,
+                        message: error.to_string(),
+                    },
+                    response_status: None,
+                })?;
         // Credentials may block. Admission must be after them, immediately
         // before transport dispatch, and must serialize with UI expiration.
         let remaining = submission
             .begin_dispatch()
-            .map_err(|error| Error::Network(error.to_string()))?;
+            .map_err(|error| transport::PostFailure {
+                error: Error::Network(error.to_string()),
+                response_status: None,
+            })?;
         let request = agent()
             .post(&url)
             .config()
             .timeout_global(Some(remaining.min(TIMEOUT)))
             .build();
-        let result = transport::post_rest_json_request(request, &credential, login, &body, version);
+        let result = transport::post_rest_json_request_with_status(
+            request,
+            &credential,
+            login,
+            &body,
+            version,
+        );
         if matches!(
             result,
-            Err(Error::Status {
-                status: status::UNAUTHORIZED,
+            Err(transport::PostFailure {
+                response_status: Some(status::UNAUTHORIZED),
                 ..
             })
         ) {
@@ -88,10 +101,29 @@ pub(super) fn post(
         }
         result
     };
-    let (_, text) = match send(AGENT_API_VERSION) {
-        Err(error) if transport::is_api_version_rejection(&error) => send(FALLBACK_API_VERSION),
+    let result = match send(AGENT_API_VERSION) {
+        Err(failure) if transport::is_api_version_rejection(&failure.error) => {
+            submission.reject_api_version(status::BAD_REQUEST);
+            send(FALLBACK_API_VERSION)
+        }
         result => result,
-    }?;
+    };
+    finish(result, submission)
+}
+
+fn finish(
+    result: Result<(u16, String), transport::PostFailure>,
+    submission: &Submission,
+) -> Result<Value, Error> {
+    let (_, text) = result.map_err(|failure| {
+        if let Some(code) = failure.response_status
+            && status::is_client_error(code)
+            && code != status::REQUEST_TIMEOUT
+        {
+            submission.reject(code);
+        }
+        failure.error
+    })?;
     serde_json::from_str(&text).map_err(|_| transport::unexpected("response"))
 }
 

@@ -3,6 +3,7 @@
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{TestAppContext, VisualTestContext};
+use subspace_framework::dashboard::Dashboard;
 use subspace_framework::dashboard::list;
 
 use super::{TASK_KEY, board, drawn, settle, start};
@@ -118,15 +119,21 @@ fn an_opened_task_that_leaves_the_list_keeps_a_tab_that_closes(cx: &mut TestAppC
 fn a_filter_key_on_an_opened_task_shows_the_list_and_opens_the_menu_there(cx: &mut TestAppContext) {
     start(cx);
     let (board, cx) = cx.add_window_view(board);
+    cx.update(|_, cx| <CopilotAgents as Dashboard>::bind_keys(cx));
     open_task(&board, cx);
     assert!(drawn(cx, ITEM_ID));
-    board.update_in(cx, |board, window, cx| {
-        board.open_filter_menu(Picking::Kind, window, cx);
-        assert!(board.menu.is_some(), "the kind menu is open");
+    board.update(cx, |board, cx| {
+        board.queue.showing = true;
+        cx.notify();
     });
     settle(cx);
+    board.update_in(cx, |board, window, cx| window.focus(&board.focus, cx));
+    cx.simulate_keystrokes("1");
+    settle(cx);
     board.read_with(cx, |board, _| {
+        assert!(!board.queue.showing, "the task list replaces Queue");
         assert!(board.item.showing().is_none(), "the list shows");
+        assert!(board.menu.is_some(), "the kind menu is open");
         assert_eq!(
             board.item.key.as_deref(),
             Some(TASK_KEY),
@@ -138,4 +145,24 @@ fn a_filter_key_on_an_opened_task_shows_the_list_and_opens_the_menu_there(cx: &m
         drawn(cx, button_id(Picking::Kind)),
         "the menu hangs from a drawn button"
     );
+}
+
+#[gpui_kit::test]
+fn item_actions_remain_routed_when_queue_is_selected_behind_the_item(cx: &mut TestAppContext) {
+    start(cx);
+    let (board, cx) = cx.add_window_view(board);
+    cx.update(|_, cx| <CopilotAgents as Dashboard>::bind_keys(cx));
+    open_task(&board, cx);
+    board.update(cx, |board, cx| {
+        board.queue.showing = true;
+        board.rebuild(cx);
+    });
+    settle(cx);
+    assert!(drawn(cx, ITEM_ID), "the item tab remains the visible pane");
+    board.update_in(cx, |board, window, cx| window.focus(&board.focus, cx));
+    cx.simulate_keystrokes("1");
+    settle(cx);
+    board.read_with(cx, |board, _| {
+        assert!(board.menu.is_some(), "the item-tab shortcut opens its menu");
+    });
 }

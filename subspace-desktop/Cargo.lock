@@ -10645,6 +10645,7 @@ dependencies = [
  "serde",
  "serde_json",
  "subspace-framework",
+ "tempfile",
 ]
 
 [[package]]

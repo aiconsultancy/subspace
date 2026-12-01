@@ -1,10 +1,13 @@
 use crate::{
     CopilotAgents,
+    load::{ListResult, WorkIdentity},
     model::{AgentRow, Kind},
 };
 use gpui_kit::{Context, TestAppContext, Window};
 use std::sync::Arc;
 use std::{cell::RefCell, rc::Rc};
+use subspace_framework::client_github::copilot_agents::Task;
+use subspace_framework::core::copilot_agent_tasks::{SubjectTaskRef, TaskRef};
 use subspace_framework::dashboard::chat_sessions::{ChatSession, ChatSessions};
 use subspace_framework::dashboard::{ChatRequest, DashboardEvent};
 use subspace_framework::dashboard::{Dashboard as _, prefs, refresh::Preferences};
@@ -142,4 +145,71 @@ fn session_snapshot_observation_rebuilds_local_rows_and_activation_requests_refr
         requests.borrow().as_slice(),
         [ChatRequest::ListSessions]
     ));
+}
+
+#[gpui_kit::test]
+fn a_pre_send_list_result_cannot_replace_the_confirmed_task_or_newer_load(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        prefs::init_file(None, cx);
+    });
+    let window = cx.add_window(board);
+    window
+        .update(cx, |board, _, cx| {
+            let stale = board.list_request.begin(());
+            board.loading = true;
+            board.tasks = vec![task("confirmed-task")];
+            board.saved = vec![SubjectTaskRef {
+                subject: "test-kind:issue-7".into(),
+                task: TaskRef {
+                    repo: "ann/app".into(),
+                    task_id: "confirmed-task".into(),
+                    created_at: "2026-11-04T00:00:00Z".into(),
+                    monitor: true,
+                },
+            }];
+
+            board.invalidate_list_load();
+            let current = board.list_request.begin(());
+            board.loading = true;
+            let stale_result: ListResult = (
+                Ok((
+                    vec![task("stale-task")],
+                    WorkIdentity {
+                        login: "stale-login".into(),
+                        account_id: "stale-account".into(),
+                    },
+                )),
+                Vec::new(),
+            );
+            board.apply_list(stale, stale_result, cx);
+
+            assert_eq!(
+                board
+                    .tasks
+                    .iter()
+                    .map(|task| task.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["confirmed-task"],
+                "the older snapshot cannot replace the confirmed task"
+            );
+            assert_eq!(board.saved[0].task.task_id, "confirmed-task");
+            assert!(board.loading, "the newer refresh spinner stays active");
+            assert!(board.list_request.is_current(&current));
+        })
+        .unwrap();
+}
+
+fn task(id: &str) -> Task {
+    Task {
+        id: id.into(),
+        repo: "ann/app".into(),
+        name: format!("Task {id}"),
+        state: "in_progress".into(),
+        html_url: String::new(),
+        created_at: "2026-11-04T00:00:00Z".into(),
+        updated_at: "2026-11-04T00:00:00Z".into(),
+        pull_request: None,
+        subject: None,
+    }
 }
