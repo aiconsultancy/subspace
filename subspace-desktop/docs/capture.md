@@ -244,7 +244,8 @@ modes use the same local fixture and leave other issue reads available. Use
 `conflict` to simulate another editor changing the decision at the first write,
 so the desktop can show its stale-version recovery with the draft preserved.
 Use `CAPTURE_DECISION_SCENARIO=design-approval` in Decisions to open the
-fictional uploads design, approve revision 2 or request changes with notes.
+fictional uploads design, open revision 2 and view its embedded screenshot,
+or request changes with notes.
 
 ## Move fixture
 

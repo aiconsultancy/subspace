@@ -918,11 +918,19 @@ def update_decision(fixture, row, detail, payload, review, scenario):
                 raise Problem(409, 'Answer this question in Decisions.', dict(currentVersion=row['version']))
             if status == 'accepted' and not any(candidate['id'] == option for candidate in choices['options']):
                 raise Problem(400, 'Choose an option on the proposal.')
-            if design and status == 'rejected' and option == 'request-changes':
-                notes = str(payload.get('revisionNotes') or '').strip()
-                if not notes:
-                    raise Problem(400, 'Describe the changes.')
-                design['revisionNotes'] = notes
+            if design:
+                if source or (status, option) not in (
+                    ('accepted', 'approve-design'), ('rejected', 'request-changes'),
+                ):
+                    raise Problem(400, 'Approve the design or request changes in Decisions.')
+                if option == 'request-changes':
+                    raw = payload.get('revisionNotes')
+                    notes = raw.strip() if isinstance(raw, str) else ''
+                    if not notes or '\x00' in notes or len(notes.encode('utf-16-le')) > 4000:
+                        raise Problem(400, 'Describe the changes.')
+                    design['revisionNotes'] = notes
+                elif 'revisionNotes' in payload:
+                    raise Problem(400, 'Revision notes are only for a request for changes.')
             elif status == 'rejected' and option is not None:
                 raise Problem(400, 'Reject the proposal without selecting an option.')
             detail.update(selectedOptionId=option, chatAnswerSource=source)
@@ -1559,7 +1567,16 @@ class FixtureServer(ThreadingHTTPServer):
                             dict(id='hold', label='Hold until the next release', description='Keep the current search in place for now.'),
                         ]),
                     )
+        self.design_document = None
         if decision_scenario == 'design-approval':
+            issue = self.fixture.find_issue('SUB-1')
+            screenshot = self.fixture.add_media(issue, 'Uploads page screenshot.png', 'image/png', fixture_png(), True)
+            self.design_document = dict(
+                id=uid('design-doc'), issueId=issue['id'], reference='SUB-DOC-3',
+                title='Uploads page design', revision=2,
+                content='Show upload progress, then show the validation results.\n\n'
+                        f'![Uploads page screenshot](nett-media:{screenshot["id"]})',
+            )
             for row, detail in self.fixture.decisions.values():
                 if row['identifier'] == 'D-00003-SUB':
                     row.update(title='Approve the uploads page design', hasChoices=True)
@@ -1571,7 +1588,7 @@ class FixtureServer(ThreadingHTTPServer):
                         choices=dict(recommendedOptionId='approve-design', options=[
                             dict(id='approve-design', label='Approve design'),
                             dict(id='request-changes', label='Request changes'),
-                        ], designApproval=dict(issueId=uid('design-issue'), documentId=uid('design-doc'),
+                        ], designApproval=dict(issueId=issue['id'], documentId=uid('design-doc'),
                                                documentReference='SUB-DOC-3', documentRevision=2)),
                     )
         self.fixture.decision_revisions = {}
@@ -1805,6 +1822,11 @@ class Handler(BaseHTTPRequestHandler):
             if 'milestoneId' in query:
                 rows = [r for r in rows if r['id'] == query['milestoneId'][0]]
             return 200, page(rows, query, path, maximum=50)
+        if method == 'GET' and self.server.design_document:
+            if path == '/api/v1/documents/SUB-DOC-3':
+                return 200, self.server.design_document
+            if path == '/api/v1/documents/SUB-DOC-3/revisions/2':
+                return 200, {key: self.server.design_document[key] for key in ('title', 'content')} | dict(number=2)
         if method == 'GET' and path in ('/api/v1/documents/SUB-DOC-1',
                                         '/api/v1/documents/SUB-DOC-1/revisions/1'):
             return 200, dict(

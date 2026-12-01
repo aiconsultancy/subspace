@@ -1,6 +1,6 @@
 mod cache;
 pub(crate) mod files;
-mod plugin;
+pub(crate) mod plugin;
 mod requests;
 #[cfg(test)]
 mod tests;

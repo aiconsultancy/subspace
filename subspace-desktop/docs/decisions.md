@@ -137,7 +137,8 @@ an answer read for the previous account each leave on screen.
 
 ### Design approval decisions
 
-A design approval shows the document reference and exact revision. Choose
+A design approval links to the exact document revision. Open it and select
+an embedded screenshot to inspect the design evidence. Choose
 **Approve design** to approve that revision, or **Request changes** to record
 feedback. The changes request keeps implementation blocked and leaves the
 notes on the decision for the recording captain.
