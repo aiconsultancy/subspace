@@ -40,18 +40,31 @@ fn section_labels_show_in_capitals() {
 #[test]
 fn the_navigator_keeps_its_width_inside_the_window() {
     assert_eq!(navigator_width(240.0, 1440.0), 240.0, "the token fits");
-    assert_eq!(navigator_width(480.0, 1000.0), 300.0, "30 % at most");
+    assert_eq!(navigator_width(900.0, 1600.0), 800.0, "half at most");
     assert_eq!(navigator_width(100.0, 1440.0), 180.0, "never narrower");
-    assert_eq!(navigator_width(240.0, 400.0), 180.0, "a narrow window");
+    assert_eq!(navigator_width(240.0, 350.0), 180.0, "a narrow window");
     assert_eq!(navigator_width(240.4, 1440.0), 240.0, "whole pixels");
 }
 
 #[test]
 fn the_inspector_keeps_its_width_inside_the_window() {
     assert_eq!(inspector_width(320.0, 1440.0), 320.0, "the token fits");
-    assert_eq!(inspector_width(640.0, 1000.0), 400.0, "40 % at most");
+    assert_eq!(inspector_width(900.0, 1600.0), 800.0, "half at most");
     assert_eq!(inspector_width(100.0, 1440.0), 260.0, "never narrower");
     assert_eq!(inspector_width(320.0, 500.0), 260.0, "a narrow window");
+}
+
+#[test]
+fn half_window_widths_survive_persisting_density_overrides() {
+    use crate::density::Density;
+
+    let mut density = Density::default();
+    for token in ["--nav-w", "--inspector-w"] {
+        density.set(token, 1000.);
+    }
+    let restored = Density::from_json(&density.to_json());
+    assert_eq!(navigator_width(restored.get("--nav-w"), 2000.), 1000.);
+    assert_eq!(inspector_width(restored.get("--inspector-w"), 2000.), 1000.);
 }
 
 #[test]

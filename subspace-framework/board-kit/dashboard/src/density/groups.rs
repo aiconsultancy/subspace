@@ -2,6 +2,9 @@
 
 use super::{Control, ControlGroup, FONT_SIZES, choice, control};
 
+/// Half of a wide 8K workspace. The actual drag limit follows the window.
+const DOCK_WIDTH_CONTROL_MAX: f32 = 4096.;
+
 /// Limits and steps shared by every button role: padding, text size and
 /// corner radius, as (min, max, step) in pixels.
 const HALF_STEP: f32 = 0.5;
@@ -65,11 +68,17 @@ pub const GROUPS: &[ControlGroup] = &[
                 600.,
             ),
             control("--strip-h", "Pane strip height", (24., 48., 1.), "px", 34.),
-            control("--nav-w", "Navigator width", (180., 480., 1.), "px", 240.),
+            control(
+                "--nav-w",
+                "Navigator width",
+                (180., DOCK_WIDTH_CONTROL_MAX, 1.),
+                "px",
+                240.,
+            ),
             control(
                 "--inspector-w",
                 "Inspector width",
-                (260., 640., 1.),
+                (260., DOCK_WIDTH_CONTROL_MAX, 1.),
                 "px",
                 320.,
             ),

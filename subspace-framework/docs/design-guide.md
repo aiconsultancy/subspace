@@ -192,6 +192,9 @@ only on these terms:
 - Each Space remembers whether its navigator and its inspector show, both
   shown by default, and reports both through `Dashboard::docks`. The shell
   puts their switches at the two ends of the status bar.
+- Drag a dock's inner edge to widen it up to half the window. If both docks
+  need more room, they yield to the centre pane. Double-click the edge to
+  restore the default width.
 - With the navigator hidden, its views stay reachable from a view menu at
   the start of the toolbar, a `menu_button` that names the current view.
 - A shared list's group may carry captions inside it, such as **SHIPS** and

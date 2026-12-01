@@ -20,8 +20,7 @@ const INSPECTOR_TOKEN: &str = "--inspector-w";
 const NAVIGATOR_MIN: f32 = 180.;
 const INSPECTOR_MIN: f32 = 260.;
 /// The share of the window a dock may take at most.
-const NAVIGATOR_MAX_SHARE: f32 = 0.3;
-const INSPECTOR_MAX_SHARE: f32 = 0.4;
+const DOCK_MAX_SHARE: f32 = 0.5;
 /// A dock never grows past the workspace it sits in.
 const FULL_PARENT_WIDTH: f32 = 1.;
 /// The handle straddles the dock's inner border.
@@ -38,23 +37,15 @@ pub struct NavigatorResize;
 pub struct InspectorResize;
 
 /// The navigator's width as drawn: its token, at least 180 px and at most
-/// 30 % of the window, in whole pixels.
+/// half of the window, in whole pixels.
 pub fn navigator_width(token_width: f32, window_width: f32) -> f32 {
-    held(
-        token_width,
-        NAVIGATOR_MIN,
-        window_width * NAVIGATOR_MAX_SHARE,
-    )
+    held(token_width, NAVIGATOR_MIN, window_width * DOCK_MAX_SHARE)
 }
 
 /// The inspector's width as drawn: its token, at least 260 px and at most
-/// 40 % of the window, in whole pixels.
+/// half of the window, in whole pixels.
 pub fn inspector_width(token_width: f32, window_width: f32) -> f32 {
-    held(
-        token_width,
-        INSPECTOR_MIN,
-        window_width * INSPECTOR_MAX_SHARE,
-    )
+    held(token_width, INSPECTOR_MIN, window_width * DOCK_MAX_SHARE)
 }
 
 /// The minimum wins over the window's share, so a narrow window still gets a
@@ -74,9 +65,14 @@ pub(super) fn navigator_slot(dock: AnyElement, tokens: &Tokens, viewport: f32) -
     slot("workspace-navigator-slot", width)
         .child(clipped(dock))
         .child(handle)
-        .on_drag_move::<NavigatorResize>(|event, window, cx| {
-            let width = event.event.position.x - event.bounds.left();
-            store(NAVIGATOR_TOKEN, f32::from(width), window, cx);
+        .on_drag_move::<NavigatorResize>(move |event, window, cx| {
+            let width = f32::from(event.event.position.x - event.bounds.left());
+            store(
+                NAVIGATOR_TOKEN,
+                navigator_width(width, viewport),
+                window,
+                cx,
+            );
         })
 }
 
@@ -91,9 +87,14 @@ pub(super) fn inspector_slot(dock: AnyElement, tokens: &Tokens, viewport: f32) -
     slot("workspace-inspector-slot", width)
         .child(clipped(dock))
         .child(handle)
-        .on_drag_move::<InspectorResize>(|event, window, cx| {
-            let width = event.bounds.right() - event.event.position.x;
-            store(INSPECTOR_TOKEN, f32::from(width), window, cx);
+        .on_drag_move::<InspectorResize>(move |event, window, cx| {
+            let width = f32::from(event.bounds.right() - event.event.position.x);
+            store(
+                INSPECTOR_TOKEN,
+                inspector_width(width, viewport),
+                window,
+                cx,
+            );
         })
 }
 

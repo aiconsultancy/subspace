@@ -81,6 +81,8 @@ If you want to build a Space or know what the Framework offers one, read
 
 ## Change records
 
+- [Linked screenshots and wider docks](changes/linked-screenshots-and-docks/README.md)
+  covers service-rendered screenshot links and the workspace dock width limits.
 - [Reveal focused controls](changes/reveal-focus/README.md): shared keyboard
   focus scrolling for controls inside a scrollable panel.
 - [Dragging the macOS title bar](changes/macos-title-bar-drag/README.md):
