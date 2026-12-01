@@ -67,6 +67,16 @@ impl ProjectsSettings {
     }
 
     fn select(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self
+            .form
+            .as_ref()
+            .and_then(|form| form.workflow_project(cx))
+            && let Some(listing) = &mut self.listing
+            && let Some(row) = listing.projects.iter_mut().find(|row| row.id == project.id)
+            && project.version > row.version
+        {
+            *row = project.clone();
+        }
         self.archive_confirmation = false;
         self.selected = id;
         self.form = self.current().and_then(|row| {
@@ -160,6 +170,14 @@ impl ProjectsSettings {
                         .as_ref()
                         .is_some_and(|listing| listing.can_edit(row))
             })
+    }
+
+    fn project_pending(&self, cx: &App) -> bool {
+        self.task.is_some()
+            || self
+                .form
+                .as_ref()
+                .is_some_and(|form| form.workflow_pending(cx))
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {

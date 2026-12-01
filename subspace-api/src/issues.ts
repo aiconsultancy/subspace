@@ -667,7 +667,7 @@ function activePeople(
 ) {
   return Effect.gen(function* () {
     const ids = [...new Set([fields.ownerId, fields.assigneeId].filter((id) => id != null))];
-    if (!ids.length) return;
+    if (!ids.length) return false;
     const valid = yield* db
       .select({ id: users.id, agentRank: users.agentRank })
       .from(users)
@@ -688,6 +688,7 @@ function activePeople(
           "Owners must be active humans and assignees must be active organisation members.",
         ),
       );
+    return valid.some((user) => user.id === fields.assigneeId && user.agentRank !== null);
   });
 }
 
@@ -1015,11 +1016,11 @@ function applyTrackerChildren(
   db: Db,
   actor: Member,
   tracker: IssueRow,
-  assigneeId: string | undefined,
+  assignee: { id: string; agent: boolean } | undefined,
   move: TrackerStateChange | undefined,
 ) {
   return Effect.gen(function* () {
-    if (!assigneeId && !move) return;
+    if (!assignee && !move) return;
     const children = yield* db
       .select({
         issue: issues,
@@ -1043,7 +1044,7 @@ function applyTrackerChildren(
     const checkedProjects = new Set([tracker.projectId]);
 
     for (const { issue, stateType, approvalPolicy } of children) {
-      const assign = assigneeId && issue.assigneeId === null ? assigneeId : undefined;
+      const assign = issue.assigneeId === null ? assignee?.id : undefined;
       let stateId: string | undefined;
 
       if (assign && !checkedProjects.has(issue.projectId)) {
@@ -1086,7 +1087,8 @@ function applyTrackerChildren(
         if (stateId === issue.stateId) stateId = undefined;
       }
       if (!assign && !stateId) continue;
-      if (assign && issue.readyForAgents)
+      const handoff = assignee?.agent && stateType === "started" && stateId === undefined;
+      if (assign && issue.type !== "tracker" && (issue.readyForAgents || handoff))
         yield* requireHumanApprovals(db, actor, issue, approvalPolicy);
       yield* db
         .update(issues)
@@ -1187,6 +1189,8 @@ export const editIssue = (member: Member, reference: string, payload: typeof Edi
           tracker,
           terminal: yield* terminalAfterEdit(tx, member, issue, state, relations?.duplicateOf),
         });
+        const assignsAgent = yield* activePeople(tx, member, editable);
+        const changesAgent = assignsAgent && editable.assigneeId !== issue.assigneeId;
         let addsFrontend = false;
         if (project.requireFrontendDesignApproval && labelIds) {
           const before = yield* hasFrontendLabel(
@@ -1205,20 +1209,21 @@ export const editIssue = (member: Member, reference: string, payload: typeof Edi
         ) {
           const changesType = issue.type === "tracker" || addsFrontend;
           const stateBefore =
-            (state === "started" && editable.stateId !== issue.stateId) || (changesType && !state)
+            (state === "started" && editable.stateId !== issue.stateId) ||
+            (!state && (changesType || changesAgent))
               ? yield* validateState(tx, member, issue.projectId, issue.stateId)
               : undefined;
           const starts =
             state === "started" && stateBefore !== undefined && stateBefore !== "started";
           const offers =
             (!issue.readyForAgents && editable.readyForAgents === true) ||
-            (issue.readyForAgents && editable.assigneeId);
+            (issue.readyForAgents && editable.assigneeId) ||
+            (changesAgent && (state ?? stateBefore) === "started");
           const enteringScope =
             changesType && (ready.readyForAgents || (state ?? stateBefore) === "started");
           if (starts || offers || enteringScope)
             yield* requireHumanApprovals(tx, member, issue, project, labelIds ?? []);
         }
-        yield* activePeople(tx, member, editable);
         yield* planningRefs(tx, member, issue.projectId, editable);
         const parent = yield* linkParent(tx, member, parentId, issue.id);
         const [updated] = yield* tx
@@ -1279,7 +1284,9 @@ export const editIssue = (member: Member, reference: string, payload: typeof Edi
           tx,
           actor,
           updated,
-          assignUnassignedChildren ? (editable.assigneeId ?? undefined) : undefined,
+          assignUnassignedChildren && editable.assigneeId
+            ? { id: editable.assigneeId, agent: assignsAgent }
+            : undefined,
           move,
         );
         yield* refreshTrackers(tx, actor, [updated.id, updated.parentId, issue.parentId]);

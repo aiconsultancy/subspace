@@ -73,7 +73,7 @@ impl ProjectsSettings {
                     Some(IconName::Plus),
                     "New project",
                 )
-                .disabled(!self.can_create())
+                .disabled(!self.can_create() || self.project_pending(cx))
                 .on_click(cx.listener(|this, _, window, cx| {
                     let approvals = this.listing.as_ref().is_some_and(|listing| {
                         listing.projects.is_empty()
@@ -94,7 +94,7 @@ impl ProjectsSettings {
                     Some(IconName::RefreshCw),
                     "Reload projects",
                 )
-                .disabled(self.task.is_some())
+                .disabled(self.project_pending(cx))
                 .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
             )
     }
@@ -108,7 +108,7 @@ impl ProjectsSettings {
             tokens,
             move |index, _, window, cx| {
                 _ = owner.update(cx, |this, cx| {
-                    if this.task.is_none() {
+                    if !this.project_pending(cx) {
                         this.set_archived(index == 1, window, cx);
                     }
                 })
@@ -136,7 +136,7 @@ impl ProjectsSettings {
                             Some(IconName::Folder),
                             row.name.clone(),
                         )
-                        .disabled(self.task.is_some())
+                        .disabled(self.project_pending(cx))
                         .on_click(cx.listener(
                             move |this, _, window, cx| this.select(Some(id.clone()), window, cx),
                         ))

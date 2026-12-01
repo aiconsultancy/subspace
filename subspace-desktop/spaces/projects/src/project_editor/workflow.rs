@@ -86,7 +86,7 @@ impl CycleDraft {
 }
 
 pub(super) struct Workflow {
-    project: String,
+    project: PlanningProject,
     version: u32,
     scale: Choices,
     cycles: CycleDraft,
@@ -111,7 +111,7 @@ impl Workflow {
         let cycles = project.cycle_settings.as_ref()?;
         Some(cx.new(|cx| {
             let mut workflow = Self {
-                project: project.id.clone(),
+                project: project.clone(),
                 version,
                 scale: select(&SCALES, scale, window, cx),
                 cycles: CycleDraft::new(cycles, window, cx),
@@ -130,7 +130,7 @@ impl Workflow {
     }
 
     fn load_states(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let project = self.project.clone();
+        let project = self.project.id.clone();
         let account = signed_in_generation();
         let task = cx.background_spawn(async move {
             let client = Client::new()?;
@@ -185,6 +185,10 @@ impl Workflow {
         self.version
     }
 
+    pub(super) fn project(&self) -> &PlanningProject {
+        &self.project
+    }
+
     pub(super) fn pending(&self) -> bool {
         self.task.is_some()
     }
@@ -202,7 +206,7 @@ impl Workflow {
         let Some(scale) = self.scale.read(cx).selected_value().cloned() else {
             return;
         };
-        let project = self.project.clone();
+        let project = self.project.id.clone();
         let account = signed_in_generation();
         let task = cx.background_spawn(async move {
             let client = Client::new()?;
@@ -234,7 +238,7 @@ impl Workflow {
             return;
         }
         let reload_states = matches!(change, WorkflowChange::States(_));
-        let project = self.project.clone();
+        let project = self.project.id.clone();
         let version = self.version;
         let account = signed_in_generation();
         let task = cx.background_spawn(async move {
@@ -257,6 +261,7 @@ impl Workflow {
                         if let Some(version) = project.version {
                             this.version = version;
                         }
+                        this.project = project;
                         this.message = Some("Issue workflow saved.".into());
                         if reload_states {
                             this.load_states(window, cx);

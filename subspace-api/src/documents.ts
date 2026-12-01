@@ -4,7 +4,7 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { Database } from "./db";
 import { queueDocumentApproval } from "./decisions";
 import { hasFrontendLabel, issueLabelIds } from "./frontend-design";
-import { appliesTo } from "./human-approvals";
+import { appliesTo, readHumanApprovalStatus } from "./human-approvals";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { localMedia } from "./issue-media";
@@ -107,6 +107,12 @@ function submitForApproval(
       (yield* hasFrontendLabel(db, member, yield* issueLabelIds(db, member, document.issueId)));
     if (!design && !appliesTo(document, project)) return;
     if (member.agentRank) yield* queueDocumentApproval(db, member, project.id, document);
+    yield* clearDocumentReadiness(db, member, document.issueId);
+  });
+}
+
+function clearDocumentReadiness(db: Db, member: Member, issueId: string) {
+  return Effect.gen(function* () {
     const cleared = yield* db
       .update(issues)
       .set({
@@ -117,13 +123,13 @@ function submitForApproval(
       .where(
         and(
           eq(issues.organisationId, member.organisationId),
-          eq(issues.id, document.issueId),
+          eq(issues.id, issueId),
           eq(issues.readyForAgents, true),
         ),
       )
       .returning({ id: issues.id });
     if (cleared.length)
-      yield* addActivity(db, member, document.issueId, "issue.changed", {
+      yield* addActivity(db, member, issueId, "issue.changed", {
         fields: ["readyForAgents"],
       });
   });
@@ -392,7 +398,7 @@ export function changeDocument(
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
         const { doc, rev, author } = yield* readDocument(tx, member, reference);
-        const { project } = yield* writableIssue(tx, member, doc.issueId);
+        const { issue, project } = yield* writableIssue(tx, member, doc.issueId);
         if (typeof change === "boolean") {
           if (change === Boolean(doc.archivedAt)) return docDto({ doc, rev, author });
           if (change && member.agentRank && appliesTo(doc, project))
@@ -407,6 +413,14 @@ export function changeDocument(
             })
             .where(docScope(member, doc.id))
             .returning();
+          if (
+            !change &&
+            issue.readyForAgents &&
+            (project.requireFrontendDesignApproval || project.requiredHumanApprovalTypes.length)
+          ) {
+            const approval = yield* readHumanApprovalStatus(tx, member, issue);
+            if (!approval.allMet) yield* clearDocumentReadiness(tx, member, issue.id);
+          }
           yield* recordDocumentEvent(
             tx,
             member,

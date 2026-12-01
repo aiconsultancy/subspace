@@ -168,6 +168,12 @@ impl Form {
             .is_some_and(|workflow| workflow.read(cx).pending())
     }
 
+    pub(super) fn workflow_project<'a>(&self, cx: &'a App) -> Option<&'a PlanningProject> {
+        self.workflow
+            .as_ref()
+            .map(|workflow| workflow.read(cx).project())
+    }
+
     pub(super) fn body<T: FormOwner>(
         &self,
         busy: bool,

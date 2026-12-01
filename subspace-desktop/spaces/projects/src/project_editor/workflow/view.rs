@@ -33,7 +33,7 @@ impl Workflow {
         let disabled = self.disabled();
         let mut section = v_flex().gap_2().child(fields::form_field(
             "Estimate scale",
-            anchored::select(&self.scale).disabled(disabled),
+            anchored::select(&self.scale).disabled(disabled || self.estimate_preview.is_some()),
         ));
         if let Some((scale, count)) = &self.estimate_preview {
             let scale = scale.clone();
@@ -49,6 +49,7 @@ impl Workflow {
                                 None,
                                 "Save estimate scale",
                             )
+                            .disabled(disabled)
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
                                     this.save(WorkflowChange::Estimates(scale.clone()), window, cx)

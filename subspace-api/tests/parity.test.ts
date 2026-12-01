@@ -981,6 +981,46 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
       },
     });
     await offer(409);
+
+    const specification = `/documents/${spec.reference}`;
+    await call(200, `${specification}/archive`, "admin", "POST", {});
+    await offer(200);
+    await call(200, `${specification}/unarchive`, "admin", "POST", {});
+    expect(await call(200, issuePath)).toMatchObject({ readyForAgents: false });
+
+    const pendingRevision = (await call<Status>(200, gate)).items[0]!;
+    await call(200, specification, "captain", "PUT", {
+      baseRevision: 2,
+      content: "Further specification updates before the reviewer answered",
+    });
+    const newerRevision = (await call<Status>(200, gate)).items[0]!;
+    expect(await call(200, `/decisions/${pendingRevision.decisionReference}`)).toMatchObject({
+      status: "superseded",
+      supersededBy: { identifier: newerRevision.decisionReference },
+    });
+    await resolve(newerRevision, "approve-document");
+    const workflow = await call<{ items: Array<{ id: string; type: string }> }>(
+      200,
+      `${projectPath}/workflow-states`,
+    );
+    const started = workflow.items.find(({ type }) => type === "started")!;
+    const current = await call<Versioned>(200, issuePath);
+    await call(200, issuePath, "admin", "PATCH", { version: current.version, stateId: started.id });
+    await call(200, specification, "captain", "PUT", {
+      baseRevision: 3,
+      content: "New specification after work started",
+    });
+    const agent = await call<{ userId: string }>(200, "/me", "crew");
+    const handoff = async (status: number) => {
+      const current = await call<Versioned>(200, issuePath);
+      return call(status, issuePath, "admin", "PATCH", {
+        version: current.version,
+        assigneeId: agent.userId,
+      });
+    };
+    await handoff(409);
+    await resolve((await call<Status>(200, gate)).items[0]!, "approve-document");
+    await handoff(200);
   });
 
   test("documents keep immutable revisions and reviews apply only to their selected revision", async () => {

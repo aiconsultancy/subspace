@@ -642,6 +642,31 @@ function supersede(db: Db, member: Member, target: Select, replacementId: string
   });
 }
 
+function supersedeEarlierApprovals(
+  db: Db,
+  member: Member,
+  replacement: Select,
+  approval: NonNullable<ReturnType<typeof approvalTarget>>,
+) {
+  return Effect.gen(function* () {
+    const target = approval.target;
+    const earlier = yield* db
+      .select()
+      .from(decisions)
+      .where(
+        and(
+          orgScope(member),
+          eq(decisions.projectId, replacement.projectId),
+          eq(decisions.status, "proposed"),
+          sql`${decisions.choices}->(${approval.field}::text)->>'issueId' = ${target.issueId.toLowerCase()}`,
+          sql`${decisions.choices}->(${approval.field}::text)->>'documentId' = ${target.documentId.toLowerCase()}`,
+          sql`(${decisions.choices}->(${approval.field}::text)->>'documentRevision')::int < ${target.documentRevision}`,
+        ),
+      );
+    for (const prior of earlier) yield* supersede(db, member, prior, replacement.id);
+  });
+}
+
 function notifyDecision(
   db: Db,
   member: Member,
@@ -917,6 +942,7 @@ export const createDecision = (member: Member, input: typeof NewDecision.Type) =
         if (!row) return yield* Effect.fail(problem(500, "The decision could not be saved."));
         const targets = yield* replaceIssueLinks(tx, member, row, linkedIssueIds);
         if (status === "accepted" && target) yield* supersede(tx, member, target, row.id);
+        if (approval) yield* supersedeEarlierApprovals(tx, member, row, approval);
         const result = yield* getDecision(tx, member, row.id);
         yield* saveRevision(tx, member, result, ["created"]);
         yield* auditDecision(tx, member, result, "decisionLogged", { status });
