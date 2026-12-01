@@ -76,7 +76,7 @@ impl Kind {
     fn fragment(self, text: &str, cursor: usize) -> Option<Fragment<'_>> {
         let before = text.get(..cursor)?;
         let after = text.get(cursor..)?;
-        let (mut start, mut end) = if self == Self::Supersedes {
+        let (start, end) = if self == Self::Supersedes {
             (0, text.len())
         } else {
             (
@@ -84,35 +84,12 @@ impl Kind {
                 cursor + after.find(',').unwrap_or(after.len()),
             )
         };
-        if self == Self::Issue {
-            // A title query can contain spaces. A neighbouring issue key is
-            // also a valid delimiter because the draft accepts space-separated IDs.
-            if let Some((index, space)) =
-                before[start..]
-                    .match_indices(char::is_whitespace)
-                    .rfind(|(index, _)| {
-                        before[start..start + index]
-                            .split_whitespace()
-                            .next_back()
-                            .is_some_and(issue_key)
-                    })
-            {
-                start += index + space.len();
-            }
-            if let Some((index, _)) =
-                text[cursor..end]
-                    .match_indices(char::is_whitespace)
-                    .find(|(index, space)| {
-                        text[cursor + index + space.len()..end]
-                            .split_whitespace()
-                            .next()
-                            .is_some_and(issue_key)
-                    })
-            {
-                end = cursor + index;
-            }
-        }
-        let typed = &text[start..cursor];
+        let (start, end) = if self == Self::Issue {
+            issue_fragment_bounds(text, start, end, cursor)
+        } else {
+            (start, end)
+        };
+        let typed = &text[start..cursor.min(end)];
         let query = typed.trim();
         let start = start + typed.len() - typed.trim_start().len();
         (!query.is_empty()).then_some(Fragment {
@@ -120,6 +97,36 @@ impl Kind {
             range: start..end,
         })
     }
+}
+
+// Skip existing IDs on either side of the query. A word inside a title
+// such as "Handle UTF-8 filenames" is still part of the title search.
+fn issue_fragment_bounds(
+    text: &str,
+    mut start: usize,
+    mut end: usize,
+    cursor: usize,
+) -> (usize, usize) {
+    let mut remaining = text[start..end].trim_start();
+    while let Some((word, rest)) = remaining.split_once(char::is_whitespace) {
+        let word_end = end - remaining.len() + word.len();
+        if word_end >= cursor || !issue_key(word) {
+            break;
+        }
+        remaining = rest.trim_start();
+        start = (end - remaining.len()).min(cursor);
+    }
+
+    let mut remaining = text[start..end].trim_end();
+    while let Some((prefix, word)) = remaining.rsplit_once(char::is_whitespace) {
+        let word_start = start + remaining.len() - word.len();
+        if word_start < cursor || !issue_key(word) {
+            break;
+        }
+        remaining = prefix.trim_end();
+        end = start + remaining.len();
+    }
+    (start, end)
 }
 
 fn issue_key(text: &str) -> bool {

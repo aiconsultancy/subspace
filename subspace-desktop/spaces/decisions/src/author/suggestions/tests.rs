@@ -23,8 +23,17 @@ fn linked_issue_completion_preserves_neighbouring_space_separated_keys() {
     assert_eq!(&text[issue.range], "EX-42");
     let first = Kind::Issue.fragment(text, "EX-11".len()).unwrap();
     assert_eq!(&text[first.range], "EX-11");
-    let title = Kind::Issue.fragment("Review the relay", 16).unwrap();
-    assert_eq!(title.query, "Review the relay");
+    let title = "Handle UTF-8 filenames";
+    assert_eq!(
+        Kind::Issue.fragment(title, title.len()).unwrap().query,
+        title
+    );
+    let text = "EX-11 update relay EX-43";
+    let title = Kind::Issue
+        .fragment(text, "EX-11 update relay ".len())
+        .unwrap();
+    assert_eq!(title.query, "update relay");
+    assert_eq!(&text[title.range], "update relay");
 }
 
 #[gpui_kit::test]
