@@ -10,6 +10,10 @@ update them, accept or reject them, and inspect what changed.
 - **New decision** proposes a decision in an active project. The form records
   the date, decision, context, rationale, implications, alternatives, tags
   and linked issues. Issue identifiers resolve to that project's UUIDs.
+- In the proposal and edit forms, **Linked issues** searches the selected
+  project by title or identifier. **Tags** suggests existing decision tags
+  and accepts new ones. **Supersedes** searches current accepted decisions
+  in that project by title or identifier.
 - A person can record their own decision or attribute it to another human
   maker with evidence. The server authenticates the recorder and checks
   whether the named maker and evidence are valid.

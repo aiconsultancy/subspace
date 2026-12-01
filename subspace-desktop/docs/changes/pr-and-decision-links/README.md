@@ -11,6 +11,8 @@ follow references in Decisions directly from the prose.
 - Document, pull request, issue and decision references in decision prose
   use the shared navigation for their destination. Existing Markdown links
   still work. Code examples keep their literal references.
+- The decision form suggests linked issues, tags and accepted predecessor
+  decisions as the author types.
 - Either side dock can widen to half the window when there is room.
 
 ## Verification
@@ -37,3 +39,10 @@ The fixture runs in Twilight Two at 1,440 × 900 logical pixels.
 | Reference links in a decision | [Before](evidence/decision-links-before.png) | [After](evidence/decision-links-after.png) |
 
 [Both docks requesting half the window](evidence/both-docks-after.png)
+
+The decision form captures use a 1,400 × 1,100 window for the expanded fields.
+
+- [Decision form before autocomplete](../decision-authoring/evidence/new-decision.png)
+- [Linked issue suggestions](evidence/issue-suggestions.png)
+- [Tag suggestions](evidence/tag-suggestions.png)
+- [Accepted predecessor suggestions](evidence/predecessor-suggestions.png)

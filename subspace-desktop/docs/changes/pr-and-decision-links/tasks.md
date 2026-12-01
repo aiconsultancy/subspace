@@ -53,3 +53,4 @@ Back to the [change record](README.md).
 
 - [x] The parser and navigation tests cover prose references and existing links.
 - [x] The isolated macOS fixture opened all four destinations and captured the [before-and-after views](README.md#captures).
+- [x] The decision form offers issue, tag and predecessor suggestions using the shared completion list. Native tests cover keyboard selection and dismissal.

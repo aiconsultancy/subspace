@@ -47,7 +47,7 @@ pub(crate) const ITEMS: &[Item] = &[
     Item {
         name: "chat_input::completion::CompletionList",
         source: "board-kit/dashboard/src/chat_input/completion.rs",
-        used_in: "Slash commands in the agent chat and @member, /command and #channel choices in IRC.",
+        used_in: "Chat commands, people and channels, and reference suggestions in decision forms.",
         samples: completion_lists,
         kit: None,
     },
@@ -178,6 +178,7 @@ fn completion_items() -> Vec<CompletionItem> {
         CompletionItem::person(PEOPLE[0], "@", false),
         CompletionItem::person(PEOPLE[1], "", true),
         CompletionItem::new("#fixtures"),
+        CompletionItem::command("EX-42", "", "Review the release draft"),
     ]
 }
 
@@ -211,7 +212,7 @@ pub(crate) fn completion_lists(
     _: &mut Context<ComponentGallery>,
 ) -> Vec<Sample> {
     vec![sample(
-        "Command, people and a channel",
+        "Commands, people, channels and references",
         sized(LIST_WIDTH, gallery.retained.messaging.completion.clone()),
     )]
 }

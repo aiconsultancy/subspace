@@ -3,7 +3,7 @@
 The Decisions Space (`spaces/decisions`, package `subspace-decisions-board`,
 board id `decisions`) lists the decisions recorded in **Subspace API** in one
 searchable place, grouped by status, with who made each one and what
-superseded it. It reads only. The [in-app guide](../spaces/decisions/help.md)
+superseded it. The [in-app guide](../spaces/decisions/help.md)
 covers the controls, and the [change record](changes/decisions-space/intent.md)
 the owner's request and the checks.
 
@@ -25,6 +25,7 @@ Issues crate.
 | `board`, `search`, `page` | The Space's changes: reads and answers, choices, the debounced search, and the decision page with its tab. |
 | `navigator`, `toolbar`, `menus`, `lanes`, `inspector`, `page/view`, `render` | The workspace: navigator, tab strip and toolbar, the row lanes, the inspector and the reading column. |
 | `open_issue` | The `issues@1/current-scope` request that opens a linked issue. |
+| `author` | The decision forms, review writes and field suggestions. |
 
 ## Reads
 

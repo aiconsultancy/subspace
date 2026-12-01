@@ -103,6 +103,7 @@ impl Decisions {
         }
         let previous = window.focused(cx);
         if let Some(draft) = Draft::new(self, None, replacing, window, cx) {
+            draft.watch_project(window, cx);
             self.open_author(
                 Mode::Draft {
                     draft: Box::new(draft),

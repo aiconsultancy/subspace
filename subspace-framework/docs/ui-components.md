@@ -433,7 +433,8 @@ close button.
   chat input, shown with Kit's `Command` list with search and filtering off.
   The owner works out the choices: the agent chat's `/` commands
   (`SlashList`) and the IRC composer's `@member`, `/command`, argument and
-  `#channel` choices. The owner places the list directly above the input
+  `#channel` choices. Decisions uses it below reference fields. The chat
+  owner places the list directly above the input
   and calls `ChatInput::set_completing` while the list is open. Then Up and
   Down emit `Previous` and `Next`, Enter and Tab emit `Complete` and Escape
   emits `Cancel`; the owner answers with `step` and `active`. A click emits
