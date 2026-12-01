@@ -7,6 +7,7 @@ mod milestone_page;
 mod project_editor;
 mod requests;
 mod search;
+mod settings;
 mod state;
 mod view;
 
@@ -141,7 +142,7 @@ impl Dashboard for Projects {
     }
 
     fn settings_editor() -> Option<subspace_framework::dashboard::settings::SettingsEditorFactory> {
-        Some(documents::settings::factory)
+        Some(settings::factory)
     }
 
     fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {

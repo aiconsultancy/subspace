@@ -14,6 +14,11 @@ pub(super) fn form_body(form: &Form, busy: bool) -> Div {
     v_flex()
         .gap_3()
         .child(input_field("Name", &form.name, busy))
+        .children(
+            form.key
+                .as_ref()
+                .map(|key| input_field("Project key", key, busy)),
+        )
         .child(fields::form_field(
             "Description",
             fields::textarea(&form.description, "Description").disabled(busy),

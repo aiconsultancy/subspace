@@ -9,7 +9,7 @@ use subspace_api_client::projects::{PlanningProject, PlanningWriteError};
 use subspace_api_client::{Client, Error, signed_in_generation};
 use subspace_framework::dashboard::{DashboardEvent, Toast};
 
-use crate::{Projects, Record, Write};
+use crate::{Projects, Record, Write, editor};
 
 // qual:allow(coupling, oi) reason: "The I/O methods bind background requests to the Space's selected account and project."
 impl Projects {
@@ -148,6 +148,15 @@ impl Projects {
         project.version.map(|_| project)
     }
 
+    pub(super) fn retain_latest_project(&mut self, project: &PlanningProject) {
+        if let Some(Ok(record)) = &mut self.record
+            && record.project.id == project.id
+            && record.project.version < project.version
+        {
+            record.project = project.clone();
+        }
+    }
+
     fn writable_record(&self) -> Option<&Record> {
         let ready = !self.blocked_write
             && self.directory_task.is_none()
@@ -188,6 +197,9 @@ impl Projects {
             }
         });
         self.error = None;
+        if let Some(editor::Editor::Project(form)) = &self.editor {
+            form.set_busy(true, cx);
+        }
         self.write_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = send.await;
             _ = this.update_in(cx, |this, window, cx| {
@@ -206,6 +218,9 @@ impl Projects {
         cx: &mut Context<Self>,
     ) {
         self.write_task = None;
+        if let Some(editor::Editor::Project(form)) = &self.editor {
+            form.set_busy(false, cx);
+        }
         let previous = self.selected.clone();
         match result {
             Ok(()) => {

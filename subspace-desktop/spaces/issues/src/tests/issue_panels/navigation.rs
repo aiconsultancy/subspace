@@ -3,6 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, Subscription, TestAppContext, VisualTestContext};
 use serde_json::json;
+use subspace_framework::contracts::decisions::OpenDecision;
 use subspace_framework::contracts::github::OpenPullRequest;
 use subspace_framework::dashboard::contracts::{
     self, BoardContracts, Declaration, MessageKey, Role,
@@ -15,6 +16,7 @@ use crate::tests::{has, label, press, render};
 
 const URL: &str = "https://github.com/octo-org/api/pull/421";
 const RESPONDS: BoardContracts = BoardContracts::new(&[Declaration::responds::<OpenPullRequest>()]);
+const DECISIONS: BoardContracts = BoardContracts::new(&[Declaration::responds::<OpenDecision>()]);
 
 #[derive(Default)]
 struct Events {
@@ -216,9 +218,10 @@ fn unsafe_link_is_blocked_and_reports_the_failure(cx: &mut TestAppContext) {
 fn issues_declares_navigation_and_retains_its_existing_roles() {
     use subspace_framework::contracts::issues::{Changed, CurrentScope, Refresh, Resolve};
     let declared = Issues::contracts();
-    assert_eq!(declared.declarations().len(), 5);
+    assert_eq!(declared.declarations().len(), 6);
     for (role, key) in [
         (Role::Requests, MessageKey::request::<OpenPullRequest>()),
+        (Role::Requests, MessageKey::request::<OpenDecision>()),
         (Role::Responds, MessageKey::request::<CurrentScope>()),
         (Role::Responds, MessageKey::request::<Resolve>()),
         (Role::Responds, MessageKey::request::<Refresh>()),
@@ -226,5 +229,12 @@ fn issues_declares_navigation_and_retains_its_existing_roles() {
     ] {
         assert!(declared.declares(role, key));
     }
-    assert!(contracts::validate(&[(crate::ID, declared), ("fixture-prs", RESPONDS)]).is_ok());
+    assert!(
+        contracts::validate(&[
+            (crate::ID, declared),
+            ("fixture-prs", RESPONDS),
+            ("fixture-decisions", DECISIONS),
+        ])
+        .is_ok()
+    );
 }

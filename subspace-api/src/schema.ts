@@ -567,6 +567,10 @@ export const projects = pgTable(
     requireFrontendDesignApproval: boolean("require_frontend_design_approval")
       .default(false)
       .notNull(),
+    requiredHumanApprovalTypes: jsonb("required_human_approval_types")
+      .$type<string[]>()
+      .default([])
+      .notNull(),
     cycleSettings: jsonb("cycle_settings")
       .$type<CycleSchedule>()
       .default(defaultCycleSchedule)
@@ -1431,6 +1435,7 @@ export const issueDocuments = pgTable(
     reference: text().notNull(),
     type: text({ enum: reviewKinds }).notNull(),
     subtype: text(),
+    documentTypeId: uuid("document_type_id"),
     authorId: uuid("author_id").notNull(),
     currentRevision: integer("current_revision").notNull().default(1),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
@@ -1448,6 +1453,10 @@ export const issueDocuments = pgTable(
     foreignKey({
       columns: [t.organisationId, t.originalProjectId],
       foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.documentTypeId],
+      foreignColumns: [projectDocumentTypes.organisationId, projectDocumentTypes.id],
     }),
     foreignKey({
       columns: [t.organisationId, t.authorId],

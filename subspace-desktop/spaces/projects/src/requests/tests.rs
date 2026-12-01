@@ -20,6 +20,7 @@ fn record(initiative: &str) -> Record {
         initiative_id: Some(initiative.into()),
         initiative: None,
         version: Some(1),
+        ..Default::default()
     };
     Record {
         project,

@@ -24,7 +24,7 @@ pub(super) fn status_label(detail: &DecisionDetail) -> &'static str {
         && detail
             .choices
             .as_ref()
-            .is_some_and(|choices| choices.design_approval.is_some())
+            .is_some_and(|choices| choices.approval().is_some())
     {
         "Changes requested"
     } else {
@@ -39,8 +39,8 @@ pub(super) fn render(
     cx: &mut Context<Decisions>,
 ) -> Option<AnyElement> {
     let choices = detail.choices.as_ref()?;
-    if let Some(design) = &choices.design_approval {
-        return Some(design_approval(board, detail, design, tokens, cx));
+    if let Some(approval) = choices.approval() {
+        return Some(document_approval(board, detail, approval, tokens, cx));
     }
     let selection = board
         .option_selection
@@ -77,17 +77,22 @@ pub(super) fn design_snapshot(
     tokens: &Tokens,
     cx: &Context<Decisions>,
 ) -> Option<AnyElement> {
-    let design = detail.choices.as_ref()?.design_approval.as_ref()?;
-    Some(design_card(design, None, tokens, cx))
+    let approval = detail.choices.as_ref()?.approval()?;
+    Some(approval_card(approval, None, tokens, cx))
 }
 
-fn design_approval(
+fn document_approval(
     board: &Decisions,
     detail: &DecisionDetail,
-    design: &DesignApproval,
+    approval: (&DesignApproval, bool),
     tokens: &Tokens,
     cx: &mut Context<Decisions>,
 ) -> AnyElement {
+    let (option_id, label) = if approval.1 {
+        ("approve-design", "Approve design")
+    } else {
+        ("approve-document", "Approve document")
+    };
     let actions = detail
         .version
         .filter(|_| board.review_item().is_some())
@@ -98,14 +103,15 @@ fn design_approval(
                 .flex_wrap()
                 .gap_2()
                 .child(
-                    main_action("decision-approve-design", IconName::Check, "Approve design")
-                        .on_click(cx.listener(move |board, _, window, cx| {
+                    main_action("decision-approve-design", IconName::Check, label).on_click(
+                        cx.listener(move |board, _, window, cx| {
                             let review = DecisionReview::Choose {
-                                id: "approve-design".to_owned(),
-                                label: "Approve design".to_owned(),
+                                id: option_id.to_owned(),
+                                label: label.to_owned(),
                             };
                             board.review_displayed(&approve_id, version, review, window, cx);
-                        })),
+                        }),
+                    ),
                 )
                 .child(
                     action_button(
@@ -125,8 +131,8 @@ fn design_approval(
                     })),
                 )
         });
-    design_card(
-        design,
+    approval_card(
+        approval,
         actions.map(|row| row.into_any_element()),
         tokens,
         cx,
@@ -157,18 +163,24 @@ fn design_revision(design: &DesignApproval, cx: &Context<Decisions>) -> AnyEleme
     .into_any_element()
 }
 
-fn design_card(
-    design: &DesignApproval,
+fn approval_card(
+    approval: (&DesignApproval, bool),
     actions: Option<AnyElement>,
     tokens: &Tokens,
     cx: &Context<Decisions>,
 ) -> AnyElement {
+    let (document, design) = approval;
+    let title = if design {
+        "Design approval"
+    } else {
+        "Document approval"
+    };
     v_flex()
         .gap_2()
-        .child(div().text_color(tokens.fg_strong).child("Design approval"))
-        .child(design_revision(design, cx))
+        .child(div().text_color(tokens.fg_strong).child(title))
+        .child(design_revision(document, cx))
         .children(actions)
-        .children(design.revision_notes.as_ref().map(|notes| {
+        .children(document.revision_notes.as_ref().map(|notes| {
             v_flex()
                 .gap_1()
                 .child(

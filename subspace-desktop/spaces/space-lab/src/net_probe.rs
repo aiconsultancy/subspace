@@ -26,7 +26,6 @@ use crate::environments::EnvironmentManager;
 
 use proxy::PolicyProxy;
 
-// qual:api - prototype CLI reads default/file policies through the product root.
 pub fn policies() -> Result<BTreeMap<String, Vec<String>>> {
     policies_at(&crate::workbench_root()?)
 }
