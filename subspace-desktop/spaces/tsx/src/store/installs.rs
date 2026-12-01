@@ -23,7 +23,7 @@ pub(super) fn write_installs(paths: &Paths, installs: &Installs) -> Result<(), S
 }
 
 /// A random install identifier.
-pub(super) fn new_install() -> String {
+pub(crate) fn new_install() -> String {
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u128(
         std::time::SystemTime::now()

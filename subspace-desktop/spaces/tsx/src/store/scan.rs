@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use super::installs::{Installs, new_install, read_installs, write_installs};
-use super::{EXTENSION, Paths, SOURCE_ONLY, Verified, lock, read, trust, verify};
+use super::{
+    EXTENSION, Paths, SOURCE_ONLY, Verified, is_reserved_draft_id, lock, read, trust, verify,
+};
 use crate::grant::Identity;
 
 /// An installed package file, verified or refused.
@@ -136,7 +138,7 @@ pub(crate) fn from_error(error: &nsh_package::Error) -> Unverified {
 /// checked out against a trusted root, so its app ID is authenticated.
 fn rolled_back(paths: &Paths, roots: &[String], bytes: &[u8]) -> Option<String> {
     match trust(paths, roots).ok()?.verify(bytes, SOURCE_ONLY) {
-        Err(nsh_package::Error::Rollback { app, .. }) => Some(app),
+        Err(nsh_package::Error::Rollback { app, .. }) if !is_reserved_draft_id(&app) => Some(app),
         _ => None,
     }
 }

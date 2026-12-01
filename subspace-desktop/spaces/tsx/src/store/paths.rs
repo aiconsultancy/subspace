@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest as _, Sha256};
+
 use super::EXTENSION;
 
 /// Where TSX Spaces keeps its files.
@@ -40,6 +42,11 @@ impl Paths {
         self.root.join("installs.json")
     }
 
+    /// The unsigned drafts of developer mode, one nsh project per folder.
+    pub(crate) fn drafts(&self) -> PathBuf {
+        self.root.join("drafts")
+    }
+
     /// What Settings shows, written after each verification.
     pub(crate) fn inventory(&self) -> PathBuf {
         self.root.join("inventory.json")
@@ -49,5 +56,20 @@ impl Paths {
     /// build signed by another publisher starts with nothing.
     pub(crate) fn data(&self, app_id: &str, key_id: &str) -> PathBuf {
         self.root.join("data").join(app_id).join(key_id)
+    }
+
+    /// The parent of this immutable draft install's app state and runtime data.
+    pub(crate) fn draft_data(&self, app_id: &str, key_id: &str, install: &str) -> PathBuf {
+        let folder = hex::encode(Sha256::digest(install.as_bytes()));
+        self.root
+            .join("draft-data")
+            .join(app_id)
+            .join(key_id)
+            .join(folder)
+    }
+
+    /// Storage exposed to the embedded runtime, separate from app-owned state.
+    pub(crate) fn draft_runtime(&self, app_id: &str, key_id: &str, install: &str) -> PathBuf {
+        self.draft_data(app_id, key_id, install).join("runtime")
     }
 }

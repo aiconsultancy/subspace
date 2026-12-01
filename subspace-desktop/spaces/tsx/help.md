@@ -23,7 +23,15 @@ The navigator lists the installed packages under **Packages**, each with
 its state: **Running**, **Ready**, **Needs grant** or **Error**. Select a
 package to run it in the content pane. Only the selected package runs.
 
+With **Developer mode** on, the navigator also lists your drafts under
+**Drafts**, each marked **Draft · unsigned**. A draft is a TSX Space you
+edit in the app. The pane has two tabs: **Panel** runs the package or
+draft, and **Source** shows its files. A signed package's source is
+read-only; a draft's files are edited in a code editor.
+
 ## Toolbar and filters
+
+For a package:
 
 - **Install package** opens a file dialog for a `.nshpkg` file.
 - **Reload** reads Settings and the packages again and restarts the
@@ -44,6 +52,25 @@ package to run it in the content pane. Only the selected package runs.
     this one. The confirmation names the reason; its saved data and grants
     are left alone.
   - **A damaged or unreadable file.** No other data is touched.
+- **Fork to draft**, on a package's Source tab in developer mode, copies the
+  package's verified source into a new draft with an app ID of its own.
+  The source must include a top-level `App.tsx`, the draft's default entry.
+
+For a draft:
+
+- **Save** writes the open file. Switching files saves it too.
+- **Test** saves, then runs the draft's tests headless with `nsh test`. The
+  host calls are stubbed by the tests themselves.
+- **Run** saves, builds the draft with `nsh build` and runs it in the
+  Panel tab. A build an agent starts reloads it too.
+- **New draft** starts a draft from a minimal panel, the system monitor or
+  a shader sample. It is also in the navigator's header.
+- **Delete draft** deletes the draft's files, build output and saved data,
+  after you confirm.
+
+The **Output** panel, the inspector, shows the draft's last **Build**,
+**Test** and **Runtime** output. The runtime output is the errors the
+running draft reported.
 
 ## Details
 
@@ -60,6 +87,9 @@ package, or why it is not running:
   and none is granted yet.
 - **The package could not start**: the message says why. Use **Reload**.
 - **The package stopped**: it had a fatal error. Use **Reload**.
+- **This draft has not been built**: use **Run**.
+- **The draft did not build**: the first lines of the error, with the whole
+  output under Output › Build. Fix the file and use **Run again**.
 
 ## Actions
 
@@ -110,6 +140,102 @@ The repository's `tsx-spaces/system-monitor` example and
 `mise run tsx-package` do these steps with a local development key, and
 put the package in a zip archive with its notice and licence.
 
+### Work on a draft in developer mode
+
+Developer mode runs code that nobody signed. Turn it on only to write or
+review your own panels, and run only drafts you wrote or read.
+
+1. Open Settings › TSX Spaces, turn on **Developer mode** and save. It is
+   off by default.
+2. Select **New draft** and choose a template, or open a package's
+   **Source** tab and select **Fork to draft**.
+3. Edit the files under **Source**, then select **Run**. Errors show in the
+   content pane and under Output.
+4. If the draft declares capabilities, allow them in Settings › TSX Spaces
+   and save, as for a package. Each draft has its own grants.
+
+Drafts live in the app's data folder, in `tsx/drafts/`, which only you can
+read. A draft runs only from there: a file name with `..`, a hidden name or
+a symlink is refused, and a build that uses a file outside the draft does
+not run. A draft's app ID is `draft.<name>`, with saved data and grants of
+its own, so it never reaches a signed package's data or grants, even when
+it is a fork of one. `nsh` must be installed for **Test** and **Run**:
+install it with `mise use -g github:longbridge/nsh@0.7.1`, or set `NSH` to
+its path.
+
+Turning developer mode off stops any running draft and hides the drafts
+and their agent tools. The drafts stay on disk until you delete them.
+
+### Vibe code a panel with Copilot
+
+With developer mode on, Copilot chat, the app's MCP server and the
+`subspace tsx` commands offer two tools:
+
+- `tsx_read` reads the host API and capability list (`host_api`), the
+  drafts and packages (`overview`), a draft's files, a signed package's
+  verified source, and a draft's last build, test and runtime output.
+- `tsx_write` creates a draft from a template or a package, writes and
+  deletes its files, runs its tests and builds it. A build that passes
+  reloads the draft where the app runs it.
+
+Writing, deleting, testing and building run `nsh` on what an agent wrote,
+so you approve each such batch in the app's Copilot chat, even with
+approve-all on. The MCP server and the `subspace tsx` commands cannot give
+that approval, even with `--yes`: from them, `tsx_write` only creates
+drafts, and `tsx_read` reads them.
+
+An agent cannot grant a capability, trust a root, turn developer mode on,
+or install or remove a signed package: only you can, in Settings and in
+this Space. Example prompts:
+
+- "Read the TSX host API, then make a draft called cpu-card that shows the
+  overall CPU use in large text. Test it and build it."
+- "Fork the system monitor package to a draft and add a line under the CPU
+  graph with the busiest core."
+- "The cpu-card draft does not build. Read its output and fix it."
+- "Make a shader draft whose waves follow the CPU use."
+
+From a terminal, `subspace tsx --help` lists the same actions, for example
+`subspace tsx create-draft --name cpu-card --yes --json`.
+
+A draft is a TypeScript and TSX project only. Its `nsh.json` holds only
+`name`, `id`, `version`, `build`, `minRuntime`, `entry`, `theme` and
+`capabilities.host`, so no Rust crates (`rust`, `root`) or modules
+(`dependencies`). Rust, Cargo, mise and package manager files
+(`*.rs`, `Cargo.*`, `nsh.lock`, `mise*.toml`, `package.json`) and hidden
+files are refused. Imports name `nsh`, `nsh/...` or files inside the
+draft, written as strings (`import x from "./src/view"`,
+`import("./src/view")`). Import and shader diagnostics recognise supported
+source patterns; they are not a substitute for the sandbox.
+`nsh` runs in a sandbox that reads only the
+draft, nsh's own files and the system, writes only the draft's `.nsh`
+folder, and has no network, Mach services or Apple events. The sandbox is
+macOS's, so drafts test, build and run only on macOS.
+
+### Draw with a shader
+
+A TSX Space can draw with `<Shader>` from `nsh`: a WGSL function,
+`fn shade(uv: vec2f) -> vec4f`, gives the colour of each point of the
+view's box. It reads `nsh.time`, `nsh.size`, `nsh.scale` and the values of
+its `struct Uniforms`, which the panel sets by name. The shader template
+starts from one that pauses when you ask for less motion or the window is
+not in use; set `paused` the same way in your own.
+
+A shader can only colour its box, and the effect and transition shaders
+can only sample their own content. It has no vertex buffers, meshes,
+compute shaders or textures of its own, and it reaches nothing a
+capability does not allow. nsh checks each shader before it runs: its size,
+its uniforms and that it declares no bindings or resources. For charts and
+drawings, use nsh's charts and Canvas 2D instead.
+
+Write draft shaders without loops (`loop`, `while` or `for`): a loop that
+does not end would stop the GPU for the whole app. Unroll it. Use one
+plain string, without `${...}`, so the app can check it before the build.
+These draft-source checks do not apply to signed packages.
+
+A shader draws only while its view is in sight, and only while something
+it reads changes. While the TSX Space is hidden, nothing of it draws.
+
 ## Keyboard shortcuts
 
 The package's view is one Tab stop: Tab moves through its controls and
@@ -118,8 +244,9 @@ focus.
 
 ## Settings
 
-Settings › TSX Spaces holds **Trusted signing roots**, a note for each
-installed package, and one grant switch per declared capability. Changes
+Settings › TSX Spaces holds **Trusted signing roots**, **Developer mode**
+(off by default), a note for each installed package and, in developer
+mode, each draft, and one grant switch per declared capability. Changes
 apply when you save.
 
 ## Troubleshooting
@@ -129,12 +256,24 @@ apply when you save.
   the package was signed under a root you do not trust, or it was changed.
 - **The package stopped**: select **Reload**. If it stops again, report it
   to the package's author.
+- **nsh is not installed** under Output › Build: install nsh with mise, or
+  set `NSH` to its path, then select **Run** again.
+- **Nothing ran ... needs a person to approve**: an MCP client or
+  `subspace tsx` tried to write, test or build a draft. Ask Copilot chat in
+  the app instead, or edit the draft yourself.
+- **No Drafts section or `tsx` tools**: turn on Developer mode and save.
+  Copilot chat and the MCP server list the tools from the next start;
+  until then, their calls say developer mode is off.
 
 ## Limits
 
 - Experimental, and only in builds with the `tsx-spaces` feature.
-- Packages install from a local file. Installing from a URL, unsigned
-  packages and developer mode are not available yet.
+- Packages install from a local file. Installing from a URL is not
+  available. Unsigned code runs only as a draft, in developer mode.
+- The draft editor is a code editor without completion or type checking;
+  `nsh check` in a terminal type checks a draft.
+- A draft's console output is not captured; the runtime output is the
+  errors it reports.
 - A package draws only the content pane: no navigator rows, toolbar actions
   or inspector of its own.
 - Checked on macOS. Windows and Linux are not checked.

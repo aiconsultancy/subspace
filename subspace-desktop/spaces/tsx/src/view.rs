@@ -1,6 +1,7 @@
-//! The workspace: the navigator lists the installed packages, the pane's
-//! toolbar holds Install, Reload and Remove, and the content is the
-//! selected package's own view or why it is not running.
+//! The workspace: the navigator lists the installed packages and, in
+//! developer mode, the drafts. The pane's tabs show the selected panel or
+//! its source; the toolbar holds the actions for what is selected; the
+//! Output panel shows a draft's last build, test and runtime output.
 
 use gpui_kit::component::v_flex;
 use gpui_kit::{
@@ -15,6 +16,7 @@ use subspace_tsx_system::Tier;
 
 use crate::fields::plain_words;
 use crate::store::Installed;
+use crate::studio::Tab;
 use crate::{Content, TsxSpaces};
 
 pub(crate) fn render(
@@ -26,18 +28,21 @@ pub(crate) fn render(
     let mut context = KeyContext::new_with_defaults(cx.platform_info().os);
     context.add(DASHBOARD_CONTEXT);
     context.add(TsxSpaces::ID);
-    let pane = workspace::Pane::new("tsx-pane")
-        .toolbar(toolbar(this, cx))
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .size_full()
-                .child(content(this, &tokens, window, cx)),
-        );
+    let body = match this.tab {
+        Tab::Source if has_selection(this) => crate::studio_view::source_pane(this, &tokens, cx),
+        _ => content(this, &tokens, window, cx),
+    };
+    let mut pane = workspace::Pane::new("tsx-pane").toolbar(toolbar(this, cx));
+    if has_selection(this) {
+        pane = pane.tabs(crate::studio_view::tabs(this, cx));
+    }
+    let pane = pane.child(div().flex_1().min_h_0().size_full().child(body));
     let mut shell = workspace::Workspace::new("tsx-workspace").pane(pane);
     if this.navigator {
         shell = shell.navigator(navigator(this, cx));
+    }
+    if this.selected_draft.is_some() && this.output_shown {
+        shell = shell.inspector(crate::studio_view::output(this, cx));
     }
     v_flex()
         .size_full()
@@ -57,10 +62,24 @@ fn navigator(this: &TsxSpaces, cx: &mut Context<TsxSpaces>) -> workspace::Naviga
             .selected(this.selected.as_ref() == Some(&package.file))
             .on_click(cx.listener(move |this, _, window, cx| this.select(file.clone(), window, cx)))
     });
-    workspace::Navigator::new(TsxSpaces::TITLE)
+    let navigator = workspace::Navigator::new(TsxSpaces::TITLE)
         .badge("Experimental")
         .child(workspace::nav_section("Packages", cx))
-        .children(rows)
+        .children(rows);
+    if !this.saved.developer_mode {
+        return navigator;
+    }
+    navigator
+        .action(crate::studio_view::new_draft_action(cx))
+        .child(workspace::nav_section("Drafts", cx))
+        .children(crate::studio_view::draft_rows(this, cx))
+}
+
+/// Whether a package or a draft is selected.
+fn has_selection(this: &TsxSpaces) -> bool {
+    this.selected_package().is_some()
+        || this.selected_draft().is_some()
+        || (this.saved.developer_mode && !this.recovery_source.is_empty())
 }
 
 fn package_name(package: &Installed) -> String {
@@ -95,12 +114,16 @@ fn content_word(content: &Content) -> &'static str {
         Content::NeedsGrant(_) => "Needs grant",
         Content::LaunchFailed(_) => "Could not start",
         Content::Failed(_) => "Stopped",
-        Content::Refused(_) => "Error",
+        Content::Refused(_) | Content::BuildFailed(_) => "Error",
+        Content::NotBuilt => "Not built",
         Content::Loading | Content::Empty => "Ready",
     }
 }
 
 fn toolbar(this: &TsxSpaces, cx: &mut Context<TsxSpaces>) -> workspace::Toolbar {
+    if this.selected_draft().is_some() {
+        return crate::studio_view::draft_toolbar(this, cx);
+    }
     let install = action::toolbar_button(
         "tsx-install",
         IconName::PackagePlus,
@@ -120,6 +143,9 @@ fn toolbar(this: &TsxSpaces, cx: &mut Context<TsxSpaces>) -> workspace::Toolbar 
     let mut bar = workspace::Toolbar::new("tsx-toolbar")
         .trailing(install)
         .trailing(reload);
+    if this.tab == Tab::Source && this.saved.developer_mode && this.selected.is_some() {
+        bar = bar.trailing(crate::studio_view::fork_button(cx));
+    }
     if this.selected.is_some() {
         let remove = action::toolbar_button(
             "tsx-remove",
@@ -198,6 +224,8 @@ fn state(content: Content, tokens: &Tokens, cx: &mut Context<TsxSpaces>) -> gpui
             failure,
             cx.listener(|this, _, window, cx| this.reload(window, cx)),
         ),
+        Content::NotBuilt => crate::studio_view::not_built(tokens, cx),
+        Content::BuildFailed(output) => crate::studio_view::build_failed(tokens, &output, cx),
     }
 }
 
@@ -245,6 +273,9 @@ fn notice_banner(tokens: &Tokens, notice: String, cx: &mut Context<TsxSpaces>) -
 /// The status bar: the selected package, its version and signer, and what
 /// it may read.
 pub(crate) fn status_line(this: &TsxSpaces) -> Option<String> {
+    if let Some(draft) = this.selected_draft() {
+        return Some(crate::studio_view::draft_status(this, draft));
+    }
     let verified = this.selected_package()?.state.as_ref().ok()?;
     let granted = verified.identity.granted(&this.saved);
     let reads = if granted.is_empty() {

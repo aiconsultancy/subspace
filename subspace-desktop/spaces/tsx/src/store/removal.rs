@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use super::installs::{read_installs, write_installs};
-use super::{Installed, Paths, Unverified, lock};
+use super::{Installed, Paths, Unverified, is_reserved_draft_id, lock};
 
 /// What Remove does to a package, as its prompt says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,7 +86,8 @@ pub(crate) fn remove(paths: &Paths, file: &Path, verified: Option<&str>) -> Resu
 /// `file` is that app's file in the store and the ID is one folder name.
 fn owner(paths: &Paths, file: &Path, app_id: Option<&str>) -> Option<String> {
     let app_id = app_id?;
-    (one_folder(app_id) && paths.package_file(app_id) == file).then(|| app_id.to_owned())
+    (one_folder(app_id) && !is_reserved_draft_id(app_id) && paths.package_file(app_id) == file)
+        .then(|| app_id.to_owned())
 }
 
 /// Whether `name` names one folder inside its parent: not empty, `.`, `..`
@@ -102,8 +103,9 @@ pub(super) fn one_folder(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::scan::from_error;
-    use super::{Removal, Unverified};
+    use super::{Paths, Removal, Unverified, owner};
     use nsh_package::Error;
+    use std::path::Path;
 
     fn detail(error: Error) -> String {
         Removal::Unverified(from_error(&error)).detail()
@@ -141,5 +143,18 @@ mod tests {
         assert!(!copy.contains("stays installed"), "{copy}");
         let damaged = Removal::Unverified(Unverified::Damaged).detail();
         assert!(damaged.contains("no other data is touched"), "{damaged}");
+    }
+
+    #[test]
+    fn the_draft_namespace_cannot_own_signed_package_data() {
+        let paths = Paths::beside(Path::new("/config/subspace/config.json"));
+        for id in ["draft.panel", "Draft.Panel", "DRAFT.panel"] {
+            assert_eq!(owner(&paths, &paths.package_file(id), Some(id)), None);
+        }
+        let id = "dev.example.panel";
+        assert_eq!(
+            owner(&paths, &paths.package_file(id), Some(id)).as_deref(),
+            Some(id)
+        );
     }
 }
