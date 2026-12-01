@@ -7,12 +7,13 @@ use gpui_kit::component::select::SelectEvent;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, App, AppContext as _, Bounds, Context, Entity, Focusable as _, InteractiveElement as _,
+    App, AppContext as _, Bounds, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, KeyBinding, ParentElement as _, Pixels, Render, Styled as _, Subscription, Task,
-    WeakEntity, Window, actions, anchored, deferred, point, px,
+    WeakEntity, Window, actions, px,
 };
 use subspace_api_client::{DecisionQuery, IssueQuery, PageRequest};
 use subspace_framework::dashboard::Tokens;
+use subspace_framework::dashboard::anchored;
 use subspace_framework::dashboard::chat_input::completion::{
     CompletionEvent, CompletionItem, CompletionList,
 };
@@ -429,22 +430,18 @@ impl Suggestions {
     }
 
     fn menu(&self, bounds: Bounds<Pixels>, tokens: &Tokens) -> impl IntoElement {
-        deferred(
-            anchored()
-                .attach(bounds, Anchor::BottomLeft)
-                .offset(point(Pixels::ZERO, px(MENU_GAP)))
-                .child(
-                    h_flex()
-                        .w(bounds.size.width)
-                        .bg(tokens.pane)
-                        .border_1()
-                        .border_color(tokens.line)
-                        .rounded(tokens.control_radius)
-                        .shadow_md()
-                        .child(self.list.clone()),
-                ),
+        anchored::floating_below(
+            bounds,
+            px(MENU_GAP),
+            h_flex()
+                .w(bounds.size.width)
+                .bg(tokens.pane)
+                .border_1()
+                .border_color(tokens.line)
+                .rounded(tokens.control_radius)
+                .shadow_md()
+                .child(self.list.clone()),
         )
-        .with_priority(1)
     }
 }
 
