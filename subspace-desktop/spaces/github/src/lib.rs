@@ -1557,7 +1557,15 @@ impl Dashboard for Github {
 
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
         if let Some(target) = OpenCrewDiff::parse(url) {
-            if !self.diff.queue_crew(target, self.arrival.take(), cx) {
+            let origin = self.arrival.take();
+            if let Some(open) = &self.composer
+                && (open.sending || !open.entity.read(cx).text(cx).trim().is_empty())
+            {
+                let message = format!("Send or cancel the draft on {} first", open.key);
+                emit_toast(Toast::error(message), cx);
+                return false;
+            }
+            if !self.diff.queue_crew(target, origin, cx) {
                 return false;
             }
             self.close_confirmation = None;
@@ -1777,7 +1785,8 @@ impl Dashboard for Github {
     fn open_search_result(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.diff.is_some() {
             self.composer = None;
-            self.close_diff(window, cx);
+            self.diff.discard(Some(window), cx);
+            self.focus.focus(window, cx);
         }
         let holds = |this: &Self, section: &str| {
             this.account_data()
@@ -1806,7 +1815,9 @@ impl Dashboard for Github {
     }
 
     fn modal(&self, _cx: &App) -> Option<Modal> {
-        if self.close_confirmation.is_some() || self.merge_confirmation.is_some() {
+        if !self.diff.is_crew()
+            && (self.close_confirmation.is_some() || self.merge_confirmation.is_some())
+        {
             return Some(Modal::Dialog);
         }
         (self.menu.is_some() || self.favourites.is_open()).then_some(Modal::Menu)
@@ -2130,15 +2141,15 @@ fn configure(composer: &mut Composer, mode: Mode, window: &mut Window, cx: &mut 
 
 impl Render for Github {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.diff.mount_pending(&self.focus, window, cx) {
-            self.composer = None;
-        }
+        self.diff.mount_pending(&self.focus, window, cx);
         search_index::purge(self, cx);
         self.sync_collapsed(cx);
         self.ensure_detail(cx);
         let menu = self.menu_anchors.view();
         let close_dialog = close_pull_request::render(self, cx);
-        let merge_dialog = merge_pull_request::render(self, cx);
+        let merge_dialog = (!self.diff.is_crew())
+            .then(|| merge_pull_request::render(self, cx))
+            .flatten();
         let root = match self.diff.view().cloned() {
             Some(diff) => self.diff_root(diff, window, cx),
             None => self.list_root(window, cx),

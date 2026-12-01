@@ -144,3 +144,44 @@ fn a_retained_pr_hit_discards_crew_diff_keys_and_back_point(cx: &mut TestAppCont
     board.read_with(cx, |board, _| assert!(board.list.open_row().is_none()));
     assert!(returned.borrow().is_empty());
 }
+
+#[gpui_kit::test]
+fn choosing_a_pull_request_from_the_palette_does_not_return_to_channels(cx: &mut TestAppContext) {
+    let (board, cx) = mount(cx, None);
+    let returned = Rc::new(RefCell::new(Vec::<ReturnPoint>::new()));
+    let capture = returned.clone();
+    let _subscription = cx.update(|_, cx| {
+        FleetApi::install_new(
+            TokenStore::memory(),
+            vec![FleetRecord::new("example-fleet", "Example fleet", None)],
+            cx,
+        );
+        cx.subscribe(&board, move |_, event: &DashboardEvent, _| {
+            if let DashboardEvent::Return(point) = event {
+                capture.borrow_mut().push(point.clone());
+            }
+        })
+    });
+    board.update(cx, |board, cx| {
+        seed(board, cx);
+        board.arrived_from(
+            Some(ReturnPoint {
+                board: "irc",
+                label: "#example".into(),
+                location: Some("room".into()),
+            }),
+            cx,
+        );
+        let route =
+            "subspace-crew-diff://open?fleet=example-fleet&ship=example-ship&member=example-crew";
+        assert!(board.open_link(route, cx));
+    });
+    render(cx);
+    board.update_in(cx, |board, window, cx| {
+        board.open_search_result(KEY, window, cx);
+        assert!(board.diff.is_none());
+        assert_eq!(board.list.selected().map(|key| key.as_ref()), Some(KEY));
+    });
+    cx.run_until_parked();
+    assert!(returned.borrow().is_empty());
+}
