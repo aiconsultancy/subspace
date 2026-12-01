@@ -664,7 +664,7 @@ export function createActivityPanel({ doc, onClose, onLoad, onPart, onRetry }) {
     windows.set(key, { version: held.version, index: next });
     redraw();
     const escape = globalThis.CSS?.escape ?? ((value) => value.replace(/["\\]/g, "\\$&"));
-    root.querySelector?.(`[data-activity-window="${to}"][data-activity-item="${escape(item)}"]`)?.focus?.();
+    root.querySelector?.(`[data-activity-window="${to}"][data-activity-turn="${escape(turn)}"][data-activity-item="${escape(item)}"]`)?.focus?.();
   }
 
   function moveItems(button) {

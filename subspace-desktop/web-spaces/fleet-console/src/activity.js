@@ -149,6 +149,16 @@ export function decodeActivityEvent(data) {
 
 const TURN_CHANGES = new Set(["turn-started", "turn-updated", "turn-ended"]);
 
+/** Stargate assigns i1, i2, … in first-observed order within each turn.
+ * Live coalescing orders delivery by the latest update, so a new item can
+ * arrive after one the gateway first observed later.
+ */
+function insertItem(items, item) {
+  const position = (entry) => /^i[1-9][0-9]*$/.test(entry.id) ? Number(entry.id.slice(1)) : NaN;
+  const at = items.findIndex((entry) => position(entry) > position(item));
+  return at < 0 ? [...items, item] : [...items.slice(0, at), item, ...items.slice(at)];
+}
+
 /**
  * Apply one event's change to the turns (oldest first). Returns the new turns,
  * or null when the change cannot be placed (an item for a turn the view has
@@ -188,7 +198,7 @@ export function applyChange(turns, event) {
     const at = turn.items.findIndex((entry) => entry.id === item.id);
     // Keep the version with the higher seq.
     if (at >= 0 && turn.items[at].seq > item.seq) return turns;
-    const items = at >= 0 ? turn.items.map((entry, i) => (i === at ? item : entry)) : [...turn.items, item];
+    const items = at >= 0 ? turn.items.map((entry, i) => (i === at ? item : entry)) : insertItem(turn.items, item);
     return turns.map((entry, i) => (i === index ? { ...turn, items } : entry));
   }
   return turns;

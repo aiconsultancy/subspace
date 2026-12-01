@@ -44,6 +44,13 @@ test("activity: turn events upsert the turn and keep its items; item events keep
   assert.equal(applyChange(turns, activityEvent(14, { type: "something-new" })), turns, "an unknown change type is ignored");
 });
 
+test("activity: coalesced item events keep Stargate's first-observed order", () => {
+  const empty = decodeActivity(activitySnapshot()).turns.map((entry) => ({ ...entry, items: [] }));
+  const later = applyChange(empty, activityEvent(10, { type: "item", item: toolItem("i2", 10) }));
+  const earlier = applyChange(later, activityEvent(11, { type: "item", item: stepItem("i1", 11) }));
+  assert.deepEqual(earlier[1].items.map((item) => item.id), ["i1", "i2"]);
+});
+
 // ---------- the API client ----------
 
 function recordingClient(answer) {
