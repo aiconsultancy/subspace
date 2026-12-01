@@ -5,6 +5,7 @@
 //! navigator.
 
 use gpui_kit::{App, Context};
+use subspace_framework::dashboard::density::Density;
 use subspace_framework::dashboard::workspace::{SpaceDock, SpaceDocks};
 use subspace_framework::dashboard::{DashboardEvent, Toast, Tokens, prefs, workspace};
 
@@ -121,13 +122,17 @@ pub(crate) fn fit(chosen: Docks, room: Room) -> Docks {
     if room.width <= UNKNOWN_WIDTH {
         return chosen;
     }
+    // Let the workspace shrink a widened dock before hiding it. A saved
+    // larger width must not close the same dock while its handle is dragged.
+    let defaults = Density::default();
     let navigator = if chosen.navigator {
-        room.navigator
+        room.navigator.min(defaults.get("--nav-w"))
     } else {
         NO_WIDTH
     };
     let beside_navigator = room.width - navigator;
-    let inspector = chosen.inspector && beside_navigator - room.inspector >= PANE_MIN_WIDTH;
+    let inspector = chosen.inspector
+        && beside_navigator - room.inspector.min(defaults.get("--inspector-w")) >= PANE_MIN_WIDTH;
     Docks {
         navigator: chosen.navigator && (inspector || beside_navigator >= PANE_MIN_WIDTH),
         inspector,
@@ -146,7 +151,8 @@ pub(crate) fn pane_width(shown: Docks, room: Room) -> f32 {
     } else {
         NO_WIDTH
     };
-    (room.width - navigator - inspector).max(NO_WIDTH)
+    let pane_minimum = workspace::PANE_MIN_WIDTH_PX.min(room.width).max(NO_WIDTH);
+    (room.width - navigator - inspector).max(pane_minimum)
 }
 
 /// The choices after a dock's switch is used: the dock that shows is hidden

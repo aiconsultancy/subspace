@@ -104,7 +104,8 @@ fn link_end(writer: &mut Writer) {
 fn image(writer: &mut Writer, tag: &Tag<'_>) {
     let src = attribute(tag.attributes, "src").unwrap_or_default();
     let alt = attribute(tag.attributes, "alt").unwrap_or_default();
-    let image = crate::rich::image_markdown(&src, &alt);
+    let linked = writer.links.iter().any(Option::is_some);
+    let image = crate::rich::image_markdown(&src, &alt, linked);
     if !image.is_empty() {
         writer.raw_inline(&image);
     }

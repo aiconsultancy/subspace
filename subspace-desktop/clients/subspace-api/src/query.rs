@@ -29,6 +29,16 @@ impl DecisionQuery {
         }
     }
 
+    /// Search decisions eligible to be replaced within one project.
+    pub fn accepted_in_project(project: String, query: String) -> Self {
+        Self {
+            project: Some(project),
+            status: vec![crate::model::DecisionStatus::Accepted],
+            q: Some(query),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn parameters(&self, page: &PageRequest) -> Result<Vec<(String, String)>, Error> {
         let mut query = Vec::new();
         for (key, value) in [
@@ -128,6 +138,15 @@ impl IssueQuery {
             search: None,
             include_archived: false,
             parent_for: None,
+        }
+    }
+
+    /// Search issue titles or identifiers within the selected project.
+    pub fn searching_project(project: String, search: String, include_archived: bool) -> Self {
+        Self {
+            search: Some(search),
+            include_archived,
+            ..Self::new(project)
         }
     }
 

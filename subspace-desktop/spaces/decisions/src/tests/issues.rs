@@ -2,6 +2,7 @@
 //! through the shell; this Space never names it.
 
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use subspace_framework::contracts::github::OpenPullRequest;
 use subspace_framework::contracts::issues::{CurrentScope, IssueScope};
 use subspace_framework::dashboard::Dashboard as _;
 use subspace_framework::dashboard::contracts::{self, BoardContracts, Declaration, MessageKey};
@@ -13,6 +14,7 @@ use crate::tests::{click, click_row, has, mount, observe, selected};
 struct Answering;
 
 const ANSWERS: BoardContracts = BoardContracts::new(&[Declaration::responds::<CurrentScope>()]);
+const PRS: BoardContracts = BoardContracts::new(&[Declaration::responds::<OpenPullRequest>()]);
 
 fn scope() -> IssueScope {
     IssueScope::new("subspace-api", "Subspace API", "http://127.0.0.1:3000/api")
@@ -25,6 +27,7 @@ fn answer_for_issues(cx: &mut VisualTestContext) -> Entity<Answering> {
         let boards = vec![
             (crate::ID, Decisions::contracts()),
             ("fixture-issues", ANSWERS),
+            ("fixture-prs", PRS),
         ];
         contracts::install(boards, cx);
         let answering = cx.new(|_| Answering);
@@ -37,6 +40,45 @@ fn answer_for_issues(cx: &mut VisualTestContext) -> Entity<Answering> {
         .unwrap();
         answering
     })
+}
+
+#[gpui_kit::test]
+fn links_in_prose_route_to_their_destination(cx: &mut TestAppContext) {
+    let (board, cx) = mount(cx);
+    let _answering = answer_for_issues(cx);
+    let (events, _subscription) = observe(&board, cx);
+    board.update(cx, |board, cx| board.open_decision("d2", cx));
+    let activate = board.update(cx, |_, cx| crate::open_issue::prose_action(cx));
+    cx.update(|window, cx| {
+        assert!(activate("subspace-issue:NAV-2", window, cx));
+        assert!(activate("subspace-document:NAV-DOC-3/2", window, cx));
+        assert!(activate(
+            "https://github.com/example-org/tools/pull/7",
+            window,
+            cx
+        ));
+        assert!(!activate(
+            "https://github.com/example-org/tools/pull/7#discussion_r9",
+            window,
+            cx,
+        ));
+    });
+    let events = events.borrow();
+    let navigations = &events.navigations;
+    assert_eq!(navigations.len(), 3);
+    assert_eq!(
+        navigations[0].responder,
+        MessageKey::request::<CurrentScope>()
+    );
+    assert_eq!(navigations[1].url.as_ref(), "subspace-document:NAV-DOC-3/2");
+    assert_eq!(
+        navigations[2].responder,
+        MessageKey::request::<OpenPullRequest>()
+    );
+    assert_eq!(
+        navigations[2].origin.as_ref().unwrap().key.as_ref(),
+        "decision:0:d2"
+    );
 }
 
 #[gpui_kit::test]

@@ -245,7 +245,9 @@ def seed_decisions(project_row, tracker, discussion, now):
         project_row, [tracker, discussion], 'Use one queue for all reviews of the fixture workspace.')
     proposed = decision_record(
         'handover-note', 'Add a short handover note', 'proposed', minutes_ago(10), days_ago(12),
-        project_row, [tracker], 'Write a short handover note when a fixture review closes.', maker=AGENT)
+        project_row, [tracker], 'Write a short handover note when a fixture review closes. '
+        f'See {project_row["key"]}-DOC-1 revision 1, [PR:acme/web#482], '
+        f'{tracker["identifier"]} and {decision_identifier(accepted[0], 2)}.', maker=AGENT)
     for number, (row, _) in enumerate((old, accepted, proposed), 1):
         row['identifier'] = decision_identifier(row, number)
     old[0].update(supersededById=accepted[0]['id'], supersededBy=decision_summary(accepted[0]),

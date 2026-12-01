@@ -286,6 +286,7 @@ pub fn prepare_markdown(markdown: &str) -> String {
                         out.push_str(&image_markdown(
                             &attribute(tag.attributes, "src").unwrap_or_default(),
                             &attribute(tag.attributes, "alt").unwrap_or_default(),
+                            false,
                         ));
                         rest = &text[tag.len..];
                     }
@@ -315,19 +316,26 @@ fn markdown_image(text: &str) -> Option<(String, usize)> {
         .unwrap_or("")
         .trim_start_matches('<')
         .trim_end_matches('>');
-    Some((image_markdown(url, alt), alt_end + 2 + close + 1))
+    Some((image_markdown(url, alt, false), alt_end + 2 + close + 1))
 }
 
-pub(crate) fn image_markdown(src: &str, alt: &str) -> String {
+pub(crate) fn image_markdown(src: &str, alt: &str, linked: bool) -> String {
     let alt = match alt.trim() {
         "" => "image",
         alt => alt,
     };
-    let alt = alt.replace(['[', ']'], "");
+    let mut escaped_alt = String::new();
+    crate::html::escape_markdown(alt, &mut escaped_alt);
     if data_image(src).is_some() {
-        format!("![{alt}]({src})")
+        format!("![{escaped_alt}]({src})")
     } else if let Some(href) = safe_url(src) {
-        format!("[\\[{alt} ↗\\]]({})", link_target(&href))
+        let label = format!("\\[{escaped_alt} ↗\\]");
+        if linked {
+            // The enclosing HTML anchor supplies the destination.
+            label
+        } else {
+            format!("[{label}]({})", link_target(&href))
+        }
     } else {
         String::new()
     }

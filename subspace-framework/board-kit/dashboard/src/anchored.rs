@@ -12,7 +12,7 @@ mod surface;
 mod trigger;
 
 pub use control::{Dropdown, dropdown_menu};
-pub use floating::floating;
+pub use floating::{floating, floating_below};
 pub use trigger::{TriggerButton, trigger};
 
 use gpui_kit::base::{DeferredPopover, GlobalState};

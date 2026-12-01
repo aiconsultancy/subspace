@@ -7,6 +7,7 @@ mod form;
 mod job;
 mod picker;
 mod submission;
+mod suggestions;
 pub(crate) mod view;
 
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         CancelDecisionDialog,
         Some(CONTEXT),
     )]);
+    suggestions::bind_keys(cx);
 }
 
 enum Mode {

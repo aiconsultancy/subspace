@@ -3,7 +3,7 @@
 The Decisions Space (`spaces/decisions`, package `subspace-decisions-board`,
 board id `decisions`) lists the decisions recorded in **Subspace API** in one
 searchable place, grouped by status, with who made each one and what
-superseded it. It reads only. The [in-app guide](../spaces/decisions/help.md)
+superseded it. The [in-app guide](../spaces/decisions/help.md)
 covers the controls, and the [change record](changes/decisions-space/intent.md)
 the owner's request and the checks.
 
@@ -25,6 +25,7 @@ Issues crate.
 | `board`, `search`, `page` | The Space's changes: reads and answers, choices, the debounced search, and the decision page with its tab. |
 | `navigator`, `toolbar`, `menus`, `lanes`, `inspector`, `page/view`, `render` | The workspace: navigator, tab strip and toolbar, the row lanes, the inspector and the reading column. |
 | `open_issue` | The `issues@1/current-scope` request that opens a linked issue. |
+| `author` | The decision forms, review writes and field suggestions. |
 
 ## Reads
 
@@ -83,6 +84,14 @@ epoch, then reads the list for the new account while it shows, or when it
 is next shown. The view, maker and project choices stay.
 
 ## Linked issues
+
+Decision prose links document identifiers and their revisions, issue
+identifiers from the current tracker scope, decision identifiers, and qualified
+pull request references such as `[PR:example-org/tools#7]`. Documents and
+issues open in Issues, and decision links open the referenced decision.
+Canonical pull request links open in PRs when available, with GitHub in the
+browser as the fallback. GitHub links to specific tabs or comments retain
+their destination. Markdown links and code keep their original text.
 
 A decision's linked issues open in the Space that answers the `issues`
 contract, as Channels and web Spaces open them. The Space declares

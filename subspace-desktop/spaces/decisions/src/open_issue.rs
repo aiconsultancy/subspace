@@ -1,13 +1,14 @@
-//! Opening a linked issue in the Space that answers the `issues` contract,
-//! as Channels and web Spaces do: the Space asks for the current scope,
-//! binds the issue's address to it, and the shell opens that address in the
-//! answering Space through `Dashboard::open_link`. This Space never names
-//! the Issues Space or depends on its crate.
+//! Navigation from decision links. The shell opens issues, documents and
+//! pull requests through the appropriate contract, and Decisions opens
+//! related decisions in its own reading view.
 
 use gpui_kit::{App, Context, Window};
 use subspace_api_client::documents::DocumentLink;
-use subspace_framework::contracts::decisions::OpenDecision;
-use subspace_framework::contracts::issues::{CurrentScope, IssueScope};
+use subspace_framework::contracts::decisions::{self, OpenDecision};
+use subspace_framework::contracts::github::OpenPullRequest;
+use subspace_framework::contracts::issues::{
+    CurrentScope, IssueScope, recognition::ReferenceRecognizer,
+};
 use subspace_framework::dashboard::contracts::{self, BoardContracts, Declaration, MessageKey};
 use subspace_framework::dashboard::{BoardNavigation, DashboardEvent, Toast};
 
@@ -15,8 +16,19 @@ use crate::{Decisions, ID, page};
 
 pub(crate) const CONTRACTS: BoardContracts = BoardContracts::new(&[
     Declaration::requests::<CurrentScope>(),
+    Declaration::requests::<OpenPullRequest>(),
     Declaration::responds::<OpenDecision>(),
 ]);
+
+pub(crate) fn prose_issues(cx: &mut App) -> ReferenceRecognizer {
+    let scope = contracts::request(ID, &CurrentScope, cx).ok().flatten();
+    ReferenceRecognizer::new(
+        scope
+            .iter()
+            .flat_map(|scope| scope.project_keys.iter().map(String::as_str)),
+        [],
+    )
+}
 
 /// The address the answering Space opens for `identifier`, bound to its
 /// profile, or none when the scope does not recognise the identifier.
@@ -61,6 +73,38 @@ pub(crate) fn document_action(
     move |link, _, cx| {
         _ = owner.update(cx, |this, cx| open_document(link, this, cx));
     }
+}
+
+pub(crate) fn prose_action(
+    cx: &Context<Decisions>,
+) -> impl Fn(&str, &mut Window, &mut App) -> bool + use<> {
+    let owner = cx.weak_entity();
+    move |url, _, cx| {
+        owner
+            .update(cx, |this, cx| follow_prose_link(url, this, cx))
+            .unwrap_or(true)
+    }
+}
+
+fn follow_prose_link(url: &str, board: &mut Decisions, cx: &mut Context<Decisions>) -> bool {
+    if board.follow_account(cx) {
+        return true;
+    }
+    if let Some(link) = DocumentLink::from_url(url) {
+        open_document(&link, board, cx);
+    } else if let Some(identifier) = url.strip_prefix(page::references::ISSUE_SCHEME) {
+        open(identifier, board, cx);
+    } else if let Some(identifier) = decisions::from_link(url) {
+        board.open_decision(identifier, cx);
+    } else if let Some(mut navigation) = contracts::github::pull_request_navigation(url)
+        && contracts::navigation_target(ID, navigation.responder, cx).is_some()
+    {
+        navigation.origin = page::issue_origin(board);
+        cx.emit(DashboardEvent::Navigate(navigation));
+    } else {
+        return false;
+    }
+    true
 }
 
 fn open_document(link: &DocumentLink, decisions: &mut Decisions, cx: &mut Context<Decisions>) {

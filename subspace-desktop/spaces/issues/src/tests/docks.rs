@@ -86,6 +86,28 @@ fn top_navigators_do_not_take_room_from_the_pane() {
 }
 
 #[test]
+fn widening_a_dock_keeps_it_visible_while_the_default_can_fit() {
+    assert_eq!(
+        fit(
+            BOTH,
+            Room {
+                width: 800.,
+                navigator: 0.,
+                inspector: 400.
+            }
+        ),
+        BOTH
+    );
+    let both_widened = Room {
+        width: 1440.,
+        navigator: 720.,
+        inspector: 720.,
+    };
+    assert_eq!(fit(BOTH, both_widened), BOTH);
+    assert_eq!(pane_width(BOTH, both_widened), 320.);
+}
+
+#[test]
 fn a_switch_hides_what_shows_and_chooses_what_is_hidden() {
     assert_eq!(
         toggled(BOTH, BOTH, Dock::Inspector),

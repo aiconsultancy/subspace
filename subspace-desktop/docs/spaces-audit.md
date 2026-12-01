@@ -223,6 +223,7 @@ the registrations differ.
 | `issues` | requests | `github@1/open-pull-request` |
 | `issues` | requests | `decisions@1/open` |
 | `decisions` | requests | `issues@1/current-scope` |
+| `decisions` | requests | `github@1/open-pull-request` |
 | `decisions` | responds | `decisions@1/open` |
 | `projects` | requests | `issues@1/current-scope` |
 | `github` | responds | `github@1/open-pull-request` |
@@ -318,12 +319,11 @@ maker, project and both docks). It reads `GET /decisions` and
 `GET /decisions/{id}` with the shared Subspace API account, in the
 background. List results contribute titles and tags to global Search. Open
 decisions contribute their text. The Decisions toolbar still uses the API.
-It requests `issues@1/current-scope` to open a linked issue: it binds the
-issue's address to the answering Space's scope and emits
-`DashboardEvent::Navigate` with the `current-scope` responder key, so the
-shell calls that Space's `open_link`, as Channels does. It answers and
-publishes nothing. See the [developer page](decisions.md) and the completed
-[board checklist](changes/decisions-space/tasks.md).
+It requests `issues@1/current-scope` for issue and document navigation and
+`github@1/open-pull-request` for pull request navigation. The shell calls
+the answering Space's `open_link`, as Channels does. Decisions answers
+`decisions@1/open` and publishes nothing. See the [developer page](decisions.md)
+and the [navigation checklist](changes/pr-and-decision-links/tasks.md).
 
 See [Pull-through search](changes/pull-through-search/spec.md) for the cache and tool behaviour.
 

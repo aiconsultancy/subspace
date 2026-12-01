@@ -32,7 +32,12 @@ const RICH_WIDTH: f32 = 360.;
 const LONG_TEXT: &str =
     "A long fixture title that does not fit in the narrow sample box and is shortened";
 const MARKDOWN: &str = "**Bold**, *italic*, `code` and a [link](https://example.com/component-gallery).\n\n- First point\n- Second point";
-const HTML: &str = "<p><b>Bold</b> HTML with <code>code</code>.</p>";
+const HTML: &str = "\
+<p><b>Bold</b> HTML with <code>code</code>.</p>\
+<table><tr><th>Before</th><th>After</th></tr><tr>\
+<td><a href='https://example.com/full/before.png'><img src='https://example.com/preview/before.png' alt='Before capture'></a></td>\
+<td><a href='https://example.com/full/after.png'><img src='https://example.com/preview/after.png' alt='After capture'></a></td>\
+</tr></table>";
 
 pub(crate) const ITEMS: &[Item] = &[
     Item {

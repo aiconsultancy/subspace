@@ -14,6 +14,7 @@ use super::Mode;
 use super::draft::Draft;
 use super::evidence::Evidence;
 use super::picker::Picker;
+use super::suggestions::Suggestions;
 use crate::Decisions;
 
 pub(super) fn render(draft: &Draft, sending: bool, cx: &mut Context<Decisions>) -> AnyElement {
@@ -23,8 +24,9 @@ pub(super) fn render(draft: &Draft, sending: bool, cx: &mut Context<Decisions>) 
         .child(line(&draft.title, "Title", sending))
         .child(paragraph(&draft.decision, "Decision", sending))
         .child(paragraph(&draft.context, "Context", sending))
-        .child(line(
+        .child(completed_line(
             &draft.issues,
+            &draft.issue_suggestions,
             "Linked issues",
             sending || draft.hidden_issues,
         ))
@@ -128,13 +130,20 @@ fn details(draft: &Draft, sending: bool) -> AnyElement {
         .child(paragraph(&draft.why, "Why", sending))
         .child(paragraph(&draft.implications, "Implications", sending))
         .child(paragraph(&draft.alternatives, "Alternatives", sending))
-        .child(line(&draft.tags, "Tags", sending))
-        .children(
-            draft
-                .predecessor_title
-                .is_none()
-                .then(|| line(&draft.supersedes, "Supersedes", sending)),
-        )
+        .child(completed_line(
+            &draft.tags,
+            &draft.tag_suggestions,
+            "Tags",
+            sending,
+        ))
+        .children(draft.predecessor_title.is_none().then(|| {
+            completed_line(
+                &draft.supersedes,
+                &draft.predecessor_suggestions,
+                "Supersedes",
+                sending,
+            )
+        }))
         .into_any_element()
 }
 
@@ -165,6 +174,18 @@ fn line(field: &Entity<InputState>, label: &'static str, sending: bool) -> gpui_
         label,
         fields::input(field, InputRole::Configuration, label).disabled(sending),
     )
+}
+
+fn completed_line(
+    field: &Entity<InputState>,
+    suggestions: &Entity<Suggestions>,
+    label: &'static str,
+    disabled: bool,
+) -> gpui_kit::Div {
+    if disabled {
+        return line(field, label, true);
+    }
+    fields::form_field(label, suggestions.clone())
 }
 
 pub(super) fn paragraph(

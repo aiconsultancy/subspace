@@ -373,6 +373,11 @@ PR_BODIES = {
         "each entry.</p><h3>Changes</h3><ul><li>New <code>useShortcut</code> hook with "
         "platform-aware modifiers</li><li>Shortcut hints in palette rows</li><li>Conflicts are "
         "reported in the console during development</li></ul><p>Closes #470.</p>"
+        "<h3>Screenshots</h3><table><tr><th>Before</th><th>After</th></tr>"
+        "<tr><td><a href='https://example.com/workspace/command-palette/review/captures/before.png?raw=true'>"
+        "<img src='https://example.com/previews/before.png' alt='Palette before'></a></td>"
+        "<td><a href='https://example.com/workspace/command-palette/review/captures/after.png?raw=true'>"
+        "<img src='https://example.com/previews/after.png' alt='Palette after'></a></td></tr></table>"
     ),
 }
 

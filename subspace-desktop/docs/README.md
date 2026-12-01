@@ -207,6 +207,8 @@ shared quick-start fragments live in `subspace/includes/`.
 If you want to know why something was built the way it was, read its change
 record. [Change records](changes/README.md) explains the convention.
 
+- [Links in PRs and Decisions](changes/pr-and-decision-links/README.md)
+  covers screenshot labels, clickable decision references and wider side docks.
 - [Public repository examples](changes/public-repository-examples/README.md):
   fictional deployment settings, tracker references and fixture identifiers.
 - [Agent activity mark](changes/agent-activity-mark/README.md): animated Subspace mark for active turns and Space reloads.

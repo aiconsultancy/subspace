@@ -2,6 +2,7 @@
 
 use super::evidence::Evidence;
 use super::picker::Picker;
+use super::suggestions::{Kind, Suggestions};
 
 mod rebase;
 use gpui_kit::component::input::{InputState, TextareaState};
@@ -105,8 +106,11 @@ pub(super) struct Draft {
     pub(super) alternatives: Entity<TextareaState>,
     pub(super) tags: Entity<InputState>,
     pub(super) issues: Entity<InputState>,
+    pub(super) tag_suggestions: Entity<Suggestions>,
+    pub(super) issue_suggestions: Entity<Suggestions>,
     pub(super) hidden_issues: bool,
     pub(super) supersedes: Entity<InputState>,
+    pub(super) predecessor_suggestions: Entity<Suggestions>,
     pub(super) predecessor_title: Option<String>,
     pub(super) evidence: Option<Evidence>,
 }
@@ -147,6 +151,11 @@ impl Draft {
         };
         let title = input(&value.title, "Decision title", window, cx);
         title.read(cx).focus_handle(cx).focus(window, cx);
+        let (tags, tag_suggestions) = Suggestions::field(Kind::Tag, &value.tags, window, cx);
+        let (issues, issue_suggestions) =
+            Suggestions::field(Kind::Issue, &value.issues, window, cx);
+        let (supersedes, predecessor_suggestions) =
+            Suggestions::field(Kind::Supersedes, &value.supersedes, window, cx);
         Some(Self {
             details_open: false,
             evidence_open: false,
@@ -159,15 +168,13 @@ impl Draft {
             why: paragraph(&value.why, "", window, cx),
             implications: paragraph(&value.implications, "", window, cx),
             alternatives: paragraph(&value.alternatives, "", window, cx),
-            tags: input(&value.tags, "e.g. architecture, release", window, cx),
-            issues: input(
-                &value.issues,
-                "Issue identifiers, e.g. EX-42, EX-43",
-                window,
-                cx,
-            ),
+            tag_suggestions,
+            issue_suggestions,
+            predecessor_suggestions,
+            tags,
+            issues,
             hidden_issues: editing.is_some_and(hidden_issues),
-            supersedes: input(&value.supersedes, "Accepted decision ID", window, cx),
+            supersedes,
             predecessor_title: replacing.map(|detail| detail.title.clone()),
             evidence,
             original,
@@ -187,7 +194,10 @@ impl Draft {
             alternatives: paragraph(&self.alternatives),
             tags: value(&self.tags),
             issues: value(&self.issues),
-            supersedes: value(&self.supersedes),
+            supersedes: self
+                .predecessor_suggestions
+                .read(cx)
+                .value(self.project_id(cx).as_deref(), cx),
         }
         .changes(self.original.as_ref());
         (changes, issues.filter(|_| !self.hidden_issues))
@@ -198,6 +208,12 @@ impl Draft {
             return Some(id.clone());
         }
         self.project.as_ref()?.value(cx).map(str::to_owned)
+    }
+
+    pub(super) fn watch_project(&self, window: &mut Window, cx: &mut Context<Decisions>) {
+        if let Some(picker) = &self.project {
+            Suggestions::watch_project(&self.predecessor_suggestions, picker, window, cx);
+        }
     }
 }
 

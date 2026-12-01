@@ -109,6 +109,11 @@ the left. **Revision history** is the clock button on the right, beside
 the actions available for the open decision. Right-click the decision
 number under its title and choose **Copy decision number** to copy it.
 
+Select a reference in the decision text to open it. Document and issue
+references open in **Issues**, and decision references open in **Decisions**.
+A reference such as `[PR:example-org/tools#7]` opens in **PRs** when that
+Space is available, or on GitHub in your browser.
+
 Beside the page, the inspector shows the decision's facts: status, decided
 on, made by, recorded by, when and by whom it was accepted or rejected, the
 project, tags and revision, then its supersession and linked issues.
@@ -140,8 +145,13 @@ inspector or on the page and right-click to copy it.
 ### Propose, edit and review
 
 Choose **New decision**, select a project, and give the proposal a title and
-the decision itself. Enter issue identifiers to link work in the same project.
-You can also record the context, reasoning, implications, alternatives and tags.
+the decision itself. Type an issue title or identifier in **Linked issues**
+to find work in the selected project. Under **Additional fields**, **Tags**
+suggests tags already seen in the decision log and accepts new tags.
+**Supersedes** searches current accepted decisions in the selected project.
+Use the arrow keys to move through suggestions, Enter to choose, and Escape
+to dismiss them. You can also record the context, reasoning, implications
+and alternatives.
 
 The app records you as the recorder. To credit someone else, select the human
 maker and provide an evidence type and reference. For a Subspace comment, use

@@ -32,9 +32,8 @@ use std::time::Instant;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    div, rems,
+    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, rems,
 };
 use subspace_api_client::hub::{IssueSnapshot, IssueStatus, ReadError};
 use subspace_api_client::model::IssueDetail;
@@ -52,6 +51,7 @@ use subspace_framework::lucide::IconName;
 const SECTION_GAP_REM: f32 = 1.5;
 
 pub(crate) use panel::section_heading;
+use panel::section_title;
 
 use crate::Issues;
 use crate::docks::Dock;
@@ -332,13 +332,4 @@ fn main_column(
 /// attachment or decision panel, is narrower than the reading width.
 fn stacked(issues: &Issues, tokens: &Tokens, cx: &App) -> bool {
     issues.pane_width(tokens, cx) < READING_WIDTH_PX
-}
-
-/// A section's title: semibold text at body size.
-fn section_title(label: impl Into<gpui_kit::SharedString>, tokens: &Tokens) -> Div {
-    div()
-        .text_size(tokens.row_font)
-        .text_color(tokens.fg_strong)
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(label.into())
 }

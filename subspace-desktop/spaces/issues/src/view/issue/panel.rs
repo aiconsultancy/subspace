@@ -11,9 +11,9 @@ use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, ClickEvent, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
-    Role, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt as _, div, px,
-    rems,
+    AnyElement, ClickEvent, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    TestSupportExt as _, div, px, rems,
 };
 use subspace_framework::dashboard::icon_button::IconButton;
 use subspace_framework::dashboard::{Tokens, truncated};
@@ -79,7 +79,16 @@ pub(crate) fn section_heading(
     _icon: SvgIcon,
     tokens: &Tokens,
 ) -> Div {
-    h_flex().gap_2().child(super::section_title(title, tokens))
+    h_flex().gap_2().child(section_title(title, tokens))
+}
+
+/// A section's title: semibold text at body size.
+pub(super) fn section_title(label: impl Into<SharedString>, tokens: &Tokens) -> Div {
+    div()
+        .text_size(tokens.row_font)
+        .text_color(tokens.fg_strong)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label.into())
 }
 
 /// The label cell of a fact row: muted, in the fixed label column.
