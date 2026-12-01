@@ -11,6 +11,7 @@ use crate::view::named;
 
 mod catalogue;
 mod inspector;
+mod lozenges;
 
 #[test]
 fn every_item_has_a_unique_non_empty_name() {

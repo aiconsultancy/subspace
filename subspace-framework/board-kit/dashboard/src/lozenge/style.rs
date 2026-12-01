@@ -6,7 +6,7 @@ use gpui_kit::{BoxShadow, Hsla, InteractiveElement, Rgba, Styled, px};
 
 use crate::contrast::composite;
 use crate::toggle::track::legible_at;
-use crate::tokens::Tokens;
+use crate::tokens::{JoinedLozenge, Tokens};
 
 /// The fill of a chosen lozenge: the accent, faint, as on the current
 /// Space's tab in the app's top bar (`glass::accent_material`).
@@ -17,6 +17,14 @@ const OUTLINE_CONTRAST: f64 = 3.0;
 const LABEL_CONTRAST: f64 = 4.5;
 /// The keyboard focus ring's width, inside the 1 px outline.
 const FOCUS_RING_PX: f32 = 2.;
+/// A quiet sheen so tint doesn't compete with the selected segment.
+const JOINED_SHEEN_MAX: f32 = 0.18;
+const HALF_HEIGHT: f32 = 0.5;
+const DIVIDER_WIDTH_PX: f32 = 1.;
+
+pub(super) fn joined_glass(tokens: &Tokens, strength: f32) -> Hsla {
+    tokens.glass.opacity(JOINED_SHEEN_MAX * strength)
+}
 
 /// How a chosen lozenge is marked, as the current Space is in the top bar:
 /// an accent outline, an accent-tinted fill and accent text and glyph. The
@@ -88,4 +96,81 @@ pub(crate) fn pill_style<E: Styled + InteractiveElement + FluentBuilder>(
         .when(chosen.is_none() && !disabled, |pill| {
             pill.cursor_pointer().hover(|style| style.bg(tokens.hair))
         })
+}
+
+/// Adjacent segments share one divider, owned by the chosen segment if present.
+/// Move padding with the divider to keep the labels in place.
+pub(super) fn join<E: Styled + FluentBuilder>(
+    segment: E,
+    index: usize,
+    count: usize,
+    selected: Option<usize>,
+    material: JoinedLozenge,
+) -> E {
+    let last = index + 1 == count;
+    let owns_next_divider = !last && selected == Some(index);
+    let yields_left_divider = index
+        .checked_sub(1)
+        .is_some_and(|prev| selected == Some(prev));
+    let padding_shift = px(DIVIDER_WIDTH_PX).min(material.padding);
+    let radius = material.radius.min(material.height * HALF_HEIGHT);
+    segment
+        .h(material.height)
+        .px(material.padding)
+        .rounded_none()
+        .when(index == 0, |segment| segment.rounded_l(radius))
+        .when(last, |segment| segment.rounded_r(radius))
+        .when(!last && !owns_next_divider, |segment| segment.border_r_0())
+        .when(owns_next_divider, |segment| {
+            segment.pr(material.padding - padding_shift)
+        })
+        .when(yields_left_divider, |segment| {
+            segment.border_l_0().pl(material.padding + padding_shift)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{Styled as _, div, px};
+
+    use super::{join, joined_glass};
+    use crate::Tokens;
+
+    #[test]
+    fn a_chosen_middle_segment_draws_both_of_its_dividers() {
+        let material = Tokens::one_dark().controls.joined_lozenge;
+        let mut before = join(div().border_1(), 0, 3, Some(1), material);
+        let mut chosen = join(div().border_1(), 1, 3, Some(1), material);
+        let mut after = join(div().border_1(), 2, 3, Some(1), material);
+
+        assert_eq!(before.style().border_widths.right, Some(px(0.).into()));
+        assert_eq!(chosen.style().border_widths.left, Some(px(1.).into()));
+        assert_eq!(
+            chosen.style().border_widths.right,
+            Some(px(1.).into()),
+            "the chosen outline supplies the right divider",
+        );
+        assert_eq!(after.style().border_widths.left, Some(px(0.).into()));
+    }
+
+    #[test]
+    fn a_joined_segment_caps_its_outer_radius_and_squares_its_join() {
+        let mut material = Tokens::one_dark().controls.joined_lozenge;
+        material.height = px(20.);
+        material.radius = px(18.);
+        let mut first = join(div().border_1(), 0, 2, None, material);
+        let corners = &first.style().corner_radii;
+        assert_eq!(corners.top_left, Some(px(10.).into()));
+        assert_eq!(corners.bottom_left, Some(px(10.).into()));
+        assert_eq!(corners.top_right, Some(px(0.).into()));
+        assert_eq!(corners.bottom_right, Some(px(0.).into()));
+    }
+
+    #[test]
+    fn joined_glass_goes_from_clear_to_a_quiet_tint() {
+        let tokens = Tokens::one_dark();
+        let tinted = joined_glass(&tokens, 1.);
+        assert_eq!(joined_glass(&tokens, 0.).a, 0.);
+        assert!(tinted.a > 0. && tinted.a < tokens.glass.a);
+    }
 }

@@ -226,6 +226,12 @@ selected Space using the same component as the title bar.
 A theme also sets the dialog frame's padding and gap and the least height of
 a board tab. The theme designer edits all of these and previews them live.
 
+Under **Controls › Joined lozenges**, set the height, horizontal padding,
+outer corner radius and glass tint strength of joined radio groups. The
+inner joins stay square. The radius is capped at half the group height.
+Glass tint is off by default and does not change the selected or focused
+marking. Separate lozenges keep their own geometry.
+
 On macOS, every theme draws the toolbar as the window's title bar: the window
 controls sit at its leading edge, and you can drag or double-click its
 background as you would a title bar.

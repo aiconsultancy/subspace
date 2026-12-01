@@ -91,7 +91,7 @@ mod rendered {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         Context, ElementId, IntoElement, ParentElement as _, Render, Role, TestAppContext,
-        VisualTestContext, Window, div,
+        VisualTestContext, Window, div, px,
     };
 
     use crate::lozenge::{Lozenge, LozengeGroup};
@@ -99,19 +99,24 @@ mod rendered {
     /// Side, Top and a disabled Bottom, choosing as the person does.
     struct Group {
         chosen: Rc<Cell<usize>>,
+        joined: bool,
     }
 
     impl Render for Group {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let chosen = self.chosen.clone();
-            div().child(
+            let group = if self.joined {
+                LozengeGroup::joined("place", "Position")
+            } else {
                 LozengeGroup::new("place", "Position")
-                    .item(Lozenge::new("side", "Side"))
-                    .item(Lozenge::new("top", "Top").count("2"))
-                    .item(Lozenge::new("bottom", "Bottom").disabled(true))
-                    .selected(Some(self.chosen.get()))
-                    .on_select(move |index, _, _| chosen.set(*index)),
-            )
+            };
+            let group = group
+                .item(Lozenge::new("side", "Side"))
+                .item(Lozenge::new("top", "Top").count("2"))
+                .item(Lozenge::new("bottom", "Bottom").disabled(true))
+                .selected(Some(self.chosen.get()))
+                .on_select(move |index, _, _| chosen.set(*index));
+            div().child(group)
         }
     }
 
@@ -119,18 +124,21 @@ mod rendered {
         ElementId::from((ElementId::from("place"), gpui_kit::SharedString::from(key)))
     }
 
-    fn mount(cx: &mut TestAppContext) -> (Rc<Cell<usize>>, &mut VisualTestContext) {
-        cx.update(gpui_kit::init);
+    fn mount(cx: &mut TestAppContext, joined: bool) -> (Rc<Cell<usize>>, &mut VisualTestContext) {
         let chosen = Rc::new(Cell::new(0));
         let shared = chosen.clone();
-        let (_, cx) = cx.add_window_view(move |_, _| Group { chosen: shared });
+        let (_, cx) = cx.add_window_view(move |_, _| Group {
+            chosen: shared,
+            joined,
+        });
         cx.update(|window, cx| window.render_frame(cx));
         (chosen, cx)
     }
 
     #[gpui_kit::test]
     fn the_group_is_a_radio_group_of_radio_buttons(cx: &mut TestAppContext) {
-        let (_, cx) = mount(cx);
+        cx.update(gpui_kit::init);
+        let (_, cx) = mount(cx, false);
         cx.update(|window, _| {
             assert_eq!(window.find("place").role(), Some(Role::RadioGroup));
             let side = window.find(id("side"));
@@ -142,23 +150,37 @@ mod rendered {
 
     #[gpui_kit::test]
     fn the_arrows_choose_skip_disabled_and_a_click_chooses(cx: &mut TestAppContext) {
-        let (chosen, cx) = mount(cx);
-        cx.update(|window, cx| {
-            window.focus_next(cx);
-            window.render_frame(cx);
-            assert_eq!(window.find(id("side")).focused(), Some(true));
-            window.press("right", cx);
-            assert_eq!(chosen.get(), 1);
-            window.render_frame(cx);
-            window.press("right", cx);
-            assert_eq!(chosen.get(), 1, "the disabled lozenge is skipped");
-            window.press("left", cx);
-            assert_eq!(chosen.get(), 0);
-            window.render_frame(cx);
-            window.click(id("bottom"), cx);
-            assert_eq!(chosen.get(), 0, "a disabled lozenge cannot be chosen");
-            window.click(id("top"), cx);
-            assert_eq!(chosen.get(), 1);
-        });
+        cx.update(gpui_kit::init);
+        for joined in [false, true] {
+            let (chosen, cx) = mount(cx, joined);
+            cx.update(|window, cx| {
+                let bounds = |window: &Window| {
+                    ["side", "top", "bottom"].map(|key| window.find(id(key)).bounds())
+                };
+                let before = bounds(window);
+                let [side, top, bottom] = before;
+                if joined {
+                    assert_eq!(side.size.height, px(22.));
+                    assert_eq!(top.origin.x, side.origin.x + side.size.width);
+                    assert_eq!(bottom.origin.x, top.origin.x + top.size.width);
+                }
+                window.focus_next(cx);
+                window.render_frame(cx);
+                assert_eq!(window.find(id("side")).focused(), Some(true));
+                window.press("right", cx);
+                assert_eq!(chosen.get(), 1);
+                window.render_frame(cx);
+                assert_eq!(bounds(window), before, "selection must not move a segment");
+                window.press("right", cx);
+                assert_eq!(chosen.get(), 1, "the disabled lozenge is skipped");
+                window.press("left", cx);
+                assert_eq!(chosen.get(), 0);
+                window.render_frame(cx);
+                window.click(id("bottom"), cx);
+                assert_eq!(chosen.get(), 0, "a disabled lozenge cannot be chosen");
+                window.click(id("top"), cx);
+                assert_eq!(chosen.get(), 1);
+            });
+        }
     }
 }

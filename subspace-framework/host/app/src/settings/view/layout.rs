@@ -102,7 +102,7 @@ fn navigator_position(settings: &Settings, tokens: &Tokens, cx: &mut Context<Set
     let top = settings.board_navigation.navigator_top;
     labelled(
         "Navigator position",
-        LozengeGroup::new("navigator-position", "Navigator position")
+        LozengeGroup::joined("navigator-position", "Navigator position")
             .item(Lozenge::new("side", "Side").icon(IconName::PanelLeft))
             .item(Lozenge::new("top", "Top").icon(IconName::PanelTop))
             .selected(Some(usize::from(top)))

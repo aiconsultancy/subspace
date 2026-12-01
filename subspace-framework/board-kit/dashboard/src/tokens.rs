@@ -23,7 +23,9 @@ use sizes::{
     STRIP_HEIGHT_DEFAULT, SURFACE_RADIUS_DEFAULT, TOOLBAR_HEIGHT_DEFAULT, TREE_WIDTH_DEFAULT,
 };
 mod tones;
-pub use controls::{ButtonFinish, ButtonMetrics, ButtonRole, Controls, ToolbarLook, rem};
+pub use controls::{
+    ButtonFinish, ButtonMetrics, ButtonRole, Controls, JoinedLozenge, ToolbarLook, rem,
+};
 pub use tones::{flat, glass};
 
 const OPAQUE_ALPHA: f32 = 1.;
