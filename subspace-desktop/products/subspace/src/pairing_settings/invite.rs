@@ -1,6 +1,6 @@
 //! Create and save device invites using the Settings page.
-use super::{InviteNetwork, Page, error_message};
-use gpui_kit::{AppContext as _, Context, Window};
+use super::{InviteNetwork, Message, Page, error_message};
+use gpui_kit::{App, AppContext as _, Context, WeakEntity};
 use std::{io::Write as _, path::Path};
 use subspace_api_client::{Client, Error, pairing::Invite};
 use ureq::http::StatusCode;
@@ -42,16 +42,11 @@ impl SaveFailure {
 }
 
 impl Page {
-    pub(super) fn create_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_invite(Recipient::Device(self.selected), window, cx);
+    pub(super) fn create_invite(&mut self, cx: &mut Context<Self>) {
+        self.save_invite(Recipient::Device(self.selected), cx);
     }
 
-    pub(super) fn save_invite(
-        &mut self,
-        target: Recipient,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn save_invite(&mut self, target: Recipient, cx: &mut Context<Self>) {
         if self.working
             || self.loading
             || (matches!(target, Recipient::NewMember { .. }) && !self.member_invites)
@@ -76,8 +71,8 @@ impl Page {
         };
         let picker = cx.prompt_for_new_path(Path::new("."), Some(name));
         cx.notify();
-        cx.spawn_in(window, async move |page, cx| {
-            let mut message = match picker.await {
+        cx.spawn(async move |page, cx| {
+            let result = match picker.await {
                 Ok(Ok(Some(path))) => Some(
                     cx.background_spawn(async move {
                         create_invite_file(&path, target, coordinator.as_deref())
@@ -87,16 +82,7 @@ impl Page {
                 Ok(Ok(None)) => None,
                 _ => Some(Err("Could not open the save dialog. Try again.".into())),
             };
-            if page
-                .update_in(cx, |this, window, cx| {
-                    this.finish_invite(message.take(), new_member, Some(window), cx);
-                })
-                .is_err()
-            {
-                _ = page.update(cx, |this, cx| {
-                    this.finish_invite(message, new_member, None, cx)
-                });
-            }
+            cx.update(|cx| complete_invite(&page, result, new_member, cx));
         })
         .detach();
     }
@@ -105,19 +91,23 @@ impl Page {
         &mut self,
         result: Option<Result<String, SaveFailure>>,
         new_member: bool,
-        window: Option<&mut Window>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         self.working = false;
         let check_members = matches!(&result, Some(Ok(_) | Err(SaveFailure::CheckMembers(_))));
         if new_member {
             self.finish_member_invite(&result, check_members);
-            if check_members && let Some(window) = window {
-                self.load_members(window, cx);
-            }
         }
-        self.message = result.map(|result| result.unwrap_or_else(SaveFailure::message));
+        self.message = result.map(|result| {
+            let text = result.unwrap_or_else(SaveFailure::message);
+            if new_member {
+                Message::MemberInvite(text)
+            } else {
+                Message::Device(text)
+            }
+        });
         cx.notify();
+        new_member && check_members
     }
 
     fn finish_member_invite(
@@ -135,6 +125,23 @@ impl Page {
                 _ => {}
             }
         }
+    }
+}
+
+fn complete_invite(
+    page: &WeakEntity<Page>,
+    result: Option<Result<String, SaveFailure>>,
+    new_member: bool,
+    cx: &mut App,
+) {
+    let refresh = page.update(cx, |this, cx| {
+        this.finish_invite(result, new_member, cx)
+            .then_some(this.window)
+    });
+    if let Ok(Some(window)) = refresh {
+        _ = window.update(cx, |_, window, cx| {
+            _ = page.update(cx, |this, cx| this.load_members(window, cx));
+        });
     }
 }
 
@@ -229,3 +236,6 @@ fn persist_invite(
     file.persist_noclobber(path).map_err(|_| ())?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,43 +1,22 @@
 //! Settings for Subspace sign-in on a Headscale-connected fleet.
 mod invite;
+mod lifecycle;
 mod member_invite;
 mod view;
 
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
 use gpui_kit::{
-    AnyView, App, AppContext as _, Context, Entity, Global, PromptLevel, SharedString,
-    Subscription, Window,
+    AnyWindowHandle, AppContext as _, Context, Entity, PromptLevel, SharedString, Subscription,
+    Window,
 };
+use lifecycle::{Message, retained_page};
 use subspace_api_client::issue_writes::{ChoiceSource, IssueSaveError};
-use subspace_api_client::{Client, Error, pairing::Device, signed_in_generation};
+use subspace_api_client::{Client, Error, pairing::Device};
 use subspace_framework::{lucide::IconName, shell::SettingsExtension};
 use uuid::Uuid;
 
 pub(crate) fn registration() -> SettingsExtension {
     SettingsExtension::new("headscale", "Headscale", IconName::KeyRound, retained_page)
-}
-
-/// Preserve an in-flight or uncertain invite across closing and reopening Settings.
-struct RetainedPage {
-    account: Option<u64>,
-    view: Entity<Page>,
-}
-impl Global for RetainedPage {}
-
-fn retained_page(window: &mut Window, cx: &mut App) -> AnyView {
-    let account = signed_in_generation();
-    if let Some(page) = cx
-        .try_global::<RetainedPage>()
-        .filter(|page| page.account == account && page.view.read(cx).has_pending_member_invite())
-    {
-        return page.view.clone().into();
-    }
-    let view = cx.new(|cx| Page::new(window, cx));
-    cx.set_global(RetainedPage {
-        account,
-        view: view.clone(),
-    });
-    view.into()
 }
 
 #[derive(Clone)]
@@ -57,6 +36,7 @@ impl SelectItem for Member {
 }
 
 struct Page {
+    window: AnyWindowHandle,
     people: Entity<SelectState<SearchableVec<Member>>>,
     admin: bool,
     member_invites: bool,
@@ -67,8 +47,8 @@ struct Page {
     loading: bool,
     working: bool,
     unavailable: bool,
-    message: Option<String>,
-    _selection: Subscription,
+    message: Option<Message>,
+    selection: Subscription,
 }
 
 enum InviteNetwork {
@@ -78,28 +58,13 @@ enum InviteNetwork {
 }
 
 impl Page {
-    fn has_pending_member_invite(&self) -> bool {
-        self.new_member
-            .as_ref()
-            .is_some_and(|draft| draft.in_flight || draft.uncertain)
-    }
-
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, message: Option<Message>, cx: &mut Context<Self>) -> Self {
         let people = cx.new(|cx| {
             SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true)
         });
-        let selection =
-            cx.subscribe_in(&people, window, |this: &mut Self, _, event, window, cx| {
-                if let SelectEvent::Confirm(Some(id)) = event
-                    && *id != this.selected
-                {
-                    this.selected = *id;
-                    this.devices.clear();
-                    this.message = None;
-                    this.load_devices(window, cx);
-                }
-            });
+        let selection = Self::subscribe_selection(&people, window, cx);
         let mut page = Self {
+            window: window.window_handle(),
             people,
             admin: false,
             member_invites: false,
@@ -110,11 +75,28 @@ impl Page {
             loading: true,
             working: false,
             unavailable: false,
-            message: None,
-            _selection: selection,
+            message,
+            selection,
         };
         page.load_members(window, cx);
         page
+    }
+
+    fn subscribe_selection(
+        people: &Entity<SelectState<SearchableVec<Member>>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(people, window, |this: &mut Self, _, event, window, cx| {
+            if let SelectEvent::Confirm(Some(id)) = event
+                && *id != this.selected
+            {
+                this.selected = *id;
+                this.devices.clear();
+                this.message = None;
+                this.load_devices(window, cx);
+            }
+        })
     }
 
     fn load_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -159,14 +141,16 @@ impl Page {
                     }
                     Ok((Some(Err(_)), invite_network, _)) => {
                         this.invite_network = invite_network;
-                        this.message
-                            .get_or_insert_with(|| "Could not load fleet members.".into());
+                        this.message.get_or_insert_with(|| {
+                            Message::Device("Could not load fleet members.".into())
+                        });
                     }
                     Ok((None, invite_network, _)) => {
                         this.invite_network = invite_network;
                     }
                     Err(error) => {
-                        this.message.get_or_insert_with(|| error_message(error));
+                        this.message
+                            .get_or_insert_with(|| Message::Device(error_message(error)));
                     }
                 }
                 if !this.admin {
@@ -200,7 +184,8 @@ impl Page {
                     Ok(devices) => this.devices = devices,
                     Err(error) => {
                         this.devices.clear();
-                        this.message.get_or_insert_with(|| error_message(error));
+                        this.message
+                            .get_or_insert_with(|| Message::Device(error_message(error)));
                     }
                 }
                 cx.notify();
@@ -249,10 +234,10 @@ impl Page {
             _ = page.update_in(cx, |this, window, cx| {
                 this.working = false;
                 if let Some(result) = outcome {
-                    this.message = Some(match result {
+                    this.message = Some(Message::Device(match result {
                         Ok(()) => "Subspace sign-in revoked.".into(),
                         Err(error) => error_message(error),
-                    });
+                    }));
                     this.load_devices(window, cx);
                 } else {
                     cx.notify();

@@ -28,7 +28,7 @@ impl Render for Page {
             .children(
                 self.message
                     .as_ref()
-                    .map(|message| fields::note(&tokens, message.clone())),
+                    .map(|message| fields::note(&tokens, message.text().to_owned())),
             )
             .children(
                 self.admin
@@ -72,7 +72,7 @@ impl Page {
             },
         )
         .disabled(!available || unavailable)
-        .on_click(cx.listener(|this, _, window, cx| this.create_invite(window, cx)));
+        .on_click(cx.listener(|this, _, _, cx| this.create_invite(cx)));
         let refresh = action_button("refresh-devices", Intent::Quiet, None, "Refresh devices")
             .disabled(!available)
             .on_click(cx.listener(|this, _, window, cx| {

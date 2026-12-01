@@ -25,7 +25,7 @@ pub(super) struct Draft {
 }
 
 impl Draft {
-    fn new(window: &mut Window, cx: &mut Context<Page>) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Page>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx));
         let email = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = [
@@ -85,13 +85,13 @@ fn member_form(
 ) -> impl IntoElement + use<> {
     let save = action_button("save-member-invite", Intent::Primary, None, "Save invite…")
         .disabled(!available || draft.recipient(cx).is_none())
-        .on_click(cx.listener(|page, _, window, cx| {
+        .on_click(cx.listener(|page, _, _, cx| {
             if let Some(target) = page
                 .new_member
                 .as_ref()
                 .and_then(|draft| draft.recipient(cx))
             {
-                page.save_invite(target, window, cx);
+                page.save_invite(target, cx);
             }
         }));
     let cancel = action_button("cancel-member-invite", Intent::Quiet, None, "Cancel")
