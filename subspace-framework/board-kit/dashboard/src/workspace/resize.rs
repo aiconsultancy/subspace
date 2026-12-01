@@ -153,7 +153,7 @@ fn handle<T: 'static>(id: &'static str, tokens: &Tokens, edge: T, width: f32) ->
                 // GPUI starts the drag after the pointer has already moved.
                 // Its offset gives the original handle position.
                 drag.origin
-                    .set(window.mouse_position().x - offset.x + px(HANDLE_WIDTH_PX / 2.));
+                    .set(window.mouse_position().x - offset.x - px(HANDLE_OFFSET_PX));
                 cx.new(|_| EmptyView)
             },
         )
