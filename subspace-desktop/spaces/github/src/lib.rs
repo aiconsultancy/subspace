@@ -1558,6 +1558,13 @@ impl Dashboard for Github {
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
         if let Some(target) = OpenCrewDiff::parse(url) {
             let origin = self.arrival.take();
+            if self.close_confirmation.is_some() {
+                emit_toast(
+                    Toast::error("Finish or cancel the close confirmation in PRs first"),
+                    cx,
+                );
+                return false;
+            }
             if let Some(open) = &self.composer
                 && (open.sending || !open.entity.read(cx).text(cx).trim().is_empty())
             {
@@ -1568,7 +1575,6 @@ impl Dashboard for Github {
             if !self.diff.queue_crew(target, origin, cx) {
                 return false;
             }
-            self.close_confirmation = None;
             self.composer = None;
             cx.notify();
             return true;

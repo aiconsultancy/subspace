@@ -122,6 +122,7 @@ fn check_working_comparison(
 fn assert_comparison(window: &mut VisualTestContext, expected: &str) {
     window.update(|window, cx| {
         gpui_kit::base::test_support::begin_frame(window);
+        window.refresh();
         window.draw(cx).clear(cx);
         let actual: Vec<_> = gpui_kit::base::test_support::texts(window)
             .into_iter()

@@ -68,6 +68,7 @@ fn partial_line_visible(window: &mut VisualTestContext) -> bool {
         // This test mounts the Space directly, without the Kit root that
         // normally starts a fresh text observation frame.
         gpui_kit::base::test_support::begin_frame(window);
+        window.refresh();
         window.draw(cx).clear(cx);
         assert!(window.find(("diff-line-left", 0usize)).visible());
         gpui_kit::base::test_support::texts(window)

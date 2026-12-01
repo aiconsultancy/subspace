@@ -108,6 +108,7 @@ fn assert_denied(view: &crate::diff::view::DiffView) {
 fn redraw(window: &mut VisualTestContext) {
     window.update(|window, cx| {
         gpui_kit::base::test_support::begin_frame(window);
+        window.refresh();
         window.draw(cx).clear(cx);
     });
 }

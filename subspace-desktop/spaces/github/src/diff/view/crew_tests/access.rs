@@ -86,6 +86,7 @@ fn check_patch_reply(cx: &mut TestAppContext, status: u16, superseded: bool) {
 fn assert_denial_display(window: &mut VisualTestContext, status: u16) {
     window.update(|window, cx| {
         gpui_kit::base::test_support::begin_frame(window);
+        window.refresh();
         window.draw(cx).clear(cx);
         assert!(window.find("crew-diff-error-refresh").visible());
         let texts = gpui_kit::base::test_support::texts(window);
