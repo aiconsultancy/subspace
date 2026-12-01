@@ -4,9 +4,11 @@ use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _, div};
 use subspace_api_client::decision_writes::DecisionReview;
-use subspace_api_client::model::{DecisionChoices, DecisionDetail};
-use subspace_framework::dashboard::Tokens;
+use subspace_api_client::documents::DocumentLink;
+use subspace_api_client::model::{DecisionChoices, DecisionDetail, DesignApproval};
 use subspace_framework::dashboard::action::{Intent, action_button, main_action};
+use subspace_framework::dashboard::row_menu::MenuChat;
+use subspace_framework::dashboard::{Tokens, rich};
 use subspace_framework::lucide::IconName;
 
 use crate::Decisions;
@@ -17,6 +19,19 @@ pub(crate) struct Selection {
     option: String,
 }
 
+pub(super) fn status_label(detail: &DecisionDetail) -> &'static str {
+    if detail.selected_option_id.as_deref() == Some("request-changes")
+        && detail
+            .choices
+            .as_ref()
+            .is_some_and(|choices| choices.design_approval.is_some())
+    {
+        "Changes requested"
+    } else {
+        crate::words::status(detail.status)
+    }
+}
+
 pub(super) fn render(
     board: &Decisions,
     detail: &DecisionDetail,
@@ -24,6 +39,9 @@ pub(super) fn render(
     cx: &mut Context<Decisions>,
 ) -> Option<AnyElement> {
     let choices = detail.choices.as_ref()?;
+    if let Some(design) = &choices.design_approval {
+        return Some(design_approval(board, detail, design, tokens, cx));
+    }
     let selection = board
         .option_selection
         .as_ref()
@@ -52,6 +70,115 @@ pub(super) fn render(
             )
             .into_any_element(),
     )
+}
+
+pub(super) fn design_snapshot(
+    detail: &DecisionDetail,
+    tokens: &Tokens,
+    cx: &Context<Decisions>,
+) -> Option<AnyElement> {
+    let design = detail.choices.as_ref()?.design_approval.as_ref()?;
+    Some(design_card(design, None, tokens, cx))
+}
+
+fn design_approval(
+    board: &Decisions,
+    detail: &DecisionDetail,
+    design: &DesignApproval,
+    tokens: &Tokens,
+    cx: &mut Context<Decisions>,
+) -> AnyElement {
+    let actions = detail
+        .version
+        .filter(|_| board.review_item().is_some())
+        .map(|version| {
+            let approve_id = detail.id.clone();
+            let revise_id = detail.id.clone();
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    main_action("decision-approve-design", IconName::Check, "Approve design")
+                        .on_click(cx.listener(move |board, _, window, cx| {
+                            let review = DecisionReview::Choose {
+                                id: "approve-design".to_owned(),
+                                label: "Approve design".to_owned(),
+                            };
+                            board.review_displayed(&approve_id, version, review, window, cx);
+                        })),
+                )
+                .child(
+                    action_button(
+                        "decision-request-changes",
+                        Intent::Neutral,
+                        Some(IconName::Pencil),
+                        "Request changes",
+                    )
+                    .on_click(cx.listener(move |board, _, window, cx| {
+                        board.review_displayed(
+                            &revise_id,
+                            version,
+                            DecisionReview::RequestChanges(String::new()),
+                            window,
+                            cx,
+                        );
+                    })),
+                )
+        });
+    design_card(
+        design,
+        actions.map(|row| row.into_any_element()),
+        tokens,
+        cx,
+    )
+}
+
+fn design_revision(design: &DesignApproval, cx: &Context<Decisions>) -> AnyElement {
+    let target = design
+        .document_reference
+        .as_deref()
+        .unwrap_or(&design.document_id);
+    let label = format!("{target} · Revision {}", design.document_revision);
+    let Some(link) = DocumentLink::parse(&format!("{target}/{}", design.document_revision)) else {
+        return div().child(label).into_any_element();
+    };
+    let open = crate::open_issue::document_action(cx);
+    rich::rich_text_prepared(
+        "decision-design-revision",
+        format!("[{label}]({})", link.url()),
+        move |url, window, cx| {
+            DocumentLink::from_url(url).is_some_and(|link| {
+                open(&link, window, cx);
+                true
+            })
+        },
+    )
+    .chat(MenuChat::Off)
+    .into_any_element()
+}
+
+fn design_card(
+    design: &DesignApproval,
+    actions: Option<AnyElement>,
+    tokens: &Tokens,
+    cx: &Context<Decisions>,
+) -> AnyElement {
+    v_flex()
+        .gap_2()
+        .child(div().text_color(tokens.fg_strong).child("Design approval"))
+        .child(design_revision(design, cx))
+        .children(actions)
+        .children(design.revision_notes.as_ref().map(|notes| {
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(tokens.fg_strong)
+                        .child("Changes requested"),
+                )
+                .child(notes.clone())
+        }))
+        .into_any_element()
 }
 
 fn radio_group(

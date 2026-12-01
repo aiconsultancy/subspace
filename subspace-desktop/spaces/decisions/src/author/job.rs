@@ -40,6 +40,7 @@ pub(crate) struct Fields {
 
 #[derive(Debug)]
 pub(crate) enum Problem {
+    RevisionNotes,
     Write(DecisionWriteError),
     Link,
     Empty,
@@ -49,6 +50,9 @@ pub(crate) enum Problem {
 impl Problem {
     pub(super) fn message(&self) -> String {
         match self {
+            Self::RevisionNotes => {
+                "Describe what needs to change in up to 2,000 characters.".to_owned()
+            }
             Self::Write(error) => error.to_string(),
             Self::Link => "Choose up to 100 available issues from the decision’s project.".into(),
             Self::Empty => "Change a field before saving.".into(),

@@ -1,8 +1,8 @@
 use super::{Hub, lock};
 use crate::{
     Error,
-    documents::{DocumentContent, DocumentSummary, DocumentTarget},
-    model::Page,
+    documents::{DocumentRead, DocumentSummary, DocumentTarget},
+    model::{IssueMedia, Page},
 };
 
 impl Hub {
@@ -19,10 +19,33 @@ impl Hub {
     }
 
     /// A blocking read for the reader, independently of the open issue.
-    pub fn read_document(&self, target: &DocumentTarget) -> Result<DocumentContent, Error> {
+    pub fn read_document(&self, target: &DocumentTarget) -> Result<DocumentRead, Error> {
         if !lock(&self.0.state).is_running() {
             return Err(Error::SignInNeeded);
         }
-        self.0.client.read_document(target)
+        let document = self.0.client.read_document(target)?;
+        let screenshots = self.0.client.document_images(target, &document);
+        self.0.client.current()?;
+        if matches!(screenshots, Err(Error::SignInNeeded)) {
+            return Err(Error::SignInNeeded);
+        }
+        Ok(DocumentRead {
+            document,
+            screenshots,
+        })
+    }
+
+    /// The document reader runs independently of the selected issue.
+    pub fn read_document_image(&self, media: &IssueMedia) -> Result<Vec<u8>, Error> {
+        if !lock(&self.0.state).is_running() {
+            return Err(Error::SignInNeeded);
+        }
+        self.0.client.current()?;
+        let bytes = self
+            .0
+            .client
+            .fetch_image(media, crate::media::MAX_IMAGE_BYTES)?;
+        self.0.client.current()?;
+        Ok(bytes)
     }
 }

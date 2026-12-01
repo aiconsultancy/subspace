@@ -1,6 +1,9 @@
-use std::sync::OnceLock;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
 
-use markdown::{ParseOptions, mdast::Node};
+use markdown::{Constructs, ParseOptions, mdast::Node};
 use regex::{Captures, Regex};
 
 const SCHEME: &str = "subspace-document:";
@@ -179,9 +182,70 @@ fn collect_text(source: &str, offset: usize, edits: &mut Vec<(usize, usize, Docu
     }
 }
 
+/// Managed image destinations in the Markdown, including reference-style images.
+pub(super) fn managed_image_ids(content: &str) -> HashSet<String> {
+    let source = ParseOptions {
+        constructs: Constructs {
+            html_flow: false,
+            html_text: false,
+            ..Constructs::gfm()
+        },
+        ..ParseOptions::gfm()
+    };
+    let Ok(tree) = markdown::to_mdast(content, &source) else {
+        return HashSet::new();
+    };
+    let mut definitions = HashMap::new();
+    let mut images = Vec::new();
+    let mut references = Vec::new();
+    let mut nodes = vec![&tree];
+    while let Some(node) = nodes.pop() {
+        match node {
+            Node::Image(image) => images.push(image.url.as_str()),
+            Node::ImageReference(image) => references.push(image.identifier.as_str()),
+            Node::Definition(definition) => {
+                definitions
+                    .entry(definition.identifier.as_str())
+                    .or_insert(definition.url.as_str());
+            }
+            _ => nodes.extend(node.children().into_iter().flatten().rev()),
+        }
+    }
+    images.extend(
+        references
+            .into_iter()
+            .filter_map(|id| definitions.get(id).copied()),
+    );
+    images
+        .into_iter()
+        .filter_map(managed_image_id)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn managed_image_id(url: &str) -> Option<&str> {
+    let id = url.strip_prefix("nett-media:")?;
+    let parsed = uuid::Uuid::parse_str(id).ok()?;
+    (parsed.hyphenated().to_string() == id).then_some(id)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DocumentLink, link_markdown, linked_markdown};
+    use super::{DocumentLink, link_markdown, linked_markdown, managed_image_ids};
+
+    #[test]
+    fn only_managed_image_destinations_are_used_as_document_evidence() {
+        let inline = "00000000-0000-4000-8000-000000000001";
+        let reference = "00000000-0000-4000-8000-000000000002";
+        let file = "00000000-0000-4000-8000-000000000003";
+        let content = format!(
+            "![Screen](nett-media:{inline})\n\n![Saved][r]\n\n[r]: nett-media:{reference}\n\n[File](nett-media:{file}) `![Code](nett-media:{file})` ![Invalid](nett-media:{inline}extra)"
+        );
+        assert_eq!(
+            managed_image_ids(&content),
+            [inline.to_owned(), reference.to_owned()].into()
+        );
+    }
 
     #[test]
     fn cards_follow_distinct_targets_in_prose_and_links_in_reading_order() {

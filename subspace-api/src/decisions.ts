@@ -8,6 +8,7 @@ import {
   ChatAnswerSource,
   ChoiceResolutionFields,
   DecisionChoices,
+  type DesignApproval,
   resolveChoice,
   validateChoices,
 } from "./decision-choices";
@@ -20,6 +21,7 @@ import { endpointErrors, problem, validationProblem } from "./problems";
 import { readProject } from "./projects";
 import {
   comments,
+  issueDocuments,
   decisionIssues,
   decisionRevisions,
   decisions,
@@ -768,6 +770,43 @@ function chatExpiry(member: Member, minutes: number | undefined, hasChoices: boo
   });
 }
 
+function currentDesignReference(
+  db: Db,
+  member: Member,
+  projectId: string,
+  target: typeof DesignApproval.Type,
+) {
+  return Effect.gen(function* () {
+    const [row] = yield* db
+      .select({ reference: issueDocuments.reference })
+      .from(issueDocuments)
+      .innerJoin(
+        issues,
+        and(
+          eq(issues.organisationId, issueDocuments.organisationId),
+          eq(issues.id, issueDocuments.issueId),
+        ),
+      )
+      .where(
+        and(
+          eq(issueDocuments.organisationId, member.organisationId),
+          eq(issueDocuments.id, target.documentId),
+          eq(issueDocuments.issueId, target.issueId),
+          eq(issueDocuments.type, "design"),
+          eq(issueDocuments.currentRevision, target.documentRevision),
+          isNull(issueDocuments.archivedAt),
+          eq(issues.projectId, projectId),
+          isNull(issues.archivedAt),
+        ),
+      );
+    if (!row)
+      return yield* Effect.fail(
+        problem(409, "Choose the current design revision on an active issue in this project."),
+      );
+    return row.reference;
+  });
+}
+
 export const createDecision = (member: Member, input: typeof NewDecision.Type) =>
   Effect.flatMap(Database, (db) =>
     db.transaction((tx) =>
@@ -786,7 +825,23 @@ export const createDecision = (member: Member, input: typeof NewDecision.Type) =
           if (status !== "proposed")
             return yield* Effect.fail(problem(400, "Create decisions with options as proposals."));
         }
-        const chatExpiresAt = yield* chatExpiry(member, chatAnswerWindowMinutes, !!fields.choices);
+        let choices = fields.choices;
+        let linkedIssueIds = issueIds ?? [];
+        if (choices?.designApproval) {
+          const approval = choices.designApproval;
+          if (approval.revisionNotes !== undefined || chatAnswerWindowMinutes !== undefined) {
+            return yield* Effect.fail(
+              problem(
+                400,
+                "Answer a design approval in Decisions and enter feedback when requesting changes.",
+              ),
+            );
+          }
+          const documentReference = yield* currentDesignReference(tx, member, project.id, approval);
+          choices = { ...choices, designApproval: { ...approval, documentReference } };
+          linkedIssueIds = [...new Set([...linkedIssueIds, approval.issueId])];
+        }
+        const chatExpiresAt = yield* chatExpiry(member, chatAnswerWindowMinutes, !!choices);
         const target = yield* predecessor(tx, member, project.id, fields.supersedesId);
         const number = project.nextDecisionNumber;
         if (number === 2_147_483_647)
@@ -801,6 +856,7 @@ export const createDecision = (member: Member, input: typeof NewDecision.Type) =
           .insert(decisions)
           .values({
             ...fields,
+            choices,
             ...provenance,
             ...statusFields(status, member.id),
             organisationId: member.organisationId,
@@ -812,7 +868,7 @@ export const createDecision = (member: Member, input: typeof NewDecision.Type) =
           })
           .returning();
         if (!row) return yield* Effect.fail(problem(500, "The decision could not be saved."));
-        const targets = yield* replaceIssueLinks(tx, member, row, issueIds ?? []);
+        const targets = yield* replaceIssueLinks(tx, member, row, linkedIssueIds);
         if (status === "accepted" && target) yield* supersede(tx, member, target, row.id);
         const result = yield* getDecision(tx, member, row.id);
         yield* saveRevision(tx, member, result, ["created"]);
@@ -860,6 +916,9 @@ export function changeDecision(
           return yield* Effect.fail(
             problem(403, "Answer this proposal from the chat controls or Decisions."),
           );
+        if (status === "accepted" && prior.choices?.designApproval) {
+          yield* currentDesignReference(tx, member, prior.projectId, prior.choices.designApproval);
+        }
         const resolution =
           "status" in input
             ? yield* resolveChoice(prior, input, memberKind(member) === "agent", new Date())
@@ -870,6 +929,17 @@ export function changeDecision(
           chatAnswerWindowMinutes,
           ...fields
         } = "status" in input ? {} : input;
+        const approval = prior.choices?.designApproval;
+        if (fields.choices?.designApproval || (approval && fields.choices))
+          return yield* Effect.fail(
+            problem(400, "Create a new proposal to change a design approval target."),
+          );
+        if (approval && issueIds && !issueIds.includes(approval.issueId))
+          return yield* Effect.fail(
+            problem(400, "Keep the work issue linked to the design approval."),
+          );
+        if (approval && chatAnswerWindowMinutes !== undefined)
+          return yield* Effect.fail(problem(400, "Answer this design approval in Decisions."));
         if (fields.choices) {
           if (input.version !== prior.version)
             return yield* Effect.fail(

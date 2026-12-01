@@ -149,13 +149,33 @@ pub(crate) fn reader(reader: &Reader, tokens: &Tokens, cx: &mut Context<Issues>)
         .into_any_element()
 }
 
+fn document_markdown(
+    content: &str,
+    images: &[subspace_api_client::model::IssueMedia],
+    cx: &Context<Issues>,
+) -> RichText {
+    let media: Vec<_> = images
+        .iter()
+        .map(|image| {
+            crate::markdown::Media::new(
+                &image.media_id,
+                &image.file_name,
+                &image.content_type,
+                image.size_bytes.max(0) as u64,
+            )
+        })
+        .collect();
+    let source =
+        crate::markdown::prepare_markdown(content, &crate::markdown::Options::new(&media, &[]));
+    let body = rich("document-content".into(), link_markdown(&source), cx).chat(MenuChat::Off);
+    crate::media::plugin::document(body, &cx.weak_entity())
+}
+
 fn reader_content(reader: &Reader, tokens: &Tokens, cx: &Context<Issues>) -> AnyElement {
     match &reader.content {
-        Some(Ok(document)) => {
-            let source = crate::markdown::prepare_markdown(
-                &document.content,
-                &crate::markdown::Options::new(&[], &[]),
-            );
+        Some(Ok(read)) => {
+            let document = &read.document;
+            let screenshots = read.screenshots.as_deref().unwrap_or_default();
             v_flex()
                 .gap_3()
                 .min_w_0()
@@ -171,32 +191,36 @@ fn reader_content(reader: &Reader, tokens: &Tokens, cx: &Context<Issues>) -> Any
                         .text_color(tokens.muted)
                         .child(format!("Revision {}", document.revision)),
                 )
-                .child(
-                    rich("document-content".into(), link_markdown(&source), cx).chat(MenuChat::Off),
+                .children(
+                    read.screenshots
+                        .as_ref()
+                        .err()
+                        .map(|_| retry(reader, tokens, cx, "Couldn’t load screenshots")),
                 )
+                .child(document_markdown(&document.content, screenshots, cx))
                 .into_any_element()
         }
-        Some(Err(error)) => {
-            let target = reader.target.clone();
-            let origin = reader.origin.clone();
-            v_flex()
-                .gap_2()
-                .child(feedback::empty_line(
-                    tokens,
-                    "document-error",
-                    error.to_string(),
-                ))
-                .child(
-                    action_button("document-retry", Intent::Quiet, None, "Retry").on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.read_document(target.clone(), origin.clone(), cx)
-                        }),
-                    ),
-                )
-                .into_any_element()
-        }
+        Some(Err(error)) => retry(reader, tokens, cx, &error.to_string()),
         None => {
             feedback::empty_line(tokens, "document-loading", "Loading document…").into_any_element()
         }
     }
+}
+
+fn retry(reader: &Reader, tokens: &Tokens, cx: &Context<Issues>, message: &str) -> AnyElement {
+    let target = reader.target.clone();
+    let origin = reader.origin.clone();
+    v_flex()
+        .gap_2()
+        .child(feedback::empty_line(
+            tokens,
+            "document-error",
+            message.to_owned(),
+        ))
+        .child(
+            action_button("document-retry", Intent::Quiet, None, "Retry").on_click(cx.listener(
+                move |this, _, _, cx| this.read_document(target.clone(), origin.clone(), cx),
+            )),
+        )
+        .into_any_element()
 }

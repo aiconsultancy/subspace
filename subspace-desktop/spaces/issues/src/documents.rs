@@ -1,3 +1,4 @@
+pub(crate) mod evidence;
 mod view;
 pub(crate) use view::{markdown_with_tiles, reader, section};
 
@@ -6,9 +7,9 @@ use std::time::Instant;
 use gpui_kit::{AppContext as _, Context, Task};
 use subspace_api_client::{
     Backend, Error,
-    documents::{DocumentContent, DocumentLink, DocumentSummary, DocumentTarget},
+    documents::{DocumentLink, DocumentRead, DocumentSummary, DocumentTarget},
     hub::IssueSnapshot,
-    model::Page,
+    model::{IssueMedia, Page},
 };
 use subspace_framework::dashboard::{DashboardEvent, ReturnPoint};
 
@@ -26,8 +27,20 @@ pub(crate) struct IssueDocuments {
 pub(crate) struct Reader {
     target: DocumentTarget,
     origin: Option<ReturnPoint>,
-    content: Option<Result<DocumentContent, Error>>,
+    content: Option<Result<DocumentRead, Error>>,
+    evidence: evidence::Evidence,
     _task: Task<()>,
+}
+
+impl Reader {
+    pub(crate) fn image(&self, id: &str) -> Option<&IssueMedia> {
+        let read = self.content.as_ref()?.as_ref().ok()?;
+        read.screenshots
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|image| image.media_id == id)
+    }
 }
 
 // qual:allow(coupling, oi) reason: "These reads belong to the board's selected issue, active hub and document reader."
@@ -146,6 +159,7 @@ impl Issues {
             target,
             origin,
             content: None,
+            evidence: evidence::Evidence::default(),
             _task: task,
         });
         cx.notify();

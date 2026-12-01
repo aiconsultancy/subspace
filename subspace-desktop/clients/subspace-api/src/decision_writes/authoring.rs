@@ -96,13 +96,23 @@ pub enum DecisionReview {
     Accept,
     Choose { id: String, label: String },
     Reject,
+    RequestChanges(String),
 }
 
 impl DecisionReview {
+    pub fn valid_revision_notes(notes: &str) -> Option<&str> {
+        const MAX_REVISION_NOTES_LENGTH: usize = 2_000;
+        let notes = notes.trim();
+        (!notes.is_empty()
+            && notes.encode_utf16().count() <= MAX_REVISION_NOTES_LENGTH
+            && !notes.contains('\0'))
+        .then_some(notes)
+    }
+
     fn status(&self) -> &'static str {
         match self {
             Self::Accept | Self::Choose { .. } => "accepted",
-            Self::Reject => "rejected",
+            Self::Reject | Self::RequestChanges(_) => "rejected",
         }
     }
 }
@@ -207,8 +217,15 @@ impl Client {
             return Err(DecisionWriteError::SignIn);
         }
         let mut body = json!({"version": version, "status": review.status()});
-        if let DecisionReview::Choose { id, .. } = review {
-            body["selectedOptionId"] = json!(id);
+        match review {
+            DecisionReview::Choose { id, .. } => body["selectedOptionId"] = json!(id),
+            DecisionReview::RequestChanges(notes) => {
+                let notes = DecisionReview::valid_revision_notes(&notes)
+                    .ok_or(DecisionWriteError::Invalid)?;
+                body["selectedOptionId"] = json!("request-changes");
+                body["revisionNotes"] = json!(notes);
+            }
+            DecisionReview::Accept | DecisionReview::Reject => {}
         }
         if let Some(reference) = irc_reference {
             body["chatAnswerSource"] = json!({"kind": "ircMessage", "reference": reference});

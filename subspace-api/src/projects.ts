@@ -52,6 +52,7 @@ const projectInput = {
   priority: Schema.optional(Priority),
   startDate: Schema.optional(Schema.NullOr(DateOnly)),
   targetDate: Schema.optional(Schema.NullOr(DateOnly)),
+  requireFrontendDesignApproval: Schema.optional(Schema.Boolean),
 };
 
 export const ProjectAssignment = Schema.Struct({
@@ -101,6 +102,7 @@ export const Project = Schema.Struct({
   health: Schema.NullOr(ProjectHealth),
   estimateScale: EstimateScale,
   cycleSettings: CycleSettings,
+  requireFrontendDesignApproval: Schema.Boolean,
 }).annotate({ identifier: "Project" });
 export const ProjectState = Schema.Struct({
   id: Uuid,
@@ -759,6 +761,14 @@ export const editProject = (
           if (project.archivedAt)
             return yield* Effect.fail(problem(409, "Unarchive the project before editing."));
           const { version: _, key, ...fields } = data.fields;
+          if (fields.requireFrontendDesignApproval !== undefined) {
+            if (member.agentRank)
+              return yield* Effect.fail(
+                problem(403, "A person must change the frontend design rule."),
+              );
+            if (version === undefined)
+              return yield* Effect.fail(problem(400, "Supply the current project version."));
+          }
           if (key && key !== project.key)
             return yield* Effect.fail(problem(409, "Project keys remain fixed after creation."));
           if (fields.leadId) {

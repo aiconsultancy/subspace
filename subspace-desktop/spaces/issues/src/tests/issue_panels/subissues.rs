@@ -58,7 +58,16 @@ fn new_subissue_on_empty_tracker_prefills_and_returns_to_the_parent(cx: &mut Tes
         w.input("Work from the tracker", cx);
         w.press(subspace_framework::dashboard::secondary!("enter"), cx);
     });
-    settle_board(&board, cx, |b| b.editor.is_none() && super::settled(b));
+    settle_board(&board, cx, |b| {
+        use subspace_api_client::hub::IssueStatus;
+
+        b.editor.is_none()
+            && super::settled(b)
+            && b.issue_view
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| *snapshot.status() == IssueStatus::Loaded)
+    });
     render(cx);
     assert!(has(cx, "issue-child:4"));
     assert!(has(cx, "issue-child:3"));

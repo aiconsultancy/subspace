@@ -4,6 +4,7 @@ import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
 import { EstimateScale, nearestEstimate } from "./estimates";
+import { requireFrontendDesign } from "./frontend-design";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import {
@@ -225,6 +226,13 @@ export function deleteState(
             issue.type === "tracker" && replacement!.type !== state.type
               ? siblings[0]!
               : replacement!;
+          if (
+            project.requireFrontendDesignApproval &&
+            issue.type !== "tracker" &&
+            state.type !== "started" &&
+            next.type === "started"
+          )
+            yield* requireFrontendDesign(tx, member, issue, []);
           const cleared = clearReadyForAgents(issue, isTerminalState(next.type));
           yield* tx
             .update(issues)

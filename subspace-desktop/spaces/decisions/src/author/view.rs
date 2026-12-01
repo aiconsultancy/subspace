@@ -21,16 +21,26 @@ pub(crate) fn render(board: &Decisions, cx: &mut Context<Decisions>) -> Option<A
     let tokens = Tokens::current(cx);
     let sending = matches!(editor.phase, Phase::Sending);
     let (title, submit, icon, intent) = words(&editor.mode);
-    let content = v_flex()
-        .id("decision-author-body")
-        .min_h_0()
-        .overflow_y_scroll()
-        .gap_3()
-        .children(progress(board, editor, &tokens, cx))
-        .child(match &editor.mode {
-            Mode::Draft { draft, .. } => super::form::render(draft, sending, cx),
-            Mode::Review { title, review, .. } => review_prompt(title, review),
-        });
+    let content =
+        v_flex()
+            .id("decision-author-body")
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_3()
+            .children(progress(board, editor, &tokens, cx))
+            .child(match &editor.mode {
+                Mode::Draft { draft, .. } => super::form::render(draft, sending, cx),
+                Mode::Review { title, review, .. } => {
+                    let prompt = review_prompt(title, review);
+                    v_flex()
+                        .gap_3()
+                        .child(prompt)
+                        .children(editor.revision_notes.as_ref().map(|notes| {
+                            super::form::paragraph(notes, "Requested changes", sending)
+                        }))
+                        .into_any_element()
+                }
+            });
     let frame = dialog::frame(&tokens, DialogWidth::D600, title)
         .id("decision-author-dialog")
         .role(Role::Dialog)
@@ -88,28 +98,31 @@ fn words(mode: &Mode) -> (&'static str, &'static str, IconName, Intent) {
             IconName::Scale,
             Intent::Primary,
         ),
-        Mode::Review {
-            review: DecisionReview::Accept,
-            ..
-        } => (
+        Mode::Review { review, .. } => review_words(review),
+    }
+}
+
+fn review_words(review: &DecisionReview) -> (&'static str, &'static str, IconName, Intent) {
+    match review {
+        DecisionReview::Accept => (
             "Accept decision?",
             "Accept decision",
             IconName::Check,
             Intent::Accept,
         ),
-        Mode::Review {
-            review: DecisionReview::Choose { .. },
-            ..
-        } => (
+        DecisionReview::Choose { .. } => (
             "Confirm choice?",
             "Confirm choice",
             IconName::Check,
             Intent::Accept,
         ),
-        Mode::Review {
-            review: DecisionReview::Reject,
-            ..
-        } => (
+        DecisionReview::RequestChanges(_) => (
+            "Request changes",
+            "Send request",
+            IconName::Pencil,
+            Intent::Primary,
+        ),
+        DecisionReview::Reject => (
             "Reject decision?",
             "Reject decision",
             IconName::X,
@@ -124,6 +137,7 @@ fn review_prompt(title: &str, review: &DecisionReview) -> AnyElement {
             "Accept “{title}”? If it replaces an accepted decision, that decision will be marked superseded."
         ),
         DecisionReview::Choose { label, .. } => format!("Select “{label}” for “{title}”?"),
+        DecisionReview::RequestChanges(_) => format!("What needs to change in “{title}”?"),
         DecisionReview::Reject => format!(
             "Reject “{title}”? The decision will stay in the log with its revision history."
         ),
