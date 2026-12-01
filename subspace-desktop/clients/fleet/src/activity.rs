@@ -84,6 +84,21 @@ pub struct TurnSummary {
     pub reconnects: u32,
     /// Null until a step settles.
     pub usage: Option<ActivityUsage>,
+    pub session: Option<TurnSession>,
+}
+
+/// A child session's relationship to the officer's root turn.
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TurnSession {
+    pub parent: Option<TurnParent>,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct TurnParent {
+    pub turn_id: String,
 }
 
 /// `V1ActivityTurn`: a turn and its items in first-observed order.

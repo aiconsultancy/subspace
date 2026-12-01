@@ -44,6 +44,28 @@ fn pages_join_into_the_whole_item_and_restart_when_it_changes() {
 }
 
 #[test]
+fn a_whole_read_restarts_when_the_item_shrinks() {
+    let whole = r#"{"id":"i3"}"#;
+    let mut reads = Vec::new();
+    let joined = join_pages(&AtomicBool::new(false), u64::MAX, |number| {
+        reads.push(number);
+        match reads.as_slice() {
+            [0] => Ok(page(1, 0, 2, "{", 20)),
+            [0, 1] => Err(Error::NotFound),
+            [0, 1, 0] => Ok(page(2, 0, 1, whole, whole.len() as u64)),
+            _ => panic!("unexpected page request"),
+        }
+    });
+    assert!(matches!(&joined, Some(Ok(Joined::Whole { seq: 2, .. }))));
+    assert_eq!(whole_json(joined), whole);
+    let gone = join_pages(&AtomicBool::new(false), u64::MAX, |number| {
+        assert_eq!(number, 0);
+        Err(Error::NotFound)
+    });
+    assert!(matches!(gone, Some(Err(Error::NotFound))));
+}
+
+#[test]
 fn a_join_never_cuts_and_gives_up_on_an_item_that_keeps_changing() {
     let go = AtomicBool::new(false);
     let short = join_pages(&go, u64::MAX, |number| Ok(page(1, number, 1, "{}", 9)));

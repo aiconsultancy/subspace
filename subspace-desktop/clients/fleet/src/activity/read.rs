@@ -249,7 +249,10 @@ fn rest_of(
     let invalid = || Stop::Failed(Error::InvalidResponse);
     let mut json = first.data.clone();
     for page in 1..first.pages {
-        let next = read(page)?;
+        let next = match read(page) {
+            Err(Stop::Failed(Error::NotFound)) => return Ok(None),
+            result => result?,
+        };
         if next.version() != first.version() {
             return Ok(None);
         }

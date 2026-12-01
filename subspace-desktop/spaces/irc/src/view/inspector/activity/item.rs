@@ -83,11 +83,25 @@ pub(super) fn step_use(step: &StepItem) -> String {
     let Some(tokens) = &step.tokens else {
         return "Not settled yet".to_owned();
     };
-    let cost = step
-        .cost
-        .map_or_else(|| "no price".to_owned(), |cost| format!("${cost:.4}"));
+    let unavailable = |field: &str| {
+        step.extra
+            .get("unavailable")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|fields| fields.iter().any(|entry| entry.as_str() == Some(field)))
+    };
+    let reasoning = if unavailable("tokens.reasoning") {
+        "reasoning unavailable".to_owned()
+    } else {
+        format!("{} reasoning", tokens.reasoning)
+    };
+    let cost = if unavailable("cost") {
+        "cost unavailable".to_owned()
+    } else {
+        step.cost
+            .map_or_else(|| "no price".to_owned(), |cost| format!("${cost:.4}"))
+    };
     format!(
-        "{} in · {} out · {} reasoning · {} cache read · {} cache write · {cost}",
-        tokens.input, tokens.output, tokens.reasoning, tokens.cache_read, tokens.cache_write
+        "{} in · {} out · {reasoning} · {} cache read · {} cache write · {cost}",
+        tokens.input, tokens.output, tokens.cache_read, tokens.cache_write
     )
 }

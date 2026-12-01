@@ -486,6 +486,10 @@ fn publish(
     if current(board, (key, read)).is_none() {
         return;
     }
+    if matches!(result, Err(Error::TokenRefused | Error::Forbidden)) {
+        super::close(board, cx);
+        return;
+    }
     if let Some(selection) = board.inspector_activity.as_mut() {
         let room = arrival_room(selection, key);
         receive(selection, key, (outcome(result), room));

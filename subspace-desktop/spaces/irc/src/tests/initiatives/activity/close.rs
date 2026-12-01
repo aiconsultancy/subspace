@@ -3,7 +3,7 @@
 
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
-use subspace_client_fleet::{FleetState, Link};
+use subspace_client_fleet::{Error, FleetState, Link};
 
 use super::super::super::remove::settle;
 use super::super::fleet::ship;
@@ -39,8 +39,55 @@ fn the_turns_close_once_the_ship_leaves_the_live_fleet(cx: &mut TestAppContext) 
     assert!(is_open(&board, cx));
     set_fleet(&hub, FleetState::Followed(Link::Live), cx);
     assert!(is_open(&board, cx), "news of the same ship keeps them");
+    set_fleet(&hub, FleetState::Followed(Link::Reconnecting), cx);
+    assert!(
+        is_open(&board, cx),
+        "connecting the retargeted stream keeps them"
+    );
+    cx.update(|window, _| assert!(window.find("irc-turns").visible()));
     set_fleet(&hub, FleetState::NoToken, cx);
     assert!(!is_open(&board, cx), "no longer live");
     set_fleet(&hub, live(), cx);
     assert!(!is_open(&board, cx), "live again, the ship's card");
+}
+
+#[gpui_kit::test]
+fn opening_comms_closes_the_turns(cx: &mut TestAppContext) {
+    let (board, cx) = opened(cx);
+    cx.update(|window, cx| window.click("irc-comms-nav", cx));
+    settle(cx);
+    assert!(!is_open(&board, cx));
+}
+
+#[gpui_kit::test]
+fn losing_access_closes_the_turns(cx: &mut TestAppContext) {
+    use super::{answer, refresh, snapshot};
+
+    let (board, cx) = opened(cx);
+    answer(&board, Ok(snapshot(true, "first")), cx);
+    refresh(&board, cx);
+    answer(&board, Err(Error::Forbidden), cx);
+    assert!(!is_open(&board, cx));
+}
+
+#[gpui_kit::test]
+fn an_expanded_turn_stays_open_after_it_completes(cx: &mut TestAppContext) {
+    use super::{answer, drawn, refresh, snapshot};
+    use subspace_client_fleet::activity::TurnStatus;
+
+    let (board, cx) = opened(cx);
+    answer(&board, Ok(snapshot(true, "first")), cx);
+    cx.update(|window, cx| window.click("irc-activity-turn:t-now", cx));
+    settle(cx);
+    assert!(drawn("irc-activity:t-now:i1:text", cx).is_empty());
+    cx.update(|window, cx| window.click("irc-activity-turn:t-now", cx));
+    settle(cx);
+    let mut completed = snapshot(true, "second");
+    completed.turns[1].summary.status = TurnStatus::Completed;
+    refresh(&board, cx);
+    answer(&board, Ok(completed), cx);
+    assert_eq!(
+        drawn("irc-activity:t-now:i1:text", cx),
+        "Looking at\nthe logs"
+    );
 }

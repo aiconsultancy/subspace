@@ -53,17 +53,19 @@ mod text;
 mod turn;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     Styled as _, Subscription, Task, TestSupportExt as _,
 };
+use gpui_kit::{FocusHandle, ScrollHandle};
 use subspace_client_fleet::activity::ActivityJoin;
-use subspace_client_fleet::{ActivityWatch, Error, FleetApi, FleetClient, FleetState};
+use subspace_client_fleet::{ActivityWatch, Error, FleetApi, FleetClient, FleetState, Link};
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::workspace;
@@ -93,7 +95,10 @@ pub(crate) struct Selection {
     join: ActivityJoin,
     /// Turns opened or closed by hand, against the default: only a
     /// running turn is open.
-    toggled: HashSet<String>,
+    expanded: HashMap<String, bool>,
+    pub(super) scroll: ScrollHandle,
+    back: FocusHandle,
+    connection_revision: Option<u64>,
     /// Items read page by page, by turn and item ID.
     loaded: HashMap<(String, String), Loaded>,
     /// The part shown of each text long enough to show in parts, by the
@@ -164,7 +169,12 @@ pub(super) fn open(
         captain: captain.to_owned(),
         agent: agent.to_owned(),
         join: ActivityJoin::new(),
-        toggled: HashSet::new(),
+        expanded: HashMap::new(),
+        scroll: ScrollHandle::new(),
+        back: cx.focus_handle().tab_stop(true),
+        connection_revision: api
+            .as_ref()
+            .map(|api| api.read(cx).connection_revision(fleet)),
         loaded: HashMap::new(),
         parts: HashMap::new(),
         asked: HashMap::new(),
@@ -232,7 +242,19 @@ pub(super) fn sync(board: &mut Irc, cx: &mut Context<Irc>) {
     let Some(selection) = board.inspector_activity.as_ref() else {
         return;
     };
-    let service = service(api.read(cx), selection);
+    let api = api.read(cx);
+    let service = service(api, selection);
+    if selection
+        .connection_revision
+        .is_some_and(|revision| revision != api.connection_revision(&selection.fleet))
+        || matches!(
+            service.state,
+            FleetState::Followed(Link::TokenRefused | Link::Forbidden)
+        )
+    {
+        close(board, cx);
+        return;
+    }
     let changed = absorb(board, &service.state, service.news);
     if start_fetch(board, service.client, cx) || changed {
         cx.notify();
@@ -280,9 +302,17 @@ pub(super) fn show_part(board: &mut Irc, block: &str, part: usize, cx: &mut Cont
 /// one draws nothing, whenever it was toggled.
 pub(super) fn toggle(board: &mut Irc, turn: &str, cx: &mut Context<Irc>) {
     if let Some(selection) = board.inspector_activity.as_mut() {
-        if !selection.toggled.remove(turn) {
-            selection.toggled.insert(turn.to_owned());
-        }
+        let Some(summary) = selection.join.activity().and_then(|activity| {
+            activity
+                .turns
+                .iter()
+                .find(|entry| entry.summary.id == turn)
+                .map(|entry| &entry.summary)
+        }) else {
+            return;
+        };
+        let open = turn::is_open(selection, summary);
+        selection.expanded.insert(turn.to_owned(), !open);
         selection.opened += 1;
         selection
             .turn_opened
@@ -292,6 +322,16 @@ pub(super) fn toggle(board: &mut Irc, turn: &str, cx: &mut Context<Irc>) {
     }
 }
 
+pub(super) fn selected_on_ship<'a>(
+    board: &'a Irc,
+    fleet: Option<&str>,
+    captain: &str,
+) -> Option<&'a Selection> {
+    board.inspector_activity.as_ref().filter(|selection| {
+        fleet == Some(selection.fleet.as_str()) && selection.captain.eq_ignore_ascii_case(captain)
+    })
+}
+
 /// The turns of the captain the Ship tab shows, while they are open.
 pub(super) fn body(
     board: &Irc,
@@ -299,16 +339,18 @@ pub(super) fn body(
     captain: &str,
     cx: &Context<Irc>,
 ) -> Option<AnyElement> {
-    let selection = board.inspector_activity.as_ref().filter(|selection| {
-        fleet == Some(selection.fleet.as_str()) && selection.captain.eq_ignore_ascii_case(captain)
-    })?;
+    let selection = selected_on_ship(board, fleet, captain)?;
     let back = action_button(
         "irc-activity-back",
         Intent::Quiet,
         Some(IconName::ArrowLeft),
         "Back to Ship",
     )
-    .on_click(cx.listener(|board, _, _, cx| close(board, cx)));
+    .track_focus(&selection.back)
+    .on_click(cx.listener(|board, _, window, cx| {
+        close(board, cx);
+        board.inspector_activity_action.focus(window, cx);
+    }));
     let section = workspace::section(format!("Activity · {}", selection.captain), cx)
         .children(notes(selection, cx))
         .children(retry_action(selection, cx))
@@ -525,7 +567,12 @@ pub(crate) fn finish_fetch(
 
 /// The card's **Activity** action: the captain's turns, inside this tab.
 /// The captain's registration ID is the ship's ([`ShipLive::id`]).
-pub(super) fn action(fleet: &str, captain: &str, agent: &str, cx: &Context<Irc>) -> AnyElement {
+pub(super) fn action(
+    board: &Irc,
+    (fleet, captain, agent): (&str, &str, &str),
+    enabled: bool,
+    cx: &Context<Irc>,
+) -> AnyElement {
     let (fleet, captain, agent) = (fleet.to_owned(), captain.to_owned(), agent.to_owned());
     action_button(
         "irc-inspector-activity",
@@ -533,8 +580,13 @@ pub(super) fn action(fleet: &str, captain: &str, agent: &str, cx: &Context<Irc>)
         Some(IconName::Activity),
         "Activity",
     )
-    .on_click(cx.listener(move |board, _, _, cx| {
+    .disabled(!enabled)
+    .track_focus(&board.inspector_activity_action)
+    .on_click(cx.listener(move |board, _, window, cx| {
         open(board, &fleet, &captain, &agent, cx);
+        if let Some(selection) = &board.inspector_activity {
+            selection.back.focus(window, cx);
+        }
     }))
     .into_any_element()
 }

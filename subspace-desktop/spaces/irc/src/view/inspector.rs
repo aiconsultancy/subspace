@@ -11,7 +11,7 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Styled as _, TestSupportExt as _,
 };
-use subspace_client_fleet::FleetState;
+use subspace_client_fleet::{FleetState, Link};
 use subspace_client_irc::{BufferKey, Target};
 use subspace_framework::dashboard::workspace::{self, InspectorTab as ShellTab};
 use subspace_framework::dashboard::{Tokens, feedback};
@@ -171,14 +171,23 @@ fn stale_activity(
     let Some(front) = front else {
         return true;
     };
-    if front.fleet_id.as_deref() != Some(fleet.as_str()) {
+    if front.fleet_id.as_deref() != Some(fleet.as_str())
+        || !matches!(&front.subject, Subject::Ship { captain: current } if current.eq_ignore_ascii_case(captain))
+    {
         return true;
     }
-    front
-        .fleet
-        .as_ref()
-        .and_then(|live| live.ship(captain))
-        .is_none_or(|ship| ship.id != *agent)
+    let Some(live) = &front.fleet else {
+        return false;
+    };
+    match state_of(Some(live)) {
+        FleetState::Ready
+        | FleetState::Checking
+        | FleetState::Followed(Link::Connecting | Link::Reconnecting | Link::Unreachable) => false,
+        state if state.is_live() => {
+            live.listed() && !live.kept() && live.ship(captain).is_none_or(|ship| ship.id != *agent)
+        }
+        _ => true,
+    }
 }
 
 /// Asks for the answers of what the Ship tab's **In play here** lists.
@@ -273,6 +282,8 @@ fn tabbed(board: &Irc, cx: &mut Context<Irc>) -> Option<workspace::Inspector> {
             let inspector = if let Subject::Ship { captain } = &front.subject {
                 let selection = crew::selected_on_ship(board, front.fleet_id.as_deref(), captain);
                 let scroll = selection.map_or(&board.ship_panel.scroll, |detail| &detail.scroll);
+                let scroll = activity::selected_on_ship(board, front.fleet_id.as_deref(), captain)
+                    .map_or(scroll, |turns| &turns.scroll);
                 inspector.track_scroll(scroll)
             } else {
                 inspector

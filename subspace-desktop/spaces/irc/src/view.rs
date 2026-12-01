@@ -62,6 +62,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
         inspector_crew: None,
         inspector_crew_focus: inspector::crew::CrewFocus::new(cx),
         inspector_activity: None,
+        inspector_activity_action: cx.focus_handle().tab_stop(true),
         threads: Default::default(),
         seen_groups: Default::default(),
         selection_group: None,
@@ -97,6 +98,7 @@ pub(crate) fn bind_hub(board: &mut Irc, cx: &mut Context<Irc>) {
         .as_ref()
         .map(|hub| cx.observe(hub, |board, _, cx| sync(board, cx)));
     board.hub = current;
+    inspector::activity::close(board, cx);
     board.watch.forget_hub();
     board.ship_panel = Default::default();
     board.dock.reset();
@@ -161,6 +163,9 @@ fn close_join_while_closed(board: &mut Irc, cx: &mut Context<Irc>) {
 /// are on screen, which raise no notification.
 pub(crate) fn publish_visible(board: &mut Irc, cx: &mut Context<Irc>) {
     inspector::crew::visibility_changed(board, cx);
+    if board.comms.active {
+        inspector::activity::close(board, cx);
+    }
     let front = board.active && board.window_active && !board.comms.active;
     let visible = front.then(|| board.dock.focused.clone()).flatten();
     let shown = if front {

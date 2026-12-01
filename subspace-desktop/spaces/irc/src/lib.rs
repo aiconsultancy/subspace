@@ -101,6 +101,7 @@ pub struct Irc {
     inspector_crew_focus: view::inspector::crew::CrewFocus,
     /// The captain whose turns the Ship tab shows, while they are open.
     inspector_activity: Option<view::inspector::activity::Selection>,
+    inspector_activity_action: gpui_kit::FocusHandle,
     /// The thread chosen in each conversation, for the inspector's Thread
     /// tab.
     threads: thread::Threads,

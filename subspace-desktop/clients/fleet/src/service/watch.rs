@@ -42,7 +42,8 @@ impl FleetApi {
         cx: &mut Context<Self>,
     ) -> ActivityWatch {
         let holder = self
-            .watched
+            .interest
+            .officers
             .entry((fleet.to_owned(), agent.to_owned()))
             .or_insert_with(|| Arc::new(()))
             .clone();
@@ -64,10 +65,11 @@ impl FleetApi {
     /// Lets go of officers nothing watches and tells each feed which
     /// officers its stream subscribes to.
     pub(super) fn sync_agents(&mut self) {
-        self.watched
+        self.interest
+            .officers
             .retain(|_, holder| Arc::strong_count(holder) > 1);
         let mut wanted: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-        for (fleet, agent) in self.watched.keys() {
+        for (fleet, agent) in self.interest.officers.keys() {
             wanted
                 .entry(fleet.as_str())
                 .or_default()

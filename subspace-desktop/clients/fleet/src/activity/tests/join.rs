@@ -8,6 +8,7 @@ use crate::activity::{Fetch, MAX_HELD_BYTES, MAX_HELD_EVENTS};
 use crate::{FleetState, Link};
 
 mod covered;
+mod turns;
 
 const POLLED: FleetState = FleetState::Followed(Link::Polling);
 

@@ -39,14 +39,12 @@
 
 use std::time::Duration;
 
-use super::{
-    ActivityChange, ActivityCursor, ActivityEntry, ActivityTurn, AgentActivity, AgentActivityEvent,
-};
-use super::{TurnStatus, TurnSummary};
-use crate::{Error, FleetState, Link};
+use super::{ActivityChange, ActivityCursor, AgentActivity, AgentActivityEvent};
+mod turns;
 
-/// The most turns Stargate keeps for an officer, and so the most kept here.
-const MAX_TURNS: usize = 16;
+use crate::{Error, FleetState, Link};
+use turns::{upsert_item, upsert_turn};
+
 /// The most events held for one officer, by the feed for its reader and
 /// by the join while it waits for a snapshot.
 pub(crate) const MAX_HELD_EVENTS: usize = 512;
@@ -423,44 +421,6 @@ fn apply(snapshot: &mut AgentActivity, event: AgentActivityEvent) -> Applied {
     } else {
         Applied::Gap
     }
-}
-
-/// Replaces the turn's summary, keeping its items, or adds the turn as the
-/// newest; then lets go of the oldest ended turns beyond [`MAX_TURNS`].
-fn upsert_turn(turns: &mut Vec<ActivityTurn>, summary: TurnSummary) -> bool {
-    match turns.iter_mut().find(|turn| turn.summary.id == summary.id) {
-        Some(turn) if summary.seq >= turn.summary.seq => turn.summary = summary,
-        Some(_) => {}
-        None => turns.push(ActivityTurn {
-            summary,
-            items: Vec::new(),
-        }),
-    }
-    while turns.len() > MAX_TURNS {
-        let Some(oldest) = turns
-            .iter()
-            .position(|turn| turn.summary.status != TurnStatus::Running)
-        else {
-            break;
-        };
-        turns.remove(oldest);
-    }
-    true
-}
-
-/// Replaces the item with a newer one of the same ID, or adds it; `false`
-/// when its turn is not in the snapshot.
-fn upsert_item(turns: &mut [ActivityTurn], turn: &str, item: ActivityEntry) -> bool {
-    let Some(turn) = turns.iter_mut().find(|held| held.summary.id == turn) else {
-        return false;
-    };
-    let id = &item.base().id;
-    match turn.items.iter_mut().find(|held| held.base().id == *id) {
-        Some(held) if item.base().seq >= held.base().seq => *held = item,
-        Some(_) => {}
-        None => turn.items.push(item),
-    }
-    true
 }
 
 /// Whether the last snapshot fetched, at `fetched`, already holds

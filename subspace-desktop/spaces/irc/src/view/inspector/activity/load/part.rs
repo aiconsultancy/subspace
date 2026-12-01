@@ -15,6 +15,7 @@
 use std::sync::atomic::Ordering;
 
 use gpui_kit::Context;
+use subspace_client_fleet::Error;
 use subspace_client_fleet::activity::{ItemPart, PartFailed};
 
 use super::{
@@ -91,6 +92,11 @@ fn publish_part(
     let Some(loaded) = current(board, (key, read)) else {
         return;
     };
+    if matches!(&result, Err(failed) if matches!(failed.error, Error::TokenRefused | Error::Forbidden))
+    {
+        super::super::close(board, cx);
+        return;
+    }
     let Held::Parts(parts) = &mut loaded.held else {
         return;
     };

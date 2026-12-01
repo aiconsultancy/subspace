@@ -36,7 +36,11 @@ pub(super) fn list(selection: &Selection, cx: &Context<Irc>) -> Vec<AnyElement> 
 /// Whether a turn shows its items: a running turn does, until closed by
 /// hand; any other once opened.
 pub(super) fn is_open(selection: &Selection, turn: &TurnSummary) -> bool {
-    (turn.status == TurnStatus::Running) != selection.toggled.contains(&turn.id)
+    selection
+        .expanded
+        .get(&turn.id)
+        .copied()
+        .unwrap_or(turn.status == TurnStatus::Running)
 }
 
 pub(super) fn view(

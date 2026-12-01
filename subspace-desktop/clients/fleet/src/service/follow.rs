@@ -30,6 +30,15 @@ impl FleetFollow {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Interest {
+    /// Each fleet a handle follows, with the holder every handle clones.
+    pub(super) fleets: BTreeMap<String, Arc<()>>,
+    /// Each officer whose turn activity a handle watches, by fleet and
+    /// registration ID, with the holder every handle clones.
+    pub(super) officers: BTreeMap<(String, String), Arc<()>>,
+}
+
 pub(super) struct Followed {
     pub(super) feed: Feed,
     /// The client the feed was started with: a new token or address
@@ -66,6 +75,7 @@ impl FleetApi {
     pub fn follow(&mut self, fleet: &str, cx: &mut Context<Self>) -> FleetFollow {
         let holder = self
             .interest
+            .fleets
             .entry(fleet.to_owned())
             .or_insert_with(|| Arc::new(()))
             .clone();
@@ -80,9 +90,11 @@ impl FleetApi {
     /// feeds nothing follows any more or whose token or address changed.
     pub(super) fn reconcile(&mut self, cx: &mut Context<Self>) {
         self.interest
+            .fleets
             .retain(|_, holder| Arc::strong_count(holder) > 1);
         let wanted: BTreeMap<String, FleetClient> = self
             .interest
+            .fleets
             .keys()
             .filter_map(|fleet| Some((fleet.clone(), self.client(fleet).ok()?)))
             .collect();
@@ -102,7 +114,7 @@ impl FleetApi {
 
     /// Checks followed fleets on a timer while any are followed.
     fn keep_ticking(&mut self, cx: &mut Context<Self>) {
-        if self.ticking || self.interest.is_empty() {
+        if self.ticking || self.interest.fleets.is_empty() {
             return;
         }
         self.ticking = true;
@@ -120,13 +132,14 @@ impl FleetApi {
 
     /// One check of the followed fleets; whether to keep checking.
     fn tick(&mut self, cx: &mut Context<Self>) -> bool {
-        let interested = self.interest.len();
+        let interested = self.interest.fleets.len();
         self.interest
+            .fleets
             .retain(|_, holder| Arc::strong_count(holder) > 1);
         self.feeds
-            .retain(|fleet, _| self.interest.contains_key(fleet));
+            .retain(|fleet, _| self.interest.fleets.contains_key(fleet));
         self.sync_agents();
-        let mut news = self.interest.len() != interested;
+        let mut news = self.interest.fleets.len() != interested;
         for followed in self.feeds.values_mut() {
             let revision = followed.feed.revision();
             if std::mem::replace(&mut followed.revision, revision) != revision {
@@ -138,7 +151,7 @@ impl FleetApi {
             self.revision = self.revision.wrapping_add(1);
             cx.notify();
         }
-        self.ticking = !self.interest.is_empty();
+        self.ticking = !self.interest.fleets.is_empty();
         self.ticking
     }
 }

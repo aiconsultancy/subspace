@@ -39,7 +39,7 @@ use crate::directory::{self, FleetRecord, FleetState, SharedFleet, TokenLoad};
 use crate::feed::FleetSnapshot;
 use crate::tokens::TokenStore;
 use crate::{FleetAddress, FleetClient};
-use follow::Followed;
+use follow::{Followed, Interest};
 
 struct Session(Entity<FleetApi>);
 impl Global for Session {}
@@ -124,11 +124,7 @@ pub struct FleetApi {
     /// The token reads: when each was last read again and which are
     /// current.
     reads: Reads,
-    /// Each fleet a handle follows, with the holder every handle clones.
-    interest: BTreeMap<String, Arc<()>>,
-    /// Each officer whose turn activity a handle watches, by fleet and
-    /// registration ID, with the holder every handle clones.
-    watched: BTreeMap<(String, String), Arc<()>>,
+    interest: Interest,
     feeds: BTreeMap<String, Followed>,
     revision: u64,
     directory_revision: u64,
@@ -196,8 +192,7 @@ impl FleetApi {
             fleets: Vec::new(),
             tokens: BTreeMap::new(),
             reads: Reads::default(),
-            interest: BTreeMap::new(),
-            watched: BTreeMap::new(),
+            interest: Interest::default(),
             feeds: BTreeMap::new(),
             revision: 0,
             directory_revision: 0,

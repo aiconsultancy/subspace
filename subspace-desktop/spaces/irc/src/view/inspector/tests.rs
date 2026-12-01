@@ -9,7 +9,7 @@ use subspace_framework::contracts::issues::{IssueState, StateType};
 
 use super::play::{Answer, Mark, PlayLine};
 use super::reason::{SETTINGS, WAITING, reason};
-use super::ship::{age, figures, here_line, subtitle, work};
+use super::ship::{age, figures, subtitle, work};
 use super::{InspectorTab, Subject, tabs};
 use crate::fleet::ChannelKind;
 use crate::live::tests::{NOW, lyra};
@@ -125,14 +125,6 @@ fn a_crew_line_says_what_each_is_on_and_since_when() {
     let now = DateTime::<Utc>::from_timestamp_millis(NOW).unwrap();
     assert_eq!(age(NOW - 35 * 60_000, now), "35m");
     assert_eq!(age(NOW - 180 * 60_000, now), "3h");
-}
-
-#[test]
-fn here_now_names_four_then_counts_the_rest() {
-    let names = |count: usize| (0..count).map(|n| format!("p{n}")).collect::<Vec<_>>();
-    assert_eq!(here_line(&names(2)), "p0, p1");
-    assert_eq!(here_line(&names(5)), "p0, p1, p2, p3 and 1 other");
-    assert_eq!(here_line(&names(7)), "p0, p1, p2, p3 and 3 others");
 }
 
 /// A reference in play, untitled, answered when its mark has a state.

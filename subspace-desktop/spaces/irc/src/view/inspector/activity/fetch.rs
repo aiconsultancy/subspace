@@ -41,6 +41,10 @@ pub(super) fn finish_fetch(
     result: Result<AgentActivity, Error>,
     cx: &mut Context<Irc>,
 ) {
+    if matches!(result, Err(Error::TokenRefused | Error::Forbidden)) {
+        super::close(board, cx);
+        return;
+    }
     if let Some(selection) = board.inspector_activity.as_mut() {
         selection.join.finish_fetch(result);
         selection.fetch = None;
