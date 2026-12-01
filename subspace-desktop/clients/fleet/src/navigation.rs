@@ -32,12 +32,27 @@ impl OpenCrewDiff {
     /// Declare this request and emit `DashboardEvent::Navigate` with the
     /// returned route. Set `origin` to return to the initiating view.
     pub fn navigation(&self) -> BoardNavigation {
+        Self::navigation_for(
+            &self.fleet,
+            &self.ship,
+            &self.member,
+            self.project.as_deref(),
+        )
+    }
+
+    /// Build a route directly from the selected checkout's identifiers.
+    pub fn navigation_for(
+        fleet: &str,
+        ship: &str,
+        member: &str,
+        project: Option<&str>,
+    ) -> BoardNavigation {
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         query
-            .append_pair("fleet", &self.fleet)
-            .append_pair("ship", &self.ship)
-            .append_pair("member", &self.member);
-        if let Some(project) = &self.project {
+            .append_pair("fleet", fleet)
+            .append_pair("ship", ship)
+            .append_pair("member", member);
+        if let Some(project) = project {
             query.append_pair("project", project);
         }
         BoardNavigation {

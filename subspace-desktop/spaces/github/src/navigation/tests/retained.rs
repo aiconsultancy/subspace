@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::{App, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{App, Entity, Subscription, TestAppContext, VisualTestContext};
 use subspace_client_fleet::{FleetApi, FleetRecord, TokenStore, navigation::OpenCrewDiff};
 use subspace_framework::dashboard::full_text::{Hit, Policy, ReadPermit, Service, Target};
 use subspace_framework::dashboard::{Dashboard as _, DashboardEvent, ReturnPoint};
@@ -98,20 +98,7 @@ fn a_retained_pr_hit_discards_crew_diff_keys_and_back_point(cx: &mut TestAppCont
     }
     .navigation()
     .url;
-    let returned = Rc::new(RefCell::new(Vec::new()));
-    let events = returned.clone();
-    let _subscription = cx.update(|_, cx| {
-        FleetApi::install_new(
-            TokenStore::memory(),
-            vec![FleetRecord::new("example-fleet", "Example fleet", None)],
-            cx,
-        );
-        cx.subscribe(&board, move |_, event: &DashboardEvent, _| {
-            if let DashboardEvent::Return(point) = event {
-                events.borrow_mut().push(point.clone());
-            }
-        })
-    });
+    let (returned, _subscription) = observe_crew_return(&board, cx);
     let origin = ReturnPoint {
         board: "irc",
         label: "#example".into(),
@@ -148,20 +135,7 @@ fn a_retained_pr_hit_discards_crew_diff_keys_and_back_point(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn choosing_a_pull_request_from_the_palette_does_not_return_to_channels(cx: &mut TestAppContext) {
     let (board, cx) = mount(cx, None);
-    let returned = Rc::new(RefCell::new(Vec::<ReturnPoint>::new()));
-    let capture = returned.clone();
-    let _subscription = cx.update(|_, cx| {
-        FleetApi::install_new(
-            TokenStore::memory(),
-            vec![FleetRecord::new("example-fleet", "Example fleet", None)],
-            cx,
-        );
-        cx.subscribe(&board, move |_, event: &DashboardEvent, _| {
-            if let DashboardEvent::Return(point) = event {
-                capture.borrow_mut().push(point.clone());
-            }
-        })
-    });
+    let (returned, _subscription) = observe_crew_return(&board, cx);
     board.update(cx, |board, cx| {
         seed(board, cx);
         board.arrived_from(
@@ -184,4 +158,25 @@ fn choosing_a_pull_request_from_the_palette_does_not_return_to_channels(cx: &mut
     });
     cx.run_until_parked();
     assert!(returned.borrow().is_empty());
+}
+
+fn observe_crew_return(
+    board: &Entity<Github>,
+    cx: &mut VisualTestContext,
+) -> (Rc<RefCell<Vec<ReturnPoint>>>, Subscription) {
+    let returned = Rc::new(RefCell::new(Vec::new()));
+    let capture = returned.clone();
+    let subscription = cx.update(|_, cx| {
+        FleetApi::install_new(
+            TokenStore::memory(),
+            vec![FleetRecord::new("example-fleet", "Example fleet", None)],
+            cx,
+        );
+        cx.subscribe(board, move |_, event: &DashboardEvent, _| {
+            if let DashboardEvent::Return(point) = event {
+                capture.borrow_mut().push(point.clone());
+            }
+        })
+    });
+    (returned, subscription)
 }
