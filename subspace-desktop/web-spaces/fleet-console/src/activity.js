@@ -129,8 +129,7 @@ function decodeTurn(turn, index = 0) {
 /**
  * Decode a `V1AgentActivity` snapshot. Throws when its frame is wrong. A turn
  * or an item that fails its checks is kept as unreadable and shown as its
- * JSON. Unknown optional fields
- * (such as a later `session` or `unavailable`) are kept and ignored.
+ * JSON. Optional fields are preserved for the activity view.
  */
 export function decodeActivity(json) {
   if (!isObj(json) || !isObj(json.agent) || !isStr(json.agent.id) || !isObj(json.cursor) || !isStr(json.cursor.generation) || !isNum(json.cursor.seq) || !Array.isArray(json.turns)) {
@@ -148,6 +147,30 @@ export function decodeActivityEvent(data) {
 }
 
 const TURN_CHANGES = new Set(["turn-started", "turn-updated", "turn-ended"]);
+
+/** Stargate assigns i1, i2, … in first-observed order within each turn.
+ * Live coalescing orders delivery by the latest update, so a new item can
+ * arrive after one the gateway first observed later.
+ */
+function insertItem(items, item) {
+  const position = (entry) => /^i[1-9][0-9]*$/.test(entry.id) ? Number(entry.id.slice(1)) : NaN;
+  const at = items.findIndex((entry) => position(entry) > position(item));
+  return at < 0 ? [...items, item] : [...items.slice(0, at), item, ...items.slice(at)];
+}
+
+/** Keep the newest root turns and their children. The gateway lists
+ * parents before their children, including nested sessions.
+ */
+function retainedTurns(turns) {
+  const parent = (turn) => turn.session?.parent?.turnId;
+  const kept = new Set(turns.filter((turn) => !parent(turn)).slice(-MAX_TURNS).map((turn) => turn.id));
+  return turns.filter((turn) => {
+    if (kept.has(turn.id)) return true;
+    if (!kept.has(parent(turn))) return false;
+    kept.add(turn.id);
+    return true;
+  });
+}
 
 /**
  * Apply one event's change to the turns (oldest first). Returns the new turns,
@@ -175,7 +198,7 @@ export function applyChange(turns, event) {
     // and falls off again when the view holds MAX_TURNS.
     let at = turns.findIndex((turn) => turn.startedAt > merged.startedAt);
     if (at < 0) at = turns.length;
-    return [...turns.slice(0, at), merged, ...turns.slice(at)].slice(-MAX_TURNS);
+    return retainedTurns([...turns.slice(0, at), merged, ...turns.slice(at)]);
   }
   if (change.type === "item") {
     // An item without an ID cannot be placed: read the snapshot again, where it
@@ -188,7 +211,7 @@ export function applyChange(turns, event) {
     const at = turn.items.findIndex((entry) => entry.id === item.id);
     // Keep the version with the higher seq.
     if (at >= 0 && turn.items[at].seq > item.seq) return turns;
-    const items = at >= 0 ? turn.items.map((entry, i) => (i === at ? item : entry)) : [...turn.items, item];
+    const items = at >= 0 ? turn.items.map((entry, i) => (i === at ? item : entry)) : insertItem(turn.items, item);
     return turns.map((entry, i) => (i === index ? { ...turn, items } : entry));
   }
   return turns;
@@ -496,7 +519,7 @@ export function createActivityWatcher({ client, agent, onChange, awaitStream = t
         clearRetry();
         // A new generation: nothing read in the old one carries over, and its reads stop.
         if (state.cursor && state.cursor.generation !== snapshot.cursor.generation) dropAll();
-        state = { ...state, status: "ready", agent: snapshot.agent, turns: snapshot.turns.slice(-MAX_TURNS), cursor: snapshot.cursor, snapshotSeq: snapshot.cursor.seq, lastSeq: snapshot.cursor.seq, error: null, refreshing: false, stale: false };
+        state = { ...state, status: "ready", agent: snapshot.agent, turns: snapshot.turns, cursor: snapshot.cursor, snapshotSeq: snapshot.cursor.seq, lastSeq: snapshot.cursor.seq, error: null, refreshing: false, stale: false };
         pending = false;
         const queued = buffer;
         setBuffer([]);
