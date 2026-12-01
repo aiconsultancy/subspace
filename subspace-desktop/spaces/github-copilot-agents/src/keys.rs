@@ -51,11 +51,15 @@ pub(crate) const KEYS: &[KeyHelp] = &[
     KeyHelp::new("u", "Name the chat the task came from"),
     KeyHelp::new("c", "Open the chat session in a chat tab"),
     KeyHelp::new("l", "Show the task's session log, or hide it"),
-    KeyHelp::new("Esc", "Back to the list from an open task"),
+    KeyHelp::new(
+        "Esc",
+        "Back to the list from an open task; cancel the Queue's confirmation",
+    ),
 ];
 
 pub(crate) const HELP_FOOT: &str = concat!(
-    "Read-only: the Copilot Agents dashboard never starts, steers or stops a task. ",
+    "The Copilot Agents dashboard never steers or stops a task. It starts one only when ",
+    "you send queued prompts from the Queue and confirm. ",
     "A monitored task that finishes or asks for an answer raises a toast, a sound and, ",
     "while the window is in the background, a notification. ",
     "Cloud tasks are the work account's tasks of the last 30 days."

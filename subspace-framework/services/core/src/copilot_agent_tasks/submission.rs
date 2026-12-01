@@ -15,6 +15,8 @@ pub struct Submission {
 enum Stage {
     Preflight,
     Dispatched,
+    VersionRejected(u16),
+    Rejected(u16),
     Expired(SubmissionTimeout),
 }
 
@@ -75,14 +77,57 @@ impl Submission {
     pub fn was_dispatched(&self) -> bool {
         matches!(
             *self.stage.lock().unwrap_or_else(|p| p.into_inner()),
-            Stage::Dispatched | Stage::Expired(SubmissionTimeout::Unknown)
+            Stage::Dispatched
+                | Stage::VersionRejected(_)
+                | Stage::Rejected(_)
+                | Stage::Expired(SubmissionTimeout::Unknown)
         )
+    }
+
+    /// The HTTP status that authoritatively rejected task creation, if any.
+    // qual:api - The app's queue controller consumes this status through the facade.
+    pub fn rejection_status(&self) -> Option<u16> {
+        match *self.stage.lock().unwrap_or_else(|p| p.into_inner()) {
+            Stage::VersionRejected(status) | Stage::Rejected(status) => Some(status),
+            Stage::Preflight | Stage::Dispatched | Stage::Expired(_) => None,
+        }
+    }
+
+    /// Record a definitive client rejection after the final POST response.
+    pub fn reject(&self, status: u16) {
+        let mut stage = self.stage.lock().unwrap_or_else(|p| p.into_inner());
+        match *stage {
+            Stage::Dispatched
+            | Stage::VersionRejected(_)
+            | Stage::Expired(SubmissionTimeout::Unknown) => {
+                *stage = Stage::Rejected(status);
+            }
+            Stage::Preflight | Stage::Rejected(_) | Stage::Expired(SubmissionTimeout::NotSent) => {}
+        }
+    }
+
+    /// An explicit version refusal proves the last POST did not create a task.
+    /// Keep that evidence until the fallback passes its own dispatch gate.
+    pub fn reject_api_version(&self, status: u16) {
+        let mut stage = self.stage.lock().unwrap_or_else(|p| p.into_inner());
+        match *stage {
+            Stage::Dispatched => {
+                *stage = Stage::VersionRejected(status);
+            }
+            Stage::Expired(SubmissionTimeout::Unknown) => *stage = Stage::Rejected(status),
+            Stage::Preflight
+            | Stage::VersionRejected(_)
+            | Stage::Rejected(_)
+            | Stage::Expired(SubmissionTimeout::NotSent) => {}
+        }
     }
 }
 
 fn budget(deadline: Instant, stage: &mut Stage) -> Result<Duration, SubmissionTimeout> {
-    if let Stage::Expired(outcome) = stage {
-        return Err(*outcome);
+    match stage {
+        Stage::Expired(outcome) => return Err(*outcome),
+        Stage::Rejected(_) => return Err(SubmissionTimeout::NotSent),
+        Stage::Preflight | Stage::Dispatched | Stage::VersionRejected(_) => {}
     }
     deadline
         .checked_duration_since(Instant::now())
@@ -94,6 +139,11 @@ fn expire(stage: &mut Stage) -> SubmissionTimeout {
     let outcome = match *stage {
         Stage::Preflight => SubmissionTimeout::NotSent,
         Stage::Dispatched => SubmissionTimeout::Unknown,
+        Stage::VersionRejected(status) => {
+            *stage = Stage::Rejected(status);
+            return SubmissionTimeout::NotSent;
+        }
+        Stage::Rejected(_) => return SubmissionTimeout::NotSent,
         Stage::Expired(outcome) => outcome,
     };
     *stage = Stage::Expired(outcome);
@@ -129,5 +179,67 @@ mod tests {
         let fresh = Submission::default();
         assert!(fresh.deadline() > Instant::now());
         assert!(fresh.remaining().is_ok());
+    }
+
+    #[test]
+    fn a_rejected_task_creation_keeps_its_status_and_cannot_be_dispatched_again() {
+        let submission = Submission::default();
+        assert!(submission.begin_dispatch().is_ok());
+        submission.reject(crate::http::status::UNAUTHORIZED);
+
+        assert_eq!(
+            submission.rejection_status(),
+            Some(crate::http::status::UNAUTHORIZED)
+        );
+        assert!(submission.was_dispatched());
+        assert_eq!(submission.begin_dispatch(), Err(SubmissionTimeout::NotSent));
+
+        let late_response = Submission::default();
+        assert!(late_response.begin_dispatch().is_ok());
+        assert_eq!(late_response.expire(), SubmissionTimeout::Unknown);
+        late_response.reject(crate::http::status::UNAUTHORIZED);
+        assert_eq!(
+            late_response.rejection_status(),
+            Some(crate::http::status::UNAUTHORIZED)
+        );
+    }
+
+    #[test]
+    fn version_fallback_is_unknown_only_after_its_own_admission() {
+        let submission = Submission::default();
+        assert!(submission.begin_dispatch().is_ok());
+        submission.reject_api_version(400);
+        assert_eq!(submission.rejection_status(), Some(400));
+        assert!(submission.begin_dispatch().is_ok());
+        assert_eq!(submission.rejection_status(), None);
+        assert_eq!(submission.expire(), SubmissionTimeout::Unknown);
+
+        let submission = Submission::default();
+        assert!(submission.begin_dispatch().is_ok());
+        submission.reject_api_version(400);
+        assert_eq!(submission.expire(), SubmissionTimeout::NotSent);
+        assert_eq!(submission.rejection_status(), Some(400));
+        assert_eq!(submission.begin_dispatch(), Err(SubmissionTimeout::NotSent));
+    }
+
+    #[test]
+    fn late_version_rejection_preserves_evidence_without_renewing_the_deadline() {
+        let submission = Submission::default();
+        assert!(submission.begin_dispatch().is_ok());
+        assert_eq!(submission.expire(), SubmissionTimeout::Unknown);
+        submission.reject_api_version(400);
+        assert_eq!(submission.rejection_status(), Some(400));
+        // Expiration is terminal even when the definitive response arrives late.
+        assert_eq!(submission.begin_dispatch(), Err(SubmissionTimeout::NotSent));
+    }
+
+    #[test]
+    fn version_fallback_uses_the_original_absolute_deadline() {
+        let submission = Submission::new(Instant::now() + Duration::from_millis(200));
+        assert!(submission.begin_dispatch().is_ok());
+        submission.reject_api_version(400);
+        std::thread::sleep(Duration::from_millis(220));
+        assert_eq!(submission.begin_dispatch(), Err(SubmissionTimeout::NotSent));
+        assert_eq!(submission.rejection_status(), Some(400));
     }
 }

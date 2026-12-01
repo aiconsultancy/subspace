@@ -64,6 +64,47 @@ It does not prove creation succeeded. Do not blindly retry an unknown outcome.
 If GitHub confirms creation but saving the local reference fails, retain the
 task and warn the user rather than resubmit it.
 
+## Queued prompts for one task
+
+`core::copilot_task_queue::TaskQueue` holds prompts that a Space queued
+instead of starting a task, so that several of them can go to one task.
+`TaskQueue::from_system()` uses `copilot-task-queue.json` beside the state
+file; the file and its directory are owner-only. The file holds the prompt,
+the repository, a source label, a title, the queue time and an optional
+subject key (`kind:id`), never credentials. `add` replaces an eligible item with
+the same subject in the same repository. The queue holds at most `MAX_QUEUED`
+items, and each prompt at most `MAX_PROMPT_UTF16` UTF-16 code units. Reads and
+writes block; run them off the UI thread.
+
+`combine(items, limit)` returns one selected prompt unchanged, so the send
+operation sends it unchanged. Several items in one repository get a shared
+goal and done condition, the list of items, then one section per item with its
+headings one level deeper. A section of at least 200 UTF-16 code units that an
+earlier item holds word for word is replaced by a pointer to that item.
+`CombineError` names an empty selection, a selection across repositories, or
+a prompt over `limit`; its `Display` text is for the user.
+
+The Copilot Agents Space lists the queue and sends a selection as one task
+after the user confirms the prompt. The queue claims the exact
+confirmed entries before dispatch, so stale selections cannot send. The
+client still requires the repository to be in the app's configured repository
+list; storing or confirming a queued prompt does not grant permission to send
+to its repository. The claim persists and holds those prompts out of the
+eligible queue until settlement. Queue mutations use an OS lock on a sibling
+file, shared across processes. On success the operation saves a receipt before
+linking the task and removing the sent items, even if the Space has closed.
+Reopening the Queue replays pending local links from saved receipts without
+contacting GitHub. A definitive task-creation rejection releases the claim;
+an unknown transport or server outcome leaves it held, including after
+restart.
+
+A process can crash after saving a claim but before it starts the POST. That
+state is indistinguishable from a crash after dispatch, where GitHub may have
+created the task but the client did not receive the answer. Recovery therefore
+does not release or retry a held batch automatically. Check the Cloud tasks
+list before deciding what to do; until an explicit recovery path can prove
+non-dispatch, keeping the batch held is safer than creating a duplicate task.
+
 ## GitHub reads for app-owned evidence
 
 `Client::rest_pages(login, path, max_pages)` returns `RestPage` with raw JSON

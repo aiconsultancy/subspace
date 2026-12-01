@@ -31,6 +31,7 @@ pub mod status {
     pub const CONFLICT: u16 = StatusCode::CONFLICT.as_u16();
     pub const FORBIDDEN: u16 = StatusCode::FORBIDDEN.as_u16();
     pub const NOT_FOUND: u16 = StatusCode::NOT_FOUND.as_u16();
+    pub const REQUEST_TIMEOUT: u16 = StatusCode::REQUEST_TIMEOUT.as_u16();
     pub const PAYLOAD_TOO_LARGE: u16 = StatusCode::PAYLOAD_TOO_LARGE.as_u16();
     pub const UNSUPPORTED_MEDIA_TYPE: u16 = StatusCode::UNSUPPORTED_MEDIA_TYPE.as_u16();
     pub const TOO_MANY_REQUESTS: u16 = StatusCode::TOO_MANY_REQUESTS.as_u16();
@@ -40,6 +41,11 @@ pub mod status {
     /// True for a 2xx status.
     pub fn is_success(status: u16) -> bool {
         StatusCode::from_u16(status).is_ok_and(|code| code.is_success())
+    }
+
+    /// True for a 4xx status.
+    pub fn is_client_error(status: u16) -> bool {
+        StatusCode::from_u16(status).is_ok_and(|code| code.is_client_error())
     }
 
     /// True for a status that says the service is briefly unavailable, not

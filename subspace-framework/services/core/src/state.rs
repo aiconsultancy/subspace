@@ -9,7 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
+
+mod private_json;
+pub(crate) use private_json::{lock_private_json, write_private_json};
 
 /// `<directory>/state.json` in the platform state directory:
 /// `$XDG_STATE_HOME` on Linux, the local data directory elsewhere
@@ -52,6 +56,47 @@ pub fn write_atomic(file: &Path, text: &str) -> io::Result<()> {
     temp.as_file().sync_all()?;
     temp.persist(file).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// The text of `file`, or `None` when there is no such file.
+fn read_optional(file: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(file) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The JSON in `file`, or the default when there is no such file. A file
+/// whose version, as `version` reads it, is 0 or above `latest` is refused
+/// with the message `unknown`.
+pub(crate) fn read_versioned_json<T: DeserializeOwned + Default>(
+    file: &Path,
+    version: fn(&T) -> u32,
+    latest: u32,
+    unknown: &str,
+) -> io::Result<T> {
+    read_optional(file)?.map_or_else(
+        || Ok(T::default()),
+        |text| parse_versioned(&text, version, latest, unknown),
+    )
+}
+
+fn parse_versioned<T: DeserializeOwned>(
+    text: &str,
+    version: fn(&T) -> u32,
+    latest: u32,
+    unknown: &str,
+) -> io::Result<T> {
+    let value: T = serde_json::from_str(text).map_err(io::Error::other)?;
+    let found = version(&value);
+    if found == 0 || found > latest {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            unknown.to_owned(),
+        ));
+    }
+    Ok(value)
 }
 
 /// True for bytes that hold only JSON whitespace (RFC 8259: space, tab,

@@ -5,6 +5,7 @@
 
 pub mod config;
 pub mod copilot_agent_tasks;
+pub mod copilot_task_queue;
 pub mod credentials;
 pub mod diagnostics;
 #[cfg(test)]

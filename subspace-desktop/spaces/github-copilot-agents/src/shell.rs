@@ -7,7 +7,7 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, Context, IntoElement as _, ParentElement as _, Styled as _,
     Window, div,
 };
-use subspace_framework::dashboard::action::{Intent, icon_button};
+use subspace_framework::dashboard::action::{Intent, action_button, icon_button};
 use subspace_framework::dashboard::list;
 use subspace_framework::dashboard::tabs::{self, TabSpec};
 use subspace_framework::dashboard::workspace::{
@@ -21,6 +21,7 @@ use crate::keys::{INSPECTOR_KEY, NAVIGATOR_KEY, Picking};
 use crate::model::Kind;
 use crate::navigator::{self, Destination};
 use crate::peek;
+use crate::queue::{QUEUE_ICON, QUEUE_LABEL};
 use crate::ui::{dock_shown, dock_value};
 
 /// The navigator footer's account line.
@@ -37,15 +38,21 @@ impl CopilotAgents {
     /// The navigator: the views, the repositories of the loaded rows, and
     /// the account the tasks belong to.
     pub(crate) fn navigator(&self, cx: &Context<Self>) -> Navigator {
+        let queue = self.queue.showing;
         let views = navigator::views(&self.all_rows, &self.filters);
         let repositories = navigator::repositories(&self.all_rows, &self.filters);
         let heading = (!repositories.is_empty()).then(|| nav_section("Repositories", cx));
         let account = truncated::text(ACCOUNT_ID, self.account().footer()).flex_1();
         Navigator::new(Self::TITLE)
             .child(nav_section("Views", cx))
-            .children(views.into_iter().map(|view| view_row(view, cx)))
+            .children(views.into_iter().map(|view| view_row(view, queue, cx)))
+            .child(self.queue_nav_row(cx))
             .children(heading)
-            .children(repositories.into_iter().map(|repo| repo_row(repo, cx)))
+            .children(
+                repositories
+                    .into_iter()
+                    .map(|repo| repo_row(repo, queue, cx)),
+            )
             .footer(account)
     }
 
@@ -53,8 +60,8 @@ impl CopilotAgents {
     /// the toolbar, above the shared list or the opened item's page.
     pub(crate) fn pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tabs = self.open_tabs(cx).into_any_element();
-        match self.item.showing().map(str::to_owned) {
-            Some(key) => {
+        match (self.item.showing().map(str::to_owned), self.queue.showing) {
+            (Some(key), _) => {
                 let toolbar = self.item_toolbar(cx).into_any_element();
                 Pane::new("github-copilot-agents-pane")
                     .tabs(tabs)
@@ -62,7 +69,15 @@ impl CopilotAgents {
                     .child(self.item_page(&key, cx))
                     .into_any_element()
             }
-            None => {
+            (None, true) => {
+                let toolbar = self.queue_toolbar(cx).into_any_element();
+                Pane::new("github-copilot-agents-pane")
+                    .tabs(tabs)
+                    .toolbar(toolbar)
+                    .child(self.queue_page(cx))
+                    .into_any_element()
+            }
+            (None, false) => {
                 let toolbar = self.pane_toolbar(cx).into_any_element();
                 let head = pane_head(Some(tabs), Some(toolbar), cx);
                 list::render_under(self, head, window, cx).into_any_element()
@@ -75,12 +90,13 @@ impl CopilotAgents {
     /// the list, so the page that says so can still be closed.
     fn open_tabs(&self, cx: &mut Context<Self>) -> tabs::TabBar {
         let view = self.filters.kind;
+        let list_tab = match self.queue.showing {
+            true => TabSpec::new(QUEUE_LABEL, QUEUE_ICON),
+            false => TabSpec::new(navigator::view_label(view), view_icon(view)),
+        };
         let bar = tabs::pane_tab_bar("github-copilot-agents-tabs")
             .selected_index(self.item.tab_index())
-            .child(tabs::tab(TabSpec::new(
-                navigator::view_label(view),
-                view_icon(view),
-            )))
+            .child(tabs::tab(list_tab))
             .on_click(cx.listener(|this, index: &usize, _, cx| this.show_tab(*index, cx)));
         let Some(key) = self.item.key.as_deref() else {
             return bar;
@@ -101,7 +117,20 @@ impl CopilotAgents {
     /// the inspector.
     fn pane_toolbar(&mut self, cx: &mut Context<Self>) -> Toolbar {
         let filters = self.toolbar(cx);
-        Toolbar::new(TOOLBAR_ID).leading(div().min_w_0().max_w_full().child(filters))
+        Toolbar::new(TOOLBAR_ID)
+            .leading(div().min_w_0().max_w_full().child(filters))
+            .trailing(
+                action_button(
+                    "github-copilot-agents-open-queue",
+                    Intent::Neutral,
+                    Some(QUEUE_ICON),
+                    QUEUE_LABEL,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.show_queue(true, cx);
+                    this.show_list(cx);
+                })),
+            )
     }
 
     /// The opened item's toolbar: Back to the list, and its page on GitHub.
@@ -166,7 +195,7 @@ pub(crate) fn stored_docks(cx: &App) -> (bool, bool) {
 }
 
 /// One view as a navigator row. A click makes it the kind filter.
-fn view_row(view: Destination<Option<Kind>>, cx: &Context<CopilotAgents>) -> NavRow {
+fn view_row(view: Destination<Option<Kind>>, queue: bool, cx: &Context<CopilotAgents>) -> NavRow {
     let value = navigator::view_value(view.value);
     NavRow::new(
         navigator::view_key(view.value),
@@ -174,9 +203,10 @@ fn view_row(view: Destination<Option<Kind>>, cx: &Context<CopilotAgents>) -> Nav
     )
     .icon(view_icon(view.value))
     .count(view.count.to_string())
-    .selected(view.selected)
+    .selected(view.selected && !queue)
     .quiet(view.count == 0)
     .on_click(cx.listener(move |this, _, _, cx| {
+        this.show_queue(false, cx);
         this.pick_filter(Picking::Kind, value, cx);
         this.show_list(cx);
     }))
@@ -184,14 +214,15 @@ fn view_row(view: Destination<Option<Kind>>, cx: &Context<CopilotAgents>) -> Nav
 
 /// One repository as a navigator row. A click makes it the repository
 /// filter, and a click on the chosen one clears that filter.
-fn repo_row(repo: Destination<String>, cx: &Context<CopilotAgents>) -> NavRow {
+fn repo_row(repo: Destination<String>, queue: bool, cx: &Context<CopilotAgents>) -> NavRow {
     let choice = navigator::repo_choice(&repo.value, repo.selected).to_owned();
     NavRow::new(navigator::repo_key(&repo.value), repo.value)
         .icon(IconName::GitBranch)
         .count(repo.count.to_string())
-        .selected(repo.selected)
+        .selected(repo.selected && !queue)
         .quiet(repo.count == 0)
         .on_click(cx.listener(move |this, _, _, cx| {
+            this.show_queue(false, cx);
             this.pick_filter(Picking::Repo, &choice, cx);
             this.show_list(cx);
         }))
@@ -207,4 +238,4 @@ fn view_icon(view: Option<Kind>) -> IconName {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

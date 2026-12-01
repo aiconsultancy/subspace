@@ -1,10 +1,8 @@
 //! Private subject-to-task references. Prompts and credentials are never stored.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -20,12 +18,6 @@ const MAX_SUBJECT_ID_CHARS: usize = 200;
 const MAX_TASK_ID_CHARS: usize = 100;
 /// The current file version. Version 1 had no `monitor` flag.
 const FILE_VERSION: u32 = 2;
-/// The directory mode of the task file's directory: owner only.
-#[cfg(unix)]
-const OWNER_ONLY_DIR_MODE: u32 = 0o700;
-// Two dashboards share one file. Keep its read-modify-write operation atomic
-// within the process, including across separately constructed store handles.
-static WRITES: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,7 +58,6 @@ impl Default for File {
     }
 }
 
-// qual:api
 #[derive(Clone)]
 pub struct TaskStore {
     file: PathBuf,
@@ -82,18 +73,12 @@ impl TaskStore {
     }
 
     fn read(&self) -> io::Result<File> {
-        let text = match fs::read_to_string(&self.file) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(File::default()),
-            Err(error) => return Err(error),
-        };
-        let mut file: File = serde_json::from_str(&text).map_err(io::Error::other)?;
-        if file.version == 0 || file.version > FILE_VERSION {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Unknown agent task file version.",
-            ));
-        }
+        let mut file = state::read_versioned_json(
+            &self.file,
+            |file: &File| file.version,
+            FILE_VERSION,
+            "Unknown agent task file version.",
+        )?;
         file.version = FILE_VERSION;
         file.subjects.retain(|subject, entries| {
             entries.retain(valid_entry);
@@ -109,33 +94,71 @@ impl TaskStore {
                 "Invalid agent subject.",
             ));
         }
-        let _guard = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
         let mut entries = self.read()?.subjects.remove(subject).unwrap_or_default();
         entries.drain(..entries.len().saturating_sub(MAX_SUBJECT_TASKS));
         Ok(entries)
     }
 
     pub fn record(&self, subject: &str, entry: TaskRef) -> io::Result<()> {
-        if !valid_subject(subject) || !valid_entry(&entry) {
+        self.record_many(&[SubjectTaskRef {
+            subject: subject.to_owned(),
+            task: entry,
+        }])
+    }
+
+    /// Records references for multiple subjects in one read-modify-write.
+    /// Every reference is validated before the file is changed.
+    pub fn record_many(&self, references: &[SubjectTaskRef]) -> io::Result<()> {
+        self.write_references(references, false)
+    }
+
+    /// Replay settled links without overwriting an existing monitor choice.
+    pub(crate) fn record_missing(&self, references: &[SubjectTaskRef]) -> io::Result<()> {
+        self.write_references(references, true)
+    }
+
+    fn write_references(
+        &self,
+        references: &[SubjectTaskRef],
+        keep_existing: bool,
+    ) -> io::Result<()> {
+        if references
+            .iter()
+            .any(|reference| !valid_subject(&reference.subject) || !valid_entry(&reference.task))
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Invalid agent task reference.",
             ));
         }
-        let _guard = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+        if references.is_empty() {
+            return Ok(());
+        }
+        let _guard = state::lock_private_json(&self.file)?;
         let mut file = self.read()?;
-        let entries = file.subjects.entry(subject.to_owned()).or_default();
-        entries.retain(|existing| {
-            existing.task_id != entry.task_id || !existing.repo.eq_ignore_ascii_case(&entry.repo)
-        });
-        entries.push(entry);
-        entries.drain(..entries.len().saturating_sub(MAX_SUBJECT_TASKS));
-        self.save(&file)
+        let mut changed = false;
+        for reference in references {
+            let entries = file.subjects.entry(reference.subject.clone()).or_default();
+            if keep_existing
+                && entries
+                    .iter()
+                    .any(|entry| same_task(entry, &reference.task))
+            {
+                continue;
+            }
+            entries.retain(|entry| !same_task(entry, &reference.task));
+            entries.push(reference.task.clone());
+            entries.drain(..entries.len().saturating_sub(MAX_SUBJECT_TASKS));
+            changed = true;
+        }
+        if changed {
+            self.save(&file)?;
+        }
+        Ok(())
     }
 
     /// Every reference whose subject kind is registered in this process.
     pub fn all(&self) -> io::Result<Vec<SubjectTaskRef>> {
-        let _guard = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
         let mut subjects = self.read()?.subjects;
         subjects.retain(|subject, _| valid_subject(subject));
         Ok(flatten(subjects))
@@ -146,7 +169,7 @@ impl TaskStore {
     /// references under unregistered subjects keep their flags.
     // qual:api
     pub fn set_monitor(&self, task_id: &str, monitor: bool) -> io::Result<bool> {
-        let _guard = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = state::lock_private_json(&self.file)?;
         let mut file = self.read()?;
         if !apply_monitor(&mut file.subjects, task_id, monitor) {
             return Ok(false);
@@ -156,19 +179,12 @@ impl TaskStore {
     }
 
     fn save(&self, file: &File) -> io::Result<()> {
-        if let Some(dir) = self.file.parent() {
-            let mut builder = fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt as _;
-                builder.mode(OWNER_ONLY_DIR_MODE);
-            }
-            builder.create(dir)?;
-        }
-        let text = serde_json::to_string_pretty(file).map_err(io::Error::other)?;
-        state::write_atomic(&self.file, &text)
+        state::write_private_json(&self.file, file)
     }
+}
+
+fn same_task(left: &TaskRef, right: &TaskRef) -> bool {
+    left.task_id == right.task_id && left.repo.eq_ignore_ascii_case(&right.repo)
 }
 
 /// The references of every subject, each paired with its subject key.
@@ -205,7 +221,8 @@ fn apply_monitor(
     found
 }
 
-fn valid_subject(subject: &str) -> bool {
+/// Whether this key can be recorded under a registered subject kind.
+pub fn valid_subject(subject: &str) -> bool {
     subject_parts(subject).is_some_and(|(kind, _)| is_registered_subject_kind(kind))
 }
 
@@ -234,7 +251,7 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
 
-    use super::{TaskRef, TaskStore, register_subject_kind};
+    use super::{SubjectTaskRef, TaskRef, TaskStore, register_subject_kind};
 
     fn entry(id: &str) -> TaskRef {
         TaskRef {
@@ -366,6 +383,26 @@ mod tests {
         assert_eq!(fs::read_to_string(file).unwrap(), "{broken");
         assert!(store.tasks("bad:subject").is_err());
         assert!(store.record("other:risk", entry("../unsafe")).is_err());
+    }
+
+    #[test]
+    fn batch_record_validates_every_reference_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tasks.json");
+        let store = TaskStore::new(file.clone());
+        let references = [
+            SubjectTaskRef {
+                subject: "other:first".into(),
+                task: entry("task-1"),
+            },
+            SubjectTaskRef {
+                subject: "bad subject".into(),
+                task: entry("task-2"),
+            },
+        ];
+
+        assert!(store.record_many(&references).is_err());
+        assert!(!file.exists(), "an invalid batch writes no partial links");
     }
 
     #[test]

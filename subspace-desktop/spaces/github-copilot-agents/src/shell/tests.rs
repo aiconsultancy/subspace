@@ -21,7 +21,7 @@ const TASK_KEY: &str = "cloud:task";
 /// A board that lists one running cloud task, with its docks as last
 /// stored. It has no client, store, credentials or watcher, so nothing here
 /// sends a request or touches a file.
-fn board(_: &mut Window, cx: &mut Context<CopilotAgents>) -> CopilotAgents {
+pub(crate) fn board(_: &mut Window, cx: &mut Context<CopilotAgents>) -> CopilotAgents {
     let (navigator_open, inspector_open) = stored_docks(cx);
     let mut board = CopilotAgents {
         focus: cx.focus_handle(),
@@ -39,6 +39,7 @@ fn board(_: &mut Window, cx: &mut Context<CopilotAgents>) -> CopilotAgents {
         detail_key: None,
         detail_error: None,
         detail_request: Default::default(),
+        list_request: Default::default(),
         log: None,
         log_request: 0,
         loading: false,
@@ -58,6 +59,7 @@ fn board(_: &mut Window, cx: &mut Context<CopilotAgents>) -> CopilotAgents {
         _watcher: GpuiTask::ready(()),
         _subscriptions: Vec::new(),
         overflow_toolbar: None,
+        queue: Default::default(),
     };
     board.tasks = vec![Task {
         id: "task".into(),
@@ -74,7 +76,7 @@ fn board(_: &mut Window, cx: &mut Context<CopilotAgents>) -> CopilotAgents {
     board
 }
 
-fn start(cx: &mut TestAppContext) {
+pub(crate) fn start(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
@@ -82,7 +84,7 @@ fn start(cx: &mut TestAppContext) {
 }
 
 /// Draws until an element that left the tree has left the last frame too.
-fn settle(cx: &mut VisualTestContext) {
+pub(crate) fn settle(cx: &mut VisualTestContext) {
     for _ in 0..3 {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();

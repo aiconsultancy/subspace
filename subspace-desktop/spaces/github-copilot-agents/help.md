@@ -15,7 +15,8 @@ The Copilot Agents board lists the GitHub Copilot cloud agent tasks of the work 
 and the saved local chat sessions of the selected chat engine, in one list. Rows
 are grouped into **Needs input**, **Active** and **Finished**.
 
-The board itself is read-only. It never starts, steers or stops a task. You can
+The board never steers or stops a task. It starts a task only when you send
+queued prompts from the **Queue** and confirm the combined prompt. You can
 monitor a cloud task so that Subspace alerts you when it finishes or asks for
 input. The tools `github_copilot_agents_read` and `github_copilot_agents_write` can list cloud tasks and, after
 approval, start new ones.
@@ -72,6 +73,9 @@ The board has the same zones as every other Space.
 - **Views** chooses the kind of row: **All tasks and chats**, **Cloud tasks**
   or **Local chats**. The selected view is the same choice as the **Kind**
   filter, and the tab in the tab strip carries its name.
+- **Queue**, after the views, shows the prompts that other Spaces queued for
+  one cloud task. Its number is how many prompts wait. See
+  [Send queued prompts as one task](#send-queued-prompts-as-one-task).
 - **Repositories** lists the repositories of the loaded rows. Click one to
   show only its rows. Click it again to show every repository. This is the
   same choice as the **Repository** filter. The section is left out while no
@@ -334,6 +338,52 @@ The watcher runs while the app runs, also when another board is shown.
 With **Background updates** off, the watcher does not poll and no alert is
 raised.
 
+### Send queued prompts as one task
+
+A Space that writes Copilot prompts can queue a prompt instead of starting a
+task. The queue keeps each prompt, its repository, its source (such as
+**Code scanning alert**), its title and the time it was queued. It is a
+private file beside the state file, `copilot-task-queue.json`, and holds no
+credentials. An item, such as an alert or an issue, is queued once per
+repository: queuing it again replaces its prompt.
+
+1. Choose **Queue** in the navigator. The pane lists the queued prompts by
+   repository. Each row shows the title, the source, when it was queued and
+   the first line of the prompt.
+2. Select prompts with their checkboxes, or with **Select all** on a
+   repository's header. The inspector shows how many you selected, the
+   repository and the size of the combined prompt.
+3. Choose **Send as one task…**. The confirmation shows the complete prompt
+   as plain text, including any markup. Turn **Allow code changes and open a
+   pull request** off if Copilot must not open a pull request.
+4. Choose **Start Copilot task**.
+
+One selected prompt is sent unchanged. Several selected prompts are combined
+with a shared goal and done condition and one section per prompt.
+
+One task works in one repository. If the selection spans two repositories,
+the inspector says so and **Send as one task…** is not available. The
+combined prompt for several selections has a short shared goal and done
+condition, then one section per prompt. A section that an earlier prompt holds
+word for word, such as an identical evidence pack, appears once, and the later
+prompt names it. The prompt can have at most 60,000 UTF-16 characters. Over
+the limit, the inspector gives its size; select fewer prompts.
+
+When GitHub confirms the task, the sent prompts leave the queue, each source
+item is linked to the new task, and the list shows the task in
+**Cloud tasks**. If the request never went out or GitHub explicitly rejected
+it, the prompts stay in the queue and you can confirm a fresh selection. When
+the result is unknown, Subspace holds the prompts out of the sendable queue.
+Check **Cloud tasks** for the outcome; Subspace will not send the held prompts
+again. **Remove** takes eligible selected prompts out of the queue without
+sending them.
+
+If a confirmed task's local links could not be saved, reopen **Queue** to
+recover the links and clear the held prompts. This makes no GitHub request.
+
+The destination must be in the app's configured repository list. Queuing a
+prompt does not grant permission to start a task in its repository.
+
 ### Name the source of a task
 
 Press `u`. A toast reads `Started from <kind>:<id>`, or `This task has no chat
@@ -399,6 +449,8 @@ Results are untrusted service data.
   interface.
 - `task` shows one task by `id`, with its sessions and its pull request.
 - `refresh` fetches the list, or one task, again.
+- `queue` lists queued prompt metadata: `id`, `repo`, `source`, `subject`,
+  `title` and `queuedAt`. It does not return the prompts and cannot send them.
 
 Reads do not start or change tasks.
 
@@ -433,7 +485,7 @@ field, the same letters are ordinary text.
 | `j` or Down, `k` or Up | Next or previous row. |
 | Home, End | First or last row. |
 | Enter | Open the task or chat as a tab. On a group, fold or unfold it. |
-| Escape | Back to the list from an opened task. |
+| Escape | Back to the list from an opened task. In the Queue's confirmation, cancel it, unless a task is starting. |
 | `1` `2` `3` | Open the Kind, State or Repository filter menu. |
 | `0` | Clear the filters. |
 | `o` | Open the session in the browser, or the GitHub Agents page. |
@@ -504,8 +556,12 @@ A successful local check does not prove that GitHub will accept a request.
 - The list holds at most 50 cloud tasks from the last 30 days, plus saved
   references. The tools return at most 50 tasks.
 - Polling covers at most 10 monitored running tasks in each round.
-- The board never starts, steers or stops a task. Only `github_copilot_agents_write` starts a
-  task, after approval.
+- The board never steers or stops a task. It starts one only from the
+  **Queue**, after you confirm the combined prompt. `github_copilot_agents_write`
+  also starts tasks, after approval.
+- The queue holds at most 200 prompts. Each prompt, and the combined prompt,
+  has at most 60,000 UTF-16 characters. **Send as one task** uses the
+  repository's default branch and the default model.
 - `kind=local` in `github_copilot_agents_read` returns no rows. Local chats are not available to
   tools.
 - The log endpoint is undocumented, needs the `gh` CLI login, and is limited as

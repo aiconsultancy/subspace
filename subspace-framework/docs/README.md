@@ -141,3 +141,5 @@ If you want to build a Space or know what the Framework offers one, read
   view before it shows a result.
 - [Text skeleton](changes/text-skeleton/README.md):
   `feedback::text_skeleton`, placeholder lines for prose that is still loading.
+- [Copilot task queue](changes/copilot-task-queue/README.md):
+  `core::copilot_task_queue` and the Copilot Agents Queue view.

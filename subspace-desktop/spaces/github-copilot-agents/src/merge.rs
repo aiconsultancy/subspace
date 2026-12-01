@@ -1,7 +1,7 @@
 //! Building the list: turning cloud tasks, saved task references and local
 //! chat sessions into rows, and putting them in the order the list shows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use subspace_framework::client_github::copilot_agents::Task;
 use subspace_framework::core::copilot_agent_tasks::SubjectTaskRef;
@@ -67,10 +67,17 @@ pub fn cloud_rows(
     saved: &[SubjectTaskRef],
     known: &HashMap<String, Task>,
 ) -> Vec<AgentRow> {
-    let by_id: HashMap<&str, &SubjectTaskRef> = saved
-        .iter()
-        .map(|entry| (entry.task.task_id.as_str(), entry))
-        .collect();
+    let mut by_id: HashMap<&str, &SubjectTaskRef> = HashMap::new();
+    for entry in saved {
+        by_id
+            .entry(entry.task.task_id.as_str())
+            .and_modify(|current| {
+                if entry.task.monitor {
+                    *current = entry;
+                }
+            })
+            .or_insert(entry);
+    }
     let mut rows: Vec<AgentRow> = tasks
         .iter()
         .map(|task| {
@@ -78,9 +85,14 @@ pub fn cloud_rows(
             cloud_row(latest, by_id.get(task.id.as_str()).copied())
         })
         .collect();
-    let listed: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+    let mut listed: HashSet<String> = rows.iter().map(|row| row.id.clone()).collect();
     for entry in saved {
-        if listed.contains(&entry.task.task_id) {
+        if !listed.insert(entry.task.task_id.clone()) {
+            if entry.task.monitor
+                && let Some(row) = rows.iter_mut().find(|row| row.id == entry.task.task_id)
+            {
+                row.monitor = true;
+            }
             continue;
         }
         rows.push(match known.get(&entry.task.task_id) {
@@ -225,6 +237,18 @@ mod tests {
             !rows[0].is_watched(),
             "an unknown state is not polled as if it were running"
         );
+    }
+
+    #[test]
+    fn multiple_saved_subject_links_for_one_task_make_one_fallback_row() {
+        let saved = [
+            saved("chat:first", "t9", false),
+            saved("chat:second", "t9", true),
+        ];
+        let rows = cloud_rows(&[], &saved, &HashMap::new());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "t9");
+        assert!(rows[0].monitor, "any retained subject link can monitor it");
     }
 
     #[test]

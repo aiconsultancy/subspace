@@ -111,6 +111,7 @@ impl Render for CopilotAgents {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = Tokens::current(cx);
         let menu = self.menu_anchors.view();
+        let dialog = self.queue_dialog(cx);
         let pane = self.pane(window, cx);
         let workspace = Workspace::new("github-copilot-agents-shell").pane(pane);
         let workspace = match self.navigator_open {
@@ -121,11 +122,13 @@ impl Render for CopilotAgents {
             true => workspace.inspector(self.inspector(cx)),
             false => workspace,
         };
-        with_actions(root(self, cx), cx)
+        let queue_page_showing = self.queue.showing && self.item.showing().is_none();
+        with_actions(root(self, cx), queue_page_showing, cx)
             .bg(tokens.bg)
             .text_color(tokens.fg)
             .child(div().flex_1().min_h_0().child(workspace))
             .children(menu)
+            .children(dialog)
     }
 }
 
@@ -146,24 +149,34 @@ fn root(space: &CopilotAgents, cx: &Context<CopilotAgents>) -> Div {
 
 /// The Space's own actions, answered from its root. The shared list answers
 /// its own keys from inside the pane.
-fn with_actions(root: Div, cx: &mut Context<CopilotAgents>) -> Div {
-    root.on_action(cx.listener(CopilotAgents::open_session))
-        .on_action(cx.listener(CopilotAgents::open_pull_request))
-        .on_action(cx.listener(CopilotAgents::copy_link))
-        .on_action(cx.listener(CopilotAgents::toggle_monitor))
-        .on_action(cx.listener(CopilotAgents::open_subject))
-        .on_action(cx.listener(CopilotAgents::open_in_chat))
-        .on_action(cx.listener(CopilotAgents::show_log))
-        .on_action(cx.listener(CopilotAgents::retry_sessions))
-        .on_action(cx.listener(|this, _: &KindMenu, window, cx| {
-            this.open_filter_menu(Picking::Kind, window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &GroupMenu, window, cx| {
-            this.open_filter_menu(Picking::Group, window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &RepoMenu, window, cx| {
-            this.open_filter_menu(Picking::Repo, window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &ClearFilters, _, cx| this.clear_filters(cx)))
-        .on_action(cx.listener(|this, _: &CloseDetail, _, cx| this.show_list(cx)))
+fn with_actions(root: Div, queue_showing: bool, cx: &mut Context<CopilotAgents>) -> Div {
+    let root = if queue_showing {
+        root
+    } else {
+        root.on_action(cx.listener(CopilotAgents::open_session))
+            .on_action(cx.listener(CopilotAgents::open_pull_request))
+            .on_action(cx.listener(CopilotAgents::copy_link))
+            .on_action(cx.listener(CopilotAgents::toggle_monitor))
+            .on_action(cx.listener(CopilotAgents::open_subject))
+            .on_action(cx.listener(CopilotAgents::open_in_chat))
+            .on_action(cx.listener(CopilotAgents::show_log))
+            .on_action(cx.listener(CopilotAgents::retry_sessions))
+            .on_action(cx.listener(|this, _: &KindMenu, window, cx| {
+                this.open_filter_menu(Picking::Kind, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GroupMenu, window, cx| {
+                this.open_filter_menu(Picking::Group, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RepoMenu, window, cx| {
+                this.open_filter_menu(Picking::Repo, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ClearFilters, _, cx| this.clear_filters(cx)))
+    };
+    root.on_action(cx.listener(|this, _: &CloseDetail, window, cx| {
+        if this.queue.confirm.is_none() {
+            this.show_list(cx);
+        } else {
+            this.cancel_send(window, cx);
+        }
+    }))
 }

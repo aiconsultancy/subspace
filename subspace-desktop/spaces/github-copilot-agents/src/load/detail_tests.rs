@@ -31,6 +31,7 @@ fn board(_: &mut Window, cx: &mut Context<CopilotAgents>) -> CopilotAgents {
         detail_key: None,
         detail_error: None,
         detail_request: Default::default(),
+        list_request: Default::default(),
         log: None,
         log_request: 0,
         loading: false,
@@ -50,6 +51,7 @@ fn board(_: &mut Window, cx: &mut Context<CopilotAgents>) -> CopilotAgents {
         _watcher: GpuiTask::ready(()),
         _subscriptions: Vec::new(),
         overflow_toolbar: None,
+        queue: Default::default(),
     }
 }
 
@@ -135,7 +137,8 @@ fn each_loaded_list_renames_the_account_and_a_failed_one_keeps_it(cx: &mut TestA
     window
         .update(cx, |board, _, cx| {
             board.login = Some("first-login".into());
-            board.apply_list(
+            apply_list(
+                board,
                 (
                     Ok((Vec::new(), identity("second-login", "U_second"))),
                     Vec::new(),
@@ -146,7 +149,7 @@ fn each_loaded_list_renames_the_account_and_a_failed_one_keeps_it(cx: &mut TestA
             assert_eq!(board.identity, Some(identity("second-login", "U_second")));
 
             let offline = Error::Network("offline".into());
-            board.apply_list((Err(offline), Vec::new()), cx);
+            apply_list(board, (Err(offline), Vec::new()), cx);
             assert_eq!(
                 board.login.as_deref(),
                 Some("second-login"),
@@ -182,7 +185,8 @@ fn a_list_read_as_another_account_closes_the_open_log(cx: &mut TestAppContext) {
         .update(cx, |board, _, cx| {
             board.identity = Some(identity("octo-dev", "U_first"));
             board.log = Some(open_log(LogState::Ready(session_log())));
-            board.apply_list(
+            apply_list(
+                board,
                 (
                     Ok((Vec::new(), identity("octo-dev", "U_first"))),
                     Vec::new(),
@@ -190,7 +194,8 @@ fn a_list_read_as_another_account_closes_the_open_log(cx: &mut TestAppContext) {
                 cx,
             );
             assert!(board.log.is_some(), "the same account keeps its log");
-            board.apply_list(
+            apply_list(
+                board,
                 (
                     Ok((Vec::new(), identity("octo-other", "U_other"))),
                     Vec::new(),
@@ -200,6 +205,16 @@ fn a_list_read_as_another_account_closes_the_open_log(cx: &mut TestAppContext) {
             assert!(board.log.is_none(), "another account's list closes it");
         })
         .unwrap();
+}
+
+fn apply_list(
+    board: &mut CopilotAgents,
+    result: super::ListResult,
+    cx: &mut gpui_kit::Context<CopilotAgents>,
+) {
+    let request = board.list_request.begin(());
+    board.loading = true;
+    board.apply_list(request, result, cx);
 }
 
 /// A log read as another account than the one the Space shows is not
