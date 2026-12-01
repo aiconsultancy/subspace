@@ -4,6 +4,49 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.13.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.12.0...subspace-framework-v0.13.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **framework:** OverflowUnit cannot be constructed with struct literals or matched with exhaustive field patterns. Construct a unit with OverflowUnit::new or OverflowUnit::inline instead.
+* **web:** core::config::GitHub gains package_download_limit_mib and is now non_exhaustive. Build one with GitHub::default() and set its fields instead of a struct literal.
+* **framework:** core::config::load_with_boards now takes each Space ID with its declared secret keys instead of taking only IDs.
+* **framework:** ProductBuild has a new public field, logo. A struct literal that builds one must add it; logo: ProductLogo::DEFAULT keeps the old behaviour.
+
+### Features
+
+* **copilot-agents:** queue prompts and send a selection as one task ([3ecdf9c](https://github.com/aiconsultancy/subspace/commit/3ecdf9cc53a7fd625fb2fd99bf39a9cbb30abdbb))
+* **core:** let an app choose the default chat engine ([bc2da3f](https://github.com/aiconsultancy/subspace/commit/bc2da3fa618e687981699ee3eabbc54c4b0f9939))
+* **dashboard:** add a text skeleton for prose that is still loading ([d53e0b3](https://github.com/aiconsultancy/subspace/commit/d53e0b3a0613e6522905765a773ade56bb53c0ec))
+* **dashboard:** add a text skeleton for prose that is still loading ([5664580](https://github.com/aiconsultancy/subspace/commit/566458092ca89d576cd46e97d844a2686a9934c9))
+* **dashboard:** add GpuView for a Space's own wgpu renderer ([8b16eee](https://github.com/aiconsultancy/subspace/commit/8b16eeeeff254be397e284709cc9f75d134eda54))
+* **dashboard:** add GpuView for a Space's own wgpu renderer ([79b4284](https://github.com/aiconsultancy/subspace/commit/79b4284c2611c2618267100ff3ef78d631ca4423))
+* **dashboard:** let a list Space add its own actions to the failed state ([c7df523](https://github.com/aiconsultancy/subspace/commit/c7df5236bd850f957ebfb39cf9a0cdbb1a11f764))
+* **dashboard:** let a list Space add its own actions to the failed state ([bf44008](https://github.com/aiconsultancy/subspace/commit/bf44008e20c9200c1bdf159e35bd97c340b4dca8))
+* **decisions:** suggest issues, tags and accepted predecessors ([c5d2306](https://github.com/aiconsultancy/subspace/commit/c5d2306b329855544e10256abe94a0a64d424885))
+* **desktop:** open crew worktree diffs in PRs ([8e9883d](https://github.com/aiconsultancy/subspace/commit/8e9883dbdd91017228cf0a4eec2ebfb506dfd9ce))
+* **framework:** add an optional navigator position at the top ([6204147](https://github.com/aiconsultancy/subspace/commit/6204147357114d9ae4c0475e23c97b643956ebb5))
+* **framework:** keep declared secrets in per-Space settings files ([f857e6e](https://github.com/aiconsultancy/subspace/commit/f857e6e83fa1876e1c1bee9513164895ec963aed))
+* **framework:** let an app keep its mark's colours and set its toolbar size ([c749d6d](https://github.com/aiconsultancy/subspace/commit/c749d6d46b54adad980415a403cbab496d57a98c))
+* **web:** install web Space folders from large GitHub repositories ([c7951df](https://github.com/aiconsultancy/subspace/commit/c7951df2af15d00def43481e4f30cd27d67adace))
+
+
+### Bug Fixes
+
+* **decisions:** use shared placement for suggestions ([5110114](https://github.com/aiconsultancy/subspace/commit/511011416c308466250147c4b537702f56449af7))
+* **desktop:** tidy links, widen docks and improve Decisions ([c3b9479](https://github.com/aiconsultancy/subspace/commit/c3b9479529ff56cc22e531c679b13f580b83e9d0))
+* **rich:** render one link per linked screenshot ([57c1484](https://github.com/aiconsultancy/subspace/commit/57c148419e6b258095e6360c4dcae471b8b62ccf))
+* **workspace:** preserve requested widths while docks yield ([00ada71](https://github.com/aiconsultancy/subspace/commit/00ada71d64055e58662881c9013d2a16818d838c))
+* **workspace:** widen the navigator and inspector ([89d111c](https://github.com/aiconsultancy/subspace/commit/89d111ce826651404fb9df9853da579c7f122807))
+
+
+### Performance Improvements
+
+* **dashboard:** build only the log rows in and near the viewport ([c95ae42](https://github.com/aiconsultancy/subspace/commit/c95ae420fd10991a1bd7dd7ca1eb9eec2c79fc1f))
+* **dashboard:** build only the log rows in and near the viewport ([3ead102](https://github.com/aiconsultancy/subspace/commit/3ead102dd3e389ff3ff069c69d4844e63ca7c374))
+* **framework:** show the shell sooner at launch ([2adfd99](https://github.com/aiconsultancy/subspace/commit/2adfd99f9ca8adf2499d4c472d8c7a4da36e3493))
+
 ## [0.12.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.11.0...subspace-framework-v0.12.0) (2026-11-30)
 
 
