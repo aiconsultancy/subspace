@@ -11,7 +11,7 @@ mod writer;
 
 pub(crate) use entities::decode_entities;
 pub(crate) use parser::{Markup, attribute, markup, skip_element};
-pub(crate) use writer::link_target;
+pub(crate) use writer::{escape_markdown, link_target};
 
 /// Elements dropped with everything inside them.
 pub(crate) const DROP: &[&str] = &[
@@ -100,6 +100,17 @@ let b = a &lt; 2;</pre>"#;
         assert_eq!(
             to_markdown(html),
             "[\\[Shot ↗\\]](https://x.example/a.png)\n\n| A | B |\n| --- | --- |\n| 1 \\| 2 | **3** |\n\n```\nlet a = 1;\nlet b = a < 2;\n```"
+        );
+    }
+
+    #[test]
+    fn linked_screenshots_in_a_table_use_the_enclosing_destination_once() {
+        let html = r#"<table><tr><th>Before</th><th>After</th></tr><tr><td><a href="https://example.com/full.png?raw=true"><img src="https://example.com/preview.png" alt="Before [wide] | dark"></a></td><td><a href="javascript:alert(1)"><img src="https://example.com/after.png" alt="After"></a></td></tr></table>"#;
+        assert_eq!(
+            to_markdown(html),
+            r"| Before | After |
+| --- | --- |
+| [\[Before \[wide\] \| dark ↗\]](https://example.com/full.png?raw=true) | [\[After ↗\]](https://example.com/after.png) |"
         );
     }
 
