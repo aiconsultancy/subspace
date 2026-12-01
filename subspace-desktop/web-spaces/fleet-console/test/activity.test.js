@@ -1205,3 +1205,31 @@ test("1b-8: a turn event for a turn the view does not hold goes by its start, an
   const started = applyChange(few, activityEvent(202, { type: "turn-started", turn: turn("t-new", 202, { startedAt: T0 + 999_999, status: "running", items: undefined }) }, { turnId: "t-new" }));
   assert.equal(started.at(-1).id, "t-new", "a new turn still goes on top");
 });
+
+test("activity: snapshots and live updates retain recent roots and their nested turns", async () => {
+  const root = turn("root", 1, { startedAt: T0, items: [textItem("i1", 1, "root reply")] });
+  const children = Array.from({ length: MAX_TURNS }, (_, index) => turn(`child-${index}`, index + 2, {
+    startedAt: T0 + index + 1,
+    session: { id: `session-${index}`, parent: { turnId: index === 0 ? root.id : `child-${index - 1}`, callId: null } },
+    items: [],
+  }));
+  const client = fakeActivityClient([{ ...activitySnapshot(), turns: [root, ...children] }]);
+  const watcher = createActivityWatcher({ client, agent: "example-captain", awaitStream: false });
+  watcher.start();
+  try {
+    await settle();
+    const chronological = watcher.view.turns.toReversed();
+    assert.deepEqual(chronological.map((entry) => entry.id), [root.id, ...children.map((entry) => entry.id)]);
+    const next = turn("next-root", 50, { startedAt: T0 + 100, items: undefined });
+    const withoutEviction = applyChange(chronological, activityEvent(50, { type: "turn-started", turn: next }, { turnId: next.id }));
+    assert.equal(withoutEviction.length, MAX_TURNS + 2);
+    const newer = Array.from({ length: MAX_TURNS - 1 }, (_, index) => turn(`new-${index}`, 51 + index, {
+      startedAt: T0 + 200 + index, items: [],
+    }));
+    assert.deepEqual(applyChange([...withoutEviction, ...newer.slice(0, -1)], activityEvent(90, {
+      type: "turn-started", turn: newer.at(-1),
+    })).map((entry) => entry.id), [next.id, ...newer.map((entry) => entry.id)]);
+  } finally {
+    watcher.stop();
+  }
+});

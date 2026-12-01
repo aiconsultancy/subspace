@@ -129,8 +129,7 @@ function decodeTurn(turn, index = 0) {
 /**
  * Decode a `V1AgentActivity` snapshot. Throws when its frame is wrong. A turn
  * or an item that fails its checks is kept as unreadable and shown as its
- * JSON. Unknown optional fields
- * (such as a later `session` or `unavailable`) are kept and ignored.
+ * JSON. Optional fields are preserved for the activity view.
  */
 export function decodeActivity(json) {
   if (!isObj(json) || !isObj(json.agent) || !isStr(json.agent.id) || !isObj(json.cursor) || !isStr(json.cursor.generation) || !isNum(json.cursor.seq) || !Array.isArray(json.turns)) {
@@ -159,6 +158,20 @@ function insertItem(items, item) {
   return at < 0 ? [...items, item] : [...items.slice(0, at), item, ...items.slice(at)];
 }
 
+/** Keep the newest root turns and their children. The gateway lists
+ * parents before their children, including nested sessions.
+ */
+function retainedTurns(turns) {
+  const parent = (turn) => turn.session?.parent?.turnId;
+  const kept = new Set(turns.filter((turn) => !parent(turn)).slice(-MAX_TURNS).map((turn) => turn.id));
+  return turns.filter((turn) => {
+    if (kept.has(turn.id)) return true;
+    if (!kept.has(parent(turn))) return false;
+    kept.add(turn.id);
+    return true;
+  });
+}
+
 /**
  * Apply one event's change to the turns (oldest first). Returns the new turns,
  * or null when the change cannot be placed (an item for a turn the view has
@@ -185,7 +198,7 @@ export function applyChange(turns, event) {
     // and falls off again when the view holds MAX_TURNS.
     let at = turns.findIndex((turn) => turn.startedAt > merged.startedAt);
     if (at < 0) at = turns.length;
-    return [...turns.slice(0, at), merged, ...turns.slice(at)].slice(-MAX_TURNS);
+    return retainedTurns([...turns.slice(0, at), merged, ...turns.slice(at)]);
   }
   if (change.type === "item") {
     // An item without an ID cannot be placed: read the snapshot again, where it
@@ -505,7 +518,7 @@ export function createActivityWatcher({ client, agent, onChange, awaitStream = t
         clearRetry();
         // A new generation: nothing read in the old one carries over, and its reads stop.
         if (state.cursor && state.cursor.generation !== snapshot.cursor.generation) dropAll();
-        state = { ...state, status: "ready", agent: snapshot.agent, turns: snapshot.turns.slice(-MAX_TURNS), cursor: snapshot.cursor, snapshotSeq: snapshot.cursor.seq, lastSeq: snapshot.cursor.seq, error: null, refreshing: false, stale: false };
+        state = { ...state, status: "ready", agent: snapshot.agent, turns: snapshot.turns, cursor: snapshot.cursor, snapshotSeq: snapshot.cursor.seq, lastSeq: snapshot.cursor.seq, error: null, refreshing: false, stale: false };
         pending = false;
         const queued = buffer;
         setBuffer([]);
