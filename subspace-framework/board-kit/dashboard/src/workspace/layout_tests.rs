@@ -2,11 +2,13 @@
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    Styled as _, TestAppContext, TestSupportExt as _, VisualTestContext, Window, div, px,
+    AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, Render, Styled as _, TestAppContext, TestSupportExt as _,
+    VisualTestContext, Window, div, point, px,
 };
 
 use super::{PANE_MIN_WIDTH_PX, Workspace, inspector_width, navigator_width};
+use crate::density::Density;
 use crate::tokens::Tokens;
 
 /// Rounding to whole pixels may move an edge by up to one pixel.
@@ -97,6 +99,34 @@ fn the_docks_yield_so_the_pane_keeps_its_least_width(cx: &mut TestAppContext) {
         width(frame.inspector) > width(frame.navigator),
         "the docks shrink in proportion to their widths"
     );
+}
+
+#[gpui_kit::test]
+fn dragging_a_yielding_dock_outward_widens_its_saved_preference(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let mut density = Density::default();
+        density.set("--nav-w", 300.);
+        density.set("--inspector-w", 300.);
+        cx.set_global(density);
+    });
+    let (frame, cx) = frame(720., cx);
+    assert!(width(frame.navigator) < 300. && width(frame.inspector) < 300.);
+
+    for (handle, token, direction) in [
+        ("workspace-navigator-resize", "--nav-w", 1.),
+        ("workspace-inspector-resize", "--inspector-w", -1.),
+    ] {
+        let start = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(handle).bounds().center()
+        });
+        let step = |amount| point(start.x + px(direction * amount), start.y);
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(step(10.), Some(MouseButton::Left), Default::default());
+        cx.simulate_mouse_move(step(20.), Some(MouseButton::Left), Default::default());
+        cx.simulate_mouse_up(step(20.), MouseButton::Left, Default::default());
+        cx.update(|_, cx| assert_eq!(cx.global::<Density>().get(token), 320.));
+    }
 }
 
 /// Docks whose content cannot shrink, each with a marker past a wide spacer.

@@ -22,6 +22,8 @@ follow references in Decisions directly from the prose.
 - The navigator and inspector each reached 720 px independently. The centre
   pane remained visible during both drags and kept 320 px when both docks
   requested half the window.
+- A drag test starts from each dock's narrowed edge and confirms an outward
+  drag increases its saved width.
 
 ## Captures
 
