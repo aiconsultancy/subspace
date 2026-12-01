@@ -64,15 +64,15 @@ fn navigator(this: &TsxSpaces, cx: &mut Context<TsxSpaces>) -> workspace::Naviga
     });
     let navigator = workspace::Navigator::new(TsxSpaces::TITLE)
         .badge("Experimental")
-        .child(workspace::nav_section("Packages", cx))
-        .children(rows);
+        .section("Packages")
+        .rows(rows);
     if !this.saved.developer_mode {
         return navigator;
     }
     navigator
         .action(crate::studio_view::new_draft_action(cx))
-        .child(workspace::nav_section("Drafts", cx))
-        .children(crate::studio_view::draft_rows(this, cx))
+        .section("Drafts")
+        .rows(crate::studio_view::draft_rows(this, cx))
 }
 
 /// Whether a package or a draft is selected.
@@ -80,8 +80,6 @@ fn has_selection(this: &TsxSpaces) -> bool {
     this.selected_package().is_some()
         || this.selected_draft().is_some()
         || (this.saved.developer_mode && !this.recovery_source.is_empty())
-        .section("Packages")
-        .rows(rows)
 }
 
 fn package_name(package: &Installed) -> String {
