@@ -270,6 +270,8 @@ record. [Change records](changes/README.md) explains the convention.
 - [Channels officer activity](changes/channels-officer-activity/README.md):
   the captain's turns from the Ship tab's Activity action, joined live from
   the fleet's one event stream, with paged items loaded in full.
+- [Officer model and reasoning](changes/channels-officer-model/README.md)
+  shows the captain's configured model and reasoning in the Ship tab.
 - [Channels Thread tab](changes/channels-thread-tab/README.md): the
   inspector's Thread tab with a request's status timeline and its replies,
   reply counts and status lines that open it, and reply mode.
@@ -304,6 +306,8 @@ record. [Change records](changes/README.md) explains the convention.
 - [Fleet Console crew diffs](changes/fleet-console-crew-diff/README.md):
   View diff on each crew project opens the worktree's changes in full, with
   paged patches and a hex view of binary files.
+- [Fleet Console inspector text](changes/fleet-console-task-preview/README.md)
+  covers compact task previews, formatted expansion and ship summaries.
 - [Workspace shell review findings](changes/workspace-shell-review-findings/intent.md):
   the follow-up that takes every open review finding of the workspace shell,
   starting with Decisions dropping what it read when the account changes.

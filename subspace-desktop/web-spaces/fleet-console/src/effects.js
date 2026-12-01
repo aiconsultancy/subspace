@@ -34,7 +34,7 @@ export function crewContext(fleet, ships, selection, issueIds, now, fleetLabel =
   const view = crewView(member);
   const lines = [
     ...(fleetLabel ? [`Fleet: ${fleetLabel}`] : []),
-    `Ship: ${ship.name}${ship.repository ? ` (${ship.repository})` : ""}, captain ${ship.captain.name}`,
+    `Ship: ${ship.name}, captain ${ship.captain.name}`,
     `Crew member: ${view.name}${view.role ? `, ${view.role}` : ""}`,
     `State: ${labelOf(view.state)}${Number.isFinite(view.since) ? ` for ${formatDuration(now - view.since)}` : ""}${view.task ? (view.observed ? " (observed live)" : " (live status not checked)") : ""}`,
   ];

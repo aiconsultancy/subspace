@@ -25,6 +25,8 @@ pub(crate) struct ShipLive {
     pub name: String,
     /// The captain's model, when the API names one.
     pub model: Option<String>,
+    /// The configured reasoning level, when the API names one.
+    pub reasoning_effort: Option<String>,
     /// What the captain is doing.
     pub activity: Activity,
     /// `busy` of `people` crew, when the API counts the ship's crew.
@@ -121,6 +123,7 @@ fn live(ship: &Ship, detail: Option<&ShipDetail>) -> ShipLive {
         id: ship.id.clone(),
         name: name_or(&ship.name, &ship.id),
         model: present(ship.captain.model.as_deref(), MAX_WORD_CHARS),
+        reasoning_effort: present(ship.captain.reasoning_effort.as_deref(), MAX_WORD_CHARS),
         activity: ship.captain.activity,
         crew: counts(ship, members).filter(|_| readable),
         queued: ship

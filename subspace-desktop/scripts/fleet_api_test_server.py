@@ -358,7 +358,8 @@ def request_progress(clock, first, stages):
 def captain(clock, captain_id, name, transport, backend, queue_counts, since_minutes, requests=None):
     # derive_ship sets the activity from the crew; `since` is when it last changed.
     row = dict(id=captain_id, name=name, role='captain', transport=transport, backend=backend,
-               model='claude-opus-5-5', queue=queue_counts, activity=None, since=clock.ago(since_minutes))
+               model='claude-opus-5-5', reasoningEffort='high', queue=queue_counts,
+               activity=None, since=clock.ago(since_minutes))
     if requests is not None:
         row['requests'] = requests
     return row

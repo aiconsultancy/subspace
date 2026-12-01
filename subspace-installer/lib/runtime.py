@@ -2157,6 +2157,15 @@ def stargate_has_subspace_agents(cfg):
     return (APP / "src" / f"stargate-{cfg['stargate']['ref']}" / SUBSPACE_AGENTS_FILE).is_file()
 
 
+def stargate_has_officer_model(cfg):
+    """Whether the installed gateway accepts display-only officer model metadata."""
+    schema = APP / "src" / f"stargate-{cfg['stargate']['ref']}" / "src/transports/irc/config.ts"
+    try:
+        return "officerModel: Schema.optional" in schema.read_text()
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def stargate_has_pull_request_repositories(cfg):
     """Whether the installed Stargate checkout's Fleet API takes api.pullRequestRepositories. Releases from v0.42.0
     do; v0.40 and v0.41 refuse the key in their config check, so their gateway would not start. The Fleet API's
@@ -2987,9 +2996,16 @@ def irc_officer(cfg, person, registration):
             peers = [*peers[:49], decision_sender]
     access = {"allCallWords": [], "channelRequests": "nick-mention", "peerCaptains": peers,
               "humanWakeChannels": [{"channel": room, "replies": "all"}]}
+    model_profile = {}
+    if registration["backend"].get("type") == "opencode" and stargate_has_officer_model(cfg):
+        harness = person["harness"]
+        model_profile["officerModel"] = {
+            "model": model_ref(harness["family"], harness["model"]),
+            **({"reasoningEffort": harness["effort"]} if harness["effort"] else {}),
+        }
     return {
         # Crew have no IRC registrations: their captain reaches them through Stargate's crew plugin.
-        **registration, "server": server, "channels": channels, "access": access,
+        **registration, **model_profile, "server": server, "channels": channels, "access": access,
         # Direct messages are for people only: an agent answers one with a notice naming its first
         # channel, Starbase for the rear admiral and its ship for a captain, and starts no turn.
         "dmPolicy": "redirect",

@@ -97,6 +97,7 @@ fn the_card_shows_only_the_figures_the_api_gives() {
     assert_eq!(
         figures(&ship),
         [
+            ("Reasoning", "high".to_owned()),
             ("Crew busy", "3 of 4".to_owned()),
             ("Queued", "2".to_owned()),
             ("Done", "128".to_owned())
@@ -104,6 +105,7 @@ fn the_card_shows_only_the_figures_the_api_gives() {
     );
     let bare = crate::live::ShipLive {
         model: None,
+        reasoning_effort: None,
         crew: None,
         queued: None,
         done: None,

@@ -1362,6 +1362,20 @@ class StandardChannelTests(unittest.TestCase):
             return {"id": person["id"], "account": person["account"], "backend": {"directory": "/workspace"}}
         return [runtime.irc_officer(cfg, person, registration(person)) for person in cfg["members"]]
 
+    def test_model_metadata_is_emitted_only_for_a_compatible_gateway(self):
+        cfg = validate(self.config, self.secrets)
+        captain = cfg["members"][1]
+        registration = {"account": captain["account"], "backend": {"directory": "/workspace", "type": "opencode"}}
+        harness = captain["harness"]
+        with patch.object(runtime, "stargate_has_officer_model", return_value=False):
+            older = runtime.irc_officer(cfg, captain, registration)
+        self.assertNotIn("officerModel", older)
+        with patch.object(runtime, "stargate_has_officer_model", return_value=True):
+            compatible = runtime.irc_officer(cfg, captain, registration)
+        self.assertEqual(compatible["officerModel"]["model"], runtime.model_ref(harness["family"], harness["model"]))
+        self.assertEqual(compatible["officerModel"].get("reasoningEffort"), harness["effort"])
+        self.assertEqual(compatible["fleetPolicy"], older["fleetPolicy"])
+
     def test_the_standard_set_is_always_present_and_joined(self):
         cfg = validate(self.config, self.secrets)
         command = f"#example-fleet-{standard_channels.COMMAND_SUFFIX}"

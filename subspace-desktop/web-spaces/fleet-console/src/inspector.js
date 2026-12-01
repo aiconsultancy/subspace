@@ -5,6 +5,7 @@ import { formatBytes, formatDuration, formatLoad, formatPercent, formatUptime, p
 import { allCrew, captainLine, crewView, featureRows, idleWatch, labelOf, lookup, shipCounts, shipState, taskTook } from "./model.js";
 import { avatar, BRANCH_ICON, chip, esc, goAttrs, issueTiles, since } from "./html.js";
 import { canViewDiff, diffsEnabled } from "./diff.js";
+import { taskText } from "./task-text.js";
 
 const section = (title, body, count) =>
   body ? `<section class="sec"><h3>${esc(title)}${count !== undefined ? ` <span class="n">${esc(count)}</span>` : ""}</h3>${body}</section>` : "";
@@ -23,7 +24,8 @@ function shipRow(model, ship) {
   const right = ship.available
     ? `${meter(counts.people ? counts.busy / counts.people : 0)}<span class="tl">${counts.busy}/${counts.people}<em>busy</em></span>`
     : chip("unreachable", model.unavailableSince[ship.id], model.now);
-  return `<li><button class="row" type="button" ${goAttrs({ level: 1, ship: ship.id })}><span class="dot s-${esc(state)}"></span><span class="grow"><b>${esc(ship.name)}</b><span class="sub">${esc(ship.captain.name)} · ${esc(ship.repository ?? `${ship.captain.transport} · ${ship.captain.backend}`)}</span></span>${right}</button></li>`;
+  const captain = ship.captain.name === ship.name ? "" : `<span class="sub">Captain ${esc(ship.captain.name)}</span>`;
+  return `<li><button class="row" type="button" ${goAttrs({ level: 1, ship: ship.id })}><span class="dot s-${esc(state)}"></span><span class="grow"><b>${esc(ship.name)}</b>${captain}</span>${right}</button></li>`;
 }
 
 function crewRow(model, ship, member, extra = "") {
@@ -143,7 +145,7 @@ export function shipPanel(model, shipId) {
   const state = ship.available ? ship.captain.activity : "unreachable";
   const counts = shipCounts(ship, detail);
   const q = ship.captain.queue ?? {};
-  let html = header("Ship · L2 · containers", ship.name, `${ship.repository ?? "No GitHub repository"} · ${ship.captain.transport} · ${ship.captain.backend}`);
+  let html = header("Ship · L2 · containers", ship.name, `${ship.captain.transport} · ${ship.captain.backend}`);
   html += section(
     "Captain",
     `<div class="who">${avatar(ship.captain.name, state)}<span class="grow"><b>${esc(ship.captain.name)}</b><span class="sub">${esc(ship.available ? captainLine(ship.captain, counts.busy) : "No answer from the gateway")}</span></span>${chip(state, ship.available ? ship.captain.since : model.unavailableSince[ship.id], model.now)}</div>
@@ -200,7 +202,7 @@ function recentList(model, view) {
     .map((task) => {
       const took = taskTook(task);
       const end = task.finishedAt ?? task.updatedAt;
-      return `<li><span class="dot s-${esc(task.status)}"></span><span class="grow"><span>${esc(task.summary)}</span><span class="sub">${esc(labelOf(task.status))}${took !== null ? ` · took ${esc(formatDuration(took))}` : ""}${Number.isFinite(end) ? ` · ${since(end, model.now)} ago` : ""}</span></span></li>`;
+      return `<li><span class="dot s-${esc(task.status)}"></span><div class="grow">${taskText(task.summary, `recent:${task.id}`)}<span class="sub">${esc(labelOf(task.status))}${took !== null ? ` · took ${esc(formatDuration(took))}` : ""}${Number.isFinite(end) ? ` · ${since(end, model.now)} ago` : ""}</span></div></li>`;
     })
     .join("");
   return `<ul class="plain">${items}</ul>`;
@@ -215,15 +217,16 @@ export function crewPanel(model, shipId, memberId) {
     ? `<p class="note">${view.observed ? "Live status: observed. The worker reports this task in flight." : "Live status: not checked. Stored state does not prove a live run."}</p>`
     : "";
   const task = view.task
-    ? `<p class="task">${esc(view.task.summary)}</p><p><span class="tag">${esc(view.task.phase || labelOf(view.task.status))}</span></p>${view.task.progress ? `<p class="prog">${esc(view.task.progress)}</p>` : ""}`
-    : `<p class="prog">No current task.${view.lastOutcome ? ` Last outcome: ${esc(view.lastOutcome.summary)} (${esc(labelOf(view.lastOutcome.status).toLowerCase())}).` : ""}</p>`;
+    ? `${taskText(view.task.summary, `task:${view.task.id}`)}<p class="prog"><span class="tag">${esc(view.task.phase || labelOf(view.task.status))}</span></p>${taskText(view.task.progress, `progress:${view.task.id}`)}`
+    : '<p class="prog">No current task.</p>';
+  const outcome = !view.task && view.lastOutcome;
   const diffs = diffsEnabled(model.fleet);
   const projects = view.contexts
     .map((context) => `<li><span class="dot s-${esc(context.activity)}"></span><span class="grow"><b>${esc(context.project ?? "default project")}</b><span class="sub mono">${esc(context.git?.branch ?? "no worktree yet")}${context.queuedCount ? ` · ${context.queuedCount} queued` : ""}${context.provisioned !== "ready" ? ` · ${esc(context.provisioned)}` : ""}</span></span>${canViewDiff(diffs, context) ? diffButton(ship, member, context) : ""}</li>`)
     .join("");
   const more = view.queuedCount - view.queued.length;
   const queued = view.queued.length
-    ? `<ol class="plain num">${view.queued.map((entry) => `<li>${esc(entry.summary)}</li>`).join("")}</ol>${more > 0 ? `<p class="prog">and ${more} more</p>` : ""}`
+    ? `<ol class="plain num">${view.queued.map((entry) => `<li>${taskText(entry.summary, `queued:${entry.id}`)}</li>`).join("")}</ol>${more > 0 ? `<p class="prog">and ${more} more</p>` : ""}`
     : "";
   const subagents = view.subagents
     .map((entry) => `<li><span class="dot t-magenta"></span><span class="grow"><span>${esc(entry.title)}</span>${Number.isFinite(entry.updatedAt) ? `<span class="sub">updated ${since(entry.updatedAt, model.now)} ago</span>` : ""}</span></li>`)
@@ -233,6 +236,7 @@ export function crewPanel(model, shipId, memberId) {
     `<div class="statusline">${chip(view.state, view.since, model.now)}<span class="sub mono">${esc(view.model ?? "default model")} · ${esc(view.backend)}</span></div>`,
     live,
     section("Current task", task),
+    outcome ? section("Last outcome", `${taskText(outcome.summary, `outcome:${outcome.id}`)}<p class="prog"><span class="tag">${esc(labelOf(outcome.status))}</span></p>`) : "",
     ids.length ? section("Issues", issueTiles(ids, model.issues.get, model.issues.canOpen), ids.length) : "",
     gitSection(view),
     prSection(view),
