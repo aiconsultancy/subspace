@@ -58,7 +58,7 @@ pub(crate) const ITEMS: &[Item] = &[
     Item {
         name: "glass::control",
         source: GLASS,
-        used_in: "Outlined and quiet toolbar buttons when the theme chooses glass.",
+        used_in: "Outlined and quiet toolbar buttons when the theme chooses glass. The material follows Theme Designer.",
         samples: glass_controls,
         kit: None,
     },
@@ -145,31 +145,43 @@ pub(crate) fn glass_controls(
     _: &mut Window,
     cx: &mut Context<ComponentGallery>,
 ) -> Vec<Sample> {
-    let control = |id: &'static str, selected: bool| {
+    let control = |id: &'static str, selected: bool, material: &Tokens| {
         glass::control(
             Button::new(id)
                 .label("Search")
                 .selected(selected)
                 .on_click(ignore_click),
             selected,
-            tokens,
+            material,
             cx,
         )
     };
+    let mut no_lift = *tokens;
+    no_lift.controls.glass_shadow_opacity = 0.;
     vec![
         sample(
             "Rest",
-            div()
-                .p_1()
-                .bg(tokens.chrome)
-                .child(control("gallery-sample:glass-rest", false)),
+            div().bg(tokens.chrome).child(glass::bleed(control(
+                "gallery-sample:glass-rest",
+                false,
+                tokens,
+            ))),
         ),
         sample(
             "Latched",
-            div()
-                .p_1()
-                .bg(tokens.chrome)
-                .child(control("gallery-sample:glass-latched", true)),
+            div().bg(tokens.chrome).child(glass::bleed(control(
+                "gallery-sample:glass-latched",
+                true,
+                tokens,
+            ))),
+        ),
+        sample(
+            "Latched without a shadow",
+            div().bg(tokens.chrome).child(glass::bleed(control(
+                "gallery-sample:glass-no-lift",
+                true,
+                &no_lift,
+            ))),
         ),
     ]
 }

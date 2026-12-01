@@ -83,12 +83,7 @@ impl Jig {
     }
 
     fn reset_density(&self, section: Section, cx: &mut Context<Self>) {
-        let base = self
-            .draft
-            .as_ref()
-            .and_then(|document| document.metadata().ok())
-            .map(|metadata| Density::from_json(&metadata.density.to_string()))
-            .unwrap_or_default();
+        let base = self.base_density();
         let controls = density::GROUPS[section.density_groups()]
             .iter()
             .flat_map(|group| group.controls);
@@ -97,6 +92,14 @@ impl Jig {
                 density.set(control.token, base.get(control.token));
             }
         });
+    }
+
+    pub(super) fn base_density(&self) -> Density {
+        self.draft
+            .as_ref()
+            .and_then(|document| document.metadata().ok())
+            .map(|metadata| Density::from_json(&metadata.density.to_string()))
+            .unwrap_or_default()
     }
 
     fn reset_typography(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -248,7 +251,7 @@ mod tests {
         assert_eq!(covered, all);
         assert_eq!(
             GROUPS[Section::Controls.density_groups()][0].name,
-            "Toolbar buttons"
+            "Glass material"
         );
     }
 }

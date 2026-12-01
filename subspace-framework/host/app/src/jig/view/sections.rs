@@ -45,7 +45,7 @@ impl Jig {
                 ("jig-reset-section", section as usize),
                 Intent::Neutral,
                 Some(IconName::RotateCcw),
-                "Reset to theme default",
+                "Reset to theme defaults",
             )
             .disabled(self.busy)
             .on_click(
@@ -150,35 +150,43 @@ impl Jig {
     /// The section's density groups, each under its own title.
     fn density_groups(&self, section: Section, cx: &mut Context<Self>) -> Div {
         let groups = &density::GROUPS[section.density_groups()];
-        v_flex()
-            .gap_4()
-            .children(groups.iter().map(|group| self.density_group(group, cx)))
+        let base = self.base_density();
+        v_flex().gap_4().children(
+            groups
+                .iter()
+                .map(|group| self.density_group(group, &base, cx)),
+        )
     }
 
-    fn density_group(&self, group: &ControlGroup, cx: &mut Context<Self>) -> Div {
+    fn density_group(&self, group: &ControlGroup, base: &Density, cx: &mut Context<Self>) -> Div {
         v_flex()
             .gap_3()
             .child(group_title(group.name))
+            .when(group.name == "Glass material", |group| {
+                group.child(div().text_sm().child(
+                    "100% uses the theme’s full fill or shadow. Softness changes the shadow’s edge.",
+                ))
+            })
             .children(group.controls.iter().map(|control| {
                 if control.is_switch() {
                     self.density_switch(control, cx).into_any_element()
                 } else if control.is_choice() {
                     super::choice::density_choice(control, cx).into_any_element()
                 } else {
-                    self.density_slider(control, cx).into_any_element()
+                    self.density_slider(control, base, cx).into_any_element()
                 }
             }))
     }
 
-    fn density_slider(&self, control: &'static Control, cx: &App) -> Div {
+    fn density_slider(&self, control: &'static Control, base: &Density, cx: &App) -> Div {
         let slider = self
             .sliders
             .iter()
             .find(|(candidate, _)| candidate.token == control.token)
             .map(|(_, slider)| slider);
-        let changed = cx.global::<Density>().is_changed(control.token);
         slider.map_or_else(div, |slider| {
             let value = density::format(control, slider_value(slider, cx));
+            let changed = value != density::format(control, base.get(control.token));
             self.slider_row(control.label, slider, value, changed, cx)
         })
     }
@@ -248,8 +256,7 @@ fn slider_value(slider: &Entity<SliderState>, cx: &App) -> f32 {
 }
 
 impl Jig {
-    /// A labelled slider; the value shows in the accent colour once it
-    /// differs from the built-in default.
+    /// A labelled slider; a changed value is marked against the base theme.
     fn slider_row(
         &self,
         label: &'static str,
@@ -262,13 +269,21 @@ impl Jig {
         v_flex()
             .gap_2()
             .child(
-                h_flex().gap_2().child(label).child(
-                    div()
-                        .text_color(if changed { tokens.accent } else { tokens.muted })
-                        .child(value),
-                ),
+                h_flex()
+                    .gap_2()
+                    .child(label)
+                    .child(
+                        div()
+                            .text_color(if changed { tokens.accent } else { tokens.muted })
+                            .child(value),
+                    )
+                    .when(changed, |row| row.child(div().text_sm().child("Changed"))),
             )
-            .child(Slider::new(slider).disabled(self.busy))
+            .child(
+                Slider::new(slider)
+                    .accessibility_label(label)
+                    .disabled(self.busy),
+            )
     }
 }
 

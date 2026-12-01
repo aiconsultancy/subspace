@@ -9,6 +9,7 @@ use crate::density::{Density, REFERENCE_REM};
 /// `--liquid-glass` is a 0/1 switch stored as a number, and a finish is the
 /// index of `flat` (0) or `glass` (1).
 const LIQUID_GLASS_ON: f32 = 0.5;
+const PERCENT: f32 = 100.;
 
 /// What a button is for, which selects its geometry tokens.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -105,6 +106,12 @@ pub struct Controls {
     /// glass capsules and destructive actions are tinted rather than filled,
     /// as in macOS 26.
     pub liquid_glass: bool,
+    /// Fill strength for glass capsules, relative to the theme's glass tone.
+    pub glass_fill_opacity: f32,
+    /// Strength of the lifting shadow; independent of the inset rims.
+    pub glass_shadow_opacity: f32,
+    /// Blur radius of the lifting shadow, in pixels.
+    pub glass_shadow_blur: Pixels,
     /// `--toolbar-button-rest` and `--toolbar-button-hover`: quiet glyph
     /// toolbar buttons' finish. Flat unless a theme opts into glass.
     pub toolbar_look: ToolbarLook,
@@ -131,6 +138,9 @@ impl Controls {
             dialog_pad: size("--dialog-pad"),
             dialog_gap: size("--dialog-gap"),
             liquid_glass: density.get("--liquid-glass") >= LIQUID_GLASS_ON,
+            glass_fill_opacity: density.get("--glass-fill-opacity") / PERCENT,
+            glass_shadow_opacity: density.get("--glass-shadow-opacity") / PERCENT,
+            glass_shadow_blur: size("--glass-shadow-blur"),
             toolbar_look: ToolbarLook {
                 rest: ButtonFinish::from_index(density.get("--toolbar-button-rest")),
                 hover: ButtonFinish::from_index(density.get("--toolbar-button-hover")),

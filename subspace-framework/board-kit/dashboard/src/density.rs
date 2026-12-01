@@ -200,6 +200,8 @@ impl Density {
         }
     }
 
+    /// Whether this value overrides the framework default.
+    // qual:api - consumers inspecting a theme can distinguish stored overrides from defaults.
     pub fn is_changed(&self, token: &str) -> bool {
         self.overrides.contains_key(token)
     }
@@ -296,8 +298,7 @@ mod tests {
         assert!(!density.is_changed("--row-h"));
         density.set("--unknown", 3.0);
         assert!(density.is_empty());
-        assert!(!density.is_changed("--unknown"));
-        assert_eq!(controls().count(), 44);
+        assert_eq!(controls().count(), 47);
     }
 
     #[test]
