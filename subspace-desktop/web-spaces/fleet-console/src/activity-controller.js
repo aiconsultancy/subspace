@@ -18,7 +18,7 @@ import { createActivityPanel } from "./activity-view.js";
  * @param {object} options
  * @param {{replaceChildren: Function, querySelector: Function, scrollTop: number}} options.inspector  where the view is shown
  * @param {Document} [options.doc]
- * @param {(agent: string, hooks: object) => ({client: object, stop: () => void}|null|undefined)} options.watch
+ * @param {(agent: string, hooks: object) => ({client: object, pause: () => void, stop: () => void}|null|undefined)} options.watch
  *   subscribe to `agent`'s activity on the fleet's stream; null when the fleet has no token
  * @param {(subscribed: boolean) => boolean} options.live  whether the view is live (its stream connected)
  * @param {(words: string) => void} options.toast
@@ -61,11 +61,8 @@ export function createActivityController({
     if (!view) return;
     const state = view.watcher.view;
     // Nothing to follow on this gateway: give the stream back its plain form.
-    if (state.status === "unavailable" && view.handle) {
-      view.handle.stop();
-      view.handle = null;
-    }
-    view.panel.update(state, { name: view.name, role: view.role, live: live(view.handle !== null) });
+    if (state.status === "unavailable") view.handle.pause();
+    view.panel.update(state, { name: view.name, role: view.role, live: live(state.status !== "unavailable") });
     onDrawn();
   }
 

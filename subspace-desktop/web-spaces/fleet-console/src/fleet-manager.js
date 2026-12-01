@@ -127,10 +127,11 @@ export function createFleetManager({ entries, createClient, createLive, onChange
     if (!runtime?.client) return;
     runtime.streaming = true;
     // Only this runtime's stream speaks for the view: a replaced one's late answer is ignored.
-    const watching = () => runtimes.get(id) === runtime && watch?.fleet === id;
+    const subscribed = () => watch?.fleet === id && !watch.paused;
+    const watching = () => runtimes.get(id) === runtime && subscribed();
     runtime.live = createLive({
       client: runtime.client,
-      agents: watch?.fleet === id ? [watch.agent] : [],
+      agents: subscribed() ? [watch.agent] : [],
       onEvent: (event) => {
         if (event.type !== "agent-activity") apply(id, event);
         else if (watching()) watch.onEvent(event.data);
@@ -184,8 +185,10 @@ export function createFleetManager({ entries, createClient, createLive, onChange
       // A new address or token: what the view read from the old one must go,
       // before the new stream can answer. Without a token there is nothing to read.
       if (existing && watch?.fleet === entry.id) {
-        if (runtime.client) watch.onReset?.();
-        else endWatch();
+        if (runtime.client) {
+          watch.paused = false;
+          watch.onReset?.();
+        } else endWatch();
       }
       if (wasActive) stream(entry.id);
     }
@@ -256,13 +259,14 @@ export function createFleetManager({ entries, createClient, createLive, onChange
      * for the new stream) and `onEnded` when the fleet loses its token or
      * goes. Returns a client whose reads always use the fleet's current
      * client, so none goes to an old address or with an old token, and
-     * `stop()`, which re-opens the stream without the agent; or null when the
-     * fleet has no client.
+     * `pause()`, which removes the agent from the stream until the source
+     * changes, and `stop()`, which releases the watch; or null when the fleet
+     * has no client.
      */
     watchActivity(id, agent, { onEvent, onOpen, onDown, onRefused, onReset, onEnded }) {
       const runtime = runtimes.get(id);
       if (!runtime?.client) return null;
-      const own = { fleet: id, agent, onEvent, onOpen, onDown, onRefused, onReset, onEnded };
+      const own = { fleet: id, agent, onEvent, onOpen, onDown, onRefused, onReset, onEnded, paused: false };
       if (watch && watch.fleet !== id) runtimes.get(watch.fleet)?.live?.setAgents([]);
       watch = own;
       runtime.live?.setAgents([agent]);
@@ -275,6 +279,11 @@ export function createFleetManager({ entries, createClient, createLive, onChange
         client: {
           activity: async (...args) => current().activity(...args),
           activityItemPage: async (...args) => current().activityItemPage(...args),
+        },
+        pause() {
+          if (watch !== own || own.paused) return;
+          own.paused = true;
+          runtimes.get(id)?.live?.setAgents([]);
         },
         stop() {
           if (watch !== own) return;
@@ -355,7 +364,8 @@ export function createSampleFleetManager({ createSource, createActivity, onChang
       if (!createActivity || !officer) return null;
       const source = createActivity({ agent, role: officer.role, backend: officer.backend, onEvent, onOpen });
       source.start();
-      return { client: source.client, stop: () => source.stop() };
+      const stop = () => source.stop();
+      return { client: source.client, pause: stop, stop };
     },
     update() {},
     stop() {

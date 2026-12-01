@@ -879,7 +879,11 @@ export function createActivityPanel({ doc, onClose, onLoad, onPart, onRetry }) {
     last = { view, officer };
     const key = JSON.stringify([view.status, view.waiting, view.stale, view.refreshing, view.retrying, view.polling, view.error, view.agent, view.agentId, view.turns.length === 0, officer.name, officer.role, officer.live]);
     if (key !== headerKey) {
+      const active = doc.activeElement;
+      const focus = active?.tagName === "H2" ? "h2" : active?.hasAttribute?.("data-activity-close") ? "[data-activity-close]" : null;
+      const restore = focus && header.contains(active);
       header.replaceChildren(mount(headerTree(view, officer), doc));
+      if (restore) header.querySelector(focus)?.focus({ preventScroll: true });
       headerKey = key;
     }
     const shown = view.status === "unavailable" || (view.status === "failed" && !view.turns.length) ? [] : view.turns;
