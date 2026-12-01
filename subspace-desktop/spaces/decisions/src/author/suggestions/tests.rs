@@ -15,6 +15,18 @@ fn list_completion_replaces_only_the_comma_separated_token_at_the_caret() {
     assert!(Kind::Issue.fragment("EX-2, ", 6).is_none());
 }
 
+#[test]
+fn linked_issue_completion_preserves_neighbouring_space_separated_keys() {
+    let text = "EX-11 EX-42 EX-43";
+    let issue = Kind::Issue.fragment(text, "EX-11 EX-4".len()).unwrap();
+    assert_eq!(issue.query, "EX-4");
+    assert_eq!(&text[issue.range], "EX-42");
+    let first = Kind::Issue.fragment(text, "EX-11".len()).unwrap();
+    assert_eq!(&text[first.range], "EX-11");
+    let title = Kind::Issue.fragment("Review the relay", 16).unwrap();
+    assert_eq!(title.query, "Review the relay");
+}
+
 #[gpui_kit::test]
 fn tags_suggest_matches_and_let_the_keyboard_choose_or_dismiss(cx: &mut TestAppContext) {
     let (board, cx) = mount(cx);

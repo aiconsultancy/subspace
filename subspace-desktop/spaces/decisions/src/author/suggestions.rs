@@ -76,7 +76,7 @@ impl Kind {
     fn fragment(self, text: &str, cursor: usize) -> Option<Fragment<'_>> {
         let before = text.get(..cursor)?;
         let after = text.get(cursor..)?;
-        let (start, end) = if self == Self::Supersedes {
+        let (mut start, mut end) = if self == Self::Supersedes {
             (0, text.len())
         } else {
             (
@@ -84,6 +84,34 @@ impl Kind {
                 cursor + after.find(',').unwrap_or(after.len()),
             )
         };
+        if self == Self::Issue {
+            // A title query can contain spaces. A neighbouring issue key is
+            // also a valid delimiter because the draft accepts space-separated IDs.
+            if let Some((index, space)) =
+                before[start..]
+                    .match_indices(char::is_whitespace)
+                    .rfind(|(index, _)| {
+                        before[start..start + index]
+                            .split_whitespace()
+                            .next_back()
+                            .is_some_and(issue_key)
+                    })
+            {
+                start += index + space.len();
+            }
+            if let Some((index, _)) =
+                text[cursor..end]
+                    .match_indices(char::is_whitespace)
+                    .find(|(index, space)| {
+                        text[cursor + index + space.len()..end]
+                            .split_whitespace()
+                            .next()
+                            .is_some_and(issue_key)
+                    })
+            {
+                end = cursor + index;
+            }
+        }
         let typed = &text[start..cursor];
         let query = typed.trim();
         let start = start + typed.len() - typed.trim_start().len();
@@ -92,6 +120,17 @@ impl Kind {
             range: start..end,
         })
     }
+}
+
+fn issue_key(text: &str) -> bool {
+    text.rsplit_once('-').is_some_and(|(project, number)| {
+        !project.is_empty()
+            && project
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            && !number.is_empty()
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 struct Fragment<'a> {
