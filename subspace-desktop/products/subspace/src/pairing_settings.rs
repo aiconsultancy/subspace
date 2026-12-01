@@ -1,21 +1,22 @@
 //! Settings for Subspace sign-in on a Headscale-connected fleet.
 mod invite;
+mod lifecycle;
+mod member_invite;
 mod view;
 
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
-use gpui_kit::{AppContext as _, Context, Entity, PromptLevel, SharedString, Subscription, Window};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Context, Entity, PromptLevel, SharedString, Subscription,
+    Window,
+};
+use lifecycle::{Message, retained_page, update_page};
 use subspace_api_client::issue_writes::{ChoiceSource, IssueSaveError};
 use subspace_api_client::{Client, Error, pairing::Device};
 use subspace_framework::{lucide::IconName, shell::SettingsExtension};
 use uuid::Uuid;
 
 pub(crate) fn registration() -> SettingsExtension {
-    SettingsExtension::new(
-        "headscale",
-        "Headscale",
-        IconName::KeyRound,
-        |window, cx| cx.new(|cx| Page::new(window, cx)).into(),
-    )
+    SettingsExtension::new("headscale", "Headscale", IconName::KeyRound, retained_page)
 }
 
 #[derive(Clone)]
@@ -35,16 +36,19 @@ impl SelectItem for Member {
 }
 
 struct Page {
+    window: AnyWindowHandle,
     people: Entity<SelectState<SearchableVec<Member>>>,
     admin: bool,
+    member_invites: bool,
+    new_member: Option<member_invite::Draft>,
     invite_network: InviteNetwork,
     selected: Option<Uuid>,
     devices: Vec<Device>,
     loading: bool,
     working: bool,
     unavailable: bool,
-    message: Option<String>,
-    _selection: Subscription,
+    message: Option<Message>,
+    selection: Subscription,
 }
 
 enum InviteNetwork {
@@ -54,48 +58,64 @@ enum InviteNetwork {
 }
 
 impl Page {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, message: Option<Message>, cx: &mut Context<Self>) -> Self {
         let people = cx.new(|cx| {
             SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true)
         });
-        let selection =
-            cx.subscribe_in(&people, window, |this: &mut Self, _, event, window, cx| {
-                if let SelectEvent::Confirm(Some(id)) = event
-                    && *id != this.selected
-                {
-                    this.selected = *id;
-                    this.devices.clear();
-                    this.message = None;
-                    this.load_devices(window, cx);
-                }
-            });
+        let selection = Self::subscribe_selection(&people, window, cx);
+        let selected = message.as_ref().and_then(Message::recovery_member);
         let mut page = Self {
+            window: window.window_handle(),
             people,
             admin: false,
+            member_invites: false,
+            new_member: None,
             invite_network: InviteNetwork::Unavailable,
-            selected: None,
+            selected,
             devices: Vec::new(),
             loading: true,
             working: false,
             unavailable: false,
-            message: None,
-            _selection: selection,
+            message,
+            selection,
         };
-        page.load_members(window, cx);
+        page.load_members(cx);
         page
     }
 
-    fn load_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn subscribe_selection(
+        people: &Entity<SelectState<SearchableVec<Member>>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(people, window, |this: &mut Self, _, event, _, cx| {
+            if let SelectEvent::Confirm(Some(id)) = event
+                && *id != this.selected
+            {
+                this.selected = *id;
+                this.devices.clear();
+                this.message = None;
+                this.load_devices(cx);
+            }
+        })
+    }
+
+    fn load_members(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
         self.invite_network = InviteNetwork::Unavailable;
         cx.notify();
-        cx.spawn_in(window, async move |page, cx| {
+        let handle = self.window;
+        cx.spawn(async move |page, cx| {
             let result = cx
                 .background_spawn(async move {
                     let api = Client::new()?;
                     let me = api.me()?;
                     let people = me.is_admin.then(|| member_choices(&api, &me.user_id));
-                    let invite_network = match api.headscale_coordinator() {
+                    let options = api.pairing_invite_options();
+                    let member_invites = options
+                        .as_ref()
+                        .is_ok_and(|opts| opts.member_invite_requests);
+                    let invite_network = match options.map(|opts| opts.headscale_coordinator) {
                         Ok(Some(origin))
                             if crate::enrolment::coordinator().as_ref() == Some(&origin) =>
                         {
@@ -104,46 +124,69 @@ impl Page {
                         Ok(None) => InviteNetwork::Separate,
                         Ok(Some(_)) | Err(_) => InviteNetwork::Unavailable,
                     };
-                    Ok::<_, Error>((people, invite_network))
+                    Ok::<_, Error>((people, invite_network, member_invites))
                 })
                 .await;
-            _ = page.update_in(cx, |this, window, cx| {
+            update_page(&page, handle, cx, |this, window, cx| {
+                this.admin = false;
+                this.member_invites = false;
                 match result {
-                    Ok((Some(Ok(choices)), invite_network)) => {
+                    Ok((Some(Ok(choices)), invite_network, member_invites)) => {
                         this.invite_network = invite_network;
                         this.admin = true;
-                        let selected = this.selected;
-                        this.people.update(cx, |state, cx| {
-                            state.set_items(SearchableVec::new(choices), window, cx);
-                            state.set_selected_value(&selected, window, cx);
+                        this.member_invites = member_invites;
+                        this.set_member_choices(choices, window, cx);
+                    }
+                    Ok((Some(Err(_)), invite_network, _)) => {
+                        this.invite_network = invite_network;
+                        this.message.get_or_insert_with(|| {
+                            Message::Device("Could not load fleet members.".into())
                         });
                     }
-                    Ok((Some(Err(_)), invite_network)) => {
+                    Ok((None, invite_network, _)) => {
                         this.invite_network = invite_network;
-                        this.message = Some("Could not load fleet members.".into());
                     }
-                    Ok((None, invite_network)) => {
-                        this.invite_network = invite_network;
-                        this.admin = false;
-                        this.selected = None;
+                    Err(error) => {
+                        this.message
+                            .get_or_insert_with(|| Message::Device(error_message(error)));
                     }
-                    Err(error) => this.message = Some(error_message(error)),
                 }
-                this.load_devices(window, cx);
+                if !this.admin {
+                    this.selected = None;
+                    this.devices.clear();
+                }
+                this.load_devices(cx);
             });
         })
         .detach();
     }
 
-    fn load_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_member_choices(
+        &mut self,
+        choices: Vec<Member>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = self
+            .selected
+            .filter(|id| choices.iter().any(|choice| choice.id == Some(*id)));
+        let selected = self.selected;
+        self.people.update(cx, |state, cx| {
+            state.set_items(SearchableVec::new(choices), window, cx);
+            state.set_selected_value(&selected, window, cx);
+        });
+    }
+
+    fn load_devices(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
         let selected = self.selected;
         cx.notify();
-        cx.spawn_in(window, async move |page, cx| {
+        let handle = self.window;
+        cx.spawn(async move |page, cx| {
             let result = cx
                 .background_spawn(async move { Client::new()?.paired_devices(selected) })
                 .await;
-            _ = page.update_in(cx, |this, _, cx| {
+            update_page(&page, handle, cx, |this, _, cx| {
                 if this.selected != selected {
                     return;
                 }
@@ -156,7 +199,8 @@ impl Page {
                     Ok(devices) => this.devices = devices,
                     Err(error) => {
                         this.devices.clear();
-                        this.message = Some(error_message(error));
+                        this.message
+                            .get_or_insert_with(|| Message::Device(error_message(error)));
                     }
                 }
                 cx.notify();
@@ -202,14 +246,14 @@ impl Page {
             } else {
                 None
             };
-            _ = page.update_in(cx, |this, window, cx| {
+            _ = page.update_in(cx, |this, _, cx| {
                 this.working = false;
                 if let Some(result) = outcome {
-                    this.message = Some(match result {
+                    this.message = Some(Message::Device(match result {
                         Ok(()) => "Subspace sign-in revoked.".into(),
                         Err(error) => error_message(error),
-                    });
-                    this.load_devices(window, cx);
+                    }));
+                    this.load_devices(cx);
                 } else {
                     cx.notify();
                 }

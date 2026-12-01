@@ -170,6 +170,25 @@ describe.skipIf(!testDatabase)("devices, invites, IRC and linked accounts", () =
     ).rows;
 
   describe("administrator invites", () => {
+    test("a retried request creates one member and exposes only the first invite", async () => {
+      const body = { requestId: crypto.randomUUID(), displayName: "Example Retry" };
+      const [first, repeated] = (await Promise.all([invite(body), invite(body)])).sort(
+        (left, right) => left.status - right.status,
+      );
+      expect(first.status).toBe(201);
+      expect(repeated.status).toBe(409);
+      expect(repeated.body).toMatchObject({
+        type: problemTypes.memberInviteExists,
+        memberId: first.body.memberId,
+      });
+      expect(repeated.body).not.toHaveProperty("invite");
+      const users = await database.client.query(
+        "SELECT id FROM users WHERE organisation_id = (SELECT organisation_id FROM users WHERE id = $1) AND display_name = $2",
+        [owner.id, body.displayName],
+      );
+      expect(users.rows).toEqual([{ id: first.body.memberId }]);
+    });
+
     test("a paired administrator can invite an existing WorkOS member once WorkOS sign-in is off", async () => {
       const org = "org_pairing_cutover";
       const [{ id: organisationId }] = (
@@ -352,7 +371,13 @@ describe.skipIf(!testDatabase)("devices, invites, IRC and linked accounts", () =
 
     test("only an administrator invites, for an active person of the organisation", async () => {
       const person = await invitedPerson("Bryn Askew");
-      const refused = await invite({ displayName: "Nobody" }, person.key);
+      const options = await call(person.key, "/api/v1/me/pairing");
+      expect(options.status).toBe(200);
+      expect(options.body).not.toHaveProperty("memberInviteRequests");
+      const refused = await invite(
+        { displayName: "Nobody", requestId: crypto.randomUUID() },
+        person.key,
+      );
       expect(refused.status).toBe(403);
       expect((await invite({ memberId: person.id }, person.key)).status).toBe(403);
       expect((await invite({ memberId: crypto.randomUUID() })).status).toBe(404);

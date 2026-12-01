@@ -3,11 +3,16 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::json;
 use subspace_framework::core::Secret;
+use ureq::{
+    Body,
+    http::{Response, StatusCode},
+};
 use uuid::Uuid;
 
 use crate::{Backend, Client, Error, transport};
 
 const INVITE_CODE_LENGTH: usize = 64;
+const MEMBER_INVITE_EXISTS: &str = "urn:subspace:problem:member-invite-exists";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,8 +38,22 @@ pub enum HeadscaleState {
 #[serde(rename_all = "camelCase")]
 pub struct Invite {
     invite: Secret,
+    member_id: Option<Uuid>,
     expires_at: DateTime<Utc>,
     network: Option<NetworkInvite>,
+}
+
+pub enum MemberInvite {
+    Issued { invite: Invite, member_id: Uuid },
+    AlreadyCreated(Uuid),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MemberInviteConflict {
+    #[serde(rename = "type")]
+    kind: String,
+    member_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -69,11 +88,13 @@ impl Invite {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PairingCapabilities {
+pub struct InviteOptions {
     #[serde(default)]
-    headscale_coordinator: Option<String>,
+    pub headscale_coordinator: Option<String>,
+    #[serde(default)]
+    pub member_invite_requests: bool,
 }
 
 #[derive(Deserialize)]
@@ -83,13 +104,12 @@ struct DeviceList {
 
 // qual:allow(coupling, oi) reason: "Pairing routes share account validation, authenticated transport and typed responses."
 impl Client {
-    pub fn headscale_coordinator(&self) -> Result<Option<String>, Error> {
+    pub fn pairing_invite_options(&self) -> Result<InviteOptions, Error> {
         self.pairing_available()?;
-        match self.get::<PairingCapabilities>(&["me", "pairing"], &[]) {
-            Ok(capabilities) => Ok(capabilities.headscale_coordinator),
+        match self.get(&["me", "pairing"], &[]) {
             // Older pairing APIs issue sign-in invites without enrolling a device in Headscale.
-            Err(Error::NotFound) => Ok(None),
-            Err(error) => Err(error),
+            Err(Error::NotFound) => Ok(InviteOptions::default()),
+            result => result,
         }
     }
 
@@ -116,22 +136,74 @@ impl Client {
         self.request_device_invite(member, Some(coordinator))
     }
 
+    /// An administrator creates a member and issues their first device invite.
+    pub fn issue_member_invite(
+        &self,
+        request: Uuid,
+        display_name: &str,
+        email: Option<&str>,
+        coordinator: Option<&str>,
+    ) -> Result<MemberInvite, Error> {
+        let response = self.post_invite(
+            &["pairing", "invites"],
+            json!({ "requestId": request, "displayName": display_name, "email": email }),
+            coordinator,
+        )?;
+        if response.status() == StatusCode::CONFLICT {
+            let problem: MemberInviteConflict = self.read(response)?;
+            return match problem.member_id {
+                Some(id) if problem.kind == MEMBER_INVITE_EXISTS => {
+                    Ok(MemberInvite::AlreadyCreated(id))
+                }
+                _ => Err(Error::UnexpectedStatus(StatusCode::CONFLICT.as_u16())),
+            };
+        }
+        let invite = self.read_invite(response, coordinator)?;
+        let member_id = invite.member_id.ok_or(Error::InvalidResponse)?;
+        Ok(MemberInvite::Issued { invite, member_id })
+    }
+
     fn request_device_invite(
         &self,
         member: Option<Uuid>,
         coordinator: Option<&str>,
     ) -> Result<Invite, Error> {
-        self.pairing_available()?;
-        let (path, mut body) = match member {
+        let (path, body) = match member {
             Some(id) => (&["pairing", "invites"][..], json!({ "memberId": id })),
             None => (&["me", "pairing", "invites"][..], json!({})),
         };
+        self.request_invite(path, body, coordinator)
+    }
+
+    fn request_invite(
+        &self,
+        path: &[&str],
+        body: serde_json::Value,
+        coordinator: Option<&str>,
+    ) -> Result<Invite, Error> {
+        let response = self.post_invite(path, body, coordinator)?;
+        self.read_invite(response, coordinator)
+    }
+
+    fn post_invite(
+        &self,
+        path: &[&str],
+        mut body: serde_json::Value,
+        coordinator: Option<&str>,
+    ) -> Result<Response<Body>, Error> {
+        self.pairing_available()?;
         if let Some(coordinator) = coordinator {
             body["headscaleCoordinator"] = json!(coordinator);
         }
         let url = self.endpoint(path, &[])?;
-        let response = transport::post_json(self, &url, &body, transport::READ_TIMEOUT)
-            .map_err(|_| Error::Network)?;
+        transport::post_json(self, &url, &body, transport::READ_TIMEOUT).map_err(|_| Error::Network)
+    }
+
+    fn read_invite(
+        &self,
+        response: Response<Body>,
+        coordinator: Option<&str>,
+    ) -> Result<Invite, Error> {
         let invite: Invite = self.read(transport::check_response(response)?)?;
         let valid = invite
             .invite

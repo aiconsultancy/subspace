@@ -24,6 +24,12 @@ impl Render for Page {
                 &tokens,
                 "Device changes take effect immediately.",
             ))
+            .children(self.member_invites.then(|| self.new_member_section(cx)))
+            .children(
+                self.message
+                    .as_ref()
+                    .map(|message| fields::note(&tokens, self.message_text(message))),
+            )
             .children(
                 self.admin
                     .then(|| anchored::select(&self.people).disabled(busy)),
@@ -47,15 +53,24 @@ impl Render for Page {
             .children(
                 (!self.unavailable && !self.loading).then(|| self.invite_section(&tokens, cx)),
             )
-            .children(
-                self.message
-                    .as_ref()
-                    .map(|message| fields::note(&tokens, message.clone())),
-            )
     }
 }
 
 impl Page {
+    fn message_text(&self, message: &super::Message) -> String {
+        let text = message.text();
+        if self.admin
+            && !self.loading
+            && message
+                .recovery_member()
+                .is_some_and(|id| self.selected == Some(id))
+        {
+            format!("{text} Create a recovery invite for the selected member.")
+        } else {
+            text.to_owned()
+        }
+    }
+
     fn invite_section(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let available = !self.working && !self.loading;
         let managed = matches!(self.invite_network, InviteNetwork::Managed(_));
@@ -71,12 +86,12 @@ impl Page {
             },
         )
         .disabled(!available || unavailable)
-        .on_click(cx.listener(|this, _, window, cx| this.create_invite(window, cx)));
+        .on_click(cx.listener(|this, _, _, cx| this.create_invite(cx)));
         let refresh = action_button("refresh-devices", Intent::Quiet, None, "Refresh devices")
             .disabled(!available)
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(|this, _, _, cx| {
                 this.message = None;
-                this.load_members(window, cx);
+                this.load_members(cx);
             }));
         v_flex().gap_2()
             .child(fields::note(tokens, if unavailable {

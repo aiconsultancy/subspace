@@ -97,3 +97,13 @@ own processes, cache service data, add search records, request notifications,
 publish contracts, or expose tools. Service selection follows the existing
 initiative catalogue. See the
 [connection profile guide](../../subspace/connection-file.md).
+
+The [new member invite form](evidence/headscale-new-member-invite.png) shows
+the administrator action before a display name is entered. It appears above
+the device list so the action stays visible on a fleet with many devices.
+During the same sign-in, reopening Settings after an invite finishes shows
+the save result and loads the updated member list. If the main window is
+reopened while the invite is still in progress, completion refreshes the
+member list in the reopened window.
+If the file could not be saved or a retry finds that the request already
+committed, Settings selects the member created by that request for recovery.
