@@ -84,6 +84,14 @@ is next shown. The view, maker and project choices stay.
 
 ## Linked issues
 
+Decision prose links document identifiers and their revisions, issue
+identifiers from the current tracker scope, decision identifiers, and qualified
+pull request references such as `[PR:example-org/tools#7]`. Documents and
+issues open in Issues, and decision links open the referenced decision.
+Canonical pull request links open in PRs when available, with GitHub in the
+browser as the fallback. GitHub links to specific tabs or comments retain
+their destination. Markdown links and code keep their original text.
+
 A decision's linked issues open in the Space that answers the `issues`
 contract, as Channels and web Spaces open them. The Space declares
 `requests issues@1/current-scope`, asks for the scope, builds

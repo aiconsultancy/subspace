@@ -109,6 +109,11 @@ the left. **Revision history** is the clock button on the right, beside
 the actions available for the open decision. Right-click the decision
 number under its title and choose **Copy decision number** to copy it.
 
+Select a reference in the decision text to open it. Document and issue
+references open in **Issues**, and decision references open in **Decisions**.
+A reference such as `[PR:example-org/tools#7]` opens in **PRs** when that
+Space is available, or on GitHub in your browser.
+
 Beside the page, the inspector shows the decision's facts: status, decided
 on, made by, recorded by, when and by whom it was accepted or rejected, the
 project, tags and revision, then its supersession and linked issues.

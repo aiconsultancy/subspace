@@ -16,7 +16,7 @@ use subspace_framework::lucide::IconName;
 
 use crate::Decisions;
 use crate::open_issue;
-use crate::page::{Page, PageState};
+use crate::page::{Page, PageState, references};
 use crate::peek::{self, Evidence, Issue, Peek, Related, Relations};
 use crate::words;
 
@@ -306,7 +306,7 @@ pub(crate) fn evidence(
                 url,
                 tokens,
             ),
-            None => SharedString::from(reference.to_owned()).into_any_element(),
+            None => references::evidence_reference(reference, scope, cx),
         };
         fact_line("Reference", reference, value, cx)
     });

@@ -1,0 +1,167 @@
+//! Link the references in a decision's Markdown prose, preserving explicit links and code.
+
+use std::ops::Range;
+
+use gpui_kit::{AnyElement, Context, IntoElement, SharedString};
+use markdown::{ParseOptions, mdast::Node};
+use subspace_api_client::documents;
+use subspace_framework::contracts::{
+    decisions, github::recognition::PullRequestLink, issues::recognition::ReferenceRecognizer,
+};
+use subspace_framework::dashboard::{rich, row_menu::MenuChat};
+
+use crate::{Decisions, open_issue};
+
+pub(crate) const ISSUE_SCHEME: &str = "subspace-issue:";
+const PR_MARKER: &str = "[PR:";
+
+pub(crate) fn evidence_reference(
+    reference: &str,
+    scope: &str,
+    cx: &mut Context<Decisions>,
+) -> AnyElement {
+    let issues = open_issue::prose_issues(cx);
+    let source = rich::prepare_markdown(reference);
+    let markdown = link_markdown(documents::link_markdown(&source), &issues);
+    if markdown == source {
+        return SharedString::from(reference.to_owned()).into_any_element();
+    }
+    rich::rich_text_prepared(
+        format!("decisions-{scope}-evidence-reference"),
+        markdown,
+        open_issue::prose_action(cx),
+    )
+    .chat(MenuChat::Off)
+    .into_any_element()
+}
+
+pub(crate) fn link_markdown(mut source: String, issues: &ReferenceRecognizer) -> String {
+    // Keep underscores in PR repository names together during recognition.
+    // Only the link ranges are replaced, so prose keeps its original emphasis.
+    let mut options = ParseOptions::gfm();
+    options.constructs.attention = false;
+    let Ok(tree) = markdown::to_mdast(&source, &options) else {
+        return source;
+    };
+    let mut edits = Vec::new();
+    let mut nodes = vec![&tree];
+    while let Some(node) = nodes.pop() {
+        match node {
+            Node::Link(_) | Node::LinkReference(_) => {}
+            Node::Text(text) => {
+                if let Some(position) = &text.position {
+                    let start = position.start.offset;
+                    if let Some(prose) = source.get(start..position.end.offset) {
+                        edits.extend(prose_links(prose, start, issues));
+                    }
+                }
+            }
+            _ => nodes.extend(node.children().into_iter().flatten().rev()),
+        }
+    }
+    for (range, replacement) in edits.into_iter().rev() {
+        source.replace_range(range, &replacement);
+    }
+    source
+}
+
+fn prose_links(
+    text: &str,
+    start: usize,
+    issues: &ReferenceRecognizer,
+) -> Vec<(Range<usize>, String)> {
+    let mut links = Vec::new();
+    let mut end = 0;
+    for (at, _) in text.match_indices(PR_MARKER) {
+        if text[..at].ends_with(['\\', '[']) {
+            continue;
+        }
+        let key = at + PR_MARKER.len();
+        let Some((key, _)) = text[key..].split_once(']') else {
+            break;
+        };
+        let Some(pr) = PullRequestLink::from_key(key) else {
+            continue;
+        };
+        links.extend(tracker_links(&text[end..at], start + end, issues));
+        end = at + PR_MARKER.len() + key.len() + 1;
+        links.push((
+            start + at..start + end,
+            format!("[{}]({})", rich::escape_markdown(key), pr.url()),
+        ));
+    }
+    links.extend(tracker_links(&text[end..], start + end, issues));
+    links
+}
+
+fn tracker_links(
+    text: &str,
+    start: usize,
+    issues: &ReferenceRecognizer,
+) -> Vec<(Range<usize>, String)> {
+    let mut links = Vec::new();
+    let separator = |c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_');
+    let mut at = start;
+    for part in text.split_inclusive(separator) {
+        let label = part.trim_end_matches(separator);
+        if let Some(url) = decisions::link(label) {
+            links.push((at..at + label.len(), format!("[{label}]({url})")));
+        }
+        at += part.len();
+    }
+    links.extend(issues.find(text).into_iter().map(|issue| {
+        let label = issue.identifier();
+        let range = issue.range();
+        (
+            start + range.start..start + range.end,
+            format!("[{label}]({ISSUE_SCHEME}{label})"),
+        )
+    }));
+    links.sort_by_key(|(range, _)| range.start);
+    links
+}
+
+#[cfg(test)]
+mod tests {
+    use subspace_framework::contracts::issues::recognition::ReferenceRecognizer;
+
+    use super::link_markdown;
+
+    #[test]
+    fn links_decision_issue_and_pr_references_in_markdown_prose() {
+        let input = "Équipe: **TST-12**, D-00003-TST and [PR:example-org/tool_repo#7].";
+        assert_eq!(
+            link_markdown(input.into(), &ReferenceRecognizer::default()),
+            r"Équipe: **[TST-12](subspace-issue:TST-12)**, [D-00003-TST](subspace-decision:D-00003-TST) and [example\-org\/tool\_repo\#7](https://github.com/example-org/tool_repo/pull/7)."
+        );
+    }
+
+    #[test]
+    fn underscores_in_repository_names_do_not_split_pull_request_references() {
+        let input = "See **[PR:example-org/_tools_#7]**.";
+        assert_eq!(
+            link_markdown(input.into(), &ReferenceRecognizer::default()),
+            r"See **[example\-org\/\_tools\_\#7](https://github.com/example-org/_tools_/pull/7)**."
+        );
+    }
+
+    #[test]
+    fn skips_code_existing_links_and_unknown_issues() {
+        let input = r"See OPS-12, [TST-12](https://example.com/other), [PR:invalid#8], \[PR:example-org/tools#7], and `D-00003-TST [PR:example-org/tools#7] TST-12`.
+
+    TST-12 D-00003-TST [PR:example-org/tools#7]";
+        assert_eq!(
+            link_markdown(input.into(), &ReferenceRecognizer::default()),
+            input
+        );
+    }
+
+    #[test]
+    fn leaves_document_links_and_targets_intact() {
+        let input = "[TST-DOC-3 revision 2](subspace-document:TST-DOC-3/2), [review](https://github.com/example-org/tools/pull/8#discussion_r9).";
+        assert_eq!(
+            link_markdown(input.into(), &ReferenceRecognizer::default()),
+            input
+        );
+    }
+}

@@ -10536,6 +10536,7 @@ version = "0.13.0"
 dependencies = [
  "chrono",
  "gpui-kit",
+ "markdown",
  "serde_json",
  "subspace-api-client",
  "subspace-framework",
