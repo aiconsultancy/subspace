@@ -36,12 +36,28 @@ pub(crate) fn evidence_reference(
 }
 
 pub(crate) fn link_markdown(mut source: String, issues: &ReferenceRecognizer) -> String {
-    // Keep underscores in PR repository names together during recognition.
-    // Only the link ranges are replaced, so prose keeps its original emphasis.
-    let mut options = ParseOptions::gfm();
-    options.constructs.attention = false;
-    let Ok(tree) = markdown::to_mdast(&source, &options) else {
-        return source;
+    if source.contains(PR_MARKER) {
+        // PR keys are literal: Markdown emphasis and GFM autolinks can split
+        // a repository name across nodes. Keep the usual parsing for tracker
+        // references, including those inside Markdown emphasis.
+        let mut pr_options = ParseOptions::gfm();
+        pr_options.constructs.attention = false;
+        pr_options.constructs.gfm_autolink_literal = false;
+        link_prose(&mut source, &pr_options, pr_links);
+    }
+    link_prose(&mut source, &ParseOptions::gfm(), |text, start, links| {
+        tracker_links(text, start, issues, links);
+    });
+    source
+}
+
+fn link_prose(
+    source: &mut String,
+    options: &ParseOptions,
+    scan: impl Fn(&str, usize, &mut Vec<(Range<usize>, String)>),
+) {
+    let Ok(tree) = markdown::to_mdast(source, options) else {
+        return;
     };
     let mut edits = Vec::new();
     let mut nodes = vec![&tree];
@@ -52,26 +68,20 @@ pub(crate) fn link_markdown(mut source: String, issues: &ReferenceRecognizer) ->
                 if let Some(position) = &text.position {
                     let start = position.start.offset;
                     if let Some(prose) = source.get(start..position.end.offset) {
-                        edits.extend(prose_links(prose, start, issues));
+                        scan(prose, start, &mut edits);
                     }
                 }
             }
             _ => nodes.extend(node.children().into_iter().flatten().rev()),
         }
     }
+    edits.sort_by_key(|(range, _)| range.start);
     for (range, replacement) in edits.into_iter().rev() {
         source.replace_range(range, &replacement);
     }
-    source
 }
 
-fn prose_links(
-    text: &str,
-    start: usize,
-    issues: &ReferenceRecognizer,
-) -> Vec<(Range<usize>, String)> {
-    let mut links = Vec::new();
-    let mut end = 0;
+fn pr_links(text: &str, start: usize, links: &mut Vec<(Range<usize>, String)>) {
     for (at, _) in text.match_indices(PR_MARKER) {
         if text[..at].ends_with(['\\', '[']) {
             continue;
@@ -83,23 +93,20 @@ fn prose_links(
         let Some(pr) = PullRequestLink::from_key(key) else {
             continue;
         };
-        links.extend(tracker_links(&text[end..at], start + end, issues));
-        end = at + PR_MARKER.len() + key.len() + 1;
+        let end = at + PR_MARKER.len() + key.len() + 1;
         links.push((
             start + at..start + end,
             format!("[{}]({})", rich::escape_markdown(key), pr.url()),
         ));
     }
-    links.extend(tracker_links(&text[end..], start + end, issues));
-    links
 }
 
 fn tracker_links(
     text: &str,
     start: usize,
     issues: &ReferenceRecognizer,
-) -> Vec<(Range<usize>, String)> {
-    let mut links = Vec::new();
+    links: &mut Vec<(Range<usize>, String)>,
+) {
     let separator = |c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_');
     let mut at = start;
     for part in text.split_inclusive(separator) {
@@ -117,8 +124,6 @@ fn tracker_links(
             format!("[{label}]({ISSUE_SCHEME}{label})"),
         )
     }));
-    links.sort_by_key(|(range, _)| range.start);
-    links
 }
 
 #[cfg(test)]
@@ -138,10 +143,19 @@ mod tests {
 
     #[test]
     fn underscores_in_repository_names_do_not_split_pull_request_references() {
-        let input = "See **[PR:example-org/_tools_#7]**.";
+        let input = "See **[PR:example-org/_tools_#7]** and [PR:example-org/_www.example.com#8].";
         assert_eq!(
             link_markdown(input.into(), &ReferenceRecognizer::default()),
-            r"See **[example\-org\/\_tools\_\#7](https://github.com/example-org/_tools_/pull/7)**."
+            r"See **[example\-org\/\_tools\_\#7](https://github.com/example-org/_tools_/pull/7)** and [example\-org\/\_www\.example\.com\#8](https://github.com/example-org/_www.example.com/pull/8)."
+        );
+    }
+
+    #[test]
+    fn formatted_tracker_references_keep_their_markdown_delimiters() {
+        let input = "See _TST-12_ and __D-00003-TST__ with [PR:example-org/TST-12#7].";
+        assert_eq!(
+            link_markdown(input.into(), &ReferenceRecognizer::default()),
+            r"See _[TST-12](subspace-issue:TST-12)_ and __[D-00003-TST](subspace-decision:D-00003-TST)__ with [example\-org\/TST\-12\#7](https://github.com/example-org/TST-12/pull/7)."
         );
     }
 
