@@ -29,6 +29,10 @@ impl Read {
         action: "download the selected package",
         missing: "The package download was not found or is not accessible to this account.",
     };
+    pub(super) const TREE: Self = Self {
+        action: "read the pinned repository tree metadata",
+        missing: "The pinned repository tree was not found or is not accessible to this account.",
+    };
 }
 
 pub(super) fn rejected(code: u16, read: Read) -> Error {

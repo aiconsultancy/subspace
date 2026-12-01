@@ -76,7 +76,7 @@ impl SubspaceApp {
             && !window.has_active_sheet(cx)
             && self.settings.is_none()
             && !self.jig_open.get()
-            && self.jig.read(cx).can_close()
+            && self.jig_can_close(cx)
             && self
                 .dashboard()
                 .is_none_or(|board| board.modal(cx) != Some(Modal::Dialog))

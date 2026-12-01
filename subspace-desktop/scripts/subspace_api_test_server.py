@@ -46,6 +46,15 @@ ADA = person('Ada Fixture')
 IRC_ACCOUNT = 'ada'
 GRACE = person('Grace Fixture')
 AGENT = dict(person('Orbit Fixture'), kind='agent')
+EXAMPLE_ISSUE_DOCUMENT = dict(
+    id=uid('first-run-guide'), reference='SUB-DOC-1', title='First run guide',
+    type='spec', revision=1, archived=False,
+)
+EXAMPLE_DOCUMENT_TYPE = dict(id=uid('runbook-type'), name='Runbook', isActive=True)
+EXAMPLE_PROJECT_DOCUMENT = dict(
+    id=uid('release-checklist'), title='Release checklist', version=1, revisionNumber=1,
+    archivedAt=None, documentType=EXAMPLE_DOCUMENT_TYPE,
+)
 
 
 def fixture_png():
@@ -1040,6 +1049,7 @@ class Fixture(IssueWrites):
             self.add_media(self.issues[0], f'Fixture sketch {number + 1}.png', 'image/png', fixture_png(), True)
         self.add_media(self.issues[0], 'Fixture notes.txt', 'text/plain', b'Fixture notes\n', False)
         self.add_media(self.issues[0], 'Fixture plan.md', 'text/markdown', FIXTURE_PLAN, False)
+        self.add_media(self.issues[0], 'Workspace diagram.png', 'image/png', fixture_png(), False)
         root = comment(self.issues[0]['id'], 'Ready for the fixture review.', None, now)
         media = list(self.media.values())
         root['body'] += f'\n\n![Review sketch](nett-media:{media[1]["id"]})\n\n[Notes](nett-media:{media[3]["id"]})'
@@ -1115,6 +1125,8 @@ class Fixture(IssueWrites):
         if body is None:
             image = next((m for m in self.media.values() if m['issueId'] == row['id'] and m['kind'] == 'image' and not m['deleted']), None)
             body = '## Fixture workspace\n\nRead issues and post text comments.\n'
+            if row['identifier'] == 'SUB-1':
+                body += '\nSee SUB-DOC-1 revision 1 for the setup checklist.\n'
             if image:
                 body += f'\n![Workspace sketch](nett-media:{image["id"]})\n'
         return body
@@ -1158,7 +1170,7 @@ class Fixture(IssueWrites):
         record = dict(id=media_id, issueId=row['id'], fileName=name, contentType=mime,
                       sizeBytes=len(data), url=f'/api/v1/issues/{route}/{media_id}',
                       sha256=hashlib.sha256(data).hexdigest(), createdAt=instant(), uploadedBy=ADA,
-                      bytes=data, kind=kind, deleted=False)
+                      bytes=data, kind=kind, deleted=False, removed=False)
         self.media[media_id] = record
         return image_metadata(record) if image else descriptor(record)
 
@@ -1475,7 +1487,7 @@ def write_hint(fixture, method, path, status, value):
     path = unquote(path)
     if method == 'POST' and path == '/api/v1/issues':
         return [(value, 'issue.created', None)]
-    match = re.fullmatch(r'/api/v1/issues/(media|attachments)/([^/]+)(/delete)?', path)
+    match = re.fullmatch(r'/api/v1/issues/(media|attachments)/([^/]+)(/delete|/remove)?', path)
     if match:
         record = fixture.media.get(match[2])
         return [(fixture.find_issue(record['issueId']), 'attachment.removed', None)] if record and value else []
@@ -1714,6 +1726,30 @@ class Handler(BaseHTTPRequestHandler):
             ] + ([self.server.fleet_initiative] if fixture.fleet else []))
         if method == 'GET' and path == '/api/v1/projects':
             return 200, page(fixture.projects, query, 'projects')
+        if method == 'GET' and path == '/api/v1/project-document-types':
+            return 200, dict(
+                page([dict(EXAMPLE_DOCUMENT_TYPE, version=1)], query, path), canManage=True,
+            )
+        match = re.fullmatch(r'/api/v1/projects/([^/]+)/documents(?:/([^/]+))?', path)
+        if method == 'GET' and match:
+            project_row = next((p for p in fixture.projects if match[1] in (p['key'], p['id'])), None)
+            if project_row is None:
+                raise Problem(404, 'Project not found.')
+            if match[2] == EXAMPLE_PROJECT_DOCUMENT['id']:
+                return 200, dict(EXAMPLE_PROJECT_DOCUMENT, content='# Release checks\n\nRun the fixture tests.')
+            if match[2] == 'recent':
+                return 200, dict(items=[dict(EXAMPLE_PROJECT_DOCUMENT, lastEditedAt=project_row['createdAt'])]
+                                 if project_row['key'] == 'SUB' else [])
+            if match[2] == 'candidates':
+                rows = [dict(EXAMPLE_PROJECT_DOCUMENT, alreadyReferenced=True)]
+            elif match[2] is None:
+                rows = [EXAMPLE_PROJECT_DOCUMENT]
+            else:
+                raise Problem(404, 'Document not found.')
+            return 200, dict(
+                page(rows, query, path), version=project_row['version'],
+                canChangeReferences=True, canCreate=True,
+            )
         match = re.fullmatch(r'/api/v1/projects/([^/]+)/updates', path)
         if method == 'GET' and match:
             project_row = next((p for p in fixture.projects if match[1] in (p['key'], p['id'])), None)
@@ -1747,11 +1783,18 @@ class Handler(BaseHTTPRequestHandler):
             if 'milestoneId' in query:
                 rows = [r for r in rows if r['id'] == query['milestoneId'][0]]
             return 200, page(rows, query, path, maximum=50)
+        if method == 'GET' and path in ('/api/v1/documents/SUB-DOC-1',
+                                        '/api/v1/documents/SUB-DOC-1/revisions/1'):
+            return 200, dict(
+                title=EXAMPLE_ISSUE_DOCUMENT['title'], revision=1,
+                content='## First run\n\nUse the sample workspace to verify the initial setup.\n\n'
+                        '1. Open the project.\n2. Check that its example issues are visible.',
+            )
         if method == 'GET' and path == '/api/v1/issues':
             return 200, page(filtered(fixture, query), query, 'issues')
         if method == 'GET' and path == '/api/v1/issues/groups':
             return 200, groups(fixture, query)
-        match = re.fullmatch(r'/api/v1/issues/(media|attachments)/([^/]+)(/delete)?', path)
+        match = re.fullmatch(r'/api/v1/issues/(media|attachments)/([^/]+)(/delete|/remove)?', path)
         if match:
             return self.media_route(method, match)
         match = re.fullmatch(r'/api/v1/issues/([^/]+)(/.*)?', path)
@@ -1833,6 +1876,26 @@ class Handler(BaseHTTPRequestHandler):
                 rows = [pr for pr in rows if pr['referenceActive']]
             rows = sorted(rows, key=lambda pr: (pr['githubUpdatedAt'], pr['id']), reverse=True)
             return 200, page(rows, dict({'limit': ['20']}, **query), row['id'] + suffix, maximum=100)
+        if method == 'GET' and suffix == '/documents':
+            rows = [EXAMPLE_ISSUE_DOCUMENT] if row['identifier'] == 'SUB-1' else []
+            return 200, page(rows, query, row['id'] + suffix)
+        if method == 'GET' and suffix == '/attachments/removed':
+            items = [descriptor(m) for m in fixture.media.values()
+                     if m['issueId'] == row['id'] and m['kind'] == 'file' and m['removed']]
+            return 200, page(items, query, row['id'] + suffix, maximum=100)
+        restore = re.fullmatch(r'/attachments/([^/]+)/restore', suffix)
+        if method == 'POST' and restore:
+            record = fixture.media.get(restore[1])
+            if not record or record['issueId'] != row['id'] or record['kind'] != 'file':
+                raise Problem(404, 'Media not found.')
+            if record['deleted'] and not record['removed']:
+                raise Problem(404, 'Media not found.')
+            if row['archivedAt'] and record['deleted']:
+                raise Problem(409, 'The issue is archived.')
+            changed = record['removed']
+            record['deleted'] = False
+            record['removed'] = False
+            return 200, changed
         if suffix in ('/images', '/attachments'):
             image = suffix == '/images'
             if method == 'POST':
@@ -1840,7 +1903,7 @@ class Handler(BaseHTTPRequestHandler):
                 return 201, fixture.add_media(row, name, mime, data, image)
             if method == 'GET':
                 rows = [m for m in fixture.media.values() if m['issueId'] == row['id'] and not m['deleted']
-                        and (not image or m['kind'] == 'image')]
+                        and m['kind'] == ('image' if image else 'file')]
                 items = [image_metadata(m) if image else
                          dict(descriptor(m), removal=fixture.attachment_removal(row, m)) for m in rows]
                 return 200, page(items, query, row['id'] + suffix, maximum=100)
@@ -1909,13 +1972,16 @@ class Handler(BaseHTTPRequestHandler):
         record = fixture.media.get(match[2])
         if record is None:
             raise Problem(404, 'Media not found.')
-        if (method == 'POST' and match[1] == 'media' and match[3] == '/delete') or (method == 'DELETE' and match[1] == 'attachments'):
+        recoverable = method == 'POST' and match[1] == 'attachments' and match[3] == '/remove'
+        if recoverable or (method == 'POST' and match[1] == 'media' and match[3] == '/delete') or (method == 'DELETE' and match[1] == 'attachments'):
             row = fixture.find_issue(record['issueId'])
             if row['archivedAt']:
                 raise Problem(409, 'The issue is archived.')
-            if method == 'DELETE' and not record['deleted'] and fixture.attachment_removal(row, record) == 'linked':
+            if (recoverable or method == 'DELETE') and not record['deleted'] and fixture.attachment_removal(row, record) == 'linked':
                 raise Problem(409, 'The file is referenced by an issue, comment or document.')
-            changed = not record['deleted']
+            changed = not record['deleted'] or (record['removed'] and not recoverable)
+            if changed:
+                record['removed'] = recoverable
             record['deleted'] = True
             return 200, changed
         if method != 'GET' or record['deleted'] or (match[1] == 'media' and record['kind'] != 'image'):

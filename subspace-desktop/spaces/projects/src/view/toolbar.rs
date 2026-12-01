@@ -23,6 +23,7 @@ pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> workspa
         let label = match detail.from {
             Tab::Overview => "Back to overview",
             Tab::Milestones => "Back to milestones",
+            Tab::Documents => "Back to documents",
         };
         bar = bar.leading(
             icon_button("milestone-back", Intent::Quiet, IconName::ArrowLeft, label)
@@ -32,13 +33,14 @@ pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> workspa
     bar.leading(div().min_w_0().max_w_full().child(leading))
 }
 
-/// The initiative and the open project's two views, in that order.
+/// The initiative and the open project's views, in that order.
 fn leading_units(this: &Projects, cx: &mut Context<Projects>) -> Vec<OverflowUnit> {
     let owner = cx.entity().downgrade();
     let initiative = initiative_unit(this, owner.clone(), cx);
     let overview = page_unit(this, Tab::Overview, owner.clone());
-    let milestones = page_unit(this, Tab::Milestones, owner);
-    [initiative, overview, milestones]
+    let milestones = page_unit(this, Tab::Milestones, owner.clone());
+    let documents = page_unit(this, Tab::Documents, owner);
+    [initiative, overview, milestones, documents]
         .into_iter()
         .flatten()
         .collect()
@@ -70,10 +72,11 @@ fn initiative_unit(this: &Projects, owner: WeakEntity<Projects>, cx: &App) -> Op
 /// Overview and Milestones, with the current view selected.
 fn page_unit(this: &Projects, tab: Tab, owner: WeakEntity<Projects>) -> Option<OverflowUnit> {
     this.selected.as_ref()?;
-    let blocked = this.editor.is_some();
+    let blocked = this.editing_held();
     let label = match tab {
         Tab::Overview => "Overview",
         Tab::Milestones => "Milestones",
+        Tab::Documents => "Documents",
     };
     let open = tab == this.tab;
     let show = move |owner: &WeakEntity<Projects>, cx: &mut App| {
@@ -103,9 +106,18 @@ fn page_unit(this: &Projects, tab: Tab, owner: WeakEntity<Projects>) -> Option<O
 
 /// Shows the open project's overview or its milestones, leaving a
 /// milestone's page.
-fn show_page(this: &mut Projects, tab: Tab, cx: &mut Context<Projects>) {
+pub(super) fn show_page(this: &mut Projects, tab: Tab, cx: &mut Context<Projects>) {
+    if this.editing_held() || (this.tab == tab && this.milestone_pages.detail.is_none()) {
+        return;
+    }
     this.milestone_pages.detail = None;
     this.milestone_pages.preview = None;
     this.tab = tab;
+    if tab == Tab::Documents {
+        this.show_documents(cx);
+    } else {
+        this.documents = Default::default();
+        this.read_recent_documents(cx);
+    }
     cx.notify();
 }

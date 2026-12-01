@@ -46,6 +46,7 @@ pub(crate) fn thread_message(
         })
         .children(attachments(original, context, &tokens, cx))
         .children(crate::decision_questions::view(entry, context, cx))
+        .children(document_tiles(entry, rendered.as_ref(), context))
         .when(thread_only && show_status, |column| {
             column.children(thread_facts(entry, context, &tokens, cx))
         })
@@ -59,4 +60,24 @@ pub(crate) fn thread_message(
                 .map(|stop| h_flex().child(stop)),
         )
         .into_any_element()
+}
+
+fn document_tiles(
+    entry: &Entry,
+    rendered: Option<&markup::Rendered>,
+    context: &RowContext,
+) -> Option<AnyElement> {
+    let refs = markup::references(&entry.line.text, &context.mentions, rendered);
+    let links = crate::tiles::candidates(refs)
+        .into_iter()
+        .filter_map(|found| match found {
+            markup::Ref::Document(link) => Some(link),
+            _ => None,
+        })
+        .collect();
+    let claim = context.claim.clone();
+    let id = format!("irc-thread-line:{}", entry.seq);
+    subspace_api_client::documents::previews::row(&id, links, move |link, window, cx| {
+        claim(&markup::Ref::Document(link.clone()), window, cx);
+    })
 }

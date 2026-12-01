@@ -38,6 +38,8 @@ If you want to build a Space or know what the Framework offers one, read
   Space's in-app guide.
 - [Features and experiments](feature-flags.md): board enablement, experiment
   registration, graduation and removal.
+- [Settings editors](settings.md): per-Space files and shell-owned secret
+  drafts.
 
 ## Shared UI
 
@@ -48,6 +50,8 @@ If you want to build a Space or know what the Framework offers one, read
   crate owns it and the component rules.
 - [Component gallery](../spaces/component-gallery/help.md): the in-app guide to
   the catalogue Space.
+- [GPU content in a Space](changes/gpu-view/README.md):
+  `gpu_view::GpuView` behind the `gpu-view` feature.
 - [Appearance](appearance.md): bundled themes, the theme designer and fonts.
 - [Developer tools](developer-tools.md): the debug-build element inspector,
   component names, the Developer menu and Developer mode.
@@ -68,6 +72,8 @@ If you want to build a Space or know what the Framework offers one, read
 
 - [Agent chat](agent-chat.md): the chat pane, engines, sessions, approvals and
   canvases.
+- [Copilot cloud tasks](copilot-cloud-tasks.md): app-owned subject kinds,
+  private task references, dispatch state and GitHub evidence reads.
 - [Pi chat engine](pi-chat.md): setup, tool permissions and limits.
 - [ACP agent chat engine](acp-chat.md): OpenCode, Claude Code, Codex, Gemini CLI
   and custom agents over ACP.
@@ -85,12 +91,23 @@ If you want to build a Space or know what the Framework offers one, read
 - [Embedded fonts](changes/bundled-fonts/README.md): `ProductBuild::fonts`,
   registration before the theme, and automatic choices that keep the
   platform's fonts.
+- [Product mark colours and size](changes/product-logo/README.md):
+  `ProductBuild::logo`, `ProductLogo` and `LogoStyle`.
+- [Font role family lists](changes/font-role-family-lists/README.md): a
+  theme's font role names a comma-separated list, and the first installed
+  family wins.
+- [An app's default chat engine](changes/default-chat-engine/README.md):
+  `core::config::configure_default_chat_engine` for configs that name none.
 - [Selectable text in find in page](changes/gpui-text-patch/README.md): native
   range highlights, reveal and Markdown link context actions.
+- [App-owned Copilot task subjects](changes/copilot-task-subjects/README.md):
+  registered subject kinds and tasks started for them.
 - [Restart after an update](changes/restart-after-update/README.md): About and Settings restart routing and regression coverage.
 - [A start-up failure people can see](changes/startup-failure-window/README.md):
   `shell::report_startup_failure`, the window an app shows when its own
   start-up checks fail.
+- [Web Space installs from large repositories](changes/web-large-repo-install/README.md):
+  the download cap and the pinned sparse checkout.
 - [WorkOS sign-in quality gate](changes/workos-sign-in-quality/README.md):
   the Framework refactor that restores the gate after device authorisation.
 - [Agent identity components](changes/agent-identity-components/README.md):
@@ -102,17 +119,29 @@ If you want to build a Space or know what the Framework offers one, read
 - [Long secrets in Windows Credential Manager](changes/windows-credential-limit/README.md):
   how `Keychain` splits a secret over one Windows credential across several,
   and keeps short and earlier secrets as one.
+- [Space secrets in the per-Space settings file](changes/space-secret-settings/README.md):
+  declared secret keys and the Settings secret field.
 - [An idiomatic menu bar](changes/idiomatic-menu-bar/README.md): the app,
   Edit, View, Window and Help menus on macOS, and File and Help on Windows
   and Linux.
 - [Workspace hairlines](changes/workspace-hairlines/README.md): every strip
   along the top of the workspace exactly `strip_height` high, `Toolbar::strip`,
   and one line per edge, with the rules and layout tests that hold them.
+- [Faster first frame](changes/first-frame/README.md):
+  startup measurements, lazy Theme Designer and shared font enumeration.
+- [Log view virtualisation](changes/log-view-virtualisation/README.md):
+  only the log rows in and near the viewport are built.
 - [Review follow-ups](changes/review-follow-ups/README.md): the overflow
   toolbar's focus, scrolling menu and general icon button, both
   strip sides' menu-button room, pane tabs at the strip's height, and the
   menu bar's command tests (closes #164, #165, #167, #168 and #174).
+- [Failed-state actions for list Spaces](changes/list-failed-actions/README.md):
+  `ListDashboard::failed_actions` and `failed_note` before Retry.
 - [Records a board hides from search](changes/search-hidden-records/README.md):
   `Service::set_hidden` and `Service::shows`, asked while every search
   selects candidates, by related items and citation reads, and by the Search
   view before it shows a result.
+- [Text skeleton](changes/text-skeleton/README.md):
+  `feedback::text_skeleton`, placeholder lines for prose that is still loading.
+- [Copilot task queue](changes/copilot-task-queue/README.md):
+  `core::copilot_task_queue` and the Copilot Agents Queue view.

@@ -89,7 +89,7 @@ impl SubspaceApp {
     }
 
     fn ready_for_about(&self, cx: &Context<Self>) -> bool {
-        if self.settings.is_some() || self.jig_open.get() || !self.jig.read(cx).can_close() {
+        if self.settings.is_some() || self.jig_open.get() || !self.jig_can_close(cx) {
             return false;
         }
         self.dashboard()

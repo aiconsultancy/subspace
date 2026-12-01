@@ -3,9 +3,10 @@ use std::{cell::Cell, rc::Rc};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
-use subspace_core::log::{self, Logger};
+use subspace_core::log::Level;
 
 use super::toolbar::settle;
+use super::virtualization::{mount, record};
 use crate::log_view::{LogView, LogViewEvent};
 use crate::measure::text_width;
 
@@ -63,15 +64,11 @@ fn the_header_close_is_visible_beside_a_collapsed_toolbar(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn the_level_lane_fits_error_on_one_line(cx: &mut TestAppContext) {
-    let target = "log-level-lane-fixture";
-    Logger::new(target).error("lane fixture");
-    let record = log::recent()
-        .into_iter()
-        .rev()
-        .find(|record| record.target == target)
-        .unwrap();
-    let (_, cx, _) = closing_view(cx);
-    cx.simulate_resize(size(px(1200.), px(600.)));
+    // One synthetic record, not the process log: records that other tests
+    // write in parallel could move this one out of the virtualised list.
+    let mut record = record(1);
+    record.level = Level::Error;
+    let (_, cx) = mount(cx, vec![record.clone()]);
     cx.update(|window, cx| {
         window.render_frame(cx);
         let level = window.find(("log-level", record.seq)).bounds();

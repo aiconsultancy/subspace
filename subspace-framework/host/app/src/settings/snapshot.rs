@@ -23,6 +23,7 @@ pub(super) struct DraftSnapshot {
     background: Vec<(&'static str, subspace_dashboard::refresh::Preferences)>,
     board_fields: BTreeMap<&'static str, BoardDraft>,
     board_editors: BTreeMap<&'static str, serde_json::Value>,
+    connection_secrets: BTreeMap<(&'static str, &'static str), (String, bool)>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -94,6 +95,7 @@ impl DraftSnapshot {
         }
         reconcile_map(&mut self.services.boards, &current.services.boards);
         reconcile_map(&mut self.board_editors, &current.board_editors);
+        reconcile_map(&mut self.connection_secrets, &current.connection_secrets);
         reconcile_map(&mut self.services.features, &current.services.features);
         self.sources
             .retain(|(id, _)| current.sources.iter().any(|(next, _)| id == next));
@@ -175,6 +177,7 @@ impl Settings {
                 .collect(),
             board_fields: board_drafts(&self.board_fields, cx),
             board_editors: super::board_editors::snapshots(&self.board_editors, cx),
+            connection_secrets: super::connection_secrets::snapshots(&self.connection_secrets, cx),
         }
     }
 

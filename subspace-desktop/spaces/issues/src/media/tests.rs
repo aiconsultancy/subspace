@@ -1,3 +1,5 @@
+mod attachments;
+
 use crate::tests::{
     has, label,
     offline::{self, Offline, Switches, board_with_hub, settle_board},
@@ -5,7 +7,10 @@ use crate::tests::{
 };
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, test::TestWindowExt as _};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use subspace_framework::client_test_support::Mock;
 
 fn png() -> Vec<u8> {
@@ -27,11 +32,23 @@ fn metadata(id: &str) -> Value {
     value["uploadedBy"] = json!({"userId":"fixture-me","kind":"human","displayName":"Ada Fixture","isFormerMember":false});
     value
 }
+fn raster() -> Value {
+    let mut raster = media("raster");
+    raster["kind"] = json!("file");
+    raster["removal"] = json!("available");
+    raster["fileName"] = json!("Diagram.png");
+    raster["url"] = json!("/api/v1/issues/attachments/raster");
+    raster
+}
+
 fn fixture() -> Offline {
     let switches = Arc::new(Switches::default());
     let state = switches.clone();
+    let removed = AtomicBool::new(false);
     let mock = Mock::with_bytes(move |r| {
-        if r.path.contains("/media/") {
+        if r.method == "GET"
+            && (r.path.contains("/media/") || r.path == "/api/v1/issues/attachments/raster")
+        {
             return (
                 200,
                 vec![
@@ -48,7 +65,7 @@ fn fixture() -> Offline {
                 json!({"items":[metadata("a"),metadata("b")],"nextCursor":"next"})
             }
         } else if r.path.contains("/attachments") {
-            json!({"items":[media("a")],"nextCursor":null})
+            attachments(&removed, &r.method, &r.path)
         } else {
             let mut value = offline::api(&r.path, &state);
             if matches!(r.path.as_str(), "/api/v1/issues/SUB-1") {
@@ -60,17 +77,38 @@ fn fixture() -> Offline {
     });
     Offline { mock, switches }
 }
+fn attachments(removed: &AtomicBool, method: &str, path: &str) -> Value {
+    if method == "POST" && path == "/api/v1/issues/attachments/raster/remove" {
+        return json!(!removed.swap(true, Ordering::SeqCst));
+    }
+    if path.ends_with("/attachments/raster/restore") {
+        return json!(removed.swap(false, Ordering::SeqCst));
+    }
+    let is_removed = removed.load(Ordering::SeqCst);
+    let items = if path.contains("/attachments/removed") {
+        is_removed.then(raster).into_iter().collect::<Vec<_>>()
+    } else {
+        let mut items = vec![media("a")];
+        if !is_removed {
+            items.push(raster());
+        }
+        items
+    };
+    json!({"items":items,"nextCursor":null})
+}
+
 fn opened(cx: &mut TestAppContext) -> (Offline, Entity<crate::Issues>, &mut VisualTestContext) {
     let fixture = fixture();
     let (board, cx) = board_with_hub(&fixture, cx);
     settle_board(&board, cx, crate::Issues::is_ready);
     board.update(cx, |board, cx| board.open_detail("SUB-1".into(), cx));
     settle_board(&board, cx, |board| {
-        board
-            .issue_view
-            .snapshot
-            .as_ref()
-            .is_some_and(|i| i.images().items().len() == 2 && !i.files().is_idle())
+        board.issue_view.snapshot.as_ref().is_some_and(|i| {
+            i.images().items().len() == 2
+                && i.files().items().len() == 2
+                && !i.files().recovery.is_idle()
+                && !i.files().recovery.is_loading()
+        })
     });
     (fixture, board, cx)
 }
@@ -129,7 +167,7 @@ fn gallery_expand_overlays_thumbnail_and_restores_focus(cx: &mut TestAppContext)
     let (_fixture, board, cx) = opened(cx);
     render(cx);
     settle_board(&board, cx, |board| {
-        super::view::descriptor(board, "a").is_some_and(|media| {
+        super::view::descriptor(board, "b").is_some_and(|media| {
             matches!(
                 board.media.cache.get(&super::key(&media)),
                 Some(super::Preview::Ready(_))
@@ -137,10 +175,10 @@ fn gallery_expand_overlays_thumbnail_and_restores_focus(cx: &mut TestAppContext)
         })
     });
     render(cx);
-    let action = "image-panel-open:a";
+    let action = "image-panel-open:b";
     assert_eq!(label(cx, action).as_deref(), Some("Open Fixture.png"));
     cx.update(|window, cx| {
-        let tile = window.find("image-tile:a").bounds();
+        let tile = window.find("image-tile:b").bounds();
         let expand = window.find(action).bounds();
         assert!(expand.left() > tile.center().x && expand.right() <= tile.right());
         assert!(expand.top() >= tile.top() && expand.bottom() < tile.center().y);
@@ -150,7 +188,7 @@ fn gallery_expand_overlays_thumbnail_and_restores_focus(cx: &mut TestAppContext)
     assert!(has(cx, "image-viewer"));
     press(cx, "escape");
     assert!(!has(cx, "image-viewer"));
-    cx.update(|window, cx| assert!(board.read(cx).media.focus["panel:a"].is_focused(window)));
+    cx.update(|window, cx| assert!(board.read(cx).media.focus["panel:b"].is_focused(window)));
     press(cx, "enter");
     assert!(has(cx, "image-viewer"));
 }

@@ -55,13 +55,14 @@ impl CopilotAgents {
             self.finish_load(cx);
             return;
         };
+        let request = self.list_request.begin(());
         self.loading = true;
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move { list_tasks(&client, store) })
                 .await;
             _ = this.update(cx, |this, cx| {
-                this.apply_list(loaded, cx);
+                this.apply_list(request, loaded, cx);
             });
         })
         .detach();
@@ -73,7 +74,16 @@ impl CopilotAgents {
     /// read as, so a changed credential shows on the next load; a failed
     /// load keeps the account the list on show was read as. When the
     /// account changed, the open log, which the other account read, goes.
-    fn apply_list(&mut self, (listed, saved): ListResult, cx: &mut Context<Self>) {
+    fn apply_list(
+        &mut self,
+        request: Request<()>,
+        (listed, saved): ListResult,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.list_request.is_current(&request) {
+            return;
+        }
+        self.list_request.invalidate();
         self.loading = false;
         self.saved = saved;
         match listed {
@@ -94,6 +104,12 @@ impl CopilotAgents {
             Err(error) => self.error = Some(error.to_string()),
         }
         self.finish_load(cx);
+    }
+
+    /// Invalidates a list snapshot that predates an authoritative task send.
+    pub(crate) fn invalidate_list_load(&mut self) {
+        self.list_request.invalidate();
+        self.loading = false;
     }
 
     /// A load ended: rebuild, and seed the watcher's memory the first time so

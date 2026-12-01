@@ -114,6 +114,163 @@ describe.skipIf(!baseUrl)("desktop API against Compose PostgreSQL", () => {
     defaultStateId = project.defaultStateId;
   });
 
+  test("project documents preserve shared content, type assignments and project versions", async () => {
+    const organisation = `documents-${runId}`;
+    const admin = await signIn("admin@example.com", organisation);
+    const ordinary = await signIn("member@example.com", organisation);
+    const types = "/project-document-types";
+    const source = await json<Item>(201, "/projects", admin, "POST", {
+      key: "DOCS",
+      name: "Document source",
+    });
+    const target = await json<Item>(201, "/projects", admin, "POST", {
+      key: "DEST",
+      name: "Document destination",
+    });
+    const sourcePath = "/projects/DOCS/documents";
+    const targetPath = `/projects/${target.id}/documents`;
+    type Type = Item & { isActive: boolean };
+    type Document = {
+      id: string;
+      title: string;
+      content: string;
+      revisionNumber: number;
+      version: number;
+      documentType: Pick<Type, "id" | "name" | "isActive"> | null;
+    };
+    await json(403, types, ordinary, "POST", { name: "Runbook" });
+    const type = await json<Type>(201, types, admin, "POST", { name: "  Runbook  " });
+    expect(type).toMatchObject({ name: "Runbook", isActive: true, version: 1 });
+    await json(409, types, admin, "POST", { name: "runbook" });
+    expect((await json<Page<Type> & { canManage: boolean }>(200, types, ordinary)).canManage).toBe(
+      false,
+    );
+
+    const payload = {
+      title: "Example runbook",
+      content: "# Operation\n\nFollow the checklist.",
+      version: source.version,
+      documentTypeId: type.id,
+    };
+    await json(403, sourcePath, ordinary, "POST", payload);
+    const doc = await json<Document>(201, sourcePath, admin, "POST", payload);
+    expect(doc).toMatchObject({
+      title: payload.title,
+      content: payload.content,
+      revisionNumber: 1,
+      version: 1,
+      documentType: { id: type.id, name: type.name, isActive: true },
+    });
+    await json(409, sourcePath, admin, "POST", payload);
+    await json(404, `${sourcePath}/${doc.id}`, other);
+    const listing = await json<Page<Document> & { version: number; canCreate: boolean }>(
+      200,
+      sourcePath,
+      ordinary,
+    );
+    expect(listing.version).toBe(source.version + 1);
+    expect(listing.canCreate).toBe(false);
+    expect(listing.items.map(({ id }) => id)).toEqual([doc.id]);
+
+    const candidates = await json<Page<Document & { alreadyReferenced: boolean }>>(
+      200,
+      `${targetPath}/candidates?limit=1`,
+      admin,
+    );
+    expect(candidates.items).toMatchObject([{ id: doc.id, alreadyReferenced: false }]);
+    await json(404, `${targetPath}/${doc.id}`, admin);
+    const attach = { version: target.version, documentIds: [doc.id] };
+    const attached = await json<{ version: number }>(
+      200,
+      `${targetPath}/attach`,
+      admin,
+      "POST",
+      attach,
+    );
+    expect(attached.version).toBe(target.version + 1);
+    await json(409, `${targetPath}/attach`, admin, "POST", attach);
+    const noop = await json<{ version: number }>(200, `${targetPath}/attach`, admin, "POST", {
+      ...attach,
+      version: attached.version,
+    });
+    expect(noop).toEqual(attached);
+    expect(await json<Document>(200, `${targetPath}/${doc.id}`, ordinary)).toEqual(doc);
+
+    const retired = await json<Type>(200, `${types}/${type.id}`, admin, "PUT", {
+      version: type.version,
+      isActive: false,
+    });
+    await json(409, `${types}/${type.id}`, admin, "PUT", {
+      version: type.version,
+      name: "Renamed",
+    });
+    await json(404, `${types}/${type.id}`, other, "PUT", {
+      version: retired.version,
+      name: "Renamed",
+    });
+    expect((await json<Page<Type>>(200, types, ordinary)).items.map(({ id }) => id)).not.toContain(
+      type.id,
+    );
+    expect(
+      (await json<Page<Type>>(200, `${types}?includeRetired=true`, admin)).items,
+    ).toContainEqual(retired);
+    const existing = await json<Document>(200, `${sourcePath}/${doc.id}`, ordinary);
+    expect(existing.documentType?.isActive).toBe(false);
+    await json(404, sourcePath, admin, "POST", { ...payload, version: listing.version });
+    const detached = await json<{ version: number }>(200, `${targetPath}/detach`, admin, "POST", {
+      version: attached.version,
+      documentIds: [doc.id],
+    });
+    expect(detached.version).toBe(attached.version + 1);
+    await json(404, `${targetPath}/${doc.id}`, ordinary);
+    expect((await json<Document>(200, `${sourcePath}/${doc.id}`, ordinary)).content).toBe(
+      doc.content,
+    );
+  });
+
+  test("recent project documents are capped and ordered by their revision dates", async () => {
+    const organisation = `recent-documents-${runId}`;
+    const admin = await signIn("admin@example.com", organisation);
+    const ordinary = await signIn("member@example.com", organisation);
+    const source = await json<Item>(201, "/projects", admin, "POST", {
+      key: "REC",
+      name: "Recent document fixtures",
+    });
+    const target = await json<Item>(201, "/projects", admin, "POST", {
+      key: "REF",
+      name: "Shared document fixtures",
+    });
+    const sourcePath = `/projects/${source.id}/documents`;
+    const targetPath = `/projects/${target.id}/documents`;
+    const add = (path: string, version: number, title: string) =>
+      json<{ id: string }>(201, path, admin, "POST", {
+        title,
+        content: "Example document.",
+        version,
+      });
+    const documents: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      const document = await add(sourcePath, source.version + i, `Runbook ${20 - i}`);
+      documents.unshift(document.id);
+    }
+    const unrelated = await add(targetPath, target.version, "Other project document");
+    const sharedId = documents[documents.length - 1]!;
+    await json(200, `${targetPath}/attach`, admin, "POST", {
+      version: target.version + 1,
+      documentIds: [sharedId],
+    });
+
+    type Recent = { items: { id: string; lastEditedAt: string }[] };
+    const recent = await json<Recent>(200, `${sourcePath}/recent`, ordinary);
+    expect(recent.items.map(({ id }) => id)).toEqual(documents.slice(0, 10));
+    const shared = await json<Recent>(200, `${targetPath}/recent`, ordinary);
+    expect(shared.items.map(({ id }) => id)).toEqual([unrelated.id, sharedId]);
+    expect(Date.parse(shared.items[0]!.lastEditedAt)).toBeGreaterThan(
+      Date.parse(shared.items[1]!.lastEditedAt),
+    );
+    await json(404, `${sourcePath}/recent`, other);
+  });
+
   test("idempotent filing survives a lost response, concurrent retries, and a mode change", async () => {
     const pilotOrg = `monitor-${runId}`;
     const pilotAdmin = await signIn("admin@example.com", pilotOrg);
@@ -734,6 +891,18 @@ describe.skipIf(!baseUrl)("desktop API against Compose PostgreSQL", () => {
       baseRevision: 1,
       content: "The current revision does not link to a file.",
     });
+    const listOfDocuments = await json<Page<{ reference: string; revision: number }>>(
+      200,
+      `${prefix}/documents`,
+      admin,
+    );
+    expect(listOfDocuments.items).toMatchObject([{ reference: doc.reference, revision: 2 }]);
+    const pinned = await json<{ number: number; content: string }>(
+      200,
+      `/documents/${doc.reference.toLowerCase()}/revisions/1`,
+      admin,
+    );
+    expect(pinned).toMatchObject({ number: 1, content: `[Example](${revision.url})` });
     expect(await removalStates(list)).toEqual({
       [description.mediaId]: "linked",
       [comment.mediaId]: "linked",
@@ -754,6 +923,50 @@ describe.skipIf(!baseUrl)("desktop API against Compose PostgreSQL", () => {
       [description.mediaId]: "linked",
       [revision.mediaId]: "linked",
     });
+  });
+
+  test("removed attachments leave the active list and restore the same bytes and reference", async () => {
+    const issue = await createIssue("Recoverable attachments");
+    const unrelated = await createIssue("Unrelated issue");
+    const prefix = `/issues/${issue.id}/attachments`;
+    const removedPath = `${prefix}/removed`;
+    const file = await attachment(prefix, "sketch.gif", new Blob([gif], { type: "image/gif" }));
+    const discarded = await attachment(
+      prefix,
+      "draft.txt",
+      new Blob(["Unposted"], { type: "text/plain" }),
+    );
+    const filePath = `/issues/attachments/${file.mediaId}`;
+    const restorePath = `${prefix}/${file.mediaId}/restore`;
+    expect(
+      await json(200, `/issues/attachments/${discarded.mediaId}/remove`, ordinary, "POST", {}),
+    ).toBe(true);
+    expect(await json(200, `/issues/attachments/${discarded.mediaId}`, admin, "DELETE", {})).toBe(
+      true,
+    );
+    await json(404, `${prefix}/${discarded.mediaId}/restore`, admin, "POST", {});
+    expect(await json(200, `${filePath}/remove`, admin, "POST", {})).toBe(true);
+    expect(await json(200, `${filePath}/remove`, admin, "POST", {})).toBe(false);
+    expect(await json(200, prefix, admin)).toMatchObject({ items: [] });
+    expect((await request(filePath, {}, ordinary)).status).toBe(404);
+    expect(await json(200, removedPath, ordinary)).toMatchObject({
+      items: [{ mediaId: file.mediaId, kind: "file", url: file.url }],
+    });
+    await json(404, removedPath, other);
+    await json(
+      404,
+      `/issues/${unrelated.id}/attachments/${file.mediaId}/restore`,
+      admin,
+      "POST",
+      {},
+    );
+    expect(await json(200, restorePath, admin, "POST", {})).toBe(true);
+    expect(await json(200, restorePath, admin, "POST", {})).toBe(false);
+    expect(await json(200, removedPath, admin)).toMatchObject({ items: [] });
+    expect(await removalStates(prefix)).toEqual({ [file.mediaId]: "available" });
+    const restored = await request(filePath, {}, ordinary);
+    expect(restored.status).toBe(200);
+    expect(Buffer.from(await restored.arrayBuffer())).toEqual(gif);
   });
 
   test("raster attachments are validated, downloaded as files, and protected in both Markdown forms", async () => {

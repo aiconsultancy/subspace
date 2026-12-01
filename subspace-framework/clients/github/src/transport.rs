@@ -19,8 +19,13 @@ pub const RAW: &str = "application/vnd.github.raw+json";
 
 mod graphql;
 mod mapping;
+mod rest_post;
 pub(crate) use graphql::post_bound_graphql;
 pub use graphql::post_graphql;
+pub use rest_post::post_rest_json;
+pub(crate) use rest_post::{
+    PostFailure, post_rest_json_request, post_rest_json_request_with_status,
+};
 
 pub use mapping::{
     Failure, account_label, http_failure, is_access_refusal, not_found, rejected, status,
@@ -242,69 +247,6 @@ pub fn is_api_version_rejection(error: &Error) -> bool {
         let message = message.to_ascii_lowercase();
         message.contains("api version") || message.contains("api-version") || message.contains("unsupported version")
     })
-}
-
-/// POSTs JSON to a REST endpoint. The caller may retry a rejected API version
-/// without retrying the operation itself.
-pub fn post_rest_json(
-    url: &str,
-    credential: &Credential,
-    account: &str,
-    body: &str,
-    version: &str,
-) -> Result<(u16, String), Error> {
-    post_rest_json_request(agent().post(url), credential, account, body, version)
-}
-
-/// The same JSON transport with caller-owned request configuration, such as a
-/// remaining submission budget. Authentication, limits and status mapping agree.
-pub(crate) fn post_rest_json_request(
-    request: ureq::RequestBuilder<ureq::typestate::WithBody>,
-    credential: &Credential,
-    account: &str,
-    body: &str,
-    version: &str,
-) -> Result<(u16, String), Error> {
-    let response = request
-        .header("Authorization", credential.authorization().expose())
-        .header("Content-Type", "application/json")
-        .header("Accept", JSON)
-        .header("X-GitHub-Api-Version", version)
-        .header("User-Agent", USER_AGENT)
-        .send(body)
-        .map_err(network)?;
-    let code = response.status().as_u16();
-    let mut response = response;
-    let text = response
-        .body_mut()
-        .with_config()
-        .limit(subspace_core::http::MAX_BODY_BYTES)
-        .read_to_string()
-        .map_err(network)?;
-    if !http_status::is_success(code) {
-        if code == http_status::UNAUTHORIZED {
-            return Err(rejected(credential, account));
-        }
-        let message = serde_json::from_str::<GraphQlResponse>(&text)
-            .ok()
-            .and_then(|body| body.message)
-            .unwrap_or_default();
-        if code == http_status::BAD_REQUEST {
-            return Err(status(http_status::BAD_REQUEST, message));
-        }
-        return Err(http_failure(
-            account,
-            Api::Rest,
-            Failure {
-                status: code,
-                remaining: None,
-                reset: None,
-                retry_after: None,
-                message: &message,
-            },
-        ));
-    }
-    Ok((code, text))
 }
 
 /// Reads a body up to `max` bytes; a larger one is a 413.

@@ -51,6 +51,24 @@ export function createFleetManager({ entries, createClient, createLive, onChange
   let hidden = false;
   let timer = null;
   let stopped = false;
+  /** The open activity view, if any: {fleet, agent, onEvent, onOpen, onDown, onRefused, onReset, onEnded}. One stream carries it. */
+  let watch = null;
+
+  /** The open diff view, if any: {fleet, onReset, onEnded}. Its reads go to the fleet's current client. */
+  let diffWatch = null;
+
+  /** The fleet behind the open view lost its client or went: the view ends. */
+  function endWatch() {
+    const ended = watch;
+    watch = null;
+    ended?.onEnded?.();
+  }
+
+  function endDiff() {
+    const ended = diffWatch;
+    diffWatch = null;
+    ended?.onEnded?.();
+  }
 
   const apply = (id, event) => {
     const runtime = runtimes.get(id);
@@ -117,9 +135,25 @@ export function createFleetManager({ entries, createClient, createLive, onChange
     const runtime = runtimes.get(id);
     if (!runtime?.client) return;
     runtime.streaming = true;
+    // Only this runtime's stream speaks for the view: a replaced one's late answer is ignored.
+    const subscribed = () => watch?.fleet === id && !watch.paused;
+    const watching = () => runtimes.get(id) === runtime && subscribed();
     runtime.live = createLive({
       client: runtime.client,
-      onEvent: (event) => apply(id, event),
+      agents: subscribed() ? [watch.agent] : [],
+      onEvent: (event) => {
+        if (event.type !== "agent-activity") apply(id, event);
+        else if (watching()) watch.onEvent(event.data);
+      },
+      onOpen: (agents) => {
+        if (watching() && agents.includes(watch.agent)) watch.onOpen();
+      },
+      onDown: (agents) => {
+        if (watching() && agents.includes(watch.agent)) watch.onDown?.();
+      },
+      onAgentsRefused: (agents, status) => {
+        if (watching() && agents.includes(watch.agent)) watch.onRefused?.(status);
+      },
       onConnection: (connection) => {
         if (runtimes.get(id) !== runtime) return;
         runtime.connection = connection;
@@ -145,6 +179,8 @@ export function createFleetManager({ entries, createClient, createLive, onChange
       runtime.live?.stop();
       runtimes.delete(id);
       if (active === id) active = null;
+      if (watch?.fleet === id) endWatch();
+      if (diffWatch?.fleet === id) endDiff();
     }
     for (const entry of next) {
       const existing = runtimes.get(entry.id);
@@ -154,7 +190,20 @@ export function createFleetManager({ entries, createClient, createLive, onChange
       }
       const wasActive = active === entry.id;
       if (existing) existing.live?.stop();
-      runtimes.set(entry.id, makeRuntime(entry, createClient, now()));
+      const runtime = makeRuntime(entry, createClient, now());
+      runtimes.set(entry.id, runtime);
+      // A new address or token: what the view read from the old one must go,
+      // before the new stream can answer. Without a token there is nothing to read.
+      if (existing && watch?.fleet === entry.id) {
+        if (runtime.client) {
+          watch.paused = false;
+          watch.onReset?.();
+        } else endWatch();
+      }
+      if (existing && diffWatch?.fleet === entry.id) {
+        if (runtime.client) diffWatch.onReset?.();
+        else endDiff();
+      }
       if (wasActive) stream(entry.id);
     }
     order = next.map((entry) => entry.id);
@@ -214,6 +263,77 @@ export function createFleetManager({ entries, createClient, createLive, onChange
     readCrew(id, ship, crew) {
       return runtimes.get(id)?.live?.readCrew(ship, crew) ?? Promise.resolve(false);
     },
+    /**
+     * Follow one officer's activity on fleet `id`: its stream re-opens with
+     * `?agent=<agent>` (never a second stream) and hands over that agent's
+     * events. `onOpen` runs each time the stream opens with it, `onDown` when
+     * that attempt is gone, `onRefused` when the gateway refuses the
+     * subscription (the stream carries on without it), `onReset` when the
+     * fleet's address or token changes (the view drops what it read and waits
+     * for the new stream) and `onEnded` when the fleet loses its token or
+     * goes. Returns a client whose reads always use the fleet's current
+     * client, so none goes to an old address or with an old token, and
+     * `pause()`, which removes the agent from the stream until the source
+     * changes, and `stop()`, which releases the watch; or null when the fleet
+     * has no client.
+     */
+    watchActivity(id, agent, { onEvent, onOpen, onDown, onRefused, onReset, onEnded }) {
+      const runtime = runtimes.get(id);
+      if (!runtime?.client) return null;
+      const own = { fleet: id, agent, onEvent, onOpen, onDown, onRefused, onReset, onEnded, paused: false };
+      if (watch && watch.fleet !== id) runtimes.get(watch.fleet)?.live?.setAgents([]);
+      watch = own;
+      runtime.live?.setAgents([agent]);
+      const current = () => {
+        const client = watch === own ? runtimes.get(id)?.client : null;
+        if (!client) throw new Error("The activity view no longer has a fleet to read.");
+        return client;
+      };
+      return {
+        client: {
+          activity: async (...args) => current().activity(...args),
+          activityItemPage: async (...args) => current().activityItemPage(...args),
+        },
+        pause() {
+          if (watch !== own || own.paused) return;
+          own.paused = true;
+          runtimes.get(id)?.live?.setAgents([]);
+        },
+        stop() {
+          if (watch !== own) return;
+          watch = null;
+          runtimes.get(id)?.live?.setAgents([]);
+        },
+      };
+    },
+    /**
+     * Read crew diffs on fleet `id`. Returns a client whose reads always use
+     * the fleet's current client, so none goes to an old address or with an
+     * old token, and `stop()`; or null when the fleet has no client.
+     * `onReset` runs when the fleet's address or token changes (the view
+     * drops what it read and reads again), `onEnded` when the fleet loses its
+     * token or goes.
+     */
+    openDiff(id, { onReset, onEnded } = {}) {
+      const runtime = runtimes.get(id);
+      if (!runtime?.client) return null;
+      const own = { fleet: id, onReset, onEnded };
+      diffWatch = own;
+      const current = () => {
+        const client = diffWatch === own ? runtimes.get(id)?.client : null;
+        if (!client) throw new Error("The diff view no longer has a fleet to read.");
+        return client;
+      };
+      return {
+        client: {
+          diff: async (...args) => current().diff(...args),
+          diffFile: async (...args) => current().diffFile(...args),
+        },
+        stop() {
+          if (diffWatch === own) diffWatch = null;
+        },
+      };
+    },
     /** New entries from the sources: keeps unchanged fleets, rebuilds changed ones, reads new ones once. */
     update(next) {
       reconcile(next);
@@ -234,7 +354,7 @@ export function createFleetManager({ entries, createClient, createLive, onChange
  * Sample mode's fleets: two simulations that keep changing and one fleet that
  * never answers, with the same interface as the live manager.
  */
-export function createSampleFleetManager({ createSource, onChange, now = Date.now }) {
+export function createSampleFleetManager({ createSource, createActivity, createDiff, onChange, now = Date.now }) {
   const runtimes = new Map();
   const order = SAMPLE_FLEETS.map((fleet) => fleet.id);
   let active = order[0];
@@ -279,6 +399,27 @@ export function createSampleFleetManager({ createSource, onChange, now = Date.no
     retry() {},
     readShip: () => Promise.resolve(true),
     readCrew: () => Promise.resolve(true),
+    /** A simulated officer turn in place of the stream's activity events. */
+    watchActivity(id, agent, { onEvent, onOpen }) {
+      const fleet = runtimes.get(id)?.state.fleet;
+      const officer = fleet?.admiral?.id === agent ? fleet.admiral : fleet?.ships.find((ship) => ship.captain.id === agent)?.captain;
+      if (!createActivity || !officer) return null;
+      const source = createActivity({ agent, role: officer.role, backend: officer.backend, onEvent, onOpen });
+      source.start();
+      const stop = () => source.stop();
+      return { client: source.client, pause: stop, stop };
+    },
+    /** The sample checkout's diff, at the fingerprint its `ship` events carry. */
+    openDiff(id) {
+      const runtime = runtimes.get(id);
+      if (!createDiff || !runtime?.source) return null;
+      const fingerprintFor = (ship, member, project) => {
+        const crew = runtime.state.ships?.[ship]?.crewMembers ?? [];
+        const context = crew.find((entry) => entry.id === member)?.contexts.find((entry) => (entry.project ?? null) === (project ?? null));
+        return context?.git?.fingerprint ?? null;
+      };
+      return { client: createDiff({ fingerprintFor }), stop() {} };
+    },
     update() {},
     stop() {
       for (const runtime of runtimes.values()) runtime.source?.stop();

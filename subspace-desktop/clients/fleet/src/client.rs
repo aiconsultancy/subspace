@@ -2,6 +2,7 @@
 //! render. Requests never follow a redirect and carry the token only in the
 //! `Authorization` header. An operator HTTPS origin can use the app-owned proxy.
 
+use std::io::{self, BufReader, Read};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use ureq::Body;
 use ureq::http::{Response, StatusCode};
 
 use crate::crew::CrewDetail;
+use crate::diff::{DiffFilePage, DiffTarget, V1Diff, V1DiffFilePage};
 use crate::model::{FleetOverview, ShipDetail};
 use crate::{Error, FleetAddress};
 
@@ -33,6 +35,21 @@ const CREW_CONTEXT_TEXT_BYTES: u64 = CREW_DETAIL_TASKS_PER_CONTEXT
 // https://github.com/aiconsultancy/stargate/blob/dd89f0b67211482cc9243fbac4691453fc532671/src/coordination/crew/input/project-options.ts#L27-L48
 // https://github.com/aiconsultancy/stargate/blob/dd89f0b67211482cc9243fbac4691453fc532671/src/coordination/crew/workspace/projects.ts#L86-L96
 const STARGATE_MAX_CREW_CONTEXTS: usize = 9;
+// Stargate v0.52.0 caps a list at 1,000 files and 4 MiB of UTF-8 patches,
+// and a file page at 1 MiB of patch or raw bytes. JSON escaping takes at
+// most six bytes per input byte, more than base64's expansion. Allow for
+// two 4,096-code-point paths per entry, scalar fields, the cursor and envelope.
+const DIFF_LIST_FILES: u64 = 1_000;
+const DIFF_LIST_PATCH_BYTES: u64 = 4 * 1024 * 1024;
+const DIFF_FILE_PAGE_BYTES: u64 = 1024 * 1024;
+const DIFF_PATH_CODE_POINTS: u64 = 4_096;
+const DIFF_ENTRY_METADATA: u64 = 2 * DIFF_PATH_CODE_POINTS * JSON_BYTES_PER_CODE_POINT + 1024;
+const DIFF_ENVELOPE_BYTES: u64 = 64 * 1024;
+const MAX_DIFF_BYTES: u64 = DIFF_LIST_PATCH_BYTES * JSON_BYTES_PER_CODE_POINT
+    + DIFF_LIST_FILES * DIFF_ENTRY_METADATA
+    + DIFF_ENVELOPE_BYTES;
+const MAX_FILE_BYTES: u64 =
+    DIFF_FILE_PAGE_BYTES * JSON_BYTES_PER_CODE_POINT + DIFF_ENTRY_METADATA + DIFF_ENVELOPE_BYTES;
 pub(crate) const USER_AGENT: &str = concat!("Subspace/", env!("CARGO_PKG_VERSION"));
 
 /// The crew route's JSON byte limit for a given roster context count.
@@ -117,6 +134,36 @@ impl FleetClient {
         }
     }
 
+    /// Read one page of changed files. `None` means the route is unavailable.
+    pub fn diff(
+        &self,
+        target: DiffTarget<'_>,
+        cursor: Option<&str>,
+    ) -> Result<Option<V1Diff>, Error> {
+        let url = target.list_url(self.address(), cursor)?;
+        match self.get_json(&url, MAX_DIFF_BYTES, Error::InvalidResponse) {
+            Ok(page) => Ok(Some(page)),
+            Err(Error::NotFound) if cursor.is_none() => Ok(None),
+            Err(Error::NotFound | Error::UnexpectedStatus(409)) => Err(Error::StaleDiff),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Read one page of a file. Unlike a list-route 404, a file-route 404
+    /// can mean that the requested path does not exist.
+    pub fn diff_file(
+        &self,
+        target: DiffTarget<'_>,
+        request: DiffFilePage<'_>,
+    ) -> Result<V1DiffFilePage, Error> {
+        let url = target.file_url(self.address(), request)?;
+        self.get_json(&url, MAX_FILE_BYTES, Error::InvalidResponse)
+            .map_err(|error| match error {
+                Error::UnexpectedStatus(409) => Error::StaleDiff,
+                other => other,
+            })
+    }
+
     fn get<T: DeserializeOwned>(
         &self,
         segments: &[&str],
@@ -124,15 +171,37 @@ impl FleetClient {
         limit_error: Error,
     ) -> Result<T, Error> {
         let url = self.address.url(segments)?;
-        let mut request = agent(&url)?
+        self.get_json(&url, limit, limit_error)
+    }
+
+    fn get_json<T: DeserializeOwned>(
+        &self,
+        url: &url::Url,
+        limit: u64,
+        limit_error: Error,
+    ) -> Result<T, Error> {
+        let mut request = agent(url)?
             .get(url.as_str())
-            .header("Accept", "application/json");
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-store");
         if let Some(token) = &self.token {
             request = request.header("Authorization", format!("Bearer {}", token.expose()));
         }
-        let response = request.call().map_err(|_| Error::Unreachable)?;
-        read_json(check_status(response)?, limit, limit_error)
+        let mut response = check_status(request.call().map_err(|_| Error::Unreachable)?)?;
+        let reader = response.body_mut().with_config().limit(limit).reader();
+        read_json(reader, limit_error)
     }
+}
+
+fn read_json<T: DeserializeOwned>(reader: impl Read, limit_error: Error) -> Result<T, Error> {
+    serde_json::from_reader(BufReader::new(reader)).map_err(|error| {
+        match ureq::Error::from(io::Error::from(error)) {
+            ureq::Error::Timeout(_) => Error::Unreachable,
+            ureq::Error::Io(error) if error.kind() == io::ErrorKind::TimedOut => Error::Unreachable,
+            ureq::Error::BodyExceedsLimit(_) => limit_error,
+            _ => Error::InvalidResponse,
+        }
+    })
 }
 
 fn agent(url: &url::Url) -> Result<&'static ureq::Agent, Error> {
@@ -199,31 +268,24 @@ fn check_status(response: Response<Body>) -> Result<Response<Body>, Error> {
     }
 }
 
-fn read_json<T: DeserializeOwned>(
-    mut response: Response<Body>,
-    limit: u64,
-    limit_error: Error,
-) -> Result<T, Error> {
-    let text = response
-        .body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_vec()
-        .map_err(|error| match error {
-            ureq::Error::BodyExceedsLimit(_) => limit_error,
-            _ => Error::InvalidResponse,
-        })?;
-    serde_json::from_slice(&text).map_err(|_| Error::InvalidResponse)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use super::{
         CREW_DETAIL_TASKS_PER_CONTEXT, CREW_TASK_TEXT_CODE_POINTS, CREW_TASK_TEXT_FIELDS,
         JSON_BYTES_PER_CODE_POINT, MAX_JSON_BYTES, STARGATE_MAX_CREW_CONTEXTS,
-        crew_detail_json_limit, retry_after, status_error,
+        crew_detail_json_limit, read_json, retry_after, status_error,
     };
     use crate::Error;
+
+    struct BrokenBody(Option<io::Error>);
+
+    impl io::Read for BrokenBody {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            self.0.take().map_or(Ok(0), Err)
+        }
+    }
 
     #[test]
     fn crew_detail_cap_covers_every_roster_context_with_headroom() {
@@ -254,5 +316,32 @@ mod tests {
         assert_eq!(status_error(302, None), Some(Error::UnexpectedStatus(302)));
         assert_eq!(retry_after(Some(" 7 ")), Some(7));
         assert_eq!(retry_after(Some("Wed, 21 Oct 2015 07:28:00 GMT")), None);
+    }
+
+    #[test]
+    fn body_timeouts_are_unreachable_but_oversized_or_malformed_bodies_are_invalid() {
+        for (error, expected) in [
+            (
+                ureq::Error::Timeout(ureq::Timeout::RecvBody).into_io(),
+                Error::Unreachable,
+            ),
+            (io::ErrorKind::TimedOut.into(), Error::Unreachable),
+            (
+                ureq::Error::BodyExceedsLimit(1).into_io(),
+                Error::CrewDetailOverRosterLimit,
+            ),
+        ] {
+            assert_eq!(
+                read_json::<serde_json::Value>(
+                    BrokenBody(Some(error)),
+                    Error::CrewDetailOverRosterLimit
+                ),
+                Err(expected)
+            );
+        }
+        assert_eq!(
+            read_json::<serde_json::Value>(&b"{"[..], Error::InvalidResponse),
+            Err(Error::InvalidResponse)
+        );
     }
 }

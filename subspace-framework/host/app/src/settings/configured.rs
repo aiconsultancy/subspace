@@ -31,9 +31,16 @@ impl Settings {
             .filter(|board| !self.board_editors.iter().any(|draft| draft.id == board.id))
             .cloned()
             .collect();
-        let (drafts, errors) =
+        let (drafts, mut errors) =
             super::board_editors::load(&missing, &mut self.file, &self.form, window, cx);
         self.board_editors.extend(drafts);
+        errors.extend(super::connection_secrets::reconcile(
+            &mut self.connection_secrets,
+            &boards,
+            &mut self.file,
+            window,
+            cx,
+        ));
         if !errors.is_empty() {
             self.show_error(errors.join("\n"), cx);
         }

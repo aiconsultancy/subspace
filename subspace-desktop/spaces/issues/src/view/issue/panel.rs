@@ -98,7 +98,7 @@ pub(super) fn group(title: impl Into<SharedString>, icon: SvgIcon, tokens: &Toke
 /// A section that fills its group only when it has rows. With nothing in
 /// it, the heading is followed by a quiet line on the heading's own edge
 /// instead of an empty filled band.
-pub(super) fn section(
+pub(crate) fn section(
     title: impl Into<SharedString>,
     icon: SvgIcon,
     filled: bool,

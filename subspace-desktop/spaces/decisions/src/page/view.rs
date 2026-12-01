@@ -8,6 +8,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, div, px,
 };
+use subspace_api_client::documents::{DocumentLink, linked_markdown, previews};
 use subspace_api_client::model::DecisionDetail;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::row_menu::MenuChat;
@@ -153,7 +154,7 @@ fn reading_with_options(
     parts.extend(
         peek::prose(detail)
             .into_iter()
-            .map(|(title, text)| section(title, text, tokens)),
+            .map(|(title, text)| section(title, text, tokens, cx)),
     );
     parts.extend(
         relations
@@ -288,7 +289,16 @@ fn heading(detail: &DecisionDetail, tokens: &Tokens, cx: &Context<Decisions>) ->
 }
 
 /// One section of the decision, its text as Markdown.
-fn section(title: &'static str, text: &str, tokens: &Tokens) -> AnyElement {
+fn section(
+    title: &'static str,
+    text: &str,
+    tokens: &Tokens,
+    cx: &Context<Decisions>,
+) -> AnyElement {
+    let open = crate::open_issue::document_action(cx);
+    let id = format!("decisions-prose:{title}");
+    let (markdown, links) = linked_markdown(&rich::prepare_markdown(text));
+    let tiles = previews::row(&id, links, open.clone());
     v_flex()
         .id(SharedString::from(format!("decisions-section:{title}")))
         .test_support()
@@ -302,12 +312,14 @@ fn section(title: &'static str, text: &str, tokens: &Tokens) -> AnyElement {
                 .child(title),
         )
         .child(
-            rich::rich_text(
-                SharedString::from(format!("decisions-prose:{title}")),
-                rich::Format::Markdown,
-                text,
-            )
+            rich::rich_text_prepared(id, markdown, move |url, window, cx| {
+                DocumentLink::from_url(url).is_some_and(|link| {
+                    open(&link, window, cx);
+                    true
+                })
+            })
             .chat(MenuChat::Off),
         )
+        .children(tiles)
         .into_any_element()
 }

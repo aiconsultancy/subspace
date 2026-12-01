@@ -66,10 +66,13 @@ around the list and `view/issue.rs` around the issue page.
   (`list_side_inset` returns `workspace::text_edge`), or the issue in a
   reading column capped at `workspace::READING_WIDTH_PX`. The decision and
   attachment text panels sit beside the column inside the pane.
-- **Inspector**: beside the list, a peek of the selected issue built from
-  its list row with no read of its own (`peek.rs`, `view/peek.rs`), with
-  **Open**; on the issue page, Properties, Relations and Record. The
-  activity feed and the screens that stand in for the list have none.
+- **Inspector**: beside the list, the selected issue or tracker's title,
+  summary, properties and latest activity, with **Open**. The list row
+  supplies properties such as the owner and coloured labels immediately.
+  A read for the settled selection supplies linked names, relations and
+  record information. The issue page keeps its Properties, Relations and
+  Record. See the [change record](changes/issue-inspector-properties/README.md).
+  The activity feed and the screens that stand in for the list have none.
 - **Status bar**: `Dashboard::status` leads with `scope::context_line`, for
   example *Subspace API · Signed in as Ada Fixture · Live*, then the count
   and read time. The Space draws no heading, scope line or live indicator.

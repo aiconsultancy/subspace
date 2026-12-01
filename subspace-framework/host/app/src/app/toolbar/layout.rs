@@ -10,6 +10,25 @@
 /// when both sit on the first row.
 pub(super) const GROUP_GAP: f32 = 10.;
 
+/// A mark may take at most this share of the window's height; the rest
+/// belongs to the workspace, even when an app configures a very large mark.
+pub(super) const LOGO_WINDOW_HEIGHT_SHARE: f32 = 0.25;
+
+/// The product mark's slot side. A configured mark gives way before the first
+/// row's other unshrinkable parts do, so a narrow window still shows the
+/// tabs' switcher and the controls' overflow button, and it never takes more
+/// than its share of a short window's height.
+pub(super) fn capped_logo_size(
+    configured: gpui_kit::Pixels,
+    width_room: gpui_kit::Pixels,
+    height_room: gpui_kit::Pixels,
+) -> gpui_kit::Pixels {
+    configured
+        .max(gpui_kit::Pixels::ZERO)
+        .min(width_room.max(gpui_kit::Pixels::ZERO))
+        .min(height_room.max(gpui_kit::Pixels::ZERO))
+}
+
 /// Whether the board's control group fits on the first row, beside the
 /// dashboard tabs, instead of moving below as its own row.
 ///
@@ -23,7 +42,18 @@ pub(super) fn group_fits_beside_tabs(available: f32, tabs_width: f32, group_widt
 
 #[cfg(test)]
 mod tests {
-    use super::group_fits_beside_tabs;
+    use super::{capped_logo_size, group_fits_beside_tabs};
+    use gpui_kit::px;
+
+    #[test]
+    fn a_mark_keeps_its_configured_size_until_the_room_runs_out() {
+        assert_eq!(capped_logo_size(px(64.), px(400.), px(200.)), px(64.));
+        assert_eq!(capped_logo_size(px(64.), px(40.), px(200.)), px(40.));
+        assert_eq!(capped_logo_size(px(64.), px(400.), px(28.)), px(28.));
+        assert_eq!(capped_logo_size(px(14.), px(0.), px(200.)), px(0.));
+        assert_eq!(capped_logo_size(px(14.), px(400.), px(0.)), px(0.));
+        assert_eq!(capped_logo_size(px(-4.), px(400.), px(200.)), px(0.));
+    }
 
     #[test]
     fn unmeasured_group_stays_below_until_a_real_width_arrives() {

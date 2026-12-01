@@ -91,6 +91,7 @@ impl CopilotAgents {
         cx: &mut Context<Self>,
     ) {
         if self.item.showing().is_some() {
+            self.queue.showing = false;
             self.show_list(cx);
         }
         self.open_filter_menu_at(picking, None, window, cx);

@@ -321,7 +321,10 @@ Select an image to see it full size.
 <td width="50%" valign="top"><a href="docs/assets/screenshots/desktop-issues-twilight-two.png"><img src="docs/assets/screenshots/desktop-issues-twilight-two.png" width="440" alt="The Issues Space listing issues by workflow state, with views, projects and initiatives in the navigator and the selected tracker in the inspector"></a><br><b>Issues.</b> Grouped by workflow state, with the selected tracker in the inspector.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><a href="docs/assets/screenshots/desktop-issue-page-twilight-two.png"><img src="docs/assets/screenshots/desktop-issue-page-twilight-two.png" width="440" alt="A tracker issue open in a tab, with an image, an attachment, its sub-issues and linked pull requests, and its properties in the inspector"></a><br><b>An issue.</b> A tracker with an image, an attached document, sub-issues and its pull requests.</td>
+<td width="50%" valign="top"><a href="subspace-desktop/docs/changes/desktop-documents/evidence/issue-attachment-removed.png"><img src="subspace-desktop/docs/changes/desktop-documents/evidence/issue-attachment-removed.png" width="440" alt="An issue with separate Documents, Images and Attachments sections, plus Undo and a Removed attachments section after a file is removed"></a><br><b>Issue attachments.</b> Preview and save files, and undo a removal or restore a file later.</td>
+<td width="50%" valign="top"><a href="subspace-desktop/docs/changes/desktop-documents/evidence/document-reader.png"><img src="subspace-desktop/docs/changes/desktop-documents/evidence/document-reader.png" width="440" alt="A versioned Markdown document open in the Subspace reader"></a><br><b>Document reader.</b> Read a document and see which revision is open.</td>
+</tr>
+<tr>
 <td width="50%" valign="top"><a href="docs/assets/screenshots/desktop-decisions-twilight-two.png"><img src="docs/assets/screenshots/desktop-decisions-twilight-two.png" width="440" alt="The Decisions Space listing decisions by status, with filters for people and agents and the selected decision's maker, linked issues and evidence in the inspector"></a><br><b>Decisions.</b> What was decided, by a person or an agent, and what superseded it.</td>
 </tr>
 </table>
@@ -330,7 +333,7 @@ Select an image to see it full size.
 
 <table>
 <tr>
-<td width="50%" valign="top"><a href="docs/assets/screenshots/desktop-projects-twilight-two.png"><img src="docs/assets/screenshots/desktop-projects-twilight-two.png" width="440" alt="The Projects Space showing a demo project's timeline, next milestone and latest update, with status, health, lead and dates in the inspector"></a><br><b>Projects.</b> Follow a project's timeline and latest update, with its properties in the inspector.</td>
+<td width="50%" valign="top"><a href="subspace-desktop/docs/changes/desktop-documents/evidence/project-milestone-hover.png"><img src="subspace-desktop/docs/changes/desktop-documents/evidence/project-milestone-hover.png" width="440" alt="Project Overview with a milestone's linked issues expanded below the timeline and Recent documents listed by last edit"></a><br><b>Projects.</b> Preview a milestone’s linked issues and open recently edited documents from the overview.</td>
 <td width="50%" valign="top"><a href="docs/assets/screenshots/desktop-agentsview-twilight-two.png"><img src="docs/assets/screenshots/desktop-agentsview-twilight-two.png" width="440" alt="The AgentsView Space showing fictional Claude and Codex sessions, project totals and activity charts in Twilight Two"></a><br><b>AgentsView.</b> Browse agent sessions and review activity across projects.</td>
 </tr>
 </table>

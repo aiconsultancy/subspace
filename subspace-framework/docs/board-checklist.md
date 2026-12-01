@@ -34,6 +34,7 @@ Layout and UI
 Settings and configuration
 - [ ] `settings()` description; notifications and background updates opt-ins decided
 - [ ] Service connections (`connection_settings`) or the board's own config file and editor
+- [ ] Secret keys in the per-Space file declared and never loaded into UI state
 - [ ] Feature flags for experiments
 
 Data caching and refresh
@@ -51,6 +52,7 @@ Search
 Agent tools, MCP and CLI
 - [ ] Read tool, and write tool with per-call approval, or "no tools because …"
 - [ ] App-only tools built only for `ToolHost::App`
+- [ ] Cloud-task subject kinds registered before Spaces start; task references and unknown dispatch outcomes handled, or not applicable because no cloud tasks
 - [ ] Tools and actions listed in docs/mcp.md
 
 Chat context

@@ -59,6 +59,8 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Issues>) -> Issues {
         query: String::new(),
         search_fallback: SearchFallback::default(),
         listing: Listing::default(),
+        peek: None,
+        document: None,
         index: HashMap::new(),
         branch_guides: HashMap::new(),
         folds: saved_folds(cx),

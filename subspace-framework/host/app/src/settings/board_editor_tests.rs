@@ -93,7 +93,7 @@ fn open(root: &Path, cx: &mut TestAppContext) -> WindowHandle<Settings> {
         board.id = "fixture";
         board.settings_editor = Some(factory);
         cx.set_global(crate::registry::IncludedBoards(vec![board]));
-        let config = subspace_core::config::load_with_boards(&path, ["fixture"]).0;
+        let config = subspace_core::config::load_with_boards(&path, [("fixture", vec![])]).0;
         cx.set_global(Services {
             credentials: Arc::new(Credentials::from_system(&config)),
             config: Arc::new(config),

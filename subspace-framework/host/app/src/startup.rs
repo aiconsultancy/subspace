@@ -67,6 +67,13 @@ pub struct ProductBuild {
     /// colour, for people who have not chosen in Settings › Layout. A saved
     /// choice always wins. [`ProductBuild::new`] sets `true`.
     pub navigator_title: bool,
+    /// How the toolbar's product mark is drawn, and the side of its square
+    /// slot. The default
+    /// ([`ProductLogo::DEFAULT`](crate::ProductLogo::DEFAULT)) tints a themed
+    /// mark in one tone at 14 px; [`LogoStyle::Image`](crate::LogoStyle::Image)
+    /// keeps the colours of a multi-colour mark. The artwork keeps its
+    /// proportions inside the slot.
+    pub logo: crate::ProductLogo,
     /// The GitHub repository (`owner/name`) Report issue files into. `None`
     /// or blank hides Report issue; a malformed one hides it with a notice.
     #[cfg(feature = "report-issue")]
@@ -111,6 +118,7 @@ impl ProductBuild {
             fonts: &[],
             product_themes: &[],
             navigator_title: true,
+            logo: crate::ProductLogo::DEFAULT,
             #[cfg(feature = "report-issue")]
             report_issue_repository: None,
         }
@@ -239,6 +247,7 @@ fn start_mode(
                 fonts: build.fonts,
                 product_themes: build.product_themes,
                 navigator_title: build.navigator_title,
+                logo: build.logo,
                 #[cfg(feature = "report-issue")]
                 report_issue_repository: build.report_issue_repository,
             },

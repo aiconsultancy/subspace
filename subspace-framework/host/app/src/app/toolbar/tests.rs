@@ -20,6 +20,7 @@ mod geometry;
 mod height;
 #[cfg(debug_assertions)]
 mod inspector;
+mod logo;
 mod menu;
 #[cfg(feature = "report-issue")]
 mod report_issue;

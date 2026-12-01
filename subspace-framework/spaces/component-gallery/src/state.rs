@@ -77,10 +77,13 @@ pub(crate) struct Retained {
     pub(crate) searches: navigation::workspace::Searches,
     pub(crate) popover: PopoverHost,
     pub(crate) list: Entity<FixtureList>,
+    pub(crate) list_failure: Entity<FixtureList>,
     pub(crate) list_notes: Entity<FixtureList>,
     pub(crate) list_captions: Entity<FixtureList>,
     pub(crate) kit: KitStates,
     pub(crate) tab_dock: Entity<gpui_kit::component::dock::DockArea>,
+    /// The `gpu_view::GpuView` sample.
+    pub(crate) gpu_cube: Entity<crate::samples::content::gpu_cube::GpuCube>,
 }
 
 /// Retained entities of the GPUI Kit samples, one set per group.
@@ -136,9 +139,11 @@ impl Retained {
             searches: navigation::workspace::Searches::new(window, cx),
             popover: PopoverHost::new(cx),
             list: cx.new(|cx| FixtureList::new(window, cx)),
+            list_failure: cx.new(FixtureList::with_failure),
             list_notes: cx.new(FixtureList::with_notes),
             list_captions: cx.new(FixtureList::with_captions),
             tab_dock: crate::samples::choices::dock::fixture(window, cx),
+            gpu_cube: cx.new(|cx| crate::samples::content::gpu_cube::GpuCube::new(window, cx)),
             kit: KitStates {
                 basic: basic::State::new(window, cx),
                 form: form::State::new(window, cx),

@@ -27,6 +27,11 @@ fn command(
     panic!("startup must exit before constructing a tool environment")
 }
 
+#[test]
+fn a_new_product_build_draws_its_mark_the_default_way() {
+    assert_eq!(fixture_build().logo, crate::ProductLogo::DEFAULT);
+}
+
 // Windows takes the home folder from the profile, not `HOME`, so only Unix
 // can point the child at a fixture configuration.
 #[cfg(unix)]

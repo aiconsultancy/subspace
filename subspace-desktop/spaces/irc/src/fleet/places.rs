@@ -105,7 +105,7 @@ fn legacy_channels(
         .filter_map(|(channel, kind)| {
             let channel = channel.to_ascii_lowercase();
             let former = match kind {
-                ChannelKind::Audit => format!("#{slug}-fleet-audit"),
+                ChannelKind::Audit => legacy_audit(&slug),
                 ChannelKind::Ship { .. } => format!("#{slug}-{}", channel.strip_prefix('#')?),
                 _ => return None,
             };
@@ -114,6 +114,16 @@ fn legacy_channels(
             (!(taken || prefixed && kind != ChannelKind::Audit)).then_some((former, channel))
         })
         .collect()
+}
+
+/// The former audit name, if the fleet's initiative still lists it.
+pub(super) fn configured_legacy_audit(place: &FleetPlace) -> Option<String> {
+    let channel = legacy_audit(super::slug(place.slug.as_deref()?)?);
+    place.holds(&channel).then_some(channel)
+}
+
+fn legacy_audit(slug: &str) -> String {
+    format!("#{}-fleet-audit", slug.to_ascii_lowercase())
 }
 
 /// The channels that more than one fleet claims.

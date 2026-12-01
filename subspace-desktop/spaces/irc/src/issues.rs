@@ -13,6 +13,7 @@ pub(crate) mod tooltip;
 
 use std::collections::HashMap;
 
+use subspace_client_fleet::navigation::OpenCrewDiff;
 use subspace_framework::contracts::decisions::OpenDecision;
 use subspace_framework::contracts::github;
 use subspace_framework::contracts::issues::{
@@ -22,7 +23,7 @@ use subspace_framework::dashboard::contracts::{BoardContracts, ContractError, De
 
 use crate::markup::IssueKeys;
 
-pub(crate) use follow::{attach, open, refresh, want};
+pub(crate) use follow::{attach, open, open_document, refresh, want};
 pub(crate) use preview::slot;
 pub(crate) use tile::relative;
 pub(crate) use tooltip::tooltip;
@@ -39,6 +40,7 @@ pub(crate) const CONTRACTS: BoardContracts = BoardContracts::new(&[
     Declaration::requests::<github::ResolvePullRequests>(),
     Declaration::requests::<github::OpenPullRequest>(),
     Declaration::requests::<OpenDecision>(),
+    Declaration::requests::<OpenCrewDiff>(),
 ]);
 
 /// One identifier's last answer and the round it was given in.

@@ -8,6 +8,8 @@
 
 use std::ops::Range;
 
+use subspace_api_client::documents::{DocumentLink, supports_references};
+
 mod issue;
 mod link;
 mod markdown;
@@ -45,6 +47,7 @@ pub(crate) enum Ref {
     /// An issue identifier, such as `TST-827`, from plain text.
     Issue(String),
     Decision(String),
+    Document(subspace_api_client::documents::DocumentLink),
     /// A GitHub pull request, from a `[PR:owner/repo#n]` marker or its URL.
     PullRequest(PrRef),
 }
@@ -53,7 +56,7 @@ impl Ref {
     pub(crate) fn is_record(&self) -> bool {
         matches!(
             self,
-            Self::Issue(_) | Self::PullRequest(_) | Self::Decision(_)
+            Self::Issue(_) | Self::PullRequest(_) | Self::Decision(_) | Self::Document(_)
         )
     }
 }
@@ -129,7 +132,7 @@ pub(crate) fn is_nick(name: &str) -> bool {
 /// What `word` holds: a pull request, a URL, a `#channel`, an
 /// `@member`, an issue identifier or, when it is the message's first word,
 /// `member:` or `member,` addressing someone.
-pub(super) fn classify(word: &str, mentions: &Mentions, first: bool) -> Option<Found> {
+pub(super) fn classify(word: &str, tail: &str, mentions: &Mentions, first: bool) -> Option<Found> {
     let (start, core) = core(word);
     pull_request(word, start, core)
         .or_else(|| {
@@ -139,6 +142,19 @@ pub(super) fn classify(word: &str, mentions: &Mentions, first: bool) -> Option<F
         .or_else(|| linked(core, start))
         .or_else(|| named(core, start, mentions))
         .or_else(|| decision(core, start, mentions))
+        .or_else(|| {
+            if !supports_references() {
+                return None;
+            }
+            let link = DocumentLink::parse(core).or_else(|| DocumentLink::from_url(core))?;
+            let end = start + core.len();
+            let (link, suffix) = if end == word.len() {
+                link.with_revision_suffix(tail)?
+            } else {
+                (link, 0)
+            };
+            Some(Found::Ref(start..end + suffix, Ref::Document(link)))
+        })
         .or_else(|| issue(core, start, mentions))
         .or_else(|| addressed(word, mentions, first))
 }
@@ -214,12 +230,12 @@ fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
 pub(crate) fn refs(text: &str, mentions: &Mentions) -> Vec<(Range<usize>, Ref)> {
     words(text)
         .enumerate()
-        .filter_map(
-            |(index, (at, word))| match classify(word, mentions, index == 0) {
+        .filter_map(|(index, (at, word))| {
+            match classify(word, &text[at + word.len()..], mentions, index == 0) {
                 Some(Found::Ref(range, found)) => Some((at + range.start..at + range.end, found)),
                 _ => None,
-            },
-        )
+            }
+        })
         .collect()
 }
 

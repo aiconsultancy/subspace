@@ -205,6 +205,32 @@ decisions, **New decision** takes neutral styling while Accept is present
 and regains primary styling on deselection. **Accept** opens the same confirmation as the decision page.
 An open decision page has its own review controls.
 
+## 3D and other GPU content
+
+A Space may draw its content pane with its own GPU renderer through
+`gpu_view::GpuView` (the facade's `gpu-view` feature), as a 3D map or a
+graph too large for elements. The shell around it does not change: views
+stay navigator rows, the selection's detail stays in the inspector, and
+state stays in the status bar.
+
+- **Only the content.** A `GpuView` fills the content zone, or a part of
+  it. It never draws the navigator, a toolbar or the inspector.
+- **On demand.** Send a new scene when something changes and return
+  `FrameOutcome::Animating` only while something moves. An idle view draws
+  nothing; a hidden one stops by itself.
+- **Theme colours.** Clear to the theme's background and colour with the
+  theme's tones, converted to linear light for the sRGB target.
+- **Text stays text.** Names and captions are GPUI text over the view,
+  placed with the scene's projection, not text drawn on the GPU.
+- **A list beside it.** Everything the view shows is also reachable as a
+  list that the keyboard and a screen reader can use: the Space switches to
+  it with a latched toolbar toggle and shows it on its own when the view
+  reports `GpuStatus::Unavailable`.
+- **Motion.** Transitions are short and end at rest. With reduced motion,
+  cut to the new place instead of flying there.
+- **Keys.** With the view focused, the arrow keys move the selection, Enter
+  opens it and Escape goes back out, the same keys as the list.
+
 ## Context menus
 
 Every right-click menu is built from the same seven groups in the same

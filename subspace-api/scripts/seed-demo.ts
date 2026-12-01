@@ -3,6 +3,7 @@
 import { client, type Client, type Identified, type SeedIssue, type Versioned } from "./demo/api";
 import { conversations } from "./demo/conversations";
 import { dateAt, decisions, evidence, initiatives, labels, people, projects } from "./demo/data";
+import { seedDocuments, seedDocumentType } from "./demo/documents";
 import { demoGitHub } from "./demo/github";
 import {
   missingFleetFields,
@@ -74,6 +75,7 @@ type Initiative = Identified & {
   stakeholders: { name: string }[];
 };
 type Project = Versioned & { initiativeId: string | null; estimateScale: string };
+type SeededProject = { id: string; issues: SeedIssue[]; media: string; document: string };
 type Comment = Identified & { body: string; actualAuthor: { userId: string } };
 type Todo = Versioned & { text: string; done: boolean };
 
@@ -417,10 +419,7 @@ async function seedCollaboration(
   return media.url;
 }
 
-async function seedDecisions(
-  admin: Client,
-  projectsByKey: Map<string, { id: string; issues: SeedIssue[]; media: string }>,
-) {
+async function seedDecisions(admin: Client, projectsByKey: Map<string, SeededProject>) {
   const unsupported = [404, 405, 501];
   const notice = "Demo decisions skipped: this API does not expose decision writes and reads.";
   const enabled = await admin.find("/decisions?limit=1", unsupported);
@@ -445,7 +444,7 @@ async function seedDecisions(
         title: spec.title,
         decision: spec.decision,
         why: spec.why,
-        context: `Pilot evidence is attached to ${project.issues[0]!.identifier}.`,
+        context: `Pilot evidence is attached to ${project.issues[0]!.identifier}. See ${project.document} for the rehearsal checklist.`,
         evidenceKind: "documentOrUrl",
         evidenceReference: project.media,
         evidenceExcerpt: evidence[spec.key].alt,
@@ -495,7 +494,8 @@ async function main() {
     }
 
     const github = await demoGitHub(api, rootStack);
-    const projectsByKey = new Map<string, { id: string; issues: SeedIssue[]; media: string }>();
+    const documentType = await seedDocumentType(api);
+    const projectsByKey = new Map<string, SeededProject>();
     for (const [index, spec] of projects.entries()) {
       const project = await seedProject(
         api,
@@ -507,14 +507,25 @@ async function main() {
         history,
       );
       const media = await seedCollaboration(spec, index, project.issues, actors, history);
+      const issue = project.issues[0]!;
+      const document = await seedDocuments(api, spec, issue, documentType);
+      await addComment(
+        actors.get(spec.lead)!,
+        issue,
+        `See ${document} for the rehearsal checklist and the evidence to capture.`,
+        dateAt(-3 + index, 10),
+        history,
+      );
       await github?.(spec.key, project.issues, index, spec.captain);
-      projectsByKey.set(spec.key, { ...project, media });
+      projectsByKey.set(spec.key, { ...project, media, document });
     }
     await seedDecisions(api, projectsByKey);
     if (includeChat) {
       const screenshot = await chatScreenshot(developer.api, evidence.NAV.file);
       const byKey = new Map([...projectsByKey].map(([key, row]) => [key, row.issues]));
-      console.log(JSON.stringify(conversations(byKey, screenshot)));
+      console.log(
+        JSON.stringify(conversations(byKey, screenshot, projectsByKey.get("NAV")!.document)),
+      );
     }
     console.error(
       `Fallow Reach demo ready: ${projects.length} projects, ${projects.reduce((sum, project) => sum + project.issues.length, 0)} issues.`,

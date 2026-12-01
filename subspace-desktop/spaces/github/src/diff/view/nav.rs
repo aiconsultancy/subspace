@@ -14,11 +14,18 @@ use super::{
 impl DiffView {
     // ---- Navigation -----------------------------------------------------------------
 
-    pub(super) fn go_to(&mut self, file: usize, cx: &mut Context<Self>) {
+    pub(super) fn go_to(
+        &mut self,
+        file: usize,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         if self.files.is_empty() {
             return;
         }
         let file = file.min(self.files.len() - 1);
+        self.close_binary(window, cx);
+        self.full_line = None;
         self.current = file;
         if let Some(&row) = self.starts.get(file) {
             self.scroll.scroll_to_item_strict(row, ScrollStrategy::Top);
@@ -26,7 +33,7 @@ impl DiffView {
         }
         self.tree_scroll
             .scroll_to_item(self.tree_index(file), ScrollStrategy::Nearest);
-        if self.files[file].image_only() {
+        if self.item().is_some() && self.files[file].image_only() {
             self.open_image(file, cx);
         } else {
             self.image = None;
@@ -49,25 +56,30 @@ impl DiffView {
             .collect()
     }
 
-    pub(super) fn next_file(&mut self, _: &NextFile, _: &mut Window, cx: &mut Context<Self>) {
-        self.go_to(self.current + 1, cx);
+    pub(super) fn next_file(&mut self, _: &NextFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to(self.current + 1, Some(window), cx);
     }
 
     pub(super) fn previous_file(
         &mut self,
         _: &PreviousFile,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.go_to(self.current.saturating_sub(1), cx);
+        self.go_to(self.current.saturating_sub(1), Some(window), cx);
     }
 
-    pub(super) fn first_file(&mut self, _: &FirstFile, _: &mut Window, cx: &mut Context<Self>) {
-        self.go_to(0, cx);
+    pub(super) fn first_file(
+        &mut self,
+        _: &FirstFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_to(0, Some(window), cx);
     }
 
-    pub(super) fn last_file(&mut self, _: &LastFile, _: &mut Window, cx: &mut Context<Self>) {
-        self.go_to(self.files.len().saturating_sub(1), cx);
+    pub(super) fn last_file(&mut self, _: &LastFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to(self.files.len().saturating_sub(1), Some(window), cx);
     }
 
     pub(super) fn scroll_by(&mut self, lines: f32, cx: &mut Context<Self>) {
@@ -105,7 +117,10 @@ impl DiffView {
         advance: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(path) = self.files.get(file).map(|f| f.file.path.clone()) else {
+        let (Some(id), Some(path)) = (
+            self.viewed_id(),
+            self.files.get(file).map(|f| f.file.path.clone()),
+        ) else {
             return;
         };
         let marking = !self.viewed.contains(&path);
@@ -118,19 +133,18 @@ impl DiffView {
         }
         let mut paths: Vec<String> = self.viewed.iter().cloned().collect();
         paths.sort();
-        let store = ViewedStore::parse(prefs::get(cx, VIEWED_KEY).as_deref())
-            .with(&self.viewed_id(), paths);
+        let store = ViewedStore::parse(prefs::get(cx, VIEWED_KEY).as_deref()).with(&id, paths);
         prefs::set(cx, VIEWED_KEY, store.to_json());
         self.rebuild();
         if marking && advance {
             let next = (file + 1..self.files.len())
                 .find(|&index| !self.viewed.contains(&self.files[index].file.path));
             match next {
-                Some(next) => self.go_to(next, cx),
-                None => self.go_to(file, cx),
+                Some(next) => self.go_to(next, None, cx),
+                None => self.go_to(file, None, cx),
             }
         } else {
-            self.go_to(file, cx);
+            self.go_to(file, None, cx);
         }
     }
 
@@ -191,17 +205,24 @@ impl DiffView {
     }
 
     pub(super) fn open_files(&mut self, _: &OpenFiles, _: &mut Window, cx: &mut Context<Self>) {
-        links::open(&self.files_url(), cx);
+        if let Some(url) = self.files_url() {
+            links::open(&url, cx);
+        }
     }
 
     pub(super) fn copy_url(&mut self, _: &CopyUrl, _: &mut Window, cx: &mut Context<Self>) {
-        let url = self.files_url();
+        let Some(url) = self.files_url() else {
+            return;
+        };
         links::copy(url.clone(), cx);
         cx.emit(DiffEvent::Toast(Toast::info(format!("Copied {url}"))));
     }
 
-    pub(super) fn escape(&mut self, _: &DiffEscape, _: &mut Window, cx: &mut Context<Self>) {
-        if self.image.take().is_some() {
+    pub(super) fn escape(&mut self, _: &DiffEscape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.full_line.take().is_some()
+            || self.close_binary(Some(window), cx)
+            || self.image.take().is_some()
+        {
             cx.notify();
             return;
         }
@@ -242,7 +263,7 @@ impl DiffView {
             .find_map(|row| row.file);
         self.close_search(&CloseSearch, window, cx);
         if let Some(file) = first {
-            self.go_to(file, cx);
+            self.go_to(file, Some(window), cx);
         }
     }
 }

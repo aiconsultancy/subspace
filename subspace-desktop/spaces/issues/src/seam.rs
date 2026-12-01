@@ -40,6 +40,8 @@ impl Issues {
 
     fn attach(&mut self, link: Option<Link>, cx: &mut Context<Self>) {
         self.cancel_search_fallback();
+        self.peek = None;
+        self.document = None;
         self.editor = None;
         self.issue_view = Default::default();
         // The page goes, and with it where its Back went: after an account
@@ -72,6 +74,7 @@ impl Issues {
     /// and scroll position until it closes or its account changes.
     pub(crate) fn hide_content(&mut self, cx: &mut Context<Self>) {
         self.cancel_search_fallback();
+        self.peek = None;
         if self.issue_view.snapshot.is_none() {
             self.close_detail(cx);
         }
@@ -113,6 +116,7 @@ impl Issues {
             return self.retry(cx);
         }
         self.search_pages.clear();
+        self.peek = None;
         self.listing.start_read();
         self.request(Request::Reload(self.choice()), cx);
         self.sync_lines(cx);

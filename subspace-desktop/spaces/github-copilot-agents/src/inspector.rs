@@ -33,6 +33,9 @@ impl CopilotAgents {
     /// The inspector for the target: the opened row while its tab shows,
     /// else the selected row, else a note that asks for a selection.
     pub(crate) fn inspector(&self, cx: &mut Context<Self>) -> workspace::Inspector {
+        if self.queue.showing && self.item.showing().is_none() {
+            return self.queue_inspector(cx);
+        }
         let tokens = Tokens::current(cx);
         let Some(row) = self.target() else {
             return close(workspace::Inspector::new(INSPECTOR_ID, EMPTY_TITLE), cx)

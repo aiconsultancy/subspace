@@ -30,7 +30,7 @@ compiled catalog.
 | Web research | `web_read` | — |
 | GitHub | `github_read` | `scope`, `github_search`, `github_item`, `github_diff`, `refresh` |
 | GitHub | `github_write` | `github_comment`, `github_update_pr`, `github_review`, `github_assignees` |
-| Copilot Agents | `github_copilot_agents_read` | `scope`, `tasks`, `task`, `refresh` |
+| Copilot Agents | `github_copilot_agents_read` | `scope`, `tasks`, `task`, `refresh`, `queue` |
 | Copilot Agents | `github_copilot_agents_write` | `github_agent_task` |
 | Actions | `actions_read` | `runs`, `run`, `jobs`, `deployments`, `releases` |
 | Issues, running app only | `issues_read` | `search`, `issue` |
@@ -215,6 +215,7 @@ the registrations differ.
 | `irc` | requests | `github@1/resolve-pull-requests` |
 | `irc` | requests | `github@1/open-pull-request` |
 | `irc` | requests | `decisions@1/open` |
+| `irc` | requests | `crew-diff@1/open-crew-diff` |
 | `issues` | responds | `issues@1/current-scope` |
 | `issues` | responds | `issues@1/resolve` |
 | `issues` | responds | `issues@1/refresh` |
@@ -224,6 +225,7 @@ the registrations differ.
 | `decisions` | responds | `decisions@1/open` |
 | `projects` | requests | `issues@1/current-scope` |
 | `github` | responds | `github@1/open-pull-request` |
+| `github` | responds | `crew-diff@1/open-crew-diff` |
 | `github` | responds | `github@1/resolve-pull-requests` |
 | `github` | publishes | `github@1/changed` |
 | `github` | publishes | `github@1/access-changed` |

@@ -244,7 +244,8 @@ class FixtureTests(unittest.TestCase):
         next_page = self.get('/issues/SUB-1/images?' + urlencode({'limit': 1, 'cursor': images['nextCursor']}))
         self.assertNotEqual(images['items'][0]['id'], next_page['items'][0]['id'])
         attachments = self.get('/issues/SUB-1/attachments')['items']
-        self.assertEqual(len(attachments), 5)
+        self.assertEqual(len(attachments), 3)
+        self.assertTrue(all(m['kind'] == 'file' for m in attachments))
         plan = next(m for m in attachments if m['fileName'] == 'Fixture plan.md')
         notes = next(m for m in attachments if m['fileName'] == 'Fixture notes.txt')
         self.assertEqual((plan['removal'], notes['removal']), ('available', 'linked'))
@@ -281,10 +282,15 @@ class FixtureTests(unittest.TestCase):
                          (409, 'The file is referenced by an issue, comment or document.'))
         self.assertEqual(self.media_request(file['url'].removeprefix('/api/v1'))[0], 200)
         next(c for c in self.server.fixture.comments if c['id'] == posted['id'])['deletedAt'] = FIXTURE.instant()
-        status, removed, _ = self.media_request('/issues/attachments/' + file['mediaId'], b'{}', 'DELETE')
+        status, removed, _ = self.media_request('/issues/attachments/' + file['mediaId'] + '/remove', b'{}', 'POST')
         self.assertEqual((status, json.loads(removed)), (200, True))
-        status, removed, _ = self.media_request('/issues/attachments/' + file['mediaId'], b'{}', 'DELETE')
+        status, removed, _ = self.media_request('/issues/attachments/' + file['mediaId'] + '/remove', b'{}', 'POST')
         self.assertEqual((status, json.loads(removed)), (200, False))
+        removed = self.get('/issues/SUB-1/attachments/removed')['items']
+        self.assertEqual([m['mediaId'] for m in removed], [file['mediaId']])
+        status, restored, _ = self.request(f'/issues/SUB-1/attachments/{file["mediaId"]}/restore', {})
+        self.assertEqual((status, restored), (200, True))
+        self.assertEqual(self.get('/issues/SUB-1/attachments/removed')['items'], [])
 
     def test_attachment_removal_matches_direct_links_and_archived_precedence(self):
         status, file = self.upload('/issues/SUB-1/attachments', 'Fixture.png', 'image/png', FIXTURE.fixture_png())

@@ -18,7 +18,7 @@ use loader::{ThemeChoices, default_theme, load_registered_themes};
 use subspace_dashboard::density::{self, BODY_FONT_DEFAULT, Density, DensityPreview};
 use subspace_dashboard::prefs;
 use subspace_dashboard::tokens::{ThemeId, ThemeTones};
-use subspace_dashboard::typography::{GroupHeading, Typography};
+use subspace_dashboard::typography::{GroupHeading, Typography, installed_family};
 
 pub(crate) use document::{FontChoices, GroupHeadingChoices, KIT_RADII, ThemeDocument};
 
@@ -192,11 +192,12 @@ pub(crate) fn apply_document(
 ) -> Result<Vec<String>, String> {
     let config = std::rc::Rc::new(document.config()?);
     let metadata = document.metadata()?;
-    let mut resolved = resolve_roles(&config, &metadata.fonts, choices, cx);
+    let installed = font_names(cx);
+    let mut resolved = resolve_roles(&config, &metadata.fonts, choices, &installed, cx);
     let group_font = fonts::resolve_group_heading(
         &metadata.group_heading.font,
         &resolved.heading,
-        &font_names(cx),
+        &installed,
         &mut resolved.warnings,
     );
     let tones = metadata
@@ -301,6 +302,7 @@ fn resolve_roles(
     config: &gpui_kit::component::ThemeConfig,
     defaults: &FontChoices,
     choices: &FontChoices,
+    installed: &[String],
     cx: &App,
 ) -> fonts::ResolvedFonts {
     let defaults = config_fonts(config, defaults);
@@ -309,7 +311,7 @@ fn resolve_roles(
         &requested.heading,
         &requested.body,
         &requested.mono,
-        &font_names(cx),
+        installed,
         &crate::bundled_fonts::bundled_only(cx),
     )
 }
@@ -324,6 +326,7 @@ pub(crate) fn font_warnings(
         &document.config()?,
         &document.metadata()?.fonts,
         choices,
+        &font_names(cx),
         cx,
     )
     .warnings)
@@ -389,8 +392,9 @@ fn installed_families(mut names: Vec<String>, registered: Vec<String>) -> Vec<St
 }
 
 pub(crate) fn font_choices(cx: &App) -> Vec<String> {
+    let installed = font_names(cx);
     let mut choices: Vec<_> = std::iter::once(AUTOMATIC_FONT.to_owned())
-        .chain(font_names(cx))
+        .chain(installed.iter().cloned())
         .collect();
     let saved = selected_fonts(cx);
     for font in [saved.heading, saved.body, saved.mono] {
@@ -400,12 +404,21 @@ pub(crate) fn font_choices(cx: &App) -> Vec<String> {
     }
     if let Ok(document) = document(&selected_theme(cx), cx)
         && let Ok(metadata) = document.metadata()
-        && !metadata.group_heading.font.is_empty()
-        && !choices.contains(&metadata.group_heading.font)
     {
-        choices.push(metadata.group_heading.font);
+        let font = metadata.group_heading.font;
+        if !font.is_empty() && !choices.contains(&font) && !names_family_list(&font, &installed) {
+            choices.push(font);
+        }
     }
     choices
+}
+
+/// Whether a role request names a family list rather than one family. An
+/// installed family can itself contain a comma, so that exact name is one
+/// family. A group heading's list stays in its own role and is not offered as
+/// a choice for the shared heading, body and code roles.
+fn names_family_list(requested: &str, installed: &[String]) -> bool {
+    requested.contains(',') && installed_family(requested.trim(), installed).is_none()
 }
 
 pub fn selected_theme(cx: &App) -> String {
@@ -519,10 +532,29 @@ mod tests {
     use super::loader::validate_custom_theme;
     use super::{
         GPUI_KIT_THEMES, SUBSPACE_THEMES, THEME_JSON, THEME_NAME, font_preferences,
-        saved_theme_or_default,
+        names_family_list, saved_theme_or_default,
     };
     use gpui_kit::component::ThemeSet;
     use subspace_dashboard::tokens::{glass, hex};
+
+    #[test]
+    fn only_a_family_list_is_withheld_from_shared_font_choices() {
+        let installed = ["Example, Serif", "Example Sans"].map(str::to_owned);
+
+        assert!(!names_family_list("Inter", &installed));
+        assert!(
+            !names_family_list(" Example, Serif ", &installed),
+            "an installed name containing a comma is one family"
+        );
+        assert!(names_family_list(
+            "Missing Display, Example Sans",
+            &installed
+        ));
+        assert!(names_family_list(
+            "Example, Serif, Example Sans",
+            &installed
+        ));
+    }
 
     /// One bundled variant's control tokens, as the theme applies them.
     fn controls(content: &str, name: &str) -> subspace_dashboard::tokens::Controls {

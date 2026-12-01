@@ -18,6 +18,7 @@ use crate::catalog::Item;
 
 const GRID_BOX: (f32, f32) = (420., 160.);
 const LIST_BOX: (f32, f32) = (420., 260.);
+const RECOVERY_BOX: (f32, f32) = (420., 280.);
 const NOTES_BOX: (f32, f32) = (420., 240.);
 const CAPTIONS_BOX: (f32, f32) = (420., 220.);
 const CHART_BOX: (f32, f32) = (420., 220.);
@@ -28,7 +29,7 @@ pub(crate) const ITEMS: &[Item] = &[
     Item {
         name: "list::render",
         source: "board-kit/dashboard/src/list/view.rs",
-        used_in: "The heading and context used by Issues, PRs and Actions, and grouped rows. Select a row, fold a group or use the arrow keys. Actions adds a note while a repository loads or when its filter matches nothing.",
+        used_in: "The heading and context used by Issues, PRs and Actions, and grouped rows. Select a row, fold a group or use the arrow keys. Actions adds a note while a repository loads or when its filter matches nothing. A failure over retained rows shows the Space's recovery actions and progress note.",
         samples: list_render,
         kit: None,
     },
@@ -122,10 +123,29 @@ pub(super) fn list_render(
             .min_h_0()
             .child(gallery.retained.list.clone()),
     );
+    let recovery = v_flex()
+        .size_full()
+        .child(list::header(
+            "gallery-list-recovery",
+            "Pull requests",
+            "GitHub · Signed in as octo-dev",
+            tokens.pad_x,
+            cx,
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(gallery.retained.list_failure.clone()),
+        );
     vec![
         sample(
             "Heading, account context and grouped rows",
             bounded(LIST_BOX, tokens, list),
+        ),
+        sample(
+            "Retained rows with recovery actions and a progress note",
+            bounded(RECOVERY_BOX, tokens, recovery),
         ),
         sample(
             "Group notes: loading and empty",

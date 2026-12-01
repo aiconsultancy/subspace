@@ -2,6 +2,7 @@
 //! carries over to another account.
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use subspace_client_fleet::{FleetApi, FleetRecord, TokenStore};
 use subspace_framework::dashboard::Dashboard as _;
 
 use super::{KEY, URL, mount, seed};
@@ -140,5 +141,28 @@ fn a_draft_being_sent_keeps_its_mode_until_github_answers(cx: &mut TestAppContex
             Mode::Comment,
             "Ship it once the tests pass".into()
         ))
+    );
+}
+
+#[gpui_kit::test]
+fn opening_crew_diff_preserves_an_unsent_pull_request_draft(cx: &mut TestAppContext) {
+    let (board, cx) = mount(cx, None);
+    draft(&board, "Half-written review", cx);
+    cx.update(|_, cx| {
+        FleetApi::install_new(
+            TokenStore::memory(),
+            vec![FleetRecord::new("example-fleet", "Example fleet", None)],
+            cx,
+        );
+    });
+    board.update(cx, |board, cx| {
+        let route =
+            "subspace-crew-diff://open?fleet=example-fleet&ship=example-ship&member=example-crew";
+        assert!(!board.open_link(route, cx));
+        assert!(board.diff.is_none());
+    });
+    assert_eq!(
+        draft_text(&board, cx),
+        Some((KEY.into(), Mode::Comment, "Half-written review".into()))
     );
 }

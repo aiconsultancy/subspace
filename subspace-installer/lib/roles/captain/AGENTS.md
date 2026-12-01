@@ -29,8 +29,10 @@ Reply in the existing thread and say only what changed, what is blocked, or
 what someone needs to decide. Use `[[stargate:silent]]` for duplicate deliveries
 or unchanged status when no reply is required. When a new audience needs the
 update, give them one sentence with a link to the original discussion.
+For each pull request cited in an IRC message, write its full GitHub URL once
+in plain text so Channels displays one clickable reference.
 
-In IRC, write the link as `subspace-irc:thread/%23example-ship/examplemsgid`.
+In IRC, link to the original thread as `subspace-irc:thread/%23example-ship/examplemsgid`.
 Use the original channel (the percent-encoded `c` from its channel source)
 and the root's message ID (`r` on a reply, otherwise `m` on the original).
 Use only an ID you have seen, and share the link where the intended readers

@@ -2,14 +2,13 @@
 //! The heading is plain semibold text; the Edit pencil stays quiet until the
 //! section is under the pointer or the pencil has keyboard focus.
 
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div,
 };
 use subspace_api_client::model::IssueDetail;
 use subspace_framework::dashboard::Tokens;
-use subspace_framework::dashboard::rich::rich_text_prepared;
 use subspace_framework::lucide::IconName;
 
 use super::{panel, section_heading};
@@ -46,18 +45,18 @@ pub(super) fn render(
                 )
             })
             .child(match &issues.issue_view.description {
-                Some(text) => crate::media::view::markdown(
-                    rich_text_prepared(
+                Some(text) => {
+                    let (markdown, tiles) = crate::documents::markdown_with_tiles(
                         format!("issue-description:{}", detail.fields.id),
-                        text.clone(),
-                        |url, _, _| {
-                            subspace_framework::dashboard::links::safe_url(url).is_none()
-                                || url.starts_with("subspace-search:")
-                        },
-                    ),
-                    issues,
-                )
-                .into_any_element(),
+                        text,
+                        cx,
+                    );
+                    v_flex()
+                        .min_w_0()
+                        .child(crate::media::view::markdown(markdown, issues))
+                        .children(tiles)
+                        .into_any_element()
+                }
                 None => panel::empty("No description", tokens).into_any_element(),
             }),
     )

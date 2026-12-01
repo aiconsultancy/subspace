@@ -16,6 +16,7 @@ base64.workspace = true
 uuid.workspace = true
 unicode-general-category.workspace = true
 image.workspace = true
+markdown = "=1.0.0"
 rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true

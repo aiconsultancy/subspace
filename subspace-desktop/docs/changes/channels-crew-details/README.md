@@ -164,6 +164,25 @@ CAPTURE_CREW_DETAIL_MODE=checkout-update make capture OUT=.cache/crew-checkout-u
   STEPS="$crew_steps;click:1174,282;move:16,840;wait:7000;shot:crew-detail-new-checkout"
 ```
 
+## Crew inspector layout
+
+The crew inspector uses the wider fact labels for member and project details,
+including task text. Values share one alignment across the view. In a narrow
+dock, the labels give back space for long values.
+
+The member's status sits beside their name. A quiet rule separates projects
+so their tasks and checkout details can be scanned as groups. The name and
+project titles are also headings for assistive technology.
+
+- [x] Check the label and value columns at normal and narrow dock widths in
+  a headless layout test.
+- [x] Capture the change in Twilight Two with the fictional Aurora fleet.
+
+![Crew details on main before the layout change](evidence/crew-layout-before.png)
+![Aligned crew details and the compact member heading](evidence/crew-layout-after.png)
+![Crew details in a narrow dock](evidence/crew-layout-narrow.png)
+![Two project groups in the checkout-update fixture’s refresh fallback](evidence/crew-layout-projects.png)
+
 ## Space checklist
 
 This extends the existing Channels inspector, without adding a board,

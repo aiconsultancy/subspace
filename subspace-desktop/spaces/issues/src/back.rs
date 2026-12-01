@@ -49,6 +49,10 @@ impl Back {
         }
     }
 
+    pub(crate) fn take_arrival(&mut self) -> Option<ReturnPoint> {
+        self.arrival.take()
+    }
+
     /// The page closed: whatever opens next starts again.
     pub(crate) fn closed(&mut self) {
         self.origin = None;
@@ -72,6 +76,10 @@ impl Issues {
     /// was opened from, if any. The list shows first, so when that view no
     /// longer exists, as a channel left since, the list is where Back lands.
     pub(crate) fn go_back(&mut self, window: &mut gpui_kit::Window, cx: &mut Context<Self>) {
+        if self.document.is_some() {
+            self.close_document(cx);
+            return;
+        }
         if self.inline_navigation_blocked(cx) {
             return;
         }

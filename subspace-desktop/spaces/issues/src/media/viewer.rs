@@ -62,6 +62,7 @@ impl Issues {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let attachment = media.kind == "file" || media.is_standalone();
         let occurrence = self
             .issue_view
             .snapshot
@@ -93,9 +94,9 @@ impl Issues {
             show: cx.focus_handle(),
             return_to: window.focused(cx),
             waiting_next: false,
-            alone: false,
-            pending_anchor: occurrence.is_none().then(|| media.media_id.clone()),
-            requested_anchor: occurrence.is_none(),
+            alone: attachment,
+            pending_anchor: (!attachment && occurrence.is_none()).then(|| media.media_id.clone()),
+            requested_anchor: !attachment && occurrence.is_none(),
         };
         self.media.viewer = Some(viewer);
         close.focus(window, cx);

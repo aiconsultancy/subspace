@@ -11,6 +11,12 @@ ACP also need their experiment enabled in **Settings > Experiments**.
 Copilot uses the official Rust Copilot SDK. The engines keep separate
 histories. See [Pi chat](pi-chat.md) for its setup and tool permissions.
 
+An app can start Chat on another engine: it calls
+`core::config::configure_default_chat_engine` once, before any config
+loads. The app's engine applies only when `config.json` names no valid
+`chat.engine`. An engine in the file, including `off`, always wins, and the
+app's engine is never written to the file.
+
 Copilot is only in an app built with the Framework's `copilot` feature. In
 a build without it, **Settings > Chat** offers no Copilot engine and no
 approve-all default, and nothing offers a Copilot sign-in. A config file that
@@ -72,6 +78,9 @@ session list. Closing the last tab opens an empty one. A ninth tab is refused wi
 an error that asks you to close one first.
 
 ## Cloud agent replay
+
+For app-owned cloud task subjects, saved references and dispatch handling, see
+[Copilot cloud tasks](copilot-cloud-tasks.md).
 
 **Open in chat** on a cloud task in the Copilot Agents dashboard replays that task's last
 session in its own tab. Subspace connects to the task id and resumes what Copilot

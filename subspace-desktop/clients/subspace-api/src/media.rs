@@ -98,6 +98,17 @@ impl Client {
         )
     }
 
+    pub(crate) fn removed_attachments(
+        &self,
+        issue: &str,
+        page: &PageRequest,
+    ) -> Result<Page<IssueMedia>, Error> {
+        self.get(
+            &["issues", issue, "attachments", "removed"],
+            &page.parameters(MAX_MEDIA_PAGE)?,
+        )
+    }
+
     pub fn fetch_image(&self, media: &IssueMedia, limit: usize) -> Result<Vec<u8>, Error> {
         if !supported_image(&media.content_type) {
             return Err(Error::InvalidRequest);
@@ -105,7 +116,12 @@ impl Client {
         if self.backend == crate::Backend::Nett {
             return self.nett_media_bytes(media, limit.min(MAX_IMAGE_BYTES));
         }
-        self.fetch_media("media", media, limit.min(MAX_IMAGE_BYTES))
+        let route = if media.is_subspace_file() {
+            "attachments"
+        } else {
+            "media"
+        };
+        self.fetch_media(route, media, limit.min(MAX_IMAGE_BYTES))
     }
 
     /// A text attachment's bytes from the attachment read, under the same
@@ -131,6 +147,9 @@ impl Client {
             AttachmentProtocol::SubspaceFiles if media.is_subspace_file() => {
                 let max = protocol.max_bytes(&media.content_type);
                 self.fetch_media("attachments", media, limit.min(max))
+            }
+            AttachmentProtocol::SubspaceFiles if media.kind == "image" => {
+                self.fetch_image(media, limit)
             }
             _ => Err(Error::InvalidRequest),
         }

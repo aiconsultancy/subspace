@@ -4,6 +4,7 @@
 import { formatBytes, formatDuration, formatLoad, formatPercent, formatUptime, plural } from "./format.js";
 import { allCrew, captainLine, crewView, featureRows, idleWatch, labelOf, lookup, shipCounts, shipState, taskTook } from "./model.js";
 import { avatar, BRANCH_ICON, chip, esc, goAttrs, issueTiles, since } from "./html.js";
+import { canViewDiff, diffsEnabled } from "./diff.js";
 
 const section = (title, body, count) =>
   body ? `<section class="sec"><h3>${esc(title)}${count !== undefined ? ` <span class="n">${esc(count)}</span>` : ""}</h3>${body}</section>` : "";
@@ -83,6 +84,20 @@ function systemSection(model) {
   );
 }
 
+/**
+ * The button that opens a crew member's diff for one project. Only when the
+ * gateway serves diffs and the project's Git state was read without an error.
+ */
+export function diffButton(ship, member, context) {
+  const project = context.project ?? "";
+  return `<button class="btn diff-open" type="button" data-diff-ship="${esc(ship.id)}" data-diff-member="${esc(member.id)}" data-diff-project="${esc(project)}" aria-label="View diff of ${esc(context.project ?? "the default project")} for ${esc(member.name)}">View diff</button>`;
+}
+
+/** The button that opens an officer's Activity view; `id` is its registration ID. */
+export function activityButton(officer, role) {
+  return `<button class="btn act-open" type="button" data-activity="${esc(officer.id)}" data-activity-name="${esc(officer.name)}" data-activity-role="${esc(role)}" aria-label="Activity of ${esc(officer.name)}: turns, tool calls and replies">Activity</button>`;
+}
+
 function admiralSection(model) {
   const admiral = model.fleet.admiral;
   if (!admiral) return section("Rear admiral", '<p class="prog">No registration has the rear admiral role.</p>');
@@ -90,7 +105,8 @@ function admiralSection(model) {
   return section(
     "Rear admiral",
     `<div class="who">${avatar(admiral.name, admiral.activity)}<span class="grow"><b>${esc(admiral.name)}</b><span class="sub mono">${esc(admiral.model ?? admiral.backend)} · ${esc(admiral.transport)}</span></span>${chip(admiral.activity, admiral.since, model.now)}</div>
-     <p class="prog">${esc(captainLine(admiral))}. Queue: ${(q.running ?? 0) + (q.responding ?? 0)} running · ${q.queued ?? 0} queued · ${q.done ?? 0} done${q.failed ? ` · ${q.failed} failed` : ""}.</p>`,
+     <p class="prog">${esc(captainLine(admiral))}. Queue: ${(q.running ?? 0) + (q.responding ?? 0)} running · ${q.queued ?? 0} queued · ${q.done ?? 0} done${q.failed ? ` · ${q.failed} failed` : ""}.</p>
+     <p class="act-entry">${activityButton(admiral, "rear_admiral")}</p>`,
   );
 }
 
@@ -130,7 +146,8 @@ export function shipPanel(model, shipId) {
   let html = header("Ship · L2 · containers", ship.name, `${ship.repository ?? "No GitHub repository"} · ${ship.captain.transport} · ${ship.captain.backend}`);
   html += section(
     "Captain",
-    `<div class="who">${avatar(ship.captain.name, state)}<span class="grow"><b>${esc(ship.captain.name)}</b><span class="sub">${esc(ship.available ? captainLine(ship.captain, counts.busy) : "No answer from the gateway")}</span></span>${chip(state, ship.available ? ship.captain.since : model.unavailableSince[ship.id], model.now)}</div>`,
+    `<div class="who">${avatar(ship.captain.name, state)}<span class="grow"><b>${esc(ship.captain.name)}</b><span class="sub">${esc(ship.available ? captainLine(ship.captain, counts.busy) : "No answer from the gateway")}</span></span>${chip(state, ship.available ? ship.captain.since : model.unavailableSince[ship.id], model.now)}</div>
+     <p class="act-entry">${activityButton(ship.captain, "captain")}</p>`,
   );
   if (!ship.available) {
     return `${html}<section class="sec warn"><p><b>Crew status unavailable.</b> ${esc(ship.error ?? "Stargate could not read this ship's crew.")} The console shows nothing it cannot read.</p></section>${section("Ship features", featureList(ship.features))}`;
@@ -200,8 +217,9 @@ export function crewPanel(model, shipId, memberId) {
   const task = view.task
     ? `<p class="task">${esc(view.task.summary)}</p><p><span class="tag">${esc(view.task.phase || labelOf(view.task.status))}</span></p>${view.task.progress ? `<p class="prog">${esc(view.task.progress)}</p>` : ""}`
     : `<p class="prog">No current task.${view.lastOutcome ? ` Last outcome: ${esc(view.lastOutcome.summary)} (${esc(labelOf(view.lastOutcome.status).toLowerCase())}).` : ""}</p>`;
+  const diffs = diffsEnabled(model.fleet);
   const projects = view.contexts
-    .map((context) => `<li><span class="dot s-${esc(context.activity)}"></span><span class="grow"><b>${esc(context.project ?? "default project")}</b><span class="sub mono">${esc(context.git?.branch ?? "no worktree yet")}${context.queuedCount ? ` · ${context.queuedCount} queued` : ""}${context.provisioned !== "ready" ? ` · ${esc(context.provisioned)}` : ""}</span></span></li>`)
+    .map((context) => `<li><span class="dot s-${esc(context.activity)}"></span><span class="grow"><b>${esc(context.project ?? "default project")}</b><span class="sub mono">${esc(context.git?.branch ?? "no worktree yet")}${context.queuedCount ? ` · ${context.queuedCount} queued` : ""}${context.provisioned !== "ready" ? ` · ${esc(context.provisioned)}` : ""}</span></span>${canViewDiff(diffs, context) ? diffButton(ship, member, context) : ""}</li>`)
     .join("");
   const more = view.queuedCount - view.queued.length;
   const queued = view.queued.length

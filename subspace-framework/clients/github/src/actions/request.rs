@@ -223,23 +223,7 @@ pub(super) fn post(client: &Client, login: &str, request: &PostRequest<'_>) -> R
 }
 
 fn next_link(response: &ureq::http::Response<ureq::Body>) -> Option<String> {
-    response
-        .headers()
-        .get("link")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| {
-            value.split(',').find_map(|part| {
-                let (target, rel) = part.trim().split_once(';')?;
-                if !rel.contains("rel=\"next\"") {
-                    return None;
-                }
-                target
-                    .trim()
-                    .strip_prefix('<')?
-                    .strip_suffix('>')
-                    .map(str::to_owned)
-            })
-        })
+    crate::rest_pages::next_link(response)
 }
 
 pub(super) fn scope_error(error: Error, scope: &str) -> Error {

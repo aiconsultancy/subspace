@@ -149,7 +149,9 @@ pub(super) fn rows(
     cx: &Context<Irc>,
 ) -> Vec<AnyElement> {
     let Some(task) = task else {
-        return vec![workspace::fact("Current task", "None", cx).into_any_element()];
+        return vec![
+            workspace::fact_with_wide_label("Current task", "None", cx).into_any_element(),
+        ];
     };
     Field::ALL
         .into_iter()
@@ -180,7 +182,7 @@ pub(super) fn rows(
                     .min_w_0()
                     .items_start()
                     .gap_1()
-                    .child(workspace::fact(
+                    .child(workspace::fact_with_wide_label(
                         label,
                         field_value(field, page.visible(), inputs, cx),
                         cx,

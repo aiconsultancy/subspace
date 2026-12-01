@@ -22,6 +22,7 @@ mod board_page_tests;
 mod board_rename_tests;
 mod chat_engine;
 mod configured;
+mod connection_secrets;
 #[cfg(test)]
 mod connection_tests;
 mod copy;
@@ -48,6 +49,8 @@ mod repositories;
 #[cfg(test)]
 mod repository_tests;
 #[cfg(test)]
+mod secret_editor_tests;
+#[cfg(test)]
 mod size_tests;
 mod sizes;
 mod snapshot;
@@ -68,7 +71,7 @@ use std::sync::Arc;
 
 use chat_engine::{
     acp_agent_choice, acp_agent_from_label, chat_engine_choice, chat_engine_from_label,
-    kept_engine, validate_acp_feature, validate_chat_feature,
+    kept_engine, validate_chat_engine_change,
 };
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::select::{SearchableVec, SelectDelegate, SelectEvent, SelectItem};
@@ -155,6 +158,7 @@ pub struct Settings {
     background_updates: Vec<background_updates::Draft>,
     board_fields: Vec<board_fields::Draft>,
     board_editors: Vec<board_editors::Draft>,
+    connection_secrets: Vec<connection_secrets::Draft>,
     confirm_quit: bool,
     initial_confirm_quit: bool,
     fonts: [FontPicker; 3],
@@ -330,18 +334,18 @@ impl Settings {
         let (boards, initial_board_order) = load_board_order(&file_values.board_order, cx);
         let navigation = Navigation::new(&boards, cx);
         let form = board_form(&file_values, &boards, window, cx);
-        let (editors, errors) = board_editors::load(&boards, &mut file, &form, window, cx);
+        let loaded = board_editors::load_all(&boards, &mut file, &form, window, cx);
         let (account, initial_account) = account_draft(&accounts, window, cx);
         let current_theme = theme::selected_theme(cx);
         let confirm_quit = confirm_quit_enabled(prefs::get(cx, CONFIRM_QUIT_KEY).as_deref());
-        let themes = Self::theme_choice(&current_theme, window, cx);
         let (fonts, font_sizes, error) = font_controls(&current_theme, window, cx);
         let (initial_appearance, check_updates) = begin_preview(cx);
         let mcp_token = crate::mcp::token_status(&crate::mcp::token_file(cx));
-        let terminal = terminal::TerminalDraft::load(&file, window, cx);
         Self {
+            terminal: terminal::TerminalDraft::load(&file, window, cx),
             board_fields: board_fields::load(&boards, &file, window, cx),
-            board_editors: editors,
+            board_editors: loaded.editors,
+            connection_secrets: loaded.secrets,
             file,
             form,
             mcp: mcp_draft::McpDraft::new(&file_values.mcp, mcp_token, window, cx),
@@ -352,7 +356,7 @@ impl Settings {
             extensions: extensions::create_views(window, cx),
             initial_board_order,
             navigation,
-            themes,
+            themes: Self::theme_choice(&current_theme, window, cx),
             chat_engine: chat_engine_choice(file_values.chat_engine, window, cx),
             acp_agent: acp_agent_choice(file_values.acp_agent, window, cx),
             notifications: NotificationPreferences::load(cx),
@@ -365,7 +369,7 @@ impl Settings {
             account,
             initial_account,
             github: AccountList::new(accounts, cx),
-            error: error.or_else(|| warning_message(errors)),
+            error: error.or_else(|| warning_message(loaded.errors)),
             notice: None,
             services_saved: false,
             initial_appearance,
@@ -375,7 +379,6 @@ impl Settings {
             check_updates,
             auto_refresh: file_values.auto_refresh,
             developer_mode: developer_mode(cx),
-            terminal,
             approve_all_default: approval_default(cx),
             toolbar: toolbar::ToolbarDraft::load(cx),
             initial_toolbar: toolbar::ToolbarDraft::load(cx),
@@ -540,15 +543,11 @@ impl Settings {
     /// have separate save boundaries; report any partial save explicitly.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<bool, String> {
         let board_edits = board_editors::edits(&self.board_editors, cx)?;
-        validate_chat_feature(
+        validate_chat_engine_change(
             self.selected_chat_engine(cx),
+            self.file.values().chat_engine,
             self.form.feature_enabled(&PI_CHAT),
-            &PI_CHAT,
-        )?;
-        validate_acp_feature(
-            self.selected_chat_engine(cx),
             self.form.feature_enabled(&ACP_CHAT),
-            &ACP_CHAT,
         )?;
         let mcp = self.validated_mcp(cx)?;
         let (selected_theme, selected_fonts) = self.appearance_selection(cx)?;
@@ -576,6 +575,10 @@ impl Settings {
                 mcp,
             };
             self.save_services(window, cx, app_values, restart_required)?;
+        } else {
+            self.file
+                .check_board_permissions()
+                .map_err(|error| error.to_string())?;
         }
         if boards_changed {
             self.apply_board_choice(window, cx);
@@ -584,7 +587,17 @@ impl Settings {
         crate::mcp::reconcile(&self.file.values().mcp, cx);
         self.mcp.accept(&self.file.values().mcp);
         self.save_account(cx);
-        if let Err(error) = theme::save_selection(&selected_theme, &selected_fonts, cx) {
+        self.save_appearance_and_preferences(&selected_theme, &selected_fonts, window, cx)
+    }
+
+    fn save_appearance_and_preferences(
+        &mut self,
+        selected_theme: &str,
+        selected_fonts: &theme::FontChoices,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        if let Err(error) = theme::save_selection(selected_theme, selected_fonts, cx) {
             return Err(partial_save_message(&error, self.services_saved));
         }
         self.save_preferences(cx);
@@ -684,6 +697,7 @@ impl Settings {
             }
         }
         self.form.changed(&original, cx)
+            || connection_secrets::changed(&self.connection_secrets, cx)
             || self.selected_chat_engine(cx) != self.file.values().chat_engine
             || self.selected_acp_agent(cx) != self.file.values().acp_agent
     }
@@ -756,6 +770,7 @@ impl Settings {
         values.mcp = app_values.mcp;
         values.board_fields = board_fields::edits(&self.board_fields, cx)?;
         values.board_files = app_values.board_edits;
+        connection_secrets::edits(&self.connection_secrets, &mut values.board_files, cx);
         self.file.save(&values).map_err(|error| error.to_string())?;
         values.terminal.clone_from(&self.file.values().terminal);
         self.partial_draft = Some(self.draft_snapshot(cx));
@@ -764,6 +779,7 @@ impl Settings {
         mirror_services(&values, saved_boards, self.live_feature_ids(), cx);
         board_fields::accept(&mut self.board_fields, &self.file, window, cx);
         board_editors::accept(&mut self.board_editors, cx);
+        connection_secrets::accept(&mut self.connection_secrets, &self.file, window, cx);
         if let Some(terminal) = &mut self.terminal {
             terminal.accept_fonts(cx);
         }

@@ -97,7 +97,7 @@ pub(crate) fn lines(hub: &Hub, buffer: &BufferKey) -> Vec<PlayLine> {
         .get(buffer)
         .in_play_first(MAX_IN_PLAY, |found| visible(hub, found))
         .into_iter()
-        .map(|found| line(hub, found))
+        .filter_map(|found| line(hub, found))
         .collect()
 }
 
@@ -119,7 +119,9 @@ pub(crate) fn want(board: &Irc, cx: &mut gpui_kit::Context<Irc>) {
     let shown = tiles.in_play_first(MAX_IN_PLAY, |found| visible(current, found));
     // Keep a bounded set of hidden issues eligible for the next resolution
     // round. They do not take a slot away from the visible references.
-    let hidden = tiles.in_play_first(MAX_IN_PLAY, |found| !visible(current, found));
+    let hidden = tiles.in_play_first(MAX_IN_PLAY, |found| {
+        matches!(found, TileRef::Issue(_)) && !visible(current, found)
+    });
     let (issues, prs) = split(shown.into_iter().chain(hidden));
     hub.update(cx, |hub, cx| {
         crate::issues::want(hub, issues, cx);
@@ -146,6 +148,7 @@ fn split(found: impl IntoIterator<Item = TileRef>) -> (Vec<String>, Vec<String>)
         match found {
             TileRef::Issue(identifier) => issues.push(identifier),
             TileRef::PullRequest(key) => prs.push(key),
+            TileRef::Document(_) => {}
         }
     }
     (issues, prs)
@@ -164,10 +167,11 @@ fn visible(hub: &Hub, found: &TileRef) -> bool {
     match found {
         TileRef::Issue(identifier) => !hub.issues.is_unavailable(identifier),
         TileRef::PullRequest(_) => true,
+        TileRef::Document(_) => false,
     }
 }
 
-fn line(hub: &Hub, found: TileRef) -> PlayLine {
+fn line(hub: &Hub, found: TileRef) -> Option<PlayLine> {
     let (key, title, mark, answer) = match found {
         TileRef::Issue(identifier) => {
             let state = hub.issues.state(&identifier);
@@ -193,13 +197,14 @@ fn line(hub: &Hub, found: TileRef) -> PlayLine {
             let mark = Mark::PullRequest(details.map(|details| details.status));
             (key, title, mark, answer)
         }
+        TileRef::Document(_) => return None,
     };
-    PlayLine {
+    Some(PlayLine {
         key,
         title,
         mark,
         answer,
-    }
+    })
 }
 
 /// The section, when the conversation in front has anything in play.

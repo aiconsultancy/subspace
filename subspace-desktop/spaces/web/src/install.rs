@@ -12,7 +12,10 @@ use subspace_framework::core::config::web_boards::{WebBoardSource, web_board_url
 
 mod archive;
 mod files;
+#[cfg(test)]
+pub(crate) mod git_test_support;
 mod github;
+mod limit;
 mod paths;
 mod stage;
 #[cfg(test)]
@@ -197,9 +200,26 @@ pub fn prepare(
     store: &Path,
     github: Option<&BoundRead>,
 ) -> Result<PreparedImport, String> {
+    prepare_with_limit(request, store, github, limit::DEFAULT_MIB)
+}
+
+/// Prepare assets with a package download cap of 1 through 1024 MiB.
+/// The cap applies to ZIP bytes, independently of expanded-file budgets.
+pub fn prepare_with_limit(
+    request: ImportRequest,
+    store: &Path,
+    github: Option<&BoundRead>,
+    limit_mib: u64,
+) -> Result<PreparedImport, String> {
+    let limit = limit::DownloadLimit::new(limit_mib)?;
+    let github = github
+        .cloned()
+        .map(|bound| bound.with_package_download_limit_mib(limit_mib))
+        .transpose()
+        .map_err(|error| error.to_string())?;
     match request {
         ImportRequest::Website { url } => website(url),
-        request => stage::prepare(request, store, github),
+        request => stage::prepare(request, store, github.as_ref(), limit),
     }
 }
 

@@ -1,12 +1,13 @@
 //! The non-code rows of the diff list: file headers, notes and hunk gaps.
 
-use gpui_kit::component::{Selectable as _, h_flex};
+use crate::diff::model::FileStatus;
+use gpui_kit::component::{Disableable as _, Selectable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use subspace_framework::client_github::model::{GhFileStatus, image_type};
+use subspace_framework::client_github::model::image_type;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::truncated;
@@ -30,7 +31,10 @@ impl DiffView {
         let viewed = self.viewed.contains(&view.file.path);
         let collapsed = self.collapsed.contains(&file);
         let name = header_name(view.file.previous_path.as_deref(), &view.file.path);
-        let svg = view.file.patch.is_some() && image_type(&view.file.path) == Some("image/svg+xml");
+        let github = self.item().is_some();
+        let svg = github
+            && view.file.patch.is_some()
+            && image_type(&view.file.path) == Some("image/svg+xml");
         h_flex()
             .id(id)
             .h(px(code_row_height(tokens)))
@@ -57,31 +61,25 @@ impl DiffView {
                 )
                 .text_color(tokens.fg_strong),
             )
-            .child(
-                div()
-                    .text_color(tokens.green)
-                    .child(format!("+{}", view.file.additions)),
+            .children(
+                view.tags
+                    .iter()
+                    .map(|&tag| div().text_color(tokens.muted).child(tag)),
             )
-            .child(
-                div()
-                    .text_color(tokens.red)
-                    .child(format!("−{}", view.file.deletions)),
-            )
-            .when(svg, |el| {
-                el.child(
-                    action_button(
-                        ("diff-view-image", file),
-                        Intent::Neutral,
-                        Some(IconName::Eye),
-                        "View image",
-                    )
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        cx.stop_propagation();
-                        view.open_image(file, cx);
-                    })),
+            .when(!view.binary, |row| {
+                row.child(
+                    div()
+                        .text_color(tokens.green)
+                        .child(format!("+{}", view.file.additions)),
+                )
+                .child(
+                    div()
+                        .text_color(tokens.red)
+                        .child(format!("−{}", view.file.deletions)),
                 )
             })
-            .child(viewed_mark(file, viewed, tokens, cx))
+            .when(svg, |el| el.child(view_image_button(file, cx)))
+            .when(github, |el| el.child(viewed_mark(file, viewed, tokens, cx)))
             .on_click(cx.listener(move |view, _, _, cx| view.toggle_collapsed(file, cx)))
             .into_any_element()
     }
@@ -103,7 +101,7 @@ impl DiffView {
             .gap_3()
             .text_size(tokens.row_font)
             .text_color(tokens.muted);
-        if view.image_only() {
+        if self.item().is_some() && view.image_only() {
             return base
                 .cursor_pointer()
                 .child("Image file")
@@ -115,19 +113,92 @@ impl DiffView {
                 .into_any_element();
         }
         let too_large = reason == "Diff too large to show here";
-        let url = self.blob_url(&view.file);
         base.child(reason)
-            .when(too_large, |el| {
+            .when(self.item().is_none() && view.binary, |el| {
                 el.child(
-                    div()
-                        .id(("diff-blob", index))
-                        .cursor_pointer()
-                        .text_color(tokens.accent)
-                        .child("View on GitHub ↗")
-                        .on_click(move |_, _, cx| {
-                            links::open(&url, cx);
-                        }),
+                    action_button(
+                        ("crew-diff-bytes", file),
+                        Intent::Quiet,
+                        Some(IconName::FileCode),
+                        "View binary",
+                    )
+                    .on_click(
+                        cx.listener(move |view, _, window, cx| view.open_binary(file, window, cx)),
+                    ),
                 )
+            })
+            .when_some(view.binary_size, |el, bytes| {
+                el.child(format!("{bytes} bytes"))
+            })
+            .when_some(
+                self.blob_url(&view.file).filter(|_| too_large),
+                |el, url| {
+                    el.child(
+                        div()
+                            .id(("diff-blob", index))
+                            .cursor_pointer()
+                            .text_color(tokens.accent)
+                            .child("View on GitHub ↗")
+                            .on_click(move |_, _, cx| {
+                                links::open(&url, cx);
+                            }),
+                    )
+                },
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn more_row(
+        &self,
+        file: usize,
+        tokens: &Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let row = h_flex().h(px(code_row_height(tokens))).px(px(BAR_PAD_PX));
+        if self.refreshing_crew() {
+            return row
+                .text_color(tokens.muted)
+                .child("Refreshing…")
+                .into_any_element();
+        }
+        if self.fleet.changed() {
+            return row
+                .child(
+                    action_button(
+                        ("crew-diff-more-refresh", file),
+                        Intent::Quiet,
+                        Some(IconName::RefreshCw),
+                        "Refresh diff",
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| view.load(cx))),
+                )
+                .into_any_element();
+        }
+        if self.fleet.loading.contains(&file) {
+            return row
+                .text_color(tokens.muted)
+                .child("Loading…")
+                .into_any_element();
+        }
+        let busy = self
+            .fleet
+            .busy_pages
+            .get(&file)
+            .map(|busy| busy.remaining(cx));
+        let (id, icon, label) = if busy.is_some() {
+            ("crew-diff-retry-page", IconName::RefreshCw, "Retry page")
+        } else {
+            ("crew-diff-more", IconName::ChevronDown, "Load next page")
+        };
+        row.gap_2()
+            .child(
+                action_button((id, file), Intent::Quiet, Some(icon), label)
+                    .disabled(busy.is_some_and(|remaining| remaining > 0))
+                    .on_click(cx.listener(move |view, _, _, cx| view.load_more(file, cx))),
+            )
+            .when_some(busy, |row, wait| {
+                row.text_color(tokens.muted)
+                    .child(crate::diff::view::pages::busy_message(wait))
             })
             .into_any_element()
     }
@@ -153,12 +224,10 @@ impl DiffView {
             .get(gap)
             .map(|hunk| hunk.header.clone())
             .unwrap_or_default();
-        let expandable = !self.expanded.contains(&(file, gap))
+        let expandable = self.item().is_some()
+            && !self.expanded.contains(&(file, gap))
             && hidden != Some(0)
-            && !matches!(
-                view.file.status,
-                GhFileStatus::Added | GhFileStatus::Removed
-            );
+            && !matches!(view.file.status, FileStatus::Added | FileStatus::Removed);
         let loading = matches!(self.texts.get(&file), Some(Text::Loading));
         let label = match (hidden, loading) {
             (_, true) => "⋯ loading".to_string(),
@@ -185,6 +254,19 @@ impl DiffView {
             .child(truncated::text(("diff-hunk-header", gap), header).min_w_0())
             .into_any_element()
     }
+}
+
+fn view_image_button(file: usize, cx: &Context<DiffView>) -> impl IntoElement {
+    action_button(
+        ("diff-view-image", file),
+        Intent::Neutral,
+        Some(IconName::Eye),
+        "View image",
+    )
+    .on_click(cx.listener(move |view, _, _, cx| {
+        cx.stop_propagation();
+        view.open_image(file, cx);
+    }))
 }
 
 /// The "☑ Viewed" box of a file header.

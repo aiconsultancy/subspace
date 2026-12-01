@@ -1,7 +1,6 @@
 //! Loading, empty and error states (REQ-13), including the list skeleton.
 
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, ClickEvent, Div, ElementId, Hsla, ParentElement, SharedString, Styled, Window, div, px,
 };
@@ -12,18 +11,15 @@ use crate::row_menu::MenuChat;
 use crate::tokens::Tokens;
 use subspace_lucide::IconName;
 
+mod banner;
+
 const RETRY_MARGIN_PX: f32 = 8.;
-const BANNER_VERTICAL_PADDING_PX: f32 = 6.;
 const STATE_TOP_PADDING_PX: f32 = 120.;
 const STATE_SIDE_PADDING_PX: f32 = 16.;
 const STATE_MESSAGE_MAX_WIDTH_PX: f32 = 520.;
-/// Preserve the existing fixed-pixel list skeleton geometry at every zoom level.
-const SKELETON_BAR_HEIGHT_PX: f32 = 8.;
-const SKELETON_LEADING_INSET_PX: f32 = 26.;
-const SKELETON_ID_WIDTH_PX: f32 = 48.;
-const SKELETON_TITLE_WIDTHS_PX: [f32; 8] = [220., 300., 180., 260., 240., 150., 280., 200.];
-const SKELETON_PARENT_INTERVAL: usize = 4;
-const SKELETON_BAR_OPACITY: f32 = 0.6;
+
+mod skeletons;
+pub use skeletons::{skeleton, text_skeleton};
 
 /// Stable identity for one selectable part of a shared empty or error surface.
 ///
@@ -36,38 +32,6 @@ pub fn text_key(
     title: &str,
 ) -> String {
     format!("feedback-{instance}-{kind}-{part}-{title}")
-}
-
-/// Placeholder rows while a list loads for the first time.
-pub fn skeleton(tokens: &Tokens) -> Div {
-    let bar = |width: f32| {
-        div()
-            .h(px(SKELETON_BAR_HEIGHT_PX))
-            .w(px(width))
-            .rounded(tokens.control_radius)
-            .bg(tokens.line.opacity(SKELETON_BAR_OPACITY))
-    };
-    v_flex().w_full().children(
-        SKELETON_TITLE_WIDTHS_PX
-            .iter()
-            .enumerate()
-            .map(|(i, width)| {
-                let parent = i % SKELETON_PARENT_INTERVAL == 0;
-                h_flex()
-                    .h(tokens.row_height)
-                    .gap_2()
-                    .pl(if parent {
-                        px(SKELETON_LEADING_INSET_PX)
-                    } else {
-                        px(SKELETON_LEADING_INSET_PX) + tokens.indent
-                    })
-                    .border_b_1()
-                    .border_color(tokens.hair)
-                    .when(parent, |row| row.bg(tokens.pane))
-                    .child(bar(SKELETON_ID_WIDTH_PX))
-                    .child(bar(*width))
-            }),
-    )
 }
 
 /// The words of a state or banner, and whether their text menu offers the
@@ -310,35 +274,16 @@ pub fn error_banner_with_actions(
     error_banner_words(tokens, instance, Words::new(title, message), actions)
 }
 
-/// A compact load failure, its words' chat choice kept.
+/// A compact load failure, its words' chat choice kept. Several recovery
+/// controls move to a wrapping row under the words, so each stays reachable
+/// in a narrow pane.
 pub fn error_banner_words(
     tokens: &Tokens,
     instance: &'static str,
     words: Words,
     actions: impl IntoIterator<Item = impl gpui_kit::IntoElement>,
 ) -> Div {
-    let title_key = text_key(instance, "banner", "title", &words.title);
-    let message_key = text_key(instance, "banner", "message", &words.title);
-    h_flex()
-        .w_full()
-        .gap_2()
-        .px(tokens.pad_x)
-        .py(px(BANNER_VERTICAL_PADDING_PX))
-        .border_b_1()
-        .border_color(tokens.red)
-        .text_size(tokens.row_font)
-        .child(div().text_color(tokens.red).child(rich::plain_text_with(
-            title_key,
-            &words.title,
-            words.chat,
-        )))
-        .child(
-            rich::plain_text_with(message_key, &words.message, words.chat)
-                .flex_1()
-                .min_w_0()
-                .text_color(tokens.muted),
-        )
-        .children(actions)
+    banner::words(tokens, instance, words, actions)
 }
 
 /// The standard Retry action used by error boxes, banners and inline errors.

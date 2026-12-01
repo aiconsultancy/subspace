@@ -19,12 +19,17 @@ mod bound;
 mod copilot_and_assignable;
 mod diffs;
 mod lifecycle;
+mod open_pull_requests;
 mod package_errors;
 mod package_reads;
 mod repositories;
 mod request_budget;
+mod rest_pages;
+mod task_subjects;
 mod work_account;
 mod work_pin;
+
+mod package_downloads;
 
 struct Env(Arc<Mutex<String>>);
 
@@ -53,6 +58,12 @@ pub(super) struct Request {
     authorization: String,
     accept: String,
     body: String,
+}
+
+impl Request {
+    pub(super) fn line(&self) -> &str {
+        &self.line
+    }
 }
 
 pub(super) type Handler = dyn Fn(&Request) -> (u16, String) + Send + Sync;

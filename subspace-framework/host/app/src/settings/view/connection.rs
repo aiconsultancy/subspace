@@ -41,6 +41,7 @@ fn field_row(
 ) -> AnyElement {
     match spec {
         ConnectionField::Token(token) => settings.token_field(token as usize, locked, tokens, cx),
+        ConnectionField::Secret(spec) => settings.connection_secret_field(spec, locked, tokens, cx),
         ConnectionField::GitHubCredentials => {
             github_credentials::render(settings, locked, tokens, cx).into_any_element()
         }
@@ -48,6 +49,54 @@ fn field_row(
             repository_fields(settings, locked, tokens, cx).into_any_element()
         }
         ConnectionField::Note(message) => note(tokens, message).into_any_element(),
+    }
+}
+
+impl Settings {
+    fn connection_secret_field(
+        &self,
+        spec: subspace_dashboard::settings::SecretField,
+        locked: bool,
+        tokens: &Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let super::super::form::SettingsPage::Board(id) = self.page else {
+            return v_flex().into_any_element();
+        };
+        let Some(draft) = self
+            .connection_secrets
+            .iter()
+            .find(|draft| draft.id == id && draft.spec == spec)
+        else {
+            return v_flex().into_any_element();
+        };
+        let key = spec.key;
+        let row = super::secret::secret_row(
+            super::secret::SecretRow {
+                id: ElementId::Name(format!("settings-secret:{id}:{key}").into()),
+                label: spec.label.into(),
+                input: &draft.input,
+                clear: draft.clear,
+                saved: draft.saved,
+                locked,
+            },
+            cx.listener(move |settings, _, window, cx| {
+                settings.toggle_connection_secret(id, key, window, cx)
+            }),
+            tokens,
+            self,
+            cx,
+        );
+        v_flex()
+            .gap_1()
+            .child(row)
+            .children(spec.env_var.map(|name| {
+                note(
+                    tokens,
+                    format!("The Space can also use {name}. Saving changes only the config file."),
+                )
+            }))
+            .into_any_element()
     }
 }
 

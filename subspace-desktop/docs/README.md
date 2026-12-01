@@ -99,7 +99,7 @@ then fill in its [board checklist](../../subspace-framework/docs/board-checklist
 | Copilot Agents | [Copilot agent tasks](../spaces/github-copilot-agents/help.md) | [Copilot Agents dashboard](github-copilot-agents.md) |
 | Channels | [IRC networks, channels and private messages](../spaces/irc/help.md) | [Channels](irc.md): configuration, protocol support, initiatives and fleets, agent tools |
 | Issues | [Subspace API issues and comments](../spaces/issues/help.md) | [Issues and Subspace API](issues.md): connection, shared hub and offline fixtures |
-| Projects | [Projects and milestones](../spaces/projects/help.md) | |
+| Projects | [Projects, milestones and documents](../spaces/projects/help.md) | [Desktop documents](changes/desktop-documents/README.md) |
 | Decisions | [Subspace API decisions](../spaces/decisions/help.md) | [Decisions](decisions.md): reads, stored choices and opening linked issues |
 | Space Lab | [Native dashboards and managed environments](../spaces/space-lab/help.md) | [Space Lab](space-lab.md): enablement and safety; [design evidence](agents/space-lab/README.md): retired harness history |
 | Actions | [GitHub Actions](../spaces/actions/help.md) | [Actions board](actions.md) |
@@ -286,6 +286,12 @@ record. [Change records](changes/README.md) explains the convention.
 - [Fleet Console built in](changes/fleet-console-built-in/README.md): Fleet
   Console in every macOS and Windows build without an install, and the
   fictional Stargate Fleet API that captures show it live against.
+- [Fleet Console officer activity](changes/fleet-console-officer-activity/README.md):
+  the rear admiral's and captains' turns, tool calls and replies in full,
+  live on the fleet's one event stream.
+- [Fleet Console crew diffs](changes/fleet-console-crew-diff/README.md):
+  View diff on each crew project opens the worktree's changes in full, with
+  paged patches and a hex view of binary files.
 - [Workspace shell review findings](changes/workspace-shell-review-findings/intent.md):
   the follow-up that takes every open review finding of the workspace shell,
   starting with Decisions dropping what it read when the account changes.

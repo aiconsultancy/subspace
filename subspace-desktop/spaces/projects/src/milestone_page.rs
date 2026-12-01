@@ -1,5 +1,9 @@
 //! The project milestone page and its link back from Issues.
 
+mod hover;
+
+pub(crate) use hover::HoverPreview;
+
 use std::collections::HashMap;
 
 use gpui_kit::{AppContext as _, Context, ScrollHandle, Task, point, px};
@@ -19,11 +23,12 @@ pub(crate) const CONTRACTS: BoardContracts =
 
 #[derive(Default)]
 pub(crate) struct Pages {
-    pub(crate) preview: Option<String>,
+    pub(crate) preview: Option<HoverPreview>,
     pub(crate) detail: Option<Detail>,
     pub(crate) overview_scroll: ScrollHandle,
     pub(crate) list_scroll: ScrollHandle,
     pub(crate) detail_scroll: ScrollHandle,
+    pub(crate) documents_scroll: ScrollHandle,
     pub(crate) issues: HashMap<String, Result<Vec<IssueListItem>, Error>>,
     pub(crate) preview_issues: HashMap<String, Result<IssuePreview, Error>>,
     pending: HashMap<(String, IssueRead), Task<()>>,
@@ -52,6 +57,7 @@ impl Pages {
             (true, _) => &self.detail_scroll,
             (_, Tab::Overview) => &self.overview_scroll,
             (_, Tab::Milestones) => &self.list_scroll,
+            (_, Tab::Documents) => &self.documents_scroll,
         }
     }
 }
@@ -72,19 +78,11 @@ impl Projects {
     }
 
     pub(crate) fn preview_milestone(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
-        if hovered && self.milestone(id).is_some() {
-            self.milestone_pages.preview = Some(id.to_owned());
-            if !self.milestone_pages.preview_issues.contains_key(id)
-                && !self
-                    .milestone_pages
-                    .issues
-                    .get(id)
-                    .is_some_and(Result::is_ok)
-            {
-                self.fetch_issues(id, IssueRead::Preview, cx);
-            }
-        } else if self.milestone_pages.preview.as_deref() == Some(id) {
-            self.milestone_pages.preview = None;
+        if hovered && self.milestone(id).is_none() {
+            return;
+        }
+        if self.milestone_pages.hover(id, hovered, cx) {
+            self.fetch_issues(id, IssueRead::Preview, cx);
         }
         cx.notify();
     }
@@ -147,6 +145,7 @@ impl Projects {
         let previous = match detail.from {
             Tab::Overview => "overview",
             Tab::Milestones => "milestones",
+            Tab::Documents => "documents",
         };
         let offset = f32::from(self.milestone_pages.detail_scroll.offset().y);
         let account = self
@@ -247,8 +246,7 @@ impl Projects {
                 match kind {
                     IssueRead::Preview => {
                         this.milestone_pages
-                            .preview_issues
-                            .insert(pending_key.0, result);
+                            .apply_issue_preview(pending_key.0, result, cx);
                     }
                     IssueRead::Detail => {
                         this.milestone_pages
@@ -274,10 +272,17 @@ impl Projects {
         }
         cx.notify();
     }
-
     pub(crate) fn reload_milestone_issues(&mut self, cx: &mut Context<Self>) {
         self.milestone_pages.pending.clear();
-        self.milestone_pages.preview_issues.clear();
+        let hovered = self
+            .milestone_pages
+            .preview
+            .as_ref()
+            .filter(|preview| preview.disclosure.is_open())
+            .map(|preview| preview.milestone.clone());
+        self.milestone_pages
+            .preview_issues
+            .retain(|id, _| Some(id) == hovered.as_ref());
         let open = self
             .milestone_pages
             .detail
@@ -289,7 +294,7 @@ impl Projects {
         if let Some(id) = open {
             self.fetch_issues(&id, IssueRead::Detail, cx);
         }
-        if let Some(id) = self.milestone_pages.preview.clone() {
+        if let Some(id) = hovered {
             self.fetch_issues(&id, IssueRead::Preview, cx);
         }
     }
@@ -305,6 +310,7 @@ fn return_parts(key: &str) -> Option<(Option<u64>, &str, &str, Tab, f32)> {
     let tab = match from {
         "overview" => Tab::Overview,
         "milestones" => Tab::Milestones,
+        "documents" => Tab::Documents,
         _ => return None,
     };
     let offset: f32 = offset.parse().ok()?;

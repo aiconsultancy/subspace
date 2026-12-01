@@ -1,5 +1,6 @@
 //! Projects and their milestones, served by the active API account.
 
+mod documents;
 mod editor;
 mod initiative;
 mod milestone_page;
@@ -41,6 +42,7 @@ enum Tab {
     #[default]
     Overview,
     Milestones,
+    Documents,
 }
 
 struct Record {
@@ -77,6 +79,7 @@ pub struct Projects {
     search_destination: Option<search::Destination>,
     tab: Tab,
     milestone_pages: milestone_page::Pages,
+    documents: documents::Documents,
     editor: Option<editor::Editor>,
     error: Option<String>,
     blocked_write: bool,
@@ -98,7 +101,7 @@ impl Focusable for Projects {
 impl Dashboard for Projects {
     const ID: &'static str = "projects";
     const TITLE: &'static str = "Projects";
-    const DESCRIPTION: &'static str = "Browse projects and manage their milestones";
+    const DESCRIPTION: &'static str = "Browse projects and manage milestones and documents";
     const ICON: Option<&'static str> = Some("icons/folder-open.svg");
     const HELP_MARKDOWN: &'static str = include_str!("../help.md");
 
@@ -137,6 +140,10 @@ impl Dashboard for Projects {
         }
     }
 
+    fn settings_editor() -> Option<subspace_framework::dashboard::settings::SettingsEditorFactory> {
+        Some(documents::settings::factory)
+    }
+
     fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         let initiatives = Catalog::shared(cx);
         let (initiative_id, initiative_hidden) = initiative::scope(initiatives.read(cx));
@@ -161,6 +168,7 @@ impl Dashboard for Projects {
             search_destination: None,
             tab: Tab::Overview,
             milestone_pages: milestone_page::Pages::default(),
+            documents: documents::Documents::default(),
             editor: None,
             error: None,
             blocked_write: false,
@@ -220,7 +228,10 @@ impl Dashboard for Projects {
     }
 
     fn busy(&self, _: &App) -> bool {
-        self.directory_task.is_some() || self.record_task.is_some() || self.write_task.is_some()
+        self.directory_task.is_some()
+            || self.record_task.is_some()
+            || self.write_task.is_some()
+            || self.documents.busy()
     }
 
     fn status(&self, _: &App) -> Option<SharedString> {
@@ -258,6 +269,9 @@ impl Dashboard for Projects {
     }
 
     fn reload(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == Tab::Documents && !self.documents.stays_open() {
+            self.show_documents(cx);
+        }
         if self.write_task.is_none() {
             self.refresh(cx);
             self.reload_milestone_issues(cx);

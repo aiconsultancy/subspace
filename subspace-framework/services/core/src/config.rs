@@ -17,6 +17,7 @@ use crate::{
 };
 mod acp;
 mod board_files;
+mod github;
 mod mcp;
 mod notice;
 mod parser;
@@ -24,11 +25,11 @@ pub mod web_boards;
 
 pub use acp::{AcpAgent, AcpConfig};
 pub use board_files::board_file;
+pub use github::{DEFAULT_PACKAGE_DOWNLOAD_LIMIT_MIB, GitHub, MAX_PACKAGE_DOWNLOAD_LIMIT_MIB};
 pub use mcp::{McpFieldError, McpSettings};
 pub use notice::{Notice, NoticeKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-// qual:allow(srp, god_struct) reason: "The parsed product configuration groups independent service credentials and board preferences; consumers intentionally read only their own fields."
 pub struct Config {
     /// The `terminal` object as the file has it. The terminal panel reads
     /// its own keys, such as `fontFamily` and `fontSize`.
@@ -94,6 +95,23 @@ impl ChatEngine {
     }
 }
 
+/// The engine a product chose for configs that name none. Unset means off.
+static DEFAULT_CHAT_ENGINE: std::sync::OnceLock<ChatEngine> = std::sync::OnceLock::new();
+
+/// Sets the chat engine used when `config.json` has no valid `chat.engine`.
+/// An explicit value in the file, including `off`, always wins, and the
+/// default is never written to the file. The first call wins; later calls
+/// change nothing and return `false`. Call it before any config loads.
+// qual:api
+pub fn configure_default_chat_engine(engine: ChatEngine) -> bool {
+    DEFAULT_CHAT_ENGINE.set(engine).is_ok()
+}
+
+/// The configured product default, else [`ChatEngine::Off`].
+pub(crate) fn default_chat_engine() -> ChatEngine {
+    DEFAULT_CHAT_ENGINE.get().copied().unwrap_or_default()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChatConfig {
     pub engine: ChatEngine,
@@ -117,12 +135,13 @@ pub struct WebSearchConfig {
     pub endpoint: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct GitHub {
-    pub token: Option<Secret>,
-}
-
 impl Config {
+    pub(crate) fn with_product_defaults() -> Self {
+        let mut config = Self::default();
+        config.chat.engine = default_chat_engine();
+        config
+    }
+
     /// Whether the product may show and serve the board `id`. Every board of
     /// the product is active unless the config file sets it to `false`.
     pub fn board_enabled(&self, id: &str) -> bool {
@@ -197,10 +216,12 @@ pub fn place() -> String {
 pub fn load(file: &Path) -> (Config, Vec<Notice>) {
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Default::default(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return (Config::with_product_defaults(), Vec::new());
+        }
         Err(error) => {
             let notice = warning(file, format!("cannot read the file: {error}"));
-            return (Config::default(), vec![notice]);
+            return (Config::with_product_defaults(), vec![notice]);
         }
     };
     let (mut config, mut notices) = parse(&text, file);
@@ -218,14 +239,23 @@ pub fn load(file: &Path) -> (Config, Vec<Notice>) {
     (config, notices)
 }
 
-/// Reads the config file and the settings files of the boards `ids`.
+/// Reads the config file and the settings files of the boards and their
+/// declared secrets. Secret keys are omitted before settings enter `Config`,
+/// which is shared across the app.
 pub fn load_with_boards<'a>(
     file: &Path,
-    ids: impl IntoIterator<Item = &'a str>,
+    boards: impl IntoIterator<Item = (&'a str, Vec<&'a str>)>,
 ) -> (Config, Vec<Notice>) {
     let (mut config, mut notices) = load(file);
-    let (boards, board_notices) = board_files::load(file, ids);
-    config.board_settings = boards;
+    let declarations: Vec<_> = boards.into_iter().collect();
+    let ids = declarations.iter().map(|(id, _)| *id);
+    let (mut settings, board_notices) = board_files::load(file, ids);
+    for (id, keys) in declarations {
+        if let Some(values) = settings.get_mut(id) {
+            values.retain(|key, _| !keys.contains(&key.as_str()));
+        }
+    }
+    config.board_settings = settings;
     notices.extend(board_notices);
     (config, notices)
 }
@@ -289,6 +319,8 @@ fn show(value: &Value) -> String {
     value.to_string().chars().take(MAX_NOTICE_CHARS).collect()
 }
 
+#[cfg(test)]
+mod package_download_tests;
 #[cfg(test)]
 mod tests {
     use std::path::Path;

@@ -4,9 +4,13 @@
 // Canvas 2D), and keeps the inspector, chrome and Subspace in step.
 
 import { connectBridge } from "./bridge.js";
-import { createApiClient, normalizeEndpoint } from "./api.js";
+import { createApiClient, DEFAULT_ROOM_BYTES, normalizeEndpoint } from "./api.js";
+import { createBudget } from "./budget.js";
 import { createLiveSource } from "./live.js";
-import { createSampleSource } from "./sample-source.js";
+import { createSampleActivitySource, createSampleSource } from "./sample-source.js";
+import { createActivityController } from "./activity-controller.js";
+import { createDiffController } from "./diff-controller.js";
+import { createSampleDiffClient } from "./sample-diff.js";
 import { withCrewDetail, initialFleetState, livePackets } from "./reducer.js";
 import { describeConnection, initialConnection, tokenProblem } from "./connection.js";
 import { chain, createNavigator, fleetTier, LANDSCAPE, parentOf, sameSelection } from "./camera.js";
@@ -28,11 +32,11 @@ import { createChrome } from "./chrome.js";
 import { crewPanel, fleetPanel, shipPanel, tooltip } from "./inspector.js";
 import { createInspectorView, selectionSignature, waitingPanel } from "./panel.js";
 import { ambientFps, createGovernor, LEVELS } from "./quality.js";
-import { createFrameStats, createPerfToggle, hudLines, isPerfToggleKey, mountHud } from "./perf.js";
+import { createFrameStats, createPerfReadout, createPerfToggle, isPerfToggleKey } from "./perf.js";
 import { createFleetManager, createSampleFleetManager } from "./fleet-manager.js";
 import { fleetName, resolveFleets } from "./fleet-sources.js";
 import { browserStorage, createFleetStore } from "./fleet-store.js";
-import { addBlocker, addFleetBar, fleetSection, landscapePanel, unreadableFleetPanel } from "./fleet-panel.js";
+import { addBlocker, addFleetBar, fleetConnectionDisplay, fleetSection, landscapePanel, landscapeTooltip, unreadableFleetPanel } from "./fleet-panel.js";
 import { createFleetForm } from "./fleet-form.js";
 import { esc } from "./html.js";
 
@@ -217,6 +221,8 @@ function scheduleData() {
 function onFleetChange(id, event) {
   if (id === app.manager?.active) {
     syncActive();
+    // Every accepted checkout update matters, even if the inspector draws only the last one.
+    if (["ship", "ship-detail", "crew-detail"].includes(event?.type)) diff.observe();
     if (event?.type === "activity") {
       app.freshActivity = true;
       if (event.data.member) requestRender();
@@ -245,22 +251,10 @@ function landscapeTotals() {
   return totals;
 }
 
-/** What the toolbar pill and banner say: the active fleet inside a fleet, all fleets on the Fleets tier. */
-function connectionDisplay() {
-  if (app.sample) return describeConnection({ ...initialConnection(), status: "sample", reason: app.reason }, {});
-  if (nav.state.sel.level === -1) {
-    const fleets = fleetsView();
-    const bad = fleets.filter((fleet) => fleetStatus(fleet).bad).length;
-    const live = fleets.length - bad;
-    return { label: bad ? `${live} of ${fleets.length} live` : `Live · ${fleets.length} fleets`, tone: bad === fleets.length ? "red" : bad ? "yellow" : "green", banner: null };
-  }
-  const fleet = activeFleet();
-  if (fleet?.connection.reason === "no-token") {
-    const problem = tokenProblem(fleet.entry.problem, fleet.entry.origin);
-    return { label: "No token", tone: "red", banner: { title: `${fleet.name}: ${problem.title.charAt(0).toLowerCase()}${problem.title.slice(1)}`, body: problem.body, retry: Boolean(problem.retry) } };
-  }
-  return describeConnection(app.connection, { endpoint: activeEndpoint(), now: Date.now() });
-}
+const connectionDisplay = () => fleetConnectionDisplay({
+  sample: app.sample, reason: app.reason, fleets: nav.state.sel.level === -1 ? fleetsView() : null,
+  active: activeFleet(), connection: app.connection, now: Date.now(),
+});
 
 function updateConnection() {
   chrome.connection(connectionDisplay(), app.sample);
@@ -518,6 +512,8 @@ function onSelection() {
   }
   app.manager?.setLandscape(sel.level === -1);
   if (form.isOpen) form.close();
+  activity.close(false);
+  diff.close(false);
   app.confirmRemove = null;
   const focus = inspectorView.captureFocus();
   // Pulling out: land on the row for the tier just left.
@@ -567,13 +563,6 @@ function hitAt(x, y) {
   return null;
 }
 
-function landscapeTooltip(hit) {
-  if (hit.kind === "hub") return `<b>Subspace</b><span>This desktop, reading ${fleetsView().length} fleets</span>`;
-  const fleet = fleetsView().find((entry) => entry.id === hit.fleet);
-  if (!fleet) return "";
-  return `<b>${esc(fleet.name)}</b><span>${esc(fleetStatus(fleet).text)}</span><span class="mono">${esc(fleet.entry.endpoint)}</span><em>Click to warp in</em>`;
-}
-
 stage.addEventListener("pointermove", (event) => {
   if (event.target.closest(".depth")) return;
   const box = stage.getBoundingClientRect();
@@ -587,7 +576,7 @@ stage.addEventListener("pointermove", (event) => {
   }
   sceneCanvas.style.cursor = hit && ["ship", "crew", "fleet"].includes(hit.kind) ? "pointer" : "default";
   let html = "";
-  if (hit && event.pointerType !== "touch") html = hit.kind === "fleet" || hit.kind === "hub" ? landscapeTooltip(hit) : app.state.fleet ? tooltip(inspectorModel(), hit) : "";
+  if (hit && event.pointerType !== "touch") html = hit.kind === "fleet" || hit.kind === "hub" ? landscapeTooltip(hit, fleetsView()) : app.state.fleet ? tooltip(inspectorModel(), hit) : "";
   chrome.showTip(html, x, y, app.W, app.H);
 });
 stage.addEventListener("pointerleave", () => {
@@ -620,6 +609,16 @@ document.addEventListener("keydown", (event) => {
     form.close();
     return;
   }
+  if (activity.isOpen && (chrome.el.inspector.contains(event.target) || event.target === document.body)) {
+    event.preventDefault();
+    activity.close(true);
+    return;
+  }
+  if (diff.isOpen && (chrome.el.inspector.contains(event.target) || event.target === document.body)) {
+    event.preventDefault();
+    diff.close(true);
+    return;
+  }
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
   const target = nav.target();
   const parent = parentOf(target, landscape());
@@ -630,6 +629,16 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("click", (event) => {
   if (fleetClick(event.target)) return;
+  const officer = event.target.closest("[data-activity]");
+  if (officer) {
+    openActivity(officer.dataset.activity, officer.dataset.activityName, officer.dataset.activityRole);
+    return;
+  }
+  const member = event.target.closest("[data-diff-member]");
+  if (member) {
+    if (app.manager?.active) diff.open(member.dataset.diffShip, member.dataset.diffMember, member.dataset.diffProject || null);
+    return;
+  }
   const goTarget = event.target.closest("[data-go]");
   if (goTarget && !goTarget.disabled) {
     go(selectionFrom(goTarget));
@@ -698,10 +707,58 @@ function renderInspector(navigated, focus) {
   inspectorTimer = 0;
   // The form owns the inspector while it is open; data updates wait.
   if (form.isOpen) return;
+  // So does the Activity view, which redraws itself.
+  if (activity.isOpen) {
+    activity.draw();
+    return;
+  }
+  if (diff.isOpen) {
+    diff.draw();
+    return;
+  }
   const sel = nav.state.sel;
   const key = `${sel.level}:${sel.fleet}:${sel.ship}:${sel.crew}:${app.confirmRemove}`;
   if (inspectorView.show(panelHtml(sel), key, navigated, focus)) chrome.tickTimes(serverNow());
 }
+
+// ---------- officer activity ----------
+
+// Each view's lifecycle is its controller's (activity-controller.js, diff-controller.js),
+// and both views hold content in the console's one budget (SUB decision 75c3ed93 §3).
+const budget = createBudget(DEFAULT_ROOM_BYTES);
+const activity = createActivityController({
+  budget,
+  inspector: chrome.el.inspector,
+  doc: document,
+  watch: (agent, hooks) => app.manager.watchActivity?.(app.manager.active, agent, hooks),
+  live: (subscribed) => app.sample || (subscribed && activeFleet()?.connection.status === "connected"),
+  toast: (words) => chrome.toast(words),
+  announce: (words) => chrome.announce(words),
+  onDrawn: () => chrome.tickTimes(serverNow()),
+  onClosed: (agent, restore) => {
+    if (!restore) return;
+    renderInspector(true);
+    [...chrome.el.inspector.querySelectorAll("[data-activity]")].find((button) => button.dataset.activity === agent)?.focus();
+  },
+});
+
+function openActivity(agent, name, role) {
+  if (app.manager?.active) activity.open(agent, name, role);
+}
+
+// ---------- crew diffs ----------
+
+const diff = createDiffController({
+  budget,
+  inspector: chrome.el.inspector,
+  doc: document,
+  open: (hooks) => app.manager.openDiff?.(app.manager.active, hooks),
+  ships: () => app.state.ships,
+  toast: (words) => chrome.toast(words),
+  announce: (words) => chrome.announce(words),
+  onOpening: () => activity.close(false),
+  onClosed: (restore) => restore && renderInspector(true),
+});
 
 function markInspector() {
   if (!inspectorTimer) inspectorTimer = setTimeout(() => renderInspector(false), 180);
@@ -788,6 +845,8 @@ async function readConfig(retry = false) {
 }
 
 async function startManager(mode, fleets, selectedFleet = null) {
+  activity.close(false);
+  diff.close(false);
   app.manager?.stop();
   app.mode = mode;
   app.sample = mode === "sample";
@@ -801,7 +860,12 @@ async function startManager(mode, fleets, selectedFleet = null) {
           createLive: (options) => createLiveSource(options),
           onChange: onFleetChange,
         })
-      : createSampleFleetManager({ createSource: ({ variant, onEvent }) => createSampleSource({ variant, onEvent }), onChange: onFleetChange });
+      : createSampleFleetManager({
+          createSource: ({ variant, onEvent }) => createSampleSource({ variant, onEvent }),
+          createActivity: (options) => createSampleActivitySource(options),
+          createDiff: (options) => createSampleDiffClient(options),
+          onChange: onFleetChange,
+        });
   if (app.sample) {
     setBadge(null);
     app.bridge.setContext(null);
@@ -857,51 +921,20 @@ async function applyConfig(retry) {
 
 // ---------- performance readout ----------
 
-/**
- * The frame-time readout: frame times, CPU and GPU split where measurable,
- * and the quality level. Shown by `?perf=1`, the setting or Shift+P; built
- * the first time it shows, and updated only while it is visible.
- */
+/** The frame-time readout (perf.js), built the first time it shows. */
 let perfReadout = null;
-
-function createPerfReadout() {
-  const gpuTimer = renderer.enableGpuTimer?.((ms) => {
-    lastGpu = ms;
-    stats.gpu(ms);
-  });
-  const hud = mountHud(stage);
-  avoidObserver.observe(hud.element);
-  const snapshot = () => {
-    const pixels = renderer.pixels ?? { width: 0, height: 0, scale: 1 };
-    const settings = governor.settings;
-    return { ...stats.snapshot(), level: governor.level, label: settings.label, bloom: settings.bloom, scale: pixels.scale, width: pixels.width, height: pixels.height, renderer: renderer.kind, verdict: governor.verdict, refresh: governor.refresh, history: governor.history, gpuTimer: Boolean(gpuTimer) };
-  };
-  Object.defineProperty(window, "__fleetPerf", { value: Object.freeze({ snapshot }) });
-  let timer = 0;
-  const update = () => {
-    if (document.hidden) return;
-    const info = snapshot();
-    hud.update(hudLines(info, stats.rates(performance.now()), { ...info, pinned: governor.pinned }));
-  };
-  return {
-    show(on) {
-      hud.show(on);
-      if (on && !timer) {
-        stats.rates(performance.now());
-        update();
-        timer = setInterval(update, 500);
-      } else if (!on && timer) {
-        clearInterval(timer);
-        timer = 0;
-      }
-    },
-  };
-}
 
 function applyPerf() {
   const on = perfToggle.shown;
   if (!on && !perfReadout) return;
-  perfReadout ??= createPerfReadout();
+  perfReadout ??= createPerfReadout({
+    renderer,
+    stats,
+    governor,
+    parent: stage,
+    onGpu: (ms) => (lastGpu = ms),
+    onMount: (element) => avoidObserver.observe(element),
+  });
   perfReadout.show(on);
 }
 

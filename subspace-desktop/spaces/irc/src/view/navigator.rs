@@ -59,9 +59,12 @@ pub(super) fn captions(board: &Irc, group: &Group) -> Vec<GroupCaption> {
         .collect()
 }
 
-/// Whether row `key`'s buffer has unread messages.
-pub(super) fn unread(board: &Irc, key: &str, cx: &App) -> bool {
-    let held = board.buffers.get(key);
+/// Whether this row displays unread activity.
+pub(super) fn unread(board: &Irc, row: &Row, cx: &App) -> bool {
+    if row.trailing.is_empty() {
+        return false;
+    }
+    let held = board.buffers.get(&row.key);
     let state = board.hub.as_ref().map(|hub| &hub.read(cx).state);
     held.zip(state)
         .and_then(|(key, state)| state.buffer(key))
@@ -311,7 +314,7 @@ pub(super) fn group_indicators(board: &Irc, group: &Group, cx: &App) -> Vec<Grou
             .trailing
             .iter()
             .any(|glyph| glyph.text.as_ref() == rows::MENTION);
-        (mention, unread(board, &row.key, cx))
+        (mention, unread(board, row, cx))
     });
     hidden(board.list.is_folded(&group.key), rows)
         .map(indicator)

@@ -14,7 +14,6 @@ use subspace_api_client::model::{ActivityKind, Comment, IssueActivity};
 use subspace_framework::dashboard::{
     Tokens,
     dates::{parse_date, stamp},
-    rich::rich_text_prepared,
 };
 
 use crate::detail::timeline::entry::Entry;
@@ -47,21 +46,23 @@ pub(super) fn render(
             group_date = date;
         }
         let event = as_event(entry);
-        let mut body = if let Some(activity) =
-            event.filter(|activity| activity.activity.kind() == ActivityKind::DecisionLogged)
-        {
-            decision::render(activity, issues, tokens, time(entry, &group_date), cx)
-        } else {
-            row(entry, issues, tokens, in_thread, time(entry, &group_date))
-        };
+        let decision = event
+            .filter(|activity| activity.activity.kind() == ActivityKind::DecisionLogged)
+            .map(|activity| {
+                decision::render(activity, issues, tokens, time(entry, &group_date), cx)
+            });
+        let scope = RowScope { issues, tokens, cx };
+        let mut body =
+            decision.unwrap_or_else(|| row(entry, &scope, in_thread, time(entry, &group_date)));
         if let Some(thread) = entry
             .comment()
             .and_then(|comment| replies.remove(comment.id.as_str()))
         {
-            body =
-                body.children(thread.into_iter().map(|reply| {
-                    row(reply, issues, tokens, true, time(reply, &group_date)).mt_2()
-                }));
+            body = body.children(
+                thread
+                    .into_iter()
+                    .map(|reply| row(reply, &scope, true, time(reply, &group_date)).mt_2()),
+            );
         }
         if let Some(comment) = entry.comment().filter(|c| c.parent_comment_id.is_none()) {
             body = body.child(crate::authoring::view::thread(issues, comment, tokens, cx));
@@ -159,13 +160,14 @@ fn as_event(entry: Entry<'_>) -> Option<&IssueActivity> {
     }
 }
 
-fn row(
-    entry: Entry<'_>,
-    issues: &crate::Issues,
-    tokens: &Tokens,
-    nested: bool,
-    timestamp: String,
-) -> Div {
+struct RowScope<'a, 'entity> {
+    issues: &'a crate::Issues,
+    tokens: &'a Tokens,
+    cx: &'a Context<'entity, crate::Issues>,
+}
+
+fn row(entry: Entry<'_>, scope: &RowScope<'_, '_>, nested: bool, timestamp: String) -> Div {
+    let tokens = scope.tokens;
     let mut row = v_flex().gap_2().min_w_0();
     if nested {
         row = row.pl_4().border_l_1().border_color(tokens.hair);
@@ -183,7 +185,7 @@ fn row(
     }
     row.child(match entry.comment() {
         Some(comment) if comment.deleted_at.is_none() => {
-            comment_row(comment, entry, issues, tokens, timestamp)
+            comment_row(comment, entry, scope, timestamp)
         }
         _ => div()
             .id(format!("timeline-tombstone:{}", entry.id()))
@@ -197,10 +199,10 @@ fn row(
 fn comment_row(
     comment: &Comment,
     entry: Entry<'_>,
-    issues: &crate::Issues,
-    tokens: &Tokens,
+    scope: &RowScope<'_, '_>,
     notes: String,
 ) -> AnyElement {
+    let tokens = scope.tokens;
     let byline = comment_byline(comment, entry.id(), tokens, notes);
     let mut row = v_flex()
         .id(format!("timeline-comment:{}", entry.id()))
@@ -208,18 +210,15 @@ fn comment_row(
         .min_w_0()
         .gap_2()
         .child(byline);
-    if let Some(body) = issues.issue_view.comment_bodies.get(&comment.id) {
-        row = row.child(crate::media::view::markdown(
-            rich_text_prepared(
-                format!("timeline-comment-body:{}", entry.id()),
-                body.clone(),
-                |url, _, _| {
-                    subspace_framework::dashboard::links::safe_url(url).is_none()
-                        || url.starts_with("subspace-search:")
-                },
-            ),
-            issues,
-        ));
+    if let Some(body) = scope.issues.issue_view.comment_bodies.get(&comment.id) {
+        let (markup, tiles) = crate::documents::markdown_with_tiles(
+            format!("timeline-comment-body:{}", entry.id()),
+            body,
+            scope.cx,
+        );
+        row = row
+            .child(crate::media::view::markdown(markup, scope.issues))
+            .children(tiles);
     }
     if let Some(provenance) = &comment.provenance {
         row = row.child(div().text_sm().text_color(tokens.muted).child(format!(

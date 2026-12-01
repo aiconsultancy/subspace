@@ -76,6 +76,20 @@ impl Client {
         submission::start(self, input, scope, submission)
     }
 
+    /// Start a task for an app-owned kind registered through
+    /// `core::copilot_agent_tasks::register_subject_kind`. The kind serialises
+    /// using the app's type and remains local; GitHub receives no subject.
+    /// Existing built-in submission entry points keep their default kind.
+    // qual:api - App-owned kinds are consumed through the Framework facade.
+    pub fn start_copilot_agent_task_for_subject<K: AsRef<str> + Clone>(
+        &self,
+        input: &StartTask<K>,
+        scope: &TaskScope,
+        submission: &subspace_core::copilot_agent_tasks::Submission,
+    ) -> Result<Task<K>, Error> {
+        submission::start(self, input, scope, submission)
+    }
+
     /// The authenticated work user's recent tasks across every repository,
     /// read with one pinned work credential ([`Client::pin_work`]).
     // qual:api

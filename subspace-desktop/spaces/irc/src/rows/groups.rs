@@ -174,7 +174,14 @@ fn fleet_row(entry: &Entry<'_>, fleet: &Fleet<'_>, layout: &mut Layout) -> Row {
     let mut row = entry_row(entry, layout);
     let name = title(entry.key());
     row.title = match fleet.roster.navigator_kind(fleet.place, name) {
-        Some(ChannelKind::Audit) => "fleet-audit".into(),
+        Some(ChannelKind::Starbase) => "starbase".into(),
+        Some(ChannelKind::Command) => "command".into(),
+        Some(ChannelKind::Audit) => {
+            if matches!(entry, Entry::Buffer(..)) {
+                row.trailing.clear();
+            }
+            "fleet-audit".into()
+        }
         _ => short_name(fleet.place.slug.as_deref(), name)
             .to_owned()
             .into(),

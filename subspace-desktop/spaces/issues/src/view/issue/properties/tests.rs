@@ -1,4 +1,4 @@
-use super::facts;
+use super::{LinkedNames, facts};
 use serde_json::json;
 use subspace_api_client::model::IssueDetail;
 
@@ -15,8 +15,9 @@ fn properties_follow_api_scope_and_explain_absent_names_without_ids() {
     value["parentId"] = json!("missing-parent");
     let detail: IssueDetail = serde_json::from_value(value).unwrap();
     let rows: Vec<_> = facts(
-        &detail,
+        &detail.fields,
         &[crate::fixtures::project("SUB", "Subspace", false)],
+        &LinkedNames::default(),
     )
     .into_iter()
     .map(|f| (f.label, f.value))

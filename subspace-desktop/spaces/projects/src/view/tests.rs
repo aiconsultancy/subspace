@@ -1,4 +1,6 @@
 mod inspector;
+mod milestone_preview;
+mod recent;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{

@@ -17,6 +17,29 @@ pub(super) struct Draft {
     _subscription: Subscription,
 }
 
+pub(super) struct Loaded {
+    pub editors: Vec<Draft>,
+    pub secrets: Vec<super::connection_secrets::Draft>,
+    pub errors: Vec<String>,
+}
+
+pub(super) fn load_all(
+    boards: &[BoardRegistration],
+    file: &mut SettingsFile,
+    form: &super::ServiceForm,
+    window: &mut Window,
+    cx: &mut Context<super::Settings>,
+) -> Loaded {
+    let (editors, mut errors) = load(boards, file, form, window, cx);
+    let (secrets, secret_errors) = super::connection_secrets::load(boards, file, window, cx);
+    errors.extend(secret_errors);
+    Loaded {
+        editors,
+        secrets,
+        errors,
+    }
+}
+
 /// The editors of `boards`, and why any board's file could not be opened.
 /// A board whose file cannot be opened has no editor, so Save leaves it as is.
 pub(super) fn load(
@@ -31,8 +54,9 @@ pub(super) fn load(
         .iter()
         .filter_map(|board| {
             let factory = board.settings_editor?;
+            let connection = board.connection_settings();
             let saved = file
-                .open_board_file(board.id)
+                .open_board_settings(board.id, &connection.secret_keys())
                 .map_err(|error| errors.push(error.to_string()))
                 .ok()?;
             let editor = factory(saved, form.board_enabled(board.id), window, cx);
@@ -87,7 +111,7 @@ pub(super) fn saved(
 ) -> Vec<(String, Map<String, Value>)> {
     edits
         .keys()
-        .map(|id| (id.clone(), file.board_file_values(id)))
+        .map(|id| (id.clone(), file.board_settings_values(id)))
         .collect()
 }
 

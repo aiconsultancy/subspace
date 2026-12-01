@@ -4,7 +4,8 @@
 //! answering Space through `Dashboard::open_link`. This Space never names
 //! the Issues Space or depends on its crate.
 
-use gpui_kit::Context;
+use gpui_kit::{App, Context, Window};
+use subspace_api_client::documents::DocumentLink;
 use subspace_framework::contracts::decisions::OpenDecision;
 use subspace_framework::contracts::issues::{CurrentScope, IssueScope};
 use subspace_framework::dashboard::contracts::{self, BoardContracts, Declaration, MessageKey};
@@ -51,6 +52,36 @@ pub(crate) fn open(identifier: &str, decisions: &mut Decisions, cx: &mut Context
         None => DashboardEvent::Toast(Toast::info(unavailable(identifier))),
     };
     cx.emit(event);
+}
+
+pub(crate) fn document_action(
+    cx: &Context<Decisions>,
+) -> impl Fn(&DocumentLink, &mut Window, &mut App) + Clone + use<> {
+    let owner = cx.weak_entity();
+    move |link, _, cx| {
+        _ = owner.update(cx, |this, cx| open_document(link, this, cx));
+    }
+}
+
+fn open_document(link: &DocumentLink, decisions: &mut Decisions, cx: &mut Context<Decisions>) {
+    if decisions.follow_account(cx) {
+        return;
+    }
+    if contracts::request(ID, &CurrentScope, cx)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        cx.emit(DashboardEvent::Toast(Toast::info(unavailable(
+            &link.identifier,
+        ))));
+        return;
+    }
+    cx.emit(DashboardEvent::Navigate(BoardNavigation {
+        responder: MessageKey::request::<CurrentScope>(),
+        url: link.url().into(),
+        origin: page::issue_origin(decisions),
+    }));
 }
 
 #[cfg(test)]

@@ -63,8 +63,9 @@ colours. A narrow list omits label chips.
 A group loads another page when you move near its end. **Show more** reads
 the next page; a failed page offers **Retry**.
 
-Click a row to select it. The inspector then shows the issue's state, title,
-summary, priority, assignee, project, labels, due date and latest activity.
+Click a row to select it. The inspector shows the issue or tracker's title
+and summary, then the same properties as its issue page, including the
+owner and coloured labels. It also shows relations, record and latest activity.
 Double-click the row, press Enter, or choose **Open** on the selected row or
 in the inspector's header to open the issue page.
 
@@ -311,6 +312,26 @@ uploaded file without sending it again. Keep the row while the result is
 unclear; a failed check does not mean the upload failed. If an upload was
 refused, **Retry** sends it only when you choose that action. File chips show
 the name, type and size. Attachment drafts stay in memory.
+
+Open **Documents** on the issue details page to read a document and see its
+revision. These are Markdown records with revision history. **Attachments**
+holds files uploaded to the issue. Choose **Add attachment** to upload a file,
+select an image thumbnail to open it, or choose **Save** to download a copy.
+An image listed under Attachments appears there once, and any inline links to
+it still work.
+
+An attachment used in an issue description, a comment or a document revision
+shows why it is linked. Where the server supports recovery, **Remove** hides an
+eligible attachment and keeps its contents. Choose **Undo** immediately or
+expand **Removed attachments** on the issue and choose **Restore** later.
+When an older Subspace API offers only permanent deletion, the action reads
+**Delete permanently**.
+
+Select a document reference such as `TST-DOC-2` in Issues, Decisions, or
+Channels to open the current revision. Use `TST-DOC-2 revision 5` or
+`TST-DOC-2/5` to open a specific revision.
+The document tile shows the number, title and opening text. Hover over it
+to read more or select it to open the reader.
 
 Choose a text or Markdown file, in **Attachments** or where a description or
 comment refers to it, to read it in a panel beside the issue. Markdown looks as

@@ -70,8 +70,9 @@ impl Jig {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let selected = theme::selected_theme(cx);
         let base = choice(theme::theme_names(cx), &selected, window, cx);
-        let fonts = std::array::from_fn(|_| choice(theme::font_choices(cx), AUTOMATIC, window, cx));
-        let group_font = choice(theme::font_choices(cx), AUTOMATIC, window, cx);
+        let families = theme::font_choices(cx);
+        let fonts = std::array::from_fn(|_| choice(families.clone(), AUTOMATIC, window, cx));
+        let group_font = choice(families, AUTOMATIC, window, cx);
         let group_size = cx.new(|_| {
             SliderState::new()
                 .min(subspace_dashboard::typography::GROUP_HEADING_SIZE_MIN)
@@ -287,15 +288,16 @@ impl Jig {
         }
     }
 
-    fn chosen_group_heading(&self, cx: &App) -> GroupHeadingChoices {
+    fn chosen_group_heading(&self, cx: &App, fallback_font: &str) -> GroupHeadingChoices {
         GroupHeadingChoices {
-            font: self
-                .group_font
-                .read(cx)
-                .selected_value()
-                .filter(|font| font.as_str() != AUTOMATIC)
-                .cloned()
-                .unwrap_or_default(),
+            // The picker offers one family, so it cannot show a base theme's
+            // family list and reports no selection for one. Keep the draft's
+            // request then, rather than overwriting the list with empty.
+            font: match self.group_font.read(cx).selected_value() {
+                Some(font) if font.as_str() == AUTOMATIC => String::new(),
+                Some(font) => font.clone(),
+                None => fallback_font.to_owned(),
+            },
             size: self.group_size.read(cx).value().start(),
             bold: self.group_bold,
             italic: self.group_italic,
@@ -340,7 +342,8 @@ impl Jig {
         }
         let mut metadata = document.metadata()?;
         metadata.fonts = theme::effective_fonts(&self.chosen_fonts(cx), &metadata.fonts);
-        metadata.group_heading = self.chosen_group_heading(cx);
+        let fallback_group_font = metadata.group_heading.font.clone();
+        metadata.group_heading = self.chosen_group_heading(cx, &fallback_group_font);
         metadata.density = serde_json::from_str(&cx.global::<Density>().to_json())
             .map_err(|error| error.to_string())?;
         document.set_metadata(metadata)?;

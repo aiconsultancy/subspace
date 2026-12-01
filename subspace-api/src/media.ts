@@ -283,6 +283,7 @@ export const issueMedia = (
   ref: string,
   kind: Kind | "all",
   query: { limit?: number; cursor?: string },
+  state: "ready" | "removed" = "ready",
 ) =>
   Effect.gen(function* () {
     const db = yield* Database;
@@ -299,13 +300,18 @@ export const issueMedia = (
           scope(member),
           eq(uploads.issueId, issue.id),
           kind === "all" ? undefined : eq(uploads.kind, kind),
-          eq(uploads.state, "ready"),
+          eq(uploads.state, state),
         ),
       );
     const key = ({ upload }: (typeof rows)[number]) => `${dateTime(upload.createdAt)}:${upload.id}`;
     const result = yield* page(
       rows.sort(byKey(key)),
-      { org: member.organisationId, media: issue.id, kind },
+      {
+        org: member.organisationId,
+        media: issue.id,
+        kind,
+        ...(state === "removed" ? { state } : {}),
+      },
       key,
       query.limit,
       query.cursor,
@@ -351,6 +357,16 @@ export const listAttachments = (
   query: { limit?: number; cursor?: string },
 ) =>
   Effect.map(issueMedia(member, issue, "all", query), ({ items, nextCursor }) => ({
+    items: items.map(({ upload }) => mediaDescriptor(upload)),
+    nextCursor,
+  }));
+
+export const listRemovedFiles = (
+  member: Member,
+  issue: string,
+  query: { limit?: number; cursor?: string },
+) =>
+  Effect.map(issueMedia(member, issue, "file", query, "removed"), ({ items, nextCursor }) => ({
     items: items.map(({ upload }) => mediaDescriptor(upload)),
     nextCursor,
   }));
@@ -504,7 +520,7 @@ export const mediaTextRange = (
     return { bytes: yield* readRange(row, offset, length), size };
   });
 
-export const deleteMedia = (member: Member, id: string, kind: Kind) =>
+export const deleteMedia = (member: Member, id: string, kind: Kind, recoverable = false) =>
   Effect.gen(function* () {
     const db = yield* Database;
     return yield* db.transaction((tx) =>
@@ -513,7 +529,7 @@ export const deleteMedia = (member: Member, id: string, kind: Kind) =>
         const [row] = yield* tx.select().from(uploads).where(filter).for("update");
         if (!row || row.state === "pending")
           return yield* Effect.fail(problem(404, "Issue file not found."));
-        if (row.state === "deleted") return false;
+        if (row.state === "deleted" || (recoverable && row.state === "removed")) return false;
         const issue = yield* readIssue(tx, member, row.issueId!);
         const removal = (yield* mediaRemoval(tx, issue, [row.id]))(row.id);
         if (removal === "archived")
@@ -522,7 +538,36 @@ export const deleteMedia = (member: Member, id: string, kind: Kind) =>
           return yield* Effect.fail(
             problem(409, "The file is referenced by an issue, comment or document."),
           );
-        yield* tx.update(uploads).set({ state: "deleted" }).where(filter);
+        yield* tx
+          .update(uploads)
+          .set({ state: recoverable ? "removed" : "deleted" })
+          .where(filter);
+        return true;
+      }),
+    );
+  });
+
+export const restoreFile = (member: Member, reference: string, id: string) =>
+  Effect.gen(function* () {
+    const db = yield* Database;
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        const issue = yield* readIssue(tx, member, reference);
+        const filter = and(
+          scope(member),
+          eq(uploads.issueId, issue.id),
+          eq(uploads.id, id),
+          eq(uploads.kind, "file"),
+        );
+        const [row] = yield* tx.select().from(uploads).where(filter).for("update");
+        if (!row || (row.state !== "removed" && row.state !== "ready"))
+          return yield* Effect.fail(problem(404, "Issue attachment not found."));
+        if (row.state === "ready") return false;
+        if (issue.archivedAt)
+          return yield* Effect.fail(
+            problem(409, "Unarchive the issue before restoring attachments."),
+          );
+        yield* tx.update(uploads).set({ state: "ready" }).where(filter);
         return true;
       }),
     );

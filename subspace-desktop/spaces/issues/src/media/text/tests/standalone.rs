@@ -42,7 +42,7 @@ fn fixture(added: Arc<AtomicBool>, posts: Arc<AtomicUsize>) -> Offline {
     };
     let mock = Mock::with_bytes(move |r| {
         let path = r.path.split('?').next().unwrap_or_default();
-        if path == "/api/v1/issues/attachments/added" && r.method == "DELETE" {
+        if path == "/api/v1/issues/attachments/added/remove" && r.method == "POST" {
             added.store(false, Ordering::SeqCst);
             return (200, Vec::new(), b"true".to_vec());
         }
@@ -59,9 +59,7 @@ fn fixture(added: Arc<AtomicBool>, posts: Arc<AtomicUsize>) -> Offline {
                 ADDED.len(),
                 ADDED_SHA256,
             )
-        } else if path.contains("/images") {
-            json!({"items": [], "nextCursor": null})
-        } else if path.contains("/attachments") {
+        } else if path.ends_with("/attachments") {
             let mut linked = file("linked", "Linked.pdf", "application/pdf", 4, "fixture");
             linked["removal"] = json!("linked");
             let mut items = vec![
@@ -156,7 +154,7 @@ fn subspace_adds_and_removes_files_but_only_saves_linked_or_legacy_files(cx: &mu
     render(cx);
     assert!(!has(cx, "attachment-save:added"));
     assert!(fixture.mock.requests().iter().any(|request| {
-        request.method == "DELETE" && request.path == "/api/v1/issues/attachments/added"
+        request.method == "POST" && request.path == "/api/v1/issues/attachments/added/remove"
     }));
 }
 

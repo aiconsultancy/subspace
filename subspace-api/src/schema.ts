@@ -888,7 +888,7 @@ export const uploads = pgTable(
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
     kind: text({ enum: ["chat", "image", "file"] }).notNull(),
-    state: text({ enum: ["pending", "ready", "deleted"] })
+    state: text({ enum: ["pending", "ready", "removed", "deleted"] })
       .notNull()
       .default("pending"),
     fileName: text("file_name").notNull(),
@@ -1336,6 +1336,85 @@ export const decisionRevisions = pgTable(
 );
 
 export const reviewKinds = ["spec", "requirements", "design", "general"] as const;
+export const projectDocumentTypes = pgTable(
+  "project_document_types",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    name: text().notNull(),
+    isActive: boolean("is_active").default(true).notNull(),
+    version: integer().default(1).notNull(),
+  },
+  (t) => [
+    unique().on(t.organisationId, t.id),
+    uniqueIndex("project_document_type_name").on(t.organisationId, sql`lower(${t.name})`),
+  ],
+);
+
+export const projectDocuments = pgTable(
+  "project_documents",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    typeId: uuid("type_id"),
+    authorId: uuid("author_id").notNull(),
+    version: integer().default(1).notNull(),
+    revisionNumber: integer("revision_number").default(1).notNull(),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique().on(t.organisationId, t.id),
+    foreignKey({
+      columns: [t.organisationId, t.typeId],
+      foreignColumns: [projectDocumentTypes.organisationId, projectDocumentTypes.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
+export const projectDocumentRevisions = pgTable(
+  "project_document_revisions",
+  {
+    organisationId: organisationId(),
+    documentId: uuid("document_id").notNull(),
+    number: integer().notNull(),
+    title: text().notNull(),
+    content: text().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.documentId, t.number] }),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const projectDocumentReferences = pgTable(
+  "project_document_references",
+  {
+    organisationId: organisationId(),
+    projectId: uuid("project_id").notNull(),
+    documentId: uuid("document_id").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.projectId, t.documentId] }),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const reviewReasoning = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export const reviewVerdicts = ["approved", "changesRequested", "commented"] as const;
 

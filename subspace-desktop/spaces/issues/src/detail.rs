@@ -28,6 +28,7 @@ fn issue_link(url: &str, snapshot: &IrcSnapshot) -> Option<String> {
 #[derive(Default)]
 pub(crate) struct IssueView {
     pub(crate) snapshot: Option<IssueSnapshot>,
+    pub(crate) documents: crate::documents::IssueDocuments,
     created_subissues: subissues::CreatedSubissues,
     pub(crate) description: Option<SharedString>,
     pub(crate) scroll: ScrollHandle,
@@ -147,6 +148,7 @@ impl Issues {
 
     pub(crate) fn close_detail(&mut self, cx: &mut Context<Self>) {
         self.back.closed();
+        self.document = None;
         self.authoring.clear();
         self.media.close_issue();
         self.decision = None;
@@ -201,6 +203,7 @@ impl Issues {
             return;
         };
         self.issue_view.follow(issue, cx);
+        self.follow_documents(issue, cx);
         self.check_created_subissues(cx);
         crate::decision::follow(&mut self.decision, issue);
         self.settle_state_change();

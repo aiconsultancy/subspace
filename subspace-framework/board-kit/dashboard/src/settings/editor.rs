@@ -8,7 +8,9 @@ use serde_json::{Map, Value};
 pub type SettingsEditorFactory =
     fn(Map<String, Value>, bool, &mut Window, &mut App) -> SettingsEditor;
 
-/// A board owns its controls and validation. The host owns persistence.
+/// A board owns its non-secret controls and validation. The host owns
+/// persistence and declared secret fields. The factory receives the board's
+/// own settings file, with declared secret keys removed.
 pub trait BoardSettingsEditor: Render {
     /// Includes invalid input so dirty-state tracking does not lose edits.
     fn snapshot(&self, cx: &App) -> Value;

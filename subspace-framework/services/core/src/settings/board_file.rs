@@ -42,6 +42,13 @@ impl BoardFile {
         &self.root
     }
 
+    /// Drop declared secrets that came from a file the app does not trust.
+    /// Keep the original bytes for stale-file checks, but never carry these
+    /// values into a subsequent owner-only write.
+    pub(super) fn remove_keys(&mut self, keys: &[&str]) {
+        self.root.retain(|key, _| !keys.contains(&key.as_str()));
+    }
+
     /// The file's object with `changes` set, unless the file changed since
     /// it was opened or the board's settings now resolve to `current`, another
     /// file, such as its own file appearing beside a former id's.
