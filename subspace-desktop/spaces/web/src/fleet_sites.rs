@@ -39,7 +39,8 @@ pub struct Sites {
 const MAX_FLEET_ID_BYTES: usize = 128;
 const MAX_OFFICERS: usize = 19;
 const MAX_OFFICER_ID_BYTES: usize = 20;
-const MAX_OFFICER_NAME_BYTES: usize = 256;
+// The fleet installer limits display names to 100 Unicode characters.
+const MAX_OFFICER_NAME_CHARS: usize = 100;
 
 static FLEETS: OnceLock<BTreeMap<String, Sites>> = OnceLock::new();
 
@@ -165,7 +166,7 @@ fn valid_roster(roster: &BTreeMap<String, Officer>) -> bool {
             !id.is_empty()
                 && id.len() <= MAX_OFFICER_ID_BYTES
                 && !officer.name.trim().is_empty()
-                && officer.name.len() <= MAX_OFFICER_NAME_BYTES
+                && officer.name.chars().count() <= MAX_OFFICER_NAME_CHARS
         })
 }
 
@@ -188,4 +189,24 @@ fn validate_address(address: &str) -> Result<Url, &'static str> {
         return Err("Every fleet service needs a configured Headscale HTTPS origin.");
     }
     Ok(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Officer, valid_roster};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn officer_names_follow_the_installers_character_limit() {
+        let mut roster = BTreeMap::from([(
+            "maple".into(),
+            Officer {
+                name: "航".repeat(100),
+                url: "https://maple.code.example.com".into(),
+            },
+        )]);
+        assert!(valid_roster(&roster));
+        roster.get_mut("maple").unwrap().name.push('航');
+        assert!(!valid_roster(&roster));
+    }
 }

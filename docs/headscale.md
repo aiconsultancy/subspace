@@ -171,6 +171,8 @@ trusted certificates for the exact officer names or a wildcard for the
 configured suffix and set `apiOrigin` to an address the VM can reach. Caddy
 binds the private address on HTTPS port 443. Reapply the installer when the
 certificate is renewed so Caddy receives the updated files.
+Use a distinct `domain` suffix for each fleet so their officer addresses can
+coexist in one Desktop profile.
 
 ```json
 "officerCode": {
@@ -204,7 +206,9 @@ addresses in that map. Merge the entries from
 Restart Subspace and open **OfficerCode** for an initiative on that fleet. Check
 that switching officers shows their separate OpenCode sessions. Verify that
 the addresses are inaccessible to an ordinary workstation and that the
-gateway refuses an expired or revoked operator session.
+gateway rejects new requests using an expired or revoked operator session.
+The gateway checks a streaming connection when it opens. The Desktop closes
+its WebView if it loses the session or cannot renew it.
 
 ## Enrol Subspace Desktop
 
