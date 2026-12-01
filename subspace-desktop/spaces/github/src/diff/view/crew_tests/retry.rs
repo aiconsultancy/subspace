@@ -130,7 +130,10 @@ fn changed_refresh_discards_the_pending_patch_page(cx: &mut TestAppContext) {
             gate.lock().unwrap().pause();
             return (200, patch_page("+OLD-CONTINUATION\n", None));
         }
-        (200, refresh_snapshot(&lists))
+        if request.path.contains("/diff?") {
+            return (200, refresh_snapshot(&lists));
+        }
+        (404, String::new())
     });
     let release_page = release;
     let (view, window) = mount(cx, &mock);
@@ -180,7 +183,10 @@ fn changed_refresh_discards_the_patch_retry_countdown(cx: &mut TestAppContext) {
                 String::new(),
             );
         }
-        (200, vec![], refresh_snapshot(&lists))
+        if request.path.contains("/diff?") {
+            return (200, vec![], refresh_snapshot(&lists));
+        }
+        (404, vec![], String::new())
     });
     let (view, window) = mount(cx, &mock);
     ThreadedReads::install(window);
