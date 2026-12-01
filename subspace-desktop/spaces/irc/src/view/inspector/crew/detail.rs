@@ -8,9 +8,13 @@ use gpui_kit::{
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
 use subspace_client_fleet::model::{CrewContext, CrewMember};
+use subspace_client_fleet::{FleetApi, navigation::OpenCrewDiff};
 use subspace_client_irc::BufferKey;
+use subspace_framework::dashboard::DashboardEvent;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::badge::Pill;
+use subspace_framework::dashboard::contracts::{self, MessageKey};
+use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::{Tokens, feedback, workspace};
 
 use crate::live::ship::state_word;
@@ -27,6 +31,12 @@ pub(super) use task_text::TaskPages;
 use task_text::{TaskRows, visible};
 
 type Facts = Vec<(&'static str, String)>;
+
+#[derive(Clone, Copy)]
+struct ProjectLinks<'a> {
+    buffer: &'a BufferKey,
+    crew_diff: Option<&'a Selection>,
+}
 
 pub(super) fn view(
     member: &CrewMember,
@@ -45,6 +55,10 @@ pub(super) fn view(
         "irc-crew-unconfirmed-task-text",
         "This Stargate doesn't confirm that task text is complete. It may be shortened or have parts replaced. Update Stargate to see the full text.",
     ));
+    let links = ProjectLinks {
+        buffer,
+        crew_diff: diff_available(selection, cx).then_some(selection),
+    };
     let projects = workspace::section("Projects", cx)
         .gap_3()
         .children(empty)
@@ -55,7 +69,7 @@ pub(super) fn view(
                 partial: previews.fields(context.project.as_deref()),
                 pages: &selection.pages,
             };
-            project_row(context, rows, buffer, index > 0, cx)
+            project_row(context, rows, links, index > 0, cx)
         }));
     v_flex()
         .w_full()
@@ -129,12 +143,12 @@ fn fact_text(value: String) -> impl IntoElement {
 fn project_row(
     context: &CrewContext,
     rows: TaskRows<'_>,
-    buffer: &BufferKey,
+    links: ProjectLinks<'_>,
     separated: bool,
     cx: &Context<Irc>,
 ) -> AnyElement {
     let tokens = Tokens::current(cx);
-    let buffer = buffer.clone();
+    let buffer = links.buffer.clone();
     let project = Project::of(context);
     let key = &rows.key;
     let name = visible(&project.name);
@@ -145,7 +159,17 @@ fn project_row(
             action_button(format!("irc-crew-pr:{key}"), Intent::Quiet, None, "Open PR")
                 .accessibility_label(pr_button_name(pr.number, &name))
                 .on_click(cx.listener(move |_, _, _, cx| pull_requests::open(&link, &buffer, cx)))
+                .into_any_element()
         });
+    let diff = diff_action(links, context, key, &name, cx);
+    let actions = (actions.is_some() || diff.is_some()).then(|| {
+        h_flex()
+            .min_w_0()
+            .flex_wrap()
+            .gap_2()
+            .children(actions)
+            .children(diff)
+    });
     v_flex()
         .id(format!("irc-crew-project:{key}"))
         .w_full()
@@ -169,6 +193,46 @@ fn project_row(
         .children(fact_rows(project.facts, cx))
         .children(actions)
         .into_any_element()
+}
+
+fn diff_available(selection: &Selection, cx: &App) -> bool {
+    FleetApi::current(cx).is_some_and(|api| api.read(cx).supports_crew_diffs(&selection.fleet))
+        && contracts::navigation_target(crate::ID, MessageKey::request::<OpenCrewDiff>(), cx)
+            .is_some()
+}
+
+fn diff_action(
+    links: ProjectLinks<'_>,
+    context: &CrewContext,
+    key: &str,
+    name: &str,
+    cx: &Context<Irc>,
+) -> Option<AnyElement> {
+    let crew = links.crew_diff?;
+    if context.git.as_ref()?.error.is_some() {
+        return None;
+    }
+    let request = OpenCrewDiff {
+        fleet: crew.fleet.clone(),
+        ship: crew.ship.clone(),
+        member: crew.member.clone(),
+        project: context.project.clone(),
+    };
+    let mut navigation = request.navigation();
+    navigation.origin = crate::back::place(links.buffer);
+    Some(
+        action_button(
+            format!("irc-crew-diff:{key}"),
+            Intent::Quiet,
+            Some(IconName::FileDiff),
+            "View diff",
+        )
+        .accessibility_label(format!("View diff for {name}"))
+        .on_click(
+            cx.listener(move |_, _, _, cx| cx.emit(DashboardEvent::Navigate(navigation.clone()))),
+        )
+        .into_any_element(),
+    )
 }
 
 fn project_state(context: &CrewContext, cx: &App) -> Option<AnyElement> {

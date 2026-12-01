@@ -59,6 +59,14 @@ pub struct FleetInfo {
     pub state: FleetState,
 }
 
+/// The address and applied credential revision of a ready Fleet connection.
+/// Views can compare this without retaining a copy of the token.
+#[derive(PartialEq, Eq)]
+pub struct FleetAccess {
+    address: crate::FleetAddress,
+    revision: u64,
+}
+
 /// A Retry waiting for its fleet's interval: the generation it was asked
 /// in, its own identity and when the person asked.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -264,6 +272,19 @@ impl FleetApi {
         directory::ready_client(record, self.token_load(fleet))
     }
 
+    /// A ready client and the access scope it was created for.
+    pub fn client_with_access(
+        &self,
+        fleet: &str,
+    ) -> Result<(FleetClient, FleetAccess), FleetState> {
+        let client = self.client(fleet)?;
+        let access = FleetAccess {
+            address: client.address().clone(),
+            revision: self.connection_revision(fleet),
+        };
+        Ok((client, access))
+    }
+
     /// What the fleet's stream has delivered, while something follows it.
     pub fn snapshot(&self, fleet: &str) -> Option<FleetSnapshot> {
         self.feeds
@@ -274,6 +295,27 @@ impl FleetApi {
     /// What the followed fleet has delivered for one ship, without copying the fleet.
     pub fn ship_detail(&self, fleet: &str, ship: &str) -> Option<crate::model::ShipDetail> {
         self.feeds.get(fleet)?.feed.ship_detail(ship)
+    }
+
+    /// Whether the followed Fleet API advertises the diff routes.
+    pub fn supports_crew_diffs(&self, fleet: &str) -> bool {
+        self.feeds
+            .get(fleet)
+            .is_some_and(|followed| followed.feed.supports_crew_diffs())
+    }
+
+    /// The matching checkout's fingerprint, if supplied by the followed fleet.
+    pub fn crew_fingerprint(
+        &self,
+        fleet: &str,
+        ship: &str,
+        member: &str,
+        project: Option<&str>,
+    ) -> Option<String> {
+        self.feeds
+            .get(fleet)?
+            .feed
+            .crew_fingerprint(ship, member, project)
     }
 
     /// The fleets the built-in Fleet Console may use, each with its token

@@ -3,7 +3,9 @@
 # user. Usage: scripts/capture.sh <out-dir> [steps]
 #
 # steps is SUBSPACE_CAPTURE_STEPS (see AGENTS.md), default
-# "wait:5000;shot:main". The app starts in the background from an empty
+# "wait:5000;shot:main". Use link:<space-id>,<url> for an internal Space
+# route, after a wait: if its fixture data must load first.
+# The app starts in the background from an empty
 # environment and sees only fixtures: a new HOME and XDG folders, a gh
 # config with the fictional octo-dev accounts and a gh that hands out
 # fixture tokens, the fictional GitHub and Subspace API servers on loopback (so no
@@ -19,6 +21,7 @@
 #                              it refuses the options below that write them
 #   CAPTURE_STATE='{...}'      keys merged into state.json
 #   CAPTURE_CONFIG='{...}'     keys merged into config.json, such as boards
+#                              (Linux rejects a webBoards.fleet-console entry)
 #   CAPTURE_RUNS_DELAY=<secs>  hold each Actions run list
 #   CAPTURE_ITEM_DELAY=<secs>  hold each GitHub issue or pull request detail read
 #   CAPTURE_IRC_CONFIG=<file>  IRC board config; use scripts/irc-test-server.sh
@@ -42,10 +45,12 @@
 #   CAPTURE_CHANGE_AFTER=<s>   the fixture retitles SUB-1 after <s> seconds, as a change elsewhere
 #   CAPTURE_FLEET=1            the fixture adds the neutral FLT project and the demo world's NAV, MAP,
 #                              WARP and RELAY issues for web Space evidence
-#   CAPTURE_FLEET_API=1        a fictional Stargate Fleet API (the aurora fleet) on loopback, with the
-#                              built-in Fleet Console's address and token set to it and the fleet's
-#                              Settings > Fleets token saved for that address; with CAPTURE_FLEET=1 the
-#                              API's aurora fleet records it as its fleetApiUrl, so the app uses it
+#   CAPTURE_FLEET_API=1        a fictional Stargate Fleet API (the aurora fleet) on loopback; saves the
+#                              Settings > Fleets token and configures the built-in Fleet Console on
+#                              macOS. With CAPTURE_FLEET=1 the API's aurora fleet records the address
+#                              as its fleetApiUrl, so the app uses it
+#   CAPTURE_FLEET_REFUSE_DIFF_PAGES=1  still fleet with busy file continuations (Retry-After: 30);
+#                              requires CAPTURE_FLEET_API=1
 #   CAPTURE_FLEET_TICK=<secs>  seconds between fictional crew changes (0 holds the fixture still)
 #   CAPTURE_CREW_DETAIL_MODE=<full|old-200|not-found|over-cap|checkout-update>  the Fleet crew fixture mode
 #   CAPTURE_FLEET_IRC_PORT=<port>  with CAPTURE_FLEET=1, advertise the loopback Ergo fixture
@@ -95,6 +100,10 @@ case "${CAPTURE_FLEET_TOKEN:-saved}" in
     saved | none | moved) ;;
     *) echo "CAPTURE_FLEET_TOKEN must be saved, none or moved" >&2; exit 2 ;;
 esac
+if [[ -n "${CAPTURE_FLEET_REFUSE_DIFF_PAGES:-}" && -z "${CAPTURE_FLEET_API:-}" ]]; then
+    echo "CAPTURE_FLEET_REFUSE_DIFF_PAGES requires CAPTURE_FLEET_API=1." >&2
+    exit 2
+fi
 if [[ "$platform" = Linux ]]; then
     for helper in dbus-run-session dbus-daemon xvfb-run Xvfb xauth; do
         type -P "$helper" >/dev/null || {
@@ -173,6 +182,9 @@ if [ -n "${CAPTURE_FLEET_API:-}" ]; then
     fleet_args=(--port 0 --token fixture-fleet --log-requests)
     if [ -n "${CAPTURE_FLEET_TICK:-}" ]; then fleet_args+=(--tick "$CAPTURE_FLEET_TICK"); fi
     if [ -n "${CAPTURE_CREW_DETAIL_MODE:-}" ]; then fleet_args+=(--crew-detail-mode "$CAPTURE_CREW_DETAIL_MODE"); fi
+    if [ -n "${CAPTURE_FLEET_REFUSE_DIFF_PAGES:-}" ]; then
+        fleet_args+=(--tick 0 --refuse-diff-pages)
+    fi
     python3 -u "$root/scripts/fleet_api_test_server.py" "${fleet_args[@]}" \
         >"$fixture/fleet-api.log" 2>&1 &
     servers+=("$!")
@@ -219,15 +231,16 @@ fi
 # A first run has neither file: the app records a new install's theme.
 if [ -z "${CAPTURE_FIRST_RUN:-}" ]; then
 python3 - "$state_dir" "$config_dir" "${CAPTURE_THEME:-}" "${CAPTURE_STATE:-}" "${CAPTURE_CONFIG:-}" "$fleet_api" \
-    "${CAPTURE_FLEET_TOKEN:-saved}" <<'EOF'
+    "${CAPTURE_FLEET_TOKEN:-saved}" "$platform" <<'EOF'
 import json, os, sys
-state_dir, config_dir, theme, state_extra, config_extra, fleet_api, fleet_token = sys.argv[1:]
+state_dir, config_dir, theme, state_extra, config_extra, fleet_api, fleet_token, platform = sys.argv[1:]
 state = {"appearance.theme": theme} if theme else {}
 state.update(json.loads(state_extra or "{}"))
 config = {"repos": ["acme/web", "acme/api", "acme/design-system"]}
 boards = {}
-if fleet_api:
-    # The app adds its built-in Fleet Console to this entry at start.
+if fleet_api and platform == "Darwin":
+    # Only macOS capture installs the built-in Fleet Console at start. On
+    # Linux a source-less entry would make the whole Settings file invalid.
     boards["fleet-console"] = {"settings": {"endpoint": fleet_api}, "secrets": {"token": "fixture-fleet"}}
 extra = json.loads(config_extra or "{}")
 # CAPTURE_CONFIG's web Spaces join these by ID; its own fleet-console entry replaces the one above.
