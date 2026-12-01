@@ -264,3 +264,10 @@ stale, the view closes or Hide bytes is pressed, a late answer dropped after
 a stale fingerprint, Refresh and a mode change dropping the old snapshot, a
 token change while a read is held, and the sample checkout end to end with
 markers.
+
+## Screenshots
+
+Captured in the Twilight Two desktop theme with Fleet Console's sample fleet.
+
+- [Crew inspector before the diff viewer](evidence/before.png)
+- [All changes for a sample crew checkout](evidence/crew-diff.png)
