@@ -214,6 +214,17 @@ export class ChangingError extends Error {
 }
 
 const sameVersion = (a, b) => a.seq === b.seq && a.bytes === b.bytes && a.pages === b.pages;
+const missingLaterPage = Symbol("missing later activity page");
+
+async function activityPage(readPage, page) {
+  try {
+    return await readPage(page);
+  } catch (error) {
+    // Stargate also answers 404 when the latest version has fewer pages.
+    if (page > 0 && error?.status === 404) return missingLaterPage;
+    throw error;
+  }
+}
 
 /**
  * Read every page of a paged activity item and return its complete JSON,
@@ -243,7 +254,11 @@ export async function readPagedItem(readPage, { agent, turn, item, attempts = PA
     const parts = [first.data];
     let changed = false;
     for (let page = 1; page < first.pages; page += 1) {
-      const next = await readPage(page);
+      const next = await activityPage(readPage, page);
+      if (next === missingLaterPage) {
+        changed = true;
+        break;
+      }
       checkPage(next, page, expect);
       if (!sameVersion(next, first)) {
         changed = true;
@@ -293,7 +308,12 @@ export async function readItemPart(readPage, { agent, turn, item, version = null
     let restart = false;
     const last = () => Math.min(pin ? pin.pages : start + count, start + count) - 1;
     for (let page = start; page <= last(); page += 1) {
-      const next = await readPage(page);
+      const next = await activityPage(readPage, page);
+      if (next === missingLaterPage) {
+        pin = null;
+        restart = true;
+        break;
+      }
       checkPage(next, page, expect);
       if (pin && !sameVersion(next, pin)) {
         restart = true;

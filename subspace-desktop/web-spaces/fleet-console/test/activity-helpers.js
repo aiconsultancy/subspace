@@ -136,6 +136,29 @@ class FakeElement {
 
 export const fakeDoc = { createElement: (tag) => new FakeElement(tag), createTextNode: (text) => new FakeText(text) };
 
+/** The small DOM with focus and the simple selectors used by inspector redraws. */
+export function focusDocument() {
+  let active = null;
+  return {
+    get activeElement() { return active; },
+    createTextNode: fakeDoc.createTextNode,
+    createElement(tag) {
+      const node = fakeDoc.createElement(tag);
+      node.tagName = tag.toUpperCase();
+      node.getAttributeNames = () => Object.keys(node.attributes);
+      node.hasAttribute = (name) => name in node.attributes;
+      node.contains = (target) => target === node || node.findAll((child) => child === target).length > 0;
+      node.querySelectorAll = (selector) => node.findAll((child) => {
+        if (selector.startsWith("[")) return child.hasAttribute(selector.slice(1, -1));
+        return child.tag === selector;
+      });
+      node.querySelector = (selector) => node.querySelectorAll(selector)[0] ?? null;
+      node.focus = () => { active = node; };
+      return node;
+    },
+  };
+}
+
 // ---------- decoding ----------
 
 export function fakeActivityClient(snapshots) {

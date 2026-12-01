@@ -338,7 +338,7 @@ function controllerOver({ token = true } = {}) {
     watch: (agent, hook) => {
       log.subscribed.push(agent);
       hooks.push(hook);
-      return token ? { client, stop: () => (log.stopped += 1) } : null;
+      return token ? { client, pause() {}, stop: () => (log.stopped += 1) } : null;
     },
     live: (subscribed) => subscribed,
     toast: (words) => log.toasts.push(words),

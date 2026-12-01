@@ -31,7 +31,9 @@ the desktop side are separate work.
   `seq`, `bytes` or page count belongs to another version, so the read starts
   again from page 0, at most five reads in all, as Channels
   (`PAGE_ATTEMPTS`); then it says the item kept changing, and **Try again**
-  reads it again. An item too large to read whole is read and shown a part
+  reads it again. A later page returning 404 also restarts at page 0 because
+  the item may have shrunk. A 404 on page 0 still means it is gone. An item
+  too large to read whole is read and shown a part
   at a time instead (`readItemPart`: four pages, at most 256 KiB, pinned to
   one version; a newer version restarts once from its first part and says
   so). Any part can be reached directly by page number.
