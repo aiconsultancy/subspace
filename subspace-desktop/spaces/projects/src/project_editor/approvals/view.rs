@@ -1,4 +1,4 @@
-use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::{
     Context, FontWeight, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
 };
@@ -126,6 +126,7 @@ impl Approvals {
                 div().flex_1().min_w_0().child(fields::form_field(
                     "Reviewer model",
                     fields::input(&row.model, InputRole::Configuration, "Reviewer model")
+                        .with_size(Size::Medium)
                         .disabled(self.busy),
                 )),
             )
@@ -133,7 +134,7 @@ impl Approvals {
                 div().flex_1().min_w_0().child(fields::form_field(
                     "Minimum reasoning",
                     anchored::select(&row.reasoning)
-                        .small()
+                        .with_size(Size::Medium)
                         .accessibility_label("Minimum reasoning")
                         .disabled(self.busy),
                 )),
