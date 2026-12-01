@@ -35,6 +35,13 @@ the permissions its manifest asks for allowed; you can turn any of them off
 there. To hide it, turn it off in Settings. Removing it under **Web Spaces**
 only resets it: it comes back at the next start.
 
+On macOS, a paired fleet administrator can open **OfficerCode** when the fleet
+profile includes OpenCode routes. Select the fleet's initiative, open
+OfficerCode and choose an officer from the toolbar or the command palette.
+The Space opens that officer's OpenCode sessions. See the
+[OfficerCode setup guide](../../../docs/headscale.md#officercode) for fleet
+installation and private routes.
+
 There are three ways to add another web Space:
 
 - Add a website with its address.

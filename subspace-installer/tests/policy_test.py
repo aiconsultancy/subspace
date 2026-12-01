@@ -25,6 +25,7 @@ import fleet_records  # noqa: E402
 import github_app
 from github_policy import PolicyError, check_push, cli_permissions, merge_repository
 from network import ip_address, rules
+import officer_code
 import roles
 from roles import default_permissions
 import runtime
@@ -77,6 +78,40 @@ def officer_secrets(*extra):
     return {"proxyKey": "fixture-model-proxy-key", "ircPasswords": {
         account: "fixture-password" for account in ("example-atlas", "example-orion", *extra)
     }}
+
+
+class OfficerCodeTests(unittest.TestCase):
+    options = {
+        "address": "10.20.0.6", "domain": "code.fleet.example.com",
+        "fleetId": "00000000-0000-4000-8000-000000000001", "apiOrigin": "https://api.example.com",
+        "proxyUser": "example-ingress", "proxyPort": 8092,
+    }
+
+    def test_only_opencode_officers_get_distinct_routes(self):
+        config = example_config()
+        rear, captain = config["rearAdmiral"]["id"], config["captains"][0]["id"]
+        config["captains"].append({"id": "cygnus", "name": "Cygnus", "account": "example-cygnus",
+                                    "crew": {"claude": {"count": 0}, "codex": {"count": 0}},
+                                    "harness": {"type": "claude-sdk", "model": "claude-opus-5-5"}})
+        config["officerCode"] = self.options.copy()
+        fleet = validate(config, officer_secrets("example-cygnus"), check_files=False)
+        routes = officer_code.roster(fleet["officerCode"], fleet["members"])
+        self.assertEqual(list(routes), [rear, captain])
+        self.assertEqual(routes[captain]["url"], f"https://{captain}.code.fleet.example.com")
+        rendered = officer_code.caddyfile(fleet["officerCode"], routes, {rear: 4096, captain: 4097},
+                                        lambda _: "fixture-password", Path("/fixture"), None, None)
+        self.assertIn(f"http://{captain}.code.fleet.example.com:8092", rendered)
+        self.assertIn("reverse_proxy @authorised 127.0.0.1:4097", rendered)
+        self.assertIn("/officer-code-session/check", rendered)
+        self.assertIn("bind 127.0.0.1", rendered)
+
+    def test_private_address_and_listener_options_are_checked(self):
+        for field, value in (("address", "203.0.113.42"), ("domain", "foo.example.com {"),
+                             ("apiOrigin", "https://api.example.com/path"), ("proxyPort", True)):
+            with self.subTest(field), self.assertRaises(Invalid):
+                officer_code.config({**self.options, field: value}, False)
+        with self.assertRaises(Invalid):
+            officer_code.config({**self.options, "tlsPrivateKey": "/tmp/key.pem"}, False)
 
 
 class IncidentMonitoringTests(unittest.TestCase):

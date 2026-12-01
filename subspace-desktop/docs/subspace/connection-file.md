@@ -207,3 +207,10 @@ network and keeps each service's existing authentication. For example:
 
 An embedded Headscale profile takes precedence and requires the exact routes
 listed in that profile.
+
+[OfficerCode](../../../docs/headscale.md#officercode) uses the `officer_code`
+map in the fleet's `fleet_sites` entry in `embedded-network.json`. Each officer
+entry has a `name` and a distinct HTTPS `url`. Merge the installer-generated
+profile fragments into the fleet service settings and the matching coordinator's
+`operator_https` map. The macOS Space follows the fleet of the active initiative
+and signs its WebView in using the paired administrator device.

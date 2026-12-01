@@ -89,6 +89,14 @@ const OPEN_IN_BROWSER: Control = (
 /// exists, and Open in browser until it has somewhere to go. A local app
 /// has no Open in browser, which its private address cannot use.
 pub(crate) fn render(board: &WebBoard, cx: &mut Context<WebBoard>) -> Toolbar {
+    #[cfg(target_os = "macos")]
+    let toolbar = crate::officer_code::toolbar(board, cx);
+    #[cfg(not(target_os = "macos"))]
+    let toolbar: Option<Toolbar> = None;
+    toolbar.unwrap_or_else(|| render_page_controls(board, cx))
+}
+
+fn render_page_controls(board: &WebBoard, cx: &mut Context<WebBoard>) -> Toolbar {
     let enabled = board.page.is_some();
     let toolbar = NAVIGATION
         .into_iter()

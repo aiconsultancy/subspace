@@ -105,6 +105,9 @@ impl WebBoard {
     /// What Open in browser opens: the page the view shows or, for a
     /// session, whose pages work only in the view, the board's own page.
     pub(crate) fn browser_target(&self, cx: &App) -> Option<String> {
+        if self.fleet_site == Some(crate::fleet_sites::Service::OfficerCode) {
+            return None;
+        }
         match &self.source {
             PageSource::Config => self
                 .page
@@ -123,9 +126,17 @@ impl WebBoard {
                 .clone()
                 .map_or(Placeholder::Opening, Placeholder::Failed),
             #[cfg(target_os = "macos")]
-            PageSource::Session(session) => {
-                session.placeholder(&self.config.title, self.board_page().is_some())
-            }
+            PageSource::Session(session) => session.placeholder(
+                &self.config.title,
+                self.browser_target_for_session().is_some(),
+            ),
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn browser_target_for_session(&self) -> Option<String> {
+        (self.fleet_site != Some(crate::fleet_sites::Service::OfficerCode))
+            .then(|| self.board_page())
+            .flatten()
     }
 }

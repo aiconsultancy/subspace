@@ -432,6 +432,9 @@ def write(example):
     cfg["operatorUsers"] = ["fixture-operator"]
     (WORK / "irc.pem").chmod(0o644)
     cfg["api"] = {"url": "http://127.0.0.1:3000/api", "initiatives": [INITIATIVE], "agentUrl": "http://127.0.0.1:3001"}
+    cfg["officerCode"] = {"address": "10.20.0.6", "domain": "code.fleet.example.com",
+                          "fleetId": "00000000-0000-4000-8000-000000000001", "apiOrigin": "https://api.example.com",
+                          "proxyPort": 8092, "proxyUser": "www-data"}
     cfg["medical"].update(enabled=True, baseUrl="http://127.0.0.1:18081",
                           projects=["your-project", "other-project"], intervalSeconds=300)
     cfg["repositories"] = [

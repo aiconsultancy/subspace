@@ -17,6 +17,8 @@ pub mod install;
 pub mod manager;
 mod manifest;
 mod mirror;
+#[cfg(target_os = "macos")]
+mod officer_code;
 mod page;
 mod page_bridge;
 mod pages;
@@ -66,7 +68,7 @@ pub fn create(board: &WebBoardConfig, _window: &mut Window, cx: &mut App) -> Das
 #[cfg(target_os = "macos")]
 pub fn create_fleet_site(
     service: fleet_sites::Service,
-    managed_session: fn(&str, &str) -> Option<NativeSession>,
+    managed_session: officer_code::ManagedSession,
     window: &mut Window,
     cx: &mut App,
 ) -> DashboardHandle {
@@ -83,11 +85,12 @@ pub fn create_fleet_site(
         };
         let mut board = WebBoard::with_config(config, cx);
         board.fleet_site = Some(service);
-        let selected = fleet_site_selection(service, catalogue.read(cx));
-        board.select_fleet_site(service, selected, managed_session, window, cx);
+        board.managed_session = managed_session;
+        let selected = board.fleet_site_selection(service, catalogue.read(cx));
+        board.select_fleet_site(service, selected, window, cx);
         cx.observe_in(&catalogue, window, move |board, catalogue, window, cx| {
-            let selected = fleet_site_selection(service, catalogue.read(cx));
-            board.select_fleet_site(service, selected, managed_session, window, cx);
+            let selected = board.fleet_site_selection(service, catalogue.read(cx));
+            board.select_fleet_site(service, selected, window, cx);
         })
         .detach();
         board
@@ -128,6 +131,12 @@ pub struct WebBoard {
     selected_fleet: Option<String>,
     #[cfg(target_os = "macos")]
     last_session_attempt: u64,
+    #[cfg(target_os = "macos")]
+    officers: officer_code::Officers,
+    #[cfg(target_os = "macos")]
+    officer_menu: Option<officer_code::OpenMenu>,
+    #[cfg(target_os = "macos")]
+    managed_session: officer_code::ManagedSession,
 }
 
 impl WebBoard {
@@ -158,6 +167,28 @@ impl WebBoard {
             selected_fleet: None,
             #[cfg(target_os = "macos")]
             last_session_attempt: 0,
+            #[cfg(target_os = "macos")]
+            officers: officer_code::Officers::default(),
+            #[cfg(target_os = "macos")]
+            officer_menu: None,
+            #[cfg(target_os = "macos")]
+            managed_session: |_, _| None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn fleet_site_selection(
+        &mut self,
+        service: fleet_sites::Service,
+        catalogue: &Catalog,
+    ) -> Option<(String, String)> {
+        match service {
+            fleet_sites::Service::OfficerCode => self.officers.follow(
+                catalogue
+                    .selected()
+                    .and_then(|item| item.fleet_id.as_deref()),
+            ),
+            _ => fleet_site_selection(service, catalogue),
         }
     }
 
@@ -166,7 +197,6 @@ impl WebBoard {
         &mut self,
         service: fleet_sites::Service,
         selected: Option<(String, String)>,
-        managed_session: fn(&str, &str) -> Option<NativeSession>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -188,7 +218,7 @@ impl WebBoard {
         self.mirror = mirror::Mirror::new();
         self.config.source = WebBoardSource::Url(address.to_owned());
         let managed = fleet.filter(|fleet| service.managed(fleet) && !address.is_empty());
-        self.source = match managed.and_then(|fleet| managed_session(fleet, address)) {
+        self.source = match managed.and_then(|fleet| (self.managed_session)(fleet, address)) {
             Some(session) => {
                 browser_session::register_revocation(cx);
                 PageSource::Session(Box::new(browser_session::SessionPage::after(
@@ -202,7 +232,7 @@ impl WebBoard {
         };
         self.start = self.source.start(&self.config);
         if managed.is_some() && self.source.session().is_none() {
-            self.error = Some("The paired management session is unavailable.".into());
+            self.error = Some("The paired fleet session is unavailable.".into());
         }
         if self.active {
             self.open_configured(window, cx);
@@ -346,7 +376,10 @@ impl WebBoard {
     /// covers it.
     fn sync_shown(&self, cx: &mut Context<Self>) {
         if let Some(page) = &self.page {
-            page.set_shown(self.active && !self.covered, cx);
+            let shown = self.active && !self.covered;
+            #[cfg(target_os = "macos")]
+            let shown = shown && self.officer_menu.is_none();
+            page.set_shown(shown, cx);
         }
     }
 
@@ -528,6 +561,26 @@ impl Dashboard for WebBoard {
 
     fn busy(&self, _cx: &App) -> bool {
         self.state.loading
+    }
+
+    #[cfg(target_os = "macos")]
+    fn commands(&self, cx: &Context<Self>) -> Vec<subspace_framework::dashboard::PaletteCommand> {
+        officer_code::commands(self, cx)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn modal(&self, _cx: &App) -> Option<subspace_framework::dashboard::Modal> {
+        self.officer_menu
+            .as_ref()
+            .map(|_| subspace_framework::dashboard::Modal::Menu)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn dismiss(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.officer_menu.take() {
+            menu.dismiss(cx);
+            self.sync_shown(cx);
+        }
     }
 
     fn keys(&self) -> &'static [KeyHelp] {
