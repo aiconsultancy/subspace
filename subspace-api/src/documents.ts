@@ -2,6 +2,9 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { Database } from "./db";
+import { queueDocumentApproval } from "./decisions";
+import { hasFrontendLabel, issueLabelIds } from "./frontend-design";
+import { appliesTo } from "./human-approvals";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { localMedia } from "./issue-media";
@@ -10,6 +13,7 @@ import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middlewa
 import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
 import { person, Person, readProject } from "./projects";
+import { readType } from "./project-documents/types";
 import {
   documentCounters,
   documentRevisions,
@@ -41,6 +45,7 @@ const RevisionBody = {
 export const CreateDocument = Schema.Struct({
   type: ReviewKind,
   subtype: Schema.optional(Schema.NullOr(Line(120))),
+  documentTypeId: Schema.optional(Uuid),
   ...RevisionBody,
 });
 export const EditDocument = Schema.Struct({
@@ -55,6 +60,7 @@ const Metadata = Schema.Struct({
   reference: Ref,
   type: ReviewKind,
   subtype: NullableString,
+  documentTypeId: Schema.NullOr(Uuid),
   title: Line(200),
   revision: Version,
   authorUserId: Uuid,
@@ -83,6 +89,46 @@ export const DocumentQuery = Schema.Struct({
 type Db = (typeof Database)["Service"];
 type Doc = typeof issueDocuments.$inferSelect;
 type Rev = typeof documentRevisions.$inferSelect;
+
+function submitForApproval(
+  db: Db,
+  member: Member,
+  document: Doc,
+  project: {
+    id: string;
+    requireFrontendDesignApproval: boolean;
+    requiredHumanApprovalTypes: string[];
+  },
+) {
+  return Effect.gen(function* () {
+    const design =
+      document.type === "design" &&
+      project.requireFrontendDesignApproval &&
+      (yield* hasFrontendLabel(db, member, yield* issueLabelIds(db, member, document.issueId)));
+    if (!design && !appliesTo(document, project)) return;
+    if (member.agentRank) yield* queueDocumentApproval(db, member, project.id, document);
+    const cleared = yield* db
+      .update(issues)
+      .set({
+        readyForAgents: false,
+        version: sql`${issues.version} + 1`,
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(issues.organisationId, member.organisationId),
+          eq(issues.id, document.issueId),
+          eq(issues.readyForAgents, true),
+        ),
+      )
+      .returning({ id: issues.id });
+    if (cleared.length)
+      yield* addActivity(db, member, document.issueId, "issue.changed", {
+        fields: ["readyForAgents"],
+      });
+  });
+}
+
 const docScope = (member: Member, id?: string) =>
   and(
     eq(issueDocuments.organisationId, member.organisationId),
@@ -114,6 +160,7 @@ function docDto({ doc, rev, author }: { doc: Doc; rev: Rev; author: Member }) {
     reference: doc.reference,
     type: doc.type,
     subtype: doc.subtype,
+    documentTypeId: doc.documentTypeId,
     title: rev.title,
     content: rev.content,
     revision: doc.currentRevision,
@@ -280,6 +327,13 @@ export function createDocument(
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
         const { issue, project } = yield* writableIssue(tx, member, reference);
+        if (input.documentTypeId !== undefined) {
+          if (input.type !== "general")
+            return yield* Effect.fail(
+              problem(400, "Use the general review kind with a custom document type."),
+            );
+          yield* readType(tx, member, input.documentTypeId);
+        }
         yield* localMedia(tx, member, issue.id, input.content, true);
         const [counter] = yield* tx
           .insert(documentCounters)
@@ -303,6 +357,7 @@ export function createDocument(
             reference: `${project.key}-DOC-${counter.number}`,
             type: input.type,
             subtype: input.subtype,
+            documentTypeId: input.documentTypeId,
             authorId: member.id,
           })
           .returning();
@@ -320,6 +375,7 @@ export function createDocument(
           })
           .returning();
         yield* recordDocumentEvent(tx, member, doc, "document.created");
+        yield* submitForApproval(tx, member, doc, project);
         return docDto({ doc, rev: rev!, author: member });
       }),
     ),
@@ -336,9 +392,13 @@ export function changeDocument(
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
         const { doc, rev, author } = yield* readDocument(tx, member, reference);
-        yield* writableIssue(tx, member, doc.issueId);
+        const { project } = yield* writableIssue(tx, member, doc.issueId);
         if (typeof change === "boolean") {
           if (change === Boolean(doc.archivedAt)) return docDto({ doc, rev, author });
+          if (change && member.agentRank && appliesTo(doc, project))
+            return yield* Effect.fail(
+              problem(403, "Ask a person to archive a document that requires human approval."),
+            );
           const [saved] = yield* tx
             .update(issueDocuments)
             .set({
@@ -383,6 +443,7 @@ export function changeDocument(
           })
           .returning();
         yield* recordDocumentEvent(tx, member, saved!, "document.revised");
+        yield* submitForApproval(tx, member, saved!, project);
         return docDto({ doc: saved!, rev: revision!, author });
       }),
     ),

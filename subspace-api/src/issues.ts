@@ -4,12 +4,8 @@ import { withCrew } from "./crew";
 import { Database } from "./db";
 import { estimatePoints } from "./estimates";
 import { requireFleetOwnership } from "./fleet-ownership";
-import {
-  frontendDesignApprovalRequired,
-  hasFrontendLabel,
-  issueLabelIds,
-  requireFrontendDesign,
-} from "./frontend-design";
+import { frontendDesignApprovalRequired, hasFrontendLabel, issueLabelIds } from "./frontend-design";
+import { readHumanApprovalStatus, requireHumanApprovals } from "./human-approvals";
 import { memberKind, type Member } from "./identity";
 import {
   type CommentInput,
@@ -444,7 +440,16 @@ export const getIssue = (member: Member, reference: string) =>
       (tx) =>
         Effect.gen(function* () {
           const row = yield* readIssue(tx, member, reference);
-          return yield* detailFrom(tx, member, row.id);
+          const detail = yield* detailFrom(tx, member, row.id);
+          const approval =
+            row.type === "issue" ? yield* readHumanApprovalStatus(tx, member, row) : undefined;
+          return {
+            ...detail,
+            humanApproval:
+              approval && (approval.items.length || approval.frontendDesignRequired)
+                ? approval
+                : undefined,
+          };
         }),
       { isolationLevel: "repeatable read", accessMode: "read only" },
     );
@@ -1019,7 +1024,10 @@ function applyTrackerChildren(
       .select({
         issue: issues,
         stateType: states.type,
-        designApprovalRequired: projects.requireFrontendDesignApproval,
+        approvalPolicy: {
+          requireFrontendDesignApproval: projects.requireFrontendDesignApproval,
+          requiredHumanApprovalTypes: projects.requiredHumanApprovalTypes,
+        },
       })
       .from(issues)
       .innerJoin(
@@ -1034,11 +1042,8 @@ function applyTrackerChildren(
     const namedStates = new Map<string, string>(move ? [[tracker.projectId, move.id]] : []);
     const checkedProjects = new Set([tracker.projectId]);
 
-    for (const { issue, stateType, designApprovalRequired } of children) {
+    for (const { issue, stateType, approvalPolicy } of children) {
       const assign = assigneeId && issue.assigneeId === null ? assigneeId : undefined;
-      if (assign && issue.readyForAgents && designApprovalRequired) {
-        yield* requireFrontendDesign(db, actor, issue, []);
-      }
       let stateId: string | undefined;
 
       if (assign && !checkedProjects.has(issue.projectId)) {
@@ -1081,6 +1086,8 @@ function applyTrackerChildren(
         if (stateId === issue.stateId) stateId = undefined;
       }
       if (!assign && !stateId) continue;
+      if (assign && issue.readyForAgents)
+        yield* requireHumanApprovals(db, actor, issue, approvalPolicy);
       yield* db
         .update(issues)
         .set({
@@ -1192,7 +1199,10 @@ export const editIssue = (member: Member, reference: string, payload: typeof Edi
             return yield* Effect.fail(problem(403, "Ask a person to remove the frontend label."));
           addsFrontend = after && !before;
         }
-        if (project.requireFrontendDesignApproval && !tracker) {
+        if (
+          (project.requireFrontendDesignApproval || project.requiredHumanApprovalTypes.length) &&
+          !tracker
+        ) {
           const changesType = issue.type === "tracker" || addsFrontend;
           const stateBefore =
             (state === "started" && editable.stateId !== issue.stateId) || (changesType && !state)
@@ -1206,7 +1216,7 @@ export const editIssue = (member: Member, reference: string, payload: typeof Edi
           const enteringScope =
             changesType && (ready.readyForAgents || (state ?? stateBefore) === "started");
           if (starts || offers || enteringScope)
-            yield* requireFrontendDesign(tx, member, issue, labelIds ?? []);
+            yield* requireHumanApprovals(tx, member, issue, project, labelIds ?? []);
         }
         yield* activePeople(tx, member, editable);
         yield* planningRefs(tx, member, issue.projectId, editable);

@@ -849,15 +849,138 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
     });
     expect(upload.status).toBe(201);
     const { id } = (await upload.json()) as { id: string };
-    await call(200, `/documents/${design.reference}`, "admin", "PUT", {
+    await call(200, `/documents/${design.reference}`, "captain", "PUT", {
       baseRevision: 1,
       content: `![Fixture interface](nett-media:${id})`,
     });
-    await review(2, "approve-design");
+    expect(await call(200, issuePath)).toMatchObject({
+      humanApproval: { items: [{ documentId: design.id, revision: 2, status: "proposed" }] },
+    });
     await review(2, "request-changes", "Show the empty state.");
     await start(409);
-    await review(2, "approve-design");
+    await call(200, `/documents/${design.reference}`, "captain", "PUT", {
+      baseRevision: 2,
+      content: `![Fixture interface and empty state](nett-media:${id})\n\nThe empty state explains how to add the first item.`,
+    });
+    await review(3, "approve-design");
     expect(await start(200)).toMatchObject({ state: { id: started } });
+  });
+
+  test("agents automatically queue human approvals for every required document type", async () => {
+    const type = await call<Versioned>(201, "/project-document-types", "admin", "POST", {
+      name: "Runbook approval fixture",
+    });
+    const project = await call<Versioned>(201, "/projects", "admin", "POST", {
+      key: "HAP",
+      name: "Human approval fixture",
+      requiredHumanApprovalTypes: ["spec", type.id],
+      reviewRequirements: { spec: [{ model: "fixture-model", reasoning: "high" }] },
+    });
+    const projectPath = `/projects/${project.id}`;
+    expect(await call(200, projectPath)).toMatchObject({
+      requiredHumanApprovalTypes: [type.id, "spec"].sort(),
+    });
+    expect(await call(200, `${projectPath}/review-requirements`)).toMatchObject({
+      version: project.version,
+      kinds: { spec: [{ model: "fixture-model", reasoning: "high" }] },
+    });
+    await call(409, projectPath, "admin", "PUT", {
+      version: project.version + 1,
+      name: "Tried stale policy",
+      requiredHumanApprovalTypes: [],
+    });
+    const issue = await createIssue("Approval fixture", "admin", { projectId: project.id });
+    const issuePath = `/issues/${issue.id}`;
+    const gate = `${issuePath}/human-approval-status`;
+    const doc = (title: string, type: string, documentTypeId?: string) =>
+      call<{ id: string; reference: string }>(201, `${issuePath}/documents`, "captain", "POST", {
+        title,
+        type,
+        content: "Published by the agent",
+        documentTypeId,
+      });
+    const spec = await doc("Specification fixture", "spec");
+    const runbook = await doc("Runbook fixture", "general", type.id);
+    await doc("Unrestricted document fixture", "requirements");
+    type Status = {
+      allMet: boolean;
+      items: Array<{ documentId: string; decisionReference: string; status: string }>;
+    };
+    const pending = await call<Status>(200, gate);
+    expect(pending.allMet).toBe(false);
+    expect(pending.items.map((row) => row.documentId)).toEqual([spec.id, runbook.id]);
+    expect(pending.items.map((row) => row.status)).toEqual(["proposed", "proposed"]);
+    await call(404, gate, "other");
+    const submit = {
+      projectId: project.id,
+      title: "Duplicate approval request",
+      decision: "Review this revision",
+      decidedOn: "2026-12-01",
+      choices: {
+        documentApproval: { issueId: issue.id, documentId: spec.id, documentRevision: 1 },
+        options: [
+          { id: "approve-document", label: "Approve document" },
+          { id: "request-changes", label: "Request changes" },
+        ],
+        recommendedOptionId: "approve-document",
+      },
+    };
+    await call(403, "/decisions", "admin", "POST", submit);
+    expect(await call(201, "/decisions", "captain", "POST", submit)).toMatchObject({
+      identifier: pending.items[0]!.decisionReference,
+    });
+    const resolve = async (
+      item: Status["items"][number],
+      option: "approve-document" | "request-changes",
+    ) => {
+      const path = `/decisions/${item.decisionReference}`;
+      const decision = await call<Versioned>(200, path);
+      const payload = {
+        version: decision.version,
+        status: option === "approve-document" ? "accepted" : "rejected",
+        selectedOptionId: option,
+        revisionNotes: option === "request-changes" ? "Recheck the escalation step." : undefined,
+      };
+      await call(403, `${path}/status`, "captain", "PUT", payload);
+      return call(200, `${path}/status`, "admin", "PUT", payload);
+    };
+    const offer = async (status: number) => {
+      const current = await call<Versioned>(200, issuePath);
+      return call(status, issuePath, "admin", "PATCH", {
+        version: current.version,
+        readyForAgents: true,
+      });
+    };
+    await offer(409);
+    await resolve(pending.items[0]!, "approve-document");
+    await offer(409);
+    await resolve(pending.items[1]!, "request-changes");
+    expect(await call(200, gate)).toMatchObject({
+      items: [{ status: "approved" }, { status: "changesRequested" }],
+    });
+    await call(403, `/documents/${runbook.reference}/archive`, "captain", "POST", {});
+    await call(200, `/documents/${runbook.reference}`, "captain", "PUT", {
+      baseRevision: 1,
+      content: "Agent addressed the requested changes",
+    });
+    const revised = await call<Status>(200, gate);
+    expect(revised.items[1]).toMatchObject({ status: "proposed", revision: 2 });
+    expect(revised.items[1]!.decisionReference).not.toBe(pending.items[1]!.decisionReference);
+    await resolve(revised.items[1]!, "approve-document");
+    expect(await call(200, gate)).toMatchObject({ allMet: true });
+    await offer(200);
+    await call(200, `/documents/${spec.reference}`, "captain", "PUT", {
+      baseRevision: 1,
+      content: "Updated specification after approval",
+    });
+    expect(await call(200, issuePath)).toMatchObject({
+      readyForAgents: false,
+      humanApproval: {
+        allMet: false,
+        items: [{ revision: 2, status: "proposed" }, { status: "approved" }],
+      },
+    });
+    await offer(409);
   });
 
   test("documents keep immutable revisions and reviews apply only to their selected revision", async () => {

@@ -5,11 +5,15 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
 import {
+  approvalTarget,
+  approveDesign,
+  approveDocument,
   ChatAnswerSource,
   ChoiceResolutionFields,
   DecisionChoices,
   type DesignApproval,
   resolveChoice,
+  requestDesignChanges,
   validateChoices,
 } from "./decision-choices";
 import { AgentRank, CurrentMember, memberKind, type Member } from "./identity";
@@ -44,6 +48,7 @@ import {
   Ref,
   Timestamp,
   Uuid,
+  today,
   pageOf,
 } from "./validation";
 
@@ -770,11 +775,12 @@ function chatExpiry(member: Member, minutes: number | undefined, hasChoices: boo
   });
 }
 
-function currentDesignReference(
+function currentApprovalReference(
   db: Db,
   member: Member,
   projectId: string,
   target: typeof DesignApproval.Type,
+  design: boolean,
 ) {
   return Effect.gen(function* () {
     const [row] = yield* db
@@ -792,7 +798,7 @@ function currentDesignReference(
           eq(issueDocuments.organisationId, member.organisationId),
           eq(issueDocuments.id, target.documentId),
           eq(issueDocuments.issueId, target.issueId),
-          eq(issueDocuments.type, "design"),
+          design ? eq(issueDocuments.type, "design") : sql`${issueDocuments.type} <> 'design'`,
           eq(issueDocuments.currentRevision, target.documentRevision),
           isNull(issueDocuments.archivedAt),
           eq(issues.projectId, projectId),
@@ -801,7 +807,12 @@ function currentDesignReference(
       );
     if (!row)
       return yield* Effect.fail(
-        problem(409, "Choose the current design revision on an active issue in this project."),
+        problem(
+          409,
+          design
+            ? "Choose the current design revision on an active issue in this project."
+            : "Choose the current document revision on an active issue in this project.",
+        ),
       );
     return row.reference;
   });
@@ -827,19 +838,55 @@ export const createDecision = (member: Member, input: typeof NewDecision.Type) =
         }
         let choices = fields.choices;
         let linkedIssueIds = issueIds ?? [];
-        if (choices?.designApproval) {
-          const approval = choices.designApproval;
-          if (approval.revisionNotes !== undefined || chatAnswerWindowMinutes !== undefined) {
+        const approval = approvalTarget(choices);
+        if (choices && approval) {
+          if (!member.agentRank)
+            return yield* Effect.fail(
+              problem(403, "An agent must submit a document for human approval."),
+            );
+          if (
+            approval.target.revisionNotes !== undefined ||
+            chatAnswerWindowMinutes !== undefined
+          ) {
             return yield* Effect.fail(
               problem(
                 400,
-                "Answer a design approval in Decisions and enter feedback when requesting changes.",
+                "Answer a document approval in Decisions and enter feedback when requesting changes.",
               ),
             );
           }
-          const documentReference = yield* currentDesignReference(tx, member, project.id, approval);
-          choices = { ...choices, designApproval: { ...approval, documentReference } };
-          linkedIssueIds = [...new Set([...linkedIssueIds, approval.issueId])];
+          const documentReference = yield* currentApprovalReference(
+            tx,
+            member,
+            project.id,
+            approval.target,
+            approval.field === "designApproval",
+          );
+          const [existing] = yield* tx
+            .select({ id: decisions.id })
+            .from(decisions)
+            .where(
+              and(
+                eq(decisions.organisationId, member.organisationId),
+                eq(decisions.projectId, project.id),
+                inArray(decisions.status, ["proposed", "accepted", "rejected"]),
+                sql`${decisions.choices}->(${approval.field}::text)->>'documentId' = ${approval.target.documentId.toLowerCase()}`,
+                sql`${decisions.choices}->(${approval.field}::text)->>'documentRevision' = ${String(approval.target.documentRevision)}`,
+              ),
+            )
+            .orderBy(desc(decisions.createdAt), desc(decisions.id))
+            .limit(1);
+          if (existing) return yield* getDecision(tx, member, existing.id);
+          choices = {
+            ...choices,
+            [approval.field]: {
+              ...approval.target,
+              issueId: approval.target.issueId.toLowerCase(),
+              documentId: approval.target.documentId.toLowerCase(),
+              documentReference,
+            },
+          };
+          linkedIssueIds = [...new Set([...linkedIssueIds, approval.target.issueId.toLowerCase()])];
         }
         const chatExpiresAt = yield* chatExpiry(member, chatAnswerWindowMinutes, !!choices);
         const target = yield* predecessor(tx, member, project.id, fields.supersedesId);
@@ -879,6 +926,41 @@ export const createDecision = (member: Member, input: typeof NewDecision.Type) =
     ),
   );
 
+export function queueDocumentApproval(
+  db: Db,
+  member: Member,
+  projectId: string,
+  document: {
+    id: string;
+    issueId: string;
+    reference: string;
+    type: string;
+    currentRevision: number;
+  },
+) {
+  const design = document.type === "design";
+  const field = design ? "designApproval" : "documentApproval";
+  const approve = design ? approveDesign : approveDocument;
+  return createDecision(member, {
+    projectId,
+    title: `Approve ${document.reference} revision ${document.currentRevision}`,
+    decision: `Review ${document.reference} revision ${document.currentRevision} before implementation.`,
+    decidedOn: today(),
+    choices: {
+      [field]: {
+        issueId: document.issueId,
+        documentId: document.id,
+        documentRevision: document.currentRevision,
+      },
+      options: [
+        { id: approve, label: design ? "Approve design" : "Approve document" },
+        { id: requestDesignChanges, label: "Request changes" },
+      ],
+      recommendedOptionId: approve,
+    },
+  }).pipe(Effect.provideService(Database, db));
+}
+
 export function changeDecision(
   member: Member,
   reference: string,
@@ -916,8 +998,15 @@ export function changeDecision(
           return yield* Effect.fail(
             problem(403, "Answer this proposal from the chat controls or Decisions."),
           );
-        if (status === "accepted" && prior.choices?.designApproval) {
-          yield* currentDesignReference(tx, member, prior.projectId, prior.choices.designApproval);
+        const approval = approvalTarget(prior.choices);
+        if (status && approval) {
+          yield* currentApprovalReference(
+            tx,
+            member,
+            prior.projectId,
+            approval.target,
+            approval.field === "designApproval",
+          );
         }
         const resolution =
           "status" in input
@@ -929,17 +1018,16 @@ export function changeDecision(
           chatAnswerWindowMinutes,
           ...fields
         } = "status" in input ? {} : input;
-        const approval = prior.choices?.designApproval;
-        if (fields.choices?.designApproval || (approval && fields.choices))
+        if (approvalTarget(fields.choices) || (approval && fields.choices))
           return yield* Effect.fail(
-            problem(400, "Create a new proposal to change a design approval target."),
+            problem(400, "Create a new proposal to change a document approval target."),
           );
-        if (approval && issueIds && !issueIds.includes(approval.issueId))
+        if (approval && issueIds && !issueIds.includes(approval.target.issueId))
           return yield* Effect.fail(
-            problem(400, "Keep the work issue linked to the design approval."),
+            problem(400, "Keep the work issue linked to the document approval."),
           );
         if (approval && chatAnswerWindowMinutes !== undefined)
-          return yield* Effect.fail(problem(400, "Answer this design approval in Decisions."));
+          return yield* Effect.fail(problem(400, "Answer this document approval in Decisions."));
         if (fields.choices) {
           if (input.version !== prior.version)
             return yield* Effect.fail(

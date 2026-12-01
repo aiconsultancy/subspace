@@ -62,6 +62,23 @@ container network. The default server provider outside Compose is WorkOS.
 
 ## Issue attachments and recent project documents
 
+Projects can set `requireFrontendDesignApproval` and
+`requiredHumanApprovalTypes` when creating or updating a project. The latter
+accepts `spec`, `requirements`, `general` and active organisation document
+type IDs. A custom type is assigned to an issue document on creation with
+`documentTypeId` and `type: "general"`. Type IDs remain stable across a
+rename or retirement. A project can also save its model `reviewRequirements`
+in the same write as its details. Use the current project version on updates.
+
+An agent publishing an in-scope document revision automatically opens a
+linked Decision. A human accepts the exact revision with `approve-design`
+or `approve-document`, or chooses `request-changes` with revision notes.
+`GET /api/v1/issues/{reference}/human-approval-status` returns the current
+revision's status and decision reference. The issue's detail includes the same
+information as `humanApproval` when a requirement applies. An earlier
+approval cannot satisfy a new revision. Approval permits starting or handing
+off work and leaves the issue's status as it was.
+
 Standalone issue attachments are listed at `GET /api/v1/issues/{reference}/attachments`.
 Their `removal` field is `available`, `linked` or `archived`.
 `POST /api/v1/issues/attachments/{id}/remove` removes an eligible file from the

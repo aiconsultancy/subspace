@@ -2,10 +2,12 @@ import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
+import { RequiredHumanApprovalTypes, validateHumanApprovalTypes } from "./document-approval-policy";
 export { stateTypes } from "./schema";
 import { EstimateScale } from "./estimates";
 import { AgentRank, memberKind, type Member } from "./identity";
 import { Version } from "./initiative-contract";
+import { ReviewRequirementsInput, writeReviewRequirements } from "./model-review-policy";
 import { byKey, page } from "./paging";
 import { problem } from "./problems";
 import {
@@ -52,7 +54,10 @@ const projectInput = {
   priority: Schema.optional(Priority),
   startDate: Schema.optional(Schema.NullOr(DateOnly)),
   targetDate: Schema.optional(Schema.NullOr(DateOnly)),
+  initiativeId: Schema.optional(Schema.NullOr(Uuid)),
   requireFrontendDesignApproval: Schema.optional(Schema.Boolean),
+  requiredHumanApprovalTypes: Schema.optional(RequiredHumanApprovalTypes),
+  reviewRequirements: Schema.optional(ReviewRequirementsInput),
 };
 
 export const ProjectAssignment = Schema.Struct({
@@ -103,6 +108,7 @@ export const Project = Schema.Struct({
   estimateScale: EstimateScale,
   cycleSettings: CycleSettings,
   requireFrontendDesignApproval: Schema.Boolean,
+  requiredHumanApprovalTypes: RequiredHumanApprovalTypes,
 }).annotate({ identifier: "Project" });
 export const ProjectState = Schema.Struct({
   id: Uuid,
@@ -305,10 +311,28 @@ export const createProject = (member: Member, payload: typeof ProjectInput.Type)
           );
         }
         const defaultStateId = crypto.randomUUID();
+        const {
+          requiredHumanApprovalTypes: approvalTypes,
+          reviewRequirements,
+          ...fields
+        } = payload;
+        if (
+          member.agentRank &&
+          (approvalTypes !== undefined || fields.requireFrontendDesignApproval !== undefined)
+        )
+          return yield* Effect.fail(problem(403, "A person must set human approval rules."));
+        const requiredHumanApprovalTypes = yield* validateHumanApprovalTypes(
+          tx,
+          member,
+          approvalTypes ?? [],
+        );
+        if (fields.initiativeId !== undefined)
+          yield* validateProjectInitiative(tx, member, fields.initiativeId);
         const [project] = yield* tx
           .insert(projects)
           .values({
-            ...payload,
+            ...fields,
+            requiredHumanApprovalTypes,
             leadId,
             organisationId: member.organisationId,
             createdByUserId: member.id,
@@ -317,6 +341,14 @@ export const createProject = (member: Member, payload: typeof ProjectInput.Type)
           .onConflictDoNothing()
           .returning();
         if (!project) return yield* Effect.fail(problem(409, "A project already uses that key."));
+        if (reviewRequirements)
+          yield* writeReviewRequirements(
+            tx,
+            member,
+            project.id,
+            project.version,
+            reviewRequirements,
+          );
         const stateNames = {
           triage: "Triage",
           backlog: "Backlog",
@@ -670,6 +702,20 @@ export const takeIssueNumber = (db: Db, member: Member, projectId: string) =>
     .where(and(eq(projects.organisationId, member.organisationId), eq(projects.id, projectId)))
     .returning({ nextIssueNumber: projects.nextIssueNumber });
 
+function validateProjectInitiative(db: Db, member: Member, id: string | null) {
+  return Effect.gen(function* () {
+    if (member.agentRank)
+      return yield* Effect.fail(problem(403, "Project initiative changes require a human member."));
+    if (!id) return;
+    const [initiative] = yield* db
+      .select()
+      .from(initiatives)
+      .where(and(eq(initiatives.organisationId, member.organisationId), eq(initiatives.id, id)));
+    if (!initiative || initiative.archived || !["active", "planned"].includes(initiative.status))
+      return yield* Effect.fail(problem(400, "Select an active or planned initiative."));
+  });
+}
+
 export const assignProject = (
   member: Member,
   reference: string,
@@ -693,24 +739,7 @@ export const assignProject = (
           return yield* Effect.fail(problem(409, "Unarchive the project before editing."));
         if (project.version !== payload.version)
           return yield* Effect.fail(problem(409, "The project version is stale.", project.version));
-        if (payload.initiativeId) {
-          const [initiative] = yield* tx
-            .select()
-            .from(initiatives)
-            .where(
-              and(
-                eq(initiatives.organisationId, member.organisationId),
-                eq(initiatives.id, payload.initiativeId),
-              ),
-            );
-          if (
-            !initiative ||
-            initiative.archived ||
-            !["active", "planned"].includes(initiative.status)
-          ) {
-            return yield* Effect.fail(problem(400, "Select an active or planned initiative."));
-          }
-        }
+        yield* validateProjectInitiative(tx, member, payload.initiativeId);
         const [saved] = yield* tx
           .update(projects)
           .set({
@@ -760,12 +789,23 @@ export const editProject = (
         } else if (data.fields) {
           if (project.archivedAt)
             return yield* Effect.fail(problem(409, "Unarchive the project before editing."));
-          const { version: _, key, ...fields } = data.fields;
-          if (fields.requireFrontendDesignApproval !== undefined) {
+          const {
+            version: _,
+            key,
+            requiredHumanApprovalTypes,
+            reviewRequirements,
+            ...fields
+          } = data.fields;
+          if ((reviewRequirements || fields.initiativeId !== undefined) && version === undefined)
+            return yield* Effect.fail(problem(400, "Supply the current project version."));
+          if (fields.initiativeId !== undefined)
+            yield* validateProjectInitiative(tx, member, fields.initiativeId);
+          if (
+            fields.requireFrontendDesignApproval !== undefined ||
+            requiredHumanApprovalTypes !== undefined
+          ) {
             if (member.agentRank)
-              return yield* Effect.fail(
-                problem(403, "A person must change the frontend design rule."),
-              );
+              return yield* Effect.fail(problem(403, "A person must change human approval rules."));
             if (version === undefined)
               return yield* Effect.fail(problem(400, "Supply the current project version."));
           }
@@ -794,7 +834,18 @@ export const editProject = (
             return yield* Effect.fail(
               problem(400, "The project target date must be on or after its start date."),
             );
-          changes = fields;
+          changes = {
+            ...fields,
+            requiredHumanApprovalTypes:
+              requiredHumanApprovalTypes === undefined
+                ? undefined
+                : yield* validateHumanApprovalTypes(
+                    tx,
+                    member,
+                    requiredHumanApprovalTypes,
+                    project.requiredHumanApprovalTypes,
+                  ),
+          };
         } else {
           return yield* Effect.fail(problem(400, "Supply project changes."));
         }
@@ -808,6 +859,14 @@ export const editProject = (
           .where(and(projectScope(member, project.id), eq(projects.version, project.version)))
           .returning();
         if (!saved) return yield* Effect.fail(problem(409, "The project version is stale."));
+        if (data.fields?.reviewRequirements)
+          yield* writeReviewRequirements(
+            tx,
+            member,
+            saved.id,
+            saved.version,
+            data.fields.reviewRequirements,
+          );
         const current = yield* readProject(tx, member, project.id);
         return projectDto(current.project, current.lead);
       }),

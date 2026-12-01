@@ -221,6 +221,7 @@ the registrations differ.
 | `issues` | responds | `issues@1/refresh` |
 | `issues` | publishes | `issues@1/changed` |
 | `issues` | requests | `github@1/open-pull-request` |
+| `issues` | requests | `decisions@1/open` |
 | `decisions` | requests | `issues@1/current-scope` |
 | `decisions` | responds | `decisions@1/open` |
 | `projects` | requests | `issues@1/current-scope` |

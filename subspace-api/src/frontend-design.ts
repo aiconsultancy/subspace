@@ -72,12 +72,13 @@ export function requireFrontendDesign(
   member: Member,
   issue: Issue,
   nextLabels: readonly string[],
+  lockEvidence = true,
 ) {
   return Effect.gen(function* () {
     const currentLabels = yield* issueLabelIds(db, member, issue.id);
     if (!(yield* hasFrontendLabel(db, member, [...nextLabels, ...currentLabels]))) return;
 
-    const currentDesigns = yield* db
+    const designRows = db
       .select({
         documentId: issueDocuments.id,
         revision: documentRevisions.number,
@@ -99,8 +100,10 @@ export function requireFrontendDesign(
           eq(issueDocuments.type, "design"),
           isNull(issueDocuments.archivedAt),
         ),
-      )
-      .for("share", { of: issueDocuments });
+      );
+    const currentDesigns = yield* lockEvidence
+      ? designRows.for("share", { of: issueDocuments })
+      : designRows;
     const outcomes = yield* db
       .select({ choices: decisions.choices, status: decisions.status })
       .from(decisionIssues)
@@ -147,7 +150,7 @@ export function requireFrontendDesign(
       if (outcome?.status !== "accepted") continue;
       const ids = screenshotIds(design.content);
       if (!ids.length) continue;
-      const [image] = yield* db
+      const imageRows = db
         .select({ id: uploads.id })
         .from(uploads)
         .where(
@@ -159,8 +162,8 @@ export function requireFrontendDesign(
             inArray(uploads.id, ids),
           ),
         )
-        .limit(1)
-        .for("share");
+        .limit(1);
+      const [image] = yield* lockEvidence ? imageRows.for("share") : imageRows;
       if (image) return;
     }
     return yield* Effect.fail(problem(409, frontendDesignApprovalRequired));

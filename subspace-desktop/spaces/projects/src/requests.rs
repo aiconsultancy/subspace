@@ -9,7 +9,7 @@ use subspace_api_client::projects::{PlanningProject, PlanningWriteError};
 use subspace_api_client::{Client, Error, signed_in_generation};
 use subspace_framework::dashboard::{DashboardEvent, Toast};
 
-use crate::{Projects, Record, Write};
+use crate::{Projects, Record, Write, editor};
 
 // qual:allow(coupling, oi) reason: "The I/O methods bind background requests to the Space's selected account and project."
 impl Projects {
@@ -188,6 +188,9 @@ impl Projects {
             }
         });
         self.error = None;
+        if let Some(editor::Editor::Project(form)) = &self.editor {
+            form.set_busy(true, cx);
+        }
         self.write_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = send.await;
             _ = this.update_in(cx, |this, window, cx| {
@@ -206,6 +209,9 @@ impl Projects {
         cx: &mut Context<Self>,
     ) {
         self.write_task = None;
+        if let Some(editor::Editor::Project(form)) = &self.editor {
+            form.set_busy(false, cx);
+        }
         let previous = self.selected.clone();
         match result {
             Ok(()) => {

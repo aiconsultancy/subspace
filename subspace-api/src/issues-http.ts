@@ -1,6 +1,7 @@
 import { Version } from "./initiative-contract";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
+import { HumanApprovalStatus, humanApprovalStatus } from "./human-approvals";
 import {
   ActivityPage,
   ActivityQuery,
@@ -176,6 +177,11 @@ export const issueGroup = HttpApiGroup.make("issues")
       success: IssueGroups,
       error: endpointErrors,
     }),
+    HttpApiEndpoint.get("humanApprovalStatus", "/issues/:reference/human-approval-status", {
+      params,
+      success: HumanApprovalStatus,
+      error: endpointErrors,
+    }),
     HttpApiEndpoint.get("issue", "/issues/:reference", {
       params,
       success: IssueDetail,
@@ -343,6 +349,11 @@ export const issuesHandlers = (
     )
     .handle("groups", ({ query }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => groupIssues(member, query))),
+    )
+    .handle("humanApprovalStatus", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => humanApprovalStatus(member, params.reference)),
+      ),
     )
     .handle("issue", ({ params }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => getIssue(member, params.reference))),

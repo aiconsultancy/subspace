@@ -1,27 +1,22 @@
 //! A versioned editor for the project shown in Overview.
 
+mod approvals;
 mod controls;
+mod dialog_view;
+mod ownership;
+mod payload;
+mod workflow;
 
-use chrono::NaiveDate;
-use gpui_kit::component::Disableable as _;
+pub(super) use dialog_view::render;
+
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::select::{SearchableVec, SelectItem, SelectState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    TestSupportExt as _, Window,
+    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _,
+    SharedString, Window,
 };
-use subspace_api_client::{
-    Backend, backend,
-    projects::{PlanningProject, ProjectFields},
-};
-use subspace_framework::dashboard::{
-    Tokens,
-    action::{Intent, dialog_button},
-    dialog::{self, DialogWidth},
-    feedback, fields,
-};
-use subspace_framework::lucide::IconName;
+use subspace_api_client::{Backend, backend, projects::PlanningProject};
+use subspace_framework::dashboard::{Tokens, feedback, segmented};
 
 use crate::{Projects, editor};
 
@@ -43,8 +38,6 @@ const PRIORITIES: [(&str, &str); 5] = [
 ];
 const DESCRIPTION_MIN_ROWS: usize = 6;
 const DESCRIPTION_MAX_ROWS: usize = 12;
-const MAX_SUBSPACE_NAME: usize = 120;
-const MAX_NETT_NAME: usize = 200;
 
 #[derive(Clone)]
 struct Choice {
@@ -75,14 +68,30 @@ pub(super) struct Form {
     priority: Choices,
     start: Entity<InputState>,
     target: Entity<InputState>,
+    key: Option<Entity<InputState>>,
+    approvals: Option<Entity<approvals::Approvals>>,
+    ownership: Option<Entity<ownership::Ownership>>,
+    workflow: Option<Entity<workflow::Workflow>>,
+    page: Page,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Details,
+    Approvals,
+    Workflow,
+}
+
+pub(super) trait FormOwner: Sized + 'static {
+    fn project_form_mut(&mut self) -> Option<&mut Form>;
 }
 
 impl Form {
-    fn new(
+    pub(super) fn new<T: 'static>(
         project: &PlanningProject,
         version: u32,
         window: &mut Window,
-        cx: &mut Context<Projects>,
+        cx: &mut Context<T>,
     ) -> Self {
         let name = editor::input(&project.name, "", window, cx);
         let description = cx.new(|cx| {
@@ -115,101 +124,142 @@ impl Form {
                 window,
                 cx,
             ),
+            key: None,
+            approvals: (backend() == Backend::Subspace
+                && project.required_human_approval_types.is_some())
+            .then(|| approvals::Approvals::load(project, window, cx)),
+            ownership: (backend() == Backend::Subspace
+                && project.required_human_approval_types.is_some())
+            .then(|| ownership::Ownership::load(project, window, cx)),
+            workflow: if backend() == Backend::Subspace {
+                workflow::Workflow::load(project, window, cx)
+            } else {
+                None
+            },
+            page: Page::Details,
         }
     }
 
-    pub(super) fn write(&self, cx: &App) -> Result<ProjectFields, &'static str> {
-        let name = self.name.read(cx).value();
-        let name = name.trim();
-        let name = (name != self.before.name.trim()).then_some(name);
-        if let Some(name) = name {
-            validate_name(name, backend())?;
-        }
-        let description = self.description.read(cx).value();
-        let description_changed =
-            description.as_str() != self.before.description.as_deref().unwrap_or_default();
-        if description_changed
-            && (description.contains('\0')
-                || description.encode_utf16().count() > editor::MAX_DESCRIPTION_LENGTH)
-        {
-            return Err("Enter a description of at most 50,000 characters.");
-        }
-        let status = self
-            .status
-            .read(cx)
-            .selected_value()
-            .ok_or("Choose a status.")?;
-        let priority = self
-            .priority
-            .read(cx)
-            .selected_value()
-            .and_then(|priority| priority.parse().ok())
-            .ok_or("Choose a priority.")?;
-        let start = parse_date(
-            &self.start.read(cx).value(),
-            "Enter a valid start date in YYYY-MM-DD format.",
-        )?;
-        let target = parse_date(
-            &self.target.read(cx).value(),
-            "Enter a valid target date in YYYY-MM-DD format.",
-        )?;
-        if let (Some(start), Some(target)) = (start, target)
-            && start > target
-        {
-            return Err("The target date must be on or after the start date.");
-        }
-        let start_date = start.map(|day| day.to_string());
-        let target_date = target.map(|day| day.to_string());
-        Ok(ProjectFields {
-            version: self.version,
-            // The Subspace PUT schema requires the current name on every edit.
-            name: name
-                .map(str::to_owned)
-                .or_else(|| (backend() == Backend::Subspace).then(|| self.before.name.clone())),
-            description: description_changed
-                .then(|| (!description.is_empty()).then(|| description.to_string())),
-            status: (status != &self.before.status).then(|| status.clone()),
-            priority: (priority != self.before.priority).then_some(priority),
-            start_date: (start_date != self.before.start_date).then_some(start_date),
-            target_date: (target_date != self.before.target_date).then_some(target_date),
+    pub(super) fn create<T: 'static>(
+        supports_approvals: bool,
+        window: &mut Window,
+        cx: &mut Context<T>,
+    ) -> Self {
+        let project = PlanningProject {
+            status: "backlog".to_owned(),
+            required_human_approval_types: supports_approvals.then(Vec::new),
+            require_frontend_design_approval: supports_approvals.then_some(false),
+            ..Default::default()
+        };
+        let mut form = Self::new(&project, 0, window, cx);
+        form.key = Some(editor::input("", "e.g. OBS", window, cx));
+        form
+    }
+
+    pub(super) fn version(&self, cx: &App) -> u32 {
+        self.workflow
+            .as_ref()
+            .map_or(self.version, |workflow| workflow.read(cx).version())
+    }
+
+    pub(super) fn workflow_pending(&self, cx: &App) -> bool {
+        self.workflow
+            .as_ref()
+            .is_some_and(|workflow| workflow.read(cx).pending())
+    }
+
+    pub(super) fn body<T: FormOwner>(
+        &self,
+        busy: bool,
+        tokens: &Tokens,
+        cx: &Context<T>,
+    ) -> impl IntoElement {
+        use gpui_kit::Styled as _;
+        use gpui_kit::component::v_flex;
+
+        v_flex()
+            .gap_3()
+            .children(self.tabs(tokens, cx))
+            .children(
+                (self.page == Page::Details)
+                    .then(|| controls::form_body(self, busy).children(self.ownership.clone())),
+            )
+            .children(
+                (self.page == Page::Approvals)
+                    .then(|| self.approvals.clone())
+                    .flatten(),
+            )
+            .children(
+                (self.page == Page::Workflow)
+                    .then(|| self.workflow.clone())
+                    .flatten(),
+            )
+            .children(
+                (self.page == Page::Workflow && self.workflow.is_none()).then(|| {
+                    feedback::empty_line(
+                        tokens,
+                        "new-project-workflow",
+                        "Create the project to configure its issue workflow.",
+                    )
+                }),
+            )
+    }
+
+    fn tabs<T: FormOwner>(&self, tokens: &Tokens, cx: &Context<T>) -> Option<impl IntoElement> {
+        let owner = cx.entity().downgrade();
+        let show_workflow = self.workflow.is_some() || self.key.is_some();
+        (self.approvals.is_some() || show_workflow).then(|| {
+            let mut labels = vec!["Details"];
+            if self.approvals.is_some() {
+                labels.push("Approvals");
+            }
+            if show_workflow {
+                labels.push("Issue workflow");
+            }
+            let pages = labels
+                .iter()
+                .map(|label| match *label {
+                    "Approvals" => Page::Approvals,
+                    "Issue workflow" => Page::Workflow,
+                    _ => Page::Details,
+                })
+                .collect::<Vec<_>>();
+            let selected = pages.iter().position(|page| *page == self.page);
+            segmented::control(
+                "project-form-tabs",
+                labels.into_iter().map(segmented::Segment::new),
+                selected,
+                tokens,
+                move |index, _, _, cx| {
+                    _ = owner.update(cx, |owner, cx| {
+                        if let Some(form) = owner.project_form_mut() {
+                            form.page = pages[index];
+                            cx.notify();
+                        }
+                    });
+                },
+            )
         })
     }
-}
 
-fn validate_name(name: &str, backend: Backend) -> Result<(), &'static str> {
-    let (max, message) = match backend {
-        Backend::Subspace => (
-            MAX_SUBSPACE_NAME,
-            "Enter a project name of 1 to 120 characters on one line.",
-        ),
-        Backend::Nett => (
-            MAX_NETT_NAME,
-            "Enter a project name of 1 to 200 characters on one line.",
-        ),
-    };
-    if name.is_empty() || name.chars().any(char::is_control) || name.encode_utf16().count() > max {
-        return Err(message);
+    pub(super) fn set_busy(&self, busy: bool, cx: &mut App) {
+        if let Some(approvals) = &self.approvals {
+            approvals.update(cx, |approval, cx| approval.set_busy(busy, cx));
+        }
+        if let Some(ownership) = &self.ownership {
+            ownership.update(cx, |ownership, cx| ownership.set_busy(busy, cx));
+        }
+        if let Some(workflow) = &self.workflow {
+            workflow.update(cx, |workflow, cx| workflow.set_busy(busy, cx));
+        }
     }
-    Ok(())
 }
 
-fn parse_date(value: &str, invalid: &'static str) -> Result<Option<NaiveDate>, &'static str> {
-    let text = value.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    NaiveDate::parse_from_str(text, "%Y-%m-%d")
-        .ok()
-        .filter(|date| date.to_string() == text)
-        .map(Some)
-        .ok_or(invalid)
-}
-
-fn select(
+fn select<T: 'static>(
     options: &[(&str, &str)],
     selected: &str,
     window: &mut Window,
-    cx: &mut Context<Projects>,
+    cx: &mut Context<T>,
 ) -> Choices {
     let choices: Vec<_> = options
         .iter()
@@ -223,6 +273,15 @@ fn select(
         state.set_selected_value(&selected.to_owned(), window, cx);
         state
     })
+}
+
+impl FormOwner for Projects {
+    fn project_form_mut(&mut self) -> Option<&mut Form> {
+        match self.editor.as_mut()? {
+            editor::Editor::Project(form) => Some(form),
+            _ => None,
+        }
+    }
 }
 
 // qual:allow(coupling, oi) reason: "The project editor binds the selected API record to the Space's shared dialog."
@@ -239,54 +298,4 @@ impl Projects {
         self.editor = Some(editor::Editor::Project(Box::new(form)));
         cx.notify();
     }
-}
-
-pub(super) fn render(
-    this: &Projects,
-    form: &Form,
-    tokens: &Tokens,
-    cx: &Context<Projects>,
-) -> AnyElement {
-    let busy = this.write_task.is_some();
-    dialog::backdrop(
-        tokens,
-        dialog::frame(tokens, DialogWidth::D600, "Edit project")
-            .id("project-editor")
-            .test_support()
-            .role(Role::Dialog)
-            .aria_label("Edit project")
-            .child(controls::form_body(form, busy))
-            .children(
-                this.error
-                    .as_ref()
-                    .map(|error| fields::field_error(tokens, "project-error", error)),
-            )
-            .children(editor::initiative_warning(this, tokens))
-            .children(
-                busy.then(|| feedback::loading_line(tokens, "project-saving", "Saving project…")),
-            )
-            .child(
-                dialog::footer()
-                    .child(
-                        dialog_button("project-cancel", Intent::Neutral, None, "Cancel")
-                            .disabled(busy)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.dismiss_editor(window, cx)),
-                            ),
-                    )
-                    .child(
-                        dialog_button(
-                            "project-save",
-                            Intent::Primary,
-                            Some(IconName::Check),
-                            "Save changes",
-                        )
-                        .disabled(this.editable_project().is_none())
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.submit_editor(window, cx)),
-                        ),
-                    ),
-            ),
-    )
-    .into_any_element()
 }

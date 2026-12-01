@@ -1,11 +1,16 @@
 //! Planning projects, project updates and versioned milestone writes.
 //! These projects are separate from the issue teams returned by NETT's issue client.
 
+mod configuration;
 mod payloads;
 mod retained;
 
 use std::collections::HashSet;
 
+pub use configuration::{
+    CycleSettings, ProjectFields, ProjectInitiativeChoice, ProjectLeadChoice, ReviewRequirements,
+    ReviewerRequirement, WorkflowChange, WorkflowStateInput,
+};
 use payloads::change_body;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -20,13 +25,14 @@ use crate::{
 
 const PAGE_SIZE: u32 = 50;
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Clone, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanningProject {
     pub id: String,
     pub key: Option<String>,
     pub name: String,
     pub lead_name: Option<String>,
+    pub lead_id: Option<String>,
     pub status: String,
     pub health: Option<String>,
     pub priority: u8,
@@ -37,24 +43,10 @@ pub struct PlanningProject {
     pub initiative_id: Option<String>,
     pub initiative: Option<ProjectInitiative>,
     pub version: Option<u32>,
-}
-
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectFields {
-    pub version: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<Option<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub priority: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub start_date: Option<Option<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_date: Option<Option<String>>,
+    pub require_frontend_design_approval: Option<bool>,
+    pub required_human_approval_types: Option<Vec<String>>,
+    pub estimate_scale: Option<String>,
+    pub cycle_settings: Option<CycleSettings>,
 }
 
 #[derive(Clone, Deserialize, serde::Serialize)]
@@ -161,23 +153,6 @@ impl Client {
         let mut page: Page<IssueListItem> = self.get(&["issues"], &query)?;
         retain_milestone(&mut page.items, id);
         Ok(page)
-    }
-
-    pub fn change_project(
-        &self,
-        id: &str,
-        fields: &ProjectFields,
-    ) -> Result<(), PlanningWriteError> {
-        self.current()?;
-        let url = self.endpoint(&["projects", id], &[])?;
-        let body = json!(fields);
-        if body.as_object().is_some_and(|fields| fields.len() == 1) {
-            return Ok(());
-        }
-        let response = transport::put_json(self, &url, &body, transport::READ_TIMEOUT)
-            .map_err(|_| PlanningWriteError::Unconfirmed)?;
-        self.current()?;
-        write_result(&response, StatusCode::OK)
     }
 
     pub fn latest_project_update(&self, id: &str) -> Result<Option<ProjectUpdate>, Error> {

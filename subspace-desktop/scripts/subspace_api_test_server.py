@@ -25,7 +25,8 @@ STATE_TYPES = ('triage', 'backlog', 'unstarted', 'started', 'completed', 'cancel
 TERMINAL = ('completed', 'canceled', 'duplicate')
 STATE_NAMES = ('Triage', 'Backlog', 'Todo', 'In progress', 'Done', 'Cancelled', 'Duplicate')
 DECISIONS_PATH = '/api/v1/decisions'
-DECISION_SCENARIOS = ('normal', 'missing', 'forbidden', 'unavailable', 'conflict', 'paging', 'choices', 'choices-expired', 'design-approval')
+DECISION_SCENARIOS = ('normal', 'missing', 'forbidden', 'unavailable', 'conflict', 'paging', 'choices',
+                      'choices-expired', 'design-approval', 'document-approval')
 DECISION_TEXT = ('decision', 'context', 'why', 'implications', 'alternatives')
 
 
@@ -150,6 +151,9 @@ def project(key, name, now):
                 estimateScale='fibonacci', cycles=None, health=None, initiativeId=None,
                 latestUpdateAt=None, latestUpdateId=None, leadAvailable=True, leadId=ADA['userId'],
                 leadName=ADA['displayName'], openIssueCounts=None, priority=0,
+                requireFrontendDesignApproval=key == 'SUB',
+                requiredHumanApprovalTypes=['spec'] if key == 'SUB' else [],
+                cycleSettings=dict(enabled=False, lengthWeeks=2, startDay='monday', cyclesAhead=2, carryOver=True),
                 startDate=None, status='started', targetDate=None, version=1)
 
 
@@ -987,7 +991,9 @@ def issue_write_route(handler, method, path, query):
             fields = handler.read_json()
             if fields.get('version') != project_row['version']:
                 raise Problem(409, 'The project version is stale.')
-            allowed = ('name', 'description', 'status', 'priority', 'startDate', 'targetDate')
+            allowed = ('name', 'description', 'status', 'priority', 'startDate', 'targetDate', 'leadId',
+                       'initiativeId', 'requireFrontendDesignApproval', 'requiredHumanApprovalTypes',
+                       'reviewRequirements')
             project_row.update({key: fields[key] for key in allowed if key in fields})
             project_row.update(version=project_row['version'] + 1, updatedAt=instant())
         return 200, project_row
@@ -1567,11 +1573,11 @@ class FixtureServer(ThreadingHTTPServer):
                             dict(id='hold', label='Hold until the next release', description='Keep the current search in place for now.'),
                         ]),
                     )
-        self.design_document = None
+        self.approval_document = None
         if decision_scenario == 'design-approval':
             issue = self.fixture.find_issue('SUB-1')
             screenshot = self.fixture.add_media(issue, 'Uploads page screenshot.png', 'image/png', fixture_png(), True)
-            self.design_document = dict(
+            self.approval_document = dict(
                 id=uid('design-doc'), issueId=issue['id'], reference='SUB-DOC-3',
                 title='Uploads page design', revision=2,
                 content='Show upload progress, then show the validation results.\n\n'
@@ -1591,6 +1597,8 @@ class FixtureServer(ThreadingHTTPServer):
                         ], designApproval=dict(issueId=issue['id'], documentId=uid('design-doc'),
                                                documentReference='SUB-DOC-3', documentRevision=2)),
                     )
+        if decision_scenario == 'document-approval':
+            self.approval_document = self.seed_document_approval()
         self.fixture.decision_revisions = {}
         self.fixture.decision_conflicts = set()
         for row, detail in self.fixture.decisions.values():
@@ -1602,6 +1610,36 @@ class FixtureServer(ThreadingHTTPServer):
         # Seconds GET /me/initiatives waits before answering, as a waking API.
         self.initiatives_delay = initiatives_delay
         super().__init__(('127.0.0.1', port), Handler)
+
+    def seed_document_approval(self):
+        issue = self.fixture.find_issue('SUB-4')
+        document = dict(
+            id=uid('uploads-spec'), issueId=issue['id'], reference='SUB-DOC-3',
+            title='Uploads specification', revision=2,
+            content='## Uploads\n\nValidate file size before uploading and show a result for each file.',
+        )
+        for row, detail in self.fixture.decisions.values():
+            if row['identifier'] != 'D-00003-SUB':
+                continue
+            row.update(title='Approve the uploads specification', hasChoices=True,
+                       issues=dict(items=[{key: issue[key] for key in ('id', 'identifier', 'title')}], count=1))
+            detail.update(
+                decision='Review the upload and validation requirements.',
+                context='The specification records the behaviour expected before implementation.',
+                why='The upload form needs consistent validation and recovery.', alternatives='',
+                choices=dict(
+                    recommendedOptionId='approve-document',
+                    options=[dict(id='approve-document', label='Approve document'),
+                             dict(id='request-changes', label='Request changes')],
+                    documentApproval=dict(issueId=issue['id'], documentId=document['id'],
+                                          documentReference=document['reference'], documentRevision=2),
+                ),
+            )
+        issue['humanApproval'] = dict(frontendDesignRequired=False, allMet=False, items=[dict(
+            documentId=document['id'], documentReference=document['reference'], documentType='spec',
+            title=document['title'], revision=2, status='proposed', decisionReference='D-00003-SUB',
+        )])
+        return document
 
     def change_later(self, seconds, identifier='SUB-1'):
         """Edits an issue as another person would, after `seconds`, for live-update captures."""
@@ -1766,6 +1804,20 @@ class Handler(BaseHTTPRequestHandler):
             ] + ([self.server.fleet_initiative] if fixture.fleet else []))
         if method == 'GET' and path == '/api/v1/projects':
             return 200, page(fixture.projects, query, 'projects')
+        if method == 'GET' and path == '/api/v1/initiatives':
+            return 200, page([
+                dict(id='ca2aabe7-68bd-4e82-9b76-d577ddf987ac', name='Design Studio', status='active', archived=False),
+                dict(id='47d093d1-2498-4943-b0fd-b816d3b83425', name='Observatory', status='active', archived=False),
+            ], query, 'initiatives')
+        match = re.fullmatch(r'/api/v1/projects/([^/]+)/review-requirements', path)
+        if method == 'GET' and match:
+            row = next((p for p in fixture.projects if match[1] in (p['key'], p['id'])), None)
+            if row is None:
+                raise Problem(404, 'Project not found.')
+            defaults = dict(design=[], spec=[], requirements=[], general=[])
+            if row['key'] == 'SUB':
+                defaults['design'] = [dict(model='example-reviewer', reasoning='high')]
+            return 200, dict(project=row['key'], version=row['version'], kinds=dict(defaults, **row.get('reviewRequirements', {})))
         if method == 'GET' and path == '/api/v1/project-document-types':
             return 200, dict(
                 page([dict(EXAMPLE_DOCUMENT_TYPE, version=1)], query, path), canManage=True,
@@ -1823,11 +1875,11 @@ class Handler(BaseHTTPRequestHandler):
             if 'milestoneId' in query:
                 rows = [r for r in rows if r['id'] == query['milestoneId'][0]]
             return 200, page(rows, query, path, maximum=50)
-        if method == 'GET' and self.server.design_document:
+        if method == 'GET' and self.server.approval_document:
             if path == '/api/v1/documents/SUB-DOC-3':
-                return 200, self.server.design_document
+                return 200, self.server.approval_document
             if path == '/api/v1/documents/SUB-DOC-3/revisions/2':
-                return 200, {key: self.server.design_document[key] for key in ('title', 'content')} | dict(number=2)
+                return 200, {key: self.server.approval_document[key] for key in ('title', 'content')} | dict(number=2)
         if method == 'GET' and path in ('/api/v1/documents/SUB-DOC-1',
                                         '/api/v1/documents/SUB-DOC-1/revisions/1'):
             return 200, dict(

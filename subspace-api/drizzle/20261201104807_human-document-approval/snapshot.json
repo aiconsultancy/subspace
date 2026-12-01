@@ -1,0 +1,128 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "64b2f4e8-a644-40c2-a401-26802a21cd4b",
+  "prevIds": [
+    "08e22d07-e8af-4ef0-a98c-4b509f041470"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "issue_documents",
+        "document_type_id"
+      ],
+      "writes": [
+        "s|col|public.issue_documents.document_type_id",
+        "n|col|public.issue_documents.document_type_id",
+        "e|col|public.issue_documents.document_type_id"
+      ],
+      "reads": [
+        "n|tbl|public.issue_documents",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "projects",
+        "required_human_approval_types"
+      ],
+      "writes": [
+        "s|col|public.projects.required_human_approval_types",
+        "n|col|public.projects.required_human_approval_types",
+        "e|col|public.projects.required_human_approval_types"
+      ],
+      "reads": [
+        "n|tbl|public.projects",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "issue_documents"
+      ],
+      "writes": [
+        "s|fk|public.issue_documents.issue_documents_NwDkd7ehK4Xn_fkey",
+        "n|fk|public.issue_documents.issue_documents_NwDkd7ehK4Xn_fkey",
+        "e|fk|public.issue_documents.issue_documents_NwDkd7ehK4Xn_fkey",
+        "n|con|public.issue_documents.issue_documents_NwDkd7ehK4Xn_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.issue_documents",
+        "n|sch|public",
+        "n|tbl|public.project_document_types",
+        "n|sch|public",
+        "n|col|public.issue_documents.organisation_id",
+        "n|col|public.issue_documents.document_type_id",
+        "n|col|public.project_document_types.organisation_id",
+        "n|col|public.project_document_types.id",
+        "e|uniqueness|public.project_document_types.id.organisation_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issue_documents",
+        "name": "document_type_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "projects",
+        "name": "required_human_approval_types",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issue_documents",
+        "name": "issue_documents_NwDkd7ehK4Xn_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "document_type_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "project_document_types",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

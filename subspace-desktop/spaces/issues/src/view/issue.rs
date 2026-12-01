@@ -10,6 +10,7 @@ mod decision_panel;
 mod description;
 mod header;
 mod header_progress;
+mod human_approval;
 mod more;
 mod notices;
 mod page;
@@ -255,6 +256,7 @@ fn content(
                     .gap(rems(SECTION_GAP_REM))
                     .child(heading(issues, detail, tokens, cx))
                     .child(notices::render(detail))
+                    .children(human_approval::render(detail, tokens, cx))
                     .child(columns(issues, detail, open, tokens, cx)),
             ),
         )

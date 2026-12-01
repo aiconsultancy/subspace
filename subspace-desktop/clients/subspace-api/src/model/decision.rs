@@ -144,6 +144,21 @@ pub struct DecisionChoices {
     pub recommended_option_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design_approval: Option<DesignApproval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_approval: Option<DesignApproval>,
+}
+
+impl DecisionChoices {
+    pub fn approval(&self) -> Option<(&DesignApproval, bool)> {
+        self.design_approval
+            .as_ref()
+            .map(|target| (target, true))
+            .or_else(|| {
+                self.document_approval
+                    .as_ref()
+                    .map(|target| (target, false))
+            })
+    }
 }
 
 #[derive(Clone, Deserialize, serde::Serialize)]

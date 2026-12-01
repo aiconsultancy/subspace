@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { OptionalRelay, RelayedCrew } from "./crew";
+import { HumanApprovalStatus } from "./human-approvals";
 import { Version } from "./initiative-contract";
 import { Attachment } from "./media-contract";
 import { Todo } from "./todo-model";
@@ -129,6 +130,7 @@ export const IssueDetail = Schema.Struct({
   duplicateOf: Schema.NullOr(IssueReference),
   children: Schema.NullOr(pageOf(IssueFields)),
   relations: Schema.Null,
+  humanApproval: Schema.optional(HumanApprovalStatus),
 }).annotate({ identifier: "IssueDetail" });
 const editable = {
   relayedCrew: OptionalRelay,

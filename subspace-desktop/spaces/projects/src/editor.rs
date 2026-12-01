@@ -123,11 +123,11 @@ fn fields_for(
     })
 }
 
-pub(super) fn input(
+pub(super) fn input<T: 'static>(
     value: &str,
     hint: &str,
     window: &mut Window,
-    cx: &mut Context<Projects>,
+    cx: &mut Context<T>,
 ) -> Entity<InputState> {
     cx.new(|cx| {
         let mut state = InputState::new(window, cx).placeholder(hint.to_owned());
