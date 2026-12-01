@@ -16,15 +16,20 @@ item too large to send inline is paged and loads on demand, never hidden.
   action (`irc-inspector-activity`). It replaces the tab's body with the
   captain's turns, under **Back to Ship** (`irc-activity-back`), as a crew
   member's detail does. Switching conversation, hiding the inspector,
-  showing another inspector tab, the ship leaving the live fleet and the
-  channel's fleet changing all close the turns.
+  showing another inspector tab, opening Comms, changing captain or fleet,
+  and losing access all close the turns. A reconnect keeps the view open
+  while the gateway confirms whether the same captain is still listed.
+  The two views keep separate scroll positions. Keyboard focus moves to
+  **Back to Ship** on entry and returns to **Activity** on exit.
 - **Which officer.** The captain's registration ID is the ship's
   `ShipLive::id`, the key the Fleet API routes on; the roster nick only
   picks the ship.
-- **Turns.** Newest first. A running turn is open, others closed; each
+- **Turns.** Newest first. A running turn is open by default, others
+  closed. A manual choice stays in effect when the turn ends. Each
   heading opens or closes its turn and reads `Running turn · 3 steps ·
   1,234 tokens · $0.0420`. Steps show their model, finish reason, settled
-  tokens and cost, or **Not settled yet**. Tool calls show their name and
+  tokens and cost, or **Not settled yet**, and mark metrics the provider
+  did not report as unavailable. Tool calls show their name and
   status, every input field as parsed (**Input**) and the input as the
   model streamed it (**Input as streamed**), which can differ, progress or
   metadata, every output part and the provider error with its status and
@@ -35,7 +40,8 @@ item too large to send inline is paged and loads on demand, never hidden.
   status and size, with **Load in full** when it and its drawn copy both
   fit the room left (SUB decision `6f5e67dd`), or **Load in parts**. No item is too large to read (SUB
   decision `a17870f4`). The client reads every page, restarting if the
-  item's `seq` changes midway, and the view shows the joined item whole:
+  item's `seq` changes or a later page disappears midway, and the view
+  shows the joined item whole:
   as its kind, or, for a kind or shape this version does not know, as its
   JSON, as an inline item shows. The joined item's ID and `seq` must be
   the ones its pages carry. A newer `seq` in the snapshot offers **Load
@@ -220,6 +226,10 @@ events and 8 MiB.
   has answered, including for refetches after a reconnect, so no event
   falls between the snapshot and the subscription.
 - **Per-agent `seq`.** The cursor and last `seq` are kept per agent.
+- **Retention and item order.** Lifecycle events retain the latest 16
+  root turn families and keep families with running turns together.
+  Numbered items remain in first-observed order when coalesced updates
+  arrive in a different order.
 - **Failure.** A failed fetch keeps the last snapshot and its error, and
   applies no event until a good fetch. Events wait in a buffer of at most
   512 events and 8 MiB; on overflow the buffer is dropped and the next
@@ -234,9 +244,8 @@ events and 8 MiB.
 ## Delivery and follow-up
 
 - Contract: Stargate's officer activity API (`docs/api.md`, *Officer
-  activity*, and `types.ts`) at wire revision `982489e`. Optional fields
-  the client does not know yet, such as STAR-7's coming `session`, still
-  decode.
+  activity*, and `types.ts`). The client accepts optional fields and
+  reads `session.parent.turnId` when the gateway includes a child turn.
 - Fixture tests cover client decoding, the page join with a `seq` change
   midway, the snapshot and event join without gap or duplicate, refetch on a
   gap and a generation change, join order, 404 and `collected: false`, the
@@ -285,6 +294,19 @@ events and 8 MiB.
   offers **Load the latest** again beside the squeeze caption.
 - Not in this change: opening the turns from the status line, crew
   activity, and **View diff**.
+
+## Capture evidence
+
+The Ship tab on the base revision, the same tab with its Activity action,
+the captain's running turn, and the loaded output of a paged tool call
+were captured with `make capture` in Twilight Two. The 1440 × 900 PNGs
+use the local Ergo service and the fictional Aurora Fleet API fixture
+from the [capture harness](../../capture.md).
+
+- [Ship before](evidence/ship-before.png)
+- [Ship with Activity](evidence/ship-after.png)
+- [Captain activity](evidence/captain-activity.png)
+- [Loaded tool output](evidence/loaded-tool.png)
 
 ## Board checklist: `irc`
 
