@@ -10398,6 +10398,7 @@ dependencies = [
 name = "subspace-client-fleet"
 version = "0.13.0"
 dependencies = [
+ "base64 0.23.1",
  "gpui-kit",
  "rand 0.10.3",
  "reqwest",
@@ -10625,9 +10626,11 @@ version = "0.13.0"
 dependencies = [
  "chrono",
  "gpui-kit",
+ "image",
  "serde",
  "serde_json",
  "similar 3.2.1",
+ "subspace-client-fleet",
  "subspace-framework",
  "tempfile",
  "tokio",

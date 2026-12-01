@@ -6,13 +6,16 @@ use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
-    div, px, uniform_list,
+    base::TestTextExt as _, div, px, uniform_list,
 };
 use subspace_framework::dashboard::Tokens;
+use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::feedback;
+use subspace_framework::dashboard::panel::IconName;
 
 use super::super::highlight::{self, Runs};
 use super::super::model::{DiffLine, DiffRow, Layout, LineKind, file_at};
+use super::full_line::LineSource;
 use super::{CODE_FONT_PX, DiffView, NO_RUNS, SPLIT_DIVIDER_W_PX, Text, code_row_height};
 
 mod lines;
@@ -80,25 +83,34 @@ impl DiffView {
         match row {
             DiffRow::File(file) => self.file_header(file, ("diff-file", index), tokens, cx),
             DiffRow::Note(file) => self.note_row(file, index, tokens, cx),
+            DiffRow::More(file) => self.more_row(file, tokens, cx),
             DiffRow::Gap { file, gap } => self.gap_row(file, gap, index, tokens, cx),
             DiffRow::Line { file, line } => {
                 let runs = self.patch_runs(file, line);
+                let read = self.read_line_button(file, LineSource::Patch(line), false, cx);
                 let line = &self.files[file].patch.lines[line];
-                unified_line(line, runs, tokens)
+                unified_line(line, runs, read, tokens)
                     .font_family(cx.theme().mono_font_family.clone())
                     .into_any_element()
             }
             DiffRow::Split { file, left, right } => {
                 let lines = &self.files[file].patch.lines;
-                let half =
-                    |index: Option<usize>| index.map(|i| (&lines[i], self.patch_runs(file, i)));
+                let half = |index: Option<usize>, right| {
+                    index.map(|i| {
+                        (
+                            &lines[i],
+                            self.patch_runs(file, i),
+                            self.read_line_button(file, LineSource::Patch(i), right, cx),
+                        )
+                    })
+                };
                 h_flex()
                     .font_family(cx.theme().mono_font_family.clone())
                     .h(px(code_row_height(tokens)))
                     .w_full()
-                    .child(split_half(half(left), false, tokens))
+                    .child(split_half(half(left, false), false, tokens))
                     .child(div().w(px(SPLIT_DIVIDER_W_PX)).h_full().bg(tokens.line))
-                    .child(split_half(half(right), true, tokens))
+                    .child(split_half(half(right, true), true, tokens))
                     .into_any_element()
             }
             DiffRow::Context { file, old, new } => self.context_row(file, (old, new), tokens, cx),
@@ -130,41 +142,80 @@ impl DiffView {
             words: Vec::new(),
             no_newline: false,
         };
+        let read = |right| self.read_line_button(file, LineSource::Context(at), right, cx);
         match self.layout {
-            Layout::Unified => unified_line(&line, runs, tokens)
+            Layout::Unified => unified_line(&line, runs, read(false), tokens)
                 .font_family(cx.theme().mono_font_family.clone())
                 .into_any_element(),
             Layout::Split => h_flex()
                 .font_family(cx.theme().mono_font_family.clone())
                 .h(px(code_row_height(tokens)))
                 .w_full()
-                .child(split_half(Some((&line, runs)), false, tokens))
+                .child(split_half(Some((&line, runs, read(false))), false, tokens))
                 .child(div().w(px(SPLIT_DIVIDER_W_PX)).h_full().bg(tokens.line))
-                .child(split_half(Some((&line, runs)), true, tokens))
+                .child(split_half(Some((&line, runs, read(true))), true, tokens))
                 .into_any_element(),
         }
     }
 
     pub(super) fn code(&mut self, tokens: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(line) = &self.full_line {
+            return line.render(tokens, cx).into_any_element();
+        }
+        if let Some(binary) = &self.binary {
+            return self.binary_view(binary, tokens, cx);
+        }
         if let Some(image) = &self.image {
             return self.image_view(image, tokens, cx);
         }
         match (self.loaded, self.files.is_empty()) {
             (false, _) => self.code_placeholder(tokens, cx),
-            (true, true) => feedback::empty(
-                tokens,
+            (true, true) => self.empty_diff(tokens),
+            (true, false) => self.code_list(tokens, cx),
+        }
+    }
+
+    fn empty_diff(&self, tokens: &Tokens) -> AnyElement {
+        let (id, title, text) = match self.item() {
+            None if self.fleet.unavailable => (
+                "crew-diff-unavailable",
+                "Diff not available",
+                "The checkout may not exist yet, or this fleet may not support crew diffs.",
+            ),
+            None => (
+                "crew-diff-empty",
+                "No changed files",
+                "There are no changes in this mode.",
+            ),
+            Some(_) => (
                 "github-diff-empty",
                 "No changed files",
                 "This pull request changes no files.",
-            )
-            .into_any_element(),
-            (true, false) => self.code_list(tokens, cx),
-        }
+            ),
+        };
+        feedback::empty(tokens, id, title, text).into_any_element()
     }
 
     /// The skeleton while the diff loads, or the error that stopped it.
     fn code_placeholder(&self, tokens: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         match &self.error {
+            Some(error) if matches!(self.source, super::DiffSource::Fleet(_)) => {
+                feedback::error_box_with_actions(
+                    tokens,
+                    "crew-diff-error",
+                    "Cannot load the diff",
+                    error.clone(),
+                    [action_button(
+                        "crew-diff-error-refresh",
+                        Intent::Neutral,
+                        Some(IconName::RefreshCw),
+                        "Refresh",
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| view.load(cx)))],
+                )
+                .test_text(error.clone())
+                .into_any_element()
+            }
             Some(error) => feedback::error_box(
                 tokens,
                 "github-diff-error",
@@ -203,18 +254,20 @@ impl DiffView {
                         .child(self.file_header(file, "diff-sticky", tokens, cx)),
                 )
             })
-            .when(self.error.is_some(), |el| {
-                let error = self.error.clone().unwrap_or_default();
-                el.child(div().absolute().bottom_0().left_0().right_0().child(
-                    feedback::error_banner(
-                        tokens,
-                        "github-diff-banner",
-                        "Reload failed",
-                        error,
-                        cx.listener(|view, _, _, cx| view.load(cx)),
-                    ),
-                ))
-            })
+            .when_some(
+                self.error.as_ref().filter(|_| self.item().is_some()),
+                |el, error| {
+                    el.child(div().absolute().bottom_0().left_0().right_0().child(
+                        feedback::error_banner(
+                            tokens,
+                            "github-diff-banner",
+                            "Reload failed",
+                            error.clone(),
+                            cx.listener(|view, _, _, cx| view.load(cx)),
+                        ),
+                    ))
+                },
+            )
             .into_any_element()
     }
 

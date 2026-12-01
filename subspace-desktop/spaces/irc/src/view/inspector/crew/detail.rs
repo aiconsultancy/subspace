@@ -20,6 +20,7 @@ use super::super::ship::state_tone;
 use super::Selection;
 use super::state::TaskPreviews;
 
+mod diff_action;
 mod observations;
 mod task_text;
 use observations::Project;
@@ -27,6 +28,12 @@ pub(super) use task_text::TaskPages;
 use task_text::{TaskRows, visible};
 
 type Facts = Vec<(&'static str, String)>;
+
+#[derive(Clone, Copy)]
+struct ProjectLinks<'a> {
+    buffer: &'a BufferKey,
+    crew_diff: Option<&'a Selection>,
+}
 
 pub(super) fn view(
     member: &CrewMember,
@@ -45,6 +52,10 @@ pub(super) fn view(
         "irc-crew-unconfirmed-task-text",
         "This Stargate doesn't confirm that task text is complete. It may be shortened or have parts replaced. Update Stargate to see the full text.",
     ));
+    let links = ProjectLinks {
+        buffer,
+        crew_diff: diff_action::available(selection, cx).then_some(selection),
+    };
     let projects = workspace::section("Projects", cx)
         .gap_3()
         .children(empty)
@@ -55,7 +66,7 @@ pub(super) fn view(
                 partial: previews.fields(context.project.as_deref()),
                 pages: &selection.pages,
             };
-            project_row(context, rows, buffer, index > 0, cx)
+            project_row(context, rows, links, index > 0, cx)
         }));
     v_flex()
         .w_full()
@@ -129,12 +140,12 @@ fn fact_text(value: String) -> impl IntoElement {
 fn project_row(
     context: &CrewContext,
     rows: TaskRows<'_>,
-    buffer: &BufferKey,
+    links: ProjectLinks<'_>,
     separated: bool,
     cx: &Context<Irc>,
 ) -> AnyElement {
     let tokens = Tokens::current(cx);
-    let buffer = buffer.clone();
+    let buffer = links.buffer.clone();
     let project = Project::of(context);
     let key = &rows.key;
     let name = visible(&project.name);
@@ -145,7 +156,17 @@ fn project_row(
             action_button(format!("irc-crew-pr:{key}"), Intent::Quiet, None, "Open PR")
                 .accessibility_label(pr_button_name(pr.number, &name))
                 .on_click(cx.listener(move |_, _, _, cx| pull_requests::open(&link, &buffer, cx)))
+                .into_any_element()
         });
+    let diff = diff_action::button(links, context, key, &name, cx);
+    let actions = (actions.is_some() || diff.is_some()).then(|| {
+        h_flex()
+            .min_w_0()
+            .flex_wrap()
+            .gap_2()
+            .children(actions)
+            .children(diff)
+    });
     v_flex()
         .id(format!("irc-crew-project:{key}"))
         .w_full()

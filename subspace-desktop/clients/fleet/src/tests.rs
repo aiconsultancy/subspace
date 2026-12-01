@@ -194,6 +194,19 @@ fn answer_once(reply: &'static str) -> (FleetAddress, std::thread::JoinHandle<St
     (address, server)
 }
 
+mod diff;
+
+mod diff_content;
+
+#[test]
+fn a_conflict_on_the_fleet_overview_is_an_unexpected_status() {
+    let (address, server) =
+        answer_once("HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let client = FleetClient::new(address, Secret::new("fixture-token"));
+    assert_eq!(client.fleet().err(), Some(Error::UnexpectedStatus(409)));
+    server.join().unwrap();
+}
+
 #[test]
 fn the_token_goes_only_in_the_authorization_header_and_redirects_are_not_followed() {
     let (address, server) = answer_once(

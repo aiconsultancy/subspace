@@ -13,6 +13,7 @@ mod layout;
 mod merge_pull_request;
 mod model;
 mod navigation;
+mod open_diff;
 mod page;
 mod peek;
 mod references;
@@ -35,6 +36,7 @@ use gpui_kit::{
     Pixels, Render, SharedString, Stateful, Styled as _, Subscription, Task, TestSupportExt as _,
     WeakEntity, Window, actions, div,
 };
+use subspace_client_fleet::navigation::OpenCrewDiff;
 use subspace_framework::client_github::model::{
     GhItem, GhItemDetail, GhUser, ItemKind, PrState, ReviewEvent, SECTIONS, SectionDef, short_login,
 };
@@ -51,16 +53,19 @@ use subspace_framework::dashboard::row_menu::{MenuCommand, MenuGroup, RowMenu};
 use subspace_framework::dashboard::workspace::{SpaceDock, SpaceDocks};
 use subspace_framework::dashboard::{
     DASHBOARD_CONTEXT, Dashboard, DashboardEvent, ItemSearch, KeyHelp, Modal, PaletteCommand,
-    PaletteOption, Search, SubList, Toast, Tokens, links, panel, prefs, services, view_keys,
+    PaletteOption, ReturnPoint, Search, SubList, Toast, Tokens, links, panel, prefs, services,
+    view_keys,
 };
 
 use crate::detail::{Mode, OnAction, PanelAction, PanelInput};
-use crate::diff::{DiffEvent, DiffView, OpenDiff};
+use crate::diff::view::{DiffSource, GitHubSource};
+use crate::diff::{DiffView, OpenDiff};
 use crate::model::{
     SectionData, assignee_logins, can_comment, can_review, default_section, is_pr_section,
     patch_sections, pr_only, same_login, search_doc, search_items, section_by_id, section_repos,
     sections_of,
 };
+use crate::open_diff::OpenDiffState;
 
 actions!(
     github,
@@ -167,6 +172,14 @@ const DIFF_KEYS: &[KeyHelp] = &[
         "Esc",
         "Close the composer or the image, then back to the list",
     ),
+];
+
+const CREW_DIFF_KEYS: &[KeyHelp] = &[
+    KeyHelp::new("n / p", "Next / previous file"),
+    KeyHelp::new("j / k", "Scroll down / up"),
+    KeyHelp::new("Home / End", "First / last file"),
+    KeyHelp::new("s", "Split or unified layout"),
+    KeyHelp::new("Esc", "Back"),
 ];
 
 const SECTION_KEY: &str = "github.section";
@@ -343,7 +356,7 @@ pub struct Github {
     menu_anchors: MenuAnchors,
     assignee_anchor: Entity<Anchor>,
     assignee_bottom_anchor: Entity<Anchor>,
-    diff: Option<(Entity<DiffView>, Subscription)>,
+    diff: OpenDiffState,
     now: i64,
     _detail_task: Option<Task<()>>,
     _search_selection: Option<Task<()>>,
@@ -436,8 +449,8 @@ impl Github {
 
     /// The item actions work on: the diff's pull request, else the selection.
     fn subject_item(&self, cx: &App) -> Option<GhItem> {
-        match &self.diff {
-            Some((diff, _)) => Some(diff.read(cx).item.clone()),
+        match self.diff.view() {
+            Some(diff) => diff.read(cx).item().cloned(),
             None => self.selected_item(),
         }
     }
@@ -740,11 +753,12 @@ impl Github {
     /// Fetch the open item's detail, after a short pause, unless the cached
     /// detail is as new as the row.
     fn ensure_detail(&mut self, cx: &mut Context<Self>) {
-        let open = match &self.diff {
-            Some((diff, _)) => self
+        let open = match self.diff.view() {
+            Some(diff) => self
                 .composer
                 .as_ref()
-                .map(|_| diff.read(cx).item.key.clone()),
+                .and_then(|_| diff.read(cx).item())
+                .map(|item| item.key.clone()),
             None => self.visible_detail_key().map(str::to_owned),
         };
         let Some(key) = open else {
@@ -1371,24 +1385,16 @@ impl Github {
         let Some(login) = self.account.clone() else {
             return;
         };
-        let focus = self.focus.clone();
-        let client = self.client.clone();
         let open = OpenDiff {
-            item,
-            login,
-            client,
-            focus,
+            source: DiffSource::GitHub(GitHubSource {
+                item: Box::new(item),
+                login,
+                client: self.client.clone(),
+            }),
+            focus: self.focus.clone(),
         };
-        let view = cx.new(|cx| DiffView::new(open, window, cx));
-        let subscription =
-            cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-                DiffEvent::Close => this.close_diff(window, cx),
-                DiffEvent::Toast(toast) => emit_toast(toast.clone(), cx),
-            });
         self.composer = None;
-        self.diff = Some((view, subscription));
-        self.focus.focus(window, cx);
-        cx.notify();
+        self.diff.mount_pull_request(open, window, cx);
     }
 
     fn close_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1396,7 +1402,9 @@ impl Github {
             cx.notify();
             return;
         }
-        self.diff = None;
+        if let Some(origin) = self.diff.close(window, cx) {
+            cx.emit(DashboardEvent::Return(origin));
+        }
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -1535,6 +1543,7 @@ impl Dashboard for Github {
         use subspace_framework::dashboard::contracts::{BoardContracts, Declaration};
         const CONTRACTS: BoardContracts = BoardContracts::new(&[
             Declaration::responds::<OpenPullRequest>(),
+            Declaration::responds::<OpenCrewDiff>(),
             Declaration::responds::<ResolvePullRequests>(),
             Declaration::publishes::<Changed>(),
             Declaration::publishes::<AccessChanged>(),
@@ -1542,15 +1551,34 @@ impl Dashboard for Github {
         CONTRACTS
     }
 
-    fn arrived_from(
-        &mut self,
-        from: Option<subspace_framework::dashboard::ReturnPoint>,
-        _cx: &mut Context<Self>,
-    ) {
+    fn arrived_from(&mut self, from: Option<ReturnPoint>, _cx: &mut Context<Self>) {
         self.arrival = from;
     }
 
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
+        if let Some(target) = OpenCrewDiff::parse(url) {
+            let origin = self.arrival.take();
+            if self.close_confirmation.is_some() {
+                emit_toast(
+                    Toast::error("Finish or cancel the close confirmation in PRs first"),
+                    cx,
+                );
+                return false;
+            }
+            if let Some(open) = &self.composer
+                && (open.sending || !open.entity.read(cx).text(cx).trim().is_empty())
+            {
+                let message = format!("Send or cancel the draft on {} first", open.key);
+                emit_toast(Toast::error(message), cx);
+                return false;
+            }
+            if !self.diff.queue_crew(target, origin, cx) {
+                return false;
+            }
+            self.composer = None;
+            cx.notify();
+            return true;
+        }
         navigation::open(self, url, cx)
     }
 
@@ -1599,7 +1627,7 @@ impl Dashboard for Github {
             menu_anchors,
             assignee_anchor,
             assignee_bottom_anchor,
-            diff: None,
+            diff: OpenDiffState::default(),
             now: model::now_seconds(),
             _detail_task: None,
             _search_selection: None,
@@ -1649,6 +1677,9 @@ impl Dashboard for Github {
 
     fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start_detail_poll(window, cx);
+        if let Some(diff) = self.diff.view() {
+            diff.update(cx, DiffView::follow_crew);
+        }
         if !self.started {
             self.start(cx);
             return;
@@ -1689,6 +1720,9 @@ impl Dashboard for Github {
 
     fn deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.detail_poll = None;
+        if let Some(diff) = self.diff.view() {
+            diff.update(cx, |diff, cx| diff.unfollow_crew(window, cx));
+        }
         self.menu_anchors.dismiss(window, cx);
         self.menu = None;
         self.favourites.close();
@@ -1704,8 +1738,8 @@ impl Dashboard for Github {
     }
 
     fn status(&self, cx: &App) -> Option<SharedString> {
-        if let Some((diff, _)) = &self.diff {
-            return Some(format!("{} · files", diff.read(cx).key()).into());
+        if let Some(diff) = self.diff.view() {
+            return Some(diff.read(cx).status().into());
         }
         let counts = self.view_counts();
         let line = layout::status_line(&self.scope_line(), counts.as_deref());
@@ -1722,10 +1756,10 @@ impl Dashboard for Github {
     }
 
     fn subject(&self, cx: &App) -> Option<Row> {
-        if let Some((diff, _)) = &self.diff {
-            let item = diff.read(cx).item.clone();
+        if let Some(diff) = self.diff.view() {
+            let item = diff.read(cx).item()?;
             return Some(rows::row(
-                &item,
+                item,
                 self.account_login().unwrap_or_default(),
                 self.now,
             ));
@@ -1757,7 +1791,8 @@ impl Dashboard for Github {
     fn open_search_result(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.diff.is_some() {
             self.composer = None;
-            self.close_diff(window, cx);
+            self.diff.discard(Some(window), cx);
+            self.focus.focus(window, cx);
         }
         let holds = |this: &Self, section: &str| {
             this.account_data()
@@ -1786,7 +1821,9 @@ impl Dashboard for Github {
     }
 
     fn modal(&self, _cx: &App) -> Option<Modal> {
-        if self.close_confirmation.is_some() || self.merge_confirmation.is_some() {
+        if !self.diff.is_crew()
+            && (self.close_confirmation.is_some() || self.merge_confirmation.is_some())
+        {
             return Some(Modal::Dialog);
         }
         (self.menu.is_some() || self.favourites.is_open()).then_some(Modal::Menu)
@@ -1803,7 +1840,11 @@ impl Dashboard for Github {
     }
 
     fn keys(&self) -> &'static [KeyHelp] {
-        key_help(self.diff.is_some())
+        if self.diff.is_crew() {
+            CREW_DIFF_KEYS
+        } else {
+            key_help(self.diff.is_some())
+        }
     }
 
     fn help_foot(&self) -> Option<SharedString> {
@@ -1814,7 +1855,13 @@ impl Dashboard for Github {
         })
     }
 
-    fn reload(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn reload(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(diff) = self.diff.view()
+            && diff.read(cx).item().is_none()
+        {
+            diff.update(cx, DiffView::load);
+            return;
+        }
         if !self.started {
             self.start(cx);
             return;
@@ -1825,7 +1872,7 @@ impl Dashboard for Github {
             self.load_accounts(cx);
             return;
         }
-        if let Some((diff, _)) = &self.diff {
+        if let Some(diff) = self.diff.view() {
             diff.update(cx, |diff, cx| diff.load(cx));
         } else {
             self.load_all(SectionRefresh::Manual, cx);
@@ -2059,8 +2106,8 @@ impl Github {
 
     /// The item of the diff view, when the composer is open on it.
     fn composed_diff_item(&self, cx: &App) -> Option<GhItem> {
-        let (diff, _) = self.diff.as_ref()?;
-        let item = diff.read(cx).item.clone();
+        let diff = self.diff.view()?;
+        let item = diff.read(cx).item()?.clone();
         match self.composer.as_ref()?.key == item.key {
             true => Some(item),
             false => None,
@@ -2100,13 +2147,16 @@ fn configure(composer: &mut Composer, mode: Mode, window: &mut Window, cx: &mut 
 
 impl Render for Github {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.diff.mount_pending(&self.focus, window, cx);
         search_index::purge(self, cx);
         self.sync_collapsed(cx);
         self.ensure_detail(cx);
         let menu = self.menu_anchors.view();
         let close_dialog = close_pull_request::render(self, cx);
-        let merge_dialog = merge_pull_request::render(self, cx);
-        let root = match self.diff.as_ref().map(|(diff, _)| diff.clone()) {
+        let merge_dialog = (!self.diff.is_crew())
+            .then(|| merge_pull_request::render(self, cx))
+            .flatten();
+        let root = match self.diff.view().cloned() {
             Some(diff) => self.diff_root(diff, window, cx),
             None => self.list_root(window, cx),
         };
@@ -2207,25 +2257,37 @@ impl Github {
 
     fn diff_commands(&self, cx: &Context<Self>) -> Vec<PaletteCommand> {
         use diff::view as dv;
-        vec![
+        let back = if self.diff.is_crew() {
+            "Back"
+        } else {
+            "Back to the list"
+        };
+        let mut commands = vec![
             PaletteCommand::new("Next file", dv::NextFile).shortcut("n"),
             PaletteCommand::new("Previous file", dv::PreviousFile).shortcut("p"),
-            PaletteCommand::new("Toggle viewed on the current file", dv::ToggleViewed)
-                .keywords("mark seen")
-                .shortcut("v"),
             PaletteCommand::new(self.layout_command_label(cx), dv::ToggleLayout)
                 .keywords("layout side by side")
                 .shortcut("s"),
             PaletteCommand::new("Search files", dv::SearchFiles)
                 .keywords("tree filter find")
                 .shortcut("/"),
-            PaletteCommand::new("Back to the list", dv::DiffEscape).shortcut("Esc"),
-        ]
+            PaletteCommand::new(back, dv::DiffEscape).shortcut("Esc"),
+        ];
+        if self.subject_item(cx).is_some() {
+            commands.push(
+                PaletteCommand::new("Toggle viewed on the current file", dv::ToggleViewed)
+                    .keywords("mark seen")
+                    .shortcut("v"),
+            );
+        } else if let Some(diff) = self.diff.view() {
+            commands.extend(DiffView::crew_commands(diff));
+        }
+        commands
     }
 
     /// The layout command names the layout it switches to.
     fn layout_command_label(&self, cx: &Context<Self>) -> &'static str {
-        match self.diff.as_ref().map(|(d, _)| d.read(cx).layout()) {
+        match self.diff.view().map(|d| d.read(cx).layout()) {
             Some(diff::model::Layout::Split) => "Unified diff",
             _ => "Split diff",
         }

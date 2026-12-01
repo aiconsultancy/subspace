@@ -13,11 +13,13 @@
 mod address;
 mod client;
 mod crew;
+pub mod diff;
 mod directory;
 mod error;
 mod events;
 mod feed;
 pub mod model;
+pub mod navigation;
 mod operator_network;
 mod service;
 pub mod settings;
@@ -35,7 +37,7 @@ pub use operator_network::{
     OperatorProxy, configure_operator_proxy, configured_operator_proxy,
     headscale_service_auth_configured, operator_proxy, uses_headscale_service_auth,
 };
-pub use service::{FleetApi, FleetFollow, FleetInfo, TokenError};
+pub use service::{FleetAccess, FleetApi, FleetFollow, FleetInfo, TokenError};
 pub use tokens::{SavedToken, StoreError, TOKEN_FILE, TokenMismatch, TokenStore};
 
 #[cfg(test)]

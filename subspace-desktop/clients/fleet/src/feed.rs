@@ -81,6 +81,34 @@ impl Feed {
         lock(&self.0.state).ships.get(ship).cloned()
     }
 
+    pub(crate) fn supports_crew_diffs(&self) -> bool {
+        let snapshot = lock(&self.0.state);
+        snapshot
+            .overview
+            .as_ref()
+            .and_then(|fleet| fleet.gateway.as_ref())
+            .is_some_and(|gateway| {
+                gateway
+                    .features
+                    .iter()
+                    .any(|feature| feature.key == "api.crewDiffs" && feature.enabled)
+            })
+    }
+
+    pub(crate) fn crew_fingerprint(
+        &self,
+        ship: &str,
+        member: &str,
+        project: Option<&str>,
+    ) -> Option<String> {
+        let snapshot = lock(&self.0.state);
+        let detail = snapshot.ships.get(ship)?;
+        if detail.detail_stale {
+            return None;
+        }
+        detail.crew_fingerprint(member, project).map(str::to_owned)
+    }
+
     /// Changes with every update, so a caller can tell when to read again.
     pub fn revision(&self) -> u64 {
         self.0.revision.load(Ordering::Acquire)

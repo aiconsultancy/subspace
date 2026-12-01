@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
+use crate::diff::model::FileStatus;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Div, Image, ImageFormat, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, img,
-    px,
+    AnyElement, AppContext as _, Context, Div, Image, ImageFormat, ImageSource,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, div, img, px,
 };
-use subspace_framework::client_github::model::GhFileStatus;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::{Tokens, feedback};
@@ -47,8 +47,8 @@ impl DiffView {
             .clone()
             .unwrap_or_else(|| view.file.path.clone());
         let after_path = view.file.path.clone();
-        let before = (status != GhFileStatus::Added).then(|| (self.base_sha.clone(), before_path));
-        let after = (status != GhFileStatus::Removed).then(|| (self.head_sha.clone(), after_path));
+        let before = (status != FileStatus::Added).then(|| (self.base_sha.clone(), before_path));
+        let after = (status != FileStatus::Removed).then(|| (self.head_sha.clone(), after_path));
         self.image = Some(ImageView {
             file,
             before: slot_for(&before),
@@ -61,10 +61,10 @@ impl DiffView {
 
     /// Fetch one side's blob and put it in its slot when it arrives.
     fn load_side(&self, file: usize, right: bool, source: SideSource, cx: &mut Context<Self>) {
-        let (Some((sha, path)), Some(client)) = (source, self.client.clone()) else {
+        let (Some((sha, path)), Some((client, login, repo))) = (source, self.github_connection())
+        else {
             return;
         };
-        let (login, repo) = (self.login.clone(), self.item.repo.clone());
         cx.spawn(async move |view, cx| {
             let result = cx
                 .background_spawn(async move { client.image(&login, &repo, &sha, &path) })
@@ -166,7 +166,7 @@ fn side(label: &'static str, slot: &Slot, tokens: &Tokens) -> Option<Div> {
             .text_color(tokens.muted)
             .child("Cannot show this image. It may be larger than 10 MB or stored in Git LFS.")
             .into_any_element(),
-        Slot::Ready(image, size) => ready_image(image, *size, tokens),
+        Slot::Ready(image, size) => ready_image(image.clone(), *size, tokens),
     };
     Some(
         v_flex()
@@ -177,11 +177,15 @@ fn side(label: &'static str, slot: &Slot, tokens: &Tokens) -> Option<Div> {
 }
 
 /// The loaded image and its size in kilobytes.
-fn ready_image(image: &Arc<Image>, size: usize, tokens: &Tokens) -> AnyElement {
+pub(super) fn ready_image(
+    image: impl Into<ImageSource>,
+    size: usize,
+    tokens: &Tokens,
+) -> AnyElement {
     v_flex()
         .gap_1()
         .child(
-            img(image.clone())
+            img(image)
                 .max_w(px(IMAGE_MAX_PX))
                 .max_h(px(IMAGE_MAX_PX))
                 .bg(tokens.pane)

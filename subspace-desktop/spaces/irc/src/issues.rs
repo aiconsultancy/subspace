@@ -13,6 +13,7 @@ pub(crate) mod tooltip;
 
 use std::collections::HashMap;
 
+use subspace_client_fleet::navigation::OpenCrewDiff;
 use subspace_framework::contracts::decisions::OpenDecision;
 use subspace_framework::contracts::github;
 use subspace_framework::contracts::issues::{
@@ -39,6 +40,7 @@ pub(crate) const CONTRACTS: BoardContracts = BoardContracts::new(&[
     Declaration::requests::<github::ResolvePullRequests>(),
     Declaration::requests::<github::OpenPullRequest>(),
     Declaration::requests::<OpenDecision>(),
+    Declaration::requests::<OpenCrewDiff>(),
 ]);
 
 /// One identifier's last answer and the round it was given in.

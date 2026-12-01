@@ -154,7 +154,7 @@ pub(super) fn open_board<'a>(
 }
 
 #[test]
-fn irc_declares_that_it_follows_and_asks_the_issues_contract() {
+fn irc_declares_its_cross_board_contracts() {
     let declared: Vec<(Role, String)> = Irc::contracts()
         .declarations()
         .iter()
@@ -172,6 +172,7 @@ fn irc_declares_that_it_follows_and_asks_the_issues_contract() {
             (Role::Requests, "github@1/resolve-pull-requests".to_owned()),
             (Role::Requests, "github@1/open-pull-request".to_owned()),
             (Role::Requests, "decisions@1/open".to_owned()),
+            (Role::Requests, "crew-diff@1/open-crew-diff".to_owned()),
         ]
     );
 }
