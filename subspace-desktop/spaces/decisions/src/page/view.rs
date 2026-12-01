@@ -125,7 +125,8 @@ pub(crate) fn reading(
     tokens: &Tokens,
     cx: &mut Context<Decisions>,
 ) -> Vec<AnyElement> {
-    reading_with_options(detail, tokens, cx, None)
+    let design = super::choices::design_snapshot(detail, tokens, cx);
+    reading_with_options(detail, tokens, cx, design)
 }
 
 fn reading_with_options(
@@ -277,7 +278,7 @@ fn heading(detail: &DecisionDetail, tokens: &Tokens, cx: &Context<Decisions>) ->
                         .gap_1()
                         .text_color(tokens.tone(words::status_tone(status)))
                         .child(Icon::from(words::status_icon(status)).xsmall())
-                        .child(words::status(status)),
+                        .child(super::choices::status_label(detail)),
                 )
                 .child(
                     div()

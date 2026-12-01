@@ -134,3 +134,10 @@ toolbar, the inspector, the page and the linked-issue navigation.
 `src/fixtures/accounts.rs` switches between two fictional signed-in
 accounts, so the account tests show what an account change, a sign-out and
 an answer read for the previous account each leave on screen.
+
+### Design approval decisions
+
+A design approval shows the document reference and exact revision. Choose
+**Approve design** to approve that revision, or **Request changes** to record
+feedback. The changes request keeps implementation blocked and leaves the
+notes on the decision for the recording captain.

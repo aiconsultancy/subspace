@@ -77,6 +77,30 @@ linked to the project with the newest current revisions. Each summary includes
 `lastEditedAt`, the timestamp of that revision. Adding a reference to a
 project leaves the document's edit date intact.
 
+## Frontend design approval
+
+Projects can set `requireFrontendDesignApproval` in the project update. It
+defaults to `false`. When enabled, work issues labelled `frontend`
+(case-insensitive) need design approval before moving to a started state,
+being offered to agents, or being claimed from that offer. A person can
+correct the classification by removing the label.
+
+1. Keep the issue unstarted while preparing the design. Upload the screenshots
+   to the issue and embed them as image links in its current design document.
+   If `stargate_serve` is available, you can publish an interactive preview under
+   a revision-specific name and add its URL to the issue. The preview
+   expires after seven days. The attached screenshots remain the evidence
+   for approval.
+2. Propose a design approval with `choices.designApproval` holding the
+   `issueId`, `documentId` and `documentRevision`. Give its two options
+   the IDs `approve-design` and `request-changes`. The API checks the target,
+   links the issue and displays the document reference.
+3. In Decisions a human approves the design or requests changes. Requesting
+   changes requires notes. Subspace records them on the decision and wakes
+   its recording captain through the decision outcome feed.
+4. Start implementation only after approval. A new design revision needs its
+   own approval. Record any project model reviews separately.
+
 ## External sign-in
 
 Send the provider's **access token** in `Authorization: Bearer <token>`. The API

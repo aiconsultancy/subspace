@@ -3,6 +3,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { estimatePoints } from "./estimates";
 import { requireMoveOwnership } from "./fleet-ownership";
+import { requireFrontendDesign } from "./frontend-design";
 import { Database } from "./db";
 import { type Member } from "./identity";
 import { Version } from "./initiative-contract";
@@ -149,6 +150,15 @@ function planning(
       source: view(source),
       destination: view(destination),
       firstNumber: destination.nextIssueNumber,
+      designChecks: destination.requireFrontendDesignApproval
+        ? subtree
+            .filter(
+              (row) =>
+                row.type !== "tracker" &&
+                (sourceStates.get(row.stateId)?.type === "started" || row.readyForAgents),
+            )
+            .map(({ id }) => ({ id, projectId: destination.id }))
+        : [],
     };
   });
 }
@@ -171,6 +181,7 @@ export const moveIssue = (member: Member, reference: string, input: typeof MoveR
         yield* requireMoveOwnership(tx, member, plan.source.id, plan.destination.id);
         if (input.token !== plan.token)
           return yield* Effect.fail(problem(409, "The move changed. Request a fresh preview."));
+        for (const issue of plan.designChecks) yield* requireFrontendDesign(tx, member, issue, []);
         yield* tx.insert(issueAliases).values(
           plan.issues.map((row) => ({
             organisationId: member.organisationId,

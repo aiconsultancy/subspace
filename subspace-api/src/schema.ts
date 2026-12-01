@@ -564,6 +564,9 @@ export const projects = pgTable(
     nextIssueNumber: integer("next_issue_number").default(1).notNull(),
     nextDecisionNumber: integer("next_decision_number").default(1).notNull(),
     lastCycleNumber: integer("last_cycle_number").default(0).notNull(),
+    requireFrontendDesignApproval: boolean("require_frontend_design_approval")
+      .default(false)
+      .notNull(),
     cycleSettings: jsonb("cycle_settings")
       .$type<CycleSchedule>()
       .default(defaultCycleSchedule)

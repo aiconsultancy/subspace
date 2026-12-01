@@ -4,6 +4,12 @@ import { withCrew } from "./crew";
 import { Database } from "./db";
 import { estimatePoints } from "./estimates";
 import { requireFleetOwnership } from "./fleet-ownership";
+import {
+  frontendDesignApprovalRequired,
+  hasFrontendLabel,
+  issueLabelIds,
+  requireFrontendDesign,
+} from "./frontend-design";
 import { memberKind, type Member } from "./identity";
 import {
   type CommentInput,
@@ -928,6 +934,14 @@ export const createIssue = (
           tracker: payload.type === "tracker",
           terminal: isTerminalState(state) || Boolean(relations?.duplicateOf),
         });
+        if (
+          project.requireFrontendDesignApproval &&
+          payload.type !== "tracker" &&
+          (state === "started" || ready.readyForAgents) &&
+          (yield* hasFrontendLabel(tx, member, labelIds ?? []))
+        ) {
+          return yield* Effect.fail(problem(409, frontendDesignApprovalRequired));
+        }
         yield* activePeople(tx, member, editable);
         yield* planningRefs(tx, member, project.id, editable);
         const parent = yield* linkParent(tx, member, parentId);
@@ -1002,8 +1016,16 @@ function applyTrackerChildren(
   return Effect.gen(function* () {
     if (!assigneeId && !move) return;
     const children = yield* db
-      .select({ issue: issues, stateType: states.type })
+      .select({
+        issue: issues,
+        stateType: states.type,
+        designApprovalRequired: projects.requireFrontendDesignApproval,
+      })
       .from(issues)
+      .innerJoin(
+        projects,
+        and(eq(projects.organisationId, issues.organisationId), eq(projects.id, issues.projectId)),
+      )
       .innerJoin(
         states,
         and(eq(states.organisationId, issues.organisationId), eq(states.id, issues.stateId)),
@@ -1012,8 +1034,11 @@ function applyTrackerChildren(
     const namedStates = new Map<string, string>(move ? [[tracker.projectId, move.id]] : []);
     const checkedProjects = new Set([tracker.projectId]);
 
-    for (const { issue, stateType } of children) {
+    for (const { issue, stateType, designApprovalRequired } of children) {
       const assign = assigneeId && issue.assigneeId === null ? assigneeId : undefined;
+      if (assign && issue.readyForAgents && designApprovalRequired) {
+        yield* requireFrontendDesign(db, actor, issue, []);
+      }
       let stateId: string | undefined;
 
       if (assign && !checkedProjects.has(issue.projectId)) {
@@ -1155,6 +1180,34 @@ export const editIssue = (member: Member, reference: string, payload: typeof Edi
           tracker,
           terminal: yield* terminalAfterEdit(tx, member, issue, state, relations?.duplicateOf),
         });
+        let addsFrontend = false;
+        if (project.requireFrontendDesignApproval && labelIds) {
+          const before = yield* hasFrontendLabel(
+            tx,
+            member,
+            yield* issueLabelIds(tx, member, issue.id),
+          );
+          const after = yield* hasFrontendLabel(tx, member, labelIds);
+          if (before && !after && member.agentRank)
+            return yield* Effect.fail(problem(403, "Ask a person to remove the frontend label."));
+          addsFrontend = after && !before;
+        }
+        if (project.requireFrontendDesignApproval && !tracker) {
+          const changesType = issue.type === "tracker" || addsFrontend;
+          const stateBefore =
+            (state === "started" && editable.stateId !== issue.stateId) || (changesType && !state)
+              ? yield* validateState(tx, member, issue.projectId, issue.stateId)
+              : undefined;
+          const starts =
+            state === "started" && stateBefore !== undefined && stateBefore !== "started";
+          const offers =
+            (!issue.readyForAgents && editable.readyForAgents === true) ||
+            (issue.readyForAgents && editable.assigneeId);
+          const enteringScope =
+            changesType && (ready.readyForAgents || (state ?? stateBefore) === "started");
+          if (starts || offers || enteringScope)
+            yield* requireFrontendDesign(tx, member, issue, labelIds ?? []);
+        }
         yield* activePeople(tx, member, editable);
         yield* planningRefs(tx, member, issue.projectId, editable);
         const parent = yield* linkParent(tx, member, parentId, issue.id);

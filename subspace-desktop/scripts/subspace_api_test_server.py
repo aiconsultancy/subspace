@@ -25,7 +25,7 @@ STATE_TYPES = ('triage', 'backlog', 'unstarted', 'started', 'completed', 'cancel
 TERMINAL = ('completed', 'canceled', 'duplicate')
 STATE_NAMES = ('Triage', 'Backlog', 'Todo', 'In progress', 'Done', 'Cancelled', 'Duplicate')
 DECISIONS_PATH = '/api/v1/decisions'
-DECISION_SCENARIOS = ('normal', 'missing', 'forbidden', 'unavailable', 'conflict', 'paging', 'choices', 'choices-expired')
+DECISION_SCENARIOS = ('normal', 'missing', 'forbidden', 'unavailable', 'conflict', 'paging', 'choices', 'choices-expired', 'design-approval')
 DECISION_TEXT = ('decision', 'context', 'why', 'implications', 'alternatives')
 
 
@@ -905,6 +905,9 @@ def update_decision(fixture, row, detail, payload, review, scenario):
     if review:
         status = payload.get('status')
         allowed = {'status', 'selectedOptionId', 'chatAnswerSource'} if detail.get('choices') else {'status'}
+        design = (detail.get('choices') or {}).get('designApproval')
+        if design:
+            allowed.add('revisionNotes')
         if status not in ('accepted', 'rejected') or set(changed) - allowed:
             raise Problem(400, 'Accept or reject the decision.')
         if detail.get('choices'):
@@ -915,7 +918,12 @@ def update_decision(fixture, row, detail, payload, review, scenario):
                 raise Problem(409, 'Answer this question in Decisions.', dict(currentVersion=row['version']))
             if status == 'accepted' and not any(candidate['id'] == option for candidate in choices['options']):
                 raise Problem(400, 'Choose an option on the proposal.')
-            if status == 'rejected' and option is not None:
+            if design and status == 'rejected' and option == 'request-changes':
+                notes = str(payload.get('revisionNotes') or '').strip()
+                if not notes:
+                    raise Problem(400, 'Describe the changes.')
+                design['revisionNotes'] = notes
+            elif status == 'rejected' and option is not None:
                 raise Problem(400, 'Reject the proposal without selecting an option.')
             detail.update(selectedOptionId=option, chatAnswerSource=source)
         update['status'] = status
@@ -1550,6 +1558,21 @@ class FixtureServer(ThreadingHTTPServer):
                             dict(id='all', label='Enable for all fleets', description='Make it available to every fleet this week.'),
                             dict(id='hold', label='Hold until the next release', description='Keep the current search in place for now.'),
                         ]),
+                    )
+        if decision_scenario == 'design-approval':
+            for row, detail in self.fixture.decisions.values():
+                if row['identifier'] == 'D-00003-SUB':
+                    row.update(title='Approve the uploads page design', hasChoices=True)
+                    detail.update(
+                        decision='Approve the design for the uploads page or describe what needs to change.',
+                        context='The proposed design shows upload progress and validation results.',
+                        why='People need to know which rows require a correction.',
+                        alternatives='',
+                        choices=dict(recommendedOptionId='approve-design', options=[
+                            dict(id='approve-design', label='Approve design'),
+                            dict(id='request-changes', label='Request changes'),
+                        ], designApproval=dict(issueId=uid('design-issue'), documentId=uid('design-doc'),
+                                               documentReference='SUB-DOC-3', documentRevision=2)),
                     )
         self.fixture.decision_revisions = {}
         self.fixture.decision_conflicts = set()
