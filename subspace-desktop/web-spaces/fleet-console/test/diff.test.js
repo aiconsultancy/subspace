@@ -405,6 +405,30 @@ test("diff patch: one part at a time, each a gateway page pinned to the fingerpr
   assert.equal(watcher.view.budget.used, 2 * PATCH_PAGES.p3.patch.length, "only the part on show and its drawn window are charged");
 });
 
+test("diff header: the working tree is compared with HEAD, even with a merge base", () => {
+  const watcher = { openPatch() {} };
+  const panel = createDiffPanel({ doc: fakeDoc, watcher });
+  const diff = { mode: "working", total: 0, base: { ref: "origin/main", commit: "abcdef0123" }, head: "0123456789" };
+  const view = { status: "ready", mode: "working", target: TARGET, diff, files: [], patch: () => null };
+  panel.update(view, { name: "Starbuck" });
+  assert.match(panel.root.textContent, /HEAD 0123456 → worktree/);
+  assert.doesNotMatch(panel.root.textContent, /origin\/main/);
+});
+
+test("diff panel: refresh keeps the selected file if it is in the new snapshot", () => {
+  const opened = [];
+  const panel = createDiffPanel({ doc: fakeDoc, watcher: { openPatch: (index) => opened.push(index) } });
+  const files = [file("first.txt"), file("second.txt")].map((entry, index) => ({ index, file: entry }));
+  const view = { status: "ready", mode: "branch", target: TARGET, files, patch: () => null };
+  const member = { name: "Starbuck" };
+  panel.update(view, member);
+  const target = panel.root.findAll((node) => node.attributes["data-diff-select"] === "1")[0];
+  panel.root.listeners.click({ target });
+  panel.update({ ...view, status: "loading", files: [] }, member);
+  panel.update({ ...view, files: [...files] }, member);
+  assert.deepEqual(opened, [0, 1, 1]);
+});
+
 test("diff patch: a patch with no next page is one part, with no part controls", async () => {
   const { watcher } = watch({ list: () => page([file("a.txt")]) });
   watcher.start();

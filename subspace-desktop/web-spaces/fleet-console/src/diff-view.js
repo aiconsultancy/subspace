@@ -39,6 +39,7 @@ function pager(name, at, windows, label) {
 }
 
 const projectName = (target) => target.project ?? "default project";
+const pathText = (path) => txt(path.replaceAll("\t", "⟨U+0009⟩").replaceAll("\n", "⟨U+000A⟩"));
 
 export function headerTree(view, member) {
   const messages = [];
@@ -50,9 +51,11 @@ export function headerTree(view, member) {
     const d = view.diff;
     const files = `${count(d.total)} file${d.total === 1 ? "" : "s"} changed`;
     messages.push(h("p", { class: "act-note" }, `${files} · +${count(d.additions ?? 0)} −${count(d.deletions ?? 0)}`));
-    const from = d.base ? [d.base.ref, d.base.commit?.slice(0, 7)].filter(Boolean).join(" ") : null;
-    const to = d.mode === "committed" ? d.head?.slice(0, 7) ?? "HEAD" : "worktree";
-    messages.push(h("p", { class: "act-note mono" }, txt(`${from ?? (d.mode === "working" ? "HEAD" : "no base")} → ${to}`), Number.isFinite(d.computedAt) ? ` · read ${formatClock(d.computedAt)}` : ""));
+    const head = d.head ? `HEAD ${d.head.slice(0, 7)}` : "empty tree";
+    const base = d.base ? [d.base.ref, d.base.commit?.slice(0, 7)].filter(Boolean).join(" ") : "empty tree";
+    const from = d.mode === "working" ? head : base;
+    const to = d.mode === "committed" ? head : "worktree";
+    messages.push(h("p", { class: "act-note mono" }, txt(`${from} → ${to}`), Number.isFinite(d.computedAt) ? ` · read ${formatClock(d.computedAt)}` : ""));
     if (!d.total) messages.push(h("p", { class: "act-note" }, "No changes."));
   }
   return h(
@@ -102,7 +105,7 @@ export function fileListTree(view, at, selected) {
         "button",
         { class: "diff-file", type: "button", "data-diff-select": String(entry.index), ...(entry.index === selected ? { "aria-current": "true" } : {}) },
         statusChip(entry.file),
-        h("span", { class: "diff-path" }, txt(entry.file.path), entry.file.previousPath ? h("span", { class: "act-sub" }, " ← ", txt(entry.file.previousPath)) : null),
+        h("span", { class: "diff-path" }, pathText(entry.file.path), entry.file.previousPath ? h("span", { class: "act-sub" }, " ← ", pathText(entry.file.previousPath)) : null),
         h("span", { class: "act-sub" }, fileFacts(entry.file)),
       ),
     ),
@@ -283,8 +286,8 @@ export function fileTree(view, entry, shown) {
     "div",
     { class: "act-head" },
     statusChip(file),
-    h("b", { class: "mono" }, txt(file.path)),
-    file.previousPath ? h("span", { class: "act-sub" }, "from ", txt(file.previousPath)) : null,
+    h("b", { class: "mono" }, pathText(file.path)),
+    file.previousPath ? h("span", { class: "act-sub" }, "from ", pathText(file.previousPath)) : null,
     h("span", { class: "act-sub" }, [words, fileFacts(file)].filter(Boolean).join(" · ")),
   );
   const notes = [];
@@ -314,6 +317,7 @@ export function createDiffPanel({ doc, watcher, onClose, urls = globalThis.URL }
   const keys = { header: "", list: "", detail: "" };
   let files = null;
   let selected = null;
+  let selectedPath;
   let fileWindow = 0;
   /** The section (window) of the patch part on show, and the windows of that part. */
   let section = 0;
@@ -349,6 +353,7 @@ export function createDiffPanel({ doc, watcher, onClose, urls = globalThis.URL }
   function select(index) {
     if (!last || !last.view.files[index] || index === selected) return;
     selected = index;
+    selectedPath = last.view.files[index].file.path;
     windowsOf = { data: null, start: null, windows: null };
     section = 0;
     openSelected();
@@ -420,15 +425,17 @@ export function createDiffPanel({ doc, watcher, onClose, urls = globalThis.URL }
     }
     if (view.files !== files) {
       // A new snapshot: keep the same file selected when it is still there.
-      const path = files?.[selected]?.file.path;
-      const same = path === undefined ? -1 : view.files.findIndex((entry) => entry.file.path === path);
+      const same = selectedPath === undefined ? -1 : view.files.findIndex((entry) => entry.file.path === selectedPath);
       files = view.files;
       selected = same >= 0 ? same : view.files.length ? 0 : null;
       fileWindow = selected === null ? 0 : Math.floor(selected / FILES_WINDOW);
       windowsOf = { data: null, start: null, windows: null };
       section = 0;
       keys.list = keys.detail = "";
-      if (view.status === "ready") openSelected();
+      if (view.status === "ready") {
+        selectedPath = view.files[selected]?.file.path;
+        openSelected();
+      }
     }
     const listKey = `${view.status}|${fileWindow}|${selected}`;
     if (listKey !== keys.list) {
