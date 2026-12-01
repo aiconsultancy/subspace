@@ -1,8 +1,8 @@
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, TestAppContext, WindowHandle};
+use gpui_kit::{App, AppContext as _, TestAppContext, WindowHandle};
 use subspace_core::state::State;
 use subspace_dashboard::prefs;
-use subspace_dashboard::workspace::navigator_title;
+use subspace_dashboard::workspace::{navigator_position, navigator_title};
 
 use super::Settings;
 use super::preview_tests::open_settings;
@@ -154,15 +154,29 @@ fn layout_navigation_save_and_reopen_preserves_the_draft(cx: &mut TestAppContext
         .unwrap();
 }
 
-#[gpui_kit::test]
-fn the_navigator_title_switch_is_a_draft_until_save(cx: &mut TestAppContext) {
+/// A Settings › Layout switch that is a draft until Save. Each function
+/// answers for the changed value, the one the test switches to.
+struct LayoutSwitch {
+    /// Whether the draft holds the changed value.
+    draft: fn(&Settings) -> bool,
+    /// Switches the draft to the changed value.
+    change: fn(&mut Settings),
+    /// Whether the live layout shows the changed value.
+    live: fn(&App) -> bool,
+    /// The preference Save writes, and its changed value.
+    saved: (&'static str, &'static str),
+}
+
+/// The switch starts unchanged, changes nothing live until Save, then is
+/// live, saved and still changed when Settings opens again.
+fn assert_draft_until_save(switch: LayoutSwitch, cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let settings = open_settings(root.path(), cx);
     settings
         .update(cx, |settings, _, cx| {
-            assert!(settings.board_navigation.navigator_title);
-            settings.board_navigation.navigator_title = false;
-            assert!(navigator_title::shown(cx), "a draft changes nothing");
+            assert!(!(switch.draft)(settings), "starts unchanged");
+            (switch.change)(settings);
+            assert!(!(switch.live)(cx), "a draft changes nothing");
         })
         .unwrap();
     settings
@@ -171,18 +185,42 @@ fn the_navigator_title_switch_is_a_draft_until_save(cx: &mut TestAppContext) {
         })
         .unwrap();
     cx.update(|cx| {
-        assert!(!navigator_title::shown(cx));
+        assert!((switch.live)(cx));
         assert_eq!(
-            prefs::get(cx, "layout.navigator-title").as_deref(),
-            Some("0")
+            prefs::get(cx, switch.saved.0).as_deref(),
+            Some(switch.saved.1)
         );
     });
     let reopened = open_settings(root.path(), cx);
     reopened
-        .update(cx, |settings, _, _| {
-            assert!(!settings.board_navigation.navigator_title)
-        })
+        .update(cx, |settings, _, _| assert!((switch.draft)(settings)))
         .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_navigator_title_switch_is_a_draft_until_save(cx: &mut TestAppContext) {
+    assert_draft_until_save(
+        LayoutSwitch {
+            draft: |settings| !settings.board_navigation.navigator_title,
+            change: |settings| settings.board_navigation.navigator_title = false,
+            live: |cx| !navigator_title::shown(cx),
+            saved: ("layout.navigator-title", "0"),
+        },
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn the_navigator_position_is_side_by_default_and_a_draft_until_save(cx: &mut TestAppContext) {
+    assert_draft_until_save(
+        LayoutSwitch {
+            draft: |settings| settings.board_navigation.navigator_top,
+            change: |settings| settings.board_navigation.navigator_top = true,
+            live: navigator_position::top,
+            saved: ("layout.navigator-position", "top"),
+        },
+        cx,
+    );
 }
 
 #[gpui_kit::test]

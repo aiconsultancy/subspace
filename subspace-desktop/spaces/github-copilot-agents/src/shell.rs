@@ -11,7 +11,7 @@ use subspace_framework::dashboard::action::{Intent, action_button, icon_button};
 use subspace_framework::dashboard::list;
 use subspace_framework::dashboard::tabs::{self, TabSpec};
 use subspace_framework::dashboard::workspace::{
-    NavRow, Navigator, Pane, SpaceDock, SpaceDocks, Toolbar, nav_section, pane_head,
+    NavRow, Navigator, Pane, SpaceDock, SpaceDocks, Toolbar, pane_head,
 };
 use subspace_framework::dashboard::{Dashboard as _, prefs, truncated};
 use subspace_framework::lucide::IconName;
@@ -41,14 +41,19 @@ impl CopilotAgents {
         let queue = self.queue.showing;
         let views = navigator::views(&self.all_rows, &self.filters);
         let repositories = navigator::repositories(&self.all_rows, &self.filters);
-        let heading = (!repositories.is_empty()).then(|| nav_section("Repositories", cx));
+        let has_repositories = !repositories.is_empty();
         let account = truncated::text(ACCOUNT_ID, self.account().footer()).flex_1();
-        Navigator::new(Self::TITLE)
-            .child(nav_section("Views", cx))
-            .children(views.into_iter().map(|view| view_row(view, queue, cx)))
-            .child(self.queue_nav_row(cx))
-            .children(heading)
-            .children(
+        let navigator = Navigator::new(Self::TITLE)
+            .section("Views")
+            .rows(views.into_iter().map(|view| view_row(view, queue, cx)))
+            .row(self.queue_nav_row(cx));
+        let navigator = if has_repositories {
+            navigator.section("Repositories")
+        } else {
+            navigator
+        };
+        navigator
+            .rows(
                 repositories
                     .into_iter()
                     .map(|repo| repo_row(repo, queue, cx)),

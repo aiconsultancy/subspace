@@ -46,7 +46,9 @@ pub(super) fn render(
                     super::section_heading("Activity", IconName::MessagesSquare, tokens)
                         .id("issue-timeline-title")
                         .test_support()
-                        .when(super::stacked(issues, tokens), |heading| heading.w_full()),
+                        .when(super::stacked(issues, tokens, cx), |heading| {
+                            heading.w_full()
+                        }),
                 )
                 .child(activity_tabs::render(issues, issue, tokens, cx)),
         )

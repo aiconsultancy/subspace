@@ -21,6 +21,9 @@ mod interaction_tests;
 mod layout_tests;
 mod navigator;
 mod navigator_header;
+pub mod navigator_position;
+#[cfg(test)]
+mod navigator_position_tests;
 pub mod navigator_title;
 #[cfg(test)]
 mod navigator_title_tests;
@@ -33,7 +36,7 @@ mod strip_tests;
 #[cfg(test)]
 mod tests;
 
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     RenderOnce, Styled as _, TestSupportExt as _, Window, div, px, relative,
@@ -108,6 +111,7 @@ pub(crate) const HAIRLINE_PX: f32 = 1.;
 pub struct Workspace {
     id: ElementId,
     navigator: Option<AnyElement>,
+    navigator_side: bool,
     pane: Option<AnyElement>,
     inspector: Option<AnyElement>,
     detail: Option<AnyElement>,
@@ -119,6 +123,7 @@ impl Workspace {
         Self {
             id: id.into(),
             navigator: None,
+            navigator_side: false,
             pane: None,
             inspector: None,
             detail: None,
@@ -128,6 +133,15 @@ impl Workspace {
     /// The leading dock, usually a [`Navigator`]. Leave it out to hide it.
     pub fn navigator(mut self, navigator: impl IntoElement) -> Self {
         self.navigator = Some(navigator.into_any_element());
+        self
+    }
+
+    /// Keeps this navigator in the leading dock when Settings › Layout puts
+    /// other navigators in the top strip. Use for a navigator whose body is
+    /// a custom, vertically scrolling list rather than destination rows.
+    // qual:api - consumed by application Spaces outside this workspace.
+    pub fn side_navigator(mut self) -> Self {
+        self.navigator_side = true;
         self
     }
 
@@ -159,13 +173,21 @@ impl RenderOnce for Workspace {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = Tokens::current(cx);
         let viewport = f32::from(window.viewport_size().width);
-        let navigator = self
-            .navigator
-            .map(|dock| resize::navigator_slot(dock, &tokens, viewport).test_support());
         let inspector = self
             .inspector
             .map(|dock| resize::inspector_slot(dock, &tokens, viewport).test_support());
-        h_flex()
+        // Settings › Layout can put the navigator in a strip above the panes.
+        let top = navigator_position::top(cx) && !self.navigator_side;
+        let (side, strip) = if top {
+            (None, self.navigator)
+        } else {
+            (
+                self.navigator
+                    .map(|dock| resize::navigator_slot(dock, &tokens, viewport).test_support()),
+                None,
+            )
+        };
+        let panes = h_flex()
             .id(self.id)
             .test_support()
             .size_full()
@@ -173,7 +195,7 @@ impl RenderOnce for Workspace {
             .min_h_0()
             .items_stretch()
             .bg(tokens.bg)
-            .children(navigator)
+            .children(side)
             .child(
                 div()
                     .id("workspace-pane")
@@ -193,6 +215,25 @@ impl RenderOnce for Workspace {
                 // The detail panel holds itself to this slot's width, so it
                 // yields like a dock.
                 div().flex_shrink_1().min_w_0().h_full().child(panel)
-            }))
+            }));
+        column(strip, panes)
     }
+}
+
+/// The navigator strip, when the navigator is at the top, above the panes.
+fn column(strip: Option<AnyElement>, panes: impl IntoElement) -> impl IntoElement {
+    v_flex()
+        .id("workspace-column")
+        .size_full()
+        .min_w_0()
+        .min_h_0()
+        .children(strip.map(|strip| {
+            div()
+                .id("workspace-navigator-strip")
+                .test_support()
+                .w_full()
+                .flex_shrink_0()
+                .child(strip)
+        }))
+        .child(div().flex_1().min_h_0().w_full().child(panes))
 }

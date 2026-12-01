@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use super::navigator_title::{install_default, set_shown, shown};
-use super::{Navigator, Pane, Workspace, nav_section, strip_height};
+use super::{Navigator, Pane, Workspace, strip_height};
 use crate::tabs::{TabSpec, pane_tab_bar, tab};
 use subspace_lucide::IconName;
 
@@ -20,12 +20,12 @@ struct Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let tabs = pane_tab_bar("title-tabs")
             .selected_index(0)
             .child(tab(TabSpec::new("Runs", IconName::ListChecks)));
         let navigator = Navigator::new("Runs")
-            .child(nav_section("Views", cx))
+            .section("Views")
             .when(self.badge, |navigator| navigator.badge("Beta"))
             .when(self.action, |navigator| {
                 navigator.action(

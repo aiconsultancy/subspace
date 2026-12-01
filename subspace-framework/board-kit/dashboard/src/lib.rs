@@ -433,6 +433,7 @@ pub use palette::{
 
 pub use subspace_search as full_text;
 pub mod log_view;
+pub mod lozenge;
 pub mod segmented;
 
 /// The shared persistent search service, without owning a board's data model.

@@ -1,4 +1,7 @@
-use super::{Dock, Docks, Room, fit, offered, pane_width, saved_value, shown, toggled};
+use super::{
+    Dock, Docks, Room, effective_navigator_width, fit, offered, pane_width, saved_value, shown,
+    toggled,
+};
 
 const BOTH: Docks = Docks {
     navigator: true,
@@ -74,6 +77,12 @@ fn the_pane_takes_what_the_shown_docks_leave() {
     assert_eq!(pane_width(NAVIGATOR_ONLY, room(1440.)), 1200.);
     assert_eq!(pane_width(NEITHER, room(700.)), 700.);
     assert_eq!(pane_width(BOTH, room(0.)), 0., "never below nothing");
+}
+
+#[test]
+fn top_navigators_do_not_take_room_from_the_pane() {
+    assert_eq!(effective_navigator_width(true, 1440., 240.), 0.);
+    assert_eq!(effective_navigator_width(false, 1440., 240.), 240.);
 }
 
 #[test]

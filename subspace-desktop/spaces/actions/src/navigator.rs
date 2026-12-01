@@ -104,17 +104,15 @@ pub(crate) fn group_rows(groups: &[Group], selected: Option<&SharedString>) -> V
 
 pub(crate) fn render(this: &Actions, cx: &Context<Actions>) -> workspace::Navigator {
     let navigator = workspace::Navigator::new(Actions::TITLE)
-        .child(workspace::nav_section("Views", cx))
-        .children(View::ALL.map(|view| view_row(this, view, cx)));
+        .section("Views")
+        .rows(View::ALL.map(|view| view_row(this, view, cx)));
     let groups = this.list.groups();
     let navigator = match groups_title(this.view, this.filters.by_status) {
-        Some(title) if !groups.is_empty() => {
-            navigator.child(workspace::nav_section(title, cx)).children(
-                group_rows(groups, this.list.selected())
-                    .into_iter()
-                    .map(|row| group_row(row, cx)),
-            )
-        }
+        Some(title) if !groups.is_empty() => navigator.section(title).rows(
+            group_rows(groups, this.list.selected())
+                .into_iter()
+                .map(|row| group_row(row, cx)),
+        ),
         _ => navigator,
     };
     navigator.footer(account_line(this))

@@ -44,6 +44,11 @@ fn local_network_actions_live_in_the_pane_toolbar(cx: &mut TestAppContext) {
             window.find("irc-navigator-join").visible(),
             "the navigator's header repeats Join"
         );
+        assert_eq!(
+            window.find("irc-navigator-join").label(),
+            Some("Join a channel"),
+            "the accessible name stays independent of availability"
+        );
         window.click("irc-more", cx);
     });
     crate::tests::remove::settle(cx);

@@ -59,8 +59,8 @@ fn navigator(this: &TsxSpaces, cx: &mut Context<TsxSpaces>) -> workspace::Naviga
     });
     workspace::Navigator::new(TsxSpaces::TITLE)
         .badge("Experimental")
-        .child(workspace::nav_section("Packages", cx))
-        .children(rows)
+        .section("Packages")
+        .rows(rows)
 }
 
 fn package_name(package: &Installed) -> String {

@@ -1,8 +1,8 @@
 //! The navigator and its rows, shared by the list and the issue page.
 
-use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _};
-use subspace_framework::dashboard::action::{Intent, icon_button};
-use subspace_framework::dashboard::workspace::{self, NavRow, Navigator};
+use gpui_kit::{ClickEvent, Context};
+use subspace_framework::dashboard::overflow_toolbar::OverflowUnit;
+use subspace_framework::dashboard::workspace::{NavRow, Navigator};
 use subspace_framework::lucide::IconName;
 
 use crate::model::ProjectScope;
@@ -18,18 +18,35 @@ pub(crate) fn navigator(issues: &Issues, cx: &mut Context<Issues>) -> Navigator 
         navigator = navigator.action(organisation);
     }
     if issues.can_create_issue() {
-        navigator = navigator.action(new_issue(cx));
+        navigator = navigator.overflow_action(new_issue(cx));
+    }
+    navigator = navigator.section("Views").rows(view_rows(issues, cx));
+    let projects = project_rows(issues, cx);
+    if !projects.is_empty() {
+        let title = if pickers::teams() {
+            "Teams"
+        } else {
+            "Projects"
+        };
+        navigator = navigator.section(title).rows(projects);
+    }
+    let initiatives = initiative_rows(issues, cx);
+    if !initiatives.is_empty() {
+        navigator = navigator.section("Initiatives").rows(initiatives);
     }
     navigator
-        .child(workspace::nav_section("Views", cx))
-        .children(view_rows(issues, cx))
-        .children(project_rows(issues, cx))
-        .children(initiative_rows(issues, cx))
 }
 
-fn new_issue(cx: &Context<Issues>) -> impl IntoElement {
-    icon_button("issues-nav-new", Intent::Quiet, IconName::Plus, "New issue")
-        .on_click(cx.listener(|this, _, window, cx| this.open_issue_editor(false, window, cx)))
+fn new_issue(cx: &Context<Issues>) -> OverflowUnit {
+    let on_click = cx.listener(|this, _, window, cx| this.open_issue_editor(false, window, cx));
+    OverflowUnit::icon_button(
+        "issues-nav-new",
+        IconName::Plus,
+        "New issue",
+        move |window, cx| {
+            on_click(&ClickEvent::default(), window, cx);
+        },
+    )
 }
 
 /// My issues, Active, Backlog, All issues and Activity, the current one
@@ -55,23 +72,12 @@ fn view_rows(issues: &Issues, cx: &Context<Issues>) -> Vec<NavRow> {
 }
 
 /// The projects the project picker offers, under Projects (Teams in NETT).
-fn project_rows(issues: &Issues, cx: &Context<Issues>) -> Vec<AnyElement> {
+fn project_rows(issues: &Issues, cx: &Context<Issues>) -> Vec<NavRow> {
     let entries = navigator::projects(pickers::scoped_options(issues), &issues.project);
-    if entries.is_empty() {
-        return Vec::new();
-    }
-    let title = if pickers::teams() {
-        "Teams"
-    } else {
-        "Projects"
-    };
-    let mut rows = vec![workspace::nav_section(title, cx).into_any_element()];
-    rows.extend(
-        entries
-            .into_iter()
-            .map(|entry| project_row(entry, cx).into_any_element()),
-    );
-    rows
+    entries
+        .into_iter()
+        .map(|entry| project_row(entry, cx))
+        .collect()
 }
 
 fn project_row(entry: Entry, cx: &Context<Issues>) -> NavRow {
@@ -90,19 +96,13 @@ fn project_row(entry: Entry, cx: &Context<Issues>) -> NavRow {
 }
 
 /// The initiative picker's choices, once there is one to make.
-fn initiative_rows(issues: &Issues, cx: &Context<Issues>) -> Vec<AnyElement> {
+fn initiative_rows(issues: &Issues, cx: &Context<Issues>) -> Vec<NavRow> {
     let options = issues.initiatives.read(cx).menu().options;
     let entries = navigator::initiatives(&options);
-    if entries.is_empty() {
-        return Vec::new();
-    }
-    let mut rows = vec![workspace::nav_section("Initiatives", cx).into_any_element()];
-    rows.extend(
-        entries
-            .into_iter()
-            .map(|entry| initiative_row(entry, cx).into_any_element()),
-    );
-    rows
+    entries
+        .into_iter()
+        .map(|entry| initiative_row(entry, cx))
+        .collect()
 }
 
 fn initiative_row(entry: Entry, cx: &Context<Issues>) -> NavRow {

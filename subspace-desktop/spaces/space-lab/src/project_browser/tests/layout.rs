@@ -140,6 +140,27 @@ fn a_hidden_navigator_leaves_its_choices_in_a_toolbar_menu(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn populated_projects_keep_their_navigator_group(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let loaded = super::project(root.path());
+    cx.update(gpui_kit::init);
+    let path = root.path().to_owned();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let mut browser = ProjectBrowser::new(path, window, cx);
+        browser.projects = vec![loaded];
+        browser
+    });
+    cx.update(|window, _| {
+        let views = window.find("nav-section:Views");
+        let projects = window.find("nav-section:Projects");
+        assert_eq!(views.label(), Some("Views"));
+        assert_eq!(projects.label(), Some("Projects"));
+        assert!(projects.bounds().top() > views.bounds().top());
+        assert!(window.find("open-project-example").visible());
+    });
+}
+
+#[gpui_kit::test]
 fn the_browser_asks_its_owner_to_change_the_shell(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (browser, cx) = mount_empty(root.path(), cx);

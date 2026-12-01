@@ -167,14 +167,26 @@ fn offered(chosen: Docks, inspector: bool) -> Docks {
     }
 }
 
+fn effective_navigator_width(top: bool, width: f32, navigator: f32) -> f32 {
+    if top {
+        NO_WIDTH
+    } else {
+        workspace::navigator_width(navigator, width)
+    }
+}
+
 // qual:allow(coupling, oi) reason: "The dock choices read the board's last window width, what it shows and its open side panel; the fitting rule itself is pure and tested apart."
 impl Issues {
     /// The room at the last render. An open attachment or decision panel
     /// takes its width first.
-    fn dock_room(&self, tokens: &Tokens) -> Room {
+    fn dock_room(&self, tokens: &Tokens, cx: &App) -> Room {
         Room {
             width: self.width - crate::view::issue::panel::side_width(self, tokens),
-            navigator: workspace::navigator_width(f32::from(tokens.navigator_width), self.width),
+            navigator: effective_navigator_width(
+                workspace::navigator_position::top(cx),
+                self.width,
+                f32::from(tokens.navigator_width),
+            ),
             inspector: workspace::inspector_width(f32::from(tokens.inspector_width), self.width),
         }
     }
@@ -194,17 +206,17 @@ impl Issues {
     }
 
     /// The docks that show now.
-    pub(crate) fn shown_docks(&self, tokens: &Tokens) -> Docks {
+    pub(crate) fn shown_docks(&self, tokens: &Tokens, cx: &App) -> Docks {
         fit(
             offered(self.docks, self.has_inspector()),
-            self.dock_room(tokens),
+            self.dock_room(tokens, cx),
         )
     }
 
     /// The docks the status bar's switches show: the navigator always, the
     /// inspector only where there is one, each as it shows now.
     pub(crate) fn space_docks(&self, cx: &App) -> SpaceDocks {
-        let shown = self.shown_docks(&Tokens::current(cx));
+        let shown = self.shown_docks(&Tokens::current(cx), cx);
         SpaceDocks {
             navigator: Some(shown.navigator),
             inspector: self.has_inspector().then_some(shown.inspector),
@@ -213,13 +225,13 @@ impl Issues {
 
     /// The pane's width beside the docks that show, less an open attachment
     /// or decision panel. It decides the list's lanes and the page's layout.
-    pub(crate) fn pane_width(&self, tokens: &Tokens) -> f32 {
-        pane_width(self.shown_docks(tokens), self.dock_room(tokens))
+    pub(crate) fn pane_width(&self, tokens: &Tokens, cx: &App) -> f32 {
+        pane_width(self.shown_docks(tokens, cx), self.dock_room(tokens, cx))
     }
 
     /// A dock's switch, or the inspector's Close.
     pub(crate) fn toggle_dock(&mut self, dock: Dock, cx: &mut Context<Self>) {
-        let shown = self.shown_docks(&Tokens::current(cx));
+        let shown = self.shown_docks(&Tokens::current(cx), cx);
         let Some(docks) = toggled(self.docks, shown, dock) else {
             cx.emit(DashboardEvent::Toast(Toast::info(dock.held_back())));
             return;

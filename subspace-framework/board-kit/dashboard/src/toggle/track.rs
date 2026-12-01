@@ -86,11 +86,17 @@ fn write(theme: &mut Theme, colors: SwitchColors) {
 /// `color` when it passes on every background; otherwise the first passing
 /// step towards `target`, black or white; otherwise the best step.
 fn legible(color: Hsla, target: Hsla, backgrounds: &[Rgba]) -> Hsla {
+    legible_at(color, target, backgrounds, SWITCH_CONTRAST)
+}
+
+/// `color` when it keeps `ratio` on every background; otherwise the first
+/// step towards `target`, black or white that does; otherwise the best step.
+pub(crate) fn legible_at(color: Hsla, target: Hsla, backgrounds: &[Rgba], ratio: f64) -> Hsla {
     let candidates = candidates(color, target);
     candidates
         .iter()
         .copied()
-        .find(|candidate| worst(*candidate, backgrounds) >= SWITCH_CONTRAST)
+        .find(|candidate| worst(*candidate, backgrounds) >= ratio)
         .unwrap_or_else(|| best(&candidates, backgrounds))
 }
 
@@ -106,7 +112,7 @@ fn candidates(color: Hsla, target: Hsla) -> Vec<Hsla> {
 }
 
 /// The lowest contrast of `color` against any background.
-fn worst(color: Hsla, backgrounds: &[Rgba]) -> f64 {
+pub(crate) fn worst(color: Hsla, backgrounds: &[Rgba]) -> f64 {
     backgrounds
         .iter()
         .map(|background| ratio_over(color.into(), *background))

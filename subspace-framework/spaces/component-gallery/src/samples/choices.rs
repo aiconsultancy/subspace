@@ -1,6 +1,7 @@
-//! Choices: segmented controls, tabs, switches in rows and the numeric slider.
+//! Choices: segmented controls, lozenge radio buttons, tabs, switches in rows and the numeric slider.
 
 pub(crate) mod dock;
+pub(crate) mod lozenges;
 mod resource_tabs;
 mod switches;
 
@@ -27,6 +28,13 @@ pub(crate) const ITEMS: &[Item] = &[
         source: "board-kit/dashboard/src/segmented.rs",
         used_in: "Exclusive choices in Actions dialogs, Space Lab and GitHub diff.",
         samples: segmented_controls,
+        kit: None,
+    },
+    Item {
+        name: "lozenge::LozengeGroup",
+        source: "board-kit/dashboard/src/lozenge.rs",
+        used_in: "Settings › Layout's navigator position; a navigator at the top draws its rows the same way.",
+        samples: lozenges::lozenge_groups,
         kit: None,
     },
     Item {
