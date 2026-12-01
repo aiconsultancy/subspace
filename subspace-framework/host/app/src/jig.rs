@@ -70,8 +70,9 @@ impl Jig {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let selected = theme::selected_theme(cx);
         let base = choice(theme::theme_names(cx), &selected, window, cx);
-        let fonts = std::array::from_fn(|_| choice(theme::font_choices(cx), AUTOMATIC, window, cx));
-        let group_font = choice(theme::font_choices(cx), AUTOMATIC, window, cx);
+        let families = theme::font_choices(cx);
+        let fonts = std::array::from_fn(|_| choice(families.clone(), AUTOMATIC, window, cx));
+        let group_font = choice(families, AUTOMATIC, window, cx);
         let group_size = cx.new(|_| {
             SliderState::new()
                 .min(subspace_dashboard::typography::GROUP_HEADING_SIZE_MIN)

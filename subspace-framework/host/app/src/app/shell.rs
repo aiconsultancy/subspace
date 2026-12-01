@@ -99,9 +99,10 @@ impl SubspaceApp {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let jig = self
-            .jig_open
-            .get()
-            .then(|| self.jig.clone().into_any_element());
+            .jig
+            .as_ref()
+            .filter(|_| self.jig_open.get())
+            .map(|jig| jig.clone().into_any_element());
         let palette = self.render_palette(tokens, window, cx);
         let shortcuts = self
             .shortcuts_anchor

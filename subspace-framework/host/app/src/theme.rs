@@ -192,11 +192,12 @@ pub(crate) fn apply_document(
 ) -> Result<Vec<String>, String> {
     let config = std::rc::Rc::new(document.config()?);
     let metadata = document.metadata()?;
-    let mut resolved = resolve_roles(&config, &metadata.fonts, choices, cx);
+    let installed = font_names(cx);
+    let mut resolved = resolve_roles(&config, &metadata.fonts, choices, &installed, cx);
     let group_font = fonts::resolve_group_heading(
         &metadata.group_heading.font,
         &resolved.heading,
-        &font_names(cx),
+        &installed,
         &mut resolved.warnings,
     );
     let tones = metadata
@@ -301,6 +302,7 @@ fn resolve_roles(
     config: &gpui_kit::component::ThemeConfig,
     defaults: &FontChoices,
     choices: &FontChoices,
+    installed: &[String],
     cx: &App,
 ) -> fonts::ResolvedFonts {
     let defaults = config_fonts(config, defaults);
@@ -309,7 +311,7 @@ fn resolve_roles(
         &requested.heading,
         &requested.body,
         &requested.mono,
-        &font_names(cx),
+        installed,
         &crate::bundled_fonts::bundled_only(cx),
     )
 }
@@ -324,6 +326,7 @@ pub(crate) fn font_warnings(
         &document.config()?,
         &document.metadata()?.fonts,
         choices,
+        &font_names(cx),
         cx,
     )
     .warnings)
