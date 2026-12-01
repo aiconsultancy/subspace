@@ -11,6 +11,7 @@
 //! validate bytecode, and a signature says who published a package, not
 //! that its bytecode is safe to load, so package bytecode is never read.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -102,6 +103,13 @@ pub(super) fn verify(
     let package = trust(paths, roots)?
         .verify(bytes, SOURCE_ONLY)
         .map_err(|error| error.to_string())?;
+    // Drafts own the `draft.` app IDs, with their storage and grants.
+    if is_reserved_draft_id(&package.app.id) {
+        return Err(format!(
+            "{} uses an app ID reserved for unsigned drafts.",
+            package.app.id
+        ));
+    }
     let bundle = source_bundle(&package)?;
     let assets = unpack(paths, &package)?;
     let install = installs
@@ -128,6 +136,13 @@ pub(super) fn verify(
         assets,
         receipt: package.receipt(),
     })
+}
+
+/// Reserves the draft namespace on case-insensitive filesystems as well.
+fn is_reserved_draft_id(id: &str) -> bool {
+    let prefix = crate::drafts::APP_ID_PREFIX;
+    id.get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
 /// The package's bundle from its JS source, whatever bytecode it carries.
@@ -157,21 +172,19 @@ fn unpack(paths: &Paths, package: &VerifiedPackage) -> Result<PathBuf, String> {
     Ok(assets)
 }
 
-/// Writes `bytes` to a staged file beside `target`, then renames it over.
+/// Writes `bytes` to an exclusively created file beside `target`, then
+/// atomically replaces the destination.
 pub(crate) fn replace(target: &Path, bytes: &[u8]) -> Result<(), String> {
     let folder = target.parent().ok_or("no folder")?;
-    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-    let staged = folder.join(format!(
-        ".{}.staged",
-        target
-            .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
-    ));
-    let written = std::fs::write(&staged, bytes).and_then(|()| std::fs::rename(&staged, target));
-    written.map_err(|error| {
-        let _ = std::fs::remove_file(&staged);
-        format!("{} was not saved: {error}", target.display())
-    })
+    let save = || {
+        std::fs::create_dir_all(folder)?;
+        let mut staged = tempfile::NamedTempFile::new_in(folder)?;
+        staged.write_all(bytes)?;
+        staged.as_file().sync_all()?;
+        staged.persist(target).map_err(|error| error.error)?;
+        Ok::<(), std::io::Error>(())
+    };
+    save().map_err(|error| format!("{} was not saved: {error}", target.display()))
 }
 
 pub(super) fn trust(paths: &Paths, roots: &[String]) -> Result<TrustStore, String> {
@@ -192,6 +205,7 @@ mod paths;
 pub(crate) use paths::Paths;
 #[path = "store/installs.rs"]
 mod installs;
+pub(crate) use installs::new_install as new_install_id;
 #[path = "store/removal.rs"]
 mod removal;
 pub(crate) use removal::{removal, remove};

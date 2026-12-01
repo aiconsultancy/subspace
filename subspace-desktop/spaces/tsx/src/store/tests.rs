@@ -18,6 +18,21 @@ pub(super) fn file(folder: &Path, name: &str, bytes: &[u8]) -> std::path::PathBu
     path
 }
 
+#[cfg(unix)]
+#[test]
+fn replacement_does_not_write_through_a_destination_link() {
+    let folder = tempfile::tempdir().unwrap();
+    let existing = file(folder.path(), "existing", b"unchanged");
+    let destination = folder.path().join("state");
+    std::os::unix::fs::symlink(&existing, &destination).unwrap();
+
+    super::replace(&destination, b"updated").unwrap();
+
+    assert_eq!(std::fs::read(&existing).unwrap(), b"unchanged");
+    assert_eq!(std::fs::read(&destination).unwrap(), b"updated");
+    assert!(!destination.is_symlink());
+}
+
 /// A file holding build `build` of `dev.example.app`, signed by `signer`.
 pub(super) fn signed(
     folder: &Path,
@@ -51,6 +66,11 @@ fn files_live_beside_the_config_file() {
     assert_eq!(
         paths.data("dev.app", "key"),
         Path::new("/config/subspace/tsx/data/dev.app/key")
+    );
+    assert!(
+        paths
+            .draft_data("draft.panel", "unsigned", "fixture-install")
+            .starts_with("/config/subspace/tsx/draft-data/draft.panel/unsigned")
     );
 }
 
@@ -160,31 +180,34 @@ fn concurrent_accepts_keep_every_build() {
 }
 
 #[test]
-fn a_failed_replacement_keeps_the_installed_build() {
+fn a_damaged_update_keeps_the_installed_build() {
     let (folder, paths) = store();
     let signer = signer();
     let roots = [signer.root.clone()];
     let first = signed(folder.path(), "1.nshpkg", &signer, 1);
     install(&paths, &roots, &first).unwrap();
     let before = std::fs::read(paths.package_file("dev.example.app")).unwrap();
-    // A damaged update is refused before anything is written.
     let mut damaged = package(&signer, "dev.example.app", 2, false);
     let last = damaged.len() - 1;
     damaged[last] ^= 0xff;
     let update = file(folder.path(), "2.nshpkg", &damaged);
     assert!(install(&paths, &roots, &update).is_err());
-    // A replacement that cannot be written leaves the old file whole.
-    let good = signed(folder.path(), "3.nshpkg", &signer, 2);
-    let staged = paths
-        .root
-        .join("packages")
-        .join(".dev.example.app.nshpkg.staged");
-    std::fs::create_dir_all(&staged).unwrap();
-    assert!(install(&paths, &roots, &good).is_err());
     assert_eq!(
         std::fs::read(paths.package_file("dev.example.app")).unwrap(),
         before
     );
+}
+
+#[test]
+fn failed_replacement_preserves_a_destination_directory() {
+    let folder = tempfile::tempdir().unwrap();
+    let destination = folder.path().join("state");
+    std::fs::create_dir(&destination).unwrap();
+    let existing = file(&destination, "existing", b"unchanged");
+
+    assert!(super::replace(&destination, b"updated").is_err());
+    assert_eq!(std::fs::read(existing).unwrap(), b"unchanged");
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
 }
 
 /// A store with build 1 of `dev.example.app` installed.

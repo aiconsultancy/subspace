@@ -46,6 +46,13 @@ impl TsxSpaces {
         match outcome {
             Ok(verified) => {
                 self.notice = None;
+                if self
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.read_only())
+                {
+                    self.source = None;
+                }
                 self.selected = self
                     .paths()
                     .map(|paths| paths.package_file(&verified.identity.app_id));

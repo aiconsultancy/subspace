@@ -190,6 +190,9 @@ shared quick-start fragments live in `subspace/includes/`.
 
 - [Selectable find results and link menus](changes/gpui-text-patch/README.md):
   before-and-after evidence from the Component gallery fixture.
+- [TSX shared build ownership and conflict recovery](changes/tsx-shared-build-lock-and-conflict-reload/README.md):
+  serialized app and agent builds, atomic draft creation and confirmed editor
+  reload after revision conflicts.
 - [Fleet API client and shared fleet tokens](changes/fleet-api-client/README.md):
   native reads and the event stream of each initiative's fleet, one token
   per fleet in Settings › Fleets, and the built-in Fleet Console's share.

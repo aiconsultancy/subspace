@@ -1,5 +1,5 @@
 //! The Space's saved choices, in its own config section: the trusted
-//! signing roots under `settings`, and the capability
+//! signing roots and developer mode under `settings`, and the capability
 //! grants under `permissions`. Settings edits them; the Space only reads.
 
 use std::path::Path;
@@ -10,11 +10,14 @@ use serde_json::{Map, Value};
 pub(crate) const SECTION: &str = "tsxSpaces";
 /// The trusted root public keys, base64, separated by commas or spaces.
 pub(crate) const TRUSTED_ROOTS: &str = "trustedRoots";
+/// Whether unsigned drafts load, run and have agent tools. Off by default.
+pub(crate) const DEVELOPER_MODE: &str = "developerMode";
 
 /// What Settings saved for TSX Spaces.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Saved {
     pub(crate) roots: Vec<String>,
+    pub(crate) developer_mode: bool,
     pub(crate) permissions: Map<String, Value>,
 }
 
@@ -41,6 +44,7 @@ pub(crate) fn parse(root: &Value) -> Saved {
     let settings = &section["settings"];
     Saved {
         roots: split_roots(settings[TRUSTED_ROOTS].as_str().unwrap_or_default()),
+        developer_mode: settings[DEVELOPER_MODE].as_bool() == Some(true),
         permissions: section["permissions"]
             .as_object()
             .cloned()
@@ -71,6 +75,7 @@ mod tests {
     fn nothing_saved_trusts_no_root() {
         let saved = parse(&json!({}));
         assert!(saved.roots.is_empty());
+        assert!(!saved.developer_mode, "developer mode is off by default");
         assert!(!saved.allows("anything"));
     }
 
@@ -84,6 +89,14 @@ mod tests {
         assert!(saved.allows("on"));
         assert!(!saved.allows("off"));
         assert!(!saved.allows("text"));
+    }
+
+    #[test]
+    fn developer_mode_is_on_only_when_saved_as_true() {
+        let on = parse(&json!({"tsxSpaces": {"settings": {"developerMode": true}}}));
+        assert!(on.developer_mode);
+        let text = parse(&json!({"tsxSpaces": {"settings": {"developerMode": "true"}}}));
+        assert!(!text.developer_mode);
     }
 
     #[test]

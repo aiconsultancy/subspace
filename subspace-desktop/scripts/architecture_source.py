@@ -361,9 +361,22 @@ def source_allowed(directory: Path, owner: Path, group: Callable, allowed: Calla
     return allowed(directory, owner)
 
 
+# Packages that may include data files from a repository folder outside them.
+# The TSX Space starts a developer-mode draft from the system monitor package,
+# so its template and its tool examples cannot drift from that package.
+SHARED_DATA_EXEMPTIONS = {
+    "spaces/tsx": "tsx-spaces/system-monitor",
+}
+
+
 def shared_source(root: Path, directory: Path, file: Path, target: Path, module: bool) -> bool:
-    """Allow shared Markdown data."""
-    return not module and target.is_relative_to(root / "docs") and target.suffix == ".md"
+    """Allow shared Markdown data, and the data folders that SHARED_DATA_EXEMPTIONS names."""
+    if module:
+        return False
+    if target.is_relative_to(root / "docs") and target.suffix == ".md":
+        return True
+    folder = SHARED_DATA_EXEMPTIONS.get(directory.relative_to(root).as_posix())
+    return folder is not None and target.is_relative_to(root / folder)
 
 
 def violations(root: Path, packages: dict[Path, dict], group: Callable,

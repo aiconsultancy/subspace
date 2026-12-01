@@ -22,7 +22,7 @@ KINDS = (None, "build", "dev")
 class Fixture(unittest.TestCase):
     """A temporary desktop folder beside a temporary Framework folder."""
 
-    PACKAGES = ("spaces/actions", "spaces/actions/crates/support", "spaces/irc",
+    PACKAGES = ("spaces/actions", "spaces/actions/crates/support", "spaces/irc", "spaces/tsx",
                 "spaces/irc/crates/support", "products/subspace", "clients/nett",
                 "clients/irc", "terminal/panel", "terminal/runtime")
 
@@ -394,6 +394,18 @@ include_str!("../../../shared.rs");
         self.assertEqual(len(self.failures()), 1)
         self.include("spaces/irc/src/lib.rs", "docs/shared.md", "path")
         self.assertEqual(len(self.failures()), 1, "a module path is source, not shared data")
+
+    def test_only_the_named_package_includes_its_shared_data_folder(self) -> None:
+        self.include("spaces/tsx/src/template.rs", "tsx-spaces/system-monitor/App.tsx")
+        self.assertEqual(self.failures(), [])
+        self.include("spaces/tsx/src/view.rs", "tsx-spaces/system-monitor/src/view.rs", "path")
+        self.assertEqual(len(self.failures()), 1, "a module path is source, not shared data")
+        (self.root / "spaces/tsx/src/view.rs").unlink()
+        self.include("spaces/tsx/src/other.rs", "tsx-spaces/other/App.tsx")
+        self.assertEqual(len(self.failures()), 1)
+        (self.root / "spaces/tsx/src/other.rs").unlink()
+        self.include("spaces/irc/src/lib.rs", "tsx-spaces/system-monitor/App.tsx")
+        self.assertEqual(len(self.failures()), 1)
 
     def test_package_roots_skip_foreign_and_generated_trees_not_tests(self) -> None:
         for directory in ("target", "vendor", "foreign"):

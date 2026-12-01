@@ -35,6 +35,14 @@ impl Identity {
             .collect()
     }
 
+    /// Every host name this host offers, in [`Tier::ALL`] order.
+    pub(crate) fn all_host_names() -> Vec<String> {
+        Tier::ALL
+            .into_iter()
+            .map(|tier| tier.host_name().to_owned())
+            .collect()
+    }
+
     /// The Settings key of the grant of `tier`.
     pub(crate) fn grant_key(&self, tier: Tier) -> String {
         format!("{}.{}", self.binding(), tier.host_name())
