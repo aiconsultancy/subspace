@@ -25,6 +25,7 @@ other examples.
 | --- | --- | --- |
 | Twilight Two, gallery card | [Separate lozenges on main](evidence/gallery-twilight-before.png) | [Joined sizes](evidence/gallery-twilight-after.png) |
 | Twilight Two, Navigator position | [Separate options on main](evidence/settings-twilight-before.png) | [Side](evidence/settings-twilight-side.png), [Top](evidence/settings-twilight-top.png) |
+| Twilight Two, Theme Designer | [Controls on main](evidence/designer-twilight-before.png) | [Four joined lozenge sliders](evidence/designer-twilight-after.png) |
 | Cupertino Light, Compact sample | [Mine](evidence/gallery-light-mine.png) | [Closed](evidence/gallery-light-closed.png) |
 | Cupertino Dark, Compact sample | [Mine](evidence/gallery-dark-mine.png) | [Closed](evidence/gallery-dark-closed.png) |
 
