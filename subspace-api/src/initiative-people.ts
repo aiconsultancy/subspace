@@ -1,10 +1,10 @@
-import { and, asc, eq, inArray, isNull, notExists, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, notExists, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { Database } from "./db";
 import { type Member } from "./identity";
 import { requireInitiativeAdmin } from "./initiative-members";
 import { databaseFailure } from "./middleware";
-import { byKey, page } from "./paging";
+import { cursorAfter, cursorAnchor } from "./paging";
 import { problem } from "./problems";
 import { listUsers } from "./projects";
 import { initiativeMemberships, initiatives, memberActivity, users } from "./schema";
@@ -21,17 +21,17 @@ export const PeopleQuery = Schema.Struct({
 export function recordActiveMember(db: Db, member: Member, status: number) {
   if (member.agentRank || status < 200 || status >= 300) return Effect.void;
   return db
-    .insert(memberActivity)
-    .values({
-      organisationId: member.organisationId,
-      userId: member.id,
-      lastActiveAt: sql`clock_timestamp()`,
-    })
-    .onConflictDoUpdate({
-      target: [memberActivity.organisationId, memberActivity.userId],
-      set: { lastActiveAt: sql`clock_timestamp()` },
-      setWhere: sql`${memberActivity.lastActiveAt} <= clock_timestamp() - interval '5 minutes'`,
-    })
+    .execute(sql`
+      insert into ${memberActivity} (organisation_id, user_id, last_active_at)
+      select ${member.organisationId}::uuid, ${member.id}::uuid, clock_timestamp()
+      where not exists (
+        select 1 from ${memberActivity}
+        where organisation_id = ${member.organisationId} and user_id = ${member.id}
+          and last_active_at > clock_timestamp() - interval '5 minutes'
+      )
+      on conflict (organisation_id, user_id) do update set last_active_at = clock_timestamp()
+      where ${memberActivity.lastActiveAt} <= clock_timestamp() - interval '5 minutes'
+    `)
     .pipe(
       Effect.asVoid,
       Effect.catch((error) =>
@@ -56,6 +56,10 @@ export function listPeople(member: Member, query: typeof PeopleQuery.Type) {
         Effect.gen(function* () {
           yield* requireInitiativeAdmin(tx, member);
           const organisationId = member.organisationId;
+          const filter = { organisationId, view: query.view, membership: query.membership };
+          const after = yield* cursorAnchor(filter, query.cursor);
+          const limit = query.limit ?? 50;
+          const key = sql<string>`(lower(${users.displayName}) || ':' || ${users.id}::text) collate "C"`;
           const rows = yield* tx
             .select({
               id: users.id,
@@ -63,6 +67,7 @@ export function listPeople(member: Member, query: typeof PeopleQuery.Type) {
               username: users.username,
               email: users.email,
               lastActiveAt: memberActivity.lastActiveAt,
+              key,
             })
             .from(users)
             .leftJoin(
@@ -77,6 +82,7 @@ export function listPeople(member: Member, query: typeof PeopleQuery.Type) {
                 eq(users.organisationId, organisationId),
                 eq(users.active, true),
                 isNull(users.agentRank),
+                after === undefined ? undefined : gt(key, after),
                 query.membership
                   ? notExists(
                       tx
@@ -104,15 +110,12 @@ export function listPeople(member: Member, query: typeof PeopleQuery.Type) {
                     )
                   : undefined,
               ),
-            );
-          const key = (row: (typeof rows)[number]) => `${row.displayName.toLowerCase()}:${row.id}`;
-          const { items, nextCursor } = yield* page(
-            rows.sort(byKey(key)),
-            { organisationId, view: query.view, membership: query.membership },
-            key,
-            query.limit,
-            query.cursor,
-          );
+            )
+            .orderBy(asc(key))
+            .limit(limit + 1);
+          const items = rows.slice(0, limit);
+          const last = items.at(-1);
+          const nextCursor = last && rows.length > limit ? cursorAfter(filter, last.key) : null;
           if (items.length === 0) return { items: [], nextCursor };
           const ids = items.map(({ id }) => id);
           const memberships = yield* tx
@@ -142,7 +145,7 @@ export function listPeople(member: Member, query: typeof PeopleQuery.Type) {
           const byMember = Map.groupBy(memberships, ({ userId }) => userId);
           const byOwner = Map.groupBy(ownerships, ({ userId }) => userId);
           return {
-            items: items.map(({ id, lastActiveAt, ...person }) => ({
+            items: items.map(({ id, lastActiveAt, key: _key, ...person }) => ({
               ...person,
               id,
               kind: "human" as const,

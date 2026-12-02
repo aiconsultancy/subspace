@@ -6,8 +6,7 @@ import { RequiredHumanApprovalTypes, validateHumanApprovalTypes } from "./docume
 export { stateTypes } from "./schema";
 import { EstimateScale } from "./estimates";
 import { AgentRank, memberKind, type Member } from "./identity";
-import { InitiativeMemberRole } from "./initiative-contract";
-import { Version } from "./initiative-contract";
+import { InitiativeMemberRole, Version } from "./initiative-contract";
 import { ReviewRequirementsInput, writeReviewRequirements } from "./model-review-policy";
 import { byKey, page } from "./paging";
 import { problem } from "./problems";

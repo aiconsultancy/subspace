@@ -13,6 +13,7 @@ import {
   type UpdateInitiative,
 } from "./initiative-contract";
 import { byKey, page } from "./paging";
+import { lockInitiativeWrites } from "./organisation-lock";
 import { projectDto } from "./projects";
 import { problem } from "./problems";
 import {
@@ -20,7 +21,6 @@ import {
   initiativeMemberships,
   initiativeStakeholders,
   initiatives,
-  organisations,
   projects,
   users,
 } from "./schema";
@@ -350,14 +350,6 @@ function activeUsers(db: Db, organisationId: string, ids: readonly string[]) {
     .pipe(Effect.map((found) => found.length === ids.length));
 }
 
-export function lockInitiativeWrites(db: Db, organisationId: string) {
-  return db
-    .select({ id: organisations.id })
-    .from(organisations)
-    .where(eq(organisations.id, organisationId))
-    .for("update");
-}
-
 function allowedParent(rows: ReadonlyMap<string, Joined>, parentId: string | null, id?: string) {
   if (!parentId) return true;
   const parent = rows.get(parentId)?.initiative;
@@ -458,6 +450,8 @@ export const updateInitiative = (
           );
         }
         const { version, ...changes } = payload;
+        if ("ownerId" in changes && changes.ownerId)
+          changes.ownerId = changes.ownerId.toLowerCase();
         if (row.version !== version)
           return yield* Effect.fail(problem(409, "The initiative version is stale.", row.version));
         if (!Object.keys(changes).length)

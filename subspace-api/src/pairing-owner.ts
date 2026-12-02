@@ -1,11 +1,10 @@
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
-import { lockOrganisation } from "./organisation-lock";
+import { lockInitiativeWrites, lockOrganisation } from "./organisation-lock";
 import { type AuditFields } from "./audit";
 import { Database } from "./db";
 import { revokeDevices } from "./device-revocation";
 import { pairedSubjectPrefix } from "./identity";
-import { lockInitiativeWrites } from "./initiatives";
 import {
   databaseNow,
   insertPairedPerson,

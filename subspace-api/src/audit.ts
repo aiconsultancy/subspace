@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray, isNotNull, lte, ne } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, lte, notInArray } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { RelayedCrew } from "./crew";
@@ -81,7 +81,14 @@ export function listAudit(member: Member, input: typeof AuditQuery.Type) {
         and(
           eq(auditLogs.organisationId, member.organisationId),
           member.agentRank ? isNotNull(auditLogs.projectId) : undefined,
-          isAdministrator(member) ? undefined : ne(auditLogs.entityType, "initiative"),
+          isAdministrator(member)
+            ? undefined
+            : notInArray(auditLogs.action, [
+                "initiative.memberAdded",
+                "initiative.memberRoleChanged",
+                "initiative.memberRemoved",
+                "initiative.ownerChanged",
+              ]),
           projectId ? eq(auditLogs.projectId, projectId) : undefined,
           entityType ? eq(auditLogs.entityType, entityType) : undefined,
           entityId ? eq(auditLogs.entityId, entityId) : undefined,

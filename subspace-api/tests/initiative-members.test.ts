@@ -180,6 +180,55 @@ describe.skipIf(!testDatabase)("initiative membership roles", () => {
     });
   });
 
+  test("a legacy channel edit and a roster write compete for the same version", async () => {
+    const id = await create("Concurrent changes");
+    const responses = await Promise.all([
+      api.call(`${roster(id)}/${member.id}`, admin.token, "PUT", {
+        version: 1,
+        role: "viewer",
+      }),
+      api.call(`/api/v1/initiatives/${id}/channel-configuration`, admin.token, "PATCH", {
+        version: 1,
+        addMemberUserIds: [member.id],
+      }),
+    ]);
+    const results = new Map(
+      await Promise.all(
+        responses.map(async (response) => [response.status, await response.json()] as const),
+      ),
+    );
+    expect(results.get(200)).toMatchObject({ version: 2 });
+    expect(results.get(409)).toMatchObject({ currentVersion: 2 });
+    expect(await versions(id)).toHaveLength(1);
+  });
+
+  test("an organisation admin cannot read a foreign roster or enrol a foreign member", async () => {
+    const id = await create("Local initiative");
+    const otherOrg = crypto.randomUUID();
+    const otherUser = crypto.randomUUID();
+    const otherInitiative = crypto.randomUUID();
+    await database.client.query(
+      "INSERT INTO organisations (id, provider, external_id) VALUES ($1, 'dev', $2)",
+      [otherOrg, "external-example"],
+    );
+    await database.client.query(
+      "INSERT INTO users (id, organisation_id, subject, display_name) VALUES ($1, $2, $3, $4)",
+      [otherUser, otherOrg, "foreign-member", "Example Foreign Member"],
+    );
+    await database.client.query(
+      "INSERT INTO initiatives (id, organisation_id, owner_id, name) VALUES ($1, $2, $3, $4)",
+      [otherInitiative, otherOrg, otherUser, "Foreign initiative"],
+    );
+    const notFound = await api.call(roster(otherInitiative), admin.token);
+    expect(notFound.status).toBe(404);
+    const refused = await api.call(`${roster(id)}/${otherUser}`, admin.token, "PUT", {
+      version: 1,
+      role: "viewer",
+    });
+    expect(refused.status).toBe(400);
+    expect(await versions(id)).toEqual([]);
+  });
+
   test("the admin people view filters membership and activity is throttled", async () => {
     const waiting = await signIn("Example Waiting");
     const route = "/api/v1/users?view=initiativeAccess&membership=none";

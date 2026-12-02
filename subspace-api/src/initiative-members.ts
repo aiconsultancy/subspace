@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
 import { isAdministrator, requestRole, type Member } from "./identity";
-import { lockOrganisation } from "./organisation-lock";
+import { lockInitiativeWrites } from "./organisation-lock";
 import { cursorAfter, cursorAnchor } from "./paging";
 import { problem } from "./problems";
 import { initiativeMemberships, initiatives, users } from "./schema";
@@ -151,10 +151,11 @@ export function changeInitiativeMember(
 ) {
   return Effect.gen(function* () {
     if (!isAdministrator(member)) return yield* Effect.fail(adminRequired());
+    const targetUserId = userId.toLowerCase();
     const db = yield* Database;
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
-        yield* lockOrganisation(tx, member.organisationId);
+        yield* lockInitiativeWrites(tx, member.organisationId);
         yield* requireInitiativeAdmin(tx, member);
         const row = yield* initiativeRow(tx, member, initiativeId);
         if (row.version !== version) {
@@ -163,7 +164,7 @@ export function changeInitiativeMember(
         yield* requireActiveBranch(tx, member, row);
         const scope = and(
           membershipWhere(member, row.id),
-          eq(initiativeMemberships.userId, userId),
+          eq(initiativeMemberships.userId, targetUserId),
         );
         const [prior] = yield* tx
           .select({ role: initiativeMemberships.role })
@@ -179,7 +180,7 @@ export function changeInitiativeMember(
                 .where(
                   and(
                     eq(users.organisationId, member.organisationId),
-                    eq(users.id, userId),
+                    eq(users.id, targetUserId),
                     eq(users.active, true),
                   ),
                 );
@@ -206,7 +207,7 @@ export function changeInitiativeMember(
             .values({
               organisationId: member.organisationId,
               initiativeId: row.id,
-              userId,
+              userId: targetUserId,
               role,
             })
             .onConflictDoUpdate({
@@ -223,7 +224,15 @@ export function changeInitiativeMember(
           .update(initiatives)
           .set({ version: nextVersion, updatedAt: sql`now()` })
           .where(initiativeWhere(member, row.id));
-        yield* recordInitiativeMembership(tx, member, row.id, userId, from, role, nextVersion);
+        yield* recordInitiativeMembership(
+          tx,
+          member,
+          row.id,
+          targetUserId,
+          from,
+          role,
+          nextVersion,
+        );
         return { ...result, version: nextVersion };
       }),
     );
