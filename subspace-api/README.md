@@ -79,13 +79,14 @@ enabled. Disabling a rule clears its selection. The project needs its current
 version, and moving it to another initiative requires clearing or replacing
 its named selections.
 
-`GET /api/v1/projects/{reference}/human-approval-candidates` lists the
+`GET /api/v1/projects/{reference}/human-approval-candidates` lists for the human project lead or an organisation admin the
 initiative's human members, owner and stakeholders linked to active Subspace
 accounts. An initiative owner or administrator can set or clear a stakeholder's
 `userId` through the stakeholder API. This link does not grant initiative
 access. A named approver must still be eligible when they respond. This applies
-to approving and requesting changes, including verified Slack responses.
-Previously recorded decisions retain their outcomes.
+to approving and requesting changes in Decisions. A named design approver answers
+all typed design approvals in the project. Previously recorded decisions
+retain their outcomes.
 
 An agent publishing an in-scope document revision automatically opens a
 linked Decision. A human accepts the exact revision with `approve-design`

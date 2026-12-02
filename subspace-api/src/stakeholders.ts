@@ -70,7 +70,7 @@ function changeStakeholder(member: Member, initiativeId: string, change: Change)
             entityType: "InitiativeStakeholder",
             entityId: change.id,
             summary: "Removed an initiative stakeholder.",
-            changes: { initiativeId },
+            changes: { initiativeId, userId: stored!.userId },
           });
           return stakeholderDto({
             ...stored!,
@@ -104,7 +104,7 @@ function changeStakeholder(member: Member, initiativeId: string, change: Change)
           entityType: "InitiativeStakeholder",
           entityId: row.id,
           summary: "Changed an initiative stakeholder.",
-          changes: { initiativeId },
+          changes: { initiativeId, previousUserId: stored?.userId ?? null, userId: row.userId },
         });
         return stakeholderDto(row);
       }),

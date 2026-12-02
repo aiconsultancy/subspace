@@ -2,6 +2,7 @@ import { and, asc, eq, exists, isNull, or, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import type { Database } from "./db";
 import type { Member } from "./identity";
+import { initiativePlacements } from "./initiatives";
 import { problem } from "./problems";
 import { initiativeMemberships, initiatives, initiativeStakeholders, users } from "./schema";
 import { Line, Uuid } from "./validation";
@@ -35,51 +36,56 @@ export function approvalCandidates(
   onlyUserId?: string,
 ) {
   if (!initiativeId) return Effect.succeed([]);
-  return db
-    .select({ userId: users.id, displayName: users.displayName })
-    .from(users)
-    .innerJoin(
-      initiatives,
-      and(
-        eq(initiatives.organisationId, users.organisationId),
-        eq(initiatives.id, initiativeId),
-        eq(initiatives.archived, false),
-      ),
-    )
-    .where(
-      and(
-        activeHuman(member),
-        onlyUserId ? eq(users.id, onlyUserId) : undefined,
-        or(
-          eq(users.id, initiatives.ownerId),
-          exists(
-            db
-              .select({ one: sql`1` })
-              .from(initiativeMemberships)
-              .where(
-                and(
-                  eq(initiativeMemberships.organisationId, users.organisationId),
-                  eq(initiativeMemberships.initiativeId, initiatives.id),
-                  eq(initiativeMemberships.userId, users.id),
+  return Effect.flatMap(
+    initiativePlacements(db, member.organisationId, { id: initiativeId }),
+    ([initiative]) =>
+      !initiative || initiative.archived
+        ? Effect.succeed([])
+        : db
+            .select({ userId: users.id, displayName: users.displayName })
+            .from(users)
+            .innerJoin(
+              initiatives,
+              and(
+                eq(initiatives.organisationId, users.organisationId),
+                eq(initiatives.id, initiativeId),
+              ),
+            )
+            .where(
+              and(
+                activeHuman(member),
+                onlyUserId ? eq(users.id, onlyUserId) : undefined,
+                or(
+                  eq(users.id, initiatives.ownerId),
+                  exists(
+                    db
+                      .select({ one: sql`1` })
+                      .from(initiativeMemberships)
+                      .where(
+                        and(
+                          eq(initiativeMemberships.organisationId, users.organisationId),
+                          eq(initiativeMemberships.initiativeId, initiatives.id),
+                          eq(initiativeMemberships.userId, users.id),
+                        ),
+                      ),
+                  ),
+                  exists(
+                    db
+                      .select({ one: sql`1` })
+                      .from(initiativeStakeholders)
+                      .where(
+                        and(
+                          eq(initiativeStakeholders.organisationId, users.organisationId),
+                          eq(initiativeStakeholders.initiativeId, initiatives.id),
+                          eq(initiativeStakeholders.userId, users.id),
+                        ),
+                      ),
+                  ),
                 ),
               ),
-          ),
-          exists(
-            db
-              .select({ one: sql`1` })
-              .from(initiativeStakeholders)
-              .where(
-                and(
-                  eq(initiativeStakeholders.organisationId, users.organisationId),
-                  eq(initiativeStakeholders.initiativeId, initiatives.id),
-                  eq(initiativeStakeholders.userId, users.id),
-                ),
-              ),
-          ),
-        ),
-      ),
-    )
-    .orderBy(asc(users.displayName), asc(users.id));
+            )
+            .orderBy(asc(users.displayName), asc(users.id)),
+  );
 }
 
 export function validateApprovalApprovers(

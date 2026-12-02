@@ -111,7 +111,9 @@ export const editProject = (
           if (fields.requireFrontendDesignApproval ?? project.requireFrontendDesignApproval)
             enabled.add("design");
           const initiativeId =
-            fields.initiativeId === undefined ? project.initiativeId : fields.initiativeId;
+            fields.initiativeId === undefined
+              ? project.initiativeId
+              : (fields.initiativeId?.toLowerCase() ?? null);
           const approvers =
             humanApprovalApprovers === undefined
               ? Object.fromEntries(

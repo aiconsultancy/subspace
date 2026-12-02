@@ -833,7 +833,7 @@ export const assignProject = (
         if (project.version !== payload.version)
           return yield* Effect.fail(problem(409, "The project version is stale.", project.version));
         if (
-          payload.initiativeId !== project.initiativeId &&
+          (payload.initiativeId?.toLowerCase() ?? null) !== project.initiativeId &&
           Object.keys(project.humanApprovalApprovers).length
         )
           return yield* Effect.fail(

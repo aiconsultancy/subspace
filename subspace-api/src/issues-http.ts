@@ -33,7 +33,7 @@ import {
   setIssueArchived,
 } from "./issues";
 import { MovePreview, MoveQuery, MoveRequest, MoveResult, moveIssue, previewMove } from "./moves";
-import { endpointErrors } from "./problems";
+import { endpointErrors, problem } from "./problems";
 import { listPeople, PeopleQuery } from "./initiative-people";
 import { editProject } from "./project-updates";
 import {
@@ -292,6 +292,10 @@ export const projectsHandlers = (
           const member = yield* CurrentMember;
           const db = yield* Database;
           const { project } = yield* readProject(db, member, params.reference);
+          if (member.agentRank || (member.role !== "admin" && member.id !== project.leadId))
+            return yield* Effect.fail(
+              problem(403, "The human project lead or an organisation admin can list approvers."),
+            );
           return { items: yield* approvalCandidates(db, member, project.initiativeId) };
         }),
       ),

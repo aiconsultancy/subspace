@@ -868,9 +868,14 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
 
   test("a named approver must be a human on the initiative and exclusively resolves the rule", async () => {
     const memberId = members.get("member")!;
+    const parent = await call<Versioned>(201, "/initiatives", "admin", "POST", {
+      name: "Named approver parent",
+      ownerId: members.get("admin"),
+    });
     const initiative = await call<Versioned>(201, "/initiatives", "admin", "POST", {
       name: "Named approver fixture",
       ownerId: members.get("admin"),
+      parentId: parent.id,
     });
     const project = await call<Versioned>(201, "/projects", "admin", "POST", {
       key: "NAP",
@@ -893,6 +898,8 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
       items: expect.arrayContaining([expect.objectContaining({ userId: memberId })]),
     });
     await call(404, `${projectPath}/human-approval-candidates`, "other");
+    await call(403, `${projectPath}/human-approval-candidates`, "member");
+    await call(403, `${projectPath}/human-approval-candidates`, "captain");
     const fields = {
       name: "Named approvals",
       version: project.version,
@@ -940,6 +947,18 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
     await call(200, `${stakeholderPath}/${stakeholder.id}`, "admin", "PATCH", { userId: null });
     await call(403, `${decisionPath}/status`, "member", "PUT", answer);
     await call(200, `${stakeholderPath}/${stakeholder.id}`, "admin", "PATCH", { userId: memberId });
+    const archived = await call<Versioned>(
+      200,
+      `/initiatives/${parent.id}/archive`,
+      "admin",
+      "POST",
+      { version: parent.version },
+    );
+    expect(await call(200, `${projectPath}/human-approval-candidates`)).toEqual({ items: [] });
+    await call(403, `${decisionPath}/status`, "member", "PUT", answer);
+    await call(200, `/initiatives/${parent.id}/unarchive`, "admin", "POST", {
+      version: archived.version,
+    });
     await call(200, `${decisionPath}/status`, "member", "PUT", answer);
     expect(await call(200, `/issues/${issue.id}/human-approval-status`)).toMatchObject({
       allMet: true,
