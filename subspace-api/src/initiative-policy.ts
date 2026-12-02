@@ -36,44 +36,33 @@ export function loadInitiativePolicy(
 ) {
   return Effect.gen(function* () {
     const mode = knownMode ?? (yield* initiativeMode(db, member));
-    const rows =
-      knownRows ??
-      new Map(
-        (yield* db
-          .select({
-            id: initiatives.id,
-            ownerId: initiatives.ownerId,
-            parentId: initiatives.parentId,
-            fleetId: initiatives.fleetId,
-            archived: initiatives.archived,
-          })
-          .from(initiatives)
-          .where(eq(initiatives.organisationId, member.organisationId))).map((row) => [
-          row.id,
-          row,
-        ]),
-      );
-    const roles =
-      mode === "scoped" && !isAdministrator(member)
+    const narrow = mode === "scoped" && !isAdministrator(member);
+    const joined =
+      !knownRows || narrow
         ? yield* db
             .select({
-              initiativeId: initiativeMemberships.initiativeId,
+              id: initiatives.id,
+              ownerId: initiatives.ownerId,
+              parentId: initiatives.parentId,
+              fleetId: initiatives.fleetId,
+              archived: initiatives.archived,
               role: initiativeMemberships.role,
             })
-            .from(initiativeMemberships)
-            .where(
+            .from(initiatives)
+            .leftJoin(
+              initiativeMemberships,
               and(
-                eq(initiativeMemberships.organisationId, member.organisationId),
+                eq(initiativeMemberships.organisationId, initiatives.organisationId),
+                eq(initiativeMemberships.initiativeId, initiatives.id),
                 eq(initiativeMemberships.userId, member.id),
+                narrow ? undefined : sql`false`,
               ),
             )
+            .where(eq(initiatives.organisationId, member.organisationId))
         : [];
-    const grants = initiativeAccess(
-      rows,
-      member,
-      new Map(roles.map(({ initiativeId, role }) => [initiativeId, role])),
-      mode,
-    );
+    const rows = knownRows ?? new Map(joined.map(({ role: _role, ...row }) => [row.id, row]));
+    const roles = new Map(joined.flatMap(({ id, role }) => (role ? [[id, role] as const] : [])));
+    const grants = initiativeAccess(rows, member, roles, mode);
     return {
       mode,
       rows,
@@ -270,6 +259,14 @@ export function currentInitiativeActor(db: Db, member: Member) {
             tokenGrant: member.tokenGrant ?? null,
           }),
     };
+  });
+}
+
+export function currentScopedActor(db: Db, member: Member) {
+  return Effect.gen(function* () {
+    return (yield* initiativeMode(db, member)) === "scoped"
+      ? yield* currentInitiativeActor(db, member)
+      : member;
   });
 }
 

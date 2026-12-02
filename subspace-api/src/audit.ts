@@ -128,7 +128,7 @@ export function listAudit(member: Member, input: typeof AuditQuery.Type) {
       db,
       member,
       policy,
-      result.items.map(({ changes }) => changes),
+      result.items.map(({ changes, projectId }) => ({ data: changes, projectId })),
     );
     return {
       ...result,

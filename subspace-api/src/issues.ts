@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, exists, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import { scopeWorkReferences } from "./work-references";
 import { withCrew } from "./crew";
@@ -34,6 +34,7 @@ import {
   decisions,
   pullRequests,
   pullRequestLinks,
+  projectRepositories,
   cycles,
   issueActivity,
   issueAliases,
@@ -262,11 +263,12 @@ function issueSnapshot(db: Db, member: Member, rows: readonly Joined[], detail?:
             desc(issueActivity.id),
           )
       : [];
+    const projectByIssue = new Map(rows.map(({ issue }) => [issue.id, issue.projectId]));
     const safeActivity = yield* scopeWorkReferences(
       db,
       member,
       policy,
-      heads.map(({ data }) => data),
+      heads.map(({ data, issueId }) => ({ data, projectId: projectByIssue.get(issueId) ?? null })),
     );
     const headByIssue = new Map(
       heads.map((event, index) => [event.issueId, { ...event, data: safeActivity[index]! }]),
@@ -319,6 +321,27 @@ function issueSnapshot(db: Db, member: Member, rows: readonly Joined[], detail?:
               eq(pullRequestLinks.organisationId, org),
               inArray(pullRequestLinks.issueId, ids),
               eq(pullRequestLinks.active, true),
+              policy
+                ? exists(
+                    db
+                      .select({ id: projectRepositories.projectId })
+                      .from(projectRepositories)
+                      .innerJoin(
+                        issues,
+                        and(
+                          eq(issues.organisationId, org),
+                          eq(issues.id, pullRequestLinks.issueId),
+                          eq(issues.projectId, projectRepositories.projectId),
+                        ),
+                      )
+                      .where(
+                        and(
+                          eq(projectRepositories.organisationId, org),
+                          eq(projectRepositories.repository, pullRequests.repository),
+                        ),
+                      ),
+                  )
+                : undefined,
             ),
           )
       : [];
@@ -886,6 +909,7 @@ function linkParent(
   return Effect.gen(function* () {
     if (!reference) return reference;
     const parent = yield* readIssue(db, member, reference);
+    yield* readProjectForWrite(db, member, parent.projectId);
     const [blocked] = yield* db
       .select({ id: issues.id })
       .from(issues)
@@ -1574,7 +1598,7 @@ export const issueTimeline = (
       db,
       member,
       policy,
-      result.items.map(({ event }) => event.data),
+      result.items.map(({ event }) => ({ data: event.data, projectId: issue.projectId })),
     );
     const ids = [
       ...new Set(
@@ -1657,6 +1681,7 @@ function replaceRelations(
         for (const kind of relationNames)
           for (const reference of new Set(input?.[kind])) {
             const other = yield* readIssue(db, member, reference);
+            yield* readProjectForWrite(db, member, other.projectId);
             if (other.id === issue.id || (creating && other.archivedAt)) {
               return yield* Effect.fail(
                 problem(400, "Relate this issue to a different active issue."),
@@ -1716,6 +1741,7 @@ function replaceRelations(
       return;
     }
     const target = yield* readIssue(db, member, duplicateOf);
+    yield* readProjectForWrite(db, member, target.projectId);
     if (target.id === issue.id || target.archivedAt || issue.type === "tracker") {
       return yield* Effect.fail(
         problem(400, "Select a different active issue as the duplicate target."),

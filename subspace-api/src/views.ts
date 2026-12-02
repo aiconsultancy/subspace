@@ -5,8 +5,10 @@ import { recordAudit } from "./audit";
 import { Database } from "./db";
 import { CurrentMember, type Member } from "./identity";
 import {
+  currentScopedActor,
   readableProjectIds,
   scopedInitiativePolicy,
+  usersInInitiativeScope,
   waitingForInitiative,
   type InitiativePolicy,
 } from "./initiative-policy";
@@ -185,14 +187,28 @@ function referenceOptions(
         );
     case "creators":
     case "assignees":
-      return db
-        .select({
-          id: users.id,
-          label: users.displayName,
-          formerMember: sql<boolean>`not ${users.active}`,
-        })
-        .from(users)
-        .where(and(eq(users.organisationId, org), inArray(users.id, ids)));
+      return Effect.gen(function* () {
+        const people = yield* db
+          .select()
+          .from(users)
+          .where(and(eq(users.organisationId, org), inArray(users.id, ids)));
+        const allowed = policy
+          ? yield* usersInInitiativeScope(
+              db,
+              org,
+              policy.rows,
+              people,
+              new Set(policy.grants.keys()),
+            )
+          : null;
+        return people
+          .filter(({ id }) => !allowed || allowed.has(id) || id === member.id)
+          .map(({ id, displayName, active }) => ({
+            id,
+            label: displayName,
+            formerMember: !active,
+          }));
+      });
     case "labelIds":
       return db
         .select({
@@ -476,7 +492,8 @@ export function changeView(member: Member, change: Change) {
     db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
-        const policy = yield* scopedInitiativePolicy(tx, member);
+        const actor = yield* currentScopedActor(tx, member);
+        const policy = yield* scopedInitiativePolicy(tx, actor);
         if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
         const [old] = "id" in change ? yield* viewRows(tx, member, policy, change.id) : [];
         if ("id" in change) {

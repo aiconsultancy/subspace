@@ -5,6 +5,7 @@ import { recordAudit } from "./audit";
 import { Database } from "./db";
 import { CurrentMember, type Member } from "./identity";
 import {
+  currentScopedActor,
   readableIssueIds,
   readableProjectIds,
   scopedInitiativePolicy,
@@ -114,10 +115,11 @@ export function markNotification(member: Member, id: string, read: boolean) {
     db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
+        const actor = yield* currentScopedActor(tx, member);
         const [row] = yield* tx
           .select()
           .from(issueNotifications)
-          .where(and(inbox(member, id), yield* inboxAccess(tx, member, false)))
+          .where(and(inbox(member, id), yield* inboxAccess(tx, actor, false)))
           .for("update");
         if (!row) return yield* Effect.fail(problem(404, "Notification not found."));
         if (Boolean(row.readAt) === read) return dto(row);
@@ -142,13 +144,14 @@ export function markAllNotifications(member: Member) {
     db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
+        const actor = yield* currentScopedActor(tx, member);
         const rows = yield* tx
           .update(issueNotifications)
           .set({ readAt: sql`now()` })
           .where(
             and(
               inbox(member),
-              yield* inboxAccess(tx, member, true),
+              yield* inboxAccess(tx, actor, true),
               isNull(issueNotifications.readAt),
             ),
           )
@@ -174,7 +177,8 @@ export function chooseSubscription(member: Member, reference: string, subscribed
     db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
-        const issue = yield* readIssue(tx, member, reference);
+        const actor = yield* currentScopedActor(tx, member);
+        const issue = yield* readIssue(tx, actor, reference);
         const values = {
           organisationId: member.organisationId,
           issueId: issue.id,

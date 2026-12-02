@@ -52,6 +52,7 @@ type Subscriber = {
   organisationId: string;
   memberId: string;
   projects: ReadonlySet<string>;
+  accessRevision: number;
   queue: Queue.Queue<Update, import("effect/Cause").Done>;
 };
 
@@ -92,8 +93,10 @@ export function updateHubLayer(limits: Config["updates"]) {
             const access = decodeScope(payload);
             if (Option.isSome(access)) {
               for (const subscriber of subscribers) {
-                if (subscriber.organisationId === access.value.organisationId)
+                if (subscriber.organisationId === access.value.organisationId) {
+                  subscriber.accessRevision++;
                   enqueue(subscriber, "accessChanged");
+                }
               }
               return;
             }
@@ -243,6 +246,7 @@ function subscribe(references: readonly string[]) {
       organisationId: member.organisationId,
       memberId: member.id,
       projects: new Set(requested),
+      accessRevision: 0,
       queue,
     };
     yield* Effect.acquireRelease(
@@ -264,7 +268,9 @@ function subscribe(references: readonly string[]) {
     const changes = Stream.fromQueue(queue).pipe(
       Stream.mapEffect((update) =>
         Effect.gen(function* () {
+          const revision = subscriber.accessRevision;
           const current = yield* streamAccess(db, member, requested, update);
+          if (subscriber.accessRevision !== revision) return null;
           if (current.fingerprint !== access.fingerprint) {
             access = current;
             subscriber.projects.clear();

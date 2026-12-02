@@ -922,6 +922,7 @@ export const uploads = pgTable(
     organisationId: organisationId(),
     issueId: uuid("issue_id"),
     sourceIssueId: uuid("source_issue_id"),
+    chatSourceVerified: boolean("chat_source_verified").notNull().default(false),
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
     kind: text({ enum: ["chat", "image", "file"] }).notNull(),

@@ -3,7 +3,8 @@ import { Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { Database } from "./db";
 import { chatTypes, fileTypes, imageTypes, validContent } from "./file-validation";
-import { type Member } from "./identity";
+import { isAdministrator, type Member } from "./identity";
+import { initiativeMode } from "./initiative-policy";
 import { lockIssues, readIssue } from "./issues";
 import { mediaDescriptor, mediaRemoval, mediaUrl } from "./issue-media";
 import { type ChatUploadInput } from "./media-contract";
@@ -71,6 +72,13 @@ function readChat(db: Db, member: Member, key: string) {
       .select()
       .from(uploads)
       .where(and(scope(member), eq(uploads.clientId, id), eq(uploads.kind, "chat")));
+    if (
+      row &&
+      !row.chatSourceVerified &&
+      !isAdministrator(member) &&
+      (yield* initiativeMode(db, member)) === "scoped"
+    )
+      return yield* Effect.fail(problem(404, "Upload not found."));
     if (row?.sourceIssueId) yield* readIssue(db, member, row.sourceIssueId);
     if (row?.expiresAt && row.expiresAt.valueOf() <= Date.now() && row.state !== "pending") {
       return yield* Effect.fail(problem(410, "This upload has expired."));
@@ -80,25 +88,44 @@ function readChat(db: Db, member: Member, key: string) {
   });
 }
 
-function commitBlob(db: Db, store: (typeof Storage)["Service"], row: Row, bytes: Uint8Array) {
+function commitBlob(
+  db: Db,
+  store: (typeof Storage)["Service"],
+  row: Row,
+  bytes: Uint8Array,
+  member: Member,
+) {
+  const finalise = (tx: Db) =>
+    Effect.gen(function* () {
+      if (row.issueId) {
+        yield* lockIssues(tx, member);
+        const issue = yield* readIssue(tx, member, row.issueId);
+        const { project } = yield* readProjectForWrite(tx, member, issue.projectId);
+        if (issue.archivedAt || project.archivedAt)
+          return yield* Effect.fail(
+            problem(409, "Unarchive the issue and project before uploading files."),
+          );
+      }
+      const [ready] = yield* tx
+        .update(uploads)
+        .set({ state: "ready" })
+        .where(
+          and(
+            eq(uploads.id, row.id),
+            eq(uploads.organisationId, row.organisationId),
+            eq(uploads.state, "pending"),
+          ),
+        )
+        .returning();
+      if (!ready)
+        return yield* Effect.fail(
+          problem(409, "The pending upload changed before it could be saved."),
+        );
+      return ready;
+    });
   return Effect.gen(function* () {
     yield* storageOperation(() => store.put(objectKey(row), bytes));
-    const [ready] = yield* db
-      .update(uploads)
-      .set({ state: "ready" })
-      .where(
-        and(
-          eq(uploads.id, row.id),
-          eq(uploads.organisationId, row.organisationId),
-          eq(uploads.state, "pending"),
-        ),
-      )
-      .returning();
-    if (!ready)
-      return yield* Effect.fail(
-        problem(409, "The pending upload changed before it could be saved."),
-      );
-    return ready;
+    return yield* row.issueId ? db.transaction(finalise) : finalise(db);
   });
 }
 
@@ -139,6 +166,7 @@ function storeChatUpload(
         kind: "chat",
         clientId: input.uploadId,
         sourceIssueId,
+        chatSourceVerified: true,
         fileName: input.fileName,
         contentType: input.contentType,
         sizeBytes: bytes.length,
@@ -173,7 +201,7 @@ function storeChatUpload(
         );
       return chatDto(current);
     }
-    return chatDto(yield* commitBlob(db, store, newRow, bytes));
+    return chatDto(yield* commitBlob(db, store, newRow, bytes, member));
   });
 }
 
@@ -422,7 +450,7 @@ export const addIssueMedia = (
       }),
     );
     if (!row) return yield* Effect.fail(problem(500, "The file could not be registered."));
-    return yield* commitBlob(db, store, row, bytes);
+    return yield* commitBlob(db, store, row, bytes, member);
   });
 
 export const addImage = (member: Member, ref: string, file: Parameters<typeof addIssueMedia>[3]) =>

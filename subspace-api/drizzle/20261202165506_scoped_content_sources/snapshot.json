@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "7c65b5d0-9d82-4265-b60d-87e162905f9b",
+  "id": "e644eb10-806c-4198-b019-6a7d7c56dc5e",
   "prevIds": [
     "108eab3a-9d5f-4d65-b379-53c6027e0207"
   ],
@@ -37,6 +37,24 @@
         "s|col|public.uploads.source_issue_id",
         "n|col|public.uploads.source_issue_id",
         "e|col|public.uploads.source_issue_id"
+      ],
+      "reads": [
+        "n|tbl|public.uploads",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "uploads",
+        "chat_source_verified"
+      ],
+      "writes": [
+        "s|col|public.uploads.chat_source_verified",
+        "n|col|public.uploads.chat_source_verified",
+        "e|col|public.uploads.chat_source_verified"
       ],
       "reads": [
         "n|tbl|public.uploads",
@@ -97,6 +115,22 @@
         "notNull": false,
         "dimensions": 0,
         "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "uploads",
+        "name": "chat_source_verified",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
         "generated": null,
         "identity": null,
         "entityType": "columns"

@@ -108,7 +108,7 @@ function sourceScope(db: Db, member: Member, policy: InitiativePolicy | null) {
     cardinality(${documents.sourceProjectIds}) > 0
     and not exists (
       select 1 from unnest(${documents.sourceProjectIds}) as source(project_id)
-      where source.project_id not in (${readable})
+      where source.project_id is null or source.project_id not in (${readable})
     )
   `;
 }

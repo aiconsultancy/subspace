@@ -307,6 +307,70 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
     );
   });
 
+  test("scoped mode limits historical content without proven provenance to administrators", async () => {
+    const project = await api.call("/api/v1/projects/EXA", admin.token);
+    const created = await api.call("/api/v1/projects/EXA/documents", admin.token, "POST", {
+      version: (await project.json()).version,
+      title: "Existing document",
+      content: "Fictional content.",
+    });
+    expect(created.status).toBe(201);
+    const { id } = await created.json();
+    const documentPath = "/api/v1/projects/EXA/documents/" + id;
+    expect((await api.call(documentPath, viewer.token)).status).toBe(200);
+    await database.client.query(
+      "UPDATE project_documents SET source_project_ids = '{}' WHERE id = $1",
+      [id],
+    );
+    expect((await api.call(documentPath, viewer.token)).status).toBe(404);
+    expect((await api.call(documentPath, admin.token)).status).toBe(200);
+
+    const chatId = crypto.randomUUID();
+    await database.client.query(
+      "INSERT INTO uploads (organisation_id, uploaded_by_id, client_id, kind, state, file_name, content_type, size_bytes, sha256, expires_at) SELECT organisation_id, id, $2, 'chat', 'ready', 'example.txt', 'text/plain', 1, 'example', now() + interval '1 day' FROM users WHERE id = $1",
+      [admin.id, chatId],
+    );
+    const chatRef = Buffer.from(chatId.replaceAll("-", ""), "hex").toString("base64url");
+    const chatPath = "/api/v1/chat/uploads/UPL-" + chatRef;
+    expect((await api.call(chatPath, viewer.token)).status).toBe(404);
+    expect((await api.call(chatPath, admin.token)).status).toBe(200);
+  });
+
+  test("work edits also require write access on a parent or relation target", async () => {
+    const roster = await api.call("/api/v1/initiatives/" + hidden + "/members", admin.token);
+    const { version } = await roster.json();
+    const grant = await api.call(
+      "/api/v1/initiatives/" + hidden + "/members/" + contributor.id,
+      admin.token,
+      "PUT",
+      {
+        version,
+        role: "viewer",
+      },
+    );
+    expect(grant.status).toBe(200);
+    const target = await api.call("/api/v1/issues", admin.token, "POST", {
+      projectId: hiddenProject,
+      title: "Viewer-only tracker",
+      summary: "Scope test.",
+      type: "tracker",
+    });
+    expect(target.status).toBe(201);
+    const trackerId = (await target.json()).id;
+    const base = {
+      projectId: visibleProject,
+      title: "Example scoped issue",
+      summary: "Scope test.",
+    };
+    for (const change of [{ parentId: trackerId }, { relations: { blocks: [trackerId] } }]) {
+      const result = await api.call("/api/v1/issues", contributor.token, "POST", {
+        ...base,
+        ...change,
+      });
+      expect(result.status).toBe(403);
+    }
+  });
+
   async function stream(token: string, query = "") {
     const response = await api.call("/api/v1/updates" + query, token);
     expect(response.status).toBe(200);

@@ -33,7 +33,7 @@ import {
 import { addActivity, lockIssues, readIssue } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { cursorTime, encodeCursor, page, readCursor } from "./paging";
-import { endpointErrors, problem, validationProblem } from "./problems";
+import { endpointErrors, problem, problemTypes, typedProblem, validationProblem } from "./problems";
 import { readProject } from "./projects";
 import {
   comments,
@@ -246,6 +246,16 @@ const RevisionDetail = Schema.Struct({
 });
 
 type Db = (typeof Database)["Service"];
+function decisionMissing(db: Db, member: Member, detail = decisionNotFound) {
+  return Effect.gen(function* () {
+    const mode = yield* initiativeMode(db, member);
+    return yield* Effect.fail(
+      mode === "scoped"
+        ? problem(404, detail)
+        : typedProblem(404, problemTypes.legacyDecisionMissing, detail),
+    );
+  });
+}
 type Select = typeof decisions.$inferSelect;
 const orgScope = (member: Member) => eq(decisions.organisationId, member.organisationId);
 
@@ -428,7 +438,7 @@ export function getDecision(db: Db, member: Member, reference: string) {
   return Effect.gen(function* () {
     const policy = yield* scopedInitiativePolicy(db, member);
     const [row] = yield* rowData(db, member, policy, reference);
-    if (!row) return yield* Effect.fail(problem(404, decisionNotFound));
+    if (!row) return yield* decisionMissing(db, member);
     const { id } = row.decision;
     const links = yield* linkedIssues(db, member, [id], policy);
     const actionPolicy = yield* decisionActionPolicy(db, member, policy);
@@ -549,9 +559,22 @@ export const listDecisions = (member: Member, query: typeof Query.Type) =>
           const last = items.at(-1);
           return {
             items: yield* Effect.forEach(items, (row) =>
-              Effect.map(canAnswerDecision(tx, member, actionPolicy, row), (canAnswer) =>
-                decisionDto(row, links.get(row.decision.id) ?? [], related, canAnswer),
-              ),
+              Effect.gen(function* () {
+                const canAnswer = yield* canAnswerDecision(tx, member, actionPolicy, row);
+                const exposeApproval = yield* canReadApprovalTarget(
+                  tx,
+                  member,
+                  policy,
+                  row.decision.choices,
+                );
+                return decisionDto(
+                  row,
+                  links.get(row.decision.id) ?? [],
+                  related,
+                  canAnswer,
+                  exposeApproval,
+                );
+              }),
             ),
             nextCursor:
               last && rows.length > limit ? encodeCursor(last.cursorTime, last.decision.id) : null,
@@ -619,25 +642,33 @@ function saveRevision(
   changedFields: string[],
   existing = false,
 ) {
-  return db
-    .insert(decisionRevisions)
-    .values({
-      id: decision.revisionNumber === 1 ? decision.id : undefined,
-      organisationId: member.organisationId,
-      decisionId: decision.id,
-      number: decision.revisionNumber,
-      snapshot: { ...decision, canAnswer: false },
-      savedBy: existing ? decision.recordedBy : decisionMember(member),
-      savedAt: new Date(decision.updatedAt),
-      changedFields,
-    })
-    .onConflictDoNothing({
-      target: [
-        decisionRevisions.organisationId,
-        decisionRevisions.decisionId,
-        decisionRevisions.number,
-      ],
-    });
+  return Effect.gen(function* () {
+    // Persist the complete snapshot. The caller's read permissions apply when it is returned.
+    const [row] = yield* rowData(db, member, null, decision.id);
+    if (!row) return yield* decisionMissing(db, member);
+    const links = yield* linkedIssues(db, member, [decision.id], null);
+    const related = yield* relatedSummaries(db, member, [row], null);
+    const snapshot = decisionDto(row, links.get(decision.id) ?? [], related, false);
+    return yield* db
+      .insert(decisionRevisions)
+      .values({
+        id: decision.revisionNumber === 1 ? decision.id : undefined,
+        organisationId: member.organisationId,
+        decisionId: decision.id,
+        number: decision.revisionNumber,
+        snapshot,
+        savedBy: existing ? decision.recordedBy : decisionMember(member),
+        savedAt: new Date(decision.updatedAt),
+        changedFields,
+      })
+      .onConflictDoNothing({
+        target: [
+          decisionRevisions.organisationId,
+          decisionRevisions.decisionId,
+          decisionRevisions.number,
+        ],
+      });
+  });
 }
 
 function replaceIssueLinks(db: Db, member: Member, record: Select, issueIds: readonly string[]) {
@@ -682,8 +713,10 @@ function predecessor(
     const policy = yield* scopedInitiativePolicy(db, member);
     const [target] = yield* rowData(db, member, policy, targetId, projectId);
     if (!target)
-      return yield* Effect.fail(
-        problem(404, "The decision to supersede was not found in this project."),
+      return yield* decisionMissing(
+        db,
+        member,
+        "The decision to supersede was not found in this project.",
       );
     if (target.decision.status !== "accepted" || target.decision.supersededById)
       return yield* Effect.fail(problem(409, "Choose a current accepted decision to supersede."));
@@ -939,7 +972,7 @@ function decisionActionPolicy(db: Db, member: Member, policy: InitiativePolicy |
   });
 }
 
-function canReadApprovalTarget(
+export function canReadApprovalTarget(
   db: Db,
   member: Member,
   policy: InitiativePolicy | null,
@@ -1181,7 +1214,7 @@ export function changeDecision(
         yield* lockIssues(tx, member);
         const policy = yield* scopedInitiativePolicy(tx, member);
         const [joined] = yield* rowData(tx, member, policy, reference);
-        if (!joined) return yield* Effect.fail(problem(404, decisionNotFound));
+        if (!joined) return yield* decisionMissing(tx, member);
         const actor = yield* requireProjectWrite(tx, member, joined.project);
         const prior = joined.decision;
         const { id } = prior;
@@ -1405,7 +1438,7 @@ function getRevision(member: Member, id: string, revisionId: string) {
     const { current, rows } = yield* revisions(db, member, id);
     const index = rows.findIndex((row) => row.id === revisionId);
     const row = rows[index];
-    if (!row) return yield* Effect.fail(problem(404, "Decision revision not found."));
+    if (!row) return yield* decisionMissing(db, member, "Decision revision not found.");
     let snapshot = yield* Schema.decodeUnknownEffect(Detail)({
       ...(withMadeBy(row.snapshot) as object),
       canAnswer: false,

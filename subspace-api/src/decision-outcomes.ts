@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
+import { canReadApprovalTarget } from "./decisions";
 import { Database } from "./db";
 import type { Member } from "./identity";
 import {
@@ -97,21 +98,25 @@ export function listDecisionOutcomes(
     const selected = rows.slice(0, limit);
     const last = selected.at(-1);
     return {
-      items: selected.map((row) => {
-        const design = row.choices?.designApproval;
-        return {
-          id: row.id,
-          identifier: row.identifier,
-          recordedByUserId: row.recordedByUserId,
-          status: row.status,
-          createdAt: dateTime(row.createdAt),
-          ...(design && {
-            designDocument: design.documentReference,
-            designRevision: design.documentRevision,
-            revisionNotes: design.revisionNotes,
-          }),
-        };
-      }),
+      items: yield* Effect.forEach(selected, (row) =>
+        Effect.gen(function* () {
+          const design = (yield* canReadApprovalTarget(db, member, policy, row.choices))
+            ? row.choices?.designApproval
+            : undefined;
+          return {
+            id: row.id,
+            identifier: row.identifier,
+            recordedByUserId: row.recordedByUserId,
+            status: row.status,
+            createdAt: dateTime(row.createdAt),
+            ...(design && {
+              designDocument: design.documentReference,
+              designRevision: design.documentRevision,
+              revisionNotes: design.revisionNotes,
+            }),
+          };
+        }),
+      ),
       nextCursor: last && rows.length > limit ? encodeCursor(last.cursorTime, last.id) : null,
     };
   });

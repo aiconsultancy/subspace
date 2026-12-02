@@ -316,8 +316,12 @@ export const listProjects = (member: Member, query: typeof ProjectQuery.Type) =>
 
 export const getProject = (member: Member, reference: string) =>
   Effect.flatMap(Database, (db) =>
-    Effect.map(readProject(db, member, reference), ({ project, lead }) =>
-      projectDto(project, lead),
+    db.transaction(
+      (tx) =>
+        Effect.map(readProject(tx, member, reference), ({ project, lead }) =>
+          projectDto(project, lead),
+        ),
+      { isolationLevel: "repeatable read", accessMode: "read only" },
     ),
   );
 
@@ -443,9 +447,10 @@ export const listUsers = (
   Effect.gen(function* () {
     const db = yield* Database;
     const mode = yield* initiativeMode(db, member);
-    const project = query.project
-      ? (yield* readProject(db, member, query.project)).project
-      : undefined;
+    const project =
+      mode === "scoped" && query.project
+        ? (yield* readProject(db, member, query.project)).project
+        : undefined;
     const scope =
       mode === "scoped" && (project || !isAdministrator(member))
         ? yield* loadInitiativePolicy(db, member, undefined, mode)

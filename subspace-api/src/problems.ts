@@ -74,6 +74,7 @@ export const problemTypes = {
   invalidRequest: "urn:subspace:problem:invalid-request",
   /** An active member waiting for initiative access tried to open a work collection (403). */
   initiativeAccessRequired: "urn:subspace:problem:initiative-access-required",
+  legacyDecisionMissing: "https://httpstatuses.com/404",
 
   /** A pairing invite that is unknown, malformed, expired, revoked or already used (401). */
   pairingInviteUnusable: "urn:subspace:problem:pairing-invite-unusable",
