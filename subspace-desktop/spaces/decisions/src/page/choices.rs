@@ -24,6 +24,7 @@ use crate::Decisions;
 
 pub(crate) struct Selection {
     decision: String,
+    version: Option<u32>,
     option: String,
     drafts: BTreeMap<String, Entity<TextareaState>>,
 }
@@ -54,7 +55,7 @@ pub(super) fn render(
     let selection = board
         .option_selection
         .as_ref()
-        .filter(|choice| choice.decision == detail.id);
+        .filter(|choice| choice.decision == detail.id && choice.version == detail.version);
     let can_answer = board.review_item().is_some();
     let picked = detail.selected_option_id.as_deref().or_else(|| {
         can_answer
@@ -221,6 +222,7 @@ fn radio_group(
 ) -> RadioGroup {
     let options = choices.options.clone();
     let decision = detail.id.clone();
+    let version = detail.version;
     RadioGroup::vertical(format!("decision-options:{}", detail.id))
         .selected_index(
             choices
@@ -248,6 +250,7 @@ fn radio_group(
             if let Some(option) = options.get(*index) {
                 let selection = this.option_selection.get_or_insert_with(|| Selection {
                     decision: decision.clone(),
+                    version,
                     option: String::new(),
                     drafts: BTreeMap::new(),
                 });
@@ -255,6 +258,7 @@ fn radio_group(
                     selection.decision.clone_from(&decision);
                     selection.drafts.clear();
                 }
+                selection.version = version;
                 selection.option.clone_from(&option.id);
                 if option.notes.is_some() {
                     selection
