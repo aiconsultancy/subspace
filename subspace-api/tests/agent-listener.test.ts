@@ -541,6 +541,7 @@ describe.skipIf(!origin || !agentOrigin || !agentOrganisation)(
           organisation: agentOrganisation,
         })
       ).accessToken;
+      const { userId: ownerId } = await main<{ userId: string }>(200, "/me");
       const own = await main<{ id: string }>(201, "/fleets", "POST", {
         slug: `listener-${suffix}`,
         name: "Example listener fleet",
@@ -566,6 +567,7 @@ describe.skipIf(!origin || !agentOrigin || !agentOrganisation)(
       const programme = async (name: string, fleetId: string) => {
         const created = await main<{ id: string }>(201, "/initiatives", "POST", {
           name: `${name} ${suffix}`,
+          ownerId,
         });
         await main(200, `/initiatives/${created.id}/fleet`, "PUT", { fleetId });
         return created.id;
