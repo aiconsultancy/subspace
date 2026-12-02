@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-
 import { Effect } from "effect";
 import { withCrew } from "./crew";
 import { Database } from "./db";
+import { scopedInitiativePolicy, visibleProjectFilter } from "./initiative-policy";
 import { estimatePoints } from "./estimates";
 import { requireFleetOwnership } from "./fleet-ownership";
 import { frontendDesignApprovalRequired, hasFrontendLabel, issueLabelIds } from "./frontend-design";
@@ -56,8 +57,13 @@ const inOrg = (member: Pick<Member, "organisationId">) =>
 const matchIssue = (value: string) =>
   isUuid(value) ? eq(issues.id, value) : eq(issues.identifier, value.toUpperCase());
 
-export const readIssue = (db: Db, member: Pick<Member, "organisationId">, reference: string) =>
-  Effect.gen(function* () {
+function readIssueRow(
+  db: Db,
+  member: Pick<Member, "organisationId">,
+  reference: string,
+  projectFilter?: SQL,
+) {
+  return Effect.gen(function* () {
     const id = isUuid(reference)
       ? undefined
       : (yield* db
@@ -72,9 +78,26 @@ export const readIssue = (db: Db, member: Pick<Member, "organisationId">, refere
     const [row] = yield* db
       .select()
       .from(issues)
-      .where(and(inOrg(member), matchIssue(id ?? reference)));
+      .where(and(inOrg(member), matchIssue(id ?? reference), projectFilter));
     if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
     return row;
+  });
+}
+
+export const readIssue = (db: Db, member: Member, reference: string) =>
+  Effect.gen(function* () {
+    const policy = yield* scopedInitiativePolicy(db, member);
+    if (!policy) return yield* readIssueRow(db, member, reference);
+    const readableProject = db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(
+        and(
+          eq(projects.organisationId, member.organisationId),
+          visibleProjectFilter(policy, projects.initiativeId),
+        ),
+      );
+    return yield* readIssueRow(db, member, reference, inArray(issues.projectId, readableProject));
   });
 
 export const activityDto = (event: ActivityRow, actor: Member | null | undefined) => ({
@@ -1735,7 +1758,8 @@ export function refreshTrackers(
     for (const initial of new Set(candidates)) {
       let id = initial;
       while (id) {
-        const issue = yield* readIssue(db, member, id);
+        // Derived tracker states must be maintained even when a parent is outside the writer's view.
+        const issue = yield* readIssueRow(db, member, id);
         id = issue.parentId;
         if (issue.type !== "tracker" || issue.archivedAt) continue;
         const direct = yield* db

@@ -66,8 +66,9 @@ import {
   RequirementsInput,
   setRequirements,
 } from "./reviews";
-import { type Member, publicProfile } from "./identity";
+import { type Member } from "./identity";
 import { Version } from "./initiative-contract";
+import { initiativeProfile } from "./initiative-policy";
 import { memberInitiatives } from "./initiatives";
 import {
   CommentInput,
@@ -678,8 +679,11 @@ export const mcpTools = {
     (member, args) => chooseSubscription(member, args.issue, args.subscribed),
   ),
   subspace_list_audit: tool("List audit events visible to you.", true, AuditQuery, listAudit),
-  subspace_whoami: tool("Read your authenticated profile.", true, Schema.Struct({}), (member) =>
-    Effect.succeed(publicProfile(member)),
+  subspace_whoami: tool(
+    "Read your authenticated profile.",
+    true,
+    Schema.Struct({}),
+    initiativeProfile,
   ),
   subspace_list_initiatives: tool(
     "List initiatives you belong to.",

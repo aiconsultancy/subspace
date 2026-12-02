@@ -7,6 +7,11 @@ export { stateTypes } from "./schema";
 import { EstimateScale } from "./estimates";
 import { AgentRank, memberKind, type Member } from "./identity";
 import { InitiativeMemberRole, Version } from "./initiative-contract";
+import {
+  scopedInitiativePolicy,
+  visibleProjectFilter,
+  waitingForInitiative,
+} from "./initiative-policy";
 import { ReviewRequirementsInput, writeReviewRequirements } from "./model-review-policy";
 import { byKey, page } from "./paging";
 import { problem } from "./problems";
@@ -240,6 +245,7 @@ const projectScope = (member: Member, reference: string) =>
 
 export function readProject(db: Db, member: Member, reference: string) {
   return Effect.gen(function* () {
+    const policy = yield* scopedInitiativePolicy(db, member);
     const [row] = yield* db
       .select({ project: projects, lead: users })
       .from(projects)
@@ -247,7 +253,9 @@ export function readProject(db: Db, member: Member, reference: string) {
         users,
         and(eq(projects.leadId, users.id), eq(projects.organisationId, users.organisationId)),
       )
-      .where(projectScope(member, reference));
+      .where(
+        and(projectScope(member, reference), visibleProjectFilter(policy, projects.initiativeId)),
+      );
     if (!row) return yield* Effect.fail(problem(404, "Project not found."));
     return row;
   });
@@ -257,6 +265,8 @@ export const listProjects = (member: Member, query: typeof ProjectQuery.Type) =>
   Effect.gen(function* () {
     const db = yield* Database;
     const { limit, cursor, ...filters } = query;
+    const policy = yield* scopedInitiativePolicy(db, member);
+    if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
     const rows = yield* db
       .select({ project: projects, lead: users })
       .from(projects)
@@ -264,7 +274,12 @@ export const listProjects = (member: Member, query: typeof ProjectQuery.Type) =>
         users,
         and(eq(projects.leadId, users.id), eq(projects.organisationId, users.organisationId)),
       )
-      .where(eq(projects.organisationId, member.organisationId));
+      .where(
+        and(
+          eq(projects.organisationId, member.organisationId),
+          visibleProjectFilter(policy, projects.initiativeId),
+        ),
+      );
     const q = filters.q?.trim().toLowerCase();
     const items = rows.filter(
       ({ project }) =>
@@ -276,7 +291,7 @@ export const listProjects = (member: Member, query: typeof ProjectQuery.Type) =>
       `${project.name.toLowerCase()}:${project.id}`;
     const result = yield* page(
       items.sort(byKey(key)),
-      { org: member.organisationId, ...filters },
+      { org: member.organisationId, ...(policy ? { actor: member.id } : {}), ...filters },
       key,
       limit,
       cursor,

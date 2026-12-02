@@ -36,8 +36,17 @@ export const organisations = pgTable(
     /** How its people sign in: `pairing` for paired device keys alone, or an identity provider. */
     provider: text({ enum: ["workos", "entra", "dev", "pairing"] }).notNull(),
     externalId: text("external_id").notNull(),
+    initiativeAccessMode: text("initiative_access_mode", { enum: ["organisation", "scoped"] })
+      .notNull()
+      .default("organisation"),
   },
-  (table) => [unique().on(table.provider, table.externalId)],
+  (table) => [
+    unique().on(table.provider, table.externalId),
+    check(
+      "organisations_initiative_access_mode",
+      sql`${table.initiativeAccessMode} in ('organisation', 'scoped')`,
+    ),
+  ],
 );
 
 export const fleets = pgTable(

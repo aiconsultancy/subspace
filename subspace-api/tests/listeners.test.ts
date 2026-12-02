@@ -8,6 +8,7 @@ import { Database } from "../src/db";
 import { GithubIntegration } from "../src/github";
 import { GithubPollState, githubPollState } from "../src/github-poll";
 import { type Member } from "../src/identity";
+import { organisations } from "../src/schema";
 import { Storage } from "../src/storage";
 import { UpdateHub } from "../src/updates";
 
@@ -47,10 +48,23 @@ const captain: Member = {
   updatedAt: created,
 };
 
-/** Every database call fails as a query would, so a request that reaches the data layer gets 5xx. */
+/** Serve organisation mode and signal unexpected queries with a database failure. */
+const noRows = () => Effect.fail(new Error("The stub database has no rows."));
 const stub = new Proxy(
   {},
-  { get: () => () => Effect.fail(new Error("The stub database has no rows.")) },
+  {
+    get: (_target, name) => {
+      if (name !== "select") return noRows;
+      return (selection: Record<string, unknown> | undefined) => ({
+        from: (table: unknown) => ({
+          where: () =>
+            selection?.mode === organisations.initiativeAccessMode && table === organisations
+              ? Effect.succeed([{ mode: "organisation" }])
+              : noRows(),
+        }),
+      });
+    },
+  },
 ) as unknown as (typeof Database)["Service"];
 const dbLayer = Layer.succeed(Database, stub);
 const shared = {

@@ -72,6 +72,9 @@ export function problem<Status extends ProblemStatus>(
 export const problemTypes = {
   /** The request's body or fields are malformed (400). */
   invalidRequest: "urn:subspace:problem:invalid-request",
+  /** An active member waiting for initiative access tried to open a work collection (403). */
+  initiativeAccessRequired: "urn:subspace:problem:initiative-access-required",
+
   /** A pairing invite that is unknown, malformed, expired, revoked or already used (401). */
   pairingInviteUnusable: "urn:subspace:problem:pairing-invite-unusable",
   /** A certificate that is already registered, or was revoked (409). */

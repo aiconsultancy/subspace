@@ -59,11 +59,29 @@ export const EditStakeholder = NewStakeholder.mapFields((fields) => ({
   name: Schema.optional(fields.name),
   role: Schema.optional(fields.role),
 }));
+export const InitiativeAccess = Schema.Struct({
+  role: Schema.NullOr(Schema.Literals(["viewer", "contributor", "owner"])),
+  source: Schema.Literals([
+    "direct",
+    "inherited",
+    "owner",
+    "fleet",
+    "organisationAdmin",
+    "organisation",
+  ]),
+  fromInitiativeId: Schema.NullOr(Uuid),
+  canEditWork: Schema.Boolean,
+  canManageSettings: Schema.Boolean,
+  canManageMembers: Schema.Boolean,
+  canTransferOwnership: Schema.Boolean,
+});
+
 export const MemberInitiative = Schema.Struct({
   id: Uuid,
   name: Name,
   channels: Channels,
   stakeholders: Schema.Array(Stakeholder),
+  access: Schema.optional(InitiativeAccess),
   ...FleetFields,
 }).annotate({ identifier: "MemberInitiative" });
 
