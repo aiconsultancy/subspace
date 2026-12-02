@@ -1249,7 +1249,8 @@ the agents come online. CLIProxyAPI also supports `antigravity`, `kimi`,
 The default models are `claude-opus-5-5` at reasoning effort `xhigh` for
 captains, `claude-fable-5-2` at `high` for the rear admiral, and
 `claude-opus-5-5` and `gpt-6.2-sol` for Claude-family and Codex-family crew.
-OpenCode automatically compacts these models at 750,000 tokens by default.
+OpenCode automatically compacts Opus and Sol at 800,000 tokens and Fable at
+750,000 tokens by default.
 The default crew use a Claude account and a Codex account. Once an account
 is signed in, the dry run and the install stop if no account can serve an
 officer's Claude or GPT model. Set the officers' models

@@ -122,13 +122,13 @@ OFFICER_DEFAULTS = {
     "captain": {"family": "claude", "model": "claude-opus-5-5", "effort": "xhigh"},
 }
 # OpenCode 2.3.2 compacts at the input window minus its default 15% reserve (at least 16,000).
-# Cap the input budgets of these models at 882,352 so each compacts at 750,000 without applying a
-# fleet-wide buffer to other models that share an engine.
-COMPACTION_INPUT_LIMIT = 882_352
+# An input window of 941,176 yields an 800,000-token ceiling for Opus and Sol.
+# Keep Fable's 750,000-token ceiling and the default reserve on shared engines.
+OPUS_SOL_COMPACTION_INPUT_LIMIT = 941_176
 LONG_CONTEXT_MODELS = {
-    "claude-fable-5-2": 1_000_000,
-    "claude-opus-5-5": 1_000_000,
-    "gpt-6.2-sol": 1_050_000,
+    "claude-fable-5-2": (1_000_000, 882_352),
+    "claude-opus-5-5": (1_000_000, OPUS_SOL_COMPACTION_INPUT_LIMIT),
+    "gpt-6.2-sol": (1_050_000, OPUS_SOL_COMPACTION_INPUT_LIMIT),
 }
 # The harness block for each role, under fleet.json's harness.
 ROLE_HARNESS = {"rear_admiral": "rearAdmiral", "captain": "captain"}
@@ -2056,7 +2056,8 @@ def model_provider(cfg, family, models):
         if model in {"claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "gpt-5.4", "gpt-6.2-sol"}:
             entry["capabilities"] = {"input": ["text", "image"]}
         if model in LONG_CONTEXT_MODELS:
-            entry["limit"] = {"context": LONG_CONTEXT_MODELS[model], "input": COMPACTION_INPUT_LIMIT}
+            context, input_limit = LONG_CONTEXT_MODELS[model]
+            entry["limit"] = {"context": context, "input": input_limit}
         if family == "codex" and model in CODEX_XHIGH_MODELS:
             entry["variants"] = [{"id": effort, "settings": {"reasoningEffort": effort}}
                                  for effort in (*EFFORTS["opencode", "codex"], "xhigh")]
