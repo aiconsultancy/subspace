@@ -18,8 +18,8 @@ installer defaults to OpenCode V2, using CLIProxyAPI for models. Configure
 the model, reasoning effort and harness per role, and the model per crew
 family. Captains and default Claude crew use Claude Opus 5.5, the rear admiral
 uses Claude Fable 5.2, and default Codex crew use GPT-6.2 Sol.
-OpenCode automatically compacts these models at 750,000 tokens by default
-([officer models](#officer-models)). The dashboard
+OpenCode automatically compacts Opus and Sol at 800,000 tokens and Fable at
+750,000 tokens by default ([officer models](#officer-models)). The dashboard
 shows the primary Stargate gateway, and AgentsView indexes OpenCode session
 databases, including crew sessions, for local browsing and search. The
 installer can run a [medical ship](#medical-ship) to flag Sentry errors and
@@ -173,9 +173,10 @@ How the effort reaches the model:
 The installer refuses an effort that the officer's harness does not offer.
 
 For OpenCode, the installer sets the catalogue context to 1,000,000 tokens
-for Claude Fable 5.2 and Claude Opus 5.5, and 1,050,000 for GPT-6.2 Sol. Their
-configured input budget is 882,352 tokens. With OpenCode's default 15%
-reserve, the automatic compaction threshold is 750,000 tokens.
+for Claude Fable 5.2 and Claude Opus 5.5, and 1,050,000 for GPT-6.2 Sol.
+With OpenCode's default 15% reserve, the 941,176-token input budget for Opus
+and Sol yields an 800,000-token automatic compaction threshold. Fable's
+882,352-token input budget yields a 750,000-token threshold.
 
 Captains with crew can use `stargate_model({op: "inspect", target: "codex-1"})`
 to read a worker's selected model and variant. To prepare an idle worker for a

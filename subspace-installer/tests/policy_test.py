@@ -2813,19 +2813,19 @@ class OfficerModelTests(unittest.TestCase):
                                   for effort in ("low", "medium", "high", "xhigh")])
                 self.assertNotIn("variants", catalogue["custom-review-model"])
 
-    def test_known_model_limits_set_a_750000_token_trigger_with_opencode_default_reserve(self):
+    def test_known_model_limits_set_the_expected_compaction_trigger(self):
         cfg = validate(self.config(), officer_secrets("example-vega"))
         for family, models in (
-            ("claude", {"claude-fable-5-2": 1_000_000, "claude-opus-5-5": 1_000_000}),
-            ("codex", {"gpt-6.2-sol": 1_050_000}),
+            ("claude", {"claude-fable-5-2": (1_000_000, 750_000), "claude-opus-5-5": (1_000_000, 800_000)}),
+            ("codex", {"gpt-6.2-sol": (1_050_000, 800_000)}),
         ):
             catalogue = runtime.model_provider(cfg, family, [*models, "custom-model"])["models"]
-            for model, context in models.items():
+            for model, (context, compaction_threshold) in models.items():
                 with self.subTest(model):
                     limit = catalogue[model]["limit"]
                     self.assertEqual(limit["context"], context)
                     window = min(limit["context"], limit["input"])
-                    self.assertEqual(window - max(window * 15 // 100, 16_000), 750_000)
+                    self.assertEqual(window - max(window * 15 // 100, 16_000), compaction_threshold)
             self.assertNotIn("limit", catalogue["custom-model"])
 
     def test_officers_whose_model_no_signed_in_account_serves_stop_both_runs(self):
