@@ -18,6 +18,11 @@ import { type Database } from "./db";
 import { type Member } from "./identity";
 import { type IssueQuery } from "./issue-contract";
 import { readProject } from "./projects";
+import {
+  scopedInitiativePolicy,
+  visibleProjectFilter,
+  waitingForInitiative,
+} from "./initiative-policy";
 import { cycles, issueLabels, issues, issueSubscriptions, projects, states, users } from "./schema";
 import { today } from "./validation";
 
@@ -92,6 +97,8 @@ export function issueConditions(db: Db, member: Member, filters: IssueFilter, pa
     const project = filters.project
       ? (yield* readProject(db, member, filters.project)).project
       : null;
+    const policy = yield* scopedInitiativePolicy(db, member);
+    if (!project && policy?.waiting) return yield* Effect.fail(waitingForInitiative());
     const q = filters.q?.trim().toLowerCase();
     const subscription = db
       .select({ id: issueSubscriptions.issueId })
@@ -108,6 +115,7 @@ export function issueConditions(db: Db, member: Member, filters: IssueFilter, pa
       project,
       where: and(
         eq(issues.organisationId, org),
+        visibleProjectFilter(policy, projects.initiativeId),
         filters.includeArchived
           ? undefined
           : and(isNull(issues.archivedAt), isNull(projects.archivedAt)),

@@ -36,8 +36,17 @@ export const organisations = pgTable(
     /** How its people sign in: `pairing` for paired device keys alone, or an identity provider. */
     provider: text({ enum: ["workos", "entra", "dev", "pairing"] }).notNull(),
     externalId: text("external_id").notNull(),
+    initiativeAccessMode: text("initiative_access_mode", { enum: ["organisation", "scoped"] })
+      .notNull()
+      .default("organisation"),
   },
-  (table) => [unique().on(table.provider, table.externalId)],
+  (table) => [
+    unique().on(table.provider, table.externalId),
+    check(
+      "organisations_initiative_access_mode",
+      sql`${table.initiativeAccessMode} in ('organisation', 'scoped')`,
+    ),
+  ],
 );
 
 export const fleets = pgTable(
@@ -912,6 +921,8 @@ export const uploads = pgTable(
     id: id(),
     organisationId: organisationId(),
     issueId: uuid("issue_id"),
+    sourceIssueId: uuid("source_issue_id"),
+    chatSourceVerified: boolean("chat_source_verified").notNull().default(false),
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
     kind: text({ enum: ["chat", "image", "file"] }).notNull(),
@@ -931,6 +942,10 @@ export const uploads = pgTable(
     index().on(table.organisationId, table.issueId, table.kind),
     foreignKey({
       columns: [table.organisationId, table.issueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }),
+    foreignKey({
+      columns: [table.organisationId, table.sourceIssueId],
       foreignColumns: [issues.organisationId, issues.id],
     }),
     foreignKey({
@@ -1383,6 +1398,7 @@ export const projectDocuments = pgTable(
   {
     id: id(),
     organisationId: organisationId(),
+    sourceProjectIds: uuid("source_project_ids").array().notNull().default([]),
     typeId: uuid("type_id"),
     authorId: uuid("author_id").notNull(),
     version: integer().default(1).notNull(),

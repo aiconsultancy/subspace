@@ -86,7 +86,6 @@ import {
   CurrentMember,
   localMember,
   otherSignInRoleSource,
-  publicProfile,
   signedInAs,
 } from "./identity";
 import { ircAuthenticateLayer, ircCredentialGroup, ircCredentialHandlers } from "./irc";
@@ -108,6 +107,7 @@ import {
 } from "./initiative-contract";
 import { changeInitiativeMember, listInitiativeMembers } from "./initiative-members";
 import { recordActiveMember } from "./initiative-people";
+import { initiativeProfile } from "./initiative-policy";
 import {
   assignFleet,
   createInitiative,
@@ -118,7 +118,7 @@ import {
   updateChannels,
   updateInitiative,
 } from "./initiatives";
-import { endpointErrors, problem, Unavailable } from "./problems";
+import { endpointErrors, problem, problemTypes, Unavailable } from "./problems";
 import { Email, Name, NullableString, PageQuery, pageOf, Slug, Uuid } from "./validation";
 
 import {
@@ -180,7 +180,11 @@ const identityGroup = HttpApiGroup.make("identity")
         isAdmin: Schema.Boolean,
         role: Schema.Literals(["member", "admin"]),
         roleSource: Schema.Literals(["token", "lowerOfBoth", "provisioned"]),
+        features: Schema.Array(Schema.String),
+        initiativeAccessMode: Schema.Literals(["organisation", "scoped"]),
+        accessStatus: Schema.Literals(["available", "waitingForInitiative"]),
       }),
+      error: endpointErrors,
     }),
     HttpApiEndpoint.get("myInitiatives", "/me/initiatives", {
       success: Schema.Struct({ items: Schema.Array(MemberInitiative) }),
@@ -463,7 +467,7 @@ const healthLive = HttpApiBuilder.group(api, "health", (handlers) =>
 
 const identityLive = HttpApiBuilder.group(api, "identity", (handlers) =>
   handlers
-    .handle("me", () => Effect.map(CurrentMember, publicProfile))
+    .handle("me", () => handleDb(Effect.flatMap(CurrentMember, initiativeProfile)))
     .handle("myInitiatives", () => handleDb(Effect.flatMap(CurrentMember, memberInitiatives))),
 );
 
@@ -642,14 +646,18 @@ const sharedProblems = (unauthorised: string) =>
         const body = response.body;
         if (body._tag !== "Uint8Array" || !body.contentType.startsWith("application/problem+json"))
           return withCorrelation;
-        const { title, status, detail, currentVersion, errors } = JSON.parse(
+        const { type, title, status, detail, currentVersion, errors } = JSON.parse(
           body.text ?? new TextDecoder().decode(body.body),
         );
         // The enrolment routes' own refusals say which enrolment token was refused, and why.
         const keepDetail = path === enrolmentPath || path === enrolmentCheckPath;
         return HttpServerResponse.jsonUnsafe(
           {
-            type: `https://httpstatuses.com/${status}`,
+            type:
+              (status === 404 && path.startsWith("/api/v1/decisions/")) ||
+              type === problemTypes.initiativeAccessRequired
+                ? type
+                : `https://httpstatuses.com/${status}`,
             title,
             status,
             detail: status === 401 && !keepDetail ? unauthorised : detail,

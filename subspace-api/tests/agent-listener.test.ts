@@ -19,6 +19,7 @@ import { GithubPollState, githubPollState } from "../src/github-poll";
 import { type Member } from "../src/identity";
 import { fleetAgentOf } from "../src/initiatives";
 import { mcpInstructions, mcpTools } from "../src/mcp-tools";
+import { organisations } from "../src/schema";
 import { Storage } from "../src/storage";
 import { UpdateHub } from "../src/updates";
 
@@ -113,13 +114,23 @@ const directory = Layer.succeed(
   }),
 );
 
-/** Any database use answers with this failure, so a test can see a request reached the data layer. */
+/** Supply the organisation mode. Other database use signals that a request reached the data layer. */
 const reachedDatabase = new Error("The stub database was reached.");
 const stub = new Proxy(
   {},
   {
-    get: (_target, name) =>
-      name === "transaction"
+    get: (_target, name) => {
+      if (name === "select") {
+        return (selection: Record<string, unknown> | undefined) => ({
+          from: (table: unknown) => ({
+            where: () =>
+              selection?.mode === organisations.initiativeAccessMode && table === organisations
+                ? Effect.succeed([{ mode: "organisation" }])
+                : Effect.die(reachedDatabase),
+          }),
+        });
+      }
+      return name === "transaction"
         ? (run: (tx: unknown) => unknown) =>
             Effect.suspend(
               () =>
@@ -127,7 +138,8 @@ const stub = new Proxy(
                   new Proxy({}, { get: () => () => Effect.die(reachedDatabase) }),
                 ) as Effect.Effect<unknown>,
             )
-        : () => Effect.die(reachedDatabase),
+        : () => Effect.die(reachedDatabase);
+    },
   },
 ) as (typeof Database)["Service"];
 
@@ -324,6 +336,9 @@ describe("requests on the agent listener", () => {
         isAdmin: false,
         role: "member",
         roleSource: "provisioned",
+        features: ["initiativeMembershipRoles"],
+        initiativeAccessMode: "organisation",
+        accessStatus: "available",
       });
     }
   });
@@ -526,6 +541,7 @@ describe.skipIf(!origin || !agentOrigin || !agentOrganisation)(
           organisation: agentOrganisation,
         })
       ).accessToken;
+      const { userId: ownerId } = await main<{ userId: string }>(200, "/me");
       const own = await main<{ id: string }>(201, "/fleets", "POST", {
         slug: `listener-${suffix}`,
         name: "Example listener fleet",
@@ -551,6 +567,7 @@ describe.skipIf(!origin || !agentOrigin || !agentOrganisation)(
       const programme = async (name: string, fleetId: string) => {
         const created = await main<{ id: string }>(201, "/initiatives", "POST", {
           name: `${name} ${suffix}`,
+          ownerId,
         });
         await main(200, `/initiatives/${created.id}/fleet`, "PUT", { fleetId });
         return created.id;

@@ -328,7 +328,11 @@ export const projectsHandlers = (
       handleDb(Effect.flatMap(CurrentMember, (member) => listCycles(member, query))),
     )
     .handle("users", ({ query }) =>
-      handleDb(Effect.flatMap(CurrentMember, (member) => listPeople(member, query))),
+      handleDb(
+        Effect.gen(function* () {
+          return yield* listPeople(yield* CurrentMember, query);
+        }),
+      ),
     )
     .handle("labels", ({ query }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => listLabels(member, query))),

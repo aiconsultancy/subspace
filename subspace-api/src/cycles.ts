@@ -4,13 +4,26 @@ import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
 import { CurrentMember, type Member } from "./identity";
+import {
+  readableIssueIds,
+  scopedInitiativePolicy,
+  type InitiativePolicy,
+} from "./initiative-policy";
 import { Version } from "./initiative-contract";
 import { IssueFields } from "./issue-contract";
 import { addActivity, issueRowsById, lockIssues, readIssue } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
-import { Cycle, CycleSettings, Project, projectDto, readProject, StateType } from "./projects";
+import {
+  Cycle,
+  CycleSettings,
+  Project,
+  projectDto,
+  readProject,
+  readProjectForWrite,
+  StateType,
+} from "./projects";
 import { cycleResults, cycles, cycleStartDays, issues, projects, states } from "./schema";
 import { dateTimeOrNull, PageQuery, pageOf, Ref, Timestamp, today, Uuid } from "./validation";
 
@@ -126,7 +139,7 @@ function cycleIssues(db: Db, member: Member, cycleId: string) {
     );
 }
 
-const results = (db: Db, member: Member, cycleId: string) =>
+const results = (db: Db, member: Member, cycleId: string, policy: InitiativePolicy | null) =>
   db
     .select()
     .from(cycleResults)
@@ -134,14 +147,16 @@ const results = (db: Db, member: Member, cycleId: string) =>
       and(
         eq(cycleResults.organisationId, member.organisationId),
         eq(cycleResults.cycleId, cycleId),
+        policy ? inArray(cycleResults.issueId, readableIssueIds(db, member, policy)) : undefined,
       ),
     );
 
 function cycleDto(db: Db, member: Member, cycle: CycleRow, project: ProjectRow) {
   return Effect.gen(function* () {
+    const policy = yield* scopedInitiativePolicy(db, member);
     const closed = cycle.state === "closed";
     const rows = closed
-      ? (yield* results(db, member, cycle.id)).map((row) => ({
+      ? (yield* results(db, member, cycle.id, policy)).map((row) => ({
           state: row.stateType,
           estimate: row.points,
           outcome: row.outcome,
@@ -409,7 +424,7 @@ export function reconcileCycles(
     db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
-        const { project, lead } = yield* readProject(tx, member, reference);
+        const { project, lead, actor } = yield* readProjectForWrite(tx, member, reference);
         if (project.archivedAt)
           return yield* Effect.fail(
             problem(409, "Unarchive the project before scheduling cycles."),
@@ -417,7 +432,7 @@ export function reconcileCycles(
         let active = project;
         if (input) {
           const { version, ...cycleSettings } = input;
-          if (member.agentRank || (member.role !== "admin" && member.id !== project.leadId))
+          if (actor.agentRank || (actor.role !== "admin" && actor.id !== project.leadId))
             return yield* Effect.fail(
               problem(403, "Cycle settings require the human project lead or an administrator."),
             );
@@ -477,7 +492,7 @@ export function addCycleIssues(member: Member, id: string, references: readonly 
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
         const cycle = yield* readCycle(tx, member, id);
-        const { project } = yield* readProject(tx, member, cycle.projectId);
+        const { project } = yield* readProjectForWrite(tx, member, cycle.projectId);
         if (cycle.state === "closed" || project.archivedAt)
           return yield* Effect.fail(
             problem(409, "Choose a current or upcoming cycle in an active project."),
@@ -570,8 +585,10 @@ export function listCycleResults(
 ) {
   return Effect.gen(function* () {
     const db = yield* Database;
-    yield* readCycle(db, member, id);
-    const rows = yield* results(db, member, id);
+    const cycle = yield* readCycle(db, member, id);
+    yield* readProject(db, member, cycle.projectId);
+    const policy = yield* scopedInitiativePolicy(db, member);
+    const rows = yield* results(db, member, id, policy);
     const key = (row: (typeof rows)[number]) => row.issueId;
     const result = yield* page(
       rows.sort(byKey(key)),
@@ -604,6 +621,8 @@ export function listCycleTrackers(
   return Effect.gen(function* () {
     const db = yield* Database;
     const cycle = yield* readCycle(db, member, id);
+    yield* readProject(db, member, cycle.projectId);
+    const policy = yield* scopedInitiativePolicy(db, member);
     const enrolled =
       cycle.state === "closed"
         ? yield* db
@@ -620,6 +639,7 @@ export function listCycleTrackers(
               and(
                 eq(cycleResults.organisationId, member.organisationId),
                 eq(cycleResults.cycleId, id),
+                policy ? inArray(issues.id, readableIssueIds(db, member, policy)) : undefined,
               ),
             )
         : (yield* cycleIssues(db, member, id)).map(({ issue, state }) => ({

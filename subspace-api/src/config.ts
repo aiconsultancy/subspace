@@ -471,7 +471,10 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
       total: integerSetting(env, "SSE_MAX_STREAMS", 256, 1, 10_000),
     },
     github: githubConfig(env),
-    slackDecisionRelay: slackDecisionRelayConfig(env.SLACK_DECISION_RELAY),
+    slackDecisionRelay: slackDecisionRelayConfig(
+      env.SLACK_DECISION_RELAY,
+      adminRole ? "lowerOfBoth" : "provisioned",
+    ),
     hostname,
     port,
     agent,

@@ -2,6 +2,14 @@ import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { Database } from "../db";
 import type { Member } from "../identity";
+import {
+  readableProjectIds,
+  requireProjectContributor,
+  requireProjectWrite,
+  scopedInitiativePolicy,
+  type InitiativePolicy,
+} from "../initiative-policy";
+import { lockInitiativeWrites } from "../organisation-lock";
 import { Version } from "../initiative-contract";
 import { byKey, page } from "../paging";
 import { problem } from "../problems";
@@ -93,6 +101,18 @@ function summary({ document, title, documentType }: Link) {
   };
 }
 
+function sourceScope(db: Db, member: Member, policy: InitiativePolicy | null) {
+  if (!policy) return undefined;
+  const readable = readableProjectIds(db, member, policy);
+  return sql`
+    cardinality(${documents.sourceProjectIds}) > 0
+    and not exists (
+      select 1 from unnest(${documents.sourceProjectIds}) as source(project_id)
+      where source.project_id is null or source.project_id not in (${readable})
+    )
+  `;
+}
+
 function documentRows<
   T extends Record<
     string,
@@ -128,6 +148,7 @@ export function listProjectDocuments(
   return Effect.gen(function* () {
     const db = yield* Database;
     const { project } = yield* readProject(db, member, reference);
+    const policy = yield* scopedInitiativePolicy(db, member);
     const rows = yield* documentRows(db, {
       title: revisions.title,
       linkedDocumentId: links.documentId,
@@ -136,6 +157,7 @@ export function listProjectDocuments(
       .where(
         and(
           eq(documents.organisationId, member.organisationId),
+          sourceScope(db, member, policy),
           candidates ? isNull(documents.archivedAt) : isNotNull(links.documentId),
         ),
       );
@@ -151,7 +173,10 @@ export function listProjectDocuments(
       query.limit,
       query.cursor,
     );
-    const canChangeReferences = !project.archivedAt && mayWrite(member, project);
+    const canContribute = yield* requireProjectContributor(policy, project).pipe(
+      Effect.match({ onFailure: () => false, onSuccess: () => true }),
+    );
+    const canChangeReferences = !project.archivedAt && canContribute && mayWrite(member, project);
     return {
       ...entries,
       items: entries.items.map((row) => ({
@@ -169,12 +194,19 @@ export function getProjectDocument(member: Member, reference: string, document: 
   return Effect.gen(function* () {
     const db = yield* Database;
     const { project } = yield* readProject(db, member, reference);
+    const policy = yield* scopedInitiativePolicy(db, member);
     const [row] = yield* documentRows(db, {
       title: revisions.title,
       content: revisions.content,
     })
       .innerJoin(links, and(linkScope(member, project.id), eq(links.documentId, documents.id)))
-      .where(and(eq(documents.organisationId, member.organisationId), eq(documents.id, document)));
+      .where(
+        and(
+          eq(documents.organisationId, member.organisationId),
+          eq(documents.id, document),
+          sourceScope(db, member, policy),
+        ),
+      );
     if (!row) return yield* Effect.fail(problem(404, "Document not found on this project."));
     return { ...summary(row), content: row.content };
   });
@@ -184,9 +216,12 @@ export function recentProjectDocuments(member: Member, reference: string) {
   return Effect.gen(function* () {
     const db = yield* Database;
     const { project } = yield* readProject(db, member, reference);
+    const policy = yield* scopedInitiativePolicy(db, member);
     const rows = yield* documentRows(db, { title: revisions.title, edited: revisions.createdAt })
       .innerJoin(links, and(linkScope(member, project.id), eq(links.documentId, documents.id)))
-      .where(eq(documents.organisationId, member.organisationId))
+      .where(
+        and(eq(documents.organisationId, member.organisationId), sourceScope(db, member, policy)),
+      )
       .orderBy(desc(revisions.createdAt), desc(documents.id))
       .limit(10);
     return { items: rows.map((row) => ({ ...summary(row), lastEditedAt: dateTime(row.edited) })) };
@@ -195,6 +230,7 @@ export function recentProjectDocuments(member: Member, reference: string) {
 
 function lockedProject(db: Db, member: Member, reference: string, version: number) {
   return Effect.gen(function* () {
+    yield* lockInitiativeWrites(db, member.organisationId);
     const { project: named } = yield* readProject(db, member, reference);
     const [project] = yield* db
       .select()
@@ -202,7 +238,8 @@ function lockedProject(db: Db, member: Member, reference: string, version: numbe
       .where(and(eq(projects.organisationId, member.organisationId), eq(projects.id, named.id)))
       .for("update");
     if (!project) return yield* Effect.fail(problem(404, "Project not found."));
-    if (!mayWrite(member, project))
+    const actor = yield* requireProjectWrite(db, member, project);
+    if (!mayWrite(actor, project))
       return yield* Effect.fail(
         problem(403, "Project documents require the project lead or an organisation admin."),
       );
@@ -243,6 +280,7 @@ export function createProjectDocument(
             organisationId: member.organisationId,
             authorId: member.id,
             typeId: documentType?.id,
+            sourceProjectIds: [project.id],
           })
           .returning();
         if (!document)
@@ -280,6 +318,7 @@ export function changeReferences(
       Effect.gen(function* () {
         const project = yield* lockedProject(tx, member, reference, input.version);
         const ids = input.documentIds.map((id) => id.toLowerCase());
+        const policy = yield* scopedInitiativePolicy(tx, member);
         const found = yield* tx
           .select({ id: documents.id })
           .from(documents)
@@ -287,6 +326,7 @@ export function changeReferences(
             and(
               eq(documents.organisationId, member.organisationId),
               inArray(documents.id, ids),
+              sourceScope(tx, member, policy),
               attach ? isNull(documents.archivedAt) : undefined,
             ),
           )

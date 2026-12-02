@@ -611,6 +611,25 @@ Human organisation administrators can list and update direct memberships at
 through `/api/v1/users?view=initiativeAccess`. These management routes support
 preparing assignments while organisation-wide work access is in use.
 
+The default mode is `organisation`. An operator can enable `scoped` per
+organisation in PostgreSQL after checking that at least one active human
+administrator can sign in and that the required people, registered agents
+and integrations have access. Apply the migrations first. Update the row
+for the verified internal organisation UUID in a transaction:
+
+```sql
+UPDATE organisations
+SET initiative_access_mode = 'scoped'
+WHERE id = '<organisation-uuid>';
+```
+
+Set the same row back to `organisation` to restore organisation-wide work
+access. The mode, active access status and supported feature appear on
+`GET /api/v1/me`. Work collections use the current membership and fleet
+scope, and update clients reload their scope on `accessChanged` or reconnect.
+The [contract](docs/changes/initiative-access/README.md) defines the responses
+and rollout checks.
+
 ## Fleets and ships
 
 Authenticated members can read `GET /api/v1/fleets` and look up a fleet by
@@ -772,7 +791,8 @@ The listener's router never registers those, so they answer 404 however the path
 `subspace_create_fleet` and `subspace_update_fleet`. A registered agent also
 counts as a member of every initiative that belongs to its fleet, so
 `/me/initiatives` and `subspace_list_initiatives` list its fleet's work on
-either listener; other reads and writes need no initiative membership.
+either listener. Organisations using scoped initiative access apply the
+same access rules on both listeners, including explicit memberships.
 
 This trusts the listener's network as development sign-in does, minus
 administrator access: anyone who can reach the agent port can act as any
@@ -1617,8 +1637,9 @@ does not apply the ownership check.
 
 Because initiatives inherit their fleet in the same way, reparenting follows
 the same ownership. An initiative belongs to its own fleet, or else to the
-fleet of its nearest ancestor with one. An initiative's owner can be an agent,
-and owners may change `parentId` with `PATCH /api/v1/initiatives/{id}`. When
+fleet of its nearest ancestor with one. In organisation mode, the owner can
+be an agent and can change `parentId` with `PATCH /api/v1/initiatives/{id}`.
+Scoped mode requires a human owner and an administrator for hierarchy changes. When
 such an agent changes `parentId`, the API refuses the change with 403 if the
 initiative, or the new parent, belongs to another fleet, and changes nothing.
 This stops an agent taking another fleet's branch, and the projects under it,

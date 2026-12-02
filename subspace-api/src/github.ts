@@ -1,12 +1,14 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { and, asc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, notInArray, or, sql } from "drizzle-orm";
 import { Context, Effect, Option, Redacted, Schema } from "effect";
 import { marked, type Token } from "marked";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { Database } from "./db";
 import { type createGitHubClient } from "./github-app";
+import { repositoryProjects } from "./github-projects";
 import { githubStatus } from "./github-poll";
 import { CurrentMember, type Member } from "./identity";
+import { initiativeMode, scopedInitiativePolicy } from "./initiative-policy";
 import { Version } from "./initiative-contract";
 import {
   addActivity,
@@ -19,7 +21,7 @@ import {
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
 import { endpointErrors, problem, Unauthorised } from "./problems";
-import { Project, projectDto, readProject } from "./projects";
+import { Project, readProject, readProjectForWrite } from "./projects";
 import {
   githubDeploymentStatuses,
   issueAliases,
@@ -29,7 +31,6 @@ import {
   pullRequestLinks,
   pullRequests,
   states,
-  users,
 } from "./schema";
 import {
   dateTime,
@@ -120,6 +121,8 @@ const Webhook = Schema.Struct({
 });
 export const decodePull = Schema.decodeUnknownOption(PullObservation);
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Webhook));
+
+export { repositoryProjects, repositoryProjectReferences } from "./github-projects";
 
 type Db = (typeof Database)["Service"];
 type Pr = typeof pullRequests.$inferSelect;
@@ -225,8 +228,8 @@ export const setRepos = (member: Member, ref: string, payload: RepositoryChange)
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
-        const { project } = yield* readProject(tx, member, target.id);
-        yield* requireRepositoryManager(integration, member, project);
+        const { project, actor } = yield* readProjectForWrite(tx, member, target.id);
+        yield* requireRepositoryManager(integration, actor, project);
         yield* requireEditableRepositoryProject(project, payload.version);
         const current = yield* repoList(member, project.id).pipe(
           Effect.provideService(Database, tx),
@@ -329,6 +332,7 @@ export const listPullRequests = (
     const db = yield* Database;
     const issue = yield* readIssue(db, member, reference);
     const org = member.organisationId;
+    const policy = yield* scopedInitiativePolicy(db, member);
     const rows = yield* db
       .select({ pr: pullRequests, link: pullRequestLinks })
       .from(pullRequestLinks)
@@ -343,6 +347,20 @@ export const listPullRequests = (
         and(
           eq(pullRequestLinks.organisationId, org),
           eq(pullRequestLinks.issueId, issue.id),
+          policy
+            ? exists(
+                db
+                  .select({ id: projectRepositories.projectId })
+                  .from(projectRepositories)
+                  .where(
+                    and(
+                      eq(projectRepositories.organisationId, org),
+                      eq(projectRepositories.projectId, issue.projectId),
+                      eq(projectRepositories.repository, pullRequests.repository),
+                    ),
+                  ),
+              )
+            : undefined,
           query.includeInactive ? undefined : eq(pullRequestLinks.active, true),
         ),
       );
@@ -612,8 +630,23 @@ function observePull(db: Db, org: string, repo: string, incoming: typeof PullObs
       }
       byIssue.delete(id);
     }
+    const scoped = (yield* initiativeMode(db, { organisationId: org })) === "scoped";
+    const mappedIssues =
+      scoped && byIssue.size
+        ? yield* db
+            .select({ id: issues.id })
+            .from(issues)
+            .where(
+              and(
+                eq(issues.organisationId, org),
+                inArray(issues.id, [...byIssue.keys()]),
+                inArray(issues.projectId, [...mappedAt.keys()]),
+              ),
+            )
+        : [];
+    const eligibleToUnlink = new Set(mappedIssues.map(({ id }) => id));
     for (const old of byIssue.values()) {
-      if (!old.active) continue;
+      if (!old.active || (scoped && !eligibleToUnlink.has(old.issueId))) continue;
       yield* db
         .update(pullRequestLinks)
         .set({ active: false })
@@ -745,74 +778,9 @@ function listDeploymentStatuses(
   });
 }
 
-export function repositoryProjects(member: Member, input: typeof RepositoryQuery.Type) {
-  return Effect.gen(function* () {
-    const db = yield* Database;
-    const org = member.organisationId;
-    const repo = input.repository.toLowerCase();
-    const records = yield* db
-      .select({ project: projects, lead: users })
-      .from(projectRepositories)
-      .innerJoin(
-        projects,
-        and(eq(projects.organisationId, org), eq(projects.id, projectRepositories.projectId)),
-      )
-      .innerJoin(users, and(eq(users.organisationId, org), eq(users.id, projects.leadId)))
-      .where(
-        and(
-          eq(projectRepositories.organisationId, org),
-          eq(projectRepositories.repository, repo),
-          input.includeArchived ? undefined : isNull(projects.archivedAt),
-        ),
-      );
-    const key = ({ project }: (typeof records)[number]) => project.key;
-    const result = yield* page(
-      records.sort(byKey(key)),
-      { org, repo, includeArchived: Boolean(input.includeArchived) },
-      key,
-      input.limit,
-      input.cursor,
-    );
-    return { ...result, items: result.items.map(({ project, lead }) => projectDto(project, lead)) };
-  });
-}
-
-/** Active projects linked to the requested repositories, in request order then project-key order. */
-export function repositoryProjectReferences(
-  db: Db,
-  organisationId: string,
-  repositories: readonly string[],
-) {
-  const requested = [...new Set(repositories.map((repository) => repository.toLowerCase()))];
-  if (!requested.length) return Effect.succeed([]);
-  const repos = projectRepositories;
-  return db
-    .select({ repository: repos.repository, id: projects.id, key: projects.key })
-    .from(repos)
-    .innerJoin(
-      projects,
-      and(eq(projects.organisationId, organisationId), eq(projects.id, repos.projectId)),
-    )
-    .where(
-      and(
-        eq(repos.organisationId, organisationId),
-        inArray(repos.repository, requested),
-        isNull(projects.archivedAt),
-      ),
-    )
-    .pipe(
-      Effect.map((references) => {
-        const grouped = Map.groupBy(
-          references.sort(byKey((project) => project.key)),
-          (row) => row.repository,
-        );
-        return requested.flatMap((repository) => grouped.get(repository) ?? []);
-      }),
-    );
-}
-
 const pullQuery = { ...PageQuery, includeInactive: Schema.optional(Schema.Boolean) };
 const params = { reference: Ref };
+
 export const githubGroup = HttpApiGroup.make("github")
   .add(
     HttpApiEndpoint.get("pullRequests", "/issues/:reference/pull-requests", {
@@ -895,7 +863,7 @@ export const githubHandlers = (
       ),
     )
     .handle("githubStatus", () =>
-      handleDb(Effect.flatMap(CurrentMember, (member) => githubStatus(member.organisationId))),
+      handleDb(Effect.flatMap(CurrentMember, (member) => githubStatus(member))),
     )
     .handle("deploymentStatuses", ({ params, query }) =>
       handleDb(

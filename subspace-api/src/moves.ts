@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { requireProjectWrite } from "./initiative-policy";
 import { Effect, Schema } from "effect";
 import { supersedePendingApprovals } from "./decisions";
 import { estimatePoints } from "./estimates";
@@ -64,6 +65,8 @@ function planning(
         .for("update");
     const { project: source } = yield* readProject(db, member, initial.projectId);
     const { project: destination } = yield* readProject(db, member, input.destinationProjectId);
+    yield* requireProjectWrite(db, member, source);
+    yield* requireProjectWrite(db, member, destination);
     if (source.id === destination.id || destination.archivedAt || source.archivedAt) {
       return yield* Effect.fail(problem(409, "Select a different active destination project."));
     }

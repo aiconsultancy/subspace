@@ -1,10 +1,17 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
 import { CurrentMember, type Member } from "./identity";
-import { readIssue } from "./issues";
+import {
+  currentScopedActor,
+  readableIssueIds,
+  readableProjectIds,
+  scopedInitiativePolicy,
+  waitingForInitiative,
+} from "./initiative-policy";
+import { lockIssues, readIssue } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
@@ -65,13 +72,31 @@ const inbox = (member: Member, id?: string) =>
     id ? eq(issueNotifications.id, id) : undefined,
   );
 
+function inboxAccess(db: (typeof Database)["Service"], member: Member, collection: boolean) {
+  return Effect.gen(function* () {
+    const policy = yield* scopedInitiativePolicy(db, member);
+    if (collection && policy?.waiting) return yield* Effect.fail(waitingForInitiative());
+    if (!policy) return undefined;
+    return and(
+      inArray(issueNotifications.projectId, readableProjectIds(db, member, policy)),
+      inArray(issueNotifications.issueId, readableIssueIds(db, member, policy)),
+    );
+  });
+}
+
 export function listNotifications(member: Member, query: typeof NotificationQuery.Type) {
   return Effect.gen(function* () {
     const db = yield* Database;
     const rows = yield* db
       .select()
       .from(issueNotifications)
-      .where(and(inbox(member), query.unreadOnly ? isNull(issueNotifications.readAt) : undefined));
+      .where(
+        and(
+          inbox(member),
+          yield* inboxAccess(db, member, true),
+          query.unreadOnly ? isNull(issueNotifications.readAt) : undefined,
+        ),
+      );
     const key = (row: Row) =>
       `${String(Number.MAX_SAFE_INTEGER - row.createdAt.valueOf()).padStart(16, "0")}:${row.id}`;
     const result = yield* page(
@@ -89,10 +114,12 @@ export function markNotification(member: Member, id: string, read: boolean) {
   return Effect.flatMap(Database, (db) =>
     db.transaction((tx) =>
       Effect.gen(function* () {
+        yield* lockIssues(tx, member);
+        const actor = yield* currentScopedActor(tx, member);
         const [row] = yield* tx
           .select()
           .from(issueNotifications)
-          .where(inbox(member, id))
+          .where(and(inbox(member, id), yield* inboxAccess(tx, actor, false)))
           .for("update");
         if (!row) return yield* Effect.fail(problem(404, "Notification not found."));
         if (Boolean(row.readAt) === read) return dto(row);
@@ -116,10 +143,18 @@ export function markAllNotifications(member: Member) {
   return Effect.flatMap(Database, (db) =>
     db.transaction((tx) =>
       Effect.gen(function* () {
+        yield* lockIssues(tx, member);
+        const actor = yield* currentScopedActor(tx, member);
         const rows = yield* tx
           .update(issueNotifications)
           .set({ readAt: sql`now()` })
-          .where(and(inbox(member), isNull(issueNotifications.readAt)))
+          .where(
+            and(
+              inbox(member),
+              yield* inboxAccess(tx, actor, true),
+              isNull(issueNotifications.readAt),
+            ),
+          )
           .returning({ projectId: issueNotifications.projectId });
         for (const [projectId, items] of Map.groupBy(rows, (row) => row.projectId)) {
           yield* recordAudit(tx, member, {
@@ -141,7 +176,9 @@ export function chooseSubscription(member: Member, reference: string, subscribed
   return Effect.flatMap(Database, (db) =>
     db.transaction((tx) =>
       Effect.gen(function* () {
-        const issue = yield* readIssue(tx, member, reference);
+        yield* lockIssues(tx, member);
+        const actor = yield* currentScopedActor(tx, member);
+        const issue = yield* readIssue(tx, actor, reference);
         const values = {
           organisationId: member.organisationId,
           issueId: issue.id,

@@ -17,7 +17,14 @@ import {
 } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem } from "./problems";
-import { Project, projectDto, readProject, StateType, stateTypes } from "./projects";
+import {
+  Project,
+  projectDto,
+  readProject,
+  readProjectForWrite,
+  StateType,
+  stateTypes,
+} from "./projects";
 import { issues, projects, states } from "./schema";
 import { Name, Ref, Uuid } from "./validation";
 
@@ -50,9 +57,9 @@ type Db = (typeof Database)["Service"];
 function projectForWrite(db: Db, member: Member, reference: string, version: number) {
   return Effect.gen(function* () {
     yield* lockIssues(db, member);
-    const joined = yield* readProject(db, member, reference);
-    const { project } = joined;
-    if (member.agentRank || (member.role !== "admin" && member.id !== project.leadId))
+    const joined = yield* readProjectForWrite(db, member, reference);
+    const { project, actor } = joined;
+    if (actor.agentRank || (actor.role !== "admin" && actor.id !== project.leadId))
       return yield* Effect.fail(
         problem(403, "Workflow and estimates require the human project lead or an administrator."),
       );

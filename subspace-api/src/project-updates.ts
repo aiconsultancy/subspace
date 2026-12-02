@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { Database } from "./db";
 import { validateHumanApprovalTypes } from "./document-approval-policy";
 import { reconcileHumanApprovalReadiness } from "./human-approvals";
+import { requireScopedAdmin } from "./initiative-policy";
 import type { Member } from "./identity";
 import { lockIssues } from "./issues";
 import { writeReviewRequirements } from "./model-review-policy";
@@ -12,6 +13,7 @@ import {
   projectDto,
   type ProjectUpdate,
   readProject,
+  readProjectForWrite,
   validateProjectInitiative,
 } from "./projects";
 import { projects, users } from "./schema";
@@ -25,8 +27,10 @@ export const editProject = (
     db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
-        const { project } = yield* readProject(tx, member, reference);
-        if (member.role !== "admin" && member.id !== project.leadId) {
+        const { project, actor } = yield* readProjectForWrite(tx, member, reference);
+        if (data.archived !== undefined || data.fields?.initiativeId !== undefined)
+          yield* requireScopedAdmin(tx, member);
+        if (actor.role !== "admin" && actor.id !== project.leadId) {
           return yield* Effect.fail(
             problem(403, "Project changes require the project lead or an organisation admin."),
           );

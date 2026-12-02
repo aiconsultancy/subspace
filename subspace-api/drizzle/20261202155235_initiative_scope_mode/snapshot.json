@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "108eab3a-9d5f-4d65-b379-53c6027e0207",
+  "prevIds": [
+    "84b71df2-59c4-4aca-81b7-45e15fd8978d"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "organisations",
+        "initiative_access_mode"
+      ],
+      "writes": [
+        "s|col|public.organisations.initiative_access_mode",
+        "n|col|public.organisations.initiative_access_mode",
+        "e|col|public.organisations.initiative_access_mode"
+      ],
+      "reads": [
+        "n|tbl|public.organisations",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "organisations"
+      ],
+      "writes": [
+        "s|ck|public.organisations.organisations_initiative_access_mode",
+        "n|ck|public.organisations.organisations_initiative_access_mode",
+        "e|ck|public.organisations.organisations_initiative_access_mode",
+        "n|con|public.organisations.organisations_initiative_access_mode"
+      ],
+      "reads": [
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.organisations.initiative_access_mode"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "organisations",
+        "name": "initiative_access_mode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'organisation'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "organisations",
+        "name": "organisations_initiative_access_mode",
+        "value": "\"initiative_access_mode\" in ('organisation', 'scoped')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

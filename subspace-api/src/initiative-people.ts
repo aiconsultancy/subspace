@@ -8,13 +8,14 @@ import { cursorAfter, cursorAnchor } from "./paging";
 import { problem } from "./problems";
 import { listUsers } from "./projects";
 import { initiativeMemberships, initiatives, memberActivity, users } from "./schema";
-import { dateTimeOrNull, PageQuery } from "./validation";
+import { dateTimeOrNull, PageQuery, Ref } from "./validation";
 
 type Db = (typeof Database)["Service"];
 
 export const PeopleQuery = Schema.Struct({
   ...PageQuery,
   view: Schema.optional(Schema.Literal("initiativeAccess")),
+  project: Schema.optional(Ref),
   membership: Schema.optional(Schema.Literal("none")),
 });
 
@@ -49,6 +50,8 @@ export function listPeople(member: Member, query: typeof PeopleQuery.Type) {
     return listUsers(member, query);
   }
 
+  if (query.project)
+    return Effect.fail(problem(400, "The initiative access view is for the whole organisation."));
   return Effect.gen(function* () {
     const db = yield* Database;
     return yield* db.transaction(

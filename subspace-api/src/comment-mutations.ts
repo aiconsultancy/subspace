@@ -17,7 +17,7 @@ import { validatedMentions } from "./mentions";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, cursorAfter } from "./paging";
 import { endpointErrors, problem } from "./problems";
-import { readProject } from "./projects";
+import { readProjectForWrite } from "./projects";
 import { comments, issues, users } from "./schema";
 import { Ref, Uuid } from "./validation";
 
@@ -72,7 +72,7 @@ export function locateComment(member: Member, id: string) {
         Effect.gen(function* () {
           const [target] = yield* commentRows(tx, member, undefined, id);
           if (!target) return yield* Effect.fail(problem(404, "Comment not found."));
-          const issueId = target.comment.issueId;
+          const issueId = (yield* readIssue(tx, member, target.comment.issueId)).id;
           const rootId = target.comment.parentCommentId ?? id;
           const rows = yield* commentRows(tx, member, issueId);
           const root = rows.find(({ comment }) => comment.id === rootId)!;
@@ -122,7 +122,7 @@ export function changeComment(
         yield* lockIssues(tx, member);
         const actor = yield* withCrew(member, change.relayedCrew);
         const issue = yield* readIssue(tx, member, reference);
-        const { project } = yield* readProject(tx, member, issue.projectId);
+        const { project } = yield* readProjectForWrite(tx, member, issue.projectId);
         const [row] = yield* commentRows(tx, member, issue.id, id);
         if (!row) return yield* Effect.fail(problem(404, "Comment not found."));
         const { comment, author } = row;

@@ -1,8 +1,16 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database } from "./db";
 import { recordAudit } from "./audit";
 import { recordInitiativeMembership, requireInitiativeAdmin } from "./initiative-members";
+import {
+  initiativeAccessDto,
+  initiativeMode,
+  loadInitiativePolicy,
+  waitingForInitiative,
+  type InitiativePolicy,
+} from "./initiative-policy";
+
 import { requireReparentOwnership } from "./fleet-ownership";
 import { loadFleetDtos } from "./fleets";
 import { type Member } from "./identity";
@@ -118,7 +126,7 @@ function inArchivedBranch(row: Row, rows: ReadonlyMap<string, Joined>) {
   return row.archived || ancestors(row, rows).some((parent) => parent.archived);
 }
 
-function membership(row: Joined) {
+function membership(row: Joined, member: Member, policy: InitiativePolicy) {
   const { id, name, channels, fleetId } = row.initiative;
   return {
     id,
@@ -126,6 +134,7 @@ function membership(row: Joined) {
     channels,
     fleetId,
     stakeholders: row.stakeholders,
+    access: initiativeAccessDto(member, row.initiative, policy),
     fleet: row.fleet,
   };
 }
@@ -143,20 +152,35 @@ function initiativeProjects(db: Db, member: Member) {
 
 type ProjectRow = Effect.Success<ReturnType<typeof initiativeProjects>>[number];
 
+function policyForRows(db: Db, member: Member, rows: ReadonlyMap<string, Joined>) {
+  return loadInitiativePolicy(
+    db,
+    member,
+    new Map([...rows].map(([id, row]) => [id, row.initiative])),
+  );
+}
+
+function visiblePath(row: Row, rows: ReadonlyMap<string, Joined>, policy: InitiativePolicy) {
+  return ancestors(row, rows).filter(({ id }) => policy.grants.has(id));
+}
+
 function detail(
   row: Joined,
   rows: ReadonlyMap<string, Joined>,
   projects: readonly ProjectRow[],
+  member: Member,
+  policy: InitiativePolicy,
   includeArchived = false,
 ) {
   const initiative = row.initiative;
-  const path = ancestors(initiative, rows);
+  const path = visiblePath(initiative, rows, policy);
   const subtree = new Set(
     [...rows.values()]
       .filter(
         ({ initiative: candidate }) =>
-          candidate.id === initiative.id ||
-          ancestors(candidate, rows).some(({ id }) => id === initiative.id),
+          policy.grants.has(candidate.id) &&
+          (candidate.id === initiative.id ||
+            ancestors(candidate, rows).some(({ id }) => id === initiative.id)),
       )
       .map(({ initiative }) => initiative.id),
   );
@@ -164,13 +188,16 @@ function detail(
     .map(({ project }) => project)
     .filter((p) => !p.archivedAt && p.initiativeId && subtree.has(p.initiativeId));
   return {
-    ...membership(row),
-    parentId: initiative.parentId,
+    ...membership(row, member, policy),
+    parentId:
+      initiative.parentId && policy.grants.has(initiative.parentId) ? initiative.parentId : null,
     path: path.map(({ id, name, archived }) => ({ id, name, archived })),
     level: path.length + 1,
     childCount: [...rows.values()].filter(
       ({ initiative: child }) =>
-        child.parentId === initiative.id && (includeArchived || !child.archived),
+        policy.grants.has(child.id) &&
+        child.parentId === initiative.id &&
+        (includeArchived || !child.archived),
     ).length,
     status: initiative.status,
     ownerId: initiative.ownerId,
@@ -178,7 +205,7 @@ function detail(
     ownerAvailable: row.ownerAvailable,
     targetDate: initiative.targetDate,
     archived: initiative.archived,
-    ancestorArchived: path.some((parent) => parent.archived),
+    ancestorArchived: ancestors(initiative, rows).some((parent) => parent.archived),
     rollUp: {
       projectCount: unarchived.length,
       completedCount: unarchived.filter((p) => p.status === "completed").length,
@@ -223,13 +250,16 @@ export const memberInitiatives = (member: Member) =>
             );
           const ids = new Set(memberships.map(({ id }) => id));
           const rows = yield* loadRows(tx, member.organisationId);
+          const policy = yield* policyForRows(tx, member, rows);
           const items = [...rows.values()]
             .filter(
               ({ initiative }) =>
-                (ids.has(initiative.id) || fleetAgentOf(member, initiative, rows)) &&
+                (policy.mode === "scoped"
+                  ? policy.grants.has(initiative.id)
+                  : ids.has(initiative.id) || fleetAgentOf(member, initiative, rows)) &&
                 !inArchivedBranch(initiative, rows),
             )
-            .map(membership);
+            .map((row) => membership(row, member, policy));
           return { items };
         }),
       { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -243,66 +273,87 @@ const levelKey = (row: Row) =>
 export const listInitiatives = (member: Member, query: typeof InitiativeQuery.Type) =>
   Effect.gen(function* () {
     const db = yield* Database;
-    const rows = yield* loadRows(db, member.organisationId);
-    const { search, ownerId, status, includeArchived, rootId, assignable, limit, cursor } = query;
-    if (rootId && !rows.has(rootId))
-      return yield* Effect.fail(problem(404, "Root initiative not found."));
-    const searchTerm = search?.trim().toLowerCase();
-    const flat = Boolean(searchTerm || ownerId || status);
-    const matched = [...rows.values()].filter(({ initiative: row }) => {
-      const archived = inArchivedBranch(row, rows);
-      return (
-        (includeArchived || !archived) &&
-        (!searchTerm || row.name.toLowerCase().includes(searchTerm)) &&
-        (!ownerId || row.ownerId === ownerId) &&
-        (!status || row.status === status) &&
-        (!rootId || ancestors(row, rows).some((parent) => parent.id === rootId)) &&
-        (!assignable || (!archived && (row.status === "active" || row.status === "planned")))
-      );
-    });
-    const key = ({ initiative }: Joined) =>
-      flat
-        ? levelKey(initiative)
-        : [...ancestors(initiative, rows), initiative].map(levelKey).join("/");
-    const results = yield* page(
-      matched.sort(byKey(key)),
-      {
-        organisation: member.organisationId,
-        searchTerm,
-        ownerId,
-        status,
-        includeArchived,
-        rootId,
-        assignable,
-      },
-      key,
-      limit,
-      cursor,
+    return yield* db.transaction(
+      (tx) =>
+        Effect.gen(function* () {
+          const rows = yield* loadRows(tx, member.organisationId);
+          const policy = yield* policyForRows(tx, member, rows);
+          const { search, ownerId, status, includeArchived, rootId, assignable, limit, cursor } =
+            query;
+          if (rootId && !policy.grants.has(rootId))
+            return yield* Effect.fail(problem(404, "Root initiative not found."));
+          if (policy.waiting) return yield* Effect.fail(waitingForInitiative());
+          const searchTerm = search?.trim().toLowerCase();
+          const flat = Boolean(searchTerm || ownerId || status);
+          const matched = [...rows.values()].filter(({ initiative: row }) => {
+            const archived = inArchivedBranch(row, rows);
+            return (
+              policy.grants.has(row.id) &&
+              (includeArchived || !archived) &&
+              (!searchTerm || row.name.toLowerCase().includes(searchTerm)) &&
+              (!ownerId || row.ownerId === ownerId) &&
+              (!status || row.status === status) &&
+              (!rootId || ancestors(row, rows).some((parent) => parent.id === rootId)) &&
+              (!assignable || (!archived && (row.status === "active" || row.status === "planned")))
+            );
+          });
+          const key = ({ initiative }: Joined) =>
+            flat
+              ? levelKey(initiative)
+              : [...visiblePath(initiative, rows, policy), initiative].map(levelKey).join("/");
+          const results = yield* page(
+            matched.sort(byKey(key)),
+            {
+              organisation: member.organisationId,
+              member: member.id,
+              searchTerm,
+              ownerId,
+              status,
+              includeArchived,
+              rootId,
+              assignable,
+            },
+            key,
+            limit,
+            cursor,
+          );
+          const projects = yield* initiativeProjects(tx, member);
+          return {
+            items: results.items.map((row) =>
+              detail(row, rows, projects, member, policy, includeArchived),
+            ),
+            nextCursor: results.nextCursor,
+            totalCount: matched.length,
+            maxLevel: matched.reduce(
+              (max, { initiative }) =>
+                Math.max(max, visiblePath(initiative, rows, policy).length + 1),
+              0,
+            ),
+            today: today(),
+          };
+        }),
+      { isolationLevel: "repeatable read", accessMode: "read only" },
     );
-    const projects = yield* initiativeProjects(db, member);
-    return {
-      items: results.items.map((row) => detail(row, rows, projects, includeArchived)),
-      nextCursor: results.nextCursor,
-      totalCount: matched.length,
-      maxLevel: matched.reduce(
-        (max, { initiative }) => Math.max(max, ancestors(initiative, rows).length + 1),
-        0,
-      ),
-      today: today(),
-    };
   });
 
 function readInitiative(db: Db, member: Member, id: string) {
   return Effect.gen(function* () {
     const rows = yield* loadRows(db, member.organisationId);
     const row = rows.get(id);
-    if (!row) return yield* Effect.fail(problem(404, "Initiative not found."));
-    return detail(row, rows, yield* initiativeProjects(db, member));
+    const policy = yield* policyForRows(db, member, rows);
+    if (!row || !policy.grants.has(id))
+      return yield* Effect.fail(problem(404, "Initiative not found."));
+    return detail(row, rows, yield* initiativeProjects(db, member), member, policy);
   });
 }
 
 export const getInitiative = (member: Member, id: string) =>
-  Effect.flatMap(Database, (db) => readInitiative(db, member, id));
+  Effect.flatMap(Database, (db) =>
+    db.transaction((tx) => readInitiative(tx, member, id), {
+      isolationLevel: "repeatable read",
+      accessMode: "read only",
+    }),
+  );
 
 /** Read placement facts inside a write transaction holding the organisation lock. */
 export function initiativePlacements(
@@ -335,7 +386,7 @@ export function initiativePlacements(
     .pipe(Effect.map(({ rows }) => rows));
 }
 
-function activeUsers(db: Db, organisationId: string, ids: readonly string[]) {
+function activeUsers(db: Db, organisationId: string, ids: readonly string[], humanOnly = false) {
   if (!ids.length) return Effect.succeed(true);
   return db
     .select({ id: users.id })
@@ -344,6 +395,7 @@ function activeUsers(db: Db, organisationId: string, ids: readonly string[]) {
       and(
         eq(users.organisationId, organisationId),
         eq(users.active, true),
+        humanOnly ? isNull(users.agentRank) : undefined,
         inArray(users.id, [...ids]),
       ),
     )
@@ -387,8 +439,10 @@ export const createInitiative = (member: Member, payload: typeof CreateInitiativ
         const ids = [
           ...new Set(channelConfiguration?.memberUserIds?.map((id) => id.toLowerCase())),
         ];
+        const scoped = (yield* initiativeMode(tx, member)) === "scoped";
         if (
-          !(yield* activeUsers(tx, member.organisationId, [...new Set([fields.ownerId, ...ids])]))
+          !(yield* activeUsers(tx, member.organisationId, [fields.ownerId], scoped)) ||
+          !(yield* activeUsers(tx, member.organisationId, ids))
         ) {
           return yield* Effect.fail(
             problem(400, "Owners and new memberships require active organisation members."),
@@ -442,6 +496,13 @@ export const updateInitiative = (
         const rows = yield* loadRows(tx, member.organisationId);
         const row = rows.get(id)?.initiative;
         if (!row) return yield* Effect.fail(problem(404, "Initiative not found."));
+        const mode = yield* initiativeMode(tx, member);
+        if (mode === "scoped") {
+          const policy = yield* policyForRows(tx, member, rows);
+          if (!policy.grants.has(id))
+            return yield* Effect.fail(problem(404, "Initiative not found."));
+          yield* requireInitiativeAdmin(tx, member);
+        }
         if (member.role !== "admin" && row.ownerId !== member.id) {
           return yield* Effect.fail(
             problem(
@@ -477,7 +538,7 @@ export const updateInitiative = (
         if (
           "ownerId" in changes &&
           changes.ownerId &&
-          !(yield* activeUsers(tx, member.organisationId, [changes.ownerId]))
+          !(yield* activeUsers(tx, member.organisationId, [changes.ownerId], mode === "scoped"))
         ) {
           return yield* Effect.fail(
             problem(400, "The owner must be an active organisation member."),
@@ -528,6 +589,7 @@ export const assignFleet = (member: Member, id: string, fleetId: string | null) 
             .where(and(eq(fleets.organisationId, member.organisationId), eq(fleets.id, fleetId)));
           if (!fleet) return yield* Effect.fail(problem(404, "Fleet not found."));
         }
+        yield* requireInitiativeAdmin(tx, member);
         if (row.fleetId !== fleetId)
           yield* tx
             .update(initiatives)
@@ -656,7 +718,9 @@ export const listInitiativeProjects = (
       (tx) =>
         Effect.gen(function* () {
           const rows = yield* loadRows(tx, member.organisationId);
-          if (!rows.has(id)) return yield* Effect.fail(problem(404, "Initiative not found."));
+          const policy = yield* policyForRows(tx, member, rows);
+          if (!policy.grants.has(id))
+            return yield* Effect.fail(problem(404, "Initiative not found."));
           const visible = new Map<
             string,
             {
@@ -669,7 +733,8 @@ export const listInitiativeProjects = (
             }
           >();
           for (const { initiative } of rows.values()) {
-            const path = ancestors(initiative, rows);
+            if (!policy.grants.has(initiative.id)) continue;
+            const path = visiblePath(initiative, rows, policy);
             const root = path.findIndex((parent) => parent.id === id);
             if (initiative.id === id || (query.scope !== "direct" && root >= 0)) {
               visible.set(initiative.id, {
@@ -694,7 +759,12 @@ export const listInitiativeProjects = (
           const key = ({ project }: ProjectRow) => `${project.name.toLowerCase()}:${project.id}`;
           const result = yield* page(
             projects.sort(byKey(key)),
-            { org: member.organisationId, initiative: id, scope: query.scope ?? "all" },
+            {
+              org: member.organisationId,
+              member: member.id,
+              initiative: id,
+              scope: query.scope ?? "all",
+            },
             key,
             query.limit ?? 20,
             query.cursor,
