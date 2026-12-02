@@ -322,6 +322,8 @@ describe("requests on the agent listener", () => {
         fleetId: fleet,
         shipId: null,
         isAdmin: false,
+        role: "member",
+        roleSource: "provisioned",
       });
     }
   });

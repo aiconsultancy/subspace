@@ -32,6 +32,7 @@ import {
 } from "./issues";
 import { MovePreview, MoveQuery, MoveRequest, MoveResult, moveIssue, previewMove } from "./moves";
 import { endpointErrors } from "./problems";
+import { listPeople, PeopleQuery } from "./initiative-people";
 import { editProject } from "./project-updates";
 import {
   assignProject,
@@ -48,7 +49,6 @@ import {
   listLabels,
   listMilestones,
   listProjects,
-  listUsers,
   Milestone,
   MilestoneInput,
   Project,
@@ -137,7 +137,7 @@ export const projectGroup = HttpApiGroup.make("projects")
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("users", "/users", {
-      query: PageQuery,
+      query: PeopleQuery,
       success: pageOf(UserChoice),
       error: endpointErrors,
     }),
@@ -328,7 +328,7 @@ export const projectsHandlers = (
       handleDb(Effect.flatMap(CurrentMember, (member) => listCycles(member, query))),
     )
     .handle("users", ({ query }) =>
-      handleDb(Effect.flatMap(CurrentMember, (member) => listUsers(member, query))),
+      handleDb(Effect.flatMap(CurrentMember, (member) => listPeople(member, query))),
     )
     .handle("labels", ({ query }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => listLabels(member, query))),

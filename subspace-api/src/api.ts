@@ -97,12 +97,17 @@ import {
   ChannelConfiguration,
   CreateInitiative,
   InitiativeDetail,
+  InitiativeMemberChange,
+  InitiativeMemberPage,
+  SetInitiativeMember,
   InitiativePage,
   InitiativeQuery,
   MemberInitiative,
   UpdateInitiative,
   Version,
 } from "./initiative-contract";
+import { changeInitiativeMember, listInitiativeMembers } from "./initiative-members";
+import { recordActiveMember } from "./initiative-people";
 import {
   assignFleet,
   createInitiative,
@@ -173,6 +178,8 @@ const identityGroup = HttpApiGroup.make("identity")
         fleetId: Schema.NullOr(Uuid),
         shipId: Schema.NullOr(Uuid),
         isAdmin: Schema.Boolean,
+        role: Schema.Literals(["member", "admin"]),
+        roleSource: Schema.Literals(["token", "lowerOfBoth", "provisioned"]),
       }),
     }),
     HttpApiEndpoint.get("myInitiatives", "/me/initiatives", {
@@ -295,6 +302,24 @@ const initiativeGroup = HttpApiGroup.make("initiatives")
       params: initiativeParams,
       payload: ChannelChanges,
       success: ChannelConfiguration,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.get("listInitiativeMembers", "/initiatives/:id/members", {
+      params: initiativeParams,
+      query: PageQuery,
+      success: InitiativeMemberPage,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.put("setInitiativeMember", "/initiatives/:id/members/:userId", {
+      params: { ...initiativeParams, userId: Uuid },
+      payload: SetInitiativeMember,
+      success: InitiativeMemberChange,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.delete("removeInitiativeMember", "/initiatives/:id/members/:userId", {
+      params: { ...initiativeParams, userId: Uuid },
+      query: versionPayload,
+      success: InitiativeMemberChange,
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("initiativeProjects", "/initiatives/:id/projects", {
@@ -524,6 +549,25 @@ const initiativeLive = HttpApiBuilder.group(api, "initiatives", (handlers) =>
         Effect.flatMap(CurrentMember, (member) => updateChannels(member, params.id, payload)),
       ),
     )
+    .handle("listInitiativeMembers", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => listInitiativeMembers(member, params.id, query)),
+      ),
+    )
+    .handle("setInitiativeMember", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          changeInitiativeMember(member, params.id, params.userId, payload.version, payload.role),
+        ),
+      ),
+    )
+    .handle("removeInitiativeMember", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          changeInitiativeMember(member, params.id, params.userId, query.version, null),
+        ),
+      ),
+    )
     .handle("initiativeProjects", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) => listInitiativeProjects(member, params.id, query)),
@@ -723,6 +767,7 @@ export function routes(
                   tokenExpiresAt: signedIn.expiresAt,
                   keyCredential: signedIn.credential,
                 }),
+                Effect.tap((response) => recordActiveMember(db, signedIn.member, response.status)),
                 Effect.map(noStore),
               );
             }
@@ -754,6 +799,7 @@ export function routes(
                 ...member,
                 tokenExpiresAt: identity.expiresAt,
               }),
+              Effect.tap((response) => recordActiveMember(db, member, response.status)),
               Effect.map(noStore),
             );
           }),

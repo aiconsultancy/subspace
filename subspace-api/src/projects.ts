@@ -6,6 +6,7 @@ import { RequiredHumanApprovalTypes, validateHumanApprovalTypes } from "./docume
 export { stateTypes } from "./schema";
 import { EstimateScale } from "./estimates";
 import { AgentRank, memberKind, type Member } from "./identity";
+import { InitiativeMemberRole } from "./initiative-contract";
 import { Version } from "./initiative-contract";
 import { ReviewRequirementsInput, writeReviewRequirements } from "./model-review-policy";
 import { byKey, page } from "./paging";
@@ -141,6 +142,11 @@ export const UserChoice = Schema.Struct({
   username: NullableString,
   kind: Schema.Literals(["human", "agent"]),
   email: NullableString,
+  initiativeMemberships: Schema.optional(
+    Schema.Array(Schema.Struct({ initiativeId: Uuid, role: InitiativeMemberRole })),
+  ),
+  ownedInitiativeIds: Schema.optional(Schema.Array(Uuid)),
+  lastActiveAt: Schema.optional(Schema.NullOr(Timestamp)),
 }).annotate({ identifier: "UserChoice" });
 export const Label = Schema.Struct({
   id: Uuid,

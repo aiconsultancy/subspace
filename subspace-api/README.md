@@ -606,6 +606,11 @@ controls.
 See the [initiative access contract](docs/changes/initiative-access/README.md)
 for membership roles, scoped access and downstream integration fixtures.
 
+Human organisation administrators can list and update direct memberships at
+`/api/v1/initiatives/{id}/members` and inspect memberships and recent activity
+through `/api/v1/users?view=initiativeAccess`. These management routes support
+preparing assignments while organisation-wide work access is in use.
+
 ## Fleets and ships
 
 Authenticated members can read `GET /api/v1/fleets` and look up a fleet by

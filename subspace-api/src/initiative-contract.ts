@@ -18,6 +18,28 @@ const MemberIds = Schema.Array(Uuid).check(Schema.isMaxLength(500));
 const Description = Paragraph(65_536);
 export const Version = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2147483647 }));
 
+export const InitiativeMemberRole = Schema.Literals(["viewer", "contributor"]);
+export const InitiativeMember = Schema.Struct({
+  userId: Uuid,
+  displayName: Name,
+  role: InitiativeMemberRole,
+});
+export const InitiativeMemberPage = Schema.Struct({
+  ownerId: Uuid,
+  version: Version,
+  items: Schema.Array(InitiativeMember),
+  nextCursor: NullableString,
+});
+export const SetInitiativeMember = Schema.Struct({
+  role: InitiativeMemberRole,
+  version: Version,
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export const InitiativeMemberChange = Schema.Struct({
+  initiativeId: Uuid,
+  version: Version,
+  member: Schema.NullOr(InitiativeMember),
+});
+
 const StakeholderFields = {
   name: Name,
   role: Name,
