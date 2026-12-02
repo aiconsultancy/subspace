@@ -8,7 +8,6 @@ import { initiativeMemberships, initiatives, initiativeStakeholders, users } fro
 import { Line, Uuid } from "./validation";
 
 type Db = (typeof Database)["Service"];
-export const HumanApprovalApprovers = Schema.Record(Schema.String, Uuid);
 export const ApprovalCandidates = Schema.Struct({
   items: Schema.Array(Schema.Struct({ userId: Uuid, displayName: Line(200) })),
 });

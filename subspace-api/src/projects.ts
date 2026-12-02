@@ -1,9 +1,12 @@
-import { HumanApprovalApprovers } from "./approval-approvers";
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
-import { RequiredHumanApprovalTypes, validateHumanApprovalTypes } from "./document-approval-policy";
+import {
+  HumanApprovalApprovers,
+  RequiredHumanApprovalTypes,
+  validateHumanApprovalTypes,
+} from "./document-approval-policy";
 export { stateTypes } from "./schema";
 import { EstimateScale } from "./estimates";
 import { AgentRank, isAdministrator, memberKind, type Member } from "./identity";
