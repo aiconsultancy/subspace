@@ -601,6 +601,11 @@ must authenticate Slack interactions and keep the relay secret out of agent
 processes. On a version conflict it rereads the proposal before showing new
 controls.
 
+## Initiative access
+
+See the [initiative access contract](docs/changes/initiative-access/README.md)
+for membership roles, scoped access and downstream integration fixtures.
+
 ## Fleets and ships
 
 Authenticated members can read `GET /api/v1/fleets` and look up a fleet by

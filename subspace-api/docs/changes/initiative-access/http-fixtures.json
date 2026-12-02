@@ -1,0 +1,456 @@
+{
+  "seed": {
+    "mode": "scoped",
+    "members": [
+      {
+        "key": "admin",
+        "userId": "00000000-0000-4000-8000-000000000004",
+        "displayName": "Example Admin",
+        "role": "admin"
+      },
+      {
+        "key": "viewer",
+        "userId": "00000000-0000-4000-8000-000000000005",
+        "displayName": "Example Viewer",
+        "role": "member"
+      },
+      {
+        "key": "contributor",
+        "userId": "00000000-0000-4000-8000-000000000006",
+        "displayName": "Example Contributor",
+        "role": "member"
+      },
+      {
+        "key": "waiting",
+        "userId": "00000000-0000-4000-8000-000000000007",
+        "displayName": "Example Member",
+        "role": "member"
+      }
+    ],
+    "initiatives": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Planning",
+        "ownerId": "00000000-0000-4000-8000-000000000004",
+        "version": 7,
+        "memberships": [
+          {
+            "userId": "00000000-0000-4000-8000-000000000005",
+            "role": "contributor"
+          },
+          {
+            "userId": "00000000-0000-4000-8000-000000000006",
+            "role": "contributor"
+          }
+        ]
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "name": "Review",
+        "ownerId": "00000000-0000-4000-8000-000000000004",
+        "parentId": "00000000-0000-4000-8000-000000000001",
+        "version": 7,
+        "memberships": [
+          {
+            "userId": "00000000-0000-4000-8000-000000000005",
+            "role": "viewer"
+          }
+        ]
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "name": "Internal work",
+        "ownerId": "00000000-0000-4000-8000-000000000004",
+        "version": 7,
+        "memberships": []
+      }
+    ],
+    "project": {
+      "id": "00000000-0000-4000-8000-000000000008",
+      "key": "EXA",
+      "initiativeId": "00000000-0000-4000-8000-000000000002"
+    },
+    "decision": {
+      "id": "00000000-0000-4000-8000-000000000009",
+      "projectId": "00000000-0000-4000-8000-000000000008",
+      "status": "proposed",
+      "version": 1,
+      "choices": {
+        "options": [
+          {
+            "id": "a",
+            "label": "Option A"
+          },
+          {
+            "id": "b",
+            "label": "Option B"
+          }
+        ],
+        "recommendedOptionId": "a"
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "Waiting account can discover its access state",
+      "caller": "waiting",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/me"
+      },
+      "expect": {
+        "status": 200,
+        "bodyIncludes": {
+          "userId": "00000000-0000-4000-8000-000000000007",
+          "isAdmin": false,
+          "role": "member",
+          "roleSource": "provisioned",
+          "initiativeAccessMode": "scoped",
+          "accessStatus": "waitingForInitiative"
+        }
+      }
+    },
+    {
+      "name": "Waiting account receives a typed work collection refusal",
+      "caller": "waiting",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/projects"
+      },
+      "expect": {
+        "status": 403,
+        "bodyIncludes": {
+          "type": "urn:subspace:problem:initiative-access-required",
+          "status": 403
+        }
+      }
+    },
+    {
+      "name": "Inaccessible direct reads are neutral",
+      "caller": "viewer",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/initiatives/00000000-0000-4000-8000-000000000003"
+      },
+      "expect": {
+        "status": 404,
+        "bodyIncludes": {
+          "type": "about:blank",
+          "status": 404
+        }
+      }
+    },
+    {
+      "name": "A direct viewer narrows an inherited contributor",
+      "caller": "viewer",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/initiatives/00000000-0000-4000-8000-000000000002"
+      },
+      "expect": {
+        "status": 200,
+        "bodyIncludes": {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "access": {
+            "role": "viewer",
+            "source": "direct",
+            "fromInitiativeId": "00000000-0000-4000-8000-000000000002",
+            "canEditWork": false,
+            "canManageSettings": false,
+            "canManageMembers": false,
+            "canTransferOwnership": false
+          }
+        }
+      }
+    },
+    {
+      "name": "A contributor inherits their parent membership",
+      "caller": "contributor",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/initiatives/00000000-0000-4000-8000-000000000002"
+      },
+      "expect": {
+        "status": 200,
+        "bodyIncludes": {
+          "access": {
+            "role": "contributor",
+            "source": "inherited",
+            "fromInitiativeId": "00000000-0000-4000-8000-000000000001",
+            "canEditWork": true,
+            "canManageMembers": false
+          }
+        }
+      }
+    },
+    {
+      "name": "A viewer cannot answer a decision",
+      "caller": "viewer",
+      "request": {
+        "method": "PUT",
+        "path": "/api/v1/decisions/00000000-0000-4000-8000-000000000009/status",
+        "body": {
+          "version": 1,
+          "status": "accepted",
+          "selectedOptionId": "a"
+        }
+      },
+      "expect": {
+        "status": 403
+      }
+    },
+    {
+      "name": "Decision reads expose the viewer's answer authority",
+      "caller": "viewer",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/decisions/00000000-0000-4000-8000-000000000009"
+      },
+      "expect": {
+        "status": 200,
+        "bodyIncludes": {
+          "id": "00000000-0000-4000-8000-000000000009",
+          "canAnswer": false
+        }
+      }
+    },
+    {
+      "name": "Admin adds a direct member",
+      "caller": "admin",
+      "request": {
+        "method": "PUT",
+        "path": "/api/v1/initiatives/00000000-0000-4000-8000-000000000002/members/00000000-0000-4000-8000-000000000007",
+        "body": {
+          "version": 7,
+          "role": "viewer"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "bodyIncludes": {
+          "initiativeId": "00000000-0000-4000-8000-000000000002",
+          "version": 8,
+          "member": {
+            "userId": "00000000-0000-4000-8000-000000000007",
+            "role": "viewer"
+          }
+        }
+      }
+    },
+    {
+      "name": "Membership cannot confer ownership",
+      "caller": "admin",
+      "request": {
+        "method": "PUT",
+        "path": "/api/v1/initiatives/00000000-0000-4000-8000-000000000002/members/00000000-0000-4000-8000-000000000007",
+        "body": {
+          "version": 7,
+          "role": "owner"
+        }
+      },
+      "expect": {
+        "status": 400
+      }
+    },
+    {
+      "name": "Stale member writes conflict even when the value matches",
+      "caller": "admin",
+      "request": {
+        "method": "PUT",
+        "path": "/api/v1/initiatives/00000000-0000-4000-8000-000000000002/members/00000000-0000-4000-8000-000000000005",
+        "body": {
+          "version": 6,
+          "role": "viewer"
+        }
+      },
+      "expect": {
+        "status": 409,
+        "bodyIncludes": {
+          "status": 409,
+          "currentVersion": 7
+        }
+      }
+    },
+    {
+      "name": "Removing a direct assignment preserves inherited access",
+      "caller": "admin",
+      "request": {
+        "method": "DELETE",
+        "path": "/api/v1/initiatives/00000000-0000-4000-8000-000000000002/members/00000000-0000-4000-8000-000000000005?version=7"
+      },
+      "expect": {
+        "status": 200,
+        "bodyIncludes": {
+          "initiativeId": "00000000-0000-4000-8000-000000000002",
+          "version": 8,
+          "member": null
+        }
+      },
+      "followUp": {
+        "caller": "viewer",
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/initiatives/00000000-0000-4000-8000-000000000002"
+        },
+        "expect": {
+          "status": 200,
+          "bodyIncludes": {
+            "access": {
+              "role": "contributor",
+              "source": "inherited",
+              "fromInitiativeId": "00000000-0000-4000-8000-000000000001"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Legacy add preserves a member's viewer role",
+      "caller": "admin",
+      "request": {
+        "method": "PATCH",
+        "path": "/api/v1/initiatives/00000000-0000-4000-8000-000000000002/channel-configuration",
+        "body": {
+          "version": 7,
+          "addMemberUserIds": ["00000000-0000-4000-8000-000000000005"]
+        }
+      },
+      "expect": {
+        "status": 200,
+        "bodyIncludes": {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "version": 7,
+          "memberUserIds": ["00000000-0000-4000-8000-000000000005"]
+        }
+      },
+      "followUp": {
+        "caller": "viewer",
+        "request": {
+          "method": "GET",
+          "path": "/api/v1/initiatives/00000000-0000-4000-8000-000000000002"
+        },
+        "expect": {
+          "status": 200,
+          "bodyIncludes": {
+            "access": {
+              "role": "viewer",
+              "source": "direct",
+              "fromInitiativeId": "00000000-0000-4000-8000-000000000002"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Admin can find people who have no assignments or ownership",
+      "caller": "admin",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/users?view=initiativeAccess&membership=none"
+      },
+      "expect": {
+        "status": 200,
+        "bodyIncludes": {
+          "items": [
+            {
+              "id": "00000000-0000-4000-8000-000000000007",
+              "initiativeMemberships": [],
+              "ownedInitiativeIds": [],
+              "lastActiveAt": null
+            }
+          ],
+          "nextCursor": null
+        }
+      }
+    },
+    {
+      "name": "Organisation mode keeps existing initiative reads",
+      "caller": "waiting",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/initiatives/00000000-0000-4000-8000-000000000003"
+      },
+      "expect": {
+        "status": 200,
+        "bodyIncludes": {
+          "id": "00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "setup": {
+        "mode": "organisation"
+      }
+    },
+    {
+      "name": "The project picker does not reveal a hidden project",
+      "caller": "waiting",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/users?project=EXA"
+      },
+      "expect": {
+        "status": 404,
+        "bodyIncludes": {
+          "type": "about:blank",
+          "status": 404
+        }
+      }
+    },
+    {
+      "name": "Ownership takes precedence over a direct role at its source",
+      "caller": "contributor",
+      "setup": {
+        "initiativeOverrides": {
+          "00000000-0000-4000-8000-000000000001": {
+            "ownerId": "00000000-0000-4000-8000-000000000006",
+            "memberships": [
+              {
+                "userId": "00000000-0000-4000-8000-000000000006",
+                "role": "viewer"
+              }
+            ]
+          }
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/initiatives/00000000-0000-4000-8000-000000000002"
+      },
+      "expect": {
+        "status": 200,
+        "bodyIncludes": {
+          "access": {
+            "role": "contributor",
+            "source": "inherited",
+            "fromInitiativeId": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      }
+    },
+    {
+      "name": "A direct child viewer narrows inherited ownership",
+      "caller": "viewer",
+      "setup": {
+        "initiativeOverrides": {
+          "00000000-0000-4000-8000-000000000001": {
+            "ownerId": "00000000-0000-4000-8000-000000000005"
+          }
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/initiatives/00000000-0000-4000-8000-000000000002"
+      },
+      "expect": {
+        "status": 200,
+        "bodyIncludes": {
+          "access": {
+            "role": "viewer",
+            "source": "direct",
+            "fromInitiativeId": "00000000-0000-4000-8000-000000000002",
+            "canEditWork": false
+          }
+        }
+      }
+    }
+  ]
+}
