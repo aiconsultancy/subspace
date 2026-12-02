@@ -1,8 +1,9 @@
-import { and, asc, eq, exists, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import type { Database } from "./db";
 import type { Member } from "./identity";
 import { initiativePlacements } from "./initiatives";
+import { initiativeMode, loadInitiativePolicy, usersInInitiativeScope } from "./initiative-policy";
 import { problem } from "./problems";
 import { initiativeMemberships, initiatives, initiativeStakeholders, users } from "./schema";
 import { Line, Uuid } from "./validation";
@@ -35,56 +36,79 @@ export function approvalCandidates(
   onlyUserId?: string,
 ) {
   if (!initiativeId) return Effect.succeed([]);
-  return Effect.flatMap(
-    initiativePlacements(db, member.organisationId, { id: initiativeId }),
-    ([initiative]) =>
-      !initiative || initiative.archived
-        ? Effect.succeed([])
-        : db
-            .select({ userId: users.id, displayName: users.displayName })
-            .from(users)
-            .innerJoin(
-              initiatives,
-              and(
-                eq(initiatives.organisationId, users.organisationId),
-                eq(initiatives.id, initiativeId),
-              ),
-            )
-            .where(
-              and(
-                activeHuman(member),
-                onlyUserId ? eq(users.id, onlyUserId) : undefined,
-                or(
-                  eq(users.id, initiatives.ownerId),
-                  exists(
-                    db
-                      .select({ one: sql`1` })
-                      .from(initiativeMemberships)
-                      .where(
-                        and(
-                          eq(initiativeMemberships.organisationId, users.organisationId),
-                          eq(initiativeMemberships.initiativeId, initiatives.id),
-                          eq(initiativeMemberships.userId, users.id),
-                        ),
-                      ),
-                  ),
-                  exists(
-                    db
-                      .select({ one: sql`1` })
-                      .from(initiativeStakeholders)
-                      .where(
-                        and(
-                          eq(initiativeStakeholders.organisationId, users.organisationId),
-                          eq(initiativeStakeholders.initiativeId, initiatives.id),
-                          eq(initiativeStakeholders.userId, users.id),
-                        ),
-                      ),
+  return Effect.gen(function* () {
+    const [initiative] = yield* initiativePlacements(db, member.organisationId, {
+      id: initiativeId,
+    });
+    if (!initiative || initiative.archived) return [];
+    const mode = yield* initiativeMode(db, member);
+    const ids = mode === "scoped" ? initiative.ancestorIds : [initiativeId];
+    const people = yield* db
+      .select()
+      .from(users)
+      .where(
+        and(
+          activeHuman(member),
+          onlyUserId ? eq(users.id, onlyUserId) : undefined,
+          or(
+            exists(
+              db
+                .select({ one: sql`1` })
+                .from(initiatives)
+                .where(
+                  and(
+                    eq(initiatives.organisationId, users.organisationId),
+                    inArray(initiatives.id, ids),
+                    eq(initiatives.ownerId, users.id),
                   ),
                 ),
-              ),
-            )
-            .orderBy(asc(users.displayName), asc(users.id)),
-  );
+            ),
+            exists(
+              db
+                .select({ one: sql`1` })
+                .from(initiativeMemberships)
+                .where(
+                  and(
+                    eq(initiativeMemberships.organisationId, users.organisationId),
+                    inArray(initiativeMemberships.initiativeId, ids),
+                    eq(initiativeMemberships.userId, users.id),
+                  ),
+                ),
+            ),
+            exists(
+              db
+                .select({ one: sql`1` })
+                .from(initiativeStakeholders)
+                .where(
+                  and(
+                    eq(initiativeStakeholders.organisationId, users.organisationId),
+                    eq(initiativeStakeholders.initiativeId, initiativeId),
+                    eq(initiativeStakeholders.userId, users.id),
+                  ),
+                ),
+            ),
+          ),
+        ),
+      )
+      .orderBy(asc(users.displayName), asc(users.id));
+    const eligible =
+      mode === "organisation"
+        ? people
+        : yield* Effect.gen(function* () {
+            const { rows } = yield* loadInitiativePolicy(db, member, undefined, mode);
+            const writable = yield* usersInInitiativeScope(
+              db,
+              member.organisationId,
+              rows,
+              people,
+              new Set([initiativeId]),
+              false,
+              true,
+            );
+            return people.filter(({ id }) => writable.has(id));
+          });
+    return eligible.map(({ id, displayName }) => ({ userId: id, displayName }));
+  });
 }
 
 export function validateApprovalApprovers(

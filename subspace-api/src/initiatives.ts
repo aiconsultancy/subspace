@@ -369,7 +369,7 @@ export function initiativePlacements(
         ? eq(initiatives.fleetId, selector.fleetId)
         : eq(initiatives.name, selector.name);
   return db
-    .execute<{ id: string; archived: boolean; fleetId: string | null }>(sql`
+    .execute<{ id: string; archived: boolean; fleetId: string | null; ancestorIds: string[] }>(sql`
     with recursive lineage(candidate_id, id, parent_id, fleet_id, archived, depth) as (
       select id, id, parent_id, fleet_id, archived, 0
       from ${initiatives}
@@ -381,6 +381,7 @@ export function initiativePlacements(
     ) cycle id set cyclic using traversal
     select candidate_id as id,
       bool_or(archived) filter (where depth <= ${maxAncestorDepth}) as archived,
+      array_agg(id order by depth) filter (where depth <= ${maxAncestorDepth}) as "ancestorIds",
       (array_agg(fleet_id order by depth) filter (where fleet_id is not null))[1] as "fleetId"
     from lineage where not cyclic group by candidate_id
   `)

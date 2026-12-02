@@ -56,7 +56,7 @@ import {
   Project,
   ProjectInput,
   ProjectQuery,
-  readProject,
+  readProjectForWrite,
   projectStates,
   ProjectState,
   UserChoice,
@@ -291,12 +291,12 @@ export const projectsHandlers = (
         Effect.gen(function* () {
           const member = yield* CurrentMember;
           const db = yield* Database;
-          const { project } = yield* readProject(db, member, params.reference);
-          if (member.agentRank || (member.role !== "admin" && member.id !== project.leadId))
+          const { project, actor } = yield* readProjectForWrite(db, member, params.reference);
+          if (actor.agentRank || (actor.role !== "admin" && actor.id !== project.leadId))
             return yield* Effect.fail(
               problem(403, "The human project lead or an organisation admin can list approvers."),
             );
-          return { items: yield* approvalCandidates(db, member, project.initiativeId) };
+          return { items: yield* approvalCandidates(db, actor, project.initiativeId) };
         }),
       ),
     )
