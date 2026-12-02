@@ -159,6 +159,7 @@ fn matches_page(
 fn match_note(total: usize) -> String {
     match total {
         0 => "No component matches the filter.".to_owned(),
+        1 => "1 matching component.".to_owned(),
         total if total > MAX_MATCHES => {
             format!("Showing {MAX_MATCHES} of {total} matches. Add words to narrow the filter.")
         }
@@ -213,4 +214,21 @@ fn note(text: &str, tokens: &Tokens) -> AnyElement {
 /// A stable element ID such as `gallery-item:action::icon_button`.
 pub(crate) fn named(prefix: &str, name: &str) -> ElementId {
     ElementId::Name(format!("{prefix}:{name}").into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_MATCHES, match_note};
+
+    #[test]
+    fn the_filter_footer_describes_each_result_count() {
+        assert_eq!(match_note(0), "No component matches the filter.");
+        assert_eq!(match_note(1), "1 matching component.");
+        assert_eq!(match_note(2), "2 matching components.");
+        let total = MAX_MATCHES + 1;
+        assert_eq!(
+            match_note(total),
+            format!("Showing {MAX_MATCHES} of {total} matches. Add words to narrow the filter.")
+        );
+    }
 }
