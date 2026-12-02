@@ -633,7 +633,16 @@ export const mcpTools = {
   subspace_set_decision_status: tool(
     "Accept or reject a proposed decision.",
     false,
-    StatusChange.mapFields(({ answerNotes: _, ...fields }) => ({ ...decision, ...fields })),
+    StatusChange.mapFields(
+      ({ status, selectedOptionId, revisionNotes, chatAnswerSource, version }) => ({
+        ...decision,
+        status,
+        selectedOptionId,
+        revisionNotes,
+        chatAnswerSource,
+        version,
+      }),
+    ),
     (member, { decisionId, ...input }) => changeDecision(member, decisionId, input),
   ),
   subspace_list_decision_revisions: tool(

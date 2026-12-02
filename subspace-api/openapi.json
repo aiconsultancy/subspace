@@ -26254,17 +26254,10 @@
                                   ]
                                 },
                                 "notes": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string",
-                                      "enum": [
-                                        "optional",
-                                        "required"
-                                      ]
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
+                                  "type": "string",
+                                  "enum": [
+                                    "optional",
+                                    "required"
                                   ]
                                 }
                               },
@@ -27133,17 +27126,10 @@
                                   ]
                                 },
                                 "notes": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string",
-                                      "enum": [
-                                        "optional",
-                                        "required"
-                                      ]
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
+                                  "type": "string",
+                                  "enum": [
+                                    "optional",
+                                    "required"
                                   ]
                                 }
                               },
@@ -27551,13 +27537,11 @@
                     ]
                   },
                   "answerNotes": {
-                    "anyOf": [
+                    "type": "string",
+                    "maxLength": 2000,
+                    "allOf": [
                       {
-                        "type": "string",
-                        "maxLength": 2000
-                      },
-                      {
-                        "type": "null"
+                        "description": "Plain text of up to 2,000 UTF-16 code units before trimming."
                       }
                     ]
                   },
@@ -35621,17 +35605,10 @@
                                 ]
                               },
                               "notes": {
-                                "anyOf": [
-                                  {
-                                    "type": "string",
-                                    "enum": [
-                                      "optional",
-                                      "required"
-                                    ]
-                                  },
-                                  {
-                                    "type": "null"
-                                  }
+                                "type": "string",
+                                "enum": [
+                                  "optional",
+                                  "required"
                                 ]
                               }
                             },
@@ -35979,17 +35956,10 @@
                                 ]
                               },
                               "notes": {
-                                "anyOf": [
-                                  {
-                                    "type": "string",
-                                    "enum": [
-                                      "optional",
-                                      "required"
-                                    ]
-                                  },
-                                  {
-                                    "type": "null"
-                                  }
+                                "type": "string",
+                                "enum": [
+                                  "optional",
+                                  "required"
                                 ]
                               }
                             },
@@ -46435,17 +46405,10 @@
                           ]
                         },
                         "notes": {
-                          "anyOf": [
-                            {
-                              "type": "string",
-                              "enum": [
-                                "optional",
-                                "required"
-                              ]
-                            },
-                            {
-                              "type": "null"
-                            }
+                          "type": "string",
+                          "enum": [
+                            "optional",
+                            "required"
                           ]
                         }
                       },

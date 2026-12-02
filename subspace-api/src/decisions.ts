@@ -231,9 +231,9 @@ export const DecisionEdit = Schema.Struct({
 export const StatusChange = Schema.Struct({
   status: Schema.Literals(["accepted", "rejected"]),
   ...ChoiceResolutionFields,
-  answerNotes: Schema.optional(
-    Paragraph(2000).annotate({ description: "Plain text of up to 2,000 UTF-16 code units." }),
-  ),
+  answerNotes: Schema.optionalKey(Paragraph(2000)).annotateKey({
+    description: "Plain text of up to 2,000 UTF-16 code units before trimming.",
+  }),
   version: Schema.optional(Version),
 });
 const RevisionMetadata = Schema.Struct({

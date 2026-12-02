@@ -7,7 +7,7 @@ const DecisionOption = Schema.Struct({
   id: OptionId,
   label: Line(160),
   description: Schema.optional(Line(400)),
-  notes: Schema.optional(Schema.Literals(["optional", "required"])),
+  notes: Schema.optionalKey(Schema.Literals(["optional", "required"])),
 });
 
 export const approveDesign = "approve-design";
