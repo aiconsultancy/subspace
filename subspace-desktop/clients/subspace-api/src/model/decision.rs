@@ -60,6 +60,8 @@ pub struct DecisionListItem {
     pub status: DecisionStatus,
     #[serde(default)]
     pub has_choices: bool,
+    #[serde(default)]
+    pub can_answer: Option<bool>,
     pub decided_on: String,
     pub project_id: String,
     pub project_key: String,
