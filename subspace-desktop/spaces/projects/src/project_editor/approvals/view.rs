@@ -74,24 +74,18 @@ impl Approvals {
         let id = kind.id.clone();
         let design = id == "design";
         let on = self.approval_enabled(&id);
-        let picker = kind.approver.clone();
         let tooltip = if design { DESIGN_HELP } else { APPROVAL_HELP };
         let switch = toggle::switch(format!("human-approval:{id}"), cx)
             .checked(on)
             .disabled(self.busy)
             .accessibility_label(format!("Require human approval for {}", kind.label))
-            .on_click(cx.listener(move |this, enabled: &bool, window, cx| {
+            .on_click(cx.listener(move |this, enabled: &bool, _, cx| {
                 if design {
                     this.design = *enabled;
                 } else if *enabled {
                     this.required.insert(id.clone());
                 } else {
                     this.required.remove(&id);
-                }
-                if !enabled && let Some(picker) = &picker {
-                    picker.update(cx, |state, cx| {
-                        state.set_selected_value(&String::new(), window, cx)
-                    });
                 }
                 cx.notify();
             }));

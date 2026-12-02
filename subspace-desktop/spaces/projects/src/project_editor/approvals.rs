@@ -162,9 +162,14 @@ impl Approvals {
                     .into_iter()
                     .map(|row| row.choice)
                     .collect::<Vec<_>>();
-                let candidates = id
-                    .filter(|_| named)
-                    .and_then(|id| client.project_approval_candidates(&id).ok());
+                let candidates = match id.filter(|_| named) {
+                    Some(id) => match client.project_approval_candidates(&id) {
+                        Ok(candidates) => Some(candidates),
+                        Err(Error::Forbidden) => None,
+                        Err(error) => return Err(error),
+                    },
+                    None => None,
+                };
                 Ok((models, types, candidates))
             });
             cx.spawn_in(window, async move |owner, cx| {
