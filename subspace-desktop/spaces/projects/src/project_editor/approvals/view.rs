@@ -32,6 +32,13 @@ impl Render for Approvals {
         }
         v_flex()
             .gap_3()
+            .children(self.approver_error.then(|| {
+                feedback::empty_line(
+                    &tokens,
+                    "project-approver-error",
+                    "Could not load eligible approvers. Reopen this project to try again.",
+                )
+            }))
             .children(self.kinds.iter().enumerate().map(|(index, kind)| {
                 v_flex()
                     .gap_2()

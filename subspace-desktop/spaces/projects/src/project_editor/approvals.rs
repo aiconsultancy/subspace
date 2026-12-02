@@ -12,7 +12,7 @@ use subspace_api_client::projects::{
     PlanningProject, ProjectApprovalCandidate, ProjectFields, ReviewRequirements,
     ReviewerRequirement,
 };
-use subspace_api_client::signed_in_generation;
+use subspace_api_client::{Error, signed_in_generation};
 
 const MAX_REVIEWERS: usize = 10;
 const MAX_MODEL_LENGTH: usize = 100;
@@ -107,7 +107,7 @@ impl Kind {
 type ApprovalOptions = (
     ReviewRequirements,
     Vec<DocumentType>,
-    Option<Vec<ProjectApprovalCandidate>>,
+    Result<Option<Vec<ProjectApprovalCandidate>>, Error>,
 );
 
 pub(super) struct Approvals {
@@ -122,6 +122,7 @@ pub(super) struct Approvals {
     loaded: bool,
     busy: bool,
     error: Option<&'static str>,
+    approver_error: bool,
 }
 
 impl Approvals {
@@ -165,6 +166,7 @@ impl Approvals {
                 loaded: false,
                 busy: false,
                 error: None,
+                approver_error: false,
             }
         })
     }

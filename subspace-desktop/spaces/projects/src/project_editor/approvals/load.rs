@@ -32,11 +32,11 @@ pub(super) fn fetch(
         .collect::<Vec<_>>();
     let candidates = match id.filter(|_| named) {
         Some(id) => match client.project_approval_candidates(&id) {
-            Ok(candidates) => Some(candidates),
-            Err(Error::Forbidden) => None,
-            Err(error) => return Err(error),
+            Ok(candidates) => Ok(Some(candidates)),
+            Err(Error::Forbidden) => Ok(None),
+            Err(error) => Err(error),
         },
-        None => None,
+        None => Ok(None),
     };
     Ok((models, types, candidates))
 }
@@ -53,7 +53,8 @@ impl Approvals {
             Ok((models, types, candidates)) => {
                 self.original_models = models;
                 self.kinds = self.entries(types, window, cx);
-                if let (Some(people), Some(original)) = (candidates, &self.original_approvers) {
+                self.approver_error = candidates.is_err();
+                if let (Ok(Some(people)), Some(original)) = (candidates, &self.original_approvers) {
                     let mut options = vec![("", "Any human")];
                     options.extend(
                         people
