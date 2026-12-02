@@ -128,7 +128,7 @@ test.skipIf(!testDatabase)(
       await client.query("UPDATE users SET agent_rank = 'captain' WHERE id = $1", [captain.id]);
       await client.query("UPDATE projects SET next_decision_number = 5 WHERE id = $1", [project]);
 
-      async function proposeChoice() {
+      async function proposeChoice(collectNotes = false) {
         const response = await api!.call("/api/v1/decisions", captain.token, "POST", {
           projectId: project,
           title: "Where should we run the trial?",
@@ -138,7 +138,11 @@ test.skipIf(!testDatabase)(
           choices: {
             recommendedOptionId: "pilot",
             options: [
-              { id: "pilot", label: "Use the pilot site" },
+              {
+                id: "pilot",
+                label: "Use the pilot site",
+                ...(collectNotes && { notes: "required" }),
+              },
               { id: "all", label: "Use all sites" },
             ],
           },
@@ -230,6 +234,23 @@ test.skipIf(!testDatabase)(
         selectedOptionId: "pilot",
         chatAnswerSource: null,
       });
+
+      const withNotes = await proposeChoice(true);
+      const note = "Keep the pilot and check the fallback.";
+      expect(
+        (
+          await api.call(`/api/v1/decisions/${withNotes.id}/status`, ownerToken, "PUT", {
+            status: "accepted",
+            version: 1,
+            selectedOptionId: "pilot",
+            answerNotes: note,
+          })
+        ).status,
+      ).toBe(200);
+      const item = (await page()).items.find(
+        (outcome: { id: string }) => outcome.id === withNotes.id,
+      );
+      expect(item).toMatchObject({ selectedOptionId: "pilot", answerNotes: note });
 
       const dismissed = await proposeChoice();
       const rejected = await api.call(

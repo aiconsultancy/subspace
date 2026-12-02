@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "cc5216ef-1f65-4713-b013-a1945e40a3b1",
+  "prevIds": [
+    "e41fc37e-22be-4355-a314-048cea42a086"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_decisions",
+        "answer_notes"
+      ],
+      "writes": [
+        "s|col|public.project_decisions.answer_notes",
+        "n|col|public.project_decisions.answer_notes",
+        "e|col|public.project_decisions.answer_notes"
+      ],
+      "reads": [
+        "n|tbl|public.project_decisions",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_decisions",
+        "name": "answer_notes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

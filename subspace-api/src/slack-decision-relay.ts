@@ -52,7 +52,7 @@ const Answer = Schema.Struct({
   status: StatusChange.fields.status,
   selectedOptionId: StatusChange.fields.selectedOptionId,
   version: Schema.Int,
-});
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
 const Card = Schema.Struct({
   identifier: DecisionRef,
   title: Schema.String,

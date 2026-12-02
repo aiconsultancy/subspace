@@ -111,6 +111,7 @@ const Decision = Schema.Struct({
   requiredApprover: Schema.optional(Schema.NullOr(DecisionMember)),
   hasChoices: Schema.optional(Schema.Boolean),
   canAnswer: Schema.Boolean,
+  answerNotes: NullableString,
   decidedOn: DateOnly,
   projectId: Uuid,
   projectKey: Ref,
@@ -230,6 +231,9 @@ export const DecisionEdit = Schema.Struct({
 export const StatusChange = Schema.Struct({
   status: Schema.Literals(["accepted", "rejected"]),
   ...ChoiceResolutionFields,
+  answerNotes: Schema.optionalKey(Paragraph(2000)).annotateKey({
+    description: "Plain text of up to 2,000 UTF-16 code units before trimming.",
+  }),
   version: Schema.optional(Version),
 });
 const RevisionMetadata = Schema.Struct({
@@ -426,6 +430,7 @@ export function decisionDto(
     alternatives: record.alternatives,
     choices: exposeApproval ? record.choices : null,
     selectedOptionId: exposeApproval ? record.selectedOptionId : null,
+    answerNotes: exposeApproval ? record.answerNotes : null,
     chatExpiresAt: dateTimeOrNull(record.chatExpiresAt),
     chatAnswerSource: record.chatAnswerSource,
     recorderIrcAccount: actor.agentIrcNick,
@@ -1346,7 +1351,9 @@ export function changeDecision(
               madeByAgentModel: null,
             }
           : {};
-        const changedFields = Object.keys(input).filter((key) => key !== "version");
+        const changedFields = Object.keys(input).filter(
+          (key) => key !== "version" && (key !== "answerNotes" || resolution.answerNotes),
+        );
         if (resolution.selectedOptionId) changedFields.push("madeBy");
         if (!changedFields.length)
           return yield* Effect.fail(problem(400, "Supply a decision field to change."));
@@ -1488,6 +1495,7 @@ function getRevision(member: Member, id: string, revisionId: string) {
     const row = rows[index];
     if (!row) return yield* decisionMissing(db, member, "Decision revision not found.");
     let snapshot = yield* Schema.decodeUnknownEffect(Detail)({
+      answerNotes: null,
       ...(withMadeBy(row.snapshot) as object),
       canAnswer: false,
     });
@@ -1522,6 +1530,7 @@ function getRevision(member: Member, id: string, revisionId: string) {
         ...snapshot,
         choices: canReadApproval ? snapshot.choices : null,
         selectedOptionId: canReadApproval ? snapshot.selectedOptionId : null,
+        answerNotes: canReadApproval ? snapshot.answerNotes : null,
         supersedes,
         supersededBy,
         supersedesId: supersedes?.id ?? null,

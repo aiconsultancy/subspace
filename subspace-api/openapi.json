@@ -1439,6 +1439,26 @@
                               }
                             ]
                           },
+                          "selectedOptionId": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "answerNotes": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "revisionNotes": {
                             "anyOf": [
                               {
@@ -26232,6 +26252,13 @@
                                       "type": "null"
                                     }
                                   ]
+                                },
+                                "notes": {
+                                  "type": "string",
+                                  "enum": [
+                                    "optional",
+                                    "required"
+                                  ]
                                 }
                               },
                               "required": [
@@ -27097,6 +27124,13 @@
                                       "type": "null"
                                     }
                                   ]
+                                },
+                                "notes": {
+                                  "type": "string",
+                                  "enum": [
+                                    "optional",
+                                    "required"
+                                  ]
                                 }
                               },
                               "required": [
@@ -27499,6 +27533,15 @@
                       },
                       {
                         "type": "null"
+                      }
+                    ]
+                  },
+                  "answerNotes": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "allOf": [
+                      {
+                        "description": "Plain text of up to 2,000 UTF-16 code units before trimming."
                       }
                     ]
                   },
@@ -35560,6 +35603,13 @@
                                     "type": "null"
                                   }
                                 ]
+                              },
+                              "notes": {
+                                "type": "string",
+                                "enum": [
+                                  "optional",
+                                  "required"
+                                ]
                               }
                             },
                             "required": [
@@ -35903,6 +35953,13 @@
                                   {
                                     "type": "null"
                                   }
+                                ]
+                              },
+                              "notes": {
+                                "type": "string",
+                                "enum": [
+                                  "optional",
+                                  "required"
                                 ]
                               }
                             },
@@ -46346,6 +46403,13 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "notes": {
+                          "type": "string",
+                          "enum": [
+                            "optional",
+                            "required"
+                          ]
                         }
                       },
                       "required": [
@@ -46683,6 +46747,16 @@
           },
           "canAnswer": {
             "type": "boolean"
+          },
+          "answerNotes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "decidedOn": {
             "type": "string",
@@ -47081,6 +47155,7 @@
           "title",
           "status",
           "canAnswer",
+          "answerNotes",
           "decidedOn",
           "projectId",
           "projectKey",
@@ -47335,6 +47410,16 @@
           },
           "canAnswer": {
             "type": "boolean"
+          },
+          "answerNotes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "decidedOn": {
             "type": "string",
@@ -47723,6 +47808,7 @@
           "title",
           "status",
           "canAnswer",
+          "answerNotes",
           "decidedOn",
           "projectId",
           "projectKey",

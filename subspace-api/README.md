@@ -610,7 +610,18 @@ authenticated person resolves the current version through Channels, Decisions
 or the Slack relay. An acceptance includes the ID of the selected option. Rejecting
 leaves the selection empty. An expired chat answer leaves the decision proposed
 and still available to resolve in Decisions. The usual decision-outcome feed
-notifies the captain who recorded it.
+notifies the captain who recorded it. The outcome includes the selected option
+and any answer notes.
+
+Once Desktop and the web app support notes, set an option's `notes` to
+`"required"` when asking the person to explain what
+should change. Use `"optional"` when an explanation is welcome. A human can
+send `answerNotes` with that option when accepting from Decisions. The API
+saves up to 2,000 UTF-16 code units as plain text with the answer and its
+revision. Options requiring notes must be answered in Decisions when opened
+from chat. Optional-note options can be answered in chat without notes.
+Typed document approvals continue to use `revisionNotes` to request changes.
+MCP keeps its existing restriction on answering selectable decisions.
 
 Slack answering is optional. Set `SLACK_DECISION_RELAY` as a server-side
 secret containing a JSON object with `secret` (a random string of at least 32

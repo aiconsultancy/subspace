@@ -110,7 +110,7 @@ fn review_words(review: &DecisionReview) -> (&'static str, &'static str, IconNam
             IconName::Check,
             Intent::Accept,
         ),
-        DecisionReview::Choose { .. } => (
+        DecisionReview::Choose { .. } | DecisionReview::ChooseWithNotes { .. } => (
             "Confirm choice?",
             "Confirm choice",
             IconName::Check,
@@ -136,7 +136,9 @@ fn review_prompt(title: &str, review: &DecisionReview) -> AnyElement {
         DecisionReview::Accept => format!(
             "Accept “{title}”? If it replaces an accepted decision, that decision will be marked superseded."
         ),
-        DecisionReview::Choose { label, .. } => format!("Select “{label}” for “{title}”?"),
+        DecisionReview::Choose { label, .. } | DecisionReview::ChooseWithNotes { label, .. } => {
+            format!("Select “{label}” for “{title}”?")
+        }
         DecisionReview::RequestChanges(_) => format!("What needs to change in “{title}”?"),
         DecisionReview::Reject => format!(
             "Reject “{title}”? The decision will stay in the log with its revision history."

@@ -1037,6 +1037,7 @@ export const decisions = pgTable(
     alternatives: text().notNull().default(""),
     choices: jsonb().$type<typeof DecisionChoices.Type>(),
     selectedOptionId: text("selected_option_id"),
+    answerNotes: text("answer_notes"),
     chatExpiresAt: timestamp("chat_expires_at", { withTimezone: true }),
     chatAnswerSource: jsonb("chat_answer_source").$type<typeof ChatAnswerSource.Type>(),
     tags: jsonb().$type<readonly string[]>().notNull().default([]),

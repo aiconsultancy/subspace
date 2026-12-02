@@ -56,11 +56,20 @@ pub struct ProjectFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required_human_approval_types: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub human_approval_approvers: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub review_requirements: Option<ReviewRequirements>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lead_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initiative_id: Option<Option<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectApprovalCandidate {
+    pub user_id: String,
+    pub display_name: String,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -124,6 +133,18 @@ impl Client {
         }
         let value: Response = self.get(&["projects", id, "review-requirements"], &[])?;
         Ok((value.version, value.kinds))
+    }
+
+    pub fn project_approval_candidates(
+        &self,
+        id: &str,
+    ) -> Result<Vec<ProjectApprovalCandidate>, Error> {
+        #[derive(Deserialize)]
+        struct Response {
+            items: Vec<ProjectApprovalCandidate>,
+        }
+        let candidates: Response = self.get(&["projects", id, "human-approval-candidates"], &[])?;
+        Ok(candidates.items)
     }
 
     pub fn project_lead_choices(&self) -> Result<Vec<ProjectLeadChoice>, Error> {

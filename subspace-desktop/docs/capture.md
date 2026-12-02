@@ -246,6 +246,10 @@ so the desktop can show its stale-version recovery with the draft preserved.
 Use `CAPTURE_DECISION_SCENARIO=design-approval` in Decisions to open the
 fictional uploads design, open revision 2 and view its embedded screenshot,
 or request changes with notes.
+Use `CAPTURE_DECISION_SCENARIO=answer-notes` to select a required-notes option
+on the fictional search decision, check its note field and confirm the answer.
+The same fixture supplies two people for the project's human approver picker.
+
 
 ## Move fixture
 
