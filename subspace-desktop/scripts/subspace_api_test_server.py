@@ -26,7 +26,7 @@ TERMINAL = ('completed', 'canceled', 'duplicate')
 STATE_NAMES = ('Triage', 'Backlog', 'Todo', 'In progress', 'Done', 'Cancelled', 'Duplicate')
 DECISIONS_PATH = '/api/v1/decisions'
 DECISION_SCENARIOS = ('normal', 'missing', 'forbidden', 'unavailable', 'conflict', 'paging', 'choices',
-                      'choices-expired', 'design-approval', 'document-approval')
+                      'choices-expired', 'answer-notes', 'design-approval', 'document-approval')
 DECISION_TEXT = ('decision', 'context', 'why', 'implications', 'alternatives')
 
 
@@ -914,6 +914,8 @@ def update_decision(fixture, row, detail, payload, review, scenario):
         design = (detail.get('choices') or {}).get('designApproval')
         if design:
             allowed.add('revisionNotes')
+        elif detail.get('choices'):
+            allowed.add('answerNotes')
         if status not in ('accepted', 'rejected') or set(changed) - allowed:
             raise Problem(400, 'Accept or reject the decision.')
         if detail.get('choices'):
@@ -939,6 +941,23 @@ def update_decision(fixture, row, detail, payload, review, scenario):
                     raise Problem(400, 'Revision notes are only for a request for changes.')
             elif status == 'rejected' and option is not None:
                 raise Problem(400, 'Reject the proposal without selecting an option.')
+            if not design:
+                selected = next((candidate for candidate in choices['options'] if candidate['id'] == option), {})
+                mode = selected.get('notes')
+                answer_notes = None
+                if 'answerNotes' in payload:
+                    raw = payload['answerNotes']
+                    if status != 'accepted' or not mode or source or not isinstance(raw, str):
+                        raise Problem(400, "This answer doesn't take notes.")
+                    if '\x00' in raw or len(raw.encode('utf-16-le')) > 4000:
+                        raise Problem(400, 'Use up to 2,000 UTF-16 code units.')
+                    answer_notes = raw.strip() or None
+                if mode == 'required' and source:
+                    raise Problem(409, 'Answer this question in Decisions.', dict(currentVersion=row['version']))
+                if status == 'accepted' and mode == 'required' and not answer_notes:
+                    raise Problem(400, 'Add notes for this option.')
+                if 'answerNotes' in payload:
+                    update['answerNotes'] = answer_notes
             detail.update(selectedOptionId=option, chatAnswerSource=source)
         update['status'] = status
         if status == 'accepted':
@@ -995,7 +1014,7 @@ def issue_write_route(handler, method, path, query):
                 raise Problem(409, 'The project version is stale.')
             allowed = ('name', 'description', 'status', 'priority', 'startDate', 'targetDate', 'leadId',
                        'initiativeId', 'requireFrontendDesignApproval', 'requiredHumanApprovalTypes',
-                       'reviewRequirements')
+                       'reviewRequirements', 'humanApprovalApprovers')
             project_row.update({key: fields[key] for key in allowed if key in fields})
             project_row.update(version=project_row['version'] + 1, updatedAt=instant())
         return 200, project_row
@@ -1554,9 +1573,14 @@ class FixtureServer(ThreadingHTTPServer):
         self.updates = UpdateFeed(updates_stream)
         self.change_after = change_after
         self.decision_scenario = decision_scenario
+        if decision_scenario == 'answer-notes':
+            for project_row in self.fixture.projects:
+                project_row['humanApprovalApprovers'] = (
+                    {'design': GRACE['userId']} if project_row['key'] == 'SUB' else {}
+                )
         if decision_scenario == 'paging':
             seed_decision_pages(self.fixture)
-        if decision_scenario in ('choices', 'choices-expired'):
+        if decision_scenario in ('choices', 'choices-expired', 'answer-notes'):
             for row, detail in self.fixture.decisions.values():
                 if row['identifier'] == 'D-00003-SUB':
                     row.update(title='How should we roll out the new search?', hasChoices=True)
@@ -1575,6 +1599,12 @@ class FixtureServer(ThreadingHTTPServer):
                             dict(id='hold', label='Hold until the next release', description='Keep the current search in place for now.'),
                         ]),
                     )
+                    if decision_scenario == 'answer-notes':
+                        detail['choices']['options'][1].update(
+                            label='Enable for all fleets with changes', notes='required',
+                            description='Describe what to change before enabling the rollout.',
+                        )
+                        detail['choices']['options'][2].update(notes='optional')
         self.approval_document = None
         if decision_scenario == 'design-approval':
             issue = self.fixture.find_issue('SUB-1')
@@ -1811,6 +1841,11 @@ class Handler(BaseHTTPRequestHandler):
                 dict(id='ca2aabe7-68bd-4e82-9b76-d577ddf987ac', name='Design Studio', status='active', archived=False),
                 dict(id='47d093d1-2498-4943-b0fd-b816d3b83425', name='Observatory', status='active', archived=False),
             ], query, 'initiatives')
+        candidates = re.fullmatch(r'/api/v1/projects/([^/]+)/human-approval-candidates', path)
+        if method == 'GET' and candidates and self.server.decision_scenario == 'answer-notes':
+            if not any(candidates[1] in (row['id'], row['key']) for row in fixture.projects):
+                raise Problem(404, 'Project not found.')
+            return 200, {'items': [{key: person[key] for key in ('userId', 'displayName')} for person in (ADA, GRACE)]}
         match = re.fullmatch(r'/api/v1/projects/([^/]+)/review-requirements', path)
         if method == 'GET' and match:
             row = next((p for p in fixture.projects if match[1] in (p['key'], p['id'])), None)
