@@ -122,6 +122,7 @@ pub struct DecisionDetail {
     pub alternatives: String,
     pub choices: Option<DecisionChoices>,
     pub selected_option_id: Option<String>,
+    pub answer_notes: Option<String>,
     pub chat_expires_at: Option<chrono::DateTime<chrono::Utc>>,
     pub chat_answer_source: Option<DecisionChatSource>,
     pub recorder_irc_account: Option<String>,
@@ -176,6 +177,15 @@ pub struct DecisionOption {
     pub id: String,
     pub label: String,
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<DecisionOptionNotes>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DecisionOptionNotes {
+    Optional,
+    Required,
 }
 
 #[derive(Clone, Deserialize, serde::Serialize)]

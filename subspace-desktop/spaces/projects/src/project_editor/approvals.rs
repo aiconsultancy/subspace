@@ -1,6 +1,6 @@
 mod view;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Choices, select};
 use crate::editor;
@@ -8,7 +8,8 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::{App, AppContext as _, Context, Entity, Focusable as _, SharedString, Window};
 use subspace_api_client::documents::DocumentType;
 use subspace_api_client::projects::{
-    PlanningProject, ProjectFields, ReviewRequirements, ReviewerRequirement,
+    PlanningProject, ProjectApprovalCandidate, ProjectFields, ReviewRequirements,
+    ReviewerRequirement,
 };
 use subspace_api_client::{Client, Error, signed_in_generation};
 
@@ -83,6 +84,7 @@ struct Kind {
     id: String,
     label: SharedString,
     models: Option<Vec<Row>>,
+    approver: Option<Choices>,
 }
 
 impl Kind {
@@ -96,14 +98,22 @@ impl Kind {
             id: entry.id,
             label,
             models: None,
+            approver: None,
         }
     }
 }
+
+type ApprovalOptions = (
+    ReviewRequirements,
+    Vec<DocumentType>,
+    Option<Vec<ProjectApprovalCandidate>>,
+);
 
 pub(super) struct Approvals {
     original_design: bool,
     original_types: BTreeSet<String>,
     original_models: ReviewRequirements,
+    original_approvers: Option<BTreeMap<String, String>>,
     design: bool,
     required: BTreeSet<String>,
     kinds: Vec<Kind>,
@@ -128,6 +138,8 @@ impl Approvals {
             .unwrap_or_default()
             .into_iter()
             .collect::<BTreeSet<_>>();
+        let original_approvers = project.human_approval_approvers.clone();
+        let named = original_approvers.is_some();
         let account = signed_in_generation();
         cx.new(|cx: &mut Context<Self>| {
             let task = cx.background_spawn(async move {
@@ -135,8 +147,8 @@ impl Approvals {
                 if signed_in_generation() != account {
                     return Err(Error::SignInNeeded);
                 }
-                let models = if let Some(id) = id {
-                    let (current, models) = client.project_review_requirements(&id)?;
+                let models = if let Some(id) = &id {
+                    let (current, models) = client.project_review_requirements(id)?;
                     if Some(current) != version {
                         return Err(Error::InvalidResponse);
                     }
@@ -150,7 +162,10 @@ impl Approvals {
                     .into_iter()
                     .map(|row| row.choice)
                     .collect::<Vec<_>>();
-                Ok((models, types))
+                let candidates = id
+                    .filter(|_| named)
+                    .and_then(|id| client.project_approval_candidates(&id).ok());
+                Ok((models, types, candidates))
             });
             cx.spawn_in(window, async move |owner, cx| {
                 let result = task.await;
@@ -165,6 +180,7 @@ impl Approvals {
                 original_design: design,
                 original_types: required.clone(),
                 original_models: ReviewRequirements::default(),
+                original_approvers,
                 design,
                 required,
                 kinds: Vec::new(),
@@ -178,15 +194,38 @@ impl Approvals {
 
     fn finish_loading(
         &mut self,
-        result: Result<(ReviewRequirements, Vec<DocumentType>), Error>,
+        result: Result<ApprovalOptions, Error>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.loaded = true;
         match result {
-            Ok((models, types)) => {
+            Ok((models, types, candidates)) => {
                 self.original_models = models;
                 self.kinds = self.entries(types, window, cx);
+                if let Some(people) = candidates {
+                    let mut options = vec![("", "Any human")];
+                    options.extend(
+                        people
+                            .iter()
+                            .map(|person| (person.user_id.as_str(), person.display_name.as_str())),
+                    );
+                    let original = self
+                        .original_approvers
+                        .as_ref()
+                        .expect("named approver support");
+                    for kind in &mut self.kinds {
+                        let current = original
+                            .get(&kind.id)
+                            .map(String::as_str)
+                            .unwrap_or_default();
+                        let mut choices = options.clone();
+                        if !choices.iter().any(|(id, _)| *id == current) {
+                            choices.push((current, "Unavailable approver"));
+                        }
+                        kind.approver = Some(select(&choices, current, window, cx));
+                    }
+                }
             }
             Err(_) => {
                 self.error =
@@ -214,6 +253,7 @@ impl Approvals {
             .map(|((id, label), rows)| Kind {
                 id: id.into(),
                 label: label.into(),
+                approver: None,
                 models: Some(
                     rows.iter()
                         .map(|row| self.new_row(row, window, cx))
@@ -272,6 +312,23 @@ impl Approvals {
             (self.design != self.original_design).then_some(self.design);
         fields.required_human_approval_types =
             (self.required != self.original_types).then(|| self.required.iter().cloned().collect());
+        if let Some(original) = &self.original_approvers
+            && self.kinds.iter().any(|kind| kind.approver.is_some())
+        {
+            let selected: BTreeMap<_, _> = self
+                .kinds
+                .iter()
+                .filter(|kind| self.approval_enabled(&kind.id))
+                .filter_map(|kind| {
+                    kind.approver
+                        .as_ref()
+                        .and_then(|picker| picker.read(cx).selected_value())
+                        .filter(|id| !id.is_empty())
+                        .map(|id| (kind.id.clone(), id.clone()))
+                })
+                .collect();
+            fields.human_approval_approvers = (&selected != original).then_some(selected);
+        }
         let mut entries = self
             .kinds
             .iter()
@@ -289,6 +346,14 @@ impl Approvals {
         };
         fields.review_requirements = (policies != self.original_models).then_some(policies);
         Ok(())
+    }
+
+    fn approval_enabled(&self, kind: &str) -> bool {
+        if kind == "design" {
+            self.design
+        } else {
+            self.required.contains(kind)
+        }
     }
 
     pub(super) fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {

@@ -40,6 +40,20 @@ impl Render for Approvals {
                     .pt_2()
                     .child(self.heading(index, kind, &tokens, cx))
                     .children(
+                        kind.approver
+                            .as_ref()
+                            .filter(|_| self.approval_enabled(&kind.id))
+                            .map(|picker| {
+                                fields::form_field(
+                                    "Approver",
+                                    anchored::select(picker)
+                                        .with_size(Size::Medium)
+                                        .accessibility_label(format!("Approver for {}", kind.label))
+                                        .disabled(self.busy),
+                                )
+                            }),
+                    )
+                    .children(
                         kind.models
                             .iter()
                             .flatten()
@@ -59,23 +73,25 @@ impl Approvals {
     ) -> impl IntoElement {
         let id = kind.id.clone();
         let design = id == "design";
-        let on = if design {
-            self.design
-        } else {
-            self.required.contains(&id)
-        };
+        let on = self.approval_enabled(&id);
+        let picker = kind.approver.clone();
         let tooltip = if design { DESIGN_HELP } else { APPROVAL_HELP };
         let switch = toggle::switch(format!("human-approval:{id}"), cx)
             .checked(on)
             .disabled(self.busy)
             .accessibility_label(format!("Require human approval for {}", kind.label))
-            .on_click(cx.listener(move |this, enabled: &bool, _, cx| {
+            .on_click(cx.listener(move |this, enabled: &bool, window, cx| {
                 if design {
                     this.design = *enabled;
                 } else if *enabled {
                     this.required.insert(id.clone());
                 } else {
                     this.required.remove(&id);
+                }
+                if !enabled && let Some(picker) = &picker {
+                    picker.update(cx, |state, cx| {
+                        state.set_selected_value(&String::new(), window, cx)
+                    });
                 }
                 cx.notify();
             }));

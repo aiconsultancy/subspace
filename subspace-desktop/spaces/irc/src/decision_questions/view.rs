@@ -8,6 +8,7 @@ use gpui_kit::{
     Window, div,
 };
 use subspace_api_client::decision_writes::DecisionReview;
+use subspace_api_client::model::DecisionOptionNotes;
 use subspace_api_client::model::{DecisionChoices, DecisionDetail, DecisionStatus};
 use subspace_framework::dashboard::Tokens;
 use subspace_framework::dashboard::action::{Intent, action_button, main_action};
@@ -148,6 +149,7 @@ impl Question {
         let (label, option) = alternate.map_or(("Approve recommendation", recommended), |option| {
             ("Confirm choice", option)
         });
+        let requires_notes = option.notes == Some(DecisionOptionNotes::Required);
         let answer = DecisionReview::Choose {
             id: option.id.clone(),
             label: option.label.clone(),
@@ -155,6 +157,11 @@ impl Question {
         v_flex()
             .gap_2()
             .child(radios)
+            .children(requires_notes.then(|| {
+                div()
+                    .text_color(tokens.muted)
+                    .child("Open Decisions to answer this option with notes.")
+            }))
             .children(detail.chat_expires_at.map(|expiry| {
                 div().text_color(tokens.muted).child(format!(
                     "Answer in chat until {}",
@@ -169,13 +176,13 @@ impl Question {
                 h_flex()
                     .gap_2()
                     .flex_wrap()
-                    .child(
+                    .children((!requires_notes).then(|| {
                         main_action("answer-decision-question", IconName::Check, label).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 this.answer(version, answer.clone(), cx)
                             }),
-                        ),
-                    )
+                        )
+                    }))
                     .child(
                         action_button("reject-decision-question", Intent::Neutral, None, "Reject")
                             .on_click(cx.listener(move |this, _, _, cx| {
