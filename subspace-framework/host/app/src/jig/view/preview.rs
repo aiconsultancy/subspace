@@ -1,7 +1,9 @@
 //! Live samples and contrast checks for the draft's foreground/background pairs.
 
 use gpui_kit::component::{Theme, h_flex, v_flex};
-use gpui_kit::{App, Div, ParentElement, Styled, div};
+use gpui_kit::{
+    App, Div, InteractiveElement as _, IntoElement, ParentElement, Styled, TestSupportExt as _, div,
+};
 use subspace_dashboard::{Tokens, glass, typography};
 
 use crate::theme::ThemeDocument;
@@ -19,15 +21,7 @@ pub(super) fn samples(cx: &App) -> Div {
         .gap_2()
         .child("Preview samples")
         .children(font_samples(cx))
-        .child(h_flex().bg(tokens.chrome).children(
-            [("Selected Space", true), ("Other Space", false)].map(|(label, selected)| {
-                glass::bleed(
-                    glass::nav_button(label, selected, tokens.controls.nav_height, &tokens, cx)
-                        .label(label)
-                        .tab_stop(false),
-                )
-            }),
-        ))
+        .child(space_tab_sample("jig-glass-contrast-sample", cx))
         .child(
             div()
                 .p_2()
@@ -51,6 +45,19 @@ pub(super) fn samples(cx: &App) -> Div {
                 .child(div().text_color(tokens.green).child("Success"))
                 .child(div().text_color(tokens.yellow).child("Warning"))
                 .child(div().text_color(tokens.red).child("Error")),
+        )
+}
+
+pub(super) fn space_tab_sample(id: &'static str, cx: &App) -> impl IntoElement {
+    let tokens = Tokens::current(cx);
+    h_flex()
+        .id(id)
+        .test_support()
+        .bg(tokens.chrome)
+        .flex_wrap()
+        .children(
+            [("Selected Space", true), ("Other Space", false)]
+                .map(|(label, selected)| glass::bleed(glass::nav_sample(label, selected, &tokens))),
         )
 }
 

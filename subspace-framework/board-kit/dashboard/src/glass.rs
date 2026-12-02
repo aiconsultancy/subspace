@@ -10,10 +10,11 @@
 //! lifting shadow is blurred.
 
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::{Selectable as _, Sizable as _};
+use gpui_kit::component::{Selectable as _, Sizable as _, h_flex};
 use gpui_kit::{
-    App, Background, BoxShadow, Div, ElementId, Hsla, IntoElement, ParentElement as _, Pixels,
-    Styled as _, div, linear_color_stop, linear_gradient, px,
+    App, Background, BoxShadow, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Role, StatefulInteractiveElement as _, Styled, TestSupportExt as _,
+    div, linear_color_stop, linear_gradient, px, relative,
 };
 
 use crate::Tokens;
@@ -24,6 +25,9 @@ const SHEEN_TOP: f32 = 1.5;
 const SHEEN_BOTTOM: f32 = 0.85;
 /// Fills for an unselected capsule under the pointer and while pressed.
 const HOVER: f32 = 0.55;
+/// On glass navigation, hover stays quieter than the selected hairline
+/// even when the theme author turns the selected fill and lift off.
+const GLASS_NAV_HOVER: f32 = 0.34;
 const PRESSED: f32 = 0.8;
 /// The hairline around the capsule and the fainter lower rim, relative to
 /// the `glass-rim` tone. The upper rim takes the tone at full strength.
@@ -49,6 +53,8 @@ const SIDE_BLEED: f32 = LIFT_BLUR;
 /// Gradient direction: top to bottom.
 const DOWNWARD: f32 = 180.;
 const HALF: f32 = 0.5;
+/// Match GPUI Kit's button label line height in the static sample.
+const CAPSULE_LINE_HEIGHT: f32 = 1.25;
 /// The current destination in a theme without Liquid Glass: a faint accent
 /// fill inside an accent ring, relative to the accent.
 const ACCENT_FILL: f32 = 0.07;
@@ -135,23 +141,51 @@ pub fn nav_button(
     let button = capsule(id, height, tokens, cx)
         .selected(selected)
         .toggled(selected);
-    let color = label_color(selected, tokens);
-    let surface = if tokens.controls.liquid_glass {
+    dress(button, nav_surface(selected, tokens)).text_color(label_color(selected, tokens))
+}
+
+/// A static sample of a navigation capsule without a button or focus target.
+pub fn nav_sample(label: &'static str, selected: bool, tokens: &Tokens) -> impl IntoElement {
+    let height = tokens.controls.nav_height;
+    let sample = h_flex()
+        .id(label)
+        .test_support()
+        .role(Role::Label)
+        .aria_label(label)
+        .h(height)
+        .px_2()
+        .text_sm()
+        .line_height(relative(CAPSULE_LINE_HEIGHT))
+        .whitespace_nowrap()
+        .rounded(capsule_radius(height, tokens))
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .text_color(label_color(selected, tokens))
+        .child(label);
+    dress(sample, nav_surface(selected, tokens))
+}
+
+fn nav_surface(selected: bool, tokens: &Tokens) -> Option<Material> {
+    if tokens.controls.liquid_glass {
         material(selected, tokens)
     } else {
         accent_material(selected, tokens)
-    };
-    dress(button, surface).text_color(color)
+    }
 }
 
 /// The bare capsule: no fill at rest, a faint glass fill on hover and press.
 /// The transparent hairline keeps every capsule the same size and gives the
 /// keyboard focus ring a border to tint along the capsule.
 fn capsule(id: impl Into<ElementId>, height: Pixels, tokens: &Tokens, cx: &App) -> Button {
+    let hover = if tokens.controls.liquid_glass {
+        GLASS_NAV_HOVER
+    } else {
+        HOVER
+    };
     let variant = ButtonCustomVariant::new(cx)
         .color(gpui_kit::transparent_black())
         .foreground(tokens.fg)
-        .hover(tokens.glass.opacity(HOVER))
+        .hover(tokens.glass.opacity(hover))
         .active(tokens.glass.opacity(PRESSED))
         .shadow(false);
     Button::new(id)
@@ -202,13 +236,13 @@ pub fn bleed(capsule: impl IntoElement) -> Div {
         .child(capsule)
 }
 
-fn dress(button: Button, material: Option<Material>) -> Button {
+fn dress<E: Styled>(element: E, material: Option<Material>) -> E {
     match material {
-        Some(glass) => button
+        Some(glass) => element
             .bg(glass.fill)
             .border_color(glass.edge)
             .shadow(glass.shadows),
-        None => button,
+        None => element,
     }
 }
 

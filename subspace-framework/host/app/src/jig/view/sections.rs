@@ -14,7 +14,7 @@ use subspace_lucide::IconName;
 
 use super::super::colors::{ColorField, GROUPS as COLOR_GROUPS};
 use super::super::{Jig, Section};
-use super::preview::{contrast_warnings, samples};
+use super::preview::{contrast_warnings, samples, space_tab_sample};
 
 impl Jig {
     pub(super) fn section(&self, section: Section, cx: &mut Context<Self>) -> AnyElement {
@@ -163,8 +163,15 @@ impl Jig {
             .gap_3()
             .child(group_title(group.name))
             .when(group.name == "Glass material", |group| {
+                group
+                    .child(space_tab_sample("jig-glass-control-sample", cx))
+                    .child(div().text_sm().child(
+                        "100% uses the theme’s full fill or shadow. Softness changes the shadow’s edge.",
+                    ))
+            })
+            .when(group.name == "Toolbar buttons", |group| {
                 group.child(div().text_sm().child(
-                    "100% uses the theme’s full fill or shadow. Softness changes the shadow’s edge.",
+                    "Button sizes are pixels at 13 px body text and scale with it. A radius over half the height draws a capsule.",
                 ))
             })
             .children(group.controls.iter().map(|control| {
@@ -223,9 +230,6 @@ impl Jig {
             .collect();
         v_flex()
             .gap_4()
-            .child(div().text_sm().child(
-                "Button sizes are pixels at 13 px body text and scale with it. A radius over half the height draws a capsule.",
-            ))
             .child(self.density_groups(Section::Controls, cx))
             .child(
                 v_flex()

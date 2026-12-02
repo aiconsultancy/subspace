@@ -7,8 +7,8 @@ pub(crate) mod workspace;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Selectable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Styled as _,
-    Window, div, px,
+    App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Styled as _, Window, div, px,
 };
 use subspace_dashboard::action::{Intent, action_button};
 use subspace_dashboard::overflow_toolbar::{OverflowToolbar, OverflowUnit, PopupEntry};
@@ -125,6 +125,23 @@ pub(crate) fn nav_buttons(
     _: &mut Window,
     cx: &mut Context<ComponentGallery>,
 ) -> Vec<Sample> {
+    let mut zero_fill_and_lift = *tokens;
+    zero_fill_and_lift.controls.liquid_glass = true;
+    zero_fill_and_lift.controls.glass_fill_opacity = 0.;
+    zero_fill_and_lift.controls.glass_shadow_opacity = 0.;
+    vec![
+        sample(
+            "Current destination and two others",
+            nav_row("gallery-nav-theme", tokens, cx),
+        ),
+        sample(
+            "Liquid glass with no fill or lift",
+            nav_row("gallery-nav-zero-fill-and-lift", &zero_fill_and_lift, cx),
+        ),
+    ]
+}
+
+fn nav_row(id: &'static str, tokens: &Tokens, cx: &App) -> impl IntoElement {
     let height = px(CAPSULE_HEIGHT);
     let capsules = DESTINATIONS.map(|(id, label, selected)| {
         glass::bleed(
@@ -133,10 +150,7 @@ pub(crate) fn nav_buttons(
                 .on_click(ignore_click),
         )
     });
-    vec![sample(
-        "Current destination and two others",
-        h_flex().bg(tokens.chrome).children(capsules),
-    )]
+    h_flex().id(id).bg(tokens.chrome).children(capsules)
 }
 
 pub(crate) fn glass_controls(

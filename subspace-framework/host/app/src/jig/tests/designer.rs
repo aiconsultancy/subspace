@@ -12,6 +12,8 @@ use super::{initialize, open_jig, open_section, set_color, settle};
 use crate::theme::ThemeDocument;
 use crate::theme::preview_tests::{GROUP_HEADING_LIST, group_heading_list_theme};
 
+mod glass;
+
 struct ButtonPreview;
 
 impl gpui_kit::Render for ButtonPreview {
