@@ -228,6 +228,23 @@ function visibleUpdate(db: Db, actor: Member, update: Exclude<Update, string>, v
   });
 }
 
+function confirmStreamAccess(
+  db: Db,
+  member: Member,
+  subscriber: Subscriber,
+  requested: ReadonlySet<string>,
+  update: Update,
+) {
+  return Effect.gen(function* () {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const revision = subscriber.accessRevision;
+      const access = yield* streamAccess(db, member, requested, update);
+      if (subscriber.accessRevision === revision) return access;
+    }
+    return yield* Effect.fail(problem(503, "Live access is changing. Reconnect and reload."));
+  });
+}
+
 function subscribe(references: readonly string[]) {
   return Effect.gen(function* () {
     const db = yield* Database;
@@ -268,9 +285,7 @@ function subscribe(references: readonly string[]) {
     const changes = Stream.fromQueue(queue).pipe(
       Stream.mapEffect((update) =>
         Effect.gen(function* () {
-          const revision = subscriber.accessRevision;
-          const current = yield* streamAccess(db, member, requested, update);
-          if (subscriber.accessRevision !== revision) return null;
+          const current = yield* confirmStreamAccess(db, member, subscriber, requested, update);
           if (current.fingerprint !== access.fingerprint) {
             access = current;
             subscriber.projects.clear();

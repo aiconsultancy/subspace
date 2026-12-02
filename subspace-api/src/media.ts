@@ -64,6 +64,18 @@ const imageDto = (row: Row, member: Member) => ({
   createdAt: dateTime(row.createdAt),
   relayedCrew: null,
 });
+function requireChatSource(db: Db, member: Member, row: Row) {
+  return Effect.gen(function* () {
+    if (
+      !row.chatSourceVerified &&
+      !isAdministrator(member) &&
+      (yield* initiativeMode(db, member)) === "scoped"
+    )
+      return yield* Effect.fail(problem(404, "Upload not found."));
+    if (row.sourceIssueId) yield* readIssue(db, member, row.sourceIssueId);
+  });
+}
+
 function readChat(db: Db, member: Member, key: string) {
   return Effect.gen(function* () {
     const id = uuidFromReference(key);
@@ -72,14 +84,7 @@ function readChat(db: Db, member: Member, key: string) {
       .select()
       .from(uploads)
       .where(and(scope(member), eq(uploads.clientId, id), eq(uploads.kind, "chat")));
-    if (
-      row &&
-      !row.chatSourceVerified &&
-      !isAdministrator(member) &&
-      (yield* initiativeMode(db, member)) === "scoped"
-    )
-      return yield* Effect.fail(problem(404, "Upload not found."));
-    if (row?.sourceIssueId) yield* readIssue(db, member, row.sourceIssueId);
+    if (row) yield* requireChatSource(db, member, row);
     if (row?.expiresAt && row.expiresAt.valueOf() <= Date.now() && row.state !== "pending") {
       return yield* Effect.fail(problem(410, "This upload has expired."));
     }
@@ -189,6 +194,7 @@ function storeChatUpload(
       ) {
         return yield* Effect.fail(problem(409, "An upload with that ID already exists."));
       }
+      yield* requireChatSource(db, member, current);
       if (current.expiresAt && current.expiresAt.valueOf() <= Date.now()) {
         return yield* Effect.fail(problem(410, "This upload has expired."));
       }

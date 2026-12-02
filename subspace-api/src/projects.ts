@@ -444,55 +444,64 @@ export const listUsers = (
   member: Member,
   query: { cursor?: string; limit?: number; project?: string },
 ) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    const mode = yield* initiativeMode(db, member);
-    const project =
-      mode === "scoped" && query.project
-        ? (yield* readProject(db, member, query.project)).project
-        : undefined;
-    const scope =
-      mode === "scoped" && (project || !isAdministrator(member))
-        ? yield* loadInitiativePolicy(db, member, undefined, mode)
-        : null;
-    if (scope?.waiting && !project) return yield* Effect.fail(waitingForInitiative());
-    const rows = yield* db
-      .select()
-      .from(users)
-      .where(and(eq(users.organisationId, member.organisationId), eq(users.active, true)));
-    const allowed = scope
-      ? yield* usersInInitiativeScope(
-          db,
-          member.organisationId,
-          scope.rows,
-          rows,
-          new Set(
-            project ? (project.initiativeId ? [project.initiativeId] : []) : scope.grants.keys(),
-          ),
-          project?.initiativeId === null,
-        )
-      : null;
-    const key = (row: (typeof rows)[number]) => `${row.displayName.toLowerCase()}:${row.id}`;
-    const result = yield* page(
-      rows
-        .filter(({ id }) => !allowed || allowed.has(id) || (!project && id === member.id))
-        .sort(byKey(key)),
-      { org: member.organisationId, resource: "users", project: project?.id },
-      key,
-      query.limit,
-      query.cursor,
-    );
-    return {
-      ...result,
-      items: result.items.map(({ id, displayName, username, email, agentRank }) => ({
-        id,
-        displayName,
-        username,
-        email,
-        kind: memberKind({ agentRank }),
-      })),
-    };
-  });
+  Effect.flatMap(Database, (db) =>
+    db.transaction(
+      (tx) =>
+        Effect.gen(function* () {
+          const mode = yield* initiativeMode(tx, member);
+          const project =
+            mode === "scoped" && query.project
+              ? (yield* readProject(tx, member, query.project)).project
+              : undefined;
+          const scope =
+            mode === "scoped" && (project || !isAdministrator(member))
+              ? yield* loadInitiativePolicy(tx, member, undefined, mode)
+              : null;
+          if (scope?.waiting && !project) return yield* Effect.fail(waitingForInitiative());
+          const rows = yield* tx
+            .select()
+            .from(users)
+            .where(and(eq(users.organisationId, member.organisationId), eq(users.active, true)));
+          const allowed = scope
+            ? yield* usersInInitiativeScope(
+                tx,
+                member.organisationId,
+                scope.rows,
+                rows,
+                new Set(
+                  project
+                    ? project.initiativeId
+                      ? [project.initiativeId]
+                      : []
+                    : scope.grants.keys(),
+                ),
+                project?.initiativeId === null,
+              )
+            : null;
+          const key = (row: (typeof rows)[number]) => `${row.displayName.toLowerCase()}:${row.id}`;
+          const result = yield* page(
+            rows
+              .filter(({ id }) => !allowed || allowed.has(id) || (!project && id === member.id))
+              .sort(byKey(key)),
+            { org: member.organisationId, resource: "users", project: project?.id },
+            key,
+            query.limit,
+            query.cursor,
+          );
+          return {
+            ...result,
+            items: result.items.map(({ id, displayName, username, email, agentRank }) => ({
+              id,
+              displayName,
+              username,
+              email,
+              kind: memberKind({ agentRank }),
+            })),
+          };
+        }),
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    ),
+  );
 
 type LabelQuery = { cursor?: string; limit?: number; includeArchived?: boolean };
 

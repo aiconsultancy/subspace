@@ -43,83 +43,90 @@ export function listDecisionOutcomes(
   fleetId: string,
   query: { limit?: number; cursor?: string },
 ) {
-  return Effect.gen(function* () {
-    if (!canDispatch(member, fleetId)) {
-      return yield* Effect.fail(
-        problem(403, "Use the active rear admiral identity for this fleet."),
-      );
-    }
-    const db = yield* Database;
-    const policy = yield* scopedInitiativePolicy(db, member);
-    if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
-    const { limit = 50, cursor } = query;
-    const anchor = yield* readCursor(cursor);
-    const rows = yield* db
-      .select({
-        id: decisionOutcomes.decisionId,
-        identifier: decisions.identifier,
-        choices: decisions.choices,
-        recordedByUserId: decisionOutcomes.recordedById,
-        status: decisionOutcomes.status,
-        createdAt: decisionOutcomes.createdAt,
-        cursorTime: cursorTime(decisionOutcomes.createdAt),
-      })
-      .from(decisionOutcomes)
-      .innerJoin(
-        decisions,
-        and(
-          eq(decisions.organisationId, decisionOutcomes.organisationId),
-          eq(decisions.id, decisionOutcomes.decisionId),
-        ),
-      )
-      .innerJoin(
-        users,
-        and(
-          eq(users.organisationId, decisionOutcomes.organisationId),
-          eq(users.id, decisionOutcomes.recordedById),
-          eq(users.agentFleetId, decisionOutcomes.fleetId),
-        ),
-      )
-      .where(
-        and(
-          scope(member, fleetId),
-          policy ? inArray(decisions.projectId, readableProjectIds(db, member, policy)) : undefined,
-          eq(decisionOutcomes.recordedByRank, "captain"),
-          eq(users.active, true),
-          eq(users.agentRank, "captain"),
-          isNull(decisionOutcomes.deliveredAt),
-          anchor
-            ? sql`(${decisionOutcomes.createdAt}, ${decisionOutcomes.decisionId}) < (${anchor.time}::timestamptz, ${anchor.id}::uuid)`
-            : undefined,
-        ),
-      )
-      .orderBy(desc(decisionOutcomes.createdAt), desc(decisionOutcomes.decisionId))
-      .limit(limit + 1);
-    const selected = rows.slice(0, limit);
-    const last = selected.at(-1);
-    return {
-      items: yield* Effect.forEach(selected, (row) =>
+  return Effect.flatMap(Database, (db) =>
+    db.transaction(
+      (tx) =>
         Effect.gen(function* () {
-          const design = (yield* canReadApprovalTarget(db, member, policy, row.choices))
-            ? row.choices?.designApproval
-            : undefined;
+          if (!canDispatch(member, fleetId)) {
+            return yield* Effect.fail(
+              problem(403, "Use the active rear admiral identity for this fleet."),
+            );
+          }
+          const policy = yield* scopedInitiativePolicy(tx, member);
+          if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
+          const { limit = 50, cursor } = query;
+          const anchor = yield* readCursor(cursor);
+          const rows = yield* tx
+            .select({
+              id: decisionOutcomes.decisionId,
+              identifier: decisions.identifier,
+              choices: decisions.choices,
+              recordedByUserId: decisionOutcomes.recordedById,
+              status: decisionOutcomes.status,
+              createdAt: decisionOutcomes.createdAt,
+              cursorTime: cursorTime(decisionOutcomes.createdAt),
+            })
+            .from(decisionOutcomes)
+            .innerJoin(
+              decisions,
+              and(
+                eq(decisions.organisationId, decisionOutcomes.organisationId),
+                eq(decisions.id, decisionOutcomes.decisionId),
+              ),
+            )
+            .innerJoin(
+              users,
+              and(
+                eq(users.organisationId, decisionOutcomes.organisationId),
+                eq(users.id, decisionOutcomes.recordedById),
+                eq(users.agentFleetId, decisionOutcomes.fleetId),
+              ),
+            )
+            .where(
+              and(
+                scope(member, fleetId),
+                policy
+                  ? inArray(decisions.projectId, readableProjectIds(tx, member, policy))
+                  : undefined,
+                eq(decisionOutcomes.recordedByRank, "captain"),
+                eq(users.active, true),
+                eq(users.agentRank, "captain"),
+                isNull(decisionOutcomes.deliveredAt),
+                anchor
+                  ? sql`(${decisionOutcomes.createdAt}, ${decisionOutcomes.decisionId}) < (${anchor.time}::timestamptz, ${anchor.id}::uuid)`
+                  : undefined,
+              ),
+            )
+            .orderBy(desc(decisionOutcomes.createdAt), desc(decisionOutcomes.decisionId))
+            .limit(limit + 1);
+          const selected = rows.slice(0, limit);
+          const last = selected.at(-1);
           return {
-            id: row.id,
-            identifier: row.identifier,
-            recordedByUserId: row.recordedByUserId,
-            status: row.status,
-            createdAt: dateTime(row.createdAt),
-            ...(design && {
-              designDocument: design.documentReference,
-              designRevision: design.documentRevision,
-              revisionNotes: design.revisionNotes,
-            }),
+            items: yield* Effect.forEach(selected, (row) =>
+              Effect.gen(function* () {
+                const design = (yield* canReadApprovalTarget(tx, member, policy, row.choices))
+                  ? row.choices?.designApproval
+                  : undefined;
+                return {
+                  id: row.id,
+                  identifier: row.identifier,
+                  recordedByUserId: row.recordedByUserId,
+                  status: row.status,
+                  createdAt: dateTime(row.createdAt),
+                  ...(design && {
+                    designDocument: design.documentReference,
+                    designRevision: design.documentRevision,
+                    revisionNotes: design.revisionNotes,
+                  }),
+                };
+              }),
+            ),
+            nextCursor: last && rows.length > limit ? encodeCursor(last.cursorTime, last.id) : null,
           };
         }),
-      ),
-      nextCursor: last && rows.length > limit ? encodeCursor(last.cursorTime, last.id) : null,
-    };
-  });
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    ),
+  );
 }
 
 export function acknowledgeDecisionOutcome(member: Member, fleetId: string, id: string) {
