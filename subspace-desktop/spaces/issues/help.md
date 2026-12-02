@@ -110,7 +110,7 @@ toolbar.
 | **Owner or assignee** / **Assignee** | My issues includes both roles for **Me**. In other views, **Me** filters by assignee. Choose **All assignees** in My issues to open All issues. |
 | **Priority** | Select priorities from **No priority** to **Low**, or clear with **Any priority**. |
 | **Filters** | Workflow statuses for one project, or state types for all projects; issue or tracker type, due date and **Show archived**. |
-| **Show sub-issues** / **Hide sub-issues** | Show children beneath their parents. Each child keeps its own status. If its parent is outside the current view or in a folded group, the child stays in its own open group. Off by default. While searching, Issues offers to show matching hidden sub-issues even if other results are visible. |
+| **Show sub-issues** / **Hide sub-issues** | Show children beneath their parents. Each child keeps its own status. If its parent is outside the current view or in a folded group, the child stays in its own open group. Off by default. If hidden sub-issues are the only matches, the empty list offers **Show sub-issues**. While searching, Issues offers to show matching hidden sub-issues even if other results are visible. |
 | **New issue…** | Opens the issue editor. It is the toolbar's main action. |
 
 Type in a menu to find an option. Use arrows and Enter to choose it, or its

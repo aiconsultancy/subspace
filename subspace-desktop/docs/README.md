@@ -182,6 +182,9 @@ shared quick-start fragments live in `subspace/includes/`.
 
 ## Change records
 
+- [Hidden sub-issue recovery](changes/hidden-sub-issue-recovery/README.md):
+  show matching sub-issues from an empty Issues view.
+
 - [Glass material controls](changes/glass-material-controls/README.md):
   live tint and shadow controls, a selection edge, and matched theme captures.
 
