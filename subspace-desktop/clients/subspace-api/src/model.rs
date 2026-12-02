@@ -12,8 +12,8 @@ mod person;
 pub use decision::{
     AgentRank, DecisionChatSource, DecisionChoices, DecisionDetail, DecisionEvidenceKind,
     DecisionIssue, DecisionIssues, DecisionListItem, DecisionMakerType, DecisionMember,
-    DecisionOption, DecisionProvenance, DecisionRevision, DecisionRevisionDetail, DecisionScope,
-    DecisionStatus, DecisionSummary, DesignApproval,
+    DecisionOption, DecisionOptionNotes, DecisionProvenance, DecisionRevision,
+    DecisionRevisionDetail, DecisionScope, DecisionStatus, DecisionSummary, DesignApproval,
 };
 pub use initiative::{Fleet, FleetAgent, FleetShip, MemberInitiative};
 pub use media::IssueMedia;

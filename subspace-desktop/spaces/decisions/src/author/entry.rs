@@ -55,7 +55,7 @@ impl Decisions {
             .as_ref()
             .is_some_and(|me| me.kind == "human");
         let ready = !item.has_choices || (self.shown_page().is_some() && human);
-        (ready && self.can_change(item)).then_some(item)
+        (ready && item.can_answer != Some(false) && self.can_change(item)).then_some(item)
     }
 
     pub(crate) fn can_replace(&self, detail: &DecisionDetail) -> bool {
