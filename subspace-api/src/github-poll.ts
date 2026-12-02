@@ -1,9 +1,22 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, exists, inArray, sql } from "drizzle-orm";
 import { Context, Effect, Option, Schedule } from "effect";
 import { Database } from "./db";
 import { decodePull, recordPullRequest } from "./github";
 import { type createGitHubClient, type githubConfig } from "./github-app";
-import { githubPollCheckpoints, projectRepositories, projects, pullRequests } from "./schema";
+import type { Member } from "./identity";
+import {
+  readableIssueIds,
+  readableProjectIds,
+  scopedInitiativePolicy,
+  waitingForInitiative,
+} from "./initiative-policy";
+import {
+  githubPollCheckpoints,
+  projectRepositories,
+  projects,
+  pullRequestLinks,
+  pullRequests,
+} from "./schema";
 import { dateTimeOrNull } from "./validation";
 
 type Settings = ReturnType<typeof githubConfig>;
@@ -26,31 +39,60 @@ export function githubPollState(settings: Settings) {
   };
 }
 
-export function githubStatus(organisationId: string) {
+export function githubStatus(member: Member) {
   return Effect.gen(function* () {
     const db = yield* Database;
     const state = yield* GithubPollState;
+    const { organisationId } = member;
+    const policy = yield* scopedInitiativePolicy(db, member);
+    if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
     const scoped = !state.organisationId || state.organisationId === organisationId;
     const [repository] = yield* db
       .select({
         total: sql<number>`count(distinct ${projectRepositories.repository})::int`,
       })
       .from(projectRepositories)
-      .where(eq(projectRepositories.organisationId, organisationId));
+      .where(
+        and(
+          eq(projectRepositories.organisationId, organisationId),
+          policy
+            ? inArray(projectRepositories.projectId, readableProjectIds(db, member, policy))
+            : undefined,
+        ),
+      );
     const [pulls] = yield* db
       .select({
         total: sql<number>`count(*)::int`,
       })
       .from(pullRequests)
-      .where(eq(pullRequests.organisationId, organisationId));
-    const lastPollErrorCount = state.lastErrors.get(organisationId) ?? 0;
+      .where(
+        and(
+          eq(pullRequests.organisationId, organisationId),
+          policy
+            ? exists(
+                db
+                  .select({ id: pullRequestLinks.issueId })
+                  .from(pullRequestLinks)
+                  .where(
+                    and(
+                      eq(pullRequestLinks.organisationId, organisationId),
+                      eq(pullRequestLinks.pullRequestId, pullRequests.id),
+                      eq(pullRequestLinks.active, true),
+                      inArray(pullRequestLinks.issueId, readableIssueIds(db, member, policy)),
+                    ),
+                  ),
+              )
+            : undefined,
+        ),
+      );
+    const lastPollErrorCount = policy ? 0 : (state.lastErrors.get(organisationId) ?? 0);
     return {
       configured: scoped && state.configured,
       lastPollStartedAt: dateTimeOrNull(scoped ? state.started : null),
       lastPollFinishedAt: dateTimeOrNull(scoped ? state.finished : null),
       lastErrorCategory: lastPollErrorCount ? "repositoryPollFailed" : null,
       lastPollErrorCount,
-      totalErrorCount: state.errors.get(organisationId) ?? 0,
+      totalErrorCount: policy ? 0 : (state.errors.get(organisationId) ?? 0),
       repositoryCount: repository?.total ?? 0,
       pullRequestCount: pulls?.total ?? 0,
       stalledRepositories: [],

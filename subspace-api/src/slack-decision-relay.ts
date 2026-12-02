@@ -7,6 +7,7 @@ import { HttpApiEndpoint, HttpApiGroup, type HttpApiBuilder } from "effect/http-
 import { Database } from "./db";
 import { DecisionChoices } from "./decision-choices";
 import { changeDecision, DecisionRef, getDecision, StatusChange } from "./decisions";
+import { signedInAs, type RoleSource } from "./identity";
 import { handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem, Unauthorised } from "./problems";
 import { users } from "./schema";
@@ -25,13 +26,13 @@ const RelayConfig = Schema.Struct({
 });
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
-export function slackDecisionRelayConfig(raw?: string) {
+export function slackDecisionRelayConfig(raw?: string, roleSource: RoleSource = "provisioned") {
   if (!raw) return null;
   try {
     const { secret, ...bindings } = Schema.decodeUnknownSync(Schema.fromJsonString(RelayConfig))(
       raw,
     );
-    return { ...bindings, secretHash: digest(secret) };
+    return { ...bindings, roleSource, secretHash: digest(secret) };
   } catch {
     throw new Error("SLACK_DECISION_RELAY is not a valid relay configuration.");
   }
@@ -61,6 +62,7 @@ const Card = Schema.Struct({
   selectedOptionId: Schema.NullOr(Schema.String),
   chatExpiresAt: Timestamp,
   version: Schema.Int,
+  canAnswer: Schema.Boolean,
 });
 const route = "/integrations/slack/decision-questions/:decisionId";
 
@@ -93,7 +95,7 @@ function relayDecision(credential: string | undefined, id: string, actor: typeof
     if (actor.team !== relay.workspace || !person || !captain)
       return yield* Effect.fail(problem(403, "This Slack account cannot review this proposal."));
     const db = yield* Database;
-    const [member] = yield* db
+    const [stored] = yield* db
       .select()
       .from(users)
       .where(
@@ -104,7 +106,8 @@ function relayDecision(credential: string | undefined, id: string, actor: typeof
           isNull(users.agentRank),
         ),
       );
-    if (!member) return yield* Effect.fail(problem(403, "The linked member is unavailable."));
+    if (!stored) return yield* Effect.fail(problem(403, "The linked member is unavailable."));
+    const member = signedInAs(stored, relay.roleSource);
     const decision = yield* getDecision(db, member, id);
     if (
       decision.recordedByUserId !== captain ||
@@ -130,6 +133,7 @@ function card(decision: Effect.Success<ReturnType<typeof getDecision>>) {
         selectedOptionId,
         chatExpiresAt,
         version,
+        canAnswer: decision.canAnswer && Date.parse(chatExpiresAt) > Date.now(),
       })
     : Effect.fail(problem(404, "This decision is not a chat question."));
 }

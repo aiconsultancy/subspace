@@ -16,10 +16,15 @@ import {
   requestDesignChanges,
   validateChoices,
 } from "./decision-choices";
-import { AgentRank, CurrentMember, memberKind, type Member } from "./identity";
+import { AgentRank, CurrentMember, isAdministrator, memberKind, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import {
+  initiativeMode,
+  loadInitiativePolicy,
+  readableIssueIds,
+  readableProjectIds,
   requireProjectContributor,
+  requireProjectWrite,
   scopedInitiativePolicy,
   visibleProjectFilter,
   waitingForInitiative,
@@ -290,7 +295,12 @@ function rowData(
 
 type Joined = Effect.Success<ReturnType<typeof rowData>>[number];
 
-function linkedIssues(db: Db, member: Member, ids: readonly string[]) {
+function linkedIssues(
+  db: Db,
+  member: Member,
+  ids: readonly string[],
+  policy: InitiativePolicy | null,
+) {
   if (!ids.length) return Effect.succeed(new Map<string, (typeof DecisionIssue.Type)[]>());
   return Effect.gen(function* () {
     const org = member.organisationId;
@@ -304,7 +314,11 @@ function linkedIssues(db: Db, member: Member, ids: readonly string[]) {
       .from(decisionIssues)
       .innerJoin(issues, and(eq(issues.organisationId, org), eq(issues.id, decisionIssues.issueId)))
       .where(
-        and(eq(decisionIssues.organisationId, org), inArray(decisionIssues.decisionId, [...ids])),
+        and(
+          eq(decisionIssues.organisationId, org),
+          inArray(decisionIssues.decisionId, [...ids]),
+          policy ? inArray(issues.projectId, readableProjectIds(db, member, policy)) : undefined,
+        ),
       )
       .orderBy(issues.identifier, issues.id);
     return Map.groupBy(rows, ({ decisionId }) => decisionId);
@@ -320,7 +334,7 @@ function decisionMember(actor: Member) {
   };
 }
 
-function relatedSummaries(db: Db, member: Member, rows: Joined[]) {
+function relatedSummaries(db: Db, member: Member, rows: Joined[], policy: InitiativePolicy | null) {
   const ids = [
     ...new Set(
       rows
@@ -333,7 +347,15 @@ function relatedSummaries(db: Db, member: Member, rows: Joined[]) {
         db
           .select(decisionSummary)
           .from(decisions)
-          .where(and(orgScope(member), inArray(decisions.id, ids))),
+          .where(
+            and(
+              orgScope(member),
+              inArray(decisions.id, ids),
+              policy
+                ? inArray(decisions.projectId, readableProjectIds(db, member, policy))
+                : undefined,
+            ),
+          ),
         (found) => new Map(found.map((row) => [row.id, row])),
       )
     : Effect.succeed(new Map<string, typeof DecisionSummary.Type>());
@@ -344,6 +366,7 @@ export function decisionDto(
   links: readonly (typeof DecisionIssue.Type)[],
   related: Map<string, typeof DecisionSummary.Type>,
   canAnswer: boolean,
+  exposeApproval = true,
 ) {
   const { decision: record, project, actor } = row;
   const provenance: typeof Provenance.Type = {
@@ -367,8 +390,10 @@ export function decisionDto(
     projectId: project.id,
     projectKey: project.key,
     project: { id: project.id, name: project.name, archived: project.archivedAt !== null },
-    supersedesId: record.supersedesId,
-    supersededById: record.supersededById,
+    supersedesId:
+      record.supersedesId && related.has(record.supersedesId) ? record.supersedesId : null,
+    supersededById:
+      record.supersededById && related.has(record.supersededById) ? record.supersededById : null,
     supersedes: record.supersedesId ? (related.get(record.supersedesId) ?? null) : null,
     supersededBy: record.supersededById ? (related.get(record.supersededById) ?? null) : null,
     issues: { items: links.slice(0, 50), count: links.length },
@@ -384,8 +409,8 @@ export function decisionDto(
     why: record.why,
     implications: record.implications,
     alternatives: record.alternatives,
-    choices: record.choices,
-    selectedOptionId: record.selectedOptionId,
+    choices: exposeApproval ? record.choices : null,
+    selectedOptionId: exposeApproval ? record.selectedOptionId : null,
     chatExpiresAt: dateTimeOrNull(record.chatExpiresAt),
     chatAnswerSource: record.chatAnswerSource,
     recorderIrcAccount: actor.agentIrcNick,
@@ -405,12 +430,14 @@ export function getDecision(db: Db, member: Member, reference: string) {
     const [row] = yield* rowData(db, member, policy, reference);
     if (!row) return yield* Effect.fail(problem(404, decisionNotFound));
     const { id } = row.decision;
-    const links = yield* linkedIssues(db, member, [id]);
+    const links = yield* linkedIssues(db, member, [id], policy);
+    const actionPolicy = yield* decisionActionPolicy(db, member, policy);
     return decisionDto(
       row,
       links.get(id) ?? [],
-      yield* relatedSummaries(db, member, [row]),
-      yield* canAnswerDecision(db, member, policy, row),
+      yield* relatedSummaries(db, member, [row], policy),
+      yield* canAnswerDecision(db, member, actionPolicy, row),
+      yield* canReadApprovalTarget(db, member, policy, row.decision.choices),
     );
   });
 }
@@ -476,6 +503,9 @@ function decisionFilters(
                 and(
                   eq(decisionIssues.organisationId, member.organisationId),
                   eq(decisionIssues.decisionId, decisions.id),
+                  policy
+                    ? inArray(issues.projectId, readableProjectIds(db, member, policy))
+                    : undefined,
                   isUuid(issue) ? eq(issues.id, issue) : eq(issues.identifier, issue.toUpperCase()),
                 ),
               ),
@@ -512,12 +542,14 @@ export const listDecisions = (member: Member, query: typeof Query.Type) =>
             tx,
             member,
             items.map(({ decision }) => decision.id),
+            policy,
           );
-          const related = yield* relatedSummaries(tx, member, items);
+          const related = yield* relatedSummaries(tx, member, items, policy);
+          const actionPolicy = yield* decisionActionPolicy(tx, member, policy);
           const last = items.at(-1);
           return {
             items: yield* Effect.forEach(items, (row) =>
-              Effect.map(canAnswerDecision(tx, member, policy, row), (canAnswer) =>
+              Effect.map(canAnswerDecision(tx, member, actionPolicy, row), (canAnswer) =>
                 decisionDto(row, links.get(row.decision.id) ?? [], related, canAnswer),
               ),
             ),
@@ -899,6 +931,39 @@ function currentApprovalReference(
   });
 }
 
+function decisionActionPolicy(db: Db, member: Member, policy: InitiativePolicy | null) {
+  return Effect.gen(function* () {
+    if (policy || !isAdministrator(member)) return policy;
+    const mode = yield* initiativeMode(db, member);
+    return mode === "scoped" ? yield* loadInitiativePolicy(db, member, undefined, mode) : null;
+  });
+}
+
+function canReadApprovalTarget(
+  db: Db,
+  member: Member,
+  policy: InitiativePolicy | null,
+  choices: Select["choices"],
+) {
+  return Effect.gen(function* () {
+    const approval = approvalTarget(choices);
+    if (!policy || !approval) return true;
+    const [target] = yield* db
+      .select({ id: issueDocuments.id })
+      .from(issueDocuments)
+      .where(
+        and(
+          eq(issueDocuments.organisationId, member.organisationId),
+          eq(issueDocuments.id, approval.target.documentId),
+          eq(issueDocuments.issueId, approval.target.issueId),
+          inArray(issueDocuments.originalProjectId, readableProjectIds(db, member, policy)),
+          inArray(issueDocuments.issueId, readableIssueIds(db, member, policy)),
+        ),
+      );
+    return Boolean(target);
+  });
+}
+
 function requireDecisionAnswer(
   db: Db,
   member: Member,
@@ -906,7 +971,8 @@ function requireDecisionAnswer(
   { decision, project }: Joined,
 ) {
   return Effect.gen(function* () {
-    yield* requireProjectContributor(policy, project);
+    if (project.initiativeId || !isAdministrator(member))
+      yield* requireProjectContributor(policy, project);
     if (decision.status !== "proposed" || project.archivedAt)
       return yield* Effect.fail(
         problem(
@@ -922,7 +988,12 @@ function requireDecisionAnswer(
     if (member.agentRank && (decision.choices || (policy && decision.madeByType === "human")))
       return yield* Effect.fail(problem(403, "A person must resolve this decision."));
     const approval = approvalTarget(decision.choices);
-    if (approval)
+    if (approval) {
+      if (
+        !isAdministrator(member) &&
+        !(yield* canReadApprovalTarget(db, member, policy, decision.choices))
+      )
+        return yield* Effect.fail(problem(404, "Document not found."));
       yield* currentApprovalReference(
         db,
         member,
@@ -930,6 +1001,7 @@ function requireDecisionAnswer(
         approval.target,
         approval.field === "designApproval",
       );
+    }
   });
 }
 
@@ -952,8 +1024,7 @@ export const createDecision = (member: Member, input: typeof NewDecision.Type) =
         const { issueIds, chatAnswerWindowMinutes, ...fields } = input;
         const provenance = yield* resolveMaker(tx, member, input);
         const { project } = yield* readProject(tx, member, fields.projectId);
-        const policy = yield* scopedInitiativePolicy(tx, member);
-        yield* requireProjectContributor(policy, project);
+        yield* requireProjectWrite(tx, member, project);
         if (project.archivedAt)
           return yield* Effect.fail(
             problem(409, "Unarchive the project before logging decisions."),
@@ -1111,7 +1182,7 @@ export function changeDecision(
         const policy = yield* scopedInitiativePolicy(tx, member);
         const [joined] = yield* rowData(tx, member, policy, reference);
         if (!joined) return yield* Effect.fail(problem(404, decisionNotFound));
-        yield* requireProjectContributor(policy, joined.project);
+        const actor = yield* requireProjectWrite(tx, member, joined.project);
         const prior = joined.decision;
         const { id } = prior;
         if (member.agentRank && prior.recordedById !== member.id)
@@ -1133,7 +1204,14 @@ export function changeDecision(
         )
           return yield* Effect.fail(problem(403, "Submit Slack answers through the Slack relay."));
         const status = "status" in input ? input.status : undefined;
-        if (status) yield* requireDecisionAnswer(tx, member, policy, joined);
+        if (status) {
+          const actionPolicy = yield* decisionActionPolicy(
+            tx,
+            actor,
+            yield* scopedInitiativePolicy(tx, actor),
+          );
+          yield* requireDecisionAnswer(tx, actor, actionPolicy, joined);
+        }
         const approval = approvalTarget(prior.choices);
         const resolution =
           "status" in input
@@ -1224,7 +1302,9 @@ export function changeDecision(
           { fields: changedFields },
         );
         const links =
-          issueIds ?? (yield* linkedIssues(tx, member, [id])).get(id)?.map((row) => row.id) ?? [];
+          issueIds ??
+          (yield* linkedIssues(tx, member, [id], policy)).get(id)?.map((row) => row.id) ??
+          [];
         yield* notifyDecision(
           tx,
           member,
@@ -1326,12 +1406,51 @@ function getRevision(member: Member, id: string, revisionId: string) {
     const index = rows.findIndex((row) => row.id === revisionId);
     const row = rows[index];
     if (!row) return yield* Effect.fail(problem(404, "Decision revision not found."));
+    let snapshot = yield* Schema.decodeUnknownEffect(Detail)({
+      ...(withMadeBy(row.snapshot) as object),
+      canAnswer: false,
+    });
+    const policy = yield* scopedInitiativePolicy(db, member);
+    if (policy) {
+      const historicIds = snapshot.issues.items.map(({ id }) => id);
+      const visibleIssues = historicIds.length
+        ? yield* db
+            .select({ id: issues.id })
+            .from(issues)
+            .where(
+              and(
+                eq(issues.organisationId, member.organisationId),
+                inArray(issues.id, historicIds),
+                inArray(issues.projectId, readableProjectIds(db, member, policy)),
+              ),
+            )
+        : [];
+      const currentIssues = new Set(visibleIssues.map(({ id }) => id));
+      const items = snapshot.issues.items.filter(({ id }) => currentIssues.has(id));
+      const canReadApproval = yield* canReadApprovalTarget(
+        db,
+        member,
+        policy,
+        snapshot.choices ?? null,
+      );
+      const supersedes =
+        snapshot.supersedesId === current.supersedesId ? snapshot.supersedes : null;
+      const supersededBy =
+        snapshot.supersededById === current.supersededById ? snapshot.supersededBy : null;
+      snapshot = {
+        ...snapshot,
+        choices: canReadApproval ? snapshot.choices : null,
+        selectedOptionId: canReadApproval ? snapshot.selectedOptionId : null,
+        supersedes,
+        supersededBy,
+        supersedesId: supersedes?.id ?? null,
+        supersededById: supersededBy?.id ?? null,
+        issues: { items, count: items.length },
+      };
+    }
     return {
       revision: yield* revisionMetadata(row),
-      snapshot: yield* Schema.decodeUnknownEffect(Detail)({
-        ...(withMadeBy(row.snapshot) as object),
-        canAnswer: false,
-      }),
+      snapshot,
       currentVersion: current.version,
       currentRevisionNumber: current.revisionNumber,
       previousRevisionId: rows[index - 1]?.id ?? null,

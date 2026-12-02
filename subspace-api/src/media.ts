@@ -4,12 +4,12 @@ import { HttpServerResponse } from "effect/http";
 import { Database } from "./db";
 import { chatTypes, fileTypes, imageTypes, validContent } from "./file-validation";
 import { type Member } from "./identity";
-import { readIssue } from "./issues";
+import { lockIssues, readIssue } from "./issues";
 import { mediaDescriptor, mediaRemoval, mediaUrl } from "./issue-media";
 import { type ChatUploadInput } from "./media-contract";
 import { byKey, page } from "./paging";
 import { problem } from "./problems";
-import { person, readProject } from "./projects";
+import { person, readProjectForWrite } from "./projects";
 import { uploads, users } from "./schema";
 import { Storage, storageOperation } from "./storage";
 import { dateTime, isUuid } from "./validation";
@@ -71,6 +71,7 @@ function readChat(db: Db, member: Member, key: string) {
       .select()
       .from(uploads)
       .where(and(scope(member), eq(uploads.clientId, id), eq(uploads.kind, "chat")));
+    if (row?.sourceIssueId) yield* readIssue(db, member, row.sourceIssueId);
     if (row?.expiresAt && row.expiresAt.valueOf() <= Date.now() && row.state !== "pending") {
       return yield* Effect.fail(problem(410, "This upload has expired."));
     }
@@ -113,6 +114,7 @@ function storeChatUpload(
   member: Member,
   input: Omit<typeof ChatUploadInput.Type, "base64">,
   bytes: Buffer,
+  sourceIssueId: string | null = null,
 ) {
   return Effect.gen(function* () {
     if (
@@ -136,6 +138,7 @@ function storeChatUpload(
         uploadedById: member.id,
         kind: "chat",
         clientId: input.uploadId,
+        sourceIssueId,
         fileName: input.fileName,
         contentType: input.contentType,
         sizeBytes: bytes.length,
@@ -151,6 +154,7 @@ function storeChatUpload(
         .where(and(scope(member), eq(uploads.clientId, input.uploadId)));
       if (
         current?.uploadedById !== member.id ||
+        current.sourceIssueId !== sourceIssueId ||
         current.fileName !== input.fileName ||
         current.contentType !== input.contentType ||
         current.sha256 !== sha256
@@ -393,25 +397,30 @@ export const addIssueMedia = (
     if (!validContent(file.name, file.contentType, bytes)) {
       return yield* Effect.fail(problem(400, "The file does not match its name and media type."));
     }
-    const issue = yield* readIssue(db, member, ref);
-    const { project } = yield* readProject(db, member, issue.projectId);
-    if (issue.archivedAt || project.archivedAt)
-      return yield* Effect.fail(
-        problem(409, "Unarchive the issue and project before uploading files."),
-      );
-    const [row] = yield* db
-      .insert(uploads)
-      .values({
-        organisationId: member.organisationId,
-        kind,
-        uploadedById: member.id,
-        issueId: issue.id,
-        fileName: file.name,
-        contentType: file.contentType,
-        sizeBytes: bytes.length,
-        sha256: digest(bytes),
-      })
-      .returning();
+    const [row] = yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        yield* lockIssues(tx, member);
+        const issue = yield* readIssue(tx, member, ref);
+        const { project } = yield* readProjectForWrite(tx, member, issue.projectId);
+        if (issue.archivedAt || project.archivedAt)
+          return yield* Effect.fail(
+            problem(409, "Unarchive the issue and project before uploading files."),
+          );
+        return yield* tx
+          .insert(uploads)
+          .values({
+            organisationId: member.organisationId,
+            kind,
+            uploadedById: member.id,
+            issueId: issue.id,
+            fileName: file.name,
+            contentType: file.contentType,
+            sizeBytes: bytes.length,
+            sha256: digest(bytes),
+          })
+          .returning();
+      }),
+    );
     if (!row) return yield* Effect.fail(problem(500, "The file could not be registered."));
     return yield* commitBlob(db, store, row, bytes);
   });
@@ -436,7 +445,8 @@ const readIssueMedia = (member: Member, id: string, kind?: Kind) =>
           eq(uploads.state, "ready"),
         ),
       );
-    if (!row) return yield* Effect.fail(problem(404, "Issue file not found."));
+    if (!row?.issueId) return yield* Effect.fail(problem(404, "Issue file not found."));
+    yield* readIssue(db, member, row.issueId);
     return row;
   });
 
@@ -496,6 +506,7 @@ export const shareAttachment = (member: Member, mediaId: string, uploadId: strin
       member,
       { uploadId, fileName: row.fileName, contentType },
       Buffer.from(yield* verifiedBytes(row)),
+      row.issueId,
     );
   });
 
@@ -525,12 +536,14 @@ export const deleteMedia = (member: Member, id: string, kind: Kind, recoverable 
     const db = yield* Database;
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
+        yield* lockIssues(tx, member);
         const filter = and(scope(member), eq(uploads.id, id), eq(uploads.kind, kind));
         const [row] = yield* tx.select().from(uploads).where(filter).for("update");
         if (!row || row.state === "pending")
           return yield* Effect.fail(problem(404, "Issue file not found."));
-        if (row.state === "deleted" || (recoverable && row.state === "removed")) return false;
         const issue = yield* readIssue(tx, member, row.issueId!);
+        yield* readProjectForWrite(tx, member, issue.projectId);
+        if (row.state === "deleted" || (recoverable && row.state === "removed")) return false;
         const removal = (yield* mediaRemoval(tx, issue, [row.id]))(row.id);
         if (removal === "archived")
           return yield* Effect.fail(problem(409, "Unarchive the issue before deleting its files."));
@@ -552,7 +565,9 @@ export const restoreFile = (member: Member, reference: string, id: string) =>
     const db = yield* Database;
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
+        yield* lockIssues(tx, member);
         const issue = yield* readIssue(tx, member, reference);
+        yield* readProjectForWrite(tx, member, issue.projectId);
         const filter = and(
           scope(member),
           eq(uploads.issueId, issue.id),

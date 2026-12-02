@@ -336,7 +336,7 @@ describe("requests on the agent listener", () => {
         isAdmin: false,
         role: "member",
         roleSource: "provisioned",
-        features: [],
+        features: ["initiativeMembershipRoles"],
         initiativeAccessMode: "organisation",
         accessStatus: "available",
       });

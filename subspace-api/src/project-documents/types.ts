@@ -1,6 +1,11 @@
 import { and, eq, ne, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { Database } from "../db";
+import {
+  requireScopedAdmin,
+  scopedInitiativePolicy,
+  waitingForInitiative,
+} from "../initiative-policy";
 import type { Member } from "../identity";
 import { Version } from "../initiative-contract";
 import { byKey, page } from "../paging";
@@ -37,6 +42,8 @@ function canManage(member: Member) {
 export function listTypes(member: Member, query: typeof TypeQuery.Type) {
   return Effect.gen(function* () {
     const db = yield* Database;
+    if ((yield* scopedInitiativePolicy(db, member))?.waiting)
+      return yield* Effect.fail(waitingForInitiative());
     const rows = yield* db
       .select()
       .from(types)
@@ -88,6 +95,7 @@ export function writeType(
           .from(organisations)
           .where(eq(organisations.id, member.organisationId))
           .for("no key update");
+        yield* requireScopedAdmin(tx, member);
         const target = "id" in change ? change.id : undefined;
         const name = "id" in change ? change.input.name : change.name;
         const scope = and(

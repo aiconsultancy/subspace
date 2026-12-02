@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { Database } from "./db";
@@ -6,13 +6,14 @@ import { queueDocumentApproval, supersedePendingApprovals } from "./decisions";
 import { hasFrontendLabel, issueLabelIds } from "./frontend-design";
 import { appliesTo, clearHumanApprovalReadiness, readHumanApprovalStatus } from "./human-approvals";
 import { CurrentMember, type Member } from "./identity";
+import { readableProjectIds, scopedInitiativePolicy } from "./initiative-policy";
 import { Version } from "./initiative-contract";
 import { localMedia } from "./issue-media";
 import { addActivity, lockIssues, readIssue } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
-import { person, Person, readProject } from "./projects";
+import { person, Person, readProjectForWrite } from "./projects";
 import { readType } from "./project-documents/types";
 import {
   documentCounters,
@@ -165,15 +166,20 @@ function docDto({ doc, rev, author }: { doc: Doc; rev: Rev; author: Member }) {
 
 export function readDocument(db: Db, member: Member, reference: string) {
   return Effect.gen(function* () {
+    const policy = yield* scopedInitiativePolicy(db, member);
     const [row] = yield* documents(db, member).where(
       and(
         docScope(member),
+        policy
+          ? inArray(issueDocuments.originalProjectId, readableProjectIds(db, member, policy))
+          : undefined,
         isUuid(reference)
           ? eq(issueDocuments.id, reference)
           : eq(issueDocuments.reference, reference.toUpperCase()),
       ),
     );
     if (!row) return yield* Effect.fail(problem(404, "Document not found."));
+    yield* readIssue(db, member, row.doc.issueId);
     return row;
   });
 }
@@ -186,10 +192,14 @@ export function listDocuments(member: Member, reference: string, query: typeof D
   return Effect.gen(function* () {
     const db = yield* Database;
     const issue = yield* readIssue(db, member, reference);
+    const policy = yield* scopedInitiativePolicy(db, member);
     const rows = yield* documents(db, member).where(
       and(
         docScope(member),
         eq(issueDocuments.issueId, issue.id),
+        policy
+          ? inArray(issueDocuments.originalProjectId, readableProjectIds(db, member, policy))
+          : undefined,
         query.type ? eq(issueDocuments.type, query.type) : undefined,
         query.includeArchived ? undefined : isNull(issueDocuments.archivedAt),
       ),
@@ -250,6 +260,7 @@ const revisionDto = ({ rev, author }: { rev: Rev; author: Member }) => ({
 
 export function documentRevision(db: Db, member: Member, id: string, revision: number) {
   return Effect.gen(function* () {
+    yield* readDocument(db, member, id);
     const [row] = yield* revisionRows(db, member, id, revision);
     if (!row) return yield* Effect.fail(problem(404, "Document revision not found."));
     return revisionDto(row);
@@ -284,7 +295,7 @@ export function listDocumentRevisions(
 function writableIssue(db: Db, member: Member, reference: string) {
   return Effect.gen(function* () {
     const issue = yield* readIssue(db, member, reference);
-    const { project } = yield* readProject(db, member, issue.projectId);
+    const { project } = yield* readProjectForWrite(db, member, issue.projectId);
     if (issue.archivedAt || project.archivedAt)
       return yield* Effect.fail(
         problem(409, "Unarchive the issue and project before changing documents."),

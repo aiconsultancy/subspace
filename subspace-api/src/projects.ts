@@ -5,14 +5,21 @@ import { Database } from "./db";
 import { RequiredHumanApprovalTypes, validateHumanApprovalTypes } from "./document-approval-policy";
 export { stateTypes } from "./schema";
 import { EstimateScale } from "./estimates";
-import { AgentRank, memberKind, type Member } from "./identity";
+import { AgentRank, isAdministrator, memberKind, type Member } from "./identity";
 import { InitiativeMemberRole, Version } from "./initiative-contract";
 import {
+  initiativeMode,
+  loadInitiativePolicy,
+  readableProjectIds,
+  requireProjectWrite,
+  requireScopedAdmin,
   scopedInitiativePolicy,
+  usersInInitiativeScope,
   visibleProjectFilter,
   waitingForInitiative,
 } from "./initiative-policy";
 import { ReviewRequirementsInput, writeReviewRequirements } from "./model-review-policy";
+import { lockInitiativeWrites } from "./organisation-lock";
 import { byKey, page } from "./paging";
 import { problem } from "./problems";
 import {
@@ -261,6 +268,14 @@ export function readProject(db: Db, member: Member, reference: string) {
   });
 }
 
+export function readProjectForWrite(db: Db, member: Member, reference: string) {
+  return Effect.gen(function* () {
+    const row = yield* readProject(db, member, reference);
+    const actor = yield* requireProjectWrite(db, member, row.project);
+    return { ...row, actor };
+  });
+}
+
 export const listProjects = (member: Member, query: typeof ProjectQuery.Type) =>
   Effect.gen(function* () {
     const db = yield* Database;
@@ -311,6 +326,8 @@ export const createProject = (member: Member, payload: typeof ProjectInput.Type)
     const db = yield* Database;
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
+        yield* lockInitiativeWrites(tx, member.organisationId);
+        yield* requireScopedAdmin(tx, member);
         const leadId = payload.leadId ?? member.id;
         const [lead] = yield* tx
           .select()
@@ -419,31 +436,54 @@ export const projectStates = (
     );
   });
 
-export const listUsers = (member: Member, query: { cursor?: string; limit?: number }) =>
+export const listUsers = (
+  member: Member,
+  query: { cursor?: string; limit?: number; project?: string },
+) =>
   Effect.gen(function* () {
     const db = yield* Database;
+    const mode = yield* initiativeMode(db, member);
+    const project = query.project
+      ? (yield* readProject(db, member, query.project)).project
+      : undefined;
+    const scope =
+      mode === "scoped" && (project || !isAdministrator(member))
+        ? yield* loadInitiativePolicy(db, member, undefined, mode)
+        : null;
+    if (scope?.waiting && !project) return yield* Effect.fail(waitingForInitiative());
     const rows = yield* db
-      .select({
-        id: users.id,
-        displayName: users.displayName,
-        username: users.username,
-        email: users.email,
-        agentRank: users.agentRank,
-      })
+      .select()
       .from(users)
       .where(and(eq(users.organisationId, member.organisationId), eq(users.active, true)));
+    const allowed = scope
+      ? yield* usersInInitiativeScope(
+          db,
+          member.organisationId,
+          scope.rows,
+          rows,
+          new Set(
+            project ? (project.initiativeId ? [project.initiativeId] : []) : scope.grants.keys(),
+          ),
+          project?.initiativeId === null,
+        )
+      : null;
     const key = (row: (typeof rows)[number]) => `${row.displayName.toLowerCase()}:${row.id}`;
     const result = yield* page(
-      rows.sort(byKey(key)),
-      { org: member.organisationId, resource: "users" },
+      rows
+        .filter(({ id }) => !allowed || allowed.has(id) || (!project && id === member.id))
+        .sort(byKey(key)),
+      { org: member.organisationId, resource: "users", project: project?.id },
       key,
       query.limit,
       query.cursor,
     );
     return {
       ...result,
-      items: result.items.map(({ agentRank, ...user }) => ({
-        ...user,
+      items: result.items.map(({ id, displayName, username, email, agentRank }) => ({
+        id,
+        displayName,
+        username,
+        email,
         kind: memberKind({ agentRank }),
       })),
     };
@@ -454,6 +494,8 @@ type LabelQuery = { cursor?: string; limit?: number; includeArchived?: boolean }
 export const listLabels = (member: Member, query: LabelQuery) =>
   Effect.gen(function* () {
     const db = yield* Database;
+    const policy = yield* scopedInitiativePolicy(db, member);
+    if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
     const rows = yield* db
       .select()
       .from(labels)
@@ -476,13 +518,19 @@ export const listLabels = (member: Member, query: LabelQuery) =>
 export const createLabel = (member: Member, fields: typeof LabelInput.Type) =>
   Effect.gen(function* () {
     const db = yield* Database;
-    const [row] = yield* db
-      .insert(labels)
-      .values({ ...fields, organisationId: member.organisationId })
-      .onConflictDoNothing()
-      .returning();
-    if (!row) return yield* Effect.fail(problem(409, "A label already uses that name."));
-    return row;
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        yield* lockInitiativeWrites(tx, member.organisationId);
+        yield* requireScopedAdmin(tx, member);
+        const [row] = yield* tx
+          .insert(labels)
+          .values({ ...fields, organisationId: member.organisationId })
+          .onConflictDoNothing()
+          .returning();
+        if (!row) return yield* Effect.fail(problem(409, "A label already uses that name."));
+        return row;
+      }),
+    );
   });
 
 export function milestoneProgress(
@@ -632,7 +680,7 @@ export const createMilestone = (
           .from(organisations)
           .where(eq(organisations.id, member.organisationId))
           .for("update");
-        const { project } = yield* readProject(tx, member, reference);
+        const { project } = yield* readProjectForWrite(tx, member, reference);
         if (project.archivedAt)
           return yield* Effect.fail(
             problem(409, "Unarchive the project before adding milestones."),
@@ -696,13 +744,19 @@ export const listCycles = (
     const project = query.project
       ? (yield* readProject(db, member, query.project)).project
       : undefined;
+    const policy = yield* scopedInitiativePolicy(db, member);
+    if (!project && policy?.waiting) return yield* Effect.fail(waitingForInitiative());
     const rows = yield* db
       .select()
       .from(cycles)
       .where(
         and(
           eq(cycles.organisationId, member.organisationId),
-          project ? eq(cycles.projectId, project.id) : undefined,
+          project
+            ? eq(cycles.projectId, project.id)
+            : policy
+              ? inArray(cycles.projectId, readableProjectIds(db, member, policy))
+              : undefined,
         ),
       );
     const key = (row: typeof cycles.$inferSelect) => `${row.startDate}:${row.id}`;
@@ -745,12 +799,14 @@ export const assignProject = (
     const db = yield* Database;
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
+        yield* lockInitiativeWrites(tx, member.organisationId);
         if (member.agentRank)
           return yield* Effect.fail(
             problem(403, "Project initiative changes require a human member."),
           );
-        const { project, lead } = yield* readProject(tx, member, reference);
-        if (member.role !== "admin" && member.id !== project.leadId) {
+        const { project, lead, actor } = yield* readProjectForWrite(tx, member, reference);
+        yield* requireScopedAdmin(tx, member);
+        if (actor.role !== "admin" && actor.id !== project.leadId) {
           return yield* Effect.fail(
             problem(403, "Project assignment requires the project lead or an organisation admin."),
           );

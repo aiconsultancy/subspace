@@ -4,6 +4,12 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
 import { CurrentMember, type Member } from "./identity";
+import {
+  readableProjectIds,
+  scopedInitiativePolicy,
+  waitingForInitiative,
+  type InitiativePolicy,
+} from "./initiative-policy";
 import { Version } from "./initiative-contract";
 import { IssueFilter, IssueQuery } from "./issue-contract";
 import { listIssues, lockIssues } from "./issues";
@@ -127,7 +133,7 @@ const referenceFilters: FilterName[] = [
   "cycles",
 ];
 
-function viewRows(db: Db, member: Member, id?: string) {
+function viewRows(db: Db, member: Member, policy: InitiativePolicy | null, id?: string) {
   return db
     .select({ row: issueViews, owner: users })
     .from(issueViews)
@@ -140,6 +146,12 @@ function viewRows(db: Db, member: Member, id?: string) {
         eq(issueViews.organisationId, member.organisationId),
         or(eq(issueViews.ownerId, member.id), eq(issueViews.visibility, "shared")),
         id ? eq(issueViews.id, id) : undefined,
+        policy
+          ? or(
+              sql`${issueViews.definition}->>'projectId' is null`,
+              sql`${issueViews.definition}->>'projectId' in (select id::text from (${readableProjectIds(db, member, policy)}) visible)`,
+            )
+          : undefined,
       ),
     );
 }
@@ -147,11 +159,13 @@ function viewRows(db: Db, member: Member, id?: string) {
 function referenceOptions(
   db: Db,
   member: Member,
+  policy: InitiativePolicy | null,
   filter: FilterName,
   ids: string[],
   projectId?: string,
 ) {
   const org = member.organisationId;
+  const visible = policy ? readableProjectIds(db, member, policy) : undefined;
   if (!ids.length)
     return Effect.succeed(
       [] as { id: string; label: string; hidden?: boolean; formerMember?: boolean }[],
@@ -165,6 +179,7 @@ function referenceOptions(
           and(
             eq(states.organisationId, org),
             inArray(states.id, ids),
+            visible ? inArray(states.projectId, visible) : undefined,
             projectId ? eq(states.projectId, projectId) : undefined,
           ),
         );
@@ -195,21 +210,44 @@ function referenceOptions(
           hidden: sql<boolean>`${projects.archivedAt} is not null`,
         })
         .from(projects)
-        .where(and(eq(projects.organisationId, org), inArray(projects.id, ids)));
+        .where(
+          and(
+            eq(projects.organisationId, org),
+            inArray(projects.id, ids),
+            visible ? inArray(projects.id, visible) : undefined,
+          ),
+        );
     case "milestones":
       return db
         .select({ id: milestones.id, label: milestones.name })
         .from(milestones)
-        .where(and(eq(milestones.organisationId, org), inArray(milestones.id, ids)));
+        .where(
+          and(
+            eq(milestones.organisationId, org),
+            inArray(milestones.id, ids),
+            visible ? inArray(milestones.projectId, visible) : undefined,
+          ),
+        );
     case "cycles":
       return db
         .select({ id: cycles.id, label: sql<string>`'Cycle ' || ${cycles.number}` })
         .from(cycles)
-        .where(and(eq(cycles.organisationId, org), inArray(cycles.id, ids)));
+        .where(
+          and(
+            eq(cycles.organisationId, org),
+            inArray(cycles.id, ids),
+            visible ? inArray(cycles.projectId, visible) : undefined,
+          ),
+        );
   }
 }
 
-function resolveView(db: Db, member: Member, definition: ViewDefinition) {
+function resolveView(
+  db: Db,
+  member: Member,
+  policy: InitiativePolicy | null,
+  definition: ViewDefinition,
+) {
   return Effect.gen(function* () {
     const unavailable: { filter: string; values: string[]; wholeFilter: boolean }[] = [];
     const labels: {
@@ -226,6 +264,7 @@ function resolveView(db: Db, member: Member, definition: ViewDefinition) {
       const rows = yield* referenceOptions(
         db,
         member,
+        policy,
         filter,
         values.filter(isUuid),
         definition.projectId,
@@ -250,13 +289,21 @@ function resolveView(db: Db, member: Member, definition: ViewDefinition) {
           formerMember: option?.formerMember ?? false,
         });
       }
-      if (missing.length) unavailable.push({ filter, values: missing, wholeFilter: !found.length });
+      if (missing.length)
+        unavailable.push({ filter, values: policy ? [] : missing, wholeFilter: !found.length });
       if (found.length) filters[filter] = found;
       else delete filters[filter];
     }
     let projectId = definition.projectId;
-    if (projectId && !(yield* referenceOptions(db, member, "projects", [projectId])).length) {
-      unavailable.push({ filter: "projectId", values: [projectId], wholeFilter: true });
+    if (
+      projectId &&
+      !(yield* referenceOptions(db, member, policy, "projects", [projectId])).length
+    ) {
+      unavailable.push({
+        filter: "projectId",
+        values: policy ? [] : [projectId],
+        wholeFilter: true,
+      });
       projectId = undefined;
     }
     return {
@@ -329,10 +376,10 @@ function issueFilter(member: Member, definition: ViewDefinition) {
   return { matchesNone, query };
 }
 
-function viewDto(db: Db, member: Member, row: Row, owner: Member) {
+function viewDto(db: Db, member: Member, policy: InitiativePolicy | null, row: Row, owner: Member) {
   return Effect.gen(function* () {
     const definition = yield* Schema.decodeUnknownEffect(Definition)(row.definition);
-    const resolved = yield* resolveView(db, member, definition);
+    const resolved = yield* resolveView(db, member, policy, definition);
     const isOwn = row.ownerId === member.id;
     return {
       id: row.id,
@@ -345,7 +392,7 @@ function viewDto(db: Db, member: Member, row: Row, owner: Member) {
       version: row.version,
       createdAt: dateTime(row.createdAt),
       updatedAt: dateTime(row.updatedAt),
-      definition,
+      definition: policy ? resolved.effectiveDefinition : definition,
       ...resolved,
     };
   });
@@ -354,7 +401,9 @@ function viewDto(db: Db, member: Member, row: Row, owner: Member) {
 export function listViews(member: Member, query: { limit?: number; cursor?: string }) {
   return Effect.gen(function* () {
     const db = yield* Database;
-    const rows = yield* viewRows(db, member);
+    const policy = yield* scopedInitiativePolicy(db, member);
+    if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
+    const rows = yield* viewRows(db, member, policy);
     const key = ({ row }: (typeof rows)[number]) => `${row.name.toLowerCase()}:${row.id}`;
     const result = yield* page(
       rows.sort(byKey(key)),
@@ -365,7 +414,7 @@ export function listViews(member: Member, query: { limit?: number; cursor?: stri
     );
     const items = yield* Effect.forEach(result.items, ({ row, owner }) =>
       Effect.gen(function* () {
-        const view = yield* viewDto(db, member, row, owner);
+        const view = yield* viewDto(db, member, policy, row, owner);
         const { matchesNone, query: filters } = issueFilter(member, view.effectiveDefinition);
         const empty = matchesNone || view.resolution.unavailable.some((ref) => ref.wholeFilter);
         const count = empty ? { items: [], nextCursor: null } : yield* listIssues(member, filters);
@@ -382,13 +431,20 @@ export function listViews(member: Member, query: { limit?: number; cursor?: stri
 export function getView(member: Member, id: string) {
   return Effect.gen(function* () {
     const db = yield* Database;
-    const [entry] = yield* viewRows(db, member, id);
+    const policy = yield* scopedInitiativePolicy(db, member);
+    if (policy?.waiting) return yield* Effect.fail(problem(404, "Issue view not found."));
+    const [entry] = yield* viewRows(db, member, policy, id);
     if (!entry) return yield* Effect.fail(problem(404, "Issue view not found."));
-    return yield* viewDto(db, member, entry.row, entry.owner);
+    return yield* viewDto(db, member, policy, entry.row, entry.owner);
   });
 }
 
-function validateDefinition(db: Db, member: Member, definition: ViewDefinition) {
+function validateDefinition(
+  db: Db,
+  member: Member,
+  policy: InitiativePolicy | null,
+  definition: ViewDefinition,
+) {
   return Effect.gen(function* () {
     const { filters } = definition;
     const times = [filters?.updatedSince, filters?.activitySince, filters?.completedSince];
@@ -405,7 +461,7 @@ function validateDefinition(db: Db, member: Member, definition: ViewDefinition) 
     ) {
       return yield* Effect.fail(problem(400, "The saved view definition contains invalid fields."));
     }
-    const { resolution } = yield* resolveView(db, member, definition);
+    const { resolution } = yield* resolveView(db, member, policy, definition);
     if (resolution.unavailable.length)
       return yield* Effect.fail(problem(400, "Choose available filters in this organisation."));
   });
@@ -420,7 +476,9 @@ export function changeView(member: Member, change: Change) {
     db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
-        const [old] = "id" in change ? yield* viewRows(tx, member, change.id) : [];
+        const policy = yield* scopedInitiativePolicy(tx, member);
+        if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
+        const [old] = "id" in change ? yield* viewRows(tx, member, policy, change.id) : [];
         if ("id" in change) {
           if (!old) return yield* Effect.fail(problem(404, "Issue view not found."));
           if (old.row.ownerId !== member.id && (!("remove" in change) || member.agentRank))
@@ -437,10 +495,10 @@ export function changeView(member: Member, change: Change) {
         if ("remove" in change) {
           yield* tx.delete(issueViews).where(scope);
           yield* viewAudit(tx, member, old!.row, "issueViewDeleted");
-          return yield* viewDto(tx, member, old!.row, old!.owner);
+          return yield* viewDto(tx, member, policy, old!.row, old!.owner);
         }
         const fields = "create" in change ? change.create : change.edit;
-        if (fields.definition) yield* validateDefinition(tx, member, fields.definition);
+        if (fields.definition) yield* validateDefinition(tx, member, policy, fields.definition);
         if (
           "create" in change &&
           (yield* tx
@@ -487,7 +545,7 @@ export function changeView(member: Member, change: Change) {
                 .returning();
         if (!row) return yield* Effect.fail(problem(500, "The issue view could not be saved."));
         yield* viewAudit(tx, member, row, old ? "issueViewUpdated" : "issueViewCreated");
-        return yield* viewDto(tx, member, row, member);
+        return yield* viewDto(tx, member, policy, row, member);
       }),
     ),
   );

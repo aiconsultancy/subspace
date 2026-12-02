@@ -4,6 +4,7 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
 import { CurrentMember, isAdministrator, type Member } from "./identity";
+import { requireScopedAdmin } from "./initiative-policy";
 import { Version } from "./initiative-contract";
 import { Mention } from "./issue-contract";
 import { addActivity, lockIssues } from "./issues";
@@ -21,6 +22,7 @@ import {
   person,
   ProjectHealth,
   readProject,
+  readProjectForWrite,
 } from "./projects";
 import { issues, labels, milestones, projects, projectUpdates, users } from "./schema";
 import {
@@ -41,12 +43,12 @@ const VersionInput = Schema.Struct({ version: Version });
 function writableProject(db: Db, member: Member, reference: string) {
   return Effect.gen(function* () {
     yield* lockIssues(db, member);
-    const { project } = yield* readProject(db, member, reference);
+    const { project, actor } = yield* readProjectForWrite(db, member, reference);
     if (project.archivedAt)
       return yield* Effect.fail(
         problem(409, "Unarchive the project before changing its planning records."),
       );
-    return project;
+    return { project, actor };
   });
 }
 
@@ -55,6 +57,7 @@ export function changeLabel(member: Member, id: string, input: typeof LabelInput
     db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
+        yield* requireScopedAdmin(tx, member);
         const [before] = yield* tx
           .select()
           .from(labels)
@@ -127,7 +130,7 @@ export function changeMilestone(
   return Effect.flatMap(Database, (db) =>
     db.transaction((tx) =>
       Effect.gen(function* () {
-        const project = yield* writableProject(tx, member, reference);
+        const { project } = yield* writableProject(tx, member, reference);
         const scope = and(
           eq(milestones.organisationId, member.organisationId),
           eq(milestones.projectId, project.id),
@@ -377,15 +380,15 @@ export function changeProjectUpdate(member: Member, reference: string, input: Wr
   return Effect.flatMap(Database, (db) =>
     db.transaction((tx) =>
       Effect.gen(function* () {
-        const project = yield* writableProject(tx, member, reference);
+        const { project, actor } = yield* writableProject(tx, member, reference);
         const rows = yield* updates(tx, member, project.id);
         const index = "id" in input ? rows.findIndex(({ row }) => row.id === input.id) : -1;
         const before = rows[index];
         if ("id" in input) {
           if (!before) return yield* Effect.fail(problem(404, "Project update not found."));
           if (
-            before.author.id !== member.id &&
-            (member.agentRank || (member.role !== "admin" && project.leadId !== member.id))
+            before.author.id !== actor.id &&
+            (actor.agentRank || (actor.role !== "admin" && project.leadId !== actor.id))
           )
             return yield* Effect.fail(
               problem(

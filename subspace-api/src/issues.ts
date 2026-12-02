@@ -1,8 +1,14 @@
 import { and, asc, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
+import { scopeWorkReferences } from "./work-references";
 import { withCrew } from "./crew";
 import { Database } from "./db";
-import { scopedInitiativePolicy, visibleProjectFilter } from "./initiative-policy";
+import {
+  readableProjectIds,
+  requireProjectPeople,
+  scopedInitiativePolicy,
+  visibleProjectFilter,
+} from "./initiative-policy";
 import { estimatePoints } from "./estimates";
 import { requireFleetOwnership } from "./fleet-ownership";
 import { frontendDesignApprovalRequired, hasFrontendLabel, issueLabelIds } from "./frontend-design";
@@ -22,7 +28,7 @@ import { localMedia } from "./issue-media";
 import { markdownMentions, mentionPeople, mentionStatuses, validatedMentions } from "./mentions";
 import { byKey, cursorAfter, cursorAnchor, page } from "./paging";
 import { problem, validationProblem } from "./problems";
-import { person, readProject, takeIssueNumber } from "./projects";
+import { person, readProject, readProjectForWrite, takeIssueNumber } from "./projects";
 import {
   comments,
   decisions,
@@ -88,15 +94,7 @@ export const readIssue = (db: Db, member: Member, reference: string) =>
   Effect.gen(function* () {
     const policy = yield* scopedInitiativePolicy(db, member);
     if (!policy) return yield* readIssueRow(db, member, reference);
-    const readableProject = db
-      .select({ id: projects.id })
-      .from(projects)
-      .where(
-        and(
-          eq(projects.organisationId, member.organisationId),
-          visibleProjectFilter(policy, projects.initiativeId),
-        ),
-      );
+    const readableProject = readableProjectIds(db, member, policy);
     return yield* readIssueRow(db, member, reference, inArray(issues.projectId, readableProject));
   });
 
@@ -151,19 +149,25 @@ type Progress = {
   hasMore: boolean;
 };
 
-function issueProgress(db: Db, org: string, ids: string[]) {
+function issueProgress(
+  db: Db,
+  org: string,
+  ids: string[],
+  visibleProjects?: ReturnType<typeof readableProjectIds>,
+) {
   // Traverse active descendants in the database and return at most 40 samples per issue.
   const maxSamples = 40;
   return db.execute<Progress>(sql`
     with recursive descendants(root_id, id, project_id, state_id, type, depth) as (
       select parent_id, id, project_id, state_id, type, 1
       from ${issues}
-      where ${and(eq(issues.organisationId, org), inArray(issues.parentId, ids), isNull(issues.archivedAt))}
+      where ${and(eq(issues.organisationId, org), inArray(issues.parentId, ids), isNull(issues.archivedAt), visibleProjects ? inArray(issues.projectId, visibleProjects) : undefined)}
       union all
       select tree.root_id, child.id, child.project_id, child.state_id, child.type, tree.depth + 1
       from descendants tree
       join ${issues} child on child.parent_id = tree.id
       where child.organisation_id = ${org} and child.archived_at is null
+        ${visibleProjects ? sql`and child.project_id in (${visibleProjects})` : sql.empty()}
     ) cycle id set cyclic using traversal,
     ranked as (
       select tree.root_id, tree.id, tree.type, workflow.type as state_type,
@@ -189,6 +193,24 @@ function issueSnapshot(db: Db, member: Member, rows: readonly Joined[], detail?:
   const org = member.organisationId;
   const ids = [...new Set(rows.map(({ issue }) => issue.id))];
   return Effect.gen(function* () {
+    const policy = yield* scopedInitiativePolicy(db, member);
+    const visibleProjects = policy ? readableProjectIds(db, member, policy) : undefined;
+    const parents = [
+      ...new Set(rows.flatMap(({ issue }) => (issue.parentId ? [issue.parentId] : []))),
+    ];
+    const visibleParents =
+      visibleProjects && parents.length
+        ? (yield* db
+            .select({ id: issues.id })
+            .from(issues)
+            .where(
+              and(
+                inOrg(member),
+                inArray(issues.id, parents),
+                inArray(issues.projectId, visibleProjects),
+              ),
+            )).map(({ id }) => id)
+        : parents;
     const labelRows = ids.length
       ? yield* db
           .select({ id: issueLabels.issueId, label: labels })
@@ -240,7 +262,15 @@ function issueSnapshot(db: Db, member: Member, rows: readonly Joined[], detail?:
             desc(issueActivity.id),
           )
       : [];
-    const headByIssue = new Map(heads.map((event) => [event.issueId, event]));
+    const safeActivity = yield* scopeWorkReferences(
+      db,
+      member,
+      policy,
+      heads.map(({ data }) => data),
+    );
+    const headByIssue = new Map(
+      heads.map((event, index) => [event.issueId, { ...event, data: safeActivity[index]! }]),
+    );
     const blocked = ids.length
       ? yield* db
           .selectDistinct({ id: issueRelations.targetId })
@@ -262,6 +292,7 @@ function issueSnapshot(db: Db, member: Member, rows: readonly Joined[], detail?:
               eq(issueRelations.organisationId, org),
               inArray(issueRelations.targetId, ids),
               eq(issueRelations.kind, "blocks"),
+              visibleProjects ? inArray(issues.projectId, visibleProjects) : undefined,
               isNull(issues.archivedAt),
               sql`${states.type} not in ('completed', 'canceled', 'duplicate')`,
             ),
@@ -303,8 +334,9 @@ function issueSnapshot(db: Db, member: Member, rows: readonly Joined[], detail?:
       for (const { userId } of markdownMentions(detail.issue.description)) people.add(userId);
     }
     const members = yield* mentionPeople(db, member, [...people]);
-    const progress = ids.length ? (yield* issueProgress(db, org, ids)).rows : [];
+    const progress = ids.length ? (yield* issueProgress(db, org, ids, visibleProjects)).rows : [];
     return {
+      visibleParents: new Set(visibleParents),
       membersById: new Map(members.map((user) => [user.id, user])),
       labelsByIssue,
       commentsByIssue,
@@ -341,7 +373,7 @@ function issueDto(row: Joined, snapshot: Snapshot) {
     dueDate: issue.dueDate,
     labels: (snapshot.labelsByIssue.get(issue.id) ?? []).map(({ label }) => label),
     milestoneId: issue.milestoneId,
-    parentId: issue.parentId,
+    parentId: issue.parentId && snapshot.visibleParents.has(issue.parentId) ? issue.parentId : null,
     blocked: snapshot.blocked.has(issue.id),
     archivedAt: dateTimeOrNull(issue.archivedAt),
     createdAt: dateTime(issue.createdAt),
@@ -393,7 +425,11 @@ function issueReference(row: Joined) {
 export function detailFrom(db: Db, member: Member, id: string) {
   return Effect.gen(function* () {
     const org = member.organisationId;
-    const [row] = yield* joinedIssues(db, org).where(and(inOrg(member), eq(issues.id, id)));
+    const policy = yield* scopedInitiativePolicy(db, member);
+    const readable = visibleProjectFilter(policy, projects.initiativeId);
+    const [row] = yield* joinedIssues(db, org).where(
+      and(inOrg(member), readable, eq(issues.id, id)),
+    );
     if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
     const issue = row.issue;
     const [duplicateLink] = yield* db
@@ -411,14 +447,16 @@ export function detailFrom(db: Db, member: Member, id: string) {
       Boolean(target),
     );
     const linked = linkedIds.length
-      ? yield* joinedIssues(db, org).where(and(inOrg(member), inArray(issues.id, linkedIds)))
+      ? yield* joinedIssues(db, org).where(
+          and(inOrg(member), readable, inArray(issues.id, linkedIds)),
+        )
       : [];
     const parent = linked.find(({ issue: target }) => target.id === issue.parentId);
     const duplicate = linked.find(({ issue: target }) => target.id === duplicateLink?.id);
     const filters = { parent: id, order: "manual" } as const;
     const result = yield* issuePage(
       joinedIssues(db, org),
-      and(inOrg(member), eq(issues.parentId, id), isNull(issues.archivedAt)),
+      and(inOrg(member), readable, eq(issues.parentId, id), isNull(issues.archivedAt)),
       scopeCursor(member, filters),
       filters.order,
     );
@@ -444,8 +482,13 @@ export function detailFrom(db: Db, member: Member, id: string) {
 export function issueRowsById(db: Db, member: Member, ids: readonly string[]) {
   return Effect.gen(function* () {
     if (!ids.length) return [];
+    const policy = yield* scopedInitiativePolicy(db, member);
     const rows = yield* joinedIssues(db, member.organisationId).where(
-      and(inOrg(member), inArray(issues.id, ids)),
+      and(
+        inOrg(member),
+        visibleProjectFilter(policy, projects.initiativeId),
+        inArray(issues.id, ids),
+      ),
     );
     const snapshot = yield* issueSnapshot(db, member, rows);
     const rowById = new Map(rows.map((row) => [row.issue.id, row]));
@@ -687,6 +730,7 @@ function activePeople(
   db: Db,
   member: Member,
   fields: { ownerId?: string | null; assigneeId?: string | null },
+  initiativeId: string | null,
 ) {
   return Effect.gen(function* () {
     const ownerId = fields.ownerId?.toLowerCase();
@@ -694,7 +738,7 @@ function activePeople(
     const ids = [...new Set([ownerId, assigneeId].filter((id) => id !== undefined))];
     if (!ids.length) return false;
     const valid = yield* db
-      .select({ id: users.id, agentRank: users.agentRank })
+      .select()
       .from(users)
       .where(
         and(
@@ -710,6 +754,7 @@ function activePeople(
           "Owners must be active humans and assignees must be active organisation members.",
         ),
       );
+    yield* requireProjectPeople(db, member, initiativeId, valid);
     return valid.some((user) => user.id === assigneeId && user.agentRank !== null);
   });
 }
@@ -938,11 +983,15 @@ export const createIssue = (
                 eq(issues.idempotencyKey, idempotencyKey),
               ),
             );
-          if (existing) return yield* detailFrom(tx, member, existing.id);
+          if (existing) {
+            const issue = yield* readIssue(tx, member, existing.id);
+            yield* readProjectForWrite(tx, member, issue.projectId);
+            return yield* detailFrom(tx, member, issue.id);
+          }
         }
         const { projectId, labelIds, parentId, relations, ...editable } = payload;
         const actor = yield* withCrew(member, payload.relayedCrew);
-        const { project } = yield* readProject(tx, member, projectId);
+        const { project } = yield* readProjectForWrite(tx, member, projectId);
         if (project.archivedAt)
           return yield* Effect.fail(problem(409, "Unarchive the project before adding issues."));
         yield* requireFleetOwnership(tx, member, project.id, editable);
@@ -970,7 +1019,7 @@ export const createIssue = (
         ) {
           return yield* Effect.fail(problem(409, frontendDesignApprovalRequired));
         }
-        yield* activePeople(tx, member, editable);
+        yield* activePeople(tx, member, editable, project.initiativeId);
         yield* planningRefs(tx, member, project.id, editable);
         const parent = yield* linkParent(tx, member, parentId);
         const [counter] = yield* takeIssueNumber(tx, member, project.id);
@@ -1071,7 +1120,8 @@ function applyTrackerChildren(
 
       if (assign && !checkedProjects.has(issue.projectId)) {
         yield* requireFleetOwnership(db, actor, issue.projectId, { assigneeId: assign });
-        const { project } = yield* readProject(db, actor, issue.projectId);
+        const { project } = yield* readProjectForWrite(db, actor, issue.projectId);
+        yield* activePeople(db, actor, { assigneeId: assign }, project.initiativeId);
         if (project.archivedAt)
           return yield* Effect.fail(
             validationProblem("trackerChildren", "A child belongs to an archived project."),
@@ -1081,7 +1131,7 @@ function applyTrackerChildren(
       if (move && issue.type === "issue" && !isTerminalState(stateType)) {
         stateId = namedStates.get(issue.projectId);
         if (!stateId) {
-          const { project } = yield* readProject(db, actor, issue.projectId);
+          const { project } = yield* readProjectForWrite(db, actor, issue.projectId);
           if (project.archivedAt)
             return yield* Effect.fail(
               validationProblem("trackerChildren", "A child belongs to an archived project."),
@@ -1151,7 +1201,7 @@ export const editIssue = (member: Member, reference: string, payload: typeof Edi
         } = payload;
         const actor = yield* withCrew(member, payload.relayedCrew);
         const issue = yield* readIssue(tx, member, reference);
-        const { project } = yield* readProject(tx, member, issue.projectId);
+        const { project } = yield* readProjectForWrite(tx, member, issue.projectId);
         if (issue.archivedAt || project.archivedAt)
           return yield* Effect.fail(
             problem(409, "Unarchive the issue and project before editing."),
@@ -1211,7 +1261,7 @@ export const editIssue = (member: Member, reference: string, payload: typeof Edi
           tracker,
           terminal: yield* terminalAfterEdit(tx, member, issue, state, relations?.duplicateOf),
         });
-        const assignsAgent = yield* activePeople(tx, member, editable);
+        const assignsAgent = yield* activePeople(tx, member, editable, project.initiativeId);
         const changesAgent =
           assignsAgent && editable.assigneeId?.toLowerCase() !== issue.assigneeId;
         let addsFrontend = false;
@@ -1442,8 +1492,9 @@ export const createComment = (
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
         const actor = yield* withCrew(member, payload.relayedCrew);
+        yield* lockIssues(tx, member);
         const issue = yield* readIssue(tx, member, reference);
-        const { project } = yield* readProject(tx, member, issue.projectId);
+        const { project } = yield* readProjectForWrite(tx, member, issue.projectId);
         if (issue.archivedAt || project.archivedAt)
           return yield* Effect.fail(
             problem(409, "Unarchive the issue and project before commenting."),
@@ -1518,11 +1569,18 @@ export const issueTimeline = (
       query.limit,
       query.cursor,
     );
+    const policy = yield* scopedInitiativePolicy(db, member);
+    const data = yield* scopeWorkReferences(
+      db,
+      member,
+      policy,
+      result.items.map(({ event }) => event.data),
+    );
     const ids = [
       ...new Set(
-        result.items.flatMap(({ event }) =>
-          typeof event.data.decisionId === "string" && isUuid(event.data.decisionId)
-            ? [event.data.decisionId]
+        data.flatMap((entry) =>
+          typeof entry.decisionId === "string" && isUuid(entry.decisionId)
+            ? [entry.decisionId]
             : [],
         ),
       ),
@@ -1539,9 +1597,10 @@ export const issueTimeline = (
             and(eq(decisions.organisationId, member.organisationId), inArray(decisions.id, ids)),
           )
       : [];
-    const items = yield* Effect.forEach(result.items, ({ event, actor }) =>
+    const items = yield* Effect.forEach(result.items, ({ event, actor }, index) =>
       Effect.gen(function* () {
-        const id = event.data.commentId;
+        const visible = data[index]!;
+        const id = visible.commentId;
         const [row] =
           typeof id === "string" && isUuid(id)
             ? yield* db
@@ -1563,7 +1622,11 @@ export const issueTimeline = (
                 )
             : [];
         const comment = row ? yield* commentDto(db, member, row.comment, row.author, 0) : null;
-        return { ...activityDto(event, actor), displayAt: dateTime(event.createdAt), comment };
+        return {
+          ...activityDto({ ...event, data: visible }, actor),
+          displayAt: dateTime(event.createdAt),
+          comment,
+        };
       }),
     );
     return { ...result, items, references: { decisions: decisionRefs } };
@@ -1708,6 +1771,7 @@ export const listRelations = (
         Effect.gen(function* () {
           const issue = yield* readIssue(tx, member, reference);
           const org = member.organisationId;
+          const policy = yield* scopedInitiativePolicy(tx, member);
           const scope = { org, relations: issue.id };
           const anchor = yield* cursorAnchor(scope, query.cursor);
           const outgoing = eq(issueRelations.sourceId, issue.id);
@@ -1728,6 +1792,9 @@ export const listRelations = (
               and(
                 eq(issueRelations.organisationId, org),
                 or(outgoing, eq(issueRelations.targetId, issue.id)),
+                policy
+                  ? inArray(issues.projectId, readableProjectIds(tx, member, policy))
+                  : undefined,
                 anchor === undefined ? undefined : sql`${key} > ${anchor}`,
               ),
             )
@@ -1816,6 +1883,7 @@ export const setIssueArchived = (
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
         const issue = yield* readIssue(tx, member, reference);
+        yield* readProjectForWrite(tx, member, issue.projectId);
         if (version !== undefined && issue.version !== version)
           return yield* Effect.fail(problem(409, "The issue version is stale.", issue.version));
         if (archive !== Boolean(issue.archivedAt)) {

@@ -71,8 +71,10 @@ export function initiativeAccess(
   for (const id of rows.keys()) {
     const branch = lineage(id, rows);
     if (branch.length === 0) continue;
-    const grant =
-      mode === "organisation" || admin
+    const directOwner = mode === "scoped" && !caller.agentRank && branch[0]?.ownerId === caller.id;
+    const grant = directOwner
+      ? { role: "owner" as const, source: "owner" as const, fromInitiativeId: id }
+      : mode === "organisation" || admin
         ? {
             role: null,
             source: admin ? ("organisationAdmin" as const) : ("organisation" as const),

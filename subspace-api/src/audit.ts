@@ -2,6 +2,12 @@ import { and, eq, gte, inArray, isNotNull, lte, notInArray } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { RelayedCrew } from "./crew";
+import {
+  readableProjectIds,
+  scopedInitiativePolicy,
+  waitingForInitiative,
+} from "./initiative-policy";
+import { scopeWorkReferences } from "./work-references";
 import { Database } from "./db";
 import { AgentRank, CurrentMember, isAdministrator, memberKind, type Member } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
@@ -74,6 +80,8 @@ export function listAudit(member: Member, input: typeof AuditQuery.Type) {
     if (from && to && from.epochMilliseconds > to.epochMilliseconds)
       return yield* Effect.fail(problem(400, "The audit start must be on or before its end."));
     const projectId = project ? (yield* readProject(db, member, project)).project.id : undefined;
+    const policy = yield* scopedInitiativePolicy(db, member);
+    if (!projectId && policy?.waiting) return yield* Effect.fail(waitingForInitiative());
     const rows = yield* db
       .select()
       .from(auditLogs)
@@ -89,7 +97,11 @@ export function listAudit(member: Member, input: typeof AuditQuery.Type) {
                 "initiative.memberRemoved",
                 "initiative.ownerChanged",
               ]),
-          projectId ? eq(auditLogs.projectId, projectId) : undefined,
+          projectId
+            ? eq(auditLogs.projectId, projectId)
+            : policy
+              ? inArray(auditLogs.projectId, readableProjectIds(db, member, policy))
+              : undefined,
           entityType ? eq(auditLogs.entityType, entityType) : undefined,
           entityId ? eq(auditLogs.entityId, entityId) : undefined,
           action?.length ? inArray(auditLogs.action, action) : undefined,
@@ -112,13 +124,20 @@ export function listAudit(member: Member, input: typeof AuditQuery.Type) {
       to: to?.epochMilliseconds,
     };
     const result = yield* page(rows.sort(byKey(key)), scope, key, input.limit, input.cursor);
+    const changes = yield* scopeWorkReferences(
+      db,
+      member,
+      policy,
+      result.items.map(({ changes }) => changes),
+    );
     return {
       ...result,
-      items: result.items.map((row) => {
+      items: result.items.map((row, index) => {
         const attribution = row.changes.relayedCrew;
         const crew = Schema.is(RelayedCrew)(attribution) ? attribution : null;
         return {
           ...row,
+          changes: changes[index]!,
           occurredAt: dateTime(row.occurredAt),
           correlationId: row.id,
           relayedCrewName: crew?.name ?? null,

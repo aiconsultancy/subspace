@@ -196,7 +196,12 @@ against the same database snapshot after the first request commits.
 Scope REST, MCP, search, counts, notifications, decision and review reads,
 media downloads and live issue updates through the same initiative rules.
 Document or file references preserve the access rules of both the content and
-the referencing work. Check access again on download.
+the referencing work. Check access again on download. New project documents
+keep their source project when references change. For existing project
+documents, the migration preserves all project references at the time of
+migration as required sources. An older document without a source or
+reference is available to administrators for recovery. Chat
+copies of issue files retain their issue scope.
 
 The existing update stream can carry this control event:
 

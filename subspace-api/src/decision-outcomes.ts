@@ -1,7 +1,15 @@
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { Database } from "./db";
 import type { Member } from "./identity";
+import {
+  currentInitiativeActor,
+  initiativeMode,
+  readableProjectIds,
+  scopedInitiativePolicy,
+  waitingForInitiative,
+} from "./initiative-policy";
+import { lockInitiativeWrites } from "./organisation-lock";
 import { cursorTime, encodeCursor, readCursor } from "./paging";
 import { problem } from "./problems";
 import { decisionOutcomes, decisions, users } from "./schema";
@@ -41,6 +49,8 @@ export function listDecisionOutcomes(
       );
     }
     const db = yield* Database;
+    const policy = yield* scopedInitiativePolicy(db, member);
+    if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
     const { limit = 50, cursor } = query;
     const anchor = yield* readCursor(cursor);
     const rows = yield* db
@@ -72,6 +82,7 @@ export function listDecisionOutcomes(
       .where(
         and(
           scope(member, fleetId),
+          policy ? inArray(decisions.projectId, readableProjectIds(db, member, policy)) : undefined,
           eq(decisionOutcomes.recordedByRank, "captain"),
           eq(users.active, true),
           eq(users.agentRank, "captain"),
@@ -114,18 +125,42 @@ export function acknowledgeDecisionOutcome(member: Member, fleetId: string, id: 
       );
     }
     const db = yield* Database;
-    const [matched] = yield* db
-      .update(decisionOutcomes)
-      .set({ deliveredAt: sql`coalesce(${decisionOutcomes.deliveredAt}, now())` })
-      .where(
-        and(
-          scope(member, fleetId),
-          eq(decisionOutcomes.decisionId, id),
-          eq(decisionOutcomes.recordedByRank, "captain"),
-        ),
-      )
-      .returning({ id: decisionOutcomes.decisionId });
-    if (!matched)
-      return yield* Effect.fail(problem(404, "Decision outcome was not found in this fleet."));
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        yield* lockInitiativeWrites(tx, member.organisationId);
+        const mode = yield* initiativeMode(tx, member);
+        const actor = mode === "scoped" ? yield* currentInitiativeActor(tx, member) : member;
+        if (!canDispatch(actor, fleetId))
+          return yield* Effect.fail(
+            problem(403, "Use the active rear admiral identity for this fleet."),
+          );
+        const policy = yield* scopedInitiativePolicy(tx, actor);
+        const readable = policy
+          ? tx
+              .select({ id: decisions.id })
+              .from(decisions)
+              .where(
+                and(
+                  eq(decisions.organisationId, actor.organisationId),
+                  inArray(decisions.projectId, readableProjectIds(tx, actor, policy)),
+                ),
+              )
+          : undefined;
+        const [matched] = yield* tx
+          .update(decisionOutcomes)
+          .set({ deliveredAt: sql`coalesce(${decisionOutcomes.deliveredAt}, now())` })
+          .where(
+            and(
+              scope(member, fleetId),
+              eq(decisionOutcomes.decisionId, id),
+              readable ? inArray(decisionOutcomes.decisionId, readable) : undefined,
+              eq(decisionOutcomes.recordedByRank, "captain"),
+            ),
+          )
+          .returning({ id: decisionOutcomes.decisionId });
+        if (!matched)
+          return yield* Effect.fail(problem(404, "Decision outcome was not found in this fleet."));
+      }),
+    );
   });
 }

@@ -4,10 +4,10 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { Database } from "./db";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
-import { addActivity, readIssue } from "./issues";
+import { addActivity, lockIssues, readIssue } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem } from "./problems";
-import { readProject } from "./projects";
+import { readProjectForWrite } from "./projects";
 import { issues, todos } from "./schema";
 import { Todo, todoDtos, todoRows, todoScope } from "./todo-model";
 import { Line, pageOf, Ref, Uuid } from "./validation";
@@ -54,6 +54,7 @@ function todoActivity(
 
 function writable(db: Db, member: Member, reference: string) {
   return Effect.gen(function* () {
+    yield* lockIssues(db, member);
     const row = yield* readIssue(db, member, reference);
     const [issue] = yield* db
       .select()
@@ -61,7 +62,7 @@ function writable(db: Db, member: Member, reference: string) {
       .where(and(eq(issues.organisationId, member.organisationId), eq(issues.id, row.id)))
       .for("update");
     if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
-    const { project } = yield* readProject(db, member, issue.projectId);
+    const { project } = yield* readProjectForWrite(db, member, issue.projectId);
     if (issue.archivedAt || project.archivedAt)
       return yield* Effect.fail(
         problem(409, "Unarchive the issue and project before changing todos."),

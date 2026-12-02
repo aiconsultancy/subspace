@@ -17,7 +17,7 @@ import { addActivity, lockIssues, readIssue } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
-import { person, Person, readProject } from "./projects";
+import { person, Person, readProject, readProjectForWrite } from "./projects";
 import {
   issueReviews,
   issues,
@@ -139,8 +139,8 @@ export function setRequirements(
     db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
-        const { project } = yield* readProject(tx, member, reference);
-        if (member.role !== "admin" && member.id !== project.leadId)
+        const { project, actor } = yield* readProjectForWrite(tx, member, reference);
+        if (actor.role !== "admin" && actor.id !== project.leadId)
           return yield* Effect.fail(
             problem(403, "Review requirements can be set by the project lead or an administrator."),
           );
@@ -256,7 +256,7 @@ export function recordReview(member: Member, reference: string, input: typeof Re
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
         const issue = yield* readIssue(tx, member, reference);
-        const { project } = yield* readProject(tx, member, issue.projectId);
+        const { project } = yield* readProjectForWrite(tx, member, issue.projectId);
         if (issue.archivedAt || project.archivedAt)
           return yield* Effect.fail(
             problem(409, "Unarchive the issue and project before recording reviews."),

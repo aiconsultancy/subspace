@@ -654,6 +654,7 @@ const sharedProblems = (unauthorised: string) =>
         return HttpServerResponse.jsonUnsafe(
           {
             type:
+              (status === 404 && path.startsWith("/api/v1/decisions/")) ||
               type === problemTypes.initiativeAccessRequired
                 ? type
                 : `https://httpstatuses.com/${status}`,

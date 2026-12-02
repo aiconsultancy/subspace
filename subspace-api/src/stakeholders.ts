@@ -5,6 +5,7 @@ import { recordAudit } from "./audit";
 import { Database } from "./db";
 import { CurrentMember, type Member } from "./identity";
 import { EditStakeholder, NewStakeholder, Stakeholder } from "./initiative-contract";
+import { requireScopedAdmin } from "./initiative-policy";
 import { getInitiative, stakeholderDto } from "./initiatives";
 import { lockInitiativeWrites } from "./organisation-lock";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
@@ -27,6 +28,7 @@ const scope = (member: Member, initiativeId: string, id: string) =>
 function getStakeholder(member: Member, initiativeId: string, id: string) {
   return Effect.gen(function* () {
     const db = yield* Database;
+    yield* getInitiative(member, initiativeId);
     const [row] = yield* db
       .select()
       .from(initiativeStakeholders)
@@ -44,6 +46,7 @@ function changeStakeholder(member: Member, initiativeId: string, change: Change)
         const initiative = yield* getInitiative(member, initiativeId).pipe(
           Effect.provideService(Database, tx),
         );
+        yield* requireScopedAdmin(tx, member);
         if (member.agentRank || (member.role !== "admin" && initiative.ownerId !== member.id))
           return yield* Effect.fail(
             problem(

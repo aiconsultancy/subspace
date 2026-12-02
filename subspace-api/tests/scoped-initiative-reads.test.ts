@@ -54,6 +54,7 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
   let visibleIssue: string;
   let hiddenIssue: string;
   let visibleProject: string;
+  let hiddenProject: string;
   let visibleDecision: string;
   let hiddenDecision: string;
 
@@ -103,7 +104,7 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
     );
     expect(grantParent.status).toBe(200);
     visibleProject = await createProject("EXA", child);
-    const hiddenProject = await createProject("HID", hidden);
+    hiddenProject = await createProject("HID", hidden);
     visibleIssue = await createIssue(visibleProject, "Visible issue");
     hiddenIssue = await createIssue(hiddenProject, "Hidden issue");
     const proposal = await createDecision(visibleProject, admin.token);
@@ -129,6 +130,7 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
     expect(identity.status).toBe(200);
     expect(await identity.json()).toMatchObject({
       initiativeAccessMode: "scoped",
+      features: ["initiativeMembershipRoles"],
       accessStatus: "waitingForInitiative",
     });
     const discovery = await api.call("/api/v1/me/initiatives", waiting.token);
@@ -194,5 +196,187 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
     const accepted = await api.call(statusPath, contributor.token, "PUT", answer);
     expect(accepted.status).toBe(200);
     expect(await accepted.json()).toMatchObject({ canAnswer: false, status: "accepted" });
+  });
+  test("scoped work writes require Contributor and setup remains admin-only", async () => {
+    const issuePath = "/api/v1/issues/" + visibleIssue;
+    const cases = [
+      ["PATCH", issuePath, { version: 1, title: "Viewer edit" }],
+      ["POST", issuePath + "/comments", { body: "Viewer comment" }],
+      ["POST", issuePath + "/todos", { text: "Viewer todo" }],
+      ["POST", "/api/v1/projects/EXA/milestones", { name: "Viewer milestone" }],
+    ] as const;
+    for (const [method, path, body] of cases) {
+      const response = await api.call(path, viewer.token, method, body);
+      expect([path, response.status]).toEqual([path, 403]);
+    }
+    const created = await api.call(issuePath + "/comments", contributor.token, "POST", {
+      body: "Contributor comment",
+    });
+    expect(created.status).toBe(201);
+    const setup = await api.call("/api/v1/projects", contributor.token, "POST", {
+      key: "SCP",
+      name: "Setup is restricted",
+      initiativeId: child,
+    });
+    expect(setup.status).toBe(403);
+    const picker = await api.call("/api/v1/users?project=EXA", viewer.token);
+    expect(picker.status).toBe(200);
+    expect((await picker.json()).items.map(({ id }: { id: string }) => id).sort()).toEqual(
+      [admin.id, viewer.id, contributor.id].sort(),
+    );
+    const invalidAssignment = await api.call("/api/v1/issues", contributor.token, "POST", {
+      projectId: visibleProject,
+      title: "Cannot assign outside scope",
+      summary: "Scope test.",
+      assigneeId: waiting.id,
+    });
+    expect(invalidAssignment.status).toBe(400);
+
+    const mcp = await api.call(
+      "/mcp",
+      viewer.token,
+      "POST",
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "subspace_update_issue",
+          arguments: { issue: visibleIssue, changes: { version: 1, title: "Viewer MCP edit" } },
+        },
+      },
+      { Accept: "application/json, text/event-stream" },
+    );
+    expect(mcp.status).toBe(200);
+    expect((await mcp.json()).result).toMatchObject({
+      isError: true,
+      structuredContent: { status: 403 },
+    });
+  });
+
+  test("reference and download paths respect the referenced work's scope", async () => {
+    const tracker = await api.call("/api/v1/issues", admin.token, "POST", {
+      projectId: hiddenProject,
+      title: "Hidden parent",
+      summary: "Scope test.",
+      type: "tracker",
+    });
+    expect(tracker.status).toBe(201);
+    const parent = await tracker.json();
+    const childIssue = await api.call("/api/v1/issues", admin.token, "POST", {
+      projectId: visibleProject,
+      title: "Visible child",
+      summary: "Scope test.",
+      parentId: parent.id,
+    });
+    expect(childIssue.status).toBe(201);
+    const childRow = await childIssue.json();
+    const read = await api.call("/api/v1/issues/" + childRow.id, viewer.token);
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({ parentId: null, parent: null });
+    const reverse = await api.call("/api/v1/issues/" + parent.id, viewer.token);
+    expect(reverse.status).toBe(404);
+
+    const draft = await api.call("/api/v1/projects/HID/documents", admin.token, "POST", {
+      version: 1,
+      title: "Hidden source",
+      content: "Scoped example content.",
+    });
+    expect(draft.status).toBe(201);
+    const { id } = await draft.json();
+    const project = await api.call("/api/v1/projects/EXA", admin.token);
+    const attach = await api.call("/api/v1/projects/EXA/documents/attach", admin.token, "POST", {
+      version: (await project.json()).version,
+      documentIds: [id],
+    });
+    expect(attach.status).toBe(200);
+    expect((await api.call("/api/v1/projects/EXA/documents/" + id, viewer.token)).status).toBe(404);
+    const list = await api.call("/api/v1/projects/EXA/documents", viewer.token);
+    expect(list.status).toBe(200);
+    expect(await list.json()).toMatchObject({ items: [], canCreate: false });
+
+    const issue = await api.call("/api/v1/issues/" + hiddenIssue, admin.token);
+    const hiddenId = (await issue.json()).id;
+    const uploadId = crypto.randomUUID();
+    await database.client.query(
+      "INSERT INTO uploads (id, organisation_id, issue_id, uploaded_by_id, kind, state, file_name, content_type, size_bytes, sha256) SELECT $1, organisation_id, id, $2, 'file', 'ready', 'example.txt', 'text/plain', 1, 'example' FROM issues WHERE id = $3",
+      [uploadId, admin.id, hiddenId],
+    );
+    expect((await api.call("/api/v1/issues/attachments/" + uploadId, viewer.token)).status).toBe(
+      404,
+    );
+  });
+
+  async function stream(token: string, query = "") {
+    const response = await api.call("/api/v1/updates" + query, token);
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    async function through(expected: string) {
+      for (;;) {
+        const match = buffer.indexOf(expected);
+        if (match >= 0) {
+          const seen = buffer.slice(0, match + expected.length);
+          buffer = buffer.slice(match + expected.length);
+          return seen;
+        }
+        const { value, done } = await reader.read();
+        if (done) throw new Error("The stream closed before " + expected);
+        buffer += decoder.decode(value, { stream: true });
+      }
+    }
+    await through("event: ready\ndata: null\n\n");
+    return { close: () => reader.cancel(), through };
+  }
+
+  test("scoped streams stop revoked project events and notify an access-only client", async () => {
+    const other = await createInitiative("Another visible branch");
+    const otherProject = await createProject("KEP", other);
+    const add = await api.call(
+      "/api/v1/initiatives/" + other + "/members/" + viewer.id,
+      admin.token,
+      "PUT",
+      {
+        version: 1,
+        role: "viewer",
+      },
+    );
+    expect(add.status).toBe(200);
+    const workStream = await stream(viewer.token, "?project=EXA&project=KEP");
+    const accessStream = await stream(waiting.token);
+    try {
+      const roster = await api.call("/api/v1/initiatives/" + child + "/members", admin.token);
+      const { version } = await roster.json();
+      const revoked = await api.call(
+        "/api/v1/initiatives/" + child + "/members/" + viewer.id + "?version=" + version,
+        admin.token,
+        "DELETE",
+      );
+      expect(revoked.status).toBe(200);
+      const gained = await api.call(
+        "/api/v1/initiatives/" + child + "/members/" + waiting.id,
+        admin.token,
+        "PUT",
+        {
+          version: version + 1,
+          role: "viewer",
+        },
+      );
+      expect(gained.status).toBe(200);
+      const revokedIssue = await createIssue(visibleProject, "After issue access was revoked");
+      const keptIssue = await createIssue(otherProject, "After issue access was kept");
+      const control = "event: accessChanged\ndata: null\n\n";
+      await accessStream.through(control);
+      const frames = await workStream.through(control);
+      expect(frames).not.toContain(revokedIssue);
+      const later = await workStream.through(keptIssue);
+      expect(later).not.toContain(revokedIssue);
+      expect((await api.call("/api/v1/issues/" + revokedIssue, viewer.token)).status).toBe(404);
+      expect((await api.call("/api/v1/issues/" + revokedIssue, waiting.token)).status).toBe(200);
+    } finally {
+      await accessStream.close();
+      await workStream.close();
+    }
   });
 });

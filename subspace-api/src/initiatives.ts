@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database } from "./db";
 import { recordAudit } from "./audit";
@@ -386,7 +386,7 @@ export function initiativePlacements(
     .pipe(Effect.map(({ rows }) => rows));
 }
 
-function activeUsers(db: Db, organisationId: string, ids: readonly string[]) {
+function activeUsers(db: Db, organisationId: string, ids: readonly string[], humanOnly = false) {
   if (!ids.length) return Effect.succeed(true);
   return db
     .select({ id: users.id })
@@ -395,6 +395,7 @@ function activeUsers(db: Db, organisationId: string, ids: readonly string[]) {
       and(
         eq(users.organisationId, organisationId),
         eq(users.active, true),
+        humanOnly ? isNull(users.agentRank) : undefined,
         inArray(users.id, [...ids]),
       ),
     )
@@ -438,8 +439,10 @@ export const createInitiative = (member: Member, payload: typeof CreateInitiativ
         const ids = [
           ...new Set(channelConfiguration?.memberUserIds?.map((id) => id.toLowerCase())),
         ];
+        const scoped = (yield* initiativeMode(tx, member)) === "scoped";
         if (
-          !(yield* activeUsers(tx, member.organisationId, [...new Set([fields.ownerId, ...ids])]))
+          !(yield* activeUsers(tx, member.organisationId, [fields.ownerId], scoped)) ||
+          !(yield* activeUsers(tx, member.organisationId, ids))
         ) {
           return yield* Effect.fail(
             problem(400, "Owners and new memberships require active organisation members."),
@@ -535,7 +538,7 @@ export const updateInitiative = (
         if (
           "ownerId" in changes &&
           changes.ownerId &&
-          !(yield* activeUsers(tx, member.organisationId, [changes.ownerId]))
+          !(yield* activeUsers(tx, member.organisationId, [changes.ownerId], mode === "scoped"))
         ) {
           return yield* Effect.fail(
             problem(400, "The owner must be an active organisation member."),
@@ -586,6 +589,7 @@ export const assignFleet = (member: Member, id: string, fleetId: string | null) 
             .where(and(eq(fleets.organisationId, member.organisationId), eq(fleets.id, fleetId)));
           if (!fleet) return yield* Effect.fail(problem(404, "Fleet not found."));
         }
+        yield* requireInitiativeAdmin(tx, member);
         if (row.fleetId !== fleetId)
           yield* tx
             .update(initiatives)

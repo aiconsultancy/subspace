@@ -1,0 +1,128 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "7c65b5d0-9d82-4265-b60d-87e162905f9b",
+  "prevIds": [
+    "108eab3a-9d5f-4d65-b379-53c6027e0207"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_documents",
+        "source_project_ids"
+      ],
+      "writes": [
+        "s|col|public.project_documents.source_project_ids",
+        "n|col|public.project_documents.source_project_ids",
+        "e|col|public.project_documents.source_project_ids"
+      ],
+      "reads": [
+        "n|tbl|public.project_documents",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "uploads",
+        "source_issue_id"
+      ],
+      "writes": [
+        "s|col|public.uploads.source_issue_id",
+        "n|col|public.uploads.source_issue_id",
+        "e|col|public.uploads.source_issue_id"
+      ],
+      "reads": [
+        "n|tbl|public.uploads",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "uploads"
+      ],
+      "writes": [
+        "s|fk|public.uploads.uploads_r08n9QX8pVF5_fkey",
+        "n|fk|public.uploads.uploads_r08n9QX8pVF5_fkey",
+        "e|fk|public.uploads.uploads_r08n9QX8pVF5_fkey",
+        "n|con|public.uploads.uploads_r08n9QX8pVF5_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.uploads",
+        "n|sch|public",
+        "n|tbl|public.issues",
+        "n|sch|public",
+        "n|col|public.uploads.organisation_id",
+        "n|col|public.uploads.source_issue_id",
+        "n|col|public.issues.organisation_id",
+        "n|col|public.issues.id",
+        "e|uniqueness|public.issues.id.organisation_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_documents",
+        "name": "source_project_ids",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "uploads",
+        "name": "source_issue_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "uploads",
+        "name": "uploads_r08n9QX8pVF5_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "source_issue_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "issues",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

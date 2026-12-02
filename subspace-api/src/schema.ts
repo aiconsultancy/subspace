@@ -921,6 +921,7 @@ export const uploads = pgTable(
     id: id(),
     organisationId: organisationId(),
     issueId: uuid("issue_id"),
+    sourceIssueId: uuid("source_issue_id"),
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
     kind: text({ enum: ["chat", "image", "file"] }).notNull(),
@@ -940,6 +941,10 @@ export const uploads = pgTable(
     index().on(table.organisationId, table.issueId, table.kind),
     foreignKey({
       columns: [table.organisationId, table.issueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }),
+    foreignKey({
+      columns: [table.organisationId, table.sourceIssueId],
       foreignColumns: [issues.organisationId, issues.id],
     }),
     foreignKey({
@@ -1392,6 +1397,7 @@ export const projectDocuments = pgTable(
   {
     id: id(),
     organisationId: organisationId(),
+    sourceProjectIds: uuid("source_project_ids").array().notNull().default([]),
     typeId: uuid("type_id"),
     authorId: uuid("author_id").notNull(),
     version: integer().default(1).notNull(),
