@@ -377,6 +377,7 @@ export const createInitiative = (member: Member, payload: typeof CreateInitiativ
         yield* lockInitiativeWrites(tx, member.organisationId);
         yield* requireInitiativeAdmin(tx, member);
         const { channelConfiguration, ...fields } = payload;
+        fields.ownerId = fields.ownerId.toLowerCase();
         const rows = yield* loadRows(tx, member.organisationId);
         if (!allowedParent(rows, fields.parentId ?? null)) {
           return yield* Effect.fail(

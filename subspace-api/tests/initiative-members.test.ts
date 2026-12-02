@@ -125,6 +125,19 @@ describe.skipIf(!testDatabase)("initiative membership roles", () => {
     expect(await audit.json()).toMatchObject({ items: [] });
   });
 
+  test("an owner and legacy member ID use the same UUID regardless of casing", async () => {
+    const id = await create("Canonical IDs", {
+      ownerId: admin.id.toUpperCase(),
+      channelConfiguration: { memberUserIds: [admin.id.toUpperCase()] },
+    });
+    const response = await api.call(roster(id), admin.token);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      ownerId: admin.id,
+      items: [{ userId: admin.id, role: "contributor" }],
+    });
+  });
+
   test("roster cursors are bound to a version and archived branches are read-only", async () => {
     const id = await create("Planning", {
       channelConfiguration: { memberUserIds: [member.id, second.id] },
