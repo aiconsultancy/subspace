@@ -332,7 +332,12 @@ impl Approvals {
                         .map(|id| (kind.id.clone(), id.clone()))
                 })
                 .collect();
-            fields.human_approval_approvers = (&selected != original).then_some(selected);
+            let previous: BTreeMap<_, _> = original
+                .iter()
+                .filter(|(kind, _)| self.approval_enabled(kind))
+                .map(|(kind, user)| (kind.clone(), user.clone()))
+                .collect();
+            fields.human_approval_approvers = (selected != previous).then_some(selected);
         }
         let mut entries = self
             .kinds
