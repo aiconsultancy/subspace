@@ -124,11 +124,11 @@ OFFICER_DEFAULTS = {
 # OpenCode 2.3.2 compacts at the input window minus its default 15% reserve (at least 16,000).
 # An input window of 941,176 yields an 800,000-token ceiling for Opus and Sol.
 # Keep Fable's 750,000-token ceiling and the default reserve on shared engines.
-CAPTAIN_COMPACTION_INPUT_LIMIT = 941_176
+OPUS_SOL_COMPACTION_INPUT_LIMIT = 941_176
 LONG_CONTEXT_MODELS = {
     "claude-fable-5-2": (1_000_000, 882_352),
-    "claude-opus-5-5": (1_000_000, CAPTAIN_COMPACTION_INPUT_LIMIT),
-    "gpt-6.2-sol": (1_050_000, CAPTAIN_COMPACTION_INPUT_LIMIT),
+    "claude-opus-5-5": (1_000_000, OPUS_SOL_COMPACTION_INPUT_LIMIT),
+    "gpt-6.2-sol": (1_050_000, OPUS_SOL_COMPACTION_INPUT_LIMIT),
 }
 # The harness block for each role, under fleet.json's harness.
 ROLE_HARNESS = {"rear_admiral": "rearAdmiral", "captain": "captain"}
