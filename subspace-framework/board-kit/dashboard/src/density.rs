@@ -298,7 +298,18 @@ mod tests {
         assert!(!density.is_changed("--row-h"));
         density.set("--unknown", 3.0);
         assert!(density.is_empty());
-        assert_eq!(controls().count(), 47);
+        assert!(!density.is_changed("--unknown"));
+        assert_eq!(controls().count(), 51);
+    }
+
+    #[test]
+    fn the_designer_controls_include_glass_and_joined_lozenges() {
+        let groups = super::GROUPS[super::CONTROL_GROUPS]
+            .iter()
+            .map(|group| group.name)
+            .collect::<Vec<_>>();
+        assert!(groups.contains(&"Glass material"));
+        assert!(groups.contains(&"Joined lozenges"));
     }
 
     #[test]

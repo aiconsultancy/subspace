@@ -13,12 +13,12 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
     TestSupportExt as _, Window, div,
 };
 use subspace_lucide::SvgIcon;
 
-use crate::tokens::Tokens;
+use crate::tokens::{JoinedLozenge, Tokens};
 
 mod style;
 #[cfg(test)]
@@ -77,6 +77,26 @@ pub struct LozengeGroup {
     items: Vec<Lozenge>,
     selected: Option<usize>,
     on_select: Option<SelectHandler>,
+    joined: Option<JoinedSize>,
+}
+
+#[derive(Clone, Copy)]
+enum JoinedSize {
+    Theme,
+    Fixed { height: Pixels, padding: Pixels },
+}
+
+impl JoinedSize {
+    fn resolve(self, material: JoinedLozenge) -> JoinedLozenge {
+        match self {
+            Self::Theme => material,
+            Self::Fixed { height, padding } => JoinedLozenge {
+                height,
+                padding,
+                ..material
+            },
+        }
+    }
 }
 
 impl LozengeGroup {
@@ -88,6 +108,7 @@ impl LozengeGroup {
             items: Vec::new(),
             selected: None,
             on_select: None,
+            joined: None,
         }
     }
 
@@ -107,6 +128,30 @@ impl LozengeGroup {
     pub fn selected(mut self, index: Option<usize>) -> Self {
         self.selected = index;
         self
+    }
+
+    /// Joins the choices edge to edge using the theme's joined-lozenge controls.
+    pub fn joined(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            joined: Some(JoinedSize::Theme),
+            ..Self::new(id, label)
+        }
+    }
+
+    /// A joined group with local dimensions and the theme's radius and tint.
+    pub fn joined_with_size(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        height: Pixels,
+        horizontal_padding: Pixels,
+    ) -> Self {
+        Self {
+            joined: Some(JoinedSize::Fixed {
+                height,
+                padding: horizontal_padding,
+            }),
+            ..Self::new(id, label)
+        }
     }
 
     /// Runs with the index of a lozenge the person chooses. Choosing the
@@ -152,6 +197,9 @@ impl RenderOnce for LozengeGroup {
             stop: tab_stop(&disabled, self.selected),
             marking: chosen_colours(&tokens),
             count: self.items.len(),
+            joined: self
+                .joined
+                .map(|size| size.resolve(tokens.controls.joined_lozenge)),
             mono: cx.theme().mono_font_family.clone(),
             focus: focus_handles(&self.id, &self.items, window, cx),
             disabled,
@@ -163,7 +211,7 @@ impl RenderOnce for LozengeGroup {
             .role(Role::RadioGroup)
             .aria_label(self.label)
             .flex_shrink_0()
-            .gap_1()
+            .when(self.joined.is_none(), |group| group.gap_1())
             .items_center()
             .children(
                 self.items
@@ -202,6 +250,7 @@ struct Shared {
     stop: Option<usize>,
     marking: Chosen,
     count: usize,
+    joined: Option<JoinedLozenge>,
     mono: SharedString,
     disabled: Rc<[bool]>,
     focus: Rc<[FocusHandle]>,
@@ -274,6 +323,12 @@ impl Shared {
             .aria_size_of_set(self.count)
             .track_focus(&state.handle)
             .map(|pill| pill_style(pill, marking, state.ring, item.disabled, &self.tokens))
+            .when_some(self.joined, |pill, material| {
+                style::join(pill, index, self.count, self.selected, material)
+                    .when(!state.chosen, |pill| {
+                        pill.bg(style::joined_glass(&self.tokens, material.glass))
+                    })
+            })
             .text_size(self.tokens.secondary_size())
             .text_color(state.text);
         self.content(pill, item, &state)

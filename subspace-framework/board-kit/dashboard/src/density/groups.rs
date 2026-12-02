@@ -205,14 +205,40 @@ pub const GROUPS: &[ControlGroup] = &[
             ),
         ],
     },
+    ControlGroup {
+        name: "Joined lozenges",
+        controls: &[
+            control("--joined-lozenge-h", "Height", (20., 36., 1.), "px", 22.),
+            control(
+                "--joined-lozenge-pad-x",
+                "Horizontal padding",
+                (4., 18., 1.),
+                "px",
+                8.,
+            ),
+            control(
+                "--joined-lozenge-radius",
+                "Outer corner radius",
+                (0., 18., 1.),
+                "px",
+                11.,
+            ),
+            control(
+                "--joined-lozenge-glass",
+                "Glass tint strength",
+                (0., 100., 1.),
+                "%",
+                0.,
+            ),
+        ],
+    },
 ];
 
 /// A quiet toolbar button's finish, in [`crate::tokens::ButtonFinish`] order.
 const FINISHES: &[(&str, &str)] = &[("flat", "Flat"), ("glass", "Glass")];
 
-/// The indexes of the groups that hold control tokens: the button roles,
-/// dialogs and tabs, and the control style.
-pub const CONTROL_GROUPS: std::ops::Range<usize> = 5..12;
+/// The Controls tab shows every group after the layout and shape groups.
+pub const CONTROL_GROUPS: std::ops::Range<usize> = 5..GROUPS.len();
 
 /// One button role's height, horizontal padding, text size and corner radius,
 /// in pixels at [`super::REFERENCE_REM`].

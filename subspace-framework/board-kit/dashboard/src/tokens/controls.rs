@@ -90,6 +90,26 @@ pub fn rem(value: Pixels) -> Rems {
     rems(f32::from(value) / REFERENCE_REM)
 }
 
+/// Theme defaults for joined lozenge radio groups.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JoinedLozenge {
+    pub height: Pixels,
+    pub padding: Pixels,
+    pub radius: Pixels,
+    pub glass: f32,
+}
+
+impl JoinedLozenge {
+    fn from_density(density: &Density) -> Self {
+        Self {
+            height: px(density.get("--joined-lozenge-h")),
+            padding: px(density.get("--joined-lozenge-pad-x")),
+            radius: px(density.get("--joined-lozenge-radius")),
+            glass: density.get("--joined-lozenge-glass") / PERCENT,
+        }
+    }
+}
+
 /// The `controls` density group.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Controls {
@@ -115,6 +135,7 @@ pub struct Controls {
     /// `--toolbar-button-rest` and `--toolbar-button-hover`: quiet glyph
     /// toolbar buttons' finish. Flat unless a theme opts into glass.
     pub toolbar_look: ToolbarLook,
+    pub joined_lozenge: JoinedLozenge,
 }
 
 impl Default for Controls {
@@ -145,6 +166,7 @@ impl Controls {
                 rest: ButtonFinish::from_index(density.get("--toolbar-button-rest")),
                 hover: ButtonFinish::from_index(density.get("--toolbar-button-hover")),
             },
+            joined_lozenge: JoinedLozenge::from_density(density),
         }
     }
 
