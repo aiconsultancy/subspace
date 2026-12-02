@@ -152,15 +152,7 @@ fn reading_with_options(
     );
     parts.push(heading(detail, tokens, cx));
     parts.extend(choices);
-    if let Some(notes) = &detail.answer_notes {
-        parts.push(
-            v_flex()
-                .gap_1()
-                .child(div().text_color(tokens.fg_strong).child("Answer notes"))
-                .children(notes.lines().map(|line| div().child(line.to_owned())))
-                .into_any_element(),
-        );
-    }
+    parts.extend(super::choices::recorded_notes(detail, tokens));
 
     let issues = crate::open_issue::prose_issues(cx);
     parts.extend(

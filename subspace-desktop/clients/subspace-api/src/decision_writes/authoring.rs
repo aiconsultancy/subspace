@@ -122,7 +122,8 @@ impl DecisionReview {
         input: &str,
         mode: DecisionOptionNotes,
     ) -> Result<Option<&str>, DecisionWriteError> {
-        if input.encode_utf16().count() > 2_000 || input.contains('\0') {
+        const MAX_ANSWER_NOTES_LENGTH: usize = 2_000;
+        if input.encode_utf16().count() > MAX_ANSWER_NOTES_LENGTH || input.contains('\0') {
             return Err(DecisionWriteError::Invalid);
         }
         let notes = input.trim();

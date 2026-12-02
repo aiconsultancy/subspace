@@ -1,18 +1,14 @@
 //! Option selection on a proposal. Only the existing review path can save it.
 
-use std::collections::BTreeMap;
+mod selection;
 
-use gpui_kit::component::input::TextareaState;
-use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
-use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
-    Styled as _, div,
-};
+use gpui_kit::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _, div};
+pub(crate) use selection::Selection;
 use subspace_api_client::decision_writes::DecisionReview;
 use subspace_api_client::documents::DocumentLink;
 use subspace_api_client::model::{
-    DecisionChoices, DecisionDetail, DecisionOptionNotes, DesignApproval,
+    DecisionChoices, DecisionDetail, DecisionOption, DecisionOptionNotes, DesignApproval,
 };
 use subspace_framework::dashboard::action::{Intent, action_button, main_action};
 use subspace_framework::dashboard::fields;
@@ -21,13 +17,6 @@ use subspace_framework::dashboard::{Tokens, rich};
 use subspace_framework::lucide::IconName;
 
 use crate::Decisions;
-
-pub(crate) struct Selection {
-    decision: String,
-    version: Option<u32>,
-    option: String,
-    drafts: BTreeMap<String, Entity<TextareaState>>,
-}
 
 pub(super) fn status_label(detail: &DecisionDetail) -> &'static str {
     if detail.selected_option_id.as_deref() == Some("request-changes")
@@ -63,7 +52,7 @@ pub(super) fn render(
             .flatten()
             .map(|choice| choice.option.as_str())
     });
-    let radios = radio_group(choices, detail, picked, tokens, cx).disabled(!can_answer);
+    let radios = selection::radio_group(choices, detail, picked, tokens, cx).disabled(!can_answer);
     let actions = can_answer
         .then(|| answer_buttons(choices, detail, picked, selection, cx))
         .flatten();
@@ -213,75 +202,6 @@ fn approval_card(
         .into_any_element()
 }
 
-fn radio_group(
-    choices: &DecisionChoices,
-    detail: &DecisionDetail,
-    picked: Option<&str>,
-    tokens: &Tokens,
-    cx: &mut Context<Decisions>,
-) -> RadioGroup {
-    let options = choices.options.clone();
-    let decision = detail.id.clone();
-    let version = detail.version;
-    RadioGroup::vertical(format!("decision-options:{}", detail.id))
-        .selected_index(
-            choices
-                .options
-                .iter()
-                .position(|option| Some(option.id.as_str()) == picked),
-        )
-        .children(choices.options.iter().map(|option| {
-            let recommended = option.id == choices.recommended_option_id;
-            let label = if recommended {
-                format!("{} · Recommended", option.label)
-            } else {
-                option.label.clone()
-            };
-            Radio::new(option.id.clone())
-                .label(label)
-                .children(option.description.clone().map(|description| {
-                    div()
-                        .text_size(tokens.secondary_size())
-                        .text_color(tokens.muted)
-                        .child(description)
-                }))
-        }))
-        .on_change(cx.listener(move |this, index: &usize, window, cx| {
-            if let Some(option) = options.get(*index) {
-                let selection = this.option_selection.get_or_insert_with(|| Selection {
-                    decision: decision.clone(),
-                    version,
-                    option: String::new(),
-                    drafts: BTreeMap::new(),
-                });
-                if selection.decision != decision {
-                    selection.decision.clone_from(&decision);
-                    selection.drafts.clear();
-                }
-                selection.version = version;
-                selection.option.clone_from(&option.id);
-                if option.notes.is_some() {
-                    selection
-                        .drafts
-                        .entry(option.id.clone())
-                        .or_insert_with(|| {
-                            let input = cx.new(|cx| {
-                                TextareaState::new(window, cx).placeholder(
-                                    option
-                                        .description
-                                        .clone()
-                                        .unwrap_or_else(|| "Add notes for this option".into()),
-                                )
-                            });
-                            cx.observe(&input, |_, _, cx| cx.notify()).detach();
-                            input
-                        });
-                }
-                cx.notify();
-            }
-        }))
-}
-
 fn answer_buttons(
     choices: &DecisionChoices,
     detail: &DecisionDetail,
@@ -299,25 +219,7 @@ fn answer_buttons(
     let (label, option) = alternate.map_or(("Approve recommendation", recommended), |option| {
         ("Confirm choice", option)
     });
-    let draft = selection
-        .and_then(|selected| selected.drafts.get(&option.id))
-        .map(|input| input.read(cx).value())
-        .unwrap_or_default();
-    let disabled = option
-        .notes
-        .is_some_and(|mode| DecisionReview::answer_notes(&draft, mode).is_err());
-    let review = match option.notes {
-        Some(mode) => DecisionReview::ChooseWithNotes {
-            id: option.id.clone(),
-            label: option.label.clone(),
-            mode,
-            notes: draft.to_string(),
-        },
-        None => DecisionReview::Choose {
-            id: option.id.clone(),
-            label: option.label.clone(),
-        },
-    };
+    let (review, disabled) = option_review(option, selection, cx);
     Some(
         h_flex()
             .flex_wrap()
@@ -345,6 +247,48 @@ fn answer_buttons(
                         cx,
                     )
                 })),
+            )
+            .into_any_element(),
+    )
+}
+
+fn option_review(
+    option: &DecisionOption,
+    selection: Option<&Selection>,
+    cx: &Context<Decisions>,
+) -> (DecisionReview, bool) {
+    let draft = selection
+        .and_then(|selected| selected.drafts.get(&option.id))
+        .map(|input| input.read(cx).value())
+        .unwrap_or_default();
+    let disabled = option
+        .notes
+        .is_some_and(|mode| DecisionReview::answer_notes(&draft, mode).is_err());
+    let review = match option.notes {
+        Some(mode) => DecisionReview::ChooseWithNotes {
+            id: option.id.clone(),
+            label: option.label.clone(),
+            mode,
+            notes: draft.to_string(),
+        },
+        None => DecisionReview::Choose {
+            id: option.id.clone(),
+            label: option.label.clone(),
+        },
+    };
+    (review, disabled)
+}
+
+pub(super) fn recorded_notes(detail: &DecisionDetail, tokens: &Tokens) -> Option<AnyElement> {
+    let notes = detail.answer_notes.as_ref()?;
+    Some(
+        v_flex()
+            .gap_1()
+            .child(div().text_color(tokens.fg_strong).child("Answer notes"))
+            .children(
+                notes
+                    .lines()
+                    .map(|line| div().child(if line.is_empty() { " " } else { line }.to_owned())),
             )
             .into_any_element(),
     )

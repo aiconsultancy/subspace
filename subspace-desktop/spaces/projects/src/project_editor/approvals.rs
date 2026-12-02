@@ -1,3 +1,4 @@
+mod load;
 mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,7 +12,7 @@ use subspace_api_client::projects::{
     PlanningProject, ProjectApprovalCandidate, ProjectFields, ReviewRequirements,
     ReviewerRequirement,
 };
-use subspace_api_client::{Client, Error, signed_in_generation};
+use subspace_api_client::signed_in_generation;
 
 const MAX_REVIEWERS: usize = 10;
 const MAX_MODEL_LENGTH: usize = 100;
@@ -142,36 +143,7 @@ impl Approvals {
         let named = original_approvers.is_some();
         let account = signed_in_generation();
         cx.new(|cx: &mut Context<Self>| {
-            let task = cx.background_spawn(async move {
-                let client = Client::new()?;
-                if signed_in_generation() != account {
-                    return Err(Error::SignInNeeded);
-                }
-                let models = if let Some(id) = &id {
-                    let (current, models) = client.project_review_requirements(id)?;
-                    if Some(current) != version {
-                        return Err(Error::InvalidResponse);
-                    }
-                    models
-                } else {
-                    ReviewRequirements::default()
-                };
-                let types = client
-                    .all_document_types(true)?
-                    .items
-                    .into_iter()
-                    .map(|row| row.choice)
-                    .collect::<Vec<_>>();
-                let candidates = match id.filter(|_| named) {
-                    Some(id) => match client.project_approval_candidates(&id) {
-                        Ok(candidates) => Some(candidates),
-                        Err(Error::Forbidden) => None,
-                        Err(error) => return Err(error),
-                    },
-                    None => None,
-                };
-                Ok((models, types, candidates))
-            });
+            let task = cx.background_spawn(async move { load::fetch(id, version, named, account) });
             cx.spawn_in(window, async move |owner, cx| {
                 let result = task.await;
                 _ = owner.update_in(cx, |this, window, cx| {
@@ -195,84 +167,6 @@ impl Approvals {
                 error: None,
             }
         })
-    }
-
-    fn finish_loading(
-        &mut self,
-        result: Result<ApprovalOptions, Error>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.loaded = true;
-        match result {
-            Ok((models, types, candidates)) => {
-                self.original_models = models;
-                self.kinds = self.entries(types, window, cx);
-                if let Some(people) = candidates {
-                    let mut options = vec![("", "Any human")];
-                    options.extend(
-                        people
-                            .iter()
-                            .map(|person| (person.user_id.as_str(), person.display_name.as_str())),
-                    );
-                    let original = self
-                        .original_approvers
-                        .as_ref()
-                        .expect("named approver support");
-                    for kind in &mut self.kinds {
-                        let current = original
-                            .get(&kind.id)
-                            .map(String::as_str)
-                            .unwrap_or_default();
-                        let mut choices = options.clone();
-                        if !choices.iter().any(|(id, _)| *id == current) {
-                            choices.push((current, "Unavailable approver"));
-                        }
-                        kind.approver = Some(select(&choices, current, window, cx));
-                    }
-                }
-            }
-            Err(_) => {
-                self.error =
-                    Some("Approval settings could not be loaded. Reopen this project to try again.")
-            }
-        }
-        cx.notify();
-    }
-
-    fn entries(
-        &mut self,
-        types: Vec<DocumentType>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<Kind> {
-        let built_in = [
-            self.original_models.design.clone(),
-            self.original_models.spec.clone(),
-            self.original_models.requirements.clone(),
-            self.original_models.general.clone(),
-        ];
-        let mut kinds: Vec<_> = KINDS
-            .into_iter()
-            .zip(built_in)
-            .map(|((id, label), rows)| Kind {
-                id: id.into(),
-                label: label.into(),
-                approver: None,
-                models: Some(
-                    rows.iter()
-                        .map(|row| self.new_row(row, window, cx))
-                        .collect(),
-                ),
-            })
-            .collect();
-        kinds.extend(
-            types
-                .into_iter()
-                .filter(|entry| entry.is_active || self.required.contains(&entry.id))
-                .map(Kind::from_catalogue),
-        );
-        kinds
     }
 
     fn new_row(
