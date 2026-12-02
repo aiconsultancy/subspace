@@ -7,6 +7,7 @@ const DecisionOption = Schema.Struct({
   id: OptionId,
   label: Line(160),
   description: Schema.optional(Line(400)),
+  notes: Schema.optionalKey(Schema.Literals(["optional", "required"])),
 });
 
 export const approveDesign = "approve-design";
@@ -63,6 +64,8 @@ export function validateChoices(choices: typeof DecisionChoices.Type) {
   const approval = approvalTarget(choices);
   if (choices.designApproval && choices.documentApproval)
     return Effect.fail(problem(400, "A decision can approve one document revision."));
+  if (approval && choices.options.some((option) => option.notes))
+    return Effect.fail(problem(400, "Approval options use revisionNotes for requested changes."));
   if (approval && (ids.size !== 2 || !ids.has(approval.approve) || !ids.has(requestDesignChanges)))
     return Effect.fail(
       problem(400, "A document approval needs Approve and Request changes choices."),
@@ -76,6 +79,7 @@ type Resolution = {
   selectedOptionId?: string | undefined;
   chatAnswerSource?: typeof ChatAnswerSource.Type | undefined;
   revisionNotes?: string | undefined;
+  answerNotes?: string | undefined;
 };
 
 type Proposal = {
@@ -88,7 +92,10 @@ type Proposal = {
 export function resolveChoice(proposal: Proposal, answer: Resolution, isAgent: boolean, now: Date) {
   return Effect.gen(function* () {
     const { choices, chatExpiresAt, version } = proposal;
-    const { status, selectedOptionId, chatAnswerSource, revisionNotes } = answer;
+    const { status, selectedOptionId, chatAnswerSource, revisionNotes, answerNotes } = answer;
+    const option = choices?.options.find(({ id }) => id === selectedOptionId);
+    if (answerNotes !== undefined && (status !== "accepted" || !option?.notes || chatAnswerSource))
+      return yield* Effect.fail(problem(400, "This answer doesn't take notes."));
     if (!choices) {
       if (selectedOptionId || chatAnswerSource || revisionNotes !== undefined)
         return yield* Effect.fail(problem(400, "This decision does not have selectable options."));
@@ -99,7 +106,10 @@ export function resolveChoice(proposal: Proposal, answer: Resolution, isAgent: b
       return yield* Effect.fail(
         problem(409, "Read the current decision before resolving it.", version),
       );
-    if (chatAnswerSource && (!chatExpiresAt || chatExpiresAt <= now))
+    if (
+      chatAnswerSource &&
+      (option?.notes === "required" || !chatExpiresAt || chatExpiresAt <= now)
+    )
       return yield* Effect.fail(problem(409, "Answer this question in Decisions.", version));
     const approval = approvalTarget(choices);
     if (approval) {
@@ -124,8 +134,15 @@ export function resolveChoice(proposal: Proposal, answer: Resolution, isAgent: b
     if (status === "accepted" && !selectedOptionId)
       return yield* Effect.fail(problem(400, "Choose an option to accept this proposal."));
     const choice = selectedOptionId ?? null;
-    if (choice && !choices.options.some(({ id }) => id === choice))
+    if (choice && !option)
       return yield* Effect.fail(problem(400, "The selected option is not on this proposal."));
-    return { selectedOptionId: choice, chatAnswerSource: chatAnswerSource ?? null };
+    const notes = answerNotes?.trim() || null;
+    if (option?.notes === "required" && !notes)
+      return yield* Effect.fail(problem(400, "Add notes for this option."));
+    return {
+      selectedOptionId: choice,
+      chatAnswerSource: chatAnswerSource ?? null,
+      answerNotes: notes,
+    };
   });
 }

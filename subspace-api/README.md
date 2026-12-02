@@ -70,6 +70,29 @@ type IDs. A custom type is assigned to an issue document on creation with
 rename or retirement. A project can also save its model `reviewRequirements`
 in the same write as its details. Use the current project version on updates.
 
+Project updates can include `humanApprovalApprovers`, a map from enabled
+approval type keys to Subspace user UUIDs, for example
+`{"design":"<user UUID>"}`. An absent key means any eligible human can
+respond. Supplying the map replaces it, so `{}` selects any eligible human
+for every rule. Omitting the map preserves selections for rules that stay
+enabled. Disabling a rule clears its selection. The project needs its current
+version, and moving it to another initiative requires clearing or replacing
+its named selections.
+
+`GET /api/v1/projects/{reference}/human-approval-candidates` lists for the human project lead or an organisation admin the
+initiative's human members, owner and stakeholders linked to active Subspace
+accounts. An initiative owner or administrator can set or clear a stakeholder's
+`userId` through the stakeholder API. This link does not grant initiative
+access. A named approver must still be eligible when they respond. This applies
+to approving and requesting changes in Decisions. A named design approver answers
+all typed design approvals in the project. Previously recorded decisions
+retain their outcomes.
+
+Pending document approvals expose `requiredApprover` when the current rule
+names a reviewer and the caller can read the approval's source. Route the
+exact revision to the returned person's Subspace user ID. Read the
+initiative's members and stakeholders to identify eligible reviewers.
+
 An agent publishing an in-scope document revision automatically opens a
 linked Decision. A human accepts the exact revision with `approve-design`
 or `approve-document`, or chooses `request-changes` with revision notes.
@@ -587,7 +610,18 @@ authenticated person resolves the current version through Channels, Decisions
 or the Slack relay. An acceptance includes the ID of the selected option. Rejecting
 leaves the selection empty. An expired chat answer leaves the decision proposed
 and still available to resolve in Decisions. The usual decision-outcome feed
-notifies the captain who recorded it.
+notifies the captain who recorded it. The outcome includes the selected option
+and any answer notes.
+
+Once Desktop and the web app support notes, set an option's `notes` to
+`"required"` when asking the person to explain what
+should change. Use `"optional"` when an explanation is welcome. A human can
+send `answerNotes` with that option when accepting from Decisions. The API
+saves up to 2,000 UTF-16 code units as plain text with the answer and its
+revision. Options requiring notes must be answered in Decisions when opened
+from chat. Optional-note options can be answered in chat without notes.
+Typed document approvals continue to use `revisionNotes` to request changes.
+MCP keeps its existing restriction on answering selectable decisions.
 
 Slack answering is optional. Set `SLACK_DECISION_RELAY` as a server-side
 secret containing a JSON object with `secret` (a random string of at least 32

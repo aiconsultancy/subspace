@@ -6,7 +6,7 @@ use ureq::http::StatusCode;
 
 use crate::{
     Backend, Client,
-    model::{DecisionDetail, DecisionEvidenceKind},
+    model::{DecisionDetail, DecisionEvidenceKind, DecisionOptionNotes},
     transport,
 };
 
@@ -94,7 +94,16 @@ impl DecisionAttribution {
 #[derive(Clone, Debug)]
 pub enum DecisionReview {
     Accept,
-    Choose { id: String, label: String },
+    Choose {
+        id: String,
+        label: String,
+    },
+    ChooseWithNotes {
+        id: String,
+        label: String,
+        mode: DecisionOptionNotes,
+        notes: String,
+    },
     Reject,
     RequestChanges(String),
 }
@@ -109,9 +118,27 @@ impl DecisionReview {
         .then_some(notes)
     }
 
+    pub fn answer_notes(
+        input: &str,
+        mode: DecisionOptionNotes,
+    ) -> Result<Option<&str>, DecisionWriteError> {
+        const MAX_ANSWER_NOTES_LENGTH: usize = 2_000;
+        if input.encode_utf16().count() > MAX_ANSWER_NOTES_LENGTH || input.contains('\0') {
+            return Err(DecisionWriteError::Invalid);
+        }
+        let notes = input.trim();
+        if notes.is_empty() {
+            return match mode {
+                DecisionOptionNotes::Optional => Ok(None),
+                DecisionOptionNotes::Required => Err(DecisionWriteError::Invalid),
+            };
+        }
+        Ok(Some(notes))
+    }
+
     fn status(&self) -> &'static str {
         match self {
-            Self::Accept | Self::Choose { .. } => "accepted",
+            Self::Accept | Self::Choose { .. } | Self::ChooseWithNotes { .. } => "accepted",
             Self::Reject | Self::RequestChanges(_) => "rejected",
         }
     }
@@ -219,6 +246,17 @@ impl Client {
         let mut body = json!({"version": version, "status": review.status()});
         match review {
             DecisionReview::Choose { id, .. } => body["selectedOptionId"] = json!(id),
+            DecisionReview::ChooseWithNotes {
+                id, notes, mode, ..
+            } => {
+                if irc_reference.is_some() {
+                    return Err(DecisionWriteError::Invalid);
+                }
+                body["selectedOptionId"] = json!(id);
+                if let Some(notes) = DecisionReview::answer_notes(&notes, mode)? {
+                    body["answerNotes"] = json!(notes);
+                }
+            }
             DecisionReview::RequestChanges(notes) => {
                 let notes = DecisionReview::valid_revision_notes(&notes)
                     .ok_or(DecisionWriteError::Invalid)?;

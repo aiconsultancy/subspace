@@ -1,5 +1,6 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
+import { validateApprovalApprovers } from "./approval-approvers";
 import { Database } from "./db";
 import { validateHumanApprovalTypes } from "./document-approval-policy";
 import { reconcileHumanApprovalReadiness } from "./human-approvals";
@@ -54,6 +55,7 @@ export const editProject = (
             version: _,
             key,
             requiredHumanApprovalTypes,
+            humanApprovalApprovers,
             reviewRequirements,
             ...fields
           } = data.fields;
@@ -63,7 +65,8 @@ export const editProject = (
             yield* validateProjectInitiative(tx, member, fields.initiativeId);
           if (
             fields.requireFrontendDesignApproval !== undefined ||
-            requiredHumanApprovalTypes !== undefined
+            requiredHumanApprovalTypes !== undefined ||
+            humanApprovalApprovers !== undefined
           ) {
             if (member.agentRank)
               return yield* Effect.fail(problem(403, "A person must change human approval rules."));
@@ -95,17 +98,48 @@ export const editProject = (
             return yield* Effect.fail(
               problem(400, "The project target date must be on or after its start date."),
             );
+          const types =
+            requiredHumanApprovalTypes === undefined
+              ? project.requiredHumanApprovalTypes
+              : yield* validateHumanApprovalTypes(
+                  tx,
+                  member,
+                  requiredHumanApprovalTypes,
+                  project.requiredHumanApprovalTypes,
+                );
+          const enabled = new Set(types);
+          if (fields.requireFrontendDesignApproval ?? project.requireFrontendDesignApproval)
+            enabled.add("design");
+          const initiativeId =
+            fields.initiativeId === undefined
+              ? project.initiativeId
+              : (fields.initiativeId?.toLowerCase() ?? null);
+          const approvers =
+            humanApprovalApprovers === undefined
+              ? Object.fromEntries(
+                  Object.entries(project.humanApprovalApprovers).filter(([type]) =>
+                    enabled.has(type),
+                  ),
+                )
+              : yield* validateApprovalApprovers(
+                  tx,
+                  member,
+                  initiativeId,
+                  humanApprovalApprovers,
+                  enabled,
+                );
+          if (
+            initiativeId !== project.initiativeId &&
+            humanApprovalApprovers === undefined &&
+            Object.keys(approvers).length
+          )
+            return yield* Effect.fail(
+              problem(409, "Clear or reassign named approvers before moving the project."),
+            );
           changes = {
             ...fields,
-            requiredHumanApprovalTypes:
-              requiredHumanApprovalTypes === undefined
-                ? undefined
-                : yield* validateHumanApprovalTypes(
-                    tx,
-                    member,
-                    requiredHumanApprovalTypes,
-                    project.requiredHumanApprovalTypes,
-                  ),
+            requiredHumanApprovalTypes: types,
+            humanApprovalApprovers: approvers,
           };
         } else {
           return yield* Effect.fail(problem(400, "Supply project changes."));

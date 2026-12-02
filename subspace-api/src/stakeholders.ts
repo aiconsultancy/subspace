@@ -11,6 +11,7 @@ import { lockInitiativeWrites } from "./organisation-lock";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem } from "./problems";
 import { initiativeStakeholders } from "./schema";
+import { activeApprovalUser } from "./approval-approvers";
 import { Uuid } from "./validation";
 
 type Change =
@@ -69,7 +70,7 @@ function changeStakeholder(member: Member, initiativeId: string, change: Change)
             entityType: "InitiativeStakeholder",
             entityId: change.id,
             summary: "Removed an initiative stakeholder.",
-            changes: { initiativeId },
+            changes: { initiativeId, userId: stored!.userId },
           });
           return stakeholderDto({
             ...stored!,
@@ -82,6 +83,9 @@ function changeStakeholder(member: Member, initiativeId: string, change: Change)
         const values = "create" in change ? change.create : { ...stored!, ...change.edit };
         if (!values.slackHandle && !values.teamsHandle)
           return yield* Effect.fail(problem(400, "Supply at least one Slack or Teams handle."));
+        const userId = ("create" in change ? change.create : change.edit).userId;
+        if (userId && !(yield* activeApprovalUser(tx, member, userId)))
+          return yield* Effect.fail(problem(400, "Choose an active human in this organisation."));
         const [row] =
           "create" in change
             ? yield* tx
@@ -100,7 +104,7 @@ function changeStakeholder(member: Member, initiativeId: string, change: Change)
           entityType: "InitiativeStakeholder",
           entityId: row.id,
           summary: "Changed an initiative stakeholder.",
-          changes: { initiativeId },
+          changes: { initiativeId, previousUserId: stored?.userId ?? null, userId: row.userId },
         });
         return stakeholderDto(row);
       }),

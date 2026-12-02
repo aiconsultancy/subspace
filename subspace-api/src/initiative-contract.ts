@@ -45,6 +45,7 @@ const StakeholderFields = {
   role: Name,
   slackHandle: Schema.NullOr(Line(255)),
   teamsHandle: Schema.NullOr(Line(255)),
+  userId: Schema.NullOr(Uuid),
 };
 export const Stakeholder = Schema.Struct({ id: Uuid, ...StakeholderFields }).annotate({
   identifier: "InitiativeStakeholder",
@@ -53,6 +54,7 @@ export const NewStakeholder = Schema.Struct({
   ...StakeholderFields,
   slackHandle: Schema.optional(StakeholderFields.slackHandle),
   teamsHandle: Schema.optional(StakeholderFields.teamsHandle),
+  userId: Schema.optional(StakeholderFields.userId),
 });
 export const EditStakeholder = NewStakeholder.mapFields((fields) => ({
   ...fields,

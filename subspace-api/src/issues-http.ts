@@ -1,3 +1,5 @@
+import { ApprovalCandidates, approvalCandidates } from "./approval-approvers";
+import { Database } from "./db";
 import { Version } from "./initiative-contract";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
@@ -31,7 +33,7 @@ import {
   setIssueArchived,
 } from "./issues";
 import { MovePreview, MoveQuery, MoveRequest, MoveResult, moveIssue, previewMove } from "./moves";
-import { endpointErrors } from "./problems";
+import { endpointErrors, problem } from "./problems";
 import { listPeople, PeopleQuery } from "./initiative-people";
 import { editProject } from "./project-updates";
 import {
@@ -54,6 +56,7 @@ import {
   Project,
   ProjectInput,
   ProjectQuery,
+  readProjectForWrite,
   projectStates,
   ProjectState,
   UserChoice,
@@ -78,6 +81,11 @@ export const projectGroup = HttpApiGroup.make("projects")
     HttpApiEndpoint.get("project", "/projects/:reference", {
       params,
       success: Project,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.get("approvalCandidates", "/projects/:reference/human-approval-candidates", {
+      params,
+      success: ApprovalCandidates,
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("createProject", "/projects", {
@@ -277,6 +285,20 @@ export const projectsHandlers = (
     )
     .handle("project", ({ params }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => getProject(member, params.reference))),
+    )
+    .handle("approvalCandidates", ({ params }) =>
+      handleDb(
+        Effect.gen(function* () {
+          const member = yield* CurrentMember;
+          const db = yield* Database;
+          const { project, actor } = yield* readProjectForWrite(db, member, params.reference);
+          if (actor.agentRank || (actor.role !== "admin" && actor.id !== project.leadId))
+            return yield* Effect.fail(
+              problem(403, "The human project lead or an organisation admin can list approvers."),
+            );
+          return { items: yield* approvalCandidates(db, actor, project.initiativeId) };
+        }),
+      ),
     )
     .handle("createProject", ({ payload }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => createProject(member, payload))),

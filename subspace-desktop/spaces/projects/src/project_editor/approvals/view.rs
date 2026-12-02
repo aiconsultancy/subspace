@@ -32,6 +32,13 @@ impl Render for Approvals {
         }
         v_flex()
             .gap_3()
+            .children(self.approver_error.then(|| {
+                feedback::empty_line(
+                    &tokens,
+                    "project-approver-error",
+                    "Could not load eligible approvers. Reopen this project to try again.",
+                )
+            }))
             .children(self.kinds.iter().enumerate().map(|(index, kind)| {
                 v_flex()
                     .gap_2()
@@ -39,6 +46,20 @@ impl Render for Approvals {
                     .border_color(tokens.line)
                     .pt_2()
                     .child(self.heading(index, kind, &tokens, cx))
+                    .children(
+                        kind.approver
+                            .as_ref()
+                            .filter(|_| self.approval_enabled(&kind.id))
+                            .map(|picker| {
+                                fields::form_field(
+                                    "Approver",
+                                    anchored::select(picker)
+                                        .with_size(Size::Medium)
+                                        .accessibility_label(format!("Approver for {}", kind.label))
+                                        .disabled(self.busy),
+                                )
+                            }),
+                    )
                     .children(
                         kind.models
                             .iter()
@@ -59,11 +80,7 @@ impl Approvals {
     ) -> impl IntoElement {
         let id = kind.id.clone();
         let design = id == "design";
-        let on = if design {
-            self.design
-        } else {
-            self.required.contains(&id)
-        };
+        let on = self.approval_enabled(&id);
         let tooltip = if design { DESIGN_HELP } else { APPROVAL_HELP };
         let switch = toggle::switch(format!("human-approval:{id}"), cx)
             .checked(on)

@@ -8,8 +8,8 @@ mod retained;
 use std::collections::HashSet;
 
 pub use configuration::{
-    CycleSettings, ProjectFields, ProjectInitiativeChoice, ProjectLeadChoice, ReviewRequirements,
-    ReviewerRequirement, WorkflowChange, WorkflowStateInput,
+    CycleSettings, ProjectApprovalCandidate, ProjectFields, ProjectInitiativeChoice,
+    ProjectLeadChoice, ReviewRequirements, ReviewerRequirement, WorkflowChange, WorkflowStateInput,
 };
 use payloads::change_body;
 
@@ -45,6 +45,7 @@ pub struct PlanningProject {
     pub version: Option<u32>,
     pub require_frontend_design_approval: Option<bool>,
     pub required_human_approval_types: Option<Vec<String>>,
+    pub human_approval_approvers: Option<std::collections::BTreeMap<String, String>>,
     pub estimate_scale: Option<String>,
     pub cycle_settings: Option<CycleSettings>,
 }

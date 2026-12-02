@@ -197,6 +197,39 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
     expect(accepted.status).toBe(200);
     expect(await accepted.json()).toMatchObject({ canAnswer: false, status: "accepted" });
   });
+  test("named approvers need effective write access to the initiative", async () => {
+    const stakeholder = await api.call(
+      `/api/v1/initiatives/${child}/stakeholders`,
+      admin.token,
+      "POST",
+      {
+        name: "Example Waiting",
+        role: "Subject expert",
+        teamsHandle: "waiting@example.test",
+        userId: waiting.id,
+      },
+    );
+    expect(stakeholder.status).toBe(201);
+    const path = `/api/v1/projects/${visibleProject}`;
+    const candidates = await api.call(`${path}/human-approval-candidates`, admin.token);
+    expect(candidates.status).toBe(200);
+    expect((await candidates.json()).items.map(({ userId }: { userId: string }) => userId)).toEqual(
+      [admin.id, contributor.id],
+    );
+    const project = await api.call(path, admin.token);
+    const { version, name } = await project.json();
+    const selectApprover = (userId: string) =>
+      api.call(path, admin.token, "PUT", {
+        version,
+        name,
+        requireFrontendDesignApproval: true,
+        humanApprovalApprovers: { design: userId },
+      });
+    expect((await selectApprover(waiting.id)).status).toBe(400);
+    expect((await selectApprover(viewer.id)).status).toBe(400);
+    expect((await selectApprover(contributor.id)).status).toBe(200);
+  });
+
   test("scoped work writes require Contributor and setup remains admin-only", async () => {
     const issuePath = "/api/v1/issues/" + visibleIssue;
     const cases = [

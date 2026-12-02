@@ -11,6 +11,8 @@ export const DocumentApprovalType = Schema.Union([
   Uuid,
 ]);
 
+export const HumanApprovalApprovers = Schema.Record(Schema.String, Uuid);
+
 export const RequiredHumanApprovalTypes = Schema.Array(DocumentApprovalType).check(
   Schema.makeFilter(
     (types) => new Set(types.map((type) => type.toLowerCase())).size === types.length,

@@ -1,0 +1,128 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "e41fc37e-22be-4355-a314-048cea42a086",
+  "prevIds": [
+    "e644eb10-806c-4198-b019-6a7d7c56dc5e"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "initiative_stakeholders",
+        "user_id"
+      ],
+      "writes": [
+        "s|col|public.initiative_stakeholders.user_id",
+        "n|col|public.initiative_stakeholders.user_id",
+        "e|col|public.initiative_stakeholders.user_id"
+      ],
+      "reads": [
+        "n|tbl|public.initiative_stakeholders",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "projects",
+        "human_approval_approvers"
+      ],
+      "writes": [
+        "s|col|public.projects.human_approval_approvers",
+        "n|col|public.projects.human_approval_approvers",
+        "e|col|public.projects.human_approval_approvers"
+      ],
+      "reads": [
+        "n|tbl|public.projects",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "initiative_stakeholders"
+      ],
+      "writes": [
+        "s|fk|public.initiative_stakeholders.initiative_stakeholders_FcDApj3P2iEd_fkey",
+        "n|fk|public.initiative_stakeholders.initiative_stakeholders_FcDApj3P2iEd_fkey",
+        "e|fk|public.initiative_stakeholders.initiative_stakeholders_FcDApj3P2iEd_fkey",
+        "n|con|public.initiative_stakeholders.initiative_stakeholders_FcDApj3P2iEd_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.initiative_stakeholders",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.initiative_stakeholders.organisation_id",
+        "n|col|public.initiative_stakeholders.user_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiative_stakeholders",
+        "name": "user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "projects",
+        "name": "human_approval_approvers",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiative_stakeholders",
+        "name": "initiative_stakeholders_FcDApj3P2iEd_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

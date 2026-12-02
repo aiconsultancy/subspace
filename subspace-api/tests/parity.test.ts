@@ -866,6 +866,202 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
     expect(await start(200)).toMatchObject({ state: { id: started } });
   });
 
+  test("a named approver must be a human on the initiative and exclusively resolves the rule", async () => {
+    const memberId = members.get("member")!;
+    const parent = await call<Versioned>(201, "/initiatives", "admin", "POST", {
+      name: "Named approver parent",
+      ownerId: members.get("admin"),
+    });
+    const initiative = await call<Versioned>(201, "/initiatives", "admin", "POST", {
+      name: "Named approver fixture",
+      ownerId: members.get("admin"),
+      parentId: parent.id,
+    });
+    const project = await call<Versioned>(201, "/projects", "admin", "POST", {
+      key: "NAP",
+      name: "Named approvals",
+      initiativeId: initiative.id,
+    });
+    const projectPath = `/projects/${project.id}`;
+    const stakeholderPath = `/initiatives/${initiative.id}/stakeholders`;
+    const contact = {
+      name: "Fixture approver",
+      role: "Reviewer",
+      teamsHandle: "fixture@example.test",
+    };
+    await call(400, stakeholderPath, "admin", "POST", { ...contact, userId: members.get("other") });
+    const stakeholder = await call<{ id: string }>(201, stakeholderPath, "admin", "POST", {
+      ...contact,
+      userId: memberId,
+    });
+    expect(await call(200, `${projectPath}/human-approval-candidates`)).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ userId: memberId })]),
+    });
+    await call(404, `${projectPath}/human-approval-candidates`, "other");
+    await call(403, `${projectPath}/human-approval-candidates`, "member");
+    await call(403, `${projectPath}/human-approval-candidates`, "captain");
+    const fields = {
+      name: "Named approvals",
+      version: project.version,
+      requiredHumanApprovalTypes: ["spec"],
+    };
+    await call(400, projectPath, "admin", "PUT", {
+      ...fields,
+      humanApprovalApprovers: { spec: members.get("other") },
+    });
+    await call(400, projectPath, "admin", "PUT", {
+      ...fields,
+      humanApprovalApprovers: { design: memberId },
+    });
+    const policy = await call<Versioned>(200, projectPath, "admin", "PUT", {
+      ...fields,
+      humanApprovalApprovers: { spec: memberId },
+    });
+    expect(await call(200, projectPath)).toMatchObject({
+      humanApprovalApprovers: { spec: memberId },
+    });
+    const issue = await createIssue("Named approval fixture", "admin", { projectId: project.id });
+    await call(201, `/issues/${issue.id}/documents`, "captain", "POST", {
+      title: "Specification",
+      type: "spec",
+      content: "Published by the agent",
+    });
+    const approvals = await call<{ items: { decisionReference: string }[] }>(
+      200,
+      `/issues/${issue.id}/human-approval-status`,
+    );
+    const decisionPath = `/decisions/${approvals.items[0]!.decisionReference}`;
+    const decision = await call<Versioned>(200, decisionPath);
+    expect(decision).toMatchObject({ requiredApprover: { userId: memberId }, canAnswer: false });
+    expect(await call(200, decisionPath, "member")).toMatchObject({ canAnswer: true });
+    const answer = {
+      version: decision.version,
+      status: "accepted",
+      selectedOptionId: "approve-document",
+    };
+    await call(403, `${decisionPath}/status`, "admin", "PUT", answer);
+    await call(403, `${decisionPath}/status`, "admin", "PUT", {
+      version: decision.version,
+      status: "rejected",
+      selectedOptionId: "request-changes",
+      revisionNotes: "Try a different design.",
+    });
+    await call(200, `${stakeholderPath}/${stakeholder.id}`, "admin", "PATCH", { userId: null });
+    await call(403, `${decisionPath}/status`, "member", "PUT", answer);
+    await call(200, `${stakeholderPath}/${stakeholder.id}`, "admin", "PATCH", { userId: memberId });
+    const archived = await call<Versioned>(
+      200,
+      `/initiatives/${parent.id}/archive`,
+      "admin",
+      "POST",
+      { version: parent.version },
+    );
+    expect(await call(200, `${projectPath}/human-approval-candidates`)).toEqual({ items: [] });
+    await call(403, `${decisionPath}/status`, "member", "PUT", answer);
+    await call(200, `/initiatives/${parent.id}/unarchive`, "admin", "POST", {
+      version: archived.version,
+    });
+    await call(200, `${decisionPath}/status`, "member", "PUT", answer);
+    expect(await call(200, `/issues/${issue.id}/human-approval-status`)).toMatchObject({
+      allMet: true,
+    });
+    expect(
+      await call(200, projectPath, "admin", "PUT", {
+        name: "Named approvals",
+        version: policy.version,
+        humanApprovalApprovers: {},
+      }),
+    ).toMatchObject({ humanApprovalApprovers: {} });
+  });
+
+  test("a structured answer keeps notes on the decision and history", async () => {
+    const choices = {
+      options: [
+        { id: "sign", label: "Sign off" },
+        { id: "changes", label: "Sign off with changes", notes: "required" },
+        { id: "later", label: "Not yet", notes: "optional" },
+      ],
+      recommendedOptionId: "sign",
+    };
+    const proposal = () =>
+      call<Versioned>(201, "/decisions", "captain", "POST", {
+        projectId,
+        title: "Answer notes fixture",
+        decision: "Choose an option",
+        decidedOn: "2026-12-01",
+        choices,
+        chatAnswerWindowMinutes: 10,
+      });
+    const first = await proposal();
+    const path = `/decisions/${first.id}`;
+    const base = { version: first.version, status: "accepted" };
+    const answer = (status: number, fields: object) =>
+      call(status, `${path}/status`, "admin", "PUT", { ...base, ...fields });
+    await answer(400, { selectedOptionId: "sign", answerNotes: "No notes here." });
+    await answer(400, { selectedOptionId: "changes", answerNotes: "  " });
+    await answer(400, { selectedOptionId: "changes", answerNotes: "x".repeat(2001) });
+    const chat = { kind: "ircMessage", reference: "fixture-msg" };
+    await answer(409, { selectedOptionId: "changes", chatAnswerSource: chat });
+    await answer(400, {
+      selectedOptionId: "later",
+      answerNotes: "No notes in chat.",
+      chatAnswerSource: chat,
+    });
+    expect(await call(200, path)).toMatchObject({ status: "proposed", answerNotes: null });
+    const message = "Keep **literal** text.\nDescribe recovery.";
+    expect(
+      await answer(200, { selectedOptionId: "changes", answerNotes: `  ${message}  ` }),
+    ).toMatchObject({ selectedOptionId: "changes", answerNotes: message });
+    const revisions = await call<Page<{ id: string; changedFields: string[] }>>(
+      200,
+      `${path}/revisions`,
+    );
+    const changed = revisions.items.find(({ changedFields }) =>
+      changedFields.includes("answerNotes"),
+    )!;
+    expect(await call(200, `${path}/revisions/${changed.id}`)).toMatchObject({
+      snapshot: { answerNotes: message },
+    });
+    expect(await call(200, `/decisions?project=${projectId}`)).toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({ id: first.id, answerNotes: message }),
+      ]),
+    });
+    const second = await proposal();
+    expect(
+      await call(200, `/decisions/${second.id}/status`, "member", "PUT", {
+        version: second.version,
+        status: "accepted",
+        selectedOptionId: "later",
+        chatAnswerSource: chat,
+      }),
+    ).toMatchObject({ answerNotes: null });
+    const stale = await proposal();
+    const stalePath = `/decisions/${stale.id}`;
+    const notesLimit = "🍦".repeat(1000);
+    await call(409, `${stalePath}/status`, "admin", "PUT", {
+      version: stale.version + 1,
+      status: "accepted",
+      selectedOptionId: "changes",
+      answerNotes: notesLimit,
+    });
+    expect(await call(200, stalePath)).toMatchObject({ status: "proposed", answerNotes: null });
+    await call(400, `${stalePath}/status`, "admin", "PUT", {
+      version: stale.version,
+      status: "accepted",
+      selectedOptionId: "changes",
+      answerNotes: notesLimit + "a",
+    });
+    expect(
+      await call(200, `${stalePath}/status`, "admin", "PUT", {
+        version: stale.version,
+        status: "accepted",
+        selectedOptionId: "changes",
+        answerNotes: notesLimit,
+      }),
+    ).toMatchObject({ answerNotes: notesLimit });
+  });
+
   test("agents automatically queue human approvals for every required document type", async () => {
     const type = await call<Versioned>(201, "/project-document-types", "admin", "POST", {
       name: "Runbook approval fixture",

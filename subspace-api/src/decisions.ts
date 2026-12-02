@@ -2,6 +2,8 @@ import { and, desc, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
+import { approvalCandidates } from "./approval-approvers";
+import { approvalType } from "./document-approval-policy";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
 import {
@@ -106,8 +108,10 @@ const Decision = Schema.Struct({
   identifier: DecisionIdentifier,
   title: Line(200),
   status: Status,
+  requiredApprover: Schema.optional(Schema.NullOr(DecisionMember)),
   hasChoices: Schema.optional(Schema.Boolean),
   canAnswer: Schema.Boolean,
+  answerNotes: NullableString,
   decidedOn: DateOnly,
   projectId: Uuid,
   projectKey: Ref,
@@ -227,6 +231,9 @@ export const DecisionEdit = Schema.Struct({
 export const StatusChange = Schema.Struct({
   status: Schema.Literals(["accepted", "rejected"]),
   ...ChoiceResolutionFields,
+  answerNotes: Schema.optionalKey(Paragraph(2000)).annotateKey({
+    description: "Plain text of up to 2,000 UTF-16 code units before trimming.",
+  }),
   version: Schema.optional(Version),
 });
 const RevisionMetadata = Schema.Struct({
@@ -377,6 +384,7 @@ export function decisionDto(
   related: Map<string, typeof DecisionSummary.Type>,
   canAnswer: boolean,
   exposeApproval = true,
+  requiredApprover: typeof DecisionMember.Type | null = null,
 ) {
   const { decision: record, project, actor } = row;
   const provenance: typeof Provenance.Type = {
@@ -396,6 +404,7 @@ export function decisionDto(
     decidedOn: record.decidedOn,
     status: record.status,
     hasChoices: record.choices !== null,
+    requiredApprover,
     canAnswer,
     projectId: project.id,
     projectKey: project.key,
@@ -421,6 +430,7 @@ export function decisionDto(
     alternatives: record.alternatives,
     choices: exposeApproval ? record.choices : null,
     selectedOptionId: exposeApproval ? record.selectedOptionId : null,
+    answerNotes: exposeApproval ? record.answerNotes : null,
     chatExpiresAt: dateTimeOrNull(record.chatExpiresAt),
     chatAnswerSource: record.chatAnswerSource,
     recorderIrcAccount: actor.agentIrcNick,
@@ -434,6 +444,33 @@ export function decisionDto(
   };
 }
 
+function requiredApproverFor(db: Db, member: Member, row: Joined, exposed: boolean) {
+  return Effect.gen(function* () {
+    const target = approvalTarget(row.decision.choices)?.target;
+    const named = row.project.humanApprovalApprovers;
+    if (!exposed || !target || row.decision.status !== "proposed" || !Object.keys(named).length)
+      return null;
+    const [document] = yield* db
+      .select({ type: issueDocuments.type, documentTypeId: issueDocuments.documentTypeId })
+      .from(issueDocuments)
+      .where(
+        and(
+          eq(issueDocuments.organisationId, member.organisationId),
+          eq(issueDocuments.id, target.documentId),
+          eq(issueDocuments.issueId, target.issueId),
+        ),
+      );
+    if (!document) return null;
+    const userId = named[approvalType(document)];
+    if (!userId) return null;
+    const [user] = yield* db
+      .select()
+      .from(users)
+      .where(and(eq(users.organisationId, member.organisationId), eq(users.id, userId)));
+    return user ? decisionMember(user) : null;
+  });
+}
+
 export function getDecision(db: Db, member: Member, reference: string) {
   return Effect.gen(function* () {
     const policy = yield* scopedInitiativePolicy(db, member);
@@ -442,12 +479,14 @@ export function getDecision(db: Db, member: Member, reference: string) {
     const { id } = row.decision;
     const links = yield* linkedIssues(db, member, [id], policy);
     const actionPolicy = yield* decisionActionPolicy(db, member, policy);
+    const exposeApproval = yield* canReadApprovalTarget(db, member, policy, row.decision.choices);
     return decisionDto(
       row,
       links.get(id) ?? [],
       yield* relatedSummaries(db, member, [row], policy),
       yield* canAnswerDecision(db, member, actionPolicy, row),
-      yield* canReadApprovalTarget(db, member, policy, row.decision.choices),
+      exposeApproval,
+      yield* requiredApproverFor(db, member, row, exposeApproval),
     );
   });
 }
@@ -573,6 +612,7 @@ export const listDecisions = (member: Member, query: typeof Query.Type) =>
                   related,
                   canAnswer,
                   exposeApproval,
+                  yield* requiredApproverFor(tx, member, row, exposeApproval),
                 );
               }),
             ),
@@ -930,7 +970,11 @@ function currentApprovalReference(
 ) {
   return Effect.gen(function* () {
     const [row] = yield* db
-      .select({ reference: issueDocuments.reference })
+      .select({
+        reference: issueDocuments.reference,
+        type: issueDocuments.type,
+        documentTypeId: issueDocuments.documentTypeId,
+      })
       .from(issueDocuments)
       .innerJoin(
         issues,
@@ -960,7 +1004,7 @@ function currentApprovalReference(
             : "Choose the current document revision on an active issue in this project.",
         ),
       );
-    return row.reference;
+    return row;
   });
 }
 
@@ -1027,13 +1071,22 @@ function requireDecisionAnswer(
         !(yield* canReadApprovalTarget(db, member, policy, decision.choices))
       )
         return yield* Effect.fail(problem(404, "Document not found."));
-      yield* currentApprovalReference(
+      const document = yield* currentApprovalReference(
         db,
         member,
         decision.projectId,
         approval.target,
         approval.field === "designApproval",
       );
+      const requiredUser = project.humanApprovalApprovers[approvalType(document)];
+      if (
+        requiredUser &&
+        (member.id !== requiredUser ||
+          !(yield* approvalCandidates(db, member, project.initiativeId, requiredUser)).length)
+      )
+        return yield* Effect.fail(
+          problem(403, "The project’s selected approver must resolve this decision."),
+        );
     }
   });
 }
@@ -1087,7 +1140,7 @@ export const createDecision = (member: Member, input: typeof NewDecision.Type) =
               ),
             );
           }
-          const documentReference = yield* currentApprovalReference(
+          const { reference: documentReference } = yield* currentApprovalReference(
             tx,
             member,
             project.id,
@@ -1298,7 +1351,9 @@ export function changeDecision(
               madeByAgentModel: null,
             }
           : {};
-        const changedFields = Object.keys(input).filter((key) => key !== "version");
+        const changedFields = Object.keys(input).filter(
+          (key) => key !== "version" && (key !== "answerNotes" || resolution.answerNotes),
+        );
         if (resolution.selectedOptionId) changedFields.push("madeBy");
         if (!changedFields.length)
           return yield* Effect.fail(problem(400, "Supply a decision field to change."));
@@ -1440,6 +1495,7 @@ function getRevision(member: Member, id: string, revisionId: string) {
     const row = rows[index];
     if (!row) return yield* decisionMissing(db, member, "Decision revision not found.");
     let snapshot = yield* Schema.decodeUnknownEffect(Detail)({
+      answerNotes: null,
       ...(withMadeBy(row.snapshot) as object),
       canAnswer: false,
     });
@@ -1474,6 +1530,7 @@ function getRevision(member: Member, id: string, revisionId: string) {
         ...snapshot,
         choices: canReadApproval ? snapshot.choices : null,
         selectedOptionId: canReadApproval ? snapshot.selectedOptionId : null,
+        answerNotes: canReadApproval ? snapshot.answerNotes : null,
         supersedes,
         supersededBy,
         supersedesId: supersedes?.id ?? null,

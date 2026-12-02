@@ -2,7 +2,11 @@ import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
-import { RequiredHumanApprovalTypes, validateHumanApprovalTypes } from "./document-approval-policy";
+import {
+  HumanApprovalApprovers,
+  RequiredHumanApprovalTypes,
+  validateHumanApprovalTypes,
+} from "./document-approval-policy";
 export { stateTypes } from "./schema";
 import { EstimateScale } from "./estimates";
 import { AgentRank, isAdministrator, memberKind, type Member } from "./identity";
@@ -77,6 +81,7 @@ export const ProjectAssignment = Schema.Struct({
   version: Version,
 });
 export const ProjectUpdate = Schema.Struct({
+  humanApprovalApprovers: Schema.optional(HumanApprovalApprovers),
   ...projectInput,
   key: Schema.optional(ProjectKey),
   version: Schema.optional(Version),
@@ -121,6 +126,7 @@ export const Project = Schema.Struct({
   cycleSettings: CycleSettings,
   requireFrontendDesignApproval: Schema.Boolean,
   requiredHumanApprovalTypes: RequiredHumanApprovalTypes,
+  humanApprovalApprovers: HumanApprovalApprovers,
 }).annotate({ identifier: "Project" });
 export const ProjectState = Schema.Struct({
   id: Uuid,
@@ -829,6 +835,13 @@ export const assignProject = (
           return yield* Effect.fail(problem(409, "Unarchive the project before editing."));
         if (project.version !== payload.version)
           return yield* Effect.fail(problem(409, "The project version is stale.", project.version));
+        if (
+          (payload.initiativeId?.toLowerCase() ?? null) !== project.initiativeId &&
+          Object.keys(project.humanApprovalApprovers).length
+        )
+          return yield* Effect.fail(
+            problem(409, "Clear named approvers before moving the project."),
+          );
         yield* validateProjectInitiative(tx, member, payload.initiativeId);
         const [saved] = yield* tx
           .update(projects)

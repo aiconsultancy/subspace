@@ -171,6 +171,7 @@ export function usersInInitiativeScope(
   people: readonly Member[],
   initiativeIds: ReadonlySet<string>,
   unplacedProject = false,
+  contributor = false,
 ) {
   return Effect.gen(function* () {
     if (!people.length) return new Set<string>();
@@ -199,7 +200,10 @@ export function usersInInitiativeScope(
         (byUser.get(person.id) ?? []).map(({ initiativeId, role }) => [initiativeId, role]),
       );
       const grants = initiativeAccess(rows, caller, direct, "scoped");
-      return [...initiativeIds].some((id) => grants.has(id));
+      return [...initiativeIds].some((id) => {
+        const grant = grants.get(id);
+        return grant && (!contributor || (!grant.archived && grant.role !== "viewer"));
+      });
     });
     return new Set(allowed.map(({ id }) => id));
   });

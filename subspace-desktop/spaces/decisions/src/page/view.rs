@@ -152,6 +152,7 @@ fn reading_with_options(
     );
     parts.push(heading(detail, tokens, cx));
     parts.extend(choices);
+    parts.extend(super::choices::recorded_notes(detail, tokens));
 
     let issues = crate::open_issue::prose_issues(cx);
     parts.extend(
