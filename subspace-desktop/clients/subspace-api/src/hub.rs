@@ -233,6 +233,7 @@ impl Hub {
         if changed {
             state.snapshot.list = None;
             state.snapshot.updated_at = None;
+            state.snapshot.hidden_subissues_count = None;
         }
         state.revision = state.revision.wrapping_add(1);
         state.snapshot.list_loading = true;

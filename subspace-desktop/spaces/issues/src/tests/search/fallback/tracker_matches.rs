@@ -67,13 +67,13 @@ fn show_tracked_matches(cx: &mut TestAppContext, initial_mode: SubIssues) {
         2
     };
     settle_board(&board, cx, |board| {
-        board.search_hidden_subissues() == Some(hidden)
+        board.hidden_subissue_recovery() == Some(hidden)
     });
     cx.update(|window, cx| {
         window.render_frame(cx);
-        assert!(window.find("issues-search-subissues").visible());
+        assert!(window.find("issues-show-matching-subissues").visible());
         assert!(window.find("issues-sub-issues").visible());
-        window.click("issues-search-subissues", cx);
+        window.click("issues-show-matching-subissues", cx);
     });
     settle_board(&board, cx, |board| board.issue("issue:5").is_some());
     board.read_with(cx, |board, _| {
@@ -94,5 +94,5 @@ fn an_exact_issue_id_does_not_offer_child_text_matches(cx: &mut TestAppContext) 
     settle_board(&board, cx, |board| {
         board.issue("issue:4").is_some() && board.listing.hidden_subissues_count == Some(2)
     });
-    assert!(board.read_with(cx, |board, _| board.search_hidden_subissues().is_none()));
+    assert!(board.read_with(cx, |board, _| board.hidden_subissue_recovery().is_none()));
 }

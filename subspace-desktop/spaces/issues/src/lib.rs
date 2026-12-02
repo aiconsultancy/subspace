@@ -501,16 +501,15 @@ impl ListDashboard for Issues {
     }
 
     fn empty_message(&self) -> (SharedString, SharedString) {
-        if let Some(count) = self.search_hidden_subissues() {
-            return (
-                view::hidden_match_text(count).into(),
-                self.filters
-                    .kind
-                    .as_deref()
-                    .filter(|kind| *kind == "tracker")
-                    .map_or("", |_| "Showing them will clear the Trackers filter.")
-                    .into(),
-            );
+        if let Some(count) = self.hidden_subissue_recovery() {
+            let hint = if self.query.is_empty() {
+                "This view is set to show only top-level issues."
+            } else if self.subissue_recovery_clears_trackers() {
+                "Showing them will clear the Trackers filter."
+            } else {
+                ""
+            };
+            return (view::hidden_match_text(count).into(), hint.into());
         }
         if self.search_recovery().is_some() {
             return (
@@ -528,7 +527,7 @@ impl ListDashboard for Issues {
         use gpui_kit::IntoElement as _;
         use subspace_framework::dashboard::action::{Intent, action_button};
 
-        if self.search_hidden_subissues().is_some() {
+        if self.hidden_subissue_recovery().is_some() {
             return Some(vec![
                 view::show_matching_subissues(self, cx).into_any_element(),
             ]);

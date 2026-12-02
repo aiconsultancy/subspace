@@ -178,22 +178,31 @@ impl Issues {
         }
     }
 
-    pub(crate) fn search_hidden_subissues(&self) -> Option<u32> {
+    pub(crate) fn hidden_subissue_recovery(&self) -> Option<u32> {
         let groups = &self.listing.content.as_ref()?.groups;
-        self.listing.hidden_subissues_count.filter(|count| {
-            *count > 0
-                && self.listing.status == Status::Idle
-                && !self.query.is_empty()
-                && !matches!(self.search_fallback, SearchFallback::Typing)
+        if self.listing.status != Status::Idle {
+            return None;
+        }
+        let can_reveal = if self.query.is_empty() {
+            self.sub_issues == SubIssues::Hidden && self.listing.issue_count() == Some(0)
+        } else {
+            !matches!(self.search_fallback, SearchFallback::Typing)
                 && exact_search_match(groups, &self.query).is_none()
-        })
+        };
+        self.listing
+            .hidden_subissues_count
+            .filter(|count| can_reveal && *count > 0)
     }
 
-    pub(crate) fn reveal_search_subissues(&mut self, cx: &mut Context<Self>) {
-        if self.search_hidden_subissues().is_none() {
+    pub(crate) fn subissue_recovery_clears_trackers(&self) -> bool {
+        !self.query.is_empty() && self.filters.kind.as_deref() == Some("tracker")
+    }
+
+    pub(crate) fn reveal_matching_subissues(&mut self, cx: &mut Context<Self>) {
+        if self.hidden_subissue_recovery().is_none() {
             return;
         }
-        if self.filters.kind.as_deref() == Some("tracker") {
+        if self.subissue_recovery_clears_trackers() {
             self.filters.kind = None;
         }
         self.set_sub_issues(SubIssues::Nested, cx);

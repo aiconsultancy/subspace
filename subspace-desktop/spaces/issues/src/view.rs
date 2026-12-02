@@ -74,7 +74,8 @@ fn hidden_match_notice(
     tokens: &Tokens,
     cx: &Context<Issues>,
 ) -> Option<impl IntoElement> {
-    let count = issues.search_hidden_subissues()?;
+    let count = issues.hidden_subissue_recovery()?;
+    // Empty lists use the list recovery, and search can also have visible matches.
     if issues.listing.issue_count() == Some(0) {
         return None;
     }
@@ -106,13 +107,21 @@ pub(crate) fn hidden_match_text(count: u32) -> String {
 }
 
 pub(crate) fn show_matching_subissues(issues: &Issues, cx: &Context<Issues>) -> impl IntoElement {
-    let label = if issues.filters.kind.as_deref() == Some("tracker") {
+    let label = if issues.subissue_recovery_clears_trackers() {
         "Show sub-issues and clear Trackers filter"
     } else {
         "Show sub-issues"
     };
-    action_button("issues-search-subissues", Intent::Neutral, None, label)
-        .on_click(cx.listener(|this, _, _, cx| this.reveal_search_subissues(cx)))
+    action_button(
+        "issues-show-matching-subissues",
+        Intent::Neutral,
+        None,
+        label,
+    )
+    .on_click(cx.listener(|this, _, window, cx| {
+        this.focus.focus(window, cx);
+        this.reveal_matching_subissues(cx);
+    }))
 }
 
 /// Subspace API's empty wording for the current filters, search or tab.

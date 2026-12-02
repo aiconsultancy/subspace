@@ -230,10 +230,12 @@ impl Issues {
 
     /// Redraws the list lines from the listing, keeping folds and selection.
     pub(crate) fn sync_lines(&mut self, cx: &mut Context<Self>) {
+        // Known empty status groups give way to the list's recovery state.
         let groups = self
             .listing
             .content
             .as_ref()
+            .filter(|_| !self.query.is_empty() || self.hidden_subissue_recovery().is_none())
             .map(|content| content.groups.as_slice())
             .unwrap_or_default();
         self.index = lines::row_index(groups);
