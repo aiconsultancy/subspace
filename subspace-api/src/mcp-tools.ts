@@ -15,6 +15,8 @@ import {
 import { Effect, Schema } from "effect";
 import { changeComment, getComment, locateComment } from "./comment-mutations";
 import { AuditQuery, listAudit } from "./audit";
+import { SetInitiativeMember } from "./initiative-contract";
+import { changeInitiativeMember, listInitiativeMembers } from "./initiative-members";
 import {
   viewImage,
   shareAttachment,
@@ -684,6 +686,30 @@ export const mcpTools = {
     true,
     Schema.Struct({}),
     (member) => Effect.map(memberInitiatives(member), ({ items }) => ({ items, nextCursor: null })),
+  ),
+  subspace_list_initiative_members: tool(
+    "List direct memberships of an initiative. Requires a human organisation administrator.",
+    true,
+    Schema.Struct({ initiativeId: Uuid, ...PageQuery }),
+    (member, { initiativeId, ...query }) => listInitiativeMembers(member, initiativeId, query),
+  ),
+  subspace_set_initiative_member: tool(
+    "Add or change an initiative membership at its current version. Requires a human organisation administrator.",
+    false,
+    Schema.Struct({ initiativeId: Uuid, userId: Uuid, ...SetInitiativeMember.fields }),
+    (member, { initiativeId, userId, version, role }) =>
+      changeInitiativeMember(member, initiativeId, userId, version, role),
+  ),
+  subspace_remove_initiative_member: tool(
+    "Remove a direct initiative membership at its current version. Requires a human organisation administrator.",
+    false,
+    Schema.Struct({
+      initiativeId: Uuid,
+      userId: Uuid,
+      version: SetInitiativeMember.fields.version,
+    }),
+    (member, { initiativeId, userId, version }) =>
+      changeInitiativeMember(member, initiativeId, userId, version, null),
   ),
   subspace_list_users: tool("List active people and agents.", true, Pagination, listUsers),
   subspace_list_projects: tool(

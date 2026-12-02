@@ -18,10 +18,11 @@ import { allocateUsername, lockUsernames, type NameSource } from "./usernames";
 export const AgentRank = Schema.Literals(["rearAdmiral", "captain", "crew"]);
 export const memberKind = (member: { agentRank: string | null }) =>
   member.agentRank ? ("agent" as const) : ("human" as const);
-export type Member = typeof users.$inferSelect & {
-  source?: "rest" | "mcp";
-  relayedCrew?: { name: string; model: string } | null;
-};
+export type Member = typeof users.$inferSelect &
+  Partial<RequestRoleSource> & {
+    source?: "rest" | "mcp";
+    relayedCrew?: { name: string; model: string } | null;
+  };
 /**
  * The key credential an agent or device token was signed with, when the caller signed in that way.
  */
@@ -353,6 +354,8 @@ export const localMember = (
   });
 
 export const publicProfile = (member: Member) => ({
+  role: isAdministrator(member) ? ("admin" as const) : ("member" as const),
+  roleSource: member.roleSource ?? "provisioned",
   userId: member.id,
   kind: memberKind(member),
   displayName: member.displayName,

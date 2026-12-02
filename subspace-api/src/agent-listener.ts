@@ -26,7 +26,14 @@ const agentReference = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
  */
 export const adminOnlyEndpoints = {
   fleets: ["registerFleet", "editFleet"],
-  initiatives: ["createInitiative", "configureChannels", "assignFleet"],
+  initiatives: [
+    "createInitiative",
+    "configureChannels",
+    "assignFleet",
+    "listInitiativeMembers",
+    "setInitiativeMember",
+    "removeInitiativeMember",
+  ],
   agents: ["registerAgent", "editAgent", "deactivateAgent", "reactivateAgent"],
   github: ["githubStatus"],
 } as const;
@@ -38,6 +45,9 @@ export const agentListenerOmits = ["githubWebhook"] as const;
 export const adminOnlyTools: ReadonlySet<string> = new Set([
   "subspace_create_fleet",
   "subspace_update_fleet",
+  "subspace_list_initiative_members",
+  "subspace_set_initiative_member",
+  "subspace_remove_initiative_member",
 ]);
 
 export type AgentListener = NonNullable<Config["agent"]>;

@@ -1,6 +1,8 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database } from "./db";
+import { recordAudit } from "./audit";
+import { recordInitiativeMembership, requireInitiativeAdmin } from "./initiative-members";
 import { requireReparentOwnership } from "./fleet-ownership";
 import { loadFleetDtos } from "./fleets";
 import { type Member } from "./identity";
@@ -11,6 +13,7 @@ import {
   type UpdateInitiative,
 } from "./initiative-contract";
 import { byKey, page } from "./paging";
+import { lockInitiativeWrites } from "./organisation-lock";
 import { projectDto } from "./projects";
 import { problem } from "./problems";
 import {
@@ -18,7 +21,6 @@ import {
   initiativeMemberships,
   initiativeStakeholders,
   initiatives,
-  organisations,
   projects,
   users,
 } from "./schema";
@@ -348,14 +350,6 @@ function activeUsers(db: Db, organisationId: string, ids: readonly string[]) {
     .pipe(Effect.map((found) => found.length === ids.length));
 }
 
-export function lockInitiativeWrites(db: Db, organisationId: string) {
-  return db
-    .select({ id: organisations.id })
-    .from(organisations)
-    .where(eq(organisations.id, organisationId))
-    .for("update");
-}
-
 function allowedParent(rows: ReadonlyMap<string, Joined>, parentId: string | null, id?: string) {
   if (!parentId) return true;
   const parent = rows.get(parentId)?.initiative;
@@ -381,14 +375,18 @@ export const createInitiative = (member: Member, payload: typeof CreateInitiativ
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockInitiativeWrites(tx, member.organisationId);
+        yield* requireInitiativeAdmin(tx, member);
         const { channelConfiguration, ...fields } = payload;
+        fields.ownerId = fields.ownerId.toLowerCase();
         const rows = yield* loadRows(tx, member.organisationId);
         if (!allowedParent(rows, fields.parentId ?? null)) {
           return yield* Effect.fail(
             problem(400, "Select an available parent within the five-level hierarchy."),
           );
         }
-        const ids = [...new Set(channelConfiguration?.memberUserIds ?? [])];
+        const ids = [
+          ...new Set(channelConfiguration?.memberUserIds?.map((id) => id.toLowerCase())),
+        ];
         if (
           !(yield* activeUsers(tx, member.organisationId, [...new Set([fields.ownerId, ...ids])]))
         ) {
@@ -412,6 +410,16 @@ export const createInitiative = (member: Member, payload: typeof CreateInitiativ
               initiativeId: row.id,
               userId,
             })),
+          );
+        for (const userId of ids)
+          yield* recordInitiativeMembership(
+            tx,
+            member,
+            row.id,
+            userId,
+            null,
+            "contributor",
+            row.version,
           );
         return yield* readInitiative(tx, member, row.id);
       }),
@@ -443,6 +451,8 @@ export const updateInitiative = (
           );
         }
         const { version, ...changes } = payload;
+        if ("ownerId" in changes && changes.ownerId)
+          changes.ownerId = changes.ownerId.toLowerCase();
         if (row.version !== version)
           return yield* Effect.fail(problem(409, "The initiative version is stale.", row.version));
         if (!Object.keys(changes).length)
@@ -481,6 +491,14 @@ export const updateInitiative = (
             updatedAt: sql`now()`,
           })
           .where(whereInitiative(member, id));
+        if ("ownerId" in changes && changes.ownerId && changes.ownerId !== row.ownerId)
+          yield* recordAudit(tx, member, {
+            action: "initiative.ownerChanged",
+            entityType: "initiative",
+            entityId: id,
+            summary: "Initiative owner changed.",
+            changes: { from: row.ownerId, to: changes.ownerId, version: row.version + 1 },
+          });
         return yield* readInitiative(tx, member, id);
       }),
     );
@@ -538,8 +556,8 @@ export const updateChannels = (member: Member, id: string, payload: typeof Chann
     ) {
       return yield* Effect.fail(problem(400, "Supply channel text or a membership change."));
     }
-    const add = new Set(addMemberUserIds);
-    const remove = new Set(removeMemberUserIds);
+    const add = new Set(addMemberUserIds?.map((id) => id.toLowerCase()));
+    const remove = new Set(removeMemberUserIds?.map((id) => id.toLowerCase()));
     if ([...add].some((userId) => remove.has(userId))) {
       return yield* Effect.fail(
         problem(400, "A user cannot be added and removed in the same request."),
@@ -549,6 +567,7 @@ export const updateChannels = (member: Member, id: string, payload: typeof Chann
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockInitiativeWrites(tx, member.organisationId);
+        yield* requireInitiativeAdmin(tx, member);
         const rows = yield* loadRows(tx, member.organisationId);
         const row = rows.get(id)?.initiative;
         if (!row) return yield* Effect.fail(problem(404, "Initiative not found."));
@@ -564,10 +583,10 @@ export const updateChannels = (member: Member, id: string, payload: typeof Chann
           eq(initiativeMemberships.initiativeId, id),
         );
         const existing = yield* tx
-          .select({ userId: initiativeMemberships.userId })
+          .select({ userId: initiativeMemberships.userId, role: initiativeMemberships.role })
           .from(initiativeMemberships)
           .where(scope);
-        const before = new Set(existing.map(({ userId }) => userId));
+        const before = new Map(existing.map(({ userId, role }) => [userId, role]));
         const additions = [...add].filter((userId) => !before.has(userId));
         const removals = [...remove].filter((userId) => before.has(userId));
         if (!(yield* activeUsers(tx, member.organisationId, additions))) {
@@ -599,12 +618,26 @@ export const updateChannels = (member: Member, id: string, payload: typeof Chann
               updatedAt: sql`now()`,
             })
             .where(whereInitiative(member, id));
+        const nextVersion = version + Number(changed);
+        for (const userId of additions)
+          yield* recordInitiativeMembership(
+            tx,
+            member,
+            id,
+            userId,
+            null,
+            "contributor",
+            nextVersion,
+          );
+        for (const [userId, role] of before)
+          if (remove.has(userId))
+            yield* recordInitiativeMembership(tx, member, id, userId, role, null, nextVersion);
         return {
           id,
           channels: nextChannels,
-          version: version + Number(changed),
+          version: nextVersion,
           memberUserIds: [
-            ...[...before].filter((userId) => !remove.has(userId)),
+            ...[...before.keys()].filter((userId) => !remove.has(userId)),
             ...additions,
           ].sort(),
         };

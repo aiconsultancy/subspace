@@ -474,15 +474,35 @@ export const initiatives = pgTable(
   ],
 );
 
+export const memberActivity = pgTable(
+  "member_activity",
+  {
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    lastActiveAt: timestamp("last_active_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organisationId, table.userId] }),
+    foreignKey({
+      columns: [table.organisationId, table.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const initiativeMemberships = pgTable(
   "initiative_memberships",
   {
     organisationId: organisationId(),
     initiativeId: uuid("initiative_id").notNull(),
     userId: uuid("user_id").notNull(),
+    role: text({ enum: ["viewer", "contributor"] })
+      .notNull()
+      .default("contributor"),
   },
   (table) => [
     primaryKey({ columns: [table.organisationId, table.initiativeId, table.userId] }),
+    check("initiative_memberships_role", sql`${table.role} in ('viewer', 'contributor')`),
     foreignKey({
       columns: [table.organisationId, table.initiativeId],
       foreignColumns: [initiatives.organisationId, initiatives.id],

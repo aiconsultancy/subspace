@@ -1,9 +1,9 @@
-import { and, eq, gte, inArray, isNotNull, lte } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, lte, notInArray } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { RelayedCrew } from "./crew";
 import { Database } from "./db";
-import { AgentRank, CurrentMember, memberKind, type Member } from "./identity";
+import { AgentRank, CurrentMember, isAdministrator, memberKind, type Member } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
@@ -81,6 +81,14 @@ export function listAudit(member: Member, input: typeof AuditQuery.Type) {
         and(
           eq(auditLogs.organisationId, member.organisationId),
           member.agentRank ? isNotNull(auditLogs.projectId) : undefined,
+          isAdministrator(member)
+            ? undefined
+            : notInArray(auditLogs.action, [
+                "initiative.memberAdded",
+                "initiative.memberRoleChanged",
+                "initiative.memberRemoved",
+                "initiative.ownerChanged",
+              ]),
           projectId ? eq(auditLogs.projectId, projectId) : undefined,
           entityType ? eq(auditLogs.entityType, entityType) : undefined,
           entityId ? eq(auditLogs.entityId, entityId) : undefined,
