@@ -108,6 +108,7 @@ const Decision = Schema.Struct({
   identifier: DecisionIdentifier,
   title: Line(200),
   status: Status,
+  requiredApprover: Schema.optional(Schema.NullOr(DecisionMember)),
   hasChoices: Schema.optional(Schema.Boolean),
   canAnswer: Schema.Boolean,
   decidedOn: DateOnly,
@@ -379,6 +380,7 @@ export function decisionDto(
   related: Map<string, typeof DecisionSummary.Type>,
   canAnswer: boolean,
   exposeApproval = true,
+  requiredApprover: typeof DecisionMember.Type | null = null,
 ) {
   const { decision: record, project, actor } = row;
   const provenance: typeof Provenance.Type = {
@@ -398,6 +400,7 @@ export function decisionDto(
     decidedOn: record.decidedOn,
     status: record.status,
     hasChoices: record.choices !== null,
+    requiredApprover,
     canAnswer,
     projectId: project.id,
     projectKey: project.key,
@@ -436,6 +439,33 @@ export function decisionDto(
   };
 }
 
+function requiredApproverFor(db: Db, member: Member, row: Joined, exposed: boolean) {
+  return Effect.gen(function* () {
+    const target = approvalTarget(row.decision.choices)?.target;
+    const named = row.project.humanApprovalApprovers;
+    if (!exposed || !target || row.decision.status !== "proposed" || !Object.keys(named).length)
+      return null;
+    const [document] = yield* db
+      .select({ type: issueDocuments.type, documentTypeId: issueDocuments.documentTypeId })
+      .from(issueDocuments)
+      .where(
+        and(
+          eq(issueDocuments.organisationId, member.organisationId),
+          eq(issueDocuments.id, target.documentId),
+          eq(issueDocuments.issueId, target.issueId),
+        ),
+      );
+    if (!document) return null;
+    const userId = named[approvalType(document)];
+    if (!userId) return null;
+    const [user] = yield* db
+      .select()
+      .from(users)
+      .where(and(eq(users.organisationId, member.organisationId), eq(users.id, userId)));
+    return user ? decisionMember(user) : null;
+  });
+}
+
 export function getDecision(db: Db, member: Member, reference: string) {
   return Effect.gen(function* () {
     const policy = yield* scopedInitiativePolicy(db, member);
@@ -444,12 +474,14 @@ export function getDecision(db: Db, member: Member, reference: string) {
     const { id } = row.decision;
     const links = yield* linkedIssues(db, member, [id], policy);
     const actionPolicy = yield* decisionActionPolicy(db, member, policy);
+    const exposeApproval = yield* canReadApprovalTarget(db, member, policy, row.decision.choices);
     return decisionDto(
       row,
       links.get(id) ?? [],
       yield* relatedSummaries(db, member, [row], policy),
       yield* canAnswerDecision(db, member, actionPolicy, row),
-      yield* canReadApprovalTarget(db, member, policy, row.decision.choices),
+      exposeApproval,
+      yield* requiredApproverFor(db, member, row, exposeApproval),
     );
   });
 }
@@ -575,6 +607,7 @@ export const listDecisions = (member: Member, query: typeof Query.Type) =>
                   related,
                   canAnswer,
                   exposeApproval,
+                  yield* requiredApproverFor(tx, member, row, exposeApproval),
                 );
               }),
             ),

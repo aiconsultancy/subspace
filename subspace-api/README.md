@@ -88,6 +88,11 @@ to approving and requesting changes in Decisions. A named design approver answer
 all typed design approvals in the project. Previously recorded decisions
 retain their outcomes.
 
+Pending document approvals expose `requiredApprover` when the current rule
+names a reviewer and the caller can read the approval's source. Route the
+exact revision to the returned person's Subspace user ID. Read the
+initiative's members and stakeholders to identify eligible reviewers.
+
 An agent publishing an in-scope document revision automatically opens a
 linked Decision. A human accepts the exact revision with `approve-design`
 or `approve-document`, or chooses `request-changes` with revision notes.

@@ -932,6 +932,8 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
     );
     const decisionPath = `/decisions/${approvals.items[0]!.decisionReference}`;
     const decision = await call<Versioned>(200, decisionPath);
+    expect(decision).toMatchObject({ requiredApprover: { userId: memberId }, canAnswer: false });
+    expect(await call(200, decisionPath, "member")).toMatchObject({ canAnswer: true });
     const answer = {
       version: decision.version,
       status: "accepted",
