@@ -1439,6 +1439,26 @@
                               }
                             ]
                           },
+                          "selectedOptionId": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "answerNotes": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "revisionNotes": {
                             "anyOf": [
                               {
@@ -26232,6 +26252,20 @@
                                       "type": "null"
                                     }
                                   ]
+                                },
+                                "notes": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "optional",
+                                        "required"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
                                 }
                               },
                               "required": [
@@ -27097,6 +27131,20 @@
                                       "type": "null"
                                     }
                                   ]
+                                },
+                                "notes": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "optional",
+                                        "required"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
                                 }
                               },
                               "required": [
@@ -27492,6 +27540,17 @@
                     ]
                   },
                   "revisionNotes": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 2000
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "answerNotes": {
                     "anyOf": [
                       {
                         "type": "string",
@@ -35560,6 +35619,20 @@
                                     "type": "null"
                                   }
                                 ]
+                              },
+                              "notes": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "optional",
+                                      "required"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
                               }
                             },
                             "required": [
@@ -35899,6 +35972,20 @@
                                     "type": "string",
                                     "maxLength": 400,
                                     "minLength": 1
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "notes": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "optional",
+                                      "required"
+                                    ]
                                   },
                                   {
                                     "type": "null"
@@ -46346,6 +46433,20 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "notes": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "optional",
+                                "required"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -46683,6 +46784,16 @@
           },
           "canAnswer": {
             "type": "boolean"
+          },
+          "answerNotes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "decidedOn": {
             "type": "string",
@@ -47081,6 +47192,7 @@
           "title",
           "status",
           "canAnswer",
+          "answerNotes",
           "decidedOn",
           "projectId",
           "projectKey",
@@ -47335,6 +47447,16 @@
           },
           "canAnswer": {
             "type": "boolean"
+          },
+          "answerNotes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "decidedOn": {
             "type": "string",
@@ -47723,6 +47845,7 @@
           "title",
           "status",
           "canAnswer",
+          "answerNotes",
           "decidedOn",
           "projectId",
           "projectKey",

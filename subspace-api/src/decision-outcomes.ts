@@ -24,6 +24,8 @@ export const DecisionOutcome = Schema.Struct({
   createdAt: Timestamp,
   designDocument: Schema.optional(Schema.String),
   designRevision: Schema.optional(Schema.Int),
+  selectedOptionId: Schema.optional(Schema.String),
+  answerNotes: Schema.optional(Schema.String),
   revisionNotes: Schema.optional(Schema.String),
 });
 
@@ -61,6 +63,8 @@ export function listDecisionOutcomes(
               id: decisionOutcomes.decisionId,
               identifier: decisions.identifier,
               choices: decisions.choices,
+              selectedOptionId: decisions.selectedOptionId,
+              answerNotes: decisions.answerNotes,
               recordedByUserId: decisionOutcomes.recordedById,
               status: decisionOutcomes.status,
               createdAt: decisionOutcomes.createdAt,
@@ -104,15 +108,22 @@ export function listDecisionOutcomes(
           return {
             items: yield* Effect.forEach(selected, (row) =>
               Effect.gen(function* () {
-                const design = (yield* canReadApprovalTarget(tx, member, policy, row.choices))
-                  ? row.choices?.designApproval
-                  : undefined;
+                const exposeApproval = yield* canReadApprovalTarget(
+                  tx,
+                  member,
+                  policy,
+                  row.choices,
+                );
+                const design = exposeApproval ? row.choices?.designApproval : undefined;
                 return {
                   id: row.id,
                   identifier: row.identifier,
                   recordedByUserId: row.recordedByUserId,
                   status: row.status,
                   createdAt: dateTime(row.createdAt),
+                  ...(exposeApproval &&
+                    row.selectedOptionId && { selectedOptionId: row.selectedOptionId }),
+                  ...(exposeApproval && row.answerNotes && { answerNotes: row.answerNotes }),
                   ...(design && {
                     designDocument: design.documentReference,
                     designRevision: design.documentRevision,

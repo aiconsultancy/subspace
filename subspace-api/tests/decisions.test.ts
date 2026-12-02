@@ -75,6 +75,7 @@ function row(id: string, actor: Member, status: Row["decision"]["status"] = "pro
       alternatives: "",
       choices: null,
       selectedOptionId: null,
+      answerNotes: null,
       chatExpiresAt: null,
       chatAnswerSource: null,
       tags: ["design"],

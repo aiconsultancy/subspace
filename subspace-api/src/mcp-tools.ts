@@ -633,7 +633,7 @@ export const mcpTools = {
   subspace_set_decision_status: tool(
     "Accept or reject a proposed decision.",
     false,
-    Schema.Struct({ ...decision, ...StatusChange.fields }),
+    StatusChange.mapFields(({ answerNotes: _, ...fields }) => ({ ...decision, ...fields })),
     (member, { decisionId, ...input }) => changeDecision(member, decisionId, input),
   ),
   subspace_list_decision_revisions: tool(

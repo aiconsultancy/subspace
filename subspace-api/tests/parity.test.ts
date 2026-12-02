@@ -974,6 +974,94 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
     ).toMatchObject({ humanApprovalApprovers: {} });
   });
 
+  test("a structured answer keeps notes on the decision and history", async () => {
+    const choices = {
+      options: [
+        { id: "sign", label: "Sign off" },
+        { id: "changes", label: "Sign off with changes", notes: "required" },
+        { id: "later", label: "Not yet", notes: "optional" },
+      ],
+      recommendedOptionId: "sign",
+    };
+    const proposal = () =>
+      call<Versioned>(201, "/decisions", "captain", "POST", {
+        projectId,
+        title: "Answer notes fixture",
+        decision: "Choose an option",
+        decidedOn: "2026-12-01",
+        choices,
+        chatAnswerWindowMinutes: 10,
+      });
+    const first = await proposal();
+    const path = `/decisions/${first.id}`;
+    const base = { version: first.version, status: "accepted" };
+    const answer = (status: number, fields: object) =>
+      call(status, `${path}/status`, "admin", "PUT", { ...base, ...fields });
+    await answer(400, { selectedOptionId: "sign", answerNotes: "No notes here." });
+    await answer(400, { selectedOptionId: "changes", answerNotes: "  " });
+    await answer(400, { selectedOptionId: "changes", answerNotes: "x".repeat(2001) });
+    const chat = { kind: "ircMessage", reference: "fixture-msg" };
+    await answer(409, { selectedOptionId: "changes", chatAnswerSource: chat });
+    await answer(400, {
+      selectedOptionId: "later",
+      answerNotes: "No notes in chat.",
+      chatAnswerSource: chat,
+    });
+    expect(await call(200, path)).toMatchObject({ status: "proposed", answerNotes: null });
+    const message = "Keep **literal** text.\nDescribe recovery.";
+    expect(
+      await answer(200, { selectedOptionId: "changes", answerNotes: `  ${message}  ` }),
+    ).toMatchObject({ selectedOptionId: "changes", answerNotes: message });
+    const revisions = await call<Page<{ id: string; changedFields: string[] }>>(
+      200,
+      `${path}/revisions`,
+    );
+    const changed = revisions.items.find(({ changedFields }) =>
+      changedFields.includes("answerNotes"),
+    )!;
+    expect(await call(200, `${path}/revisions/${changed.id}`)).toMatchObject({
+      snapshot: { answerNotes: message },
+    });
+    expect(await call(200, `/decisions?project=${projectId}`)).toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({ id: first.id, answerNotes: message }),
+      ]),
+    });
+    const second = await proposal();
+    expect(
+      await call(200, `/decisions/${second.id}/status`, "member", "PUT", {
+        version: second.version,
+        status: "accepted",
+        selectedOptionId: "later",
+        chatAnswerSource: chat,
+      }),
+    ).toMatchObject({ answerNotes: null });
+    const stale = await proposal();
+    const stalePath = `/decisions/${stale.id}`;
+    const notesLimit = "🍦".repeat(1000);
+    await call(409, `${stalePath}/status`, "admin", "PUT", {
+      version: stale.version + 1,
+      status: "accepted",
+      selectedOptionId: "changes",
+      answerNotes: notesLimit,
+    });
+    expect(await call(200, stalePath)).toMatchObject({ status: "proposed", answerNotes: null });
+    await call(400, `${stalePath}/status`, "admin", "PUT", {
+      version: stale.version,
+      status: "accepted",
+      selectedOptionId: "changes",
+      answerNotes: notesLimit + "a",
+    });
+    expect(
+      await call(200, `${stalePath}/status`, "admin", "PUT", {
+        version: stale.version,
+        status: "accepted",
+        selectedOptionId: "changes",
+        answerNotes: notesLimit,
+      }),
+    ).toMatchObject({ answerNotes: notesLimit });
+  });
+
   test("agents automatically queue human approvals for every required document type", async () => {
     const type = await call<Versioned>(201, "/project-document-types", "admin", "POST", {
       name: "Runbook approval fixture",
