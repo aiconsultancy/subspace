@@ -1,3 +1,5 @@
+import { ApprovalCandidates, approvalCandidates } from "./approval-approvers";
+import { Database } from "./db";
 import { Version } from "./initiative-contract";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
@@ -54,6 +56,7 @@ import {
   Project,
   ProjectInput,
   ProjectQuery,
+  readProject,
   projectStates,
   ProjectState,
   UserChoice,
@@ -78,6 +81,11 @@ export const projectGroup = HttpApiGroup.make("projects")
     HttpApiEndpoint.get("project", "/projects/:reference", {
       params,
       success: Project,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.get("approvalCandidates", "/projects/:reference/human-approval-candidates", {
+      params,
+      success: ApprovalCandidates,
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("createProject", "/projects", {
@@ -277,6 +285,16 @@ export const projectsHandlers = (
     )
     .handle("project", ({ params }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => getProject(member, params.reference))),
+    )
+    .handle("approvalCandidates", ({ params }) =>
+      handleDb(
+        Effect.gen(function* () {
+          const member = yield* CurrentMember;
+          const db = yield* Database;
+          const { project } = yield* readProject(db, member, params.reference);
+          return { items: yield* approvalCandidates(db, member, project.initiativeId) };
+        }),
+      ),
     )
     .handle("createProject", ({ payload }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => createProject(member, payload))),

@@ -70,6 +70,23 @@ type IDs. A custom type is assigned to an issue document on creation with
 rename or retirement. A project can also save its model `reviewRequirements`
 in the same write as its details. Use the current project version on updates.
 
+Project updates can include `humanApprovalApprovers`, a map from enabled
+approval type keys to Subspace user UUIDs, for example
+`{"design":"<user UUID>"}`. An absent key means any eligible human can
+respond. Supplying the map replaces it, so `{}` selects any eligible human
+for every rule. Omitting the map preserves selections for rules that stay
+enabled. Disabling a rule clears its selection. The project needs its current
+version, and moving it to another initiative requires clearing or replacing
+its named selections.
+
+`GET /api/v1/projects/{reference}/human-approval-candidates` lists the
+initiative's human members, owner and stakeholders linked to active Subspace
+accounts. An initiative owner or administrator can set or clear a stakeholder's
+`userId` through the stakeholder API. This link does not grant initiative
+access. A named approver must still be eligible when they respond. This applies
+to approving and requesting changes, including verified Slack responses.
+Previously recorded decisions retain their outcomes.
+
 An agent publishing an in-scope document revision automatically opens a
 linked Decision. A human accepts the exact revision with `approve-design`
 or `approve-document`, or chooses `request-changes` with revision notes.

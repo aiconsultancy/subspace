@@ -600,6 +600,10 @@ export const projects = pgTable(
       .$type<string[]>()
       .default([])
       .notNull(),
+    humanApprovalApprovers: jsonb("human_approval_approvers")
+      .$type<Record<string, string>>()
+      .default({})
+      .notNull(),
     cycleSettings: jsonb("cycle_settings")
       .$type<CycleSchedule>()
       .default(defaultCycleSchedule)
@@ -1618,6 +1622,7 @@ export const initiativeStakeholders = pgTable(
     role: text().notNull(),
     slackHandle: text("slack_handle"),
     teamsHandle: text("teams_handle"),
+    userId: uuid("user_id"),
   },
   (t) => [
     index().on(t.organisationId, t.initiativeId),
@@ -1625,6 +1630,10 @@ export const initiativeStakeholders = pgTable(
       columns: [t.organisationId, t.initiativeId],
       foreignColumns: [initiatives.organisationId, initiatives.id],
     }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
     check("stakeholder_contact", sql`${t.slackHandle} is not null or ${t.teamsHandle} is not null`),
   ],
 );

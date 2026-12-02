@@ -44,6 +44,7 @@ export const stakeholderDto = (row: typeof initiativeStakeholders.$inferSelect) 
   role: row.role,
   slackHandle: row.slackHandle,
   teamsHandle: row.teamsHandle,
+  userId: row.userId,
 });
 
 function loadRows(db: Db, organisationId: string) {

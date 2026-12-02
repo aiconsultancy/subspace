@@ -2,6 +2,8 @@ import { and, desc, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
+import { approvalCandidates } from "./approval-approvers";
+import { approvalType } from "./document-approval-policy";
 import { recordAudit } from "./audit";
 import { Database } from "./db";
 import {
@@ -930,7 +932,11 @@ function currentApprovalReference(
 ) {
   return Effect.gen(function* () {
     const [row] = yield* db
-      .select({ reference: issueDocuments.reference })
+      .select({
+        reference: issueDocuments.reference,
+        type: issueDocuments.type,
+        documentTypeId: issueDocuments.documentTypeId,
+      })
       .from(issueDocuments)
       .innerJoin(
         issues,
@@ -960,7 +966,7 @@ function currentApprovalReference(
             : "Choose the current document revision on an active issue in this project.",
         ),
       );
-    return row.reference;
+    return row;
   });
 }
 
@@ -1027,13 +1033,22 @@ function requireDecisionAnswer(
         !(yield* canReadApprovalTarget(db, member, policy, decision.choices))
       )
         return yield* Effect.fail(problem(404, "Document not found."));
-      yield* currentApprovalReference(
+      const document = yield* currentApprovalReference(
         db,
         member,
         decision.projectId,
         approval.target,
         approval.field === "designApproval",
       );
+      const requiredUser = project.humanApprovalApprovers[approvalType(document)];
+      if (
+        requiredUser &&
+        (member.id !== requiredUser ||
+          !(yield* approvalCandidates(db, member, project.initiativeId, requiredUser)).length)
+      )
+        return yield* Effect.fail(
+          problem(403, "The project’s selected approver must resolve this decision."),
+        );
     }
   });
 }
@@ -1087,7 +1102,7 @@ export const createDecision = (member: Member, input: typeof NewDecision.Type) =
               ),
             );
           }
-          const documentReference = yield* currentApprovalReference(
+          const { reference: documentReference } = yield* currentApprovalReference(
             tx,
             member,
             project.id,

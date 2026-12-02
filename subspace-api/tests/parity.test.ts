@@ -866,6 +866,93 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
     expect(await start(200)).toMatchObject({ state: { id: started } });
   });
 
+  test("a named approver must be a human on the initiative and exclusively resolves the rule", async () => {
+    const memberId = members.get("member")!;
+    const initiative = await call<Versioned>(201, "/initiatives", "admin", "POST", {
+      name: "Named approver fixture",
+      ownerId: members.get("admin"),
+    });
+    const project = await call<Versioned>(201, "/projects", "admin", "POST", {
+      key: "NAP",
+      name: "Named approvals",
+      initiativeId: initiative.id,
+    });
+    const projectPath = `/projects/${project.id}`;
+    const stakeholderPath = `/initiatives/${initiative.id}/stakeholders`;
+    const contact = {
+      name: "Fixture approver",
+      role: "Reviewer",
+      teamsHandle: "fixture@example.test",
+    };
+    await call(400, stakeholderPath, "admin", "POST", { ...contact, userId: members.get("other") });
+    const stakeholder = await call<{ id: string }>(201, stakeholderPath, "admin", "POST", {
+      ...contact,
+      userId: memberId,
+    });
+    expect(await call(200, `${projectPath}/human-approval-candidates`)).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ userId: memberId })]),
+    });
+    await call(404, `${projectPath}/human-approval-candidates`, "other");
+    const fields = {
+      name: "Named approvals",
+      version: project.version,
+      requiredHumanApprovalTypes: ["spec"],
+    };
+    await call(400, projectPath, "admin", "PUT", {
+      ...fields,
+      humanApprovalApprovers: { spec: members.get("other") },
+    });
+    await call(400, projectPath, "admin", "PUT", {
+      ...fields,
+      humanApprovalApprovers: { design: memberId },
+    });
+    const policy = await call<Versioned>(200, projectPath, "admin", "PUT", {
+      ...fields,
+      humanApprovalApprovers: { spec: memberId },
+    });
+    expect(await call(200, projectPath)).toMatchObject({
+      humanApprovalApprovers: { spec: memberId },
+    });
+    const issue = await createIssue("Named approval fixture", "admin", { projectId: project.id });
+    await call(201, `/issues/${issue.id}/documents`, "captain", "POST", {
+      title: "Specification",
+      type: "spec",
+      content: "Published by the agent",
+    });
+    const approvals = await call<{ items: { decisionReference: string }[] }>(
+      200,
+      `/issues/${issue.id}/human-approval-status`,
+    );
+    const decisionPath = `/decisions/${approvals.items[0]!.decisionReference}`;
+    const decision = await call<Versioned>(200, decisionPath);
+    const answer = {
+      version: decision.version,
+      status: "accepted",
+      selectedOptionId: "approve-document",
+    };
+    await call(403, `${decisionPath}/status`, "admin", "PUT", answer);
+    await call(403, `${decisionPath}/status`, "admin", "PUT", {
+      version: decision.version,
+      status: "rejected",
+      selectedOptionId: "request-changes",
+      revisionNotes: "Try a different design.",
+    });
+    await call(200, `${stakeholderPath}/${stakeholder.id}`, "admin", "PATCH", { userId: null });
+    await call(403, `${decisionPath}/status`, "member", "PUT", answer);
+    await call(200, `${stakeholderPath}/${stakeholder.id}`, "admin", "PATCH", { userId: memberId });
+    await call(200, `${decisionPath}/status`, "member", "PUT", answer);
+    expect(await call(200, `/issues/${issue.id}/human-approval-status`)).toMatchObject({
+      allMet: true,
+    });
+    expect(
+      await call(200, projectPath, "admin", "PUT", {
+        name: "Named approvals",
+        version: policy.version,
+        humanApprovalApprovers: {},
+      }),
+    ).toMatchObject({ humanApprovalApprovers: {} });
+  });
+
   test("agents automatically queue human approvals for every required document type", async () => {
     const type = await call<Versioned>(201, "/project-document-types", "admin", "POST", {
       name: "Runbook approval fixture",
