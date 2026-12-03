@@ -81,13 +81,13 @@ fn controls<O: Owner>(input: &Entity<ChatInput>, tray: &Tray, cx: &mut Context<O
         .into_any_element()
 }
 
-/// The tray's status, with **Dismiss** once the line is queued.
+/// The tray's status, with **Dismiss** once IRC has written the message.
 fn status_line<O: Owner>(
     tray: &Tray,
     tokens: &Tokens,
     cx: &mut Context<O>,
 ) -> Option<gpui_kit::Div> {
-    let dismiss = matches!(tray.phase, Phase::Queued { .. }).then(|| {
+    let dismiss = tray.awaiting_echo().then(|| {
         action_button(
             "irc-dismiss-attachments",
             Intent::Quiet,
@@ -129,7 +129,10 @@ fn status(tray: &Tray) -> Option<String> {
                 .count();
             Some(format!("Uploading {} of {}…", done + 1, tray.items.len()))
         }
-        Phase::Queued { .. } => {
+        Phase::Queued {
+            accepted: false, ..
+        } => Some("Sending message…".to_owned()),
+        Phase::Queued { accepted: true, .. } => {
             Some("Sent. Check the conversation, or dismiss these attachments.".to_owned())
         }
     }

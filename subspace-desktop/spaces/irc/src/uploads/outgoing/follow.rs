@@ -18,7 +18,10 @@ pub(crate) fn follow<O: Owner>(this: &mut O, cx: &mut Context<O>) {
     let answer = this.hub().update(cx, |hub, _| hub.state.take_send(id));
     match answer.as_ref().map(SendResult::problem) {
         Some(Some(problem)) => return refuse(this, problem, cx),
-        Some(None) => accept(this),
+        Some(None) => {
+            accept(this);
+            cx.notify();
+        }
         None => {}
     }
     let Phase::Queued {
@@ -104,7 +107,7 @@ fn clear_sent<O: Owner>(
 /// × or Dismiss on a queued tray whose echo never came: clears the tray
 /// without sending anything again.
 pub(crate) fn dismiss<O: Owner>(this: &mut O, cx: &mut Context<O>) {
-    if !matches!(this.tray().phase, Phase::Queued { .. }) {
+    if !this.tray().awaiting_echo() {
         return;
     }
     this.tray_mut().phase = Phase::Idle;

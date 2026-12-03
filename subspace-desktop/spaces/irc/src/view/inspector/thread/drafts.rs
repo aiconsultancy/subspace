@@ -47,7 +47,7 @@ fn recovery(
     cx: &App,
 ) -> impl IntoElement {
     let root = draft.read(cx).root().to_owned();
-    let text = draft.read(cx).text(cx);
+    let text = recoverable_text(draft.read(cx), cx);
     let has_text = !text.is_empty();
     let files = draft.read(cx).tray.items.len();
     let copy = action_button(
@@ -57,7 +57,10 @@ fn recovery(
         "Copy draft",
     )
     .on_click(move |_, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(draft.read(cx).text(cx)))
+        cx.write_to_clipboard(ClipboardItem::new_string(recoverable_text(
+            draft.read(cx),
+            cx,
+        )))
     });
     let discard = action_button(
         SharedString::from(format!("irc-discard-reply:{root}")),
@@ -98,4 +101,17 @@ fn recovery(
                 .when(has_text, |actions| actions.child(copy))
                 .child(discard),
         )
+}
+
+/// Keep the original text of each draft converted into a Markdown attachment.
+fn recoverable_text(draft: &ReplyDraft, cx: &App) -> String {
+    let text = draft.text(cx);
+    draft
+        .tray
+        .items
+        .iter()
+        .filter_map(|item| item.origin.as_deref())
+        .chain((!text.is_empty()).then_some(text.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }

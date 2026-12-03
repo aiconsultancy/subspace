@@ -112,6 +112,11 @@ impl Tray {
         matches!(self.phase, Phase::Idle)
     }
 
+    /// The runtime wrote the entire message; only its own echo is pending.
+    fn awaiting_echo(&self) -> bool {
+        matches!(self.phase, Phase::Queued { accepted: true, .. })
+    }
+
     /// Bytes the admitted files hold.
     fn bytes(&self) -> usize {
         self.items
