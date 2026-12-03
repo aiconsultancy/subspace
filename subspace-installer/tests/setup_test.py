@@ -1696,6 +1696,22 @@ class AgentDispatchSetupTests(unittest.TestCase):
             remove.assert_not_called()
             installer.assert_not_called()
 
+    def test_setup_rerun_uses_the_installed_default_fleet_audit(self):
+        argv = [*self.argv, "--agent-dispatch", "--comment-reply-wake"]
+        answers, rear, captains = answers_for(argv)
+        members = fleet_setup.roster(answers, rear, captains)
+        inputs = fleet_setup.fleet_config(answers, members, "a" * 40, self.api, stargate_ref="b" * 40)
+        self.assertNotIn("fleetAudit", inputs["irc"])
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", inputs)
+        installed_dir = fleet_setup.INPUTS / "installed"
+        installed_dir.mkdir()
+        inputs["irc"]["fleetAudit"] = True
+        fleet_setup.write_json(installed_dir / "fleet.json", inputs)
+        with patch.object(fleet_setup, "FLEET_ETC", installed_dir), \
+                patch.object(runtime, "require_officer_tool_sources") as capabilities:
+            check_officer_tool_source(answers, members, "b" * 40)
+        self.assertIs(capabilities.call_args.args[0]["agentDispatch"]["commentReplyWake"], True)
+
     def test_local_signed_access_uses_the_same_audience_as_the_gateway(self):
         answers, _, _ = answers_for(self.argv)
         env, listener = fleet_setup.api_environment(answers, {})

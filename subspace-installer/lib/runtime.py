@@ -1411,6 +1411,12 @@ def fleet_audit_channel(slug, irc, channels, installed):
     return audit if enabled else None
 
 
+def installed_fleet_config(path):
+    saved = read_json(path, private=True) if os.access(path, os.R_OK) else None
+    may_be_installed = path.exists() or (path.parent.exists() and not os.access(path.parent, os.X_OK))
+    return saved, (saved or {}) if may_be_installed else None
+
+
 def reply_dispatch_enabled(dispatch):
     return bool(dispatch and dispatch.get("enabled") and dispatch.get("commentReplyWake"))
 
@@ -4324,9 +4330,7 @@ def main(args):
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         cache = ETC / "extra-secrets.json"
         installed = ETC / "fleet.json"
-        saved_config = read_json(installed, private=True) if os.access(installed, os.R_OK) else None
-        may_be_installed = installed.exists() or (ETC.exists() and not os.access(ETC, os.X_OK))
-        prior = (saved_config or {}) if may_be_installed else None
+        saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):

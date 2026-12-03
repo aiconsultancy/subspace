@@ -2078,7 +2078,8 @@ def check_officer_tool_source(answers, members, ref):
             channels = runtime.standard_channels.standard(
                 slug, [captain["id"] for captain in planned["captains"]], planned.get("officerNames") == "plain",
             )
-            audit = runtime.fleet_audit_channel(slug, planned["irc"], channels, read_json(INPUTS / "fleet.json"))
+            _, installed = runtime.installed_fleet_config(FLEET_ETC / "fleet.json")
+            audit = runtime.fleet_audit_channel(slug, planned["irc"], channels, installed)
             runtime.require_reply_dispatch(requested_dispatch, audit)
         if dispatch.get("enabled") and (answers.get("apiUrl") or dispatch.get("readyOffers") is False
                                         or dispatch.get("assignmentRequests") is False):
