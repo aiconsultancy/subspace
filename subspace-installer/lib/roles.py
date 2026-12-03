@@ -7,6 +7,7 @@ from string import Template
 import sys
 
 from agent_files import MAX_BYTES, agent_directory, write_private
+import agentsview
 import crew_mapping
 from github_policy import officer_github_repositories
 import screenshots
@@ -21,7 +22,7 @@ API_SKILL_SOURCES = (
     Path(__file__).parent / "agent-skills" / API_SKILL / "SKILL.md",
     Path(__file__).resolve().parents[2] / "agent-skills" / "opencode" / API_SKILL / "SKILL.md",
 )
-SKILLS = ("fleet-rear-admiral", "fleet-captain", "fleet-crew", API_SKILL, mockups.SKILL)
+SKILLS = ("fleet-rear-admiral", "fleet-captain", "fleet-crew", API_SKILL, mockups.SKILL, agentsview.SKILL)
 
 
 API_SKILL_MISSING = ("The Subspace API skill agent-skills/opencode/subspace-tracker/SKILL.md is missing, and "
@@ -422,6 +423,9 @@ def role_documents(cfg, person, references, home, *, flint=False):
         # Stargate's pinned Slack turns carry a source line that the officer's definition explains once.
         instructions += SLACK_GUIDANCE
     skills = {f"fleet-{role}": render(role, "SKILL.md", values)}
+    if (view := cfg.get("agentsview", {})).get("enabled") and view.get("readerUrl"):
+        skills[agentsview.SKILL] = (ROLES / "captain" / "SESSION-HISTORY.md").read_text()
+        instructions += "\nUse the fleet-session-history skill to look up earlier work in fleet sessions.\n"
     crew = {}
     if person.get("crew"):
         skills["fleet-crew"] = render("crew", "SKILL.md", values)
@@ -462,6 +466,8 @@ def role_documents(cfg, person, references, home, *, flint=False):
         claude_prompt += "\n" + skills[API_SKILL].partition("\n---\n")[2]
     if mockups.SKILL in skills:
         claude_prompt += "\n" + skills[mockups.SKILL].partition("\n---\n")[2]
+    if agentsview.SKILL in skills:
+        claude_prompt += "\n" + skills[agentsview.SKILL].partition("\n---\n")[2]
     return {
         "role": role,
         "instructions": instructions,

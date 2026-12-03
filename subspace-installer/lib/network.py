@@ -65,7 +65,7 @@ def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allow
     listeners = ", ".join(str(port) for port in sorted(ports.values()))
     output = []
     service_clients = {"proxy": set(model_clients), "agentsview": {view_user}, "previews": set(preview_clients),
-                       "officer-code": set(officer_code_clients)}
+                       "agentsview-history": set(officers), "officer-code": set(officer_code_clients)}
     for service, port in ports.items():
         users = admin_ids | service_clients.get(service, set())
         ids = ", ".join(str(uid) for uid in sorted(users))

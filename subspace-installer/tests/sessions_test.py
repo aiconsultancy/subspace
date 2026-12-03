@@ -406,7 +406,7 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.object(runtime.subprocess, "run"))
         self.start(patch.object(runtime, "account", side_effect=lambda user, home, mode=0o700: home))
         self.start(patch.object(runtime, "render_proxy", return_value="subspace-fleet-proxy.service"))
-        self.start(patch.object(runtime, "render_view", return_value="subspace-fleet-view.service"))
+        self.start(patch.object(runtime, "render_view", return_value=["subspace-fleet-view.service"]))
         self.start(patch.object(runtime, "render_firewall", return_value=runtime.FIREWALL))
         self.start(patch.object(runtime, "maintenance_units", return_value=[]))
         self.start(patch.object(runtime, "reconcile_workspaces",
@@ -501,6 +501,25 @@ class InstalledFleet(unittest.TestCase):
         self.render(config, secrets)
         self.assertEqual(set(current.read_text().splitlines()), all_units)
         self.assertFalse(retired.exists())
+
+    def test_postgres_history_is_installed_for_both_officers_and_removed_when_disabled(self):
+        config, secrets = crew_fleet("orion")
+        secrets.update(agentsviewDatabaseUrl=runtime.agentsview.managed_url("a" * 48),
+                       agentsviewReaderUrl=runtime.agentsview.managed_url("b" * 48, reader=True))
+        self.render(config, secrets)
+        for officer in ("atlas", "orion"):
+            settings = json.loads((self.etc / f"opencode-{officer}.json").read_text())
+            self.assertEqual(settings["mcp"]["servers"]["session_history"]["command"][-2:],
+                             ["--server", "http://127.0.0.1:8086"])
+            self.assertIn({"action": "session_history_*", "resource": "*", "effect": "allow"},
+                          settings["permissions"])
+            self.assertNotIn(secrets["agentsviewDatabaseUrl"], json.dumps(settings))
+
+        config["agentsview"] = {"enabled": False}
+        self.render(config, secrets)
+        for officer in ("atlas", "orion"):
+            settings = json.loads((self.etc / f"opencode-{officer}.json").read_text())
+            self.assertNotIn("session_history", json.dumps(settings))
 
     def test_the_gateway_waits_for_a_rendered_pin_not_just_a_confirmed_record(self):
         config, secrets = crew_fleet("orion")

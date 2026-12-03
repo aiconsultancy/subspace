@@ -1,0 +1,98 @@
+"""Regression checks for fleet history collection and officer access."""
+
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+INSTALLER = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(INSTALLER / "lib"), str(INSTALLER / "vm")]
+import agentsview  # noqa: E402
+import network  # noqa: E402
+import runtime  # noqa: E402
+import fleet_setup  # noqa: E402
+
+
+class AgentsViewTests(unittest.TestCase):
+    def test_writer_and_reader_must_be_distinct_on_the_same_database(self):
+        writer = "postgresql://writer:secret@example.com:5432/agentsview?sslmode=verify-full"
+        reader = "postgresql://reader:secret@example.com/agentsview?sslmode=verify-full"
+        self.assertEqual(agentsview.postgres_urls(writer, reader), (writer, reader))
+        for bad in (writer, reader.replace("example.com", "elsewhere.example.com"),
+                    reader.replace("agentsview?", "ergo_history?"), reader + "&dbname=ergo_history",
+                    reader + "&sslrootcert=/root/private-ca.pem"):
+            with self.subTest(bad=bad), self.assertRaises(agentsview.Invalid):
+                agentsview.postgres_urls(writer, bad)
+
+    def test_bundled_database_is_the_default_for_local_postgresql_irc(self):
+        answers = {"irc": "local", "api": True}
+        self.assertTrue(fleet_setup.managed_agentsview(answers))
+        for override in ({"irc": "remote"}, {"api": False}, {"agentsview": False},
+                         {"databaseUrlFile": "/root/api"}, {"agentsviewDatabaseUrlFile": "/root/writer"}):
+            self.assertFalse(fleet_setup.managed_agentsview({**answers, **override}))
+
+    def test_officer_tools_only_reach_the_postgresql_reader(self):
+        cfg = {"agentsview": {"enabled": True, "readerUrl": "fixture-only", "historyPort": 8086}}
+        self.assertTrue(runtime.officer_history_enabled(cfg))
+        command = runtime.history_mcp(cfg)
+        self.assertEqual(command[-2:], ["--server", "http://127.0.0.1:8086"])
+        self.assertNotIn(cfg["agentsview"]["readerUrl"], " ".join(command))
+        self.assertFalse(runtime.officer_history_enabled({"agentsview": {"enabled": True}}))
+        rules = network.rules({"agentsview": 8080, "agentsview-history": 8086}, [1000], [], 701, officers=[703, 704])
+        self.assertIn("dport 8080 meta skuid != { 0, 701, 1000 }", rules)
+        self.assertIn("dport 8086 meta skuid != { 0, 703, 704, 1000 }", rules)
+
+    def test_source_update_preserves_auth_and_embedding_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config.toml"
+            config.write_text('auth_token = "fixture"\n[agents.opencode]\n"dirs" = [\n  "old",\n]\n'
+                              '[vector]\nenabled = true\n[vector.embeddings]\nmodel = "fixture"\n')
+            runtime.configure_view(config, agentsview.source_config("opencode", ["new"])
+                                   + agentsview.source_config("claude", ["other"]))
+            text = config.read_text()
+            self.assertIn('auth_token = "fixture"', text)
+            self.assertIn('[agents.opencode]\ndirs = ["new"]', text)
+            self.assertIn('[agents.claude]\ndirs = ["other"]', text)
+            self.assertEqual(runtime.reader_config(config).rstrip() + "\n", '[vector]\nenabled = true\n'
+                             '[vector.embeddings]\nmodel = "fixture"\n')
+
+    def test_transcript_mirror_keeps_the_session_layout_and_refreshes_new_turns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "home/gateway/officer/registration/claude/projects/example"
+            project.mkdir(parents=True)
+            source = project / "record.jsonl"
+            source.write_text("first turn\n")
+            archive = root / "archive"
+            archive.mkdir()
+            with patch.object(agentsview.os, "umask"):
+                agentsview.mirror_claude(root / "home", archive)
+                copied, = archive.rglob("record.jsonl")
+                self.assertEqual(copied.read_text(), "first turn\n")
+                source.write_text("first turn\nsecond turn\n")
+                agentsview.mirror_claude(root / "home", archive)
+                self.assertEqual(copied.read_text(), source.read_text())
+                source.write_text("first turn\n")
+                agentsview.mirror_claude(root / "home", archive)
+            self.assertEqual(copied.read_text(), "first turn\nsecond turn\n")
+            self.assertEqual(copied.stat().st_mode & 0o777, 0o640)
+
+    def test_reader_checks_schema_access_and_trusts_no_writer_login(self):
+        url = "postgresql://reader:fixture@example.com/agentsview?sslmode=verify-full"
+        self.assertEqual(agentsview.read_only_url(url), url + "&default_transaction_read_only=on")
+        with patch("postgres_check.Connection") as connect:
+            connect.return_value.query.return_value = [["f", "t"]]
+            with self.assertRaisesRegex(agentsview.Invalid, "needs USAGE"):
+                agentsview.check_reader(url)
+
+    def test_reader_refuses_a_role_with_any_write_privilege(self):
+        with patch("postgres_check.Connection") as connect:
+            connect.return_value.query.return_value = [["t", "f"]]
+            with self.assertRaisesRegex(agentsview.Invalid, "write or role privileges"):
+                agentsview.check_reader("postgresql://reader:fixture@example.com/agentsview?sslmode=verify-full")
+            connect.return_value.close.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

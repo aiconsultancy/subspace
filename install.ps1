@@ -18,6 +18,8 @@ Commands, options and fleet options are the same as install.sh:
   --host-key SHA256:...   --ssh-proxy CMD   --cpus N --memory GIB --disk GIB   --install-deps
   --irc-server NAME   --api-target NAME   --yes   --background   -h | --help
 --agentsview / --no-agentsview selects whether to install AgentsView on the fleet VM (default on).
+--agentsview-database-url-file FILE supplies the private PostgreSQL writer URL.
+--agentsview-reader-url-file FILE supplies the private SELECT-only URL on the same AgentsView database.
 --agentsview-url URL (desktop) saves the fleet's AgentsView address.
 --agentsview-key-file FILE (desktop) reads its API key from a private file.
 --agentsview-clear-key (desktop) removes the saved key.
@@ -52,7 +54,7 @@ $SetupCmd = '/opt/subspace/bootstrap/subspace-installer/vm/setup.sh'
 $FleetConsole = 'fleet-console'; $AgentsViewUrl = ''; $AgentsViewKeyFile = ''; $AgentsViewClearKey = $false
 $Command = 'install'; $Mode = ''; $Target = ''; $Remote = ''; $Identity = ''; $SshPort = 22; $HostKey = ''; $SshProxy = ''
 $Cpus = 4; $Memory = 8; $Disk = 60; $InstallDeps = $false; $IrcTarget = ''; $ApiTarget = ''; $AssumeYes = $false
-$Background = $false; $SkillsFailed = $false; $DatabaseUrlFile = ''; $DatabaseCaFile = ''; $IrcOperatorPasswordFile = ''; $IrcOperatorAccountPasswordFile = ''; $ApiEnrolmentTokenFile = ''; $Passthrough = New-Object System.Collections.Generic.List[string]
+$Background = $false; $SkillsFailed = $false; $DatabaseUrlFile = ''; $AgentsViewDatabaseUrlFile = $null; $AgentsViewReaderUrlFile = ''; $DatabaseCaFile = ''; $IrcOperatorPasswordFile = ''; $IrcOperatorAccountPasswordFile = ''; $ApiEnrolmentTokenFile = ''; $Passthrough = New-Object System.Collections.Generic.List[string]
 
 function Die([string]$Message) { Write-Host "install: $Message" -ForegroundColor Red; exit 1 }
 function Say([string]$Message) { Write-Host "==> $Message" }
@@ -101,6 +103,8 @@ for (; $i -lt $list.Count; $i++) {
         '--irc-operator-account-password-file' { $IrcOperatorAccountPasswordFile = Next-Value }
         '--api-enrolment-token-file' { $ApiEnrolmentTokenFile = Next-Value }
         '--fleet-console' { $FleetConsole = Next-Value }
+        '--agentsview-database-url-file' { $AgentsViewDatabaseUrlFile = Next-Value }
+        '--agentsview-reader-url-file' { $AgentsViewReaderUrlFile = Next-Value }
         '--agentsview-url' { $AgentsViewUrl = Next-Value }
         '--agentsview-key-file' { $AgentsViewKeyFile = Next-Value }
         '--agentsview-clear-key' { $AgentsViewClearKey = $true }
@@ -833,6 +837,18 @@ function Invoke-Install {
             $urlScript = "umask 077 && mkdir -p $inputs && cat > $inputs/database-url.new && mv -f $inputs/database-url.new $inputs/database-url"
             if ((Send-VmInput (Resolve-Path -LiteralPath $DatabaseUrlFile).Path @('sudo', '-n', 'sh', '-c', (Quote-Posix $urlScript))) -ne 0) { Die 'Could not copy the database URL to the VM.' }
             $Passthrough.AddRange([string[]]@('--database-url-file', "$inputs/database-url"))
+        }
+        if ($null -ne $AgentsViewDatabaseUrlFile -and $AgentsViewDatabaseUrlFile -eq '') {
+            $Passthrough.Add('--agentsview-database-url-file=')
+        }
+        foreach ($pair in @(@('agentsview-database-url', $AgentsViewDatabaseUrlFile), @('agentsview-reader-url', $AgentsViewReaderUrlFile))) {
+            $name, $file = $pair
+            if (-not $file) { continue }
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { Die "Cannot read --$name-file $file." }
+            $stagedUrlPath = "$inputs/$name.$([guid]::NewGuid().ToString('N'))"
+            $urlScript = "umask 077 && mkdir -p $inputs && if cat > $stagedUrlPath; then :; else rm -f $stagedUrlPath; exit 1; fi"
+            if ((Send-VmInput (Resolve-Path -LiteralPath $file).Path @('sudo', '-n', 'sh', '-c', (Quote-Posix $urlScript))) -ne 0) { Die "Could not copy the $name file to the VM." }
+            $Passthrough.AddRange([string[]]@("--$name-file", $stagedUrlPath))
         }
         if ($DatabaseCaFile) {
             if (-not (Test-Path -LiteralPath $DatabaseCaFile -PathType Leaf)) { Die "Cannot read --database-ca-file $DatabaseCaFile." }

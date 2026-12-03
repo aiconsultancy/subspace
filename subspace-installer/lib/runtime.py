@@ -25,6 +25,7 @@ import time
 from urllib.parse import urlsplit
 
 from agent_files import collect_cloud, private_directory, private_file, provision_cloud, write_private
+import agentsview
 import crew_mapping
 import fleet_records
 import fleet_checkout
@@ -53,6 +54,7 @@ PREFIX = "subspace-fleet-"
 GATEWAY = "ss-fleet-gateway"
 PROXY = "ss-fleet-proxy"
 VIEW = "ss-fleet-view"
+VIEW_READER = "ss-fleet-view-reader"
 REPOS = "ss-fleet-repos"
 MEDICAL = "ss-fleet-medical"
 SENTRY_TOKEN = ("medical", "sentry-auth-token")
@@ -1519,8 +1521,10 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(len(accounts) == len(agents), "Member SASL accounts must be unique.")
     require(not accounts.intersection(name.lower() for name in irc["allowedAccounts"]), "Human and fleet SASL accounts must differ.")
     dashboard = listener(cfg.get("dashboard", {}), "dashboard", 8070, True)
-    view_options = fields(cfg.get("agentsview", {}), "agentsview", "enabled port")
+    view_options = fields(cfg.get("agentsview", {}), "agentsview", "enabled port embed historyPort")
     view = {"enabled": boolean(view_options.get("enabled", True)), "port": port(view_options.get("port", 8080))}
+    if "embed" in view_options:
+        view["embed"] = boolean(view_options["embed"])
     proxy = fields(cfg.get("proxy", {}), "proxy", "port requestRetries")
     proxy_port = port(proxy.get("port", 8317))
     retries = proxy.get("requestRetries", 2)
@@ -1600,7 +1604,20 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     merge_checkouts = policy_repositories(github_policy, "captainMergeRepositories", repositories)
     workflow_repos = sorted(set(policy_repositories(github_policy, "workflowRepositories", repositories).values()))
 
-    private = fields(credentials, "secrets", "proxyKey ircPasswords ircOperatorPassword ircHistoryPassword apiToken rearAdmiralApiToken incidentMonitoringEnv", ["proxyKey"])
+    private = fields(credentials, "secrets", "proxyKey ircPasswords ircOperatorPassword ircHistoryPassword apiToken rearAdmiralApiToken incidentMonitoringEnv agentsviewDatabaseUrl agentsviewReaderUrl", ["proxyKey"])
+    if {"agentsviewDatabaseUrl", "agentsviewReaderUrl"} & private.keys():
+        view["databaseUrl"], view["readerUrl"] = agentsview.postgres_urls(
+            private.get("agentsviewDatabaseUrl"), private.get("agentsviewReaderUrl"), allow_managed=True)
+        view["historyPort"] = port(view_options.get("historyPort", agentsview.READER_PORT))
+        if view["enabled"]:
+            if agentsview.managed_postgres(view["databaseUrl"]):
+                require(SUBSPACE_DATABASE_PORT not in listeners, "The bundled PostgreSQL needs its own listener.")
+                occupied.add(SUBSPACE_DATABASE_PORT)
+            require(view["historyPort"] not in [*listeners, *occupied],
+                    "The AgentsView officer history listener conflicts with another service.")
+            listeners.append(view["historyPort"])
+    require(not (view["enabled"] and view.get("embed") and not view.get("databaseUrl")),
+            "agentsview.embed requires a PostgreSQL database URL.")
     monitoring_env = incident_monitoring_environment(monitoring, private.get("incidentMonitoringEnv", {}))
     proxy_key = pattern(private["proxyKey"], r"[a-zA-Z0-9_=-]{20,256}", "proxy client key")
     passwords = private.get("ircPasswords", {})
@@ -2339,6 +2356,8 @@ def harness_permissions(cfg, person, starter_grants=(), *, flint=False):
     if has_repository_refresh(cfg, person):
         commands.extend({"action": f"repo_refresh_{tool}", "resource": "*", "effect": "allow"}
                         for tool in ("refresh_origin", "read_origin_file"))
+    if officer_history_enabled(cfg):
+        commands.append({"action": f"{agentsview.MCP}_*", "resource": "*", "effect": "allow"})
     if enrolled(cfg):
         commands.append(SUBSPACE_REQUEST_GRANT)
     if crew_mapping.enabled(cfg, person):
@@ -2704,6 +2723,10 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
     if "mcp" in engine:
         engine["mcp"]["servers"]["subspace_files"] = {"type": "local", "command": officer_upload_command(cfg, person), "timeout": 95_000}
         engine["mcp"]["servers"]["subspace_publish"] = {"type": "local", "command": officer_publish_command(cfg, person), "timeout": 95_000}
+    if officer_history_enabled(cfg):
+        engine.setdefault("mcp", {"servers": {}})["servers"][agentsview.MCP] = {
+            "type": "local", "command": history_mcp(cfg),
+        }
     if flint:
         engine.setdefault("mcp", {"servers": {}})["servers"]["flint"] = {
             "type": "local", "command": [str(screenshots.FLINT_MCP)],
@@ -2842,6 +2865,11 @@ def claude_backend(cfg, person, workspace, documents):
         backend["mcpServers"]["subspace_files"] = {"type": "stdio", "command": command, "args": args}
         command, *args = officer_publish_command(cfg, person)
         backend["mcpServers"]["subspace_publish"] = {"type": "stdio", "command": command, "args": args}
+    if officer_history_enabled(cfg):
+        command, *args = history_mcp(cfg)
+        backend.setdefault("mcpServers", {})[agentsview.MCP] = {
+            "type": "stdio", "command": command, "args": args,
+        }
     if mockups.enabled(cfg, person):
         command, *args = mockup_command(cfg, person)
         backend.setdefault("mcpServers", {})[mockups.MCP] = {"type": "stdio", "command": command, "args": args}
@@ -3115,17 +3143,74 @@ def render_proxy(cfg, tokens):
                       service_options=memory.SHARED_OPTIONS)
 
 
-def render_view(cfg, session_roots, home):
-    roots = json.dumps([str(path) for path in session_roots])
+def officer_history_enabled(cfg):
+    view = cfg.get("agentsview", {})
+    return view.get("enabled") and bool(view.get("readerUrl"))
+
+
+def history_mcp(cfg):
+    address = f"http://{LOOPBACK}:{cfg['agentsview']['historyPort']}"
+    return [str(APP / "bin/agentsview"), "mcp", "--profile", "memory", "--server", address]
+
+
+def render_view(cfg, session_roots, claude_roots, home):
+    view = cfg["agentsview"]
     source = ETC / "agentsview.toml"
-    write(source, f"[agents.opencode]\ndirs = {roots}\n", 0o640, VIEW)
+    content = (agentsview.source_config("opencode", session_roots)
+               + agentsview.source_config("claude", claude_roots))
+    write(source, content, 0o640, VIEW)
     run(APP / "lib/runtime.py", "view-config", source, home / "config.toml", user=VIEW)
-    return serve_unit(
+    pg_environment = ETC / "agentsview-postgres.env"
+    reader_environment = ETC / "agentsview-reader.env"
+    reader_settings = ETC / "agentsview-reader.toml"
+    options = []
+    command = "serve"
+    env = {"AGENTSVIEW_TELEMETRY_ENABLED": "0"}
+    units = []
+    if url := view.get("databaseUrl"):
+        env["AGENTSVIEW_PG_SCHEMA"] = "agentsview"
+        write(pg_environment, f"AGENTSVIEW_PG_URL={url}\n")
+        write(reader_environment, f"AGENTSVIEW_PG_URL={view['readerUrl']}\n")
+        options.append(f"EnvironmentFile={pg_environment}")
+        command = "replica pg serve --push-watch" + (" --embed" if view.get("embed") else "")
+    else:
+        pg_environment.unlink(missing_ok=True)
+        reader_environment.unlink(missing_ok=True)
+        reader_settings.unlink(missing_ok=True)
+    units.append(serve_unit(
         "view", "AgentsView session browser",
-        f"{APP}/bin/agentsview serve --host {LOOPBACK} --port {cfg['agentsview']['port']} --no-browser --no-update-check",
-        VIEW, env={"AGENTSVIEW_DATA_DIR": str(home), "AGENTSVIEW_TELEMETRY_ENABLED": "0"},
-        user_paths=[home],
+        f"{APP}/bin/agentsview {command} {agentsview.VIEW_FLAGS} --port {view['port']}",
+        VIEW, env={**env, "AGENTSVIEW_DATA_DIR": str(home)}, user_paths=[home], service_options=options,
+    ))
+    if officer_history_enabled(cfg):
+        read_home = account(VIEW_READER, STATE / "view-reader")
+        # Reuse the embedding recipe while keeping the replica watcher and its credentials in the other unit.
+        write(reader_settings, reader_config(home / "config.toml"), 0o640, VIEW_READER)
+        units.append(serve_unit(
+            "view-reader", "AgentsView read-only officer history",
+            f"{APP}/lib/runtime.py history-read {view['historyPort']}",
+            VIEW_READER, after=[units[0]], env={**env, "AGENTSVIEW_DATA_DIR": str(read_home)}, user_paths=[read_home],
+            service_options=[f"EnvironmentFile={reader_environment}"],
+            unit_options=["StartLimitIntervalSec=0"],
+        ))
+    return units
+
+
+def claude_history_units(person, home, destination):
+    agent_id = person["id"]
+    name = f"view-source-{agent_id}"
+    service = serve_unit(
+        name, f"Collect Claude transcripts for {agent_id}",
+        f"{APP}/lib/runtime.py mirror-claude {home} {destination}", f"ss-{agent_id}",
+        user_paths=[destination], oneshot=True, toolchain=False,
     )
+    timer = f"{PREFIX}{name}.timer"
+    write(SYSTEMD / timer, "\n".join([
+        "[Unit]", f"Description=Collect Claude transcripts for {agent_id}",
+        "", "[Timer]", "OnBootSec=15s", "OnUnitInactiveSec=1min", "AccuracySec=5s", f"Unit={service}",
+        "", "[Install]", "WantedBy=timers.target", "",
+    ]), 0o644)
+    return [service, timer]
 
 
 def render_mockups(cfg):
@@ -3230,6 +3315,8 @@ def render_firewall(cfg):
     ports = {service: cfg[service]["port"] for service in ("dashboard", "proxy")}
     if cfg["agentsview"]["enabled"]:
         ports["agentsview"] = cfg["agentsview"]["port"]
+    if officer_history_enabled(cfg):
+        ports["agentsview-history"] = cfg["agentsview"]["historyPort"]
     if cfg["stargate"]["api"]:
         ports["stargate-api"] = cfg["stargate"]["api"]["port"]
     preview_clients = set()
@@ -4420,7 +4507,21 @@ def render(cfg, extra, prune=False):
     bind = dash["bind"]
     units.append(serve_unit("dashboard", "Stargate dashboard", f"{APP}/lib/dashboard.py {bind} {dash['port']} {dashboard_socket}", dashboard_user, [f"{PREFIX}gateway.service"]))
     if cfg["agentsview"]["enabled"]:
-        units.append(render_view(cfg, databases, view_home))
+        claude_sources = []
+        for person in cfg["members"] if officer_history_enabled(cfg) else ():
+            agent_id = person["id"]
+            home = homes[agent_id]
+            if person["harness"]["type"] == "claude-sdk" or (home / "gateway").is_dir():
+                folders = STATE / "sessions" / agent_id
+                directory(folders, 0o2750, f"ss-{agent_id}", VIEW)
+                destination = folders / "claude-projects"
+                directory(destination, 0o2750, f"ss-{agent_id}", VIEW)
+                claude_sources.append(destination)
+                units.extend(claude_history_units(person, home, destination))
+        units.extend(render_view(cfg, databases, claude_sources, view_home))
+    else:
+        for name in ("agentsview-postgres.env", "agentsview-reader.env", "agentsview-reader.toml"):
+            (ETC / name).unlink(missing_ok=True)
     units.extend(render_mockups(cfg))
     units.extend(render_officer_code(cfg, ports, seed, engines))
     units.insert(0, render_firewall(cfg))
@@ -4544,26 +4645,77 @@ def share_database(path):
             os.fchmod(stream.fileno(), 0o640)
 
 
-def view_config(source, destination):
+def configure_view(destination, desired):
     import tomllib
 
-    source, destination = Path(source), Path(destination)
-    desired = source.read_text()
-    previous = {}
-    if destination.exists() and not destination.is_symlink():
-        previous = tomllib.loads(destination.read_text())
-        if previous.get("agents", {}).get("opencode", {}) == tomllib.loads(desired)["agents"]["opencode"]:
-            return
-    stable = "".join(f"{key} = {json.dumps(previous[key])}\n"
-                     for key in ("cursor_secret", "auth_token") if isinstance(previous.get(key), str))
-    with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, delete=False) as stream:
-        temp = Path(stream.name)
-        try:
-            stream.write(stable + desired)
-            stream.close()
-            os.replace(temp, destination)
-        finally:
-            temp.unlink(missing_ok=True)
+    expected = tomllib.loads(desired)["agents"]
+    previous_text = destination.read_text() if destination.is_file() and not destination.is_symlink() else ""
+    if not previous_text:
+        write_private(destination, desired.encode())
+        return
+    current = tomllib.loads(previous_text).get("agents", {})
+    updated = previous_text.rstrip() + "\n"
+    for provider, values in expected.items():
+        dirs = values["dirs"]
+        if current.get(provider, {}).get("dirs") == dirs:
+            continue
+        header = re.search(rf"(?m)^\[agents\.{provider}\][ \t]*(?:#[^\n]*)?\n", updated)
+        if not header:
+            require(provider not in current, f"Update the custom [agents.{provider}] dirs to match the fleet sources.")
+            updated += "\n" + agentsview.source_config(provider, dirs)
+            continue
+        after_header = updated[header.end():]
+        next_table = re.search(r"(?m)^\[", after_header)
+        section = after_header[:next_table.start()] if next_table else after_header
+        assignment = re.search(r"""(?m)^[ \t]*(?:dirs|"dirs"|'dirs')[ \t]*=""", section)
+        line = f"dirs = {json.dumps(dirs)}\n"
+        if not assignment:
+            updated = updated[:header.end()] + line + after_header
+            continue
+        # Find the complete TOML value, including any continuation lines.
+        start = assignment.start()
+        for newline in re.finditer(r"\n", section[assignment.end():]):
+            end = assignment.end() + newline.end()
+            try:
+                tomllib.loads(section[start:end])
+            except tomllib.TOMLDecodeError:
+                continue
+            updated = updated[:header.end() + start] + line + after_header[end:]
+            break
+        else:
+            raise Invalid(f"Could not update [agents.{provider}] dirs.")
+    if updated != previous_text:
+        managed = tomllib.loads(updated)["agents"]
+        require(all(managed[name]["dirs"] == values["dirs"] for name, values in expected.items()),
+                "Could not update the AgentsView source directories.")
+        write_private(destination, updated.encode())
+
+
+def reader_config(source):
+    # The reader copies the vector tables only. It has its own runtime, auth and PostgreSQL settings.
+    content = source.read_text() if not source.is_symlink() else ""
+    headings = list(re.finditer(r"(?m)^\[([^\[\]\n]+)\][^\n]*$", content))
+    sections = []
+    for index, header in enumerate(headings):
+        if header[1] == "vector" or header[1].startswith("vector."):
+            end = headings[index + 1].start() if index + 1 < len(headings) else len(content)
+            sections.append(content[header.start():end])
+    return "".join(sections)
+
+
+def history_read(port):
+    url = os.environ["AGENTSVIEW_PG_URL"]
+    agentsview.check_reader(url, archive=True)
+    os.environ["AGENTSVIEW_PG_URL"] = agentsview.read_only_url(url)
+    config = Path(os.environ["AGENTSVIEW_DATA_DIR"]) / "config.toml"
+    write_private(config, (ETC / "agentsview-reader.toml").read_bytes())
+    binary = str(APP / "bin/agentsview")
+    os.execv(binary, [binary, "replica", "pg", "serve", *agentsview.VIEW_FLAGS.split(), "--port", port])
+
+
+
+def view_config(source, destination):
+    configure_view(Path(destination), Path(source).read_text())
 
 
 def gateway(path, verb):
@@ -4818,6 +4970,10 @@ def main(args):
         share_database(tail[0])
     elif verb == "view-config":
         view_config(*tail)
+    elif verb == "history-read":
+        history_read(tail[0])
+    elif verb == "mirror-claude":
+        agentsview.mirror_claude(*map(Path, tail))
     elif verb == "check":
         for user, path in read_json(ETC / "gateway-checks.json", private=True):
             run(APP / "lib/runtime.py", "gateway", path, "config", "check", user=user)

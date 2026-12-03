@@ -445,9 +445,10 @@ if [[ ${source[2]} == local ]]; then
     checkout_source irc "${source[3]}" "${source[4]}"
     [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
-for program in runtime.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py medical.py sessions.py standard_channels.py fleet_records.py toolchains.py screenshots.py memory.py mockups.py officer_code.py crew_mapping.py fleet_checkout.py; do
+for program in runtime.py agentsview.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py medical.py sessions.py standard_channels.py fleet_records.py toolchains.py screenshots.py memory.py mockups.py officer_code.py crew_mapping.py fleet_checkout.py; do
     install_file "$here/lib/$program" "$app/lib/$program" 0755
 done
+install_file "$here/vm/postgres_check.py" "$app/lib/postgres_check.py" 0644
 # The screenshot tools' pinned versions and renderer, which runtime.py render installs from.
 install -d -m 0755 "$app/lib/screenshots"
 for asset in package.json package-lock.json mermaid-render.cjs flint-render.mjs; do

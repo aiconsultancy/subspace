@@ -80,6 +80,8 @@
 #   --admin admiral --demo | --no-demo --crew-claude 2 --crew-codex 2
 #   --repositories https://github.com/example/project.git
 #   --agentsview | --no-agentsview (default on)
+#   --agentsview-database-url-file FILE  private writer URL on the shared PostgreSQL server
+#   --agentsview-reader-url-file FILE    private SELECT-only URL on the same AgentsView database
 #   --fleet-audit | --no-fleet-audit (default on for new local IRC installs)
 #   --agent-dispatch | --no-agent-dispatch (default off)
 #   --incident-monitoring-config FILE|off [--incident-monitoring-secrets FILE]
@@ -127,6 +129,8 @@ irc_operator_account_password_file=
 api_enrolment_token_file=
 fleet_console=fleet-console
 agentsview_url=
+agentsview_database_url_file=
+agentsview_reader_url_file=
 agentsview_key_file=
 agentsview_clear_key=0
 assume_yes=false
@@ -193,6 +197,12 @@ while [ $# -gt 0 ]; do
         --irc-operator-account-password-file) irc_operator_account_password_file=${2:?}; shift 2 ;;
         --api-enrolment-token-file) api_enrolment_token_file=${2:?}; shift 2 ;;
         --fleet-console) fleet_console=${2:?}; shift 2 ;;
+        --agentsview-database-url-file)
+            [ "$#" -ge 2 ] || die "--agentsview-database-url-file needs a file or an empty value."
+            agentsview_database_url_file=$2
+            if [ -z "$2" ]; then passthrough+=(--agentsview-database-url-file=); fi
+            shift 2 ;;
+        --agentsview-reader-url-file) agentsview_reader_url_file=${2:?}; shift 2 ;;
         --agentsview-url) agentsview_url=${2:?--agentsview-url needs an address}; shift 2 ;;
         --agentsview-key-file) agentsview_key_file=${2:?--agentsview-key-file needs a path}; shift 2 ;;
         --agentsview-clear-key) agentsview_clear_key=1; shift ;;
@@ -1025,6 +1035,26 @@ do_install() {
             die "Could not copy the database URL to the VM."
         passthrough+=(--database-url-file "$inputs/database-url")
     fi
+    local view_option view_file view_name view_perms view_remote
+    for view_option in database reader; do
+        if [ "$view_option" = database ]; then
+            view_file=$agentsview_database_url_file
+        else
+            view_file=$agentsview_reader_url_file
+        fi
+        [ -n "$view_file" ] || continue
+        view_name=agentsview-$view_option-url
+        [ -f "$view_file" ] && [ -r "$view_file" ] || die "Cannot read --$view_name-file $view_file."
+        if [ "$os" = Darwin ]; then
+            view_perms=$(stat -f %Lp "$view_file")
+        else
+            view_perms=$(stat -c %a "$view_file")
+        fi
+        case $view_perms in [0-7]00) ;; *) die "Set the AgentsView URL file to mode 0600." ;; esac
+        view_remote=$(vm sudo -n sh -c "'umask 077; mkdir -p $inputs; f=\$(mktemp $inputs/$view_name.XXXXXXXX) && if cat > \"\$f\"; then printf \"%s\\n\" \"\$f\"; else rm -f \"\$f\"; exit 1; fi'" < "$view_file") ||
+            die "Could not copy the AgentsView $view_option URL to the VM."
+        passthrough+=("--$view_name-file" "$view_remote")
+    done
     if [ -n "$database_ca_file" ]; then
         [ -f "$database_ca_file" ] || die "Cannot read --database-ca-file $database_ca_file."
         vm sudo -n sh -c "'umask 077; mkdir -p $inputs; cat > $inputs/database-ca.pem.new && mv -f $inputs/database-ca.pem.new $inputs/database-ca.pem'" < "$database_ca_file" ||
