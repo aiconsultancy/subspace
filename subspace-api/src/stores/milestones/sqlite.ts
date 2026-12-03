@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -13,7 +13,7 @@ import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import type { MilestoneReads, MilestoneStore } from "./contract";
-import { milestoneQueries } from "./query";
+import { milestoneProgress, milestoneQueries, type MilestoneProgress } from "./query";
 import {
   changeMilestoneWith,
   createMilestoneWith,
@@ -68,23 +68,10 @@ export function milestoneReadsSqlite(tx: SqliteIssueTransaction): MilestoneReads
         .where(eq(sqlite.users.organisationId, canonical(organisationId))),
     progress: (organisationId, projectId, ids) =>
       tx
-        .select(queries.progress.select)
-        .from(sqlite.issues)
-        .innerJoin(sqlite.states, queries.progress.join)
-        .where(
-          queries.progress.where(
-            canonical(organisationId),
-            canonical(projectId),
-            ids.map(canonical),
-          ),
+        .all<MilestoneProgress>(
+          queries.progress(canonical(organisationId), canonical(projectId), ids.map(canonical)),
         )
-        .groupBy(queries.progress.groupBy)
-        .pipe(
-          Effect.map(
-            (rows) =>
-              new Map(rows.map(({ milestoneId, total, done }) => [milestoneId!, { total, done }])),
-          ),
-        ),
+        .pipe(Effect.map(milestoneProgress)),
     mentionPeople: (member, ids) => mentionPeopleSqlite(tx, canonical(member.organisationId), ids),
   };
 }
@@ -139,22 +126,14 @@ export function milestonesSqlite(
         .where(milestone(organisationId, projectId, id))
         .pipe(Effect.asVoid),
     clearIssues: (organisationId, projectId, milestoneId) =>
-      tx
-        .update(sqlite.issues)
-        .set({
-          milestoneId: null,
-          version: sql`${sqlite.issues.version} + 1`,
-          updatedAt: sqlite.epochMilliseconds,
-          lastActivityAt: sqlite.epochMilliseconds,
-        })
-        .where(
-          and(
-            eq(sqlite.issues.organisationId, canonical(organisationId)),
-            eq(sqlite.issues.projectId, canonical(projectId)),
-            eq(sqlite.issues.milestoneId, canonical(milestoneId)),
-          ),
-        )
-        .returning({ id: sqlite.issues.id }),
+      tx.all<{ id: string }>(
+        queries.clearIssues(
+          canonical(organisationId),
+          canonical(projectId),
+          canonical(milestoneId),
+          sqlite.epochMilliseconds,
+        ),
+      ),
     remove: (organisationId, projectId, id) =>
       tx
         .delete(sqlite.milestones)

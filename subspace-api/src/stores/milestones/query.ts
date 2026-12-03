@@ -4,21 +4,16 @@ import type * as postgres from "../../schema";
 
 type MilestoneTables = Pick<typeof postgres | typeof sqlite, "milestones" | "issues" | "states">;
 
-/** Share the milestone predicates; the native store passes ids already in its canonical form. */
+export type MilestoneProgress = { milestoneId: string; total: number; done: number };
+
+export const milestoneProgress = (rows: readonly MilestoneProgress[]) =>
+  new Map(rows.map(({ milestoneId, total, done }) => [milestoneId, { total, done }]));
+
+/** The native store passes ids already in its canonical form. */
 export function milestoneQueries<T extends MilestoneTables>(tables: T) {
   const { milestones, issues, states } = tables;
   const scope = (organisationId: string, projectId: string) =>
     and(eq(milestones.organisationId, organisationId), eq(milestones.projectId, projectId));
-  const select: {
-    readonly milestoneId: T["issues"]["milestoneId"];
-    readonly total: SQL<number>;
-    readonly done: SQL<number>;
-  } = {
-    milestoneId: issues.milestoneId,
-    total: sql<number>`count(*) filter (where ${states.type} not in ('canceled', 'duplicate'))`,
-    done: sql<number>`count(*) filter (where ${states.type} = 'completed')`,
-  };
-  const groupBy: T["issues"]["milestoneId"] = issues.milestoneId;
   const order: [T["milestones"]["sortOrder"], T["milestones"]["id"]] = [
     milestones.sortOrder,
     milestones.id,
@@ -33,22 +28,28 @@ export function milestoneQueries<T extends MilestoneTables>(tables: T) {
         milestoneId ? eq(milestones.id, milestoneId) : undefined,
       ),
     order,
-    progress: {
-      select,
-      join: and(
-        eq(issues.organisationId, states.organisationId),
-        eq(issues.projectId, states.projectId),
-        eq(issues.stateId, states.id),
-      ),
-      where: (organisationId: string, projectId: string, ids: readonly string[]) =>
-        and(
+    progress: (organisationId: string, projectId: string, ids: readonly string[]) =>
+      sql`select ${issues.milestoneId} as "milestoneId",
+        cast(count(*) filter (where ${states.type} not in ('canceled', 'duplicate')) as integer) as total,
+        cast(count(*) filter (where ${states.type} = 'completed') as integer) as done
+        from ${issues} inner join ${states} on ${and(
+          eq(issues.organisationId, states.organisationId),
+          eq(issues.projectId, states.projectId),
+          eq(issues.stateId, states.id),
+        )} where ${and(
           eq(issues.organisationId, organisationId),
           eq(issues.projectId, projectId),
           isNotNull(issues.milestoneId),
           inArray(issues.milestoneId, [...ids]),
           isNull(issues.archivedAt),
-        ),
-      groupBy,
-    },
+        )} group by ${issues.milestoneId}`,
+    clearIssues: (organisationId: string, projectId: string, milestoneId: string, clock: SQL) =>
+      sql`update ${issues} set milestone_id = null, version = ${issues.version} + 1,
+        updated_at = ${clock}, last_activity_at = ${clock}
+        where ${and(
+          eq(issues.organisationId, organisationId),
+          eq(issues.projectId, projectId),
+          eq(issues.milestoneId, milestoneId),
+        )} returning id`,
   };
 }

@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { mentionPeople } from "../../mentions";
@@ -8,7 +8,7 @@ import { appendPostgresIssueActivity } from "../issue-activity/postgres";
 import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { MilestoneStore } from "./contract";
-import { milestoneQueries } from "./query";
+import { milestoneProgress, milestoneQueries, type MilestoneProgress } from "./query";
 
 const queries = milestoneQueries({ milestones, issues, states });
 
@@ -32,21 +32,8 @@ export function milestonesPostgres(db: EffectPgDatabase): MilestoneStore {
       db.select().from(users).where(eq(users.organisationId, organisationId)),
     progress: (organisationId, projectId, ids) =>
       db
-        .select({
-          milestoneId: queries.progress.select.milestoneId,
-          total: sql<number>`${queries.progress.select.total}::int`,
-          done: sql<number>`${queries.progress.select.done}::int`,
-        })
-        .from(issues)
-        .innerJoin(states, queries.progress.join)
-        .where(queries.progress.where(organisationId, projectId, ids))
-        .groupBy(queries.progress.groupBy)
-        .pipe(
-          Effect.map(
-            (rows) =>
-              new Map(rows.map(({ milestoneId, total, done }) => [milestoneId!, { total, done }])),
-          ),
-        ),
+        .execute<MilestoneProgress>(queries.progress(organisationId, projectId, ids), "objects")
+        .pipe(Effect.map(milestoneProgress)),
     mentionPeople: (member, ids) => mentionPeople(db, member, [...ids]),
     insert: (organisationId, projectId, fields) =>
       db
@@ -78,22 +65,10 @@ export function milestonesPostgres(db: EffectPgDatabase): MilestoneStore {
         .where(queries.milestone(organisationId, projectId, id))
         .pipe(Effect.asVoid),
     clearIssues: (organisationId, projectId, milestoneId) =>
-      db
-        .update(issues)
-        .set({
-          milestoneId: null,
-          version: sql`${issues.version} + 1`,
-          updatedAt: sql`now()`,
-          lastActivityAt: sql`now()`,
-        })
-        .where(
-          and(
-            eq(issues.organisationId, organisationId),
-            eq(issues.projectId, projectId),
-            eq(issues.milestoneId, milestoneId),
-          ),
-        )
-        .returning({ id: issues.id }),
+      db.execute<{ id: string }>(
+        queries.clearIssues(organisationId, projectId, milestoneId, sql`now()`),
+        "objects",
+      ),
     remove: (organisationId, projectId, id) =>
       db
         .delete(milestones)
