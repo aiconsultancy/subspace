@@ -1,78 +1,50 @@
-import { and, asc, eq, gt, inArray, isNull, notExists, sql } from "drizzle-orm";
+import { asc, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { initiativeMemberships, initiatives, memberActivity, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
+import { initiativeGrantQueries } from "../initiative-access/query";
 import type { RosterEdits, RosterStore } from "./contract";
+import { rosterQueries } from "./query";
 
 const repeatableRead = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
+const grants = initiativeGrantQueries({ initiatives, initiativeMemberships });
+const query = rosterQueries({ users, initiatives, initiativeMemberships, memberActivity });
 
 export function rosterEditsPostgres(tx: EffectPgDatabase): RosterEdits {
-  const scope = (organisationId: string, initiativeId: string, userId?: string) =>
-    and(
-      eq(initiativeMemberships.organisationId, organisationId),
-      eq(initiativeMemberships.initiativeId, initiativeId),
-      userId === undefined ? undefined : eq(initiativeMemberships.userId, userId),
-    );
   return {
     actor: (organisationId, userId) =>
       tx
-        .select({
-          role: users.role,
-          tokenRole: users.tokenRole,
-          agentRank: users.agentRank,
-          active: users.active,
-        })
+        .select(query.actorFields)
         .from(users)
-        .where(and(eq(users.organisationId, organisationId), eq(users.id, userId)))
+        .where(query.actor(organisationId, userId))
         .pipe(Effect.map(([row]) => row)),
     initiative: (organisationId, id) =>
       tx
         .select()
         .from(initiatives)
-        .where(and(eq(initiatives.organisationId, organisationId), eq(initiatives.id, id)))
+        .where(query.initiativeScope(organisationId, id))
         .pipe(Effect.map(([row]) => row)),
     roster: (organisationId, initiativeId, after, take) =>
       tx
-        .select({
-          userId: initiativeMemberships.userId,
-          role: initiativeMemberships.role,
-          displayName: users.displayName,
-        })
+        .select(query.rosterFields)
         .from(initiativeMemberships)
-        .innerJoin(
-          users,
-          and(
-            eq(users.id, initiativeMemberships.userId),
-            eq(users.organisationId, initiativeMemberships.organisationId),
-          ),
-        )
-        .where(
-          and(
-            scope(organisationId, initiativeId),
-            after === undefined ? undefined : gt(initiativeMemberships.userId, after),
-          ),
-        )
-        .orderBy(asc(initiativeMemberships.userId))
+        .innerJoin(users, query.rosterJoin)
+        .where(query.roster(organisationId, initiativeId, after))
+        .orderBy(query.rosterOrder)
         .limit(take),
     membership: (organisationId, initiativeId, userId) =>
       tx
-        .select({ role: initiativeMemberships.role })
+        .select(query.membershipFields)
         .from(initiativeMemberships)
-        .where(scope(organisationId, initiativeId, userId))
+        .where(query.membership(organisationId, initiativeId, userId))
         .pipe(Effect.map(([row]) => row?.role)),
     activeUser: (organisationId, userId) =>
       tx
-        .select({ userId: users.id, displayName: users.displayName })
+        .select(query.activeUserFields)
         .from(users)
-        .where(
-          and(
-            eq(users.organisationId, organisationId),
-            eq(users.id, userId),
-            eq(users.active, true),
-          ),
-        )
+        .where(query.activeUser(organisationId, userId))
         .pipe(Effect.map(([row]) => row)),
     upsertMembership: (organisationId, initiativeId, userId, role) =>
       tx
@@ -90,91 +62,35 @@ export function rosterEditsPostgres(tx: EffectPgDatabase): RosterEdits {
     deleteMembership: (organisationId, initiativeId, userId) =>
       tx
         .delete(initiativeMemberships)
-        .where(scope(organisationId, initiativeId, userId))
+        .where(query.membership(organisationId, initiativeId, userId))
         .pipe(Effect.asVoid),
     setVersion: (organisationId, id, version) =>
       tx
         .update(initiatives)
         .set({ version, updatedAt: sql`now()` })
-        .where(and(eq(initiatives.organisationId, organisationId), eq(initiatives.id, id)))
+        .where(query.initiativeScope(organisationId, id))
         .pipe(Effect.asVoid),
     audit: (actor, fields) => recordAuditPostgres(tx, actor, fields).pipe(Effect.asVoid),
     people: (organisationId, withoutAccess) =>
       tx
         .select({
-          id: users.id,
-          displayName: users.displayName,
-          username: users.username,
-          email: users.email,
-          lastActiveAt: memberActivity.lastActiveAt,
+          ...query.peopleFields,
           key: sql<string>`(lower(${users.displayName}) || ':' || ${users.id}::text)`,
         })
         .from(users)
-        .leftJoin(
-          memberActivity,
-          and(
-            eq(memberActivity.organisationId, users.organisationId),
-            eq(memberActivity.userId, users.id),
-          ),
-        )
-        .where(
-          and(
-            eq(users.organisationId, organisationId),
-            eq(users.active, true),
-            isNull(users.agentRank),
-            withoutAccess
-              ? notExists(
-                  tx
-                    .select({ one: sql`1` })
-                    .from(initiativeMemberships)
-                    .where(
-                      and(
-                        eq(initiativeMemberships.organisationId, organisationId),
-                        eq(initiativeMemberships.userId, users.id),
-                      ),
-                    ),
-                )
-              : undefined,
-            withoutAccess
-              ? notExists(
-                  tx
-                    .select({ one: sql`1` })
-                    .from(initiatives)
-                    .where(
-                      and(
-                        eq(initiatives.organisationId, organisationId),
-                        eq(initiatives.ownerId, users.id),
-                      ),
-                    ),
-                )
-              : undefined,
-          ),
-        ),
+        .leftJoin(memberActivity, query.peopleActivityJoin)
+        .where(query.people(organisationId, withoutAccess)),
     personMemberships: (organisationId, userIds) =>
       tx
-        .select({
-          userId: initiativeMemberships.userId,
-          initiativeId: initiativeMemberships.initiativeId,
-          role: initiativeMemberships.role,
-        })
+        .select(grants.memberships)
         .from(initiativeMemberships)
-        .where(
-          and(
-            eq(initiativeMemberships.organisationId, organisationId),
-            inArray(initiativeMemberships.userId, [...userIds]),
-          ),
-        )
+        .where(grants.membershipScope(organisationId, userIds))
         .orderBy(asc(initiativeMemberships.initiativeId)),
     personOwnerships: (organisationId, userIds) =>
       tx
-        .select({ userId: initiatives.ownerId, id: initiatives.id })
+        .select(query.ownershipFields)
         .from(initiatives)
-        .where(
-          and(
-            eq(initiatives.organisationId, organisationId),
-            inArray(initiatives.ownerId, [...userIds]),
-          ),
-        )
+        .where(query.ownership(organisationId, userIds))
         .orderBy(asc(initiatives.id)),
   };
 }

@@ -1,4 +1,4 @@
-import { and, eq, exists, inArray, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { recordPullRequest } from "../../github";
@@ -15,8 +15,16 @@ import {
   pullRequests,
 } from "../../schema";
 import type { GithubPollStore, GithubPull } from "./contract";
+import { pollQueries } from "./query";
 
 type Db = (typeof Database)["Service"];
+const queries = pollQueries({
+  projectRepositories,
+  projects,
+  githubPollCheckpoints,
+  pullRequests,
+  pullRequestLinks,
+});
 
 /** The PostgreSQL poll statements, in the order the poll and its status issue them. */
 export function postgresGithubPollStore(db: Db): GithubPollStore {
@@ -28,26 +36,14 @@ export function postgresGithubPollStore(db: Db): GithubPollStore {
           repository: projectRepositories.repository,
         })
         .from(projectRepositories)
-        .innerJoin(
-          projects,
-          and(
-            eq(projects.id, projectRepositories.projectId),
-            eq(projects.organisationId, projectRepositories.organisationId),
-            sql`${projects.archivedAt} is null`,
-          ),
-        )
-        .where(eq(projectRepositories.organisationId, organisationId))
+        .innerJoin(projects, queries.activeProjectJoin)
+        .where(queries.repositories(organisationId))
         .pipe(Effect.map((rows) => rows.map(({ repository }) => repository))),
     checkpoint: (organisationId, repository) =>
       db
-        .select()
+        .select({ observedThrough: githubPollCheckpoints.observedThrough })
         .from(githubPollCheckpoints)
-        .where(
-          and(
-            eq(githubPollCheckpoints.organisationId, organisationId),
-            eq(githubPollCheckpoints.repository, repository),
-          ),
-        )
+        .where(queries.checkpoint(organisationId, repository))
         .pipe(Effect.map(([previous]) => previous?.observedThrough ?? null)),
     advanceCheckpoint: (organisationId, repository, observedThrough) =>
       db
@@ -67,14 +63,9 @@ export function postgresGithubPollStore(db: Db): GithubPollStore {
         })
         .from(projectRepositories)
         .where(
-          and(
-            eq(projectRepositories.organisationId, organisationId),
-            policy
-              ? inArray(
-                  projectRepositories.projectId,
-                  readableProjectIds({ organisationId }, policy),
-                )
-              : undefined,
+          queries.visibleRepositories(
+            organisationId,
+            policy ? readableProjectIds({ organisationId }, policy) : undefined,
           ),
         )
         .pipe(Effect.map(([repository]) => repository?.total ?? 0)),
@@ -85,26 +76,9 @@ export function postgresGithubPollStore(db: Db): GithubPollStore {
         })
         .from(pullRequests)
         .where(
-          and(
-            eq(pullRequests.organisationId, organisationId),
-            policy
-              ? exists(
-                  db
-                    .select({ id: pullRequestLinks.issueId })
-                    .from(pullRequestLinks)
-                    .where(
-                      and(
-                        eq(pullRequestLinks.organisationId, organisationId),
-                        eq(pullRequestLinks.pullRequestId, pullRequests.id),
-                        eq(pullRequestLinks.active, true),
-                        inArray(
-                          pullRequestLinks.issueId,
-                          readableIssueIds({ organisationId }, policy),
-                        ),
-                      ),
-                    ),
-                )
-              : undefined,
+          queries.visiblePullRequests(
+            organisationId,
+            policy ? readableIssueIds({ organisationId }, policy) : undefined,
           ),
         )
         .pipe(Effect.map(([pulls]) => pulls?.total ?? 0)),

@@ -108,36 +108,15 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
         .returning()
         .pipe(Effect.map(([row]) => row)),
     redateCycle: (projectId, cycleId, dates) =>
-      db
-        .update(cycles)
-        .set(dates)
-        .where(query.cycleInProject(projectId, cycleId))
-        .pipe(Effect.asVoid),
+      db.execute(query.redateCycle(projectId, cycleId, dates), "objects").pipe(Effect.asVoid),
     startCycle: (projectId, cycleId) =>
-      db
-        .update(cycles)
-        .set({ state: "current" })
-        .where(query.cycleInProject(projectId, cycleId))
-        .pipe(Effect.asVoid),
+      db.execute(query.startCycle(projectId, cycleId), "objects").pipe(Effect.asVoid),
     finishCycle: (projectId, cycleId, finish) =>
-      db
-        .update(cycles)
-        .set({
-          state: "closed",
-          finishedAt: finish.finishedAt,
-          finishedEarly: finish.early,
-          carriedToNumber: finish.carriedToNumber,
-        })
-        .where(query.cycleInProject(projectId, cycleId))
-        .pipe(Effect.asVoid),
+      db.execute(query.finishCycle(projectId, cycleId, finish), "objects").pipe(Effect.asVoid),
     deleteCycle: (projectId, cycleId) =>
-      db.delete(cycles).where(query.cycleInProject(projectId, cycleId)).pipe(Effect.asVoid),
+      db.execute(query.deleteCycle(projectId, cycleId), "objects").pipe(Effect.asVoid),
     setLastCycleNumber: (projectId, number) =>
-      db
-        .update(projects)
-        .set({ lastCycleNumber: number })
-        .where(query.project(projectId))
-        .pipe(Effect.asVoid),
+      db.execute(query.setLastCycleNumber(projectId, number), "objects").pipe(Effect.asVoid),
     insertResult: (row) =>
       db
         .insert(cycleResults)

@@ -1,4 +1,3 @@
-import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -8,6 +7,7 @@ import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import type { ProjectUpdateStore } from "./contract";
+import { projectUpdateEditValues, projectUpdateQueries } from "./query";
 import {
   changeProjectUpdateWith,
   listProjectUpdatesWith,
@@ -17,41 +17,27 @@ import {
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
-// SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
-const canonical = (id: string) => id.toLowerCase();
-
-const scope = (organisationId: string, projectId: string, id?: string) =>
-  and(
-    eq(sqlite.projectUpdates.organisationId, canonical(organisationId)),
-    eq(sqlite.projectUpdates.projectId, canonical(projectId)),
-    id ? eq(sqlite.projectUpdates.id, canonical(id)) : undefined,
-  );
+const query = projectUpdateQueries(sqlite.projectUpdates, sqlite.projects, sqlite.users);
 
 export function projectUpdatesSqlite(tx: SqliteTransaction): ProjectUpdateStore {
   return {
     ...projectAccessSqlite(tx),
     projectLookup: (organisation, reference, policy) =>
-      lookupProjectSqlite(tx, canonical(organisation), reference, policy),
+      lookupProjectSqlite(tx, organisation, reference, policy),
     updates: (organisationId, projectId) =>
       tx
         .select({ row: sqlite.projectUpdates, author: sqlite.users })
         .from(sqlite.projectUpdates)
-        .innerJoin(
-          sqlite.users,
-          and(
-            eq(sqlite.users.organisationId, canonical(organisationId)),
-            eq(sqlite.users.id, sqlite.projectUpdates.authorId),
-          ),
-        )
-        .where(scope(organisationId, projectId)),
-    mentionPeople: (member, ids) => mentionPeopleSqlite(tx, canonical(member.organisationId), ids),
+        .innerJoin(sqlite.users, query.authorJoin(organisationId))
+        .where(query.scope(organisationId, projectId)),
+    mentionPeople: (member, ids) => mentionPeopleSqlite(tx, member.organisationId, ids),
     insert: (organisationId, projectId, authorId, fields) =>
       tx
         .insert(sqlite.projectUpdates)
         .values({
-          organisationId: canonical(organisationId),
-          projectId: canonical(projectId),
-          authorId: canonical(authorId),
+          organisationId,
+          projectId,
+          authorId,
           body: fields.body,
           health: fields.health,
         })
@@ -60,32 +46,14 @@ export function projectUpdatesSqlite(tx: SqliteTransaction): ProjectUpdateStore 
     save: (organisationId, projectId, id, change) =>
       tx
         .update(sqlite.projectUpdates)
-        .set({
-          body: change.body,
-          health: change.health,
-          version: change.version,
-          updatedAt: sqlite.epochMilliseconds,
-          editedAt: sqlite.epochMilliseconds,
-        })
-        .where(scope(organisationId, projectId, id))
+        .set(projectUpdateEditValues(change, sqlite.epochMilliseconds))
+        .where(query.row(organisationId, projectId, id))
         .returning()
         .pipe(Effect.map(([row]) => row)),
     remove: (organisationId, projectId, id) =>
-      tx
-        .delete(sqlite.projectUpdates)
-        .where(scope(organisationId, projectId, id))
-        .pipe(Effect.asVoid),
+      tx.run(query.remove(organisationId, projectId, id)).pipe(Effect.asVoid),
     setProjectHealth: (organisationId, projectId, health) =>
-      tx
-        .update(sqlite.projects)
-        .set({ health })
-        .where(
-          and(
-            eq(sqlite.projects.organisationId, canonical(organisationId)),
-            eq(sqlite.projects.id, canonical(projectId)),
-          ),
-        )
-        .pipe(Effect.asVoid),
+      tx.run(query.setProjectHealth(organisationId, projectId, health)).pipe(Effect.asVoid),
     audit: (member, fields) => recordAuditSqlite(tx, member, fields),
   };
 }

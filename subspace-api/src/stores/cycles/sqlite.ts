@@ -170,36 +170,15 @@ export function cyclesSqlite(
         .returning()
         .pipe(Effect.map(([row]) => row)),
     redateCycle: (projectId, cycleId, dates) =>
-      tx
-        .update(sqlite.cycles)
-        .set(dates)
-        .where(query.cycleInProject(projectId, cycleId))
-        .pipe(Effect.asVoid),
+      tx.run(query.redateCycle(projectId, cycleId, dates)).pipe(Effect.asVoid),
     startCycle: (projectId, cycleId) =>
-      tx
-        .update(sqlite.cycles)
-        .set({ state: "current" })
-        .where(query.cycleInProject(projectId, cycleId))
-        .pipe(Effect.asVoid),
+      tx.run(query.startCycle(projectId, cycleId)).pipe(Effect.asVoid),
     finishCycle: (projectId, cycleId, finish) =>
-      tx
-        .update(sqlite.cycles)
-        .set({
-          state: "closed",
-          finishedAt: finish.finishedAt,
-          finishedEarly: finish.early,
-          carriedToNumber: finish.carriedToNumber,
-        })
-        .where(query.cycleInProject(projectId, cycleId))
-        .pipe(Effect.asVoid),
+      tx.run(query.finishCycle(projectId, cycleId, finish)).pipe(Effect.asVoid),
     deleteCycle: (projectId, cycleId) =>
-      tx.delete(sqlite.cycles).where(query.cycleInProject(projectId, cycleId)).pipe(Effect.asVoid),
+      tx.run(query.deleteCycle(projectId, cycleId)).pipe(Effect.asVoid),
     setLastCycleNumber: (projectId, number) =>
-      tx
-        .update(sqlite.projects)
-        .set({ lastCycleNumber: number })
-        .where(query.project(projectId))
-        .pipe(Effect.asVoid),
+      tx.run(query.setLastCycleNumber(projectId, number)).pipe(Effect.asVoid),
     insertResult: (row) =>
       tx
         .insert(sqlite.cycleResults)

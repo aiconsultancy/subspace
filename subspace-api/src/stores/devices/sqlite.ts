@@ -1,10 +1,10 @@
-import { and, eq, inArray, isNull, type SQL } from "drizzle-orm";
+import { and, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { agentCredentials, pairingInvites } from "../../db/sqlite-schema";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { callerRecheckSqlite, peopleLookupSqlite } from "../people/sqlite";
-import { deviceRecordQuery } from "./queries";
+import { deviceCascadeQueries, deviceRecordQuery } from "./queries";
 import type {
   DeviceCascade,
   DeviceEdits,
@@ -16,6 +16,7 @@ import type {
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 type Reader = Pick<SqliteDatabase, "select">;
 const recordQuery = deviceRecordQuery(agentCredentials, pairingInvites);
+const cascade = deviceCascadeQueries(agentCredentials, pairingInvites);
 
 /** Devices with who issued the invite that paired each one. */
 const deviceRecords = (db: Reader, where: SQL | undefined) =>
@@ -41,60 +42,26 @@ export function devicesReadsSqlite(db: Reader): DeviceReads {
 export function deviceCascadeSqlite(tx: SqliteTransaction): DeviceCascade {
   return {
     revokeNamed: (organisationId, ids, revokedById, now) =>
-      Effect.asVoid(
-        tx
-          .update(agentCredentials)
-          .set({ revokedAt: now, revokedById })
-          .where(
-            and(
-              eq(agentCredentials.organisationId, organisationId),
-              inArray(agentCredentials.id, [...ids]),
-            ),
-          ),
-      ),
+      tx.run(cascade.revokeNamed(organisationId, ids, revokedById, now)).pipe(Effect.asVoid),
     revokeInvites: (organisationId, issuers, now) =>
-      Effect.map(
-        tx
-          .update(pairingInvites)
-          .set({ revokedAt: now })
-          .where(
-            and(
-              eq(pairingInvites.organisationId, organisationId),
-              inArray(pairingInvites.createdByCredentialId, [...issuers]),
-              isNull(pairingInvites.redeemedAt),
-              isNull(pairingInvites.revokedAt),
-            ),
-          )
-          .returning(),
-        (rows) =>
-          rows.map((row) => ({
-            id: row.id,
-            userId: row.userId,
-            issuingDeviceId: row.createdByCredentialId,
-          })),
-      ),
+      tx
+        .update(pairingInvites)
+        .set({ revokedAt: now })
+        .where(cascade.revokeInvites(organisationId, issuers))
+        .returning(cascade.inviteFields),
     pairedDevices: (organisationId, issuers) =>
       tx
-        .select({
-          id: agentCredentials.id,
-          revokedAt: agentCredentials.revokedAt,
-          issuingDeviceId: pairingInvites.createdByCredentialId,
-        })
+        .select(cascade.pairedFields)
         .from(agentCredentials)
-        .innerJoin(pairingInvites, eq(agentCredentials.pairingInviteId, pairingInvites.id))
-        .where(
-          and(
-            eq(pairingInvites.organisationId, organisationId),
-            inArray(pairingInvites.createdByCredentialId, [...issuers]),
-          ),
-        ),
+        .innerJoin(pairingInvites, recordQuery.inviteJoin)
+        .where(cascade.issuedBy(organisationId, issuers)),
     revokePaired: (id, revokedById, now) =>
       Effect.map(
         tx
           .update(agentCredentials)
           .set({ revokedAt: now, revokedById })
-          .where(eq(agentCredentials.id, id))
-          .returning(),
+          .where(recordQuery.id(id))
+          .returning(cascade.revokedFields),
         ([row]) => row!,
       ),
   };

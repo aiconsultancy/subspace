@@ -21,6 +21,12 @@ export type IssueSummary = ReturnType<typeof issueSummariesInOrder>[number];
 export type CycleIssue = { readonly issue: IssueRow; readonly state: StateRow };
 export type CycleCandidate = CycleIssue & { readonly previous: CycleRow | null };
 export type FrozenIssue = { readonly issue: IssueRow; readonly state: StateType };
+export type CycleDates = Readonly<Pick<CycleRow, "startDate" | "endDate">>;
+export type CycleFinish = {
+  readonly finishedAt: Date;
+  readonly early: boolean;
+  readonly carriedToNumber: number | null;
+};
 
 type Query<A, E = never> = Effect.Effect<A, EffectDrizzleQueryError | E>;
 export type CycleProblem = ReturnType<typeof problem>;
@@ -72,21 +78,9 @@ export type CycleWrites = {
     readonly startDate: string;
     readonly endDate: string;
   }) => Query<CycleRow | undefined>;
-  readonly redateCycle: (
-    projectId: string,
-    cycleId: string,
-    dates: { readonly startDate: string; readonly endDate: string },
-  ) => Query<void>;
+  readonly redateCycle: (projectId: string, cycleId: string, dates: CycleDates) => Query<void>;
   readonly startCycle: (projectId: string, cycleId: string) => Query<void>;
-  readonly finishCycle: (
-    projectId: string,
-    cycleId: string,
-    finish: {
-      readonly finishedAt: Date;
-      readonly early: boolean;
-      readonly carriedToNumber: number | null;
-    },
-  ) => Query<void>;
+  readonly finishCycle: (projectId: string, cycleId: string, finish: CycleFinish) => Query<void>;
   readonly deleteCycle: (projectId: string, cycleId: string) => Query<void>;
   readonly setLastCycleNumber: (projectId: string, number: number) => Query<void>;
   readonly insertResult: (row: CycleResultInput) => Query<void>;

@@ -10,6 +10,7 @@ import { listPeople, recordActiveMemberSqlite } from "../src/initiative-people";
 import { getInitiative, listInitiatives, memberInitiatives } from "../src/initiatives";
 import type { Member } from "../src/identity";
 import { listPeopleWith } from "../src/stores/initiative-members/people";
+import { rosterEditsSqlite } from "../src/stores/initiative-members/sqlite";
 import {
   type IssueActivityPublisher,
   sqliteIssueActivity,
@@ -291,6 +292,15 @@ describe("SQLite initiative roster", () => {
         );
         expect(second.items.map(({ userId }) => userId)).toEqual([sortedSecond]);
         expect(second.nextCursor).toBeNull();
+        const afterUppercaseId = yield* db.transaction((tx) =>
+          rosterEditsSqlite(tx, Effect.void).roster(
+            ids.org,
+            ids.child,
+            sortedFirst.toUpperCase(),
+            2,
+          ),
+        );
+        expect(afterUppercaseId.map(({ userId }) => userId)).toEqual([sortedSecond]);
 
         yield* onSqlite(db, published, changeInitiativeMember(admin, ids.child, ids.ben, 3, null));
         const stale = yield* refusal(

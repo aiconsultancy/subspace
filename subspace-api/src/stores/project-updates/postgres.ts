@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { mentionPeople } from "../../mentions";
@@ -7,13 +7,9 @@ import { recordAuditPostgres } from "../audit/postgres";
 import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { ProjectUpdateStore } from "./contract";
+import { projectUpdateEditValues, projectUpdateQueries } from "./query";
 
-const scope = (organisationId: string, projectId: string, id?: string) =>
-  and(
-    eq(projectUpdates.organisationId, organisationId),
-    eq(projectUpdates.projectId, projectId),
-    id ? eq(projectUpdates.id, id) : undefined,
-  );
+const query = projectUpdateQueries(projectUpdates, projects, users);
 
 export function projectUpdatesPostgres(db: EffectPgDatabase): ProjectUpdateStore {
   return {
@@ -24,11 +20,8 @@ export function projectUpdatesPostgres(db: EffectPgDatabase): ProjectUpdateStore
       db
         .select({ row: projectUpdates, author: users })
         .from(projectUpdates)
-        .innerJoin(
-          users,
-          and(eq(users.organisationId, organisationId), eq(users.id, projectUpdates.authorId)),
-        )
-        .where(scope(organisationId, projectId)),
+        .innerJoin(users, query.authorJoin(organisationId))
+        .where(query.scope(organisationId, projectId)),
     mentionPeople: (member, ids) => mentionPeople(db, member, ids),
     insert: (organisationId, projectId, authorId, fields) =>
       db
@@ -39,26 +32,15 @@ export function projectUpdatesPostgres(db: EffectPgDatabase): ProjectUpdateStore
     save: (organisationId, projectId, id, change) =>
       db
         .update(projectUpdates)
-        .set({
-          body: change.body,
-          health: change.health,
-          version: change.version,
-          updatedAt: sql`now()`,
-          editedAt: sql`now()`,
-        })
-        .where(scope(organisationId, projectId, id))
+        .set(projectUpdateEditValues(change, sql`now()`))
+        .where(query.row(organisationId, projectId, id))
         .returning()
         .pipe(Effect.map(([row]) => row)),
     remove: (organisationId, projectId, id) =>
-      db
-        .delete(projectUpdates)
-        .where(scope(organisationId, projectId, id))
-        .pipe(Effect.asVoid),
+      db.execute(query.remove(organisationId, projectId, id), "objects").pipe(Effect.asVoid),
     setProjectHealth: (organisationId, projectId, health) =>
       db
-        .update(projects)
-        .set({ health })
-        .where(and(eq(projects.organisationId, organisationId), eq(projects.id, projectId)))
+        .execute(query.setProjectHealth(organisationId, projectId, health), "objects")
         .pipe(Effect.asVoid),
     audit: (member, fields) => recordAuditPostgres(db, member, fields),
   };

@@ -1,22 +1,24 @@
-import { and, asc, eq, gt, inArray, isNull, notExists, sql } from "drizzle-orm";
+import { asc } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import {
   epochMilliseconds,
   initiativeMemberships,
   initiatives,
-  memberActivity as sqliteMemberActivity,
+  memberActivity,
   users,
 } from "../../db/sqlite-schema";
 import { sqliteComparisonKey } from "../../db/sqlite-lowercase";
 import { recordAuditSqlite } from "../audit/sqlite";
+import { initiativeGrantQueries } from "../initiative-access/query";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import type { RosterEdits, RosterStore } from "./contract";
+import { rosterQueries } from "./query";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
-// SQLite stores canonical lower-case UUIDs; PostgreSQL compares them without regard to case.
-const canonical = (id: string) => id.toLowerCase();
+const grants = initiativeGrantQueries({ initiatives, initiativeMemberships });
+const query = rosterQueries({ users, initiatives, initiativeMemberships, memberActivity });
 
 /**
  * The roster reads and writes inside the caller's transaction. `accessChanged` is the after-commit
@@ -26,88 +28,43 @@ export function rosterEditsSqlite(
   tx: SqliteTransaction,
   accessChanged: Effect.Effect<void>,
 ): RosterEdits {
-  const scope = (organisationId: string, initiativeId: string, userId?: string) =>
-    and(
-      eq(initiativeMemberships.organisationId, canonical(organisationId)),
-      eq(initiativeMemberships.initiativeId, canonical(initiativeId)),
-      userId === undefined ? undefined : eq(initiativeMemberships.userId, canonical(userId)),
-    );
-
   return {
     actor: (organisationId, userId) =>
       tx
-        .select({
-          role: users.role,
-          tokenRole: users.tokenRole,
-          agentRank: users.agentRank,
-          active: users.active,
-        })
+        .select(query.actorFields)
         .from(users)
-        .where(
-          and(eq(users.organisationId, canonical(organisationId)), eq(users.id, canonical(userId))),
-        )
+        .where(query.actor(organisationId, userId))
         .pipe(Effect.map(([row]) => row)),
     initiative: (organisationId, id) =>
       tx
         .select()
         .from(initiatives)
-        .where(
-          and(
-            eq(initiatives.organisationId, canonical(organisationId)),
-            eq(initiatives.id, canonical(id)),
-          ),
-        )
+        .where(query.initiativeScope(organisationId, id))
         .pipe(Effect.map(([row]) => row)),
     roster: (organisationId, initiativeId, after, take) =>
       tx
-        .select({
-          userId: initiativeMemberships.userId,
-          role: initiativeMemberships.role,
-          displayName: users.displayName,
-        })
+        .select(query.rosterFields)
         .from(initiativeMemberships)
-        .innerJoin(
-          users,
-          and(
-            eq(users.id, initiativeMemberships.userId),
-            eq(users.organisationId, initiativeMemberships.organisationId),
-          ),
-        )
-        .where(
-          and(
-            scope(organisationId, initiativeId),
-            after === undefined ? undefined : gt(initiativeMemberships.userId, canonical(after)),
-          ),
-        )
-        .orderBy(asc(initiativeMemberships.userId))
+        .innerJoin(users, query.rosterJoin)
+        .where(query.roster(organisationId, initiativeId, after))
+        .orderBy(query.rosterOrder)
         .limit(take),
     membership: (organisationId, initiativeId, userId) =>
       tx
-        .select({ role: initiativeMemberships.role })
+        .select(query.membershipFields)
         .from(initiativeMemberships)
-        .where(scope(organisationId, initiativeId, userId))
+        .where(query.membership(organisationId, initiativeId, userId))
         .pipe(Effect.map(([row]) => row?.role)),
     activeUser: (organisationId, userId) =>
       tx
-        .select({ userId: users.id, displayName: users.displayName })
+        .select(query.activeUserFields)
         .from(users)
-        .where(
-          and(
-            eq(users.organisationId, canonical(organisationId)),
-            eq(users.id, canonical(userId)),
-            eq(users.active, true),
-          ),
-        )
+        .where(query.activeUser(organisationId, userId))
         .pipe(Effect.map(([row]) => row)),
     upsertMembership: (organisationId, initiativeId, userId, role) =>
       tx
         .insert(initiativeMemberships)
-        .values({
-          organisationId: canonical(organisationId),
-          initiativeId: canonical(initiativeId),
-          userId: canonical(userId),
-          role,
-        })
+        .values({ organisationId, initiativeId, userId, role })
         .onConflictDoUpdate({
           target: [
             initiativeMemberships.organisationId,
@@ -120,70 +77,21 @@ export function rosterEditsSqlite(
     deleteMembership: (organisationId, initiativeId, userId) =>
       tx
         .delete(initiativeMemberships)
-        .where(scope(organisationId, initiativeId, userId))
+        .where(query.membership(organisationId, initiativeId, userId))
         .pipe(Effect.asVoid, Effect.andThen(accessChanged)),
     setVersion: (organisationId, id, version) =>
       tx
         .update(initiatives)
         .set({ version, updatedAt: epochMilliseconds })
-        .where(
-          and(
-            eq(initiatives.organisationId, canonical(organisationId)),
-            eq(initiatives.id, canonical(id)),
-          ),
-        )
+        .where(query.initiativeScope(organisationId, id))
         .pipe(Effect.asVoid),
     audit: (actor, fields) => recordAuditSqlite(tx, actor, fields).pipe(Effect.asVoid),
     people: (organisationId, withoutAccess) =>
       tx
-        .select({
-          id: users.id,
-          displayName: users.displayName,
-          username: users.username,
-          email: users.email,
-          lastActiveAt: sqliteMemberActivity.lastActiveAt,
-        })
+        .select(query.peopleFields)
         .from(users)
-        .leftJoin(
-          sqliteMemberActivity,
-          and(
-            eq(sqliteMemberActivity.organisationId, users.organisationId),
-            eq(sqliteMemberActivity.userId, users.id),
-          ),
-        )
-        .where(
-          and(
-            eq(users.organisationId, canonical(organisationId)),
-            eq(users.active, true),
-            isNull(users.agentRank),
-            withoutAccess
-              ? notExists(
-                  tx
-                    .select({ one: sql`1` })
-                    .from(initiativeMemberships)
-                    .where(
-                      and(
-                        eq(initiativeMemberships.organisationId, canonical(organisationId)),
-                        eq(initiativeMemberships.userId, users.id),
-                      ),
-                    ),
-                )
-              : undefined,
-            withoutAccess
-              ? notExists(
-                  tx
-                    .select({ one: sql`1` })
-                    .from(initiatives)
-                    .where(
-                      and(
-                        eq(initiatives.organisationId, canonical(organisationId)),
-                        eq(initiatives.ownerId, users.id),
-                      ),
-                    ),
-                )
-              : undefined,
-          ),
-        )
+        .leftJoin(memberActivity, query.peopleActivityJoin)
+        .where(query.people(organisationId, withoutAccess))
         .pipe(
           Effect.map((rows) =>
             rows.map((row) => ({
@@ -194,29 +102,15 @@ export function rosterEditsSqlite(
         ),
     personMemberships: (organisationId, userIds) =>
       tx
-        .select({
-          userId: initiativeMemberships.userId,
-          initiativeId: initiativeMemberships.initiativeId,
-          role: initiativeMemberships.role,
-        })
+        .select(grants.memberships)
         .from(initiativeMemberships)
-        .where(
-          and(
-            eq(initiativeMemberships.organisationId, canonical(organisationId)),
-            inArray(initiativeMemberships.userId, userIds.map(canonical)),
-          ),
-        )
+        .where(grants.membershipScope(organisationId, userIds))
         .orderBy(asc(initiativeMemberships.initiativeId)),
     personOwnerships: (organisationId, userIds) =>
       tx
-        .select({ userId: initiatives.ownerId, id: initiatives.id })
+        .select(query.ownershipFields)
         .from(initiatives)
-        .where(
-          and(
-            eq(initiatives.organisationId, canonical(organisationId)),
-            inArray(initiatives.ownerId, userIds.map(canonical)),
-          ),
-        )
+        .where(query.ownership(organisationId, userIds))
         .orderBy(asc(initiatives.id)),
   };
 }

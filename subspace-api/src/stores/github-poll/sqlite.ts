@@ -1,4 +1,4 @@
-import { and, eq, exists, inArray, isNull, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -8,9 +8,9 @@ import {
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
 import type { GithubPollStore } from "./contract";
+import { pollQueries } from "./query";
 
-// SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
-const canonical = (id: string) => id.toLowerCase();
+const queries = pollQueries(sqlite);
 
 /**
  * The SQLite poll statements. Each runs on its own, so the GitHub requests in the poll never
@@ -26,31 +26,19 @@ export function sqliteGithubPollStore(db: SqliteDatabase): GithubPollStore {
           repository: sqlite.projectRepositories.repository,
         })
         .from(sqlite.projectRepositories)
-        .innerJoin(
-          sqlite.projects,
-          and(
-            eq(sqlite.projects.id, sqlite.projectRepositories.projectId),
-            eq(sqlite.projects.organisationId, sqlite.projectRepositories.organisationId),
-            isNull(sqlite.projects.archivedAt),
-          ),
-        )
-        .where(eq(sqlite.projectRepositories.organisationId, canonical(organisationId)))
+        .innerJoin(sqlite.projects, queries.activeProjectJoin)
+        .where(queries.repositories(organisationId))
         .pipe(Effect.map((rows) => rows.map(({ repository }) => repository))),
     checkpoint: (organisationId, repository) =>
       db
-        .select()
+        .select({ observedThrough: sqlite.githubPollCheckpoints.observedThrough })
         .from(sqlite.githubPollCheckpoints)
-        .where(
-          and(
-            eq(sqlite.githubPollCheckpoints.organisationId, canonical(organisationId)),
-            eq(sqlite.githubPollCheckpoints.repository, repository),
-          ),
-        )
+        .where(queries.checkpoint(organisationId, repository))
         .pipe(Effect.map(([previous]) => previous?.observedThrough ?? null)),
     advanceCheckpoint: (organisationId, repository, observedThrough) =>
       db
         .insert(sqlite.githubPollCheckpoints)
-        .values({ organisationId: canonical(organisationId), repository, observedThrough })
+        .values({ organisationId, repository, observedThrough })
         .onConflictDoUpdate({
           target: [
             sqlite.githubPollCheckpoints.organisationId,
@@ -61,57 +49,31 @@ export function sqliteGithubPollStore(db: SqliteDatabase): GithubPollStore {
           },
         })
         .pipe(Effect.asVoid),
-    repositoryCount: (organisationId, policy) => {
-      const organisation = canonical(organisationId);
-      return db
+    repositoryCount: (organisationId, policy) =>
+      db
         .select({
           total: sql<number>`count(distinct ${sqlite.projectRepositories.repository})`,
         })
         .from(sqlite.projectRepositories)
         .where(
-          and(
-            eq(sqlite.projectRepositories.organisationId, organisation),
-            policy
-              ? inArray(
-                  sqlite.projectRepositories.projectId,
-                  readableProjectIdsSqlite({ organisationId: organisation }, policy),
-                )
-              : undefined,
+          queries.visibleRepositories(
+            organisationId,
+            policy ? readableProjectIdsSqlite({ organisationId }, policy) : undefined,
           ),
         )
-        .pipe(Effect.map(([repository]) => repository?.total ?? 0));
-    },
-    pullRequestCount: (organisationId, policy) => {
-      const organisation = canonical(organisationId);
-      return db
+        .pipe(Effect.map(([repository]) => repository?.total ?? 0)),
+    pullRequestCount: (organisationId, policy) =>
+      db
         .select({
           total: sql<number>`count(*)`,
         })
         .from(sqlite.pullRequests)
         .where(
-          and(
-            eq(sqlite.pullRequests.organisationId, organisation),
-            policy
-              ? exists(
-                  db
-                    .select({ id: sqlite.pullRequestLinks.issueId })
-                    .from(sqlite.pullRequestLinks)
-                    .where(
-                      and(
-                        eq(sqlite.pullRequestLinks.organisationId, organisation),
-                        eq(sqlite.pullRequestLinks.pullRequestId, sqlite.pullRequests.id),
-                        eq(sqlite.pullRequestLinks.active, true),
-                        inArray(
-                          sqlite.pullRequestLinks.issueId,
-                          readableIssueIdsSqlite({ organisationId: organisation }, policy),
-                        ),
-                      ),
-                    ),
-                )
-              : undefined,
+          queries.visiblePullRequests(
+            organisationId,
+            policy ? readableIssueIdsSqlite({ organisationId }, policy) : undefined,
           ),
         )
-        .pipe(Effect.map(([pulls]) => pulls?.total ?? 0));
-    },
+        .pipe(Effect.map(([pulls]) => pulls?.total ?? 0)),
   };
 }
