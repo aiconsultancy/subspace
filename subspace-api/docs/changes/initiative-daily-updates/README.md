@@ -14,7 +14,7 @@ Quiet initiatives have no briefing. A same-author retry returns the saved
 update for that date.
 
 Initiative readers can choose a date or page through older briefings.
-See [initiative daily updates](../../README.md#initiative-daily-updates)
+See [initiative daily updates](../../../README.md#initiative-daily-updates)
 for the REST contract.
 
 ## Delivery
