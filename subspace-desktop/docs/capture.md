@@ -114,6 +114,10 @@ the theme, so screenshots in Twilight Two use those fonts on both platforms
 whether or not the machine has them installed, and start without a font
 notice. Themes that name no font still use the machine's own fonts. See
 [Embedded fonts](../../subspace-framework/docs/appearance.md#embedded-fonts).
+For update evidence, use `update-fixture:available`, `update-fixture:download`
+or `update-fixture:finished`. These steps show a fictional release and do not
+install it.
+
 
 ## Fleet fixture
 

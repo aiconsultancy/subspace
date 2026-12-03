@@ -11,6 +11,10 @@ mod fixture;
 mod install;
 #[cfg(test)]
 mod logging_tests;
+mod notice;
+#[cfg(test)]
+mod notice_tests;
+pub(in crate::app) use notice::UpdateNotice;
 #[cfg(test)]
 mod runtime_tests;
 mod updates;
@@ -19,6 +23,8 @@ mod view;
 pub(in crate::app) use fixture::seed_failure;
 #[cfg(any(test, feature = "capture"))]
 pub(in crate::app) use fixture::seed_installed;
+#[cfg(feature = "capture")]
+pub(in crate::app) use fixture::seed_update;
 
 use std::rc::Rc;
 
@@ -32,7 +38,7 @@ use super::super::SubspaceApp;
 use error_details::UpdateFailure;
 use updates::{
     Found, UpdateAction, UpdateEvent, UpdateState, progress_text, should_check_at_startup,
-    startup_release, status_text,
+    status_text,
 };
 
 /// All three network calls report failure the same way (REQ-06's error text).
@@ -61,6 +67,8 @@ struct UpdatePanel {
     progress: UpdateProgress,
 }
 
+impl gpui_kit::EventEmitter<UpdateNotice> for UpdatePanel {}
+
 impl UpdatePanel {
     pub(super) fn new(updater: Option<Updater>, app_name: impl Into<SharedString>) -> Self {
         Self {
@@ -82,6 +90,7 @@ impl UpdatePanel {
     }
 
     fn apply(&mut self, event: UpdateEvent, cx: &mut Context<Self>) {
+        let notice = UpdateNotice::from_transition(&self.state, &event);
         let failure = error_details::accepted_failure(&self.state, &event);
         if let Some(details) = &failure {
             subspace_dashboard::copy_details::log_error("app", "update-error", details, cx);
@@ -91,6 +100,9 @@ impl UpdatePanel {
             &self.state,
             failure.or_else(|| self.error_details.take()),
         );
+        if let Some(notice) = notice {
+            cx.emit(notice);
+        }
         cx.notify();
     }
 
@@ -189,36 +201,6 @@ impl UpdatePanel {
     }
 }
 
-/// Once, after the window opens: checks in the background when an update
-/// source exists and the setting is on, and toasts a newer release (REQ-07).
-/// A failed or unauthenticated check shows no toast; About shows its result.
-fn run_startup_check(
-    panel: Entity<UpdatePanel>,
-    app: gpui_kit::WeakEntity<SubspaceApp>,
-    setting_enabled: bool,
-    cx: &mut App,
-) {
-    let updater = panel.read(cx).updater.clone();
-    if !should_check_at_startup(updater.is_some(), setting_enabled) {
-        return;
-    }
-    let Some(updater) = panel.update(cx, |panel, cx| panel.begin_check(cx)) else {
-        return;
-    };
-    cx.spawn(async move |cx| {
-        let result = cx.background_spawn(async move { updater.check() }).await;
-        let outcome = result.map_err(display_error);
-        let release = startup_release(&found(&outcome)).cloned();
-        panel.update(cx, |panel, cx| panel.apply_check(outcome, cx));
-        let Some(release) = release else {
-            return;
-        };
-        let version = release.version.clone();
-        _ = app.update(cx, |app, cx| app.push_update_toast(&version, cx));
-    })
-    .detach();
-}
-
 /// The About dialog's update entity (REQ-06), with no updater at all when
 /// this app's product has no update source.
 struct UpdatePanelHandle(Entity<UpdatePanel>);
@@ -234,8 +216,8 @@ pub(super) fn install(cx: &mut Context<SubspaceApp>) {
     let context = cx.global::<subspace_dashboard::CurrentProduct>().0.clone();
     let updater = Updater::for_product(&context.product, &context.version);
     let panel = cx.new(|_| UpdatePanel::new(updater, context.product.display_name.as_str()));
+    cx.set_global(UpdatePanelHandle(panel.clone()));
     check_at_startup(&panel, cx);
-    cx.set_global(UpdatePanelHandle(panel));
 }
 
 /// The About dialog's update entity, when one has been installed and has an
@@ -270,14 +252,27 @@ pub(crate) use runtime_tests::set_available_for_test;
 
 /// Every shell window observes the same updater, including windows opened after
 /// the once-per-app startup check has already begun.
-pub(super) fn observe(cx: &mut Context<SubspaceApp>) -> Option<Subscription> {
-    let panel = panel(cx)?;
-    Some(cx.observe(&panel, |_, _, cx| cx.notify()))
+pub(super) fn observe(window: &mut Window, cx: &mut Context<SubspaceApp>) -> Vec<Subscription> {
+    let Some(panel) = panel(cx) else {
+        return Vec::new();
+    };
+    vec![
+        cx.observe(&panel, |app, _, cx| {
+            app.clear_old_update_notices(cx);
+            cx.notify();
+        }),
+        cx.subscribe_in(&panel, window, |app, _, notice, window, cx| {
+            app.push_update_notice(notice.clone(), cx);
+            notice.prompt_if_installed(app, window, cx);
+        }),
+    ]
 }
 
 fn check_at_startup(panel: &Entity<UpdatePanel>, cx: &mut Context<SubspaceApp>) {
     let enabled = crate::settings::check_updates_enabled(
         prefs::get(cx, crate::settings::CHECK_UPDATES_KEY).as_deref(),
     );
-    run_startup_check(panel.clone(), cx.weak_entity(), enabled, cx);
+    if should_check_at_startup(panel.read(cx).has_updater(), enabled) {
+        panel.update(cx, UpdatePanel::check);
+    }
 }

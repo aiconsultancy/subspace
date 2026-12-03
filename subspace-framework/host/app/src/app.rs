@@ -239,7 +239,7 @@ impl SubspaceApp {
         app.show_mcp_toasts(cx);
         app.open_initial_dashboard(window, cx);
         background_refresh::start(cx);
-        app.install_update_panel(cx);
+        app.install_update_panel(window, cx);
         app
     }
 
@@ -817,6 +817,11 @@ fn clamp_dock_dimension(value: f32, minimum: f32, maximum: f32) -> f32 {
 }
 
 /// Capture evidence: the updater as if an update to `version` had installed.
+#[cfg(feature = "capture")]
+pub(crate) fn seed_update(stage: &str, cx: &mut App) -> Result<(), String> {
+    about_dialog::update_panel::seed_update(stage, cx)
+}
+
 #[cfg(feature = "capture")]
 pub(crate) fn seed_installed_update(version: &str, cx: &mut App) {
     about_dialog::update_panel::seed_installed(version, cx);

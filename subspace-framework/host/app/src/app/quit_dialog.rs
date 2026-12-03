@@ -41,11 +41,22 @@ impl SubspaceApp {
     }
 
     fn request_exit(&mut self, exit: Exit, cx: &mut Context<Self>) {
-        if prefs::get(cx, CONFIRM_QUIT_KEY).as_deref() != Some("true") {
+        let confirm = prefs::get(cx, CONFIRM_QUIT_KEY).as_deref() == Some("true");
+        let warnings = if confirm || exit == Exit::Restart {
+            self.exit_warnings(cx)
+        } else {
+            Vec::new()
+        };
+        if !confirm && warnings.is_empty() {
             exit_now(exit, cx);
             return;
         }
         self.quit_exit = exit;
+        self.quit_warnings = Some(warnings);
+        cx.notify();
+    }
+
+    fn exit_warnings(&self, cx: &App) -> Vec<SharedString> {
         let warnings = self
             .dashboards
             .iter()
@@ -53,8 +64,7 @@ impl SubspaceApp {
             .map(|dashboard| dashboard.quit_warnings(cx))
             .chain([self.terminal_quit_warnings(cx)])
             .collect::<Vec<_>>();
-        self.quit_warnings = Some(collect_quit_warnings(&warnings));
-        cx.notify();
+        collect_quit_warnings(&warnings)
     }
 
     fn cancel_quit(&mut self, cx: &mut Context<Self>) {

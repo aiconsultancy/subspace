@@ -166,15 +166,6 @@ pub(super) fn should_check_at_startup(has_updater: bool, setting_enabled: bool) 
     has_updater && setting_enabled
 }
 
-/// A newer release found at startup, to push a toast for (REQ-07). Up to
-/// date, no release yet and `Err` show no toast; About still shows the result.
-pub(super) fn startup_release(result: &Result<Found, UpdateFailure>) -> Option<&ReleaseInfo> {
-    match result {
-        Ok(Found::Newer(release)) => Some(release),
-        Ok(Found::UpToDate | Found::NoRelease { .. }) | Err(_) => None,
-    }
-}
-
 /// The About dialog's status line; `None` before the first check (REQ-06).
 pub(super) fn status_text(
     state: &UpdateState,
@@ -236,8 +227,7 @@ pub(super) fn download_percentage(progress: &UpdateProgress) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Found, ReleaseInfo, UpdateEvent, UpdateState, should_check_at_startup, startup_release,
-        status_text,
+        Found, ReleaseInfo, UpdateEvent, UpdateState, should_check_at_startup, status_text,
     };
     use subspace_update::{CheckOutcome, Installed};
 
@@ -411,17 +401,6 @@ mod tests {
         assert!(!should_check_at_startup(false, true));
         assert!(!should_check_at_startup(true, false));
         assert!(!should_check_at_startup(false, false));
-    }
-
-    #[test]
-    fn startup_only_surfaces_a_newer_release() {
-        assert_eq!(
-            startup_release(&Ok(Found::Newer(release("1.2.0")))),
-            Some(&release("1.2.0"))
-        );
-        assert_eq!(startup_release(&Ok(Found::UpToDate)), None);
-        assert_eq!(startup_release(&Ok(no_release())), None);
-        assert_eq!(startup_release(&Err("offline".into())), None);
     }
 
     #[test]

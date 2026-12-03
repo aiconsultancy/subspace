@@ -30,3 +30,45 @@ pub(in crate::app) fn seed_installed(version: &str, cx: &mut gpui_kit::App) {
         });
     }
 }
+
+/// Update states for captures using fixture data, without fetching or replacing an app.
+#[cfg(feature = "capture")]
+pub(in crate::app) fn seed_update(stage: &str, cx: &mut gpui_kit::App) -> Result<(), String> {
+    use super::updates::{Found, ReleaseInfo, UpdateEvent, UpdateState};
+    use subspace_update::{Installed, UpdateProgress};
+
+    let panel = super::panel(cx).ok_or("This build has no updater")?;
+    let release = ReleaseInfo {
+        version: "1.2.0".into(),
+        html_url: "https://example.test/releases/1.2.0".into(),
+    };
+    panel.update(cx, |panel, cx| {
+        match stage {
+            "available" => {
+                panel.state = UpdateState::Checking;
+                panel.apply(UpdateEvent::CheckResult(Ok(Found::Newer(release))), cx);
+            }
+            "download" => {
+                panel.state = UpdateState::Installing(release);
+                panel.apply_progress(
+                    UpdateProgress::Downloading {
+                        received: 70_988_595,
+                        total: Some(107_374_182),
+                    },
+                    cx,
+                );
+            }
+            "finished" => {
+                let installed = Installed {
+                    previous_version: panel.current_version().to_owned(),
+                    version: release.version.clone(),
+                    path: std::path::PathBuf::new(),
+                };
+                panel.state = UpdateState::Installing(release);
+                panel.apply(UpdateEvent::InstallResult(Ok(installed)), cx);
+            }
+            _ => return Err(format!("Unknown update fixture: {stage}")),
+        }
+        Ok(())
+    })
+}
