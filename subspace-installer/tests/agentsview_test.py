@@ -20,7 +20,8 @@ class AgentsViewTests(unittest.TestCase):
         reader = "postgresql://reader:secret@example.com/agentsview?sslmode=verify-full"
         self.assertEqual(agentsview.postgres_urls(writer, reader), (writer, reader))
         for bad in (writer, reader.replace("example.com", "elsewhere.example.com"),
-                    reader.replace("agentsview?", "ergo_history?"), reader + "&dbname=ergo_history"):
+                    reader.replace("agentsview?", "ergo_history?"), reader + "&dbname=ergo_history",
+                    reader + "&sslrootcert=/root/private-ca.pem"):
             with self.subTest(bad=bad), self.assertRaises(agentsview.Invalid):
                 agentsview.postgres_urls(writer, bad)
 

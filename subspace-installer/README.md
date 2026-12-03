@@ -1693,8 +1693,14 @@ can be set with `agentsview.historyPort` in `fleet.json`.
 
 ### A shared IRC database server
 
-On a fleet using remote IRC, the operator provisions `agentsview` on the
-PostgreSQL instance used by that IRC service. Use two new logins. The publisher
+On a fleet using remote IRC, provision `agentsview` on the PostgreSQL
+instance used by the IRC service. The fleet VM needs a private route to a
+PostgreSQL listener that serves TLS with a certificate for the hostname in
+both URLs. If `irc-server` installed the database, its PostgreSQL is
+container-local by default. Configure a private TLS listener restricted
+to the fleet VMs before pointing their AgentsView services at it.
+
+Use two new logins. The publisher
 owns the dedicated database and its `agentsview` schema. The reader needs
 the schema and table grants before the installer starts, including default
 SELECT privileges on future publisher tables. For example, after creating
@@ -1713,7 +1719,9 @@ ALTER DEFAULT PRIVILEGES FOR ROLE agentsview IN SCHEMA agentsview
 ```
 
 Save one URL per private file, each targeting the `agentsview` database with
-`sslmode=verify-full`. Supply the files on an initial install or a rerun:
+`sslmode=verify-full`. For a private CA, install its certificate in the
+VM's system trust store so both services can verify the server. Supply the
+files on an initial install or a rerun:
 
 ```sh
 ./install.sh install --target example-fleet \

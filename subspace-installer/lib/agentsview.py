@@ -38,6 +38,8 @@ def postgres_url(value, *, allow_managed=False):
             or options.keys() - {"sslmode", "sslrootcert", "connect_timeout"}
             or any(len(values) != 1 for values in options.values())):
         raise Invalid(message)
+    if options.get("sslrootcert", ["system"]) != ["system"]:
+        raise Invalid("Put the AgentsView PostgreSQL CA in the VM's system certificate trust store.")
     if options.get("sslmode") != ["verify-full"] and not (allow_managed and managed_postgres(value)):
         raise Invalid(message)
     return value
@@ -127,9 +129,8 @@ def read_only_url(url):
 def check_reader(url, *, archive=False):
     from postgres_check import Connection, DatabaseError
 
-    ca = parse_qs(urlsplit(url).query).get("sslrootcert", ["system"])[0]
     try:
-        connection = Connection(url, None if ca == "system" else ca)
+        connection = Connection(url)
         try:
             rows = connection.query("""
                 SELECT coalesce(has_schema_privilege(to_regnamespace('agentsview'), 'USAGE'), false),
@@ -138,6 +139,9 @@ def check_reader(url, *, archive=False):
                     OR has_database_privilege(current_database(), 'CREATE,TEMP')
                     OR EXISTS (SELECT FROM pg_roles WHERE rolname <> current_user AND pg_has_role(oid, 'MEMBER'))
                     OR EXISTS (SELECT FROM pg_namespace WHERE has_schema_privilege(oid, 'CREATE'))
+                    OR EXISTS (
+                        SELECT FROM pg_class WHERE relkind = 'S' AND has_sequence_privilege(oid, 'USAGE,UPDATE')
+                    )
                     OR EXISTS (
                         SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                         WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
@@ -165,9 +169,8 @@ def check_reader(url, *, archive=False):
 def check_writer(url):
     from postgres_check import Connection, DatabaseError
 
-    ca = parse_qs(urlsplit(url).query).get("sslrootcert", ["system"])[0]
     try:
-        connection = Connection(url, None if ca == "system" else ca)
+        connection = Connection(url)
         try:
             rows = connection.query("SELECT has_schema_privilege(oid, 'CREATE') AND has_schema_privilege(oid, 'USAGE') "
                                     "FROM pg_namespace WHERE nspname = 'agentsview'")

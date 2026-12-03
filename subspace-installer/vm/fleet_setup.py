@@ -4011,6 +4011,8 @@ def configure(args):
         check_certificates(answers, members, certificates, operator, register=True)
 
     write_inputs(irc_ref, api_block, bool(stargate_api), token, history)
+    # A previous isolation pass could not grant a newly created service account access to PostgreSQL.
+    restart_view = managed_agentsview(answers) and set(agentsview_service_users()) != {runtime.VIEW, runtime.VIEW_READER}
     installer(config_path)
     if not answers["api"]:
         api_down()
@@ -4018,6 +4020,8 @@ def configure(args):
         # The installer has created the officers' users and Stargate's gateway user: let the gateway, and only it,
         # reach the API's port, and the officers, and only they, reach the agent listener.
         run(HERE / "lockdown.sh", "isolate", *isolation_args(answers, ingress))
+    if restart_view:
+        run("systemctl", "restart", runtime.PREFIX + "view.service", runtime.PREFIX + "view-reader.service")
     if stargate_api is None:
         stargate_api = confirm_fleet_api(None, installed_stargate_source())
         if stargate_api:
@@ -4132,11 +4136,7 @@ def isolation_args(answers, ingress=None):
         if not answers.get("databaseUrlFile"):
             args += ["--operator-only-port", str(runtime.SUBSPACE_DATABASE_PORT)]  # Bundled PostgreSQL.
             if managed_agentsview(answers):
-                for user in (runtime.VIEW, runtime.VIEW_READER):
-                    try:
-                        pwd.getpwnam(user)
-                    except KeyError:
-                        continue  # Isolation is reapplied after the installer creates the service accounts.
+                for user in agentsview_service_users():
                     args += ["--port-user", f"{runtime.SUBSPACE_DATABASE_PORT}:{user}"]
         try:
             pwd.getpwnam(GATEWAY_USER)
@@ -4155,6 +4155,16 @@ def isolation_args(answers, ingress=None):
     for user in metadata_users(answers):
         args += ["--metadata-user", user]
     return args
+
+
+def agentsview_service_users():
+    for user in (runtime.VIEW, runtime.VIEW_READER):
+        try:
+            pwd.getpwnam(user)
+        except KeyError:
+            continue
+        yield user
+
 
 
 def officer_users():

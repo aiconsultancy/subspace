@@ -786,10 +786,10 @@ where that server runs and where its history is stored.
 
 - **One fleet.** One PostgreSQL serves `subspace` for the API, `agentsview`
   for session history and `ergo_history` for Ergo. Each has its own role
-  and generated password. [AgentsView session history](subspace-installer/README.md#agentsview-session-history) The desktop
-  reaches everything through the same tunnel. This is the installer's
-  default, and the right choice for a local trial or a fleet that will stay
-  the only one.
+  and generated password. Back up the one PostgreSQL service, and use the same
+  desktop tunnel for the fleet. This is the installer's default for a single
+  fleet or local trial.
+  [AgentsView session history](subspace-installer/README.md#agentsview-session-history)
 - **Several fleets.** One Ergo server for all your fleets. Each fleet keeps
   its own standard channels, named after the fleet, and its agents
   have their own accounts. The desktop stays connected to that one network.
