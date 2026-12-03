@@ -446,7 +446,7 @@ function storeIssueMedia(
   bytes: Buffer,
   reuseOriginal = false,
 ) {
-  return Effect.gen(function* () {
+  const save = Effect.gen(function* () {
     const db = yield* Database;
     const store = yield* Storage;
     if (!validContent(file.name, file.contentType, bytes)) {
@@ -504,29 +504,17 @@ function storeIssueMedia(
     const commit = commitBlob(db, store, row, bytes, member);
     if (!reuseOriginal) return yield* commit;
     return yield* commit.pipe(
-      Effect.tapError(() => discardFailedIssueCopy(db, store, row).pipe(Effect.ignore)),
+      Effect.tapError(() =>
+        db
+          .update(uploads)
+          .set({ state: "deleted" })
+          .where(and(scope(member), eq(uploads.id, row.id), eq(uploads.state, "pending")))
+          .pipe(Effect.ignore),
+      ),
     );
   });
-}
-
-function discardFailedIssueCopy(db: Db, store: (typeof Storage)["Service"], row: Row) {
-  return db.transaction((tx) =>
-    Effect.gen(function* () {
-      const filter = and(
-        eq(uploads.organisationId, row.organisationId),
-        eq(uploads.id, row.id),
-        eq(uploads.state, "pending"),
-      );
-      const [pending] = yield* tx
-        .select({ id: uploads.id })
-        .from(uploads)
-        .where(filter)
-        .for("update");
-      if (!pending) return;
-      yield* storageOperation(() => store.delete(objectKey(row)));
-      yield* tx.delete(uploads).where(filter);
-    }),
-  );
+  // Finish or release the reservation if the MCP caller disconnects during the blob write.
+  return reuseOriginal ? Effect.uninterruptible(save) : save;
 }
 
 export const addImage = (member: Member, ref: string, file: Parameters<typeof addIssueMedia>[3]) =>
