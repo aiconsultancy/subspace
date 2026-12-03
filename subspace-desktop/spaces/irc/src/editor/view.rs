@@ -32,35 +32,14 @@ impl Render for IrcSettings {
 }
 
 fn list_page(editor: &IrcSettings, tokens: &Tokens, cx: &mut Context<IrcSettings>) -> AnyElement {
+    let compact = editor.account_settings && editor.account.shown() && !editor.show_manual;
     v_flex()
         .id("irc-settings")
         .test_support()
         .gap_4()
-        .child(
-            v_flex()
-                .gap_3()
-                .child(fields::heading(
-                    account_view::saved_words(editor.account.shown()).0,
-                    cx,
-                ))
-                .child(network_list(editor, tokens, cx))
-                .child(
-                    h_flex().child(
-                        action_button(
-                            "irc-add-network",
-                            Intent::Neutral,
-                            Some(IconName::Plus),
-                            "Add network",
-                        )
-                        .disabled(!editor.enabled)
-                        .on_click(
-                            cx.listener(|editor, _, window, cx| editor.add_network(window, cx)),
-                        ),
-                    ),
-                )
-                .child(fields::note(tokens, APPLY_NOTE)),
-        )
+        .children((!compact).then(|| network_setup(editor, tokens, cx)))
         .children(account_view::section(editor, tokens, cx))
+        .children(compact.then(|| manual_networks(cx)))
         .child(
             fields::form_field(
                 "Highlight words",
@@ -86,8 +65,46 @@ fn list_page(editor: &IrcSettings, tokens: &Tokens, cx: &mut Context<IrcSettings
         .children(
             subspace_api_client::has_backend().then(|| captain_notifications(editor, tokens, cx)),
         )
-        .child(agent_setup(editor, tokens, cx))
+        .children((!compact).then(|| agent_setup(editor, tokens, cx)))
         .into_any_element()
+}
+
+fn network_setup(editor: &IrcSettings, tokens: &Tokens, cx: &mut Context<IrcSettings>) -> Div {
+    v_flex()
+        .gap_3()
+        .child(fields::heading(
+            account_view::saved_words(editor.account.shown()).0,
+            cx,
+        ))
+        .child(network_list(editor, tokens, cx))
+        .child(
+            h_flex().child(
+                action_button(
+                    "irc-add-network",
+                    Intent::Neutral,
+                    Some(IconName::Plus),
+                    "Add network",
+                )
+                .disabled(!editor.enabled)
+                .on_click(cx.listener(|editor, _, window, cx| editor.add_network(window, cx))),
+            ),
+        )
+        .child(fields::note(tokens, APPLY_NOTE))
+}
+
+fn manual_networks(cx: &mut Context<IrcSettings>) -> Div {
+    h_flex().child(
+        action_button(
+            "irc-show-saved",
+            Intent::Neutral,
+            None,
+            "Manual network settings",
+        )
+        .on_click(cx.listener(|editor, _, _, cx| {
+            editor.show_manual = true;
+            cx.notify();
+        })),
+    )
 }
 
 fn captain_notifications(

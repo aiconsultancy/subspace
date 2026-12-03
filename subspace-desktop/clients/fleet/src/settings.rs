@@ -20,7 +20,7 @@ use subspace_framework::dashboard::fields::{self, InputRole};
 use subspace_framework::lucide::IconName;
 
 use crate::model::FleetOverview;
-use crate::{FleetApi, FleetFollow, FleetInfo, FleetState, TokenError};
+use crate::{FleetApi, FleetFollow, FleetInfo, FleetState, Link, TokenError};
 
 /// The page's introduction.
 const PRIVATE_INTRO: &str = "Fleets come from your initiatives. Your enrolled device connects to fleet services over Headscale.";
@@ -47,6 +47,7 @@ pub(crate) enum Outcome {
 struct Row {
     input: Entity<InputState>,
     outcome: Option<Outcome>,
+    recovering: bool,
 }
 
 pub(crate) struct FleetSettings {
@@ -90,6 +91,7 @@ impl FleetSettings {
                     Row {
                         input,
                         outcome: None,
+                        recovering: false,
                     },
                 );
             }
@@ -239,19 +241,31 @@ impl Render for FleetSettings {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = Tokens::current(cx);
         let fleets = self.service.read(cx).fleets();
+        let account_only = subspace_api_client::account_connections_only();
         v_flex()
             .id("fleet-settings")
             .min_w_0()
             .gap_4()
-            .child(fields::note(
-                &tokens,
-                if crate::headscale_service_auth_configured() {
-                    PRIVATE_INTRO
-                } else {
-                    INTRODUCTION
-                },
-            ))
-            .children(fleets.is_empty().then(|| fields::note(&tokens, NO_FLEETS)))
+            .children((!account_only).then(|| {
+                fields::note(
+                    &tokens,
+                    if crate::headscale_service_auth_configured() {
+                        PRIVATE_INTRO
+                    } else {
+                        INTRODUCTION
+                    },
+                )
+            }))
+            .children(fleets.is_empty().then(|| {
+                fields::note(
+                    &tokens,
+                    if account_only {
+                        "Fleets appear here when your account has access to a fleet."
+                    } else {
+                        NO_FLEETS
+                    },
+                )
+            }))
             .children(fleets.iter().map(|fleet| self.fleet(fleet, &tokens, cx)))
     }
 }
@@ -261,6 +275,13 @@ impl FleetSettings {
         let Some(row) = self.rows.get(&fleet.record.id) else {
             return div().into_any_element();
         };
+        let account_only = subspace_api_client::account_connections_only();
+        let recover = account_only
+            && fleet
+                .address
+                .as_ref()
+                .is_some_and(|address| !crate::directory::headscale_managed(address));
+        let manual = !account_only || row.recovering;
         let address = fleet
             .record
             .address
@@ -276,8 +297,23 @@ impl FleetSettings {
                 "Fleet API address",
                 fields::note(tokens, address),
             ))
-            .child(status(&fleet.state, tokens))
-            .children(fleet.address.as_ref().map(|address| {
+            .child(status(&fleet.state, tokens, !manual))
+            .children((recover && !row.recovering).then(|| {
+                let id = fleet.record.id.clone();
+                action_button(
+                    format!("fleet-recover-{id}"),
+                    Intent::Neutral,
+                    Some(IconName::KeyRound),
+                    "Manage Fleet token",
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(row) = this.rows.get_mut(&id) {
+                        row.recovering = true;
+                        cx.notify();
+                    }
+                }))
+            }))
+            .children(fleet.address.as_ref().filter(|_| manual).map(|address| {
                 if crate::directory::headscale_managed(address) {
                     fields::note(tokens, "Access provided by Headscale.")
                 } else {
@@ -287,6 +323,7 @@ impl FleetSettings {
             .children(
                 row.outcome
                     .as_ref()
+                    .filter(|_| manual)
                     .map(|outcome| outcome_line(&fleet.record.id, outcome, tokens)),
             )
             .into_any_element()
@@ -352,7 +389,25 @@ impl FleetSettings {
     }
 }
 
-fn status(state: &FleetState, tokens: &Tokens) -> Div {
+fn needs_token_recovery(state: &FleetState) -> bool {
+    matches!(
+        state,
+        FleetState::NoToken
+            | FleetState::AddressChanged { .. }
+            | FleetState::ClearFailed
+            | FleetState::Followed(Link::TokenRefused)
+    )
+}
+
+fn status(state: &FleetState, tokens: &Tokens, account_only: bool) -> Div {
+    if account_only && needs_token_recovery(state) {
+        return fields::note(tokens, "Account access is unavailable for this fleet.");
+    }
+    let label = if account_only && *state == FleetState::Ready {
+        "Ready"
+    } else {
+        state.label()
+    };
     let colour = if state.is_live() || *state == FleetState::Ready {
         tokens.green
     } else if state.help().is_some() && *state != FleetState::NoToken {
@@ -366,7 +421,7 @@ fn status(state: &FleetState, tokens: &Tokens) -> Div {
             div()
                 .text_sm()
                 .text_color(colour)
-                .child(format!("Status: {}", state.label())),
+                .child(format!("Status: {label}")),
         )
         .children(state.help().map(|help| fields::note(tokens, help)))
         .children(match state {
