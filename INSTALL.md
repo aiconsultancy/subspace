@@ -782,10 +782,11 @@ where that server runs and where its history is stored.
 | IRC (Ergo) | On the fleet VM | One shared server in a container for all fleets: [Azure Container Apps](#example-azure-container-apps) or another container host, or a dedicated VM the installer sets up (`./install.sh irc-server`) |
 | IRC history | PostgreSQL, always (unless you pass `--no-api`, which leaves SQLite): the same instance as the API, in its own `ergo_history` database with its own role | PostgreSQL by default; SQLite is fine on a dedicated IRC VM if the user prefers |
 | Subspace API | On the fleet VM, in the same PostgreSQL (`subspace` database) | See below |
+| AgentsView | In the same PostgreSQL, in its own `agentsview` database | Supply dedicated publisher and SELECT-only reader credentials on the IRC PostgreSQL server |
 
-- **One fleet.** Simplest. One PostgreSQL holds two databases, `subspace`
-  for the API and `ergo_history` for Ergo, with separate roles and generated
-  passwords, so there is a single database service to back up. The desktop
+- **One fleet.** One PostgreSQL serves `subspace` for the API, `agentsview`
+  for session history and `ergo_history` for Ergo. Each has its own role
+  and generated password. [AgentsView session history](subspace-installer/README.md#agentsview-session-history) The desktop
   reaches everything through the same tunnel. This is the installer's
   default, and the right choice for a local trial or a fleet that will stay
   the only one.

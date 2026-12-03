@@ -303,6 +303,11 @@ def parse_args(argv):
                         "PostgreSQL on this run (never by default; see the installer README)")
     parser.add_argument("--agentsview", action=argparse.BooleanOptionalAction, default=None,
                         help="install the AgentsView session browser (default on; remembers your choice)")
+    parser.add_argument("--agentsview-database-url-file",
+                        help="absolute path to a root-only file with the AgentsView PostgreSQL URL "
+                        "on the IRC database server; kept on reruns, or pass '' to clear")
+    parser.add_argument("--agentsview-reader-url-file",
+                        help="absolute path to a root-only file with the SELECT-only AgentsView PostgreSQL URL")
     parser.add_argument("--usage-guard", action=argparse.BooleanOptionalAction, default=None,
                         help="enable Claude and Codex quota notices and crew cutoffs (default on)")
     parser.add_argument("--usage-guard-warning", action="append", default=[], metavar="[PROVIDER=]PERCENT",
@@ -721,6 +726,13 @@ def gather(args, saved):
         answers["agentsview"] = installed_view["enabled"]
     elif "agentsview" not in answers:
         answers["agentsview"] = yes_no("Install the AgentsView session browser (recommended)?", True, interactive)
+    if args.agentsview_database_url_file == "":
+        answers.pop("agentsviewDatabaseUrlFile", None)
+        answers.pop("agentsviewReaderUrlFile", None)
+    elif args.agentsview_database_url_file is not None:
+        answers["agentsviewDatabaseUrlFile"] = args.agentsview_database_url_file
+    if args.agentsview_reader_url_file is not None:
+        answers["agentsviewReaderUrlFile"] = args.agentsview_reader_url_file
     preview = {**installed.get("mockupPreviews", {}), **answers.get("mockupPreviews", {})}
     if args.mockup_previews is not None:
         preview["enabled"] = args.mockup_previews
@@ -990,6 +1002,8 @@ def check_answers(answers):
     require(all(len(name) <= 64 for name in answers["captains"]), "Ship names must be at most 64 characters.")
     require(not answers.get("databaseCaFile") or answers.get("databaseUrlFile"),
             "--database-ca-file is the CA of an existing PostgreSQL: pass --database-url-file too.")
+    if answers.get("agentsviewDatabaseUrlFile") or answers.get("agentsviewReaderUrlFile"):
+        agentsview_external_urls(answers)
     if external_database(answers):
         database_url(answers["databaseUrlFile"])
         require(not answers["demo"], "Demo data is fictional and never goes into a database the installer did not "
@@ -2125,6 +2139,11 @@ def run_inputs(answers, members, secret_store, stargate_ref, irc_ref, api_block=
         private["incidentMonitoringEnv"] = values
     if history:
         private["ircHistoryPassword"] = secret_store.password("ergo-history")
+    if answers.get("agentsviewDatabaseUrlFile"):
+        private["agentsviewDatabaseUrl"], private["agentsviewReaderUrl"] = agentsview_external_urls(answers)
+    elif managed_agentsview(answers):
+        private["agentsviewDatabaseUrl"] = runtime.agentsview.managed_url(secret_store.password("agentsview-postgres"))
+        private["agentsviewReaderUrl"] = runtime.agentsview.managed_url(secret_store.password("agentsview-reader"), reader=True)
     return config, private
 
 
@@ -2520,10 +2539,10 @@ def external_database(answers):
     return bool(answers.get("api") and answers.get("databaseUrlFile"))
 
 
-def database_url(path):
+def private_database_url(path, option):
     """The existing PostgreSQL's URL, read from a root-only file. Messages name the file, never what it holds."""
     require(isinstance(path, str) and Path(path).is_absolute(),
-            "--database-url-file needs an absolute path to a file on this VM.")
+            f"{option} needs an absolute path to a file on this VM.")
     try:
         info = os.lstat(path)
     except OSError:
@@ -2533,9 +2552,30 @@ def database_url(path):
             f"The database URL file {path} must be owned by root and private to it: chmod 600 {path}.")
     require(info.st_size <= DATABASE_URL_MAX, f"The database URL file {path} is too large for one URL.")
     try:
-        url = Path(path).read_text().strip()
+        return Path(path).read_text().strip()
     except (OSError, UnicodeDecodeError):
         raise SetupError(f"Cannot read the database URL file {path} as text.") from None
+
+
+def agentsview_external_urls(answers):
+    paths = (answers.get("agentsviewDatabaseUrlFile"), answers.get("agentsviewReaderUrlFile"))
+    require(all(paths), "Supply both --agentsview-database-url-file and --agentsview-reader-url-file.")
+    writer, reader = (private_database_url(path, option) for path, option in
+                      zip(paths, ("--agentsview-database-url-file", "--agentsview-reader-url-file"), strict=True))
+    try:
+        return runtime.agentsview.postgres_urls(writer, reader)
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+
+
+def managed_agentsview(answers):
+    return (answers.get("agentsview", True) and answers.get("irc") == "local" and answers.get("api")
+            and not external_database(answers) and not answers.get("agentsviewDatabaseUrlFile"))
+
+
+def database_url(path):
+    """The existing PostgreSQL's URL, read from a root-only file."""
+    url = private_database_url(path, "--database-url-file")
     require(DATABASE_URL_TEXT.fullmatch(url),
             f"The database URL file {path} must hold one postgresql:// URL on a single line. Percent-encode "
             "spaces, quotes and other special characters in its user name and password.")
@@ -2799,11 +2839,13 @@ def api_up(answers, secret_store, migrate=False):
         say("building and starting the Subspace API (loopback only) against the existing PostgreSQL")
         compose("up", "--detach", "--wait", "--wait-timeout", "300", "--build")
         return dev_auth_enabled()
-    # PostgreSQL is not published at all; the API is published on loopback only.
+    # Give host-side AgentsView loopback access only when it uses this PostgreSQL.
+    # The isolation rules also restrict access by local UID.
     write_private(INPUTS / "api.override.yaml", "\n".join([
         "services:",
         "  postgres:",
-        "    ports: !reset []",
+        *([f'    ports: !override ["{LOOPBACK}:{runtime.SUBSPACE_DATABASE_PORT}:5432"]']
+          if managed_agentsview(answers) else ["    ports: !reset []"]),
         "    restart: unless-stopped",
         "  api:",
         "    restart: unless-stopped",
@@ -2957,7 +2999,7 @@ def irc_endpoint(answers):
     return answers["ircHost"], answers["ircPort"]
 
 
-def history_database(secret_store):
+def history_database(secret_store, agentsview=False):
     """Give Ergo its own role and database in the API's PostgreSQL; return the IRC history settings."""
     password = secret_store.password("ergo-history")
     require(re.fullmatch(r"[0-9a-f]{48}", password), "Unexpected IRC history password format.")
@@ -2969,6 +3011,35 @@ def history_database(secret_store):
     ])
     compose("exec", "-T", "postgres", "psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "subspace", "-d", "subspace",
             input_text=sql)
+    if agentsview:
+        view_password = secret_store.password("agentsview-postgres")
+        reader_password = secret_store.password("agentsview-reader")
+        for value in (view_password, reader_password):
+            require(re.fullmatch(r"[0-9a-f]{48}", value), "Unexpected AgentsView password format.")
+        sql = "\n".join([
+            "SELECT 'CREATE ROLE agentsview LOGIN' WHERE NOT EXISTS "
+            "(SELECT FROM pg_roles WHERE rolname = 'agentsview')\\gexec",
+            "SELECT 'CREATE ROLE agentsview_reader LOGIN' WHERE NOT EXISTS "
+            "(SELECT FROM pg_roles WHERE rolname = 'agentsview_reader')\\gexec",
+            f"ALTER ROLE agentsview WITH LOGIN PASSWORD '{view_password}';",
+            f"ALTER ROLE agentsview_reader WITH LOGIN PASSWORD '{reader_password}' "
+            "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;",
+            "SELECT 'CREATE DATABASE agentsview OWNER agentsview' WHERE NOT EXISTS "
+            "(SELECT FROM pg_database WHERE datname = 'agentsview')\\gexec",
+            "REVOKE CONNECT, TEMPORARY ON DATABASE agentsview FROM PUBLIC;",
+            "GRANT CONNECT ON DATABASE agentsview TO agentsview_reader;",
+            "\\connect agentsview",
+            "REVOKE CREATE ON SCHEMA public FROM PUBLIC;",
+            "CREATE SCHEMA IF NOT EXISTS agentsview AUTHORIZATION agentsview;",
+            "GRANT USAGE ON SCHEMA agentsview TO agentsview_reader;",
+            "GRANT SELECT ON ALL TABLES IN SCHEMA agentsview TO agentsview_reader;",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE agentsview IN SCHEMA agentsview "
+            "GRANT SELECT ON TABLES TO agentsview_reader;",
+            "",
+        ])
+        compose("exec", "-T", "postgres", "psql", "-q", "-v", "ON_ERROR_STOP=1",
+                "-U", "subspace", "-d", "subspace", input_text=sql)
+        say("AgentsView uses its own database (agentsview) in the same PostgreSQL")
     say("PostgreSQL holds the API's database and Ergo's history database (ergo_history)")
     return {"database": "postgresql", "host": "postgres", "port": 5432, "user": "ergo", "name": "ergo_history",
             "network": f"{API_PROJECT}_default"}
@@ -3713,6 +3784,12 @@ def configure(args):
     answers = gather(args, saved)
     check_outbound(answers)
     rear, captains = check_answers(answers)
+    if answers.get("agentsview") and answers.get("agentsviewReaderUrlFile"):
+        _, reader = agentsview_external_urls(answers)
+        try:
+            runtime.agentsview.check_reader(reader)
+        except runtime.Invalid as error:
+            raise SetupError(str(error)) from None
     network = private_network.Network.parse(answers.get("privateNetwork"))
     require(answers["lockdown"] or not private_network.UNIT.is_file(),
             "Remove existing private ingress with --private-network off and lockdown enabled before skipping it.")
@@ -3870,7 +3947,7 @@ def configure(args):
         run(HERE / "docker.sh")
         dev_auth = api_up(answers, secret_store, args.migrate)
         if local_irc and not external_database(answers):
-            history = history_database(secret_store)
+            history = history_database(secret_store, managed_agentsview(answers))
         elif local_irc:
             say("Ergo keeps IRC history in its own SQLite file on this VM, not in the existing PostgreSQL")
         if dev_auth:
@@ -4048,6 +4125,13 @@ def isolation_args(answers, ingress=None):
             args += ingress.isolation_args
         if not answers.get("databaseUrlFile"):
             args += ["--operator-only-port", str(runtime.SUBSPACE_DATABASE_PORT)]  # Bundled PostgreSQL.
+            if managed_agentsview(answers):
+                for user in (runtime.VIEW, runtime.VIEW_READER):
+                    try:
+                        pwd.getpwnam(user)
+                    except KeyError:
+                        continue  # Isolation is reapplied after the installer creates the service accounts.
+                    args += ["--port-user", f"{runtime.SUBSPACE_DATABASE_PORT}:{user}"]
         try:
             pwd.getpwnam(GATEWAY_USER)
             gateway = dispatch_uses_api(answers) or (answers["api"] and local_signed_api(

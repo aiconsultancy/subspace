@@ -1671,6 +1671,85 @@ checked for the `mcp.servers.<name>.headers` field, and Stargate's curated
 crew permissions allow only listed MCP prefixes, so crew may not be able to
 call `subspace_*` tools until Stargate allows them.
 
+## AgentsView session history
+
+Guided single-host installs keep an `agentsview` database on the same
+PostgreSQL instance as Ergo's `ergo_history`. AgentsView keeps its local
+SQLite archive for ingestion and pushes existing and new sessions to
+PostgreSQL. The operator's viewer stays on its existing port. A separate
+loopback listener provides officers with fleet-wide history through the
+`session_history` tools and the `fleet-session-history` skill. OpenCode and
+Claude Agent SDK officers can search recorded messages from every officer,
+including OpenCode crew sessions.
+
+The viewer's publisher connects with its own PostgreSQL role. The officer
+listener runs under a separate Linux account and uses a PostgreSQL role
+granted only CONNECT to the database, USAGE on the archive schema and SELECT
+on its tables. The listener checks the role's privileges at startup. Officers
+receive neither database credential. The firewall grants their Linux UIDs
+access to the officer listener only. The reader port defaults to 8086 and
+can be set with `agentsview.historyPort` in `fleet.json`.
+
+### A shared IRC database server
+
+On a fleet using remote IRC, the operator provisions `agentsview` on the
+PostgreSQL instance used by that IRC service. Use two new logins. The publisher
+owns the dedicated database and its `agentsview` schema. The reader needs
+the schema and table grants before the installer starts, including default
+SELECT privileges on future publisher tables. For example, after creating
+those logins and the dedicated database:
+
+```sql
+REVOKE CONNECT, TEMPORARY ON DATABASE agentsview FROM PUBLIC;
+GRANT CONNECT ON DATABASE agentsview TO agentsview_reader;
+-- Connect to the agentsview database before running the remaining statements.
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+CREATE SCHEMA IF NOT EXISTS agentsview AUTHORIZATION agentsview;
+GRANT USAGE ON SCHEMA agentsview TO agentsview_reader;
+GRANT SELECT ON ALL TABLES IN SCHEMA agentsview TO agentsview_reader;
+ALTER DEFAULT PRIVILEGES FOR ROLE agentsview IN SCHEMA agentsview
+  GRANT SELECT ON TABLES TO agentsview_reader;
+```
+
+Save one URL per private file, each targeting the `agentsview` database with
+`sslmode=verify-full`. Supply the files on an initial install or a rerun:
+
+```sh
+./install.sh install --target example-fleet \
+  --agentsview-database-url-file /path/to/private/agentsview-writer-url \
+  --agentsview-reader-url-file /path/to/private/agentsview-reader-url
+```
+
+The host wrapper sends the files over SSH on standard input. Use separate databases such as `agentsview_example_fleet` for independent
+fleets sharing one PostgreSQL server. When running
+`subspace-setup` directly, pass the same options with absolute paths to
+root-owned files on the VM. Standalone fleet installs can put
+`agentsviewDatabaseUrl` and `agentsviewReaderUrl` in the private secrets
+JSON. Guided installs that use SQLite for IRC or remote IRC without a
+PostgreSQL URL pair keep the operator's local AgentsView viewer. Officer
+history tools become available when both PostgreSQL credentials are supplied.
+
+For a rollout, confirm the publisher has backfilled the existing archive
+and search for a known session from each officer. Check the status of
+`subspace-fleet-view.service` and `subspace-fleet-view-reader.service`. An
+officer can ask `session_history` to find an issue key or phrase from another
+officer's recorded session. Repeating setup reuses the database and archive.
+
+### Semantic search
+
+Keyword search is available as soon as the first push completes. Semantic
+and hybrid search require pgvector 0.8 or later and an embedding recipe.
+The PostgreSQL image bundled with the installer does not include pgvector.
+On a server with pgvector available, have the database operator enable
+`vector` in the dedicated `agentsview` database. Configure the `[vector]`
+and embedding sections in the fleet viewer's
+`/var/lib/subspace-fleet/view/config.toml`, set `agentsview.embed: true`
+in `fleet.json` and rerun the installer. Both services use the same recipe.
+Only configure an embeddings endpoint approved to receive the fleet's
+transcripts. Refer to the
+[AgentsView semantic search documentation](https://www.agentsview.io/docs/semantic-search/#postgresql)
+for recipe settings and indexing status.
+
 ## An existing PostgreSQL
 
 `subspace-setup` normally runs the Subspace API on the fleet VM with a
@@ -2856,7 +2935,7 @@ whether at its cap or with the whole VM out of memory.
 | `stargate` | Optional `repo` and `ref`. Defaults to the [Stargate pin](#stargate-pin): Stargate's latest release when this installer was released. Keep v0.46.0 or newer when the usage guard is enabled. `subspace-setup` (see [INSTALL.md](../INSTALL.md)) instead pins Stargate's newest `vX.Y.Z` release, looked up on every run. Changes must preserve the OpenCode V2 and IRC configuration contract. Optional `api` (`{"port": 8484}` by default) turns on Stargate's private Fleet API on loopback for the primary gateway; the default pin has it. Only root and `operatorUsers` can connect to it. `sudo subspace-fleetctl api-token` prints its bearer token. Its `corsOrigins` default to `subspace://*` and `https://subspace.fleet-console`, the built-in Fleet Console's origin on Windows; list your own instead if you installed the Fleet Console under another Board ID. |
 | `dashboard` | `bind` defaults to `127.0.0.1`. `port` defaults to 8070. The listener proxies only the Stargate read-only dashboard socket. |
 | `proxy` | Loopback only. `port` defaults to 8317 and `requestRetries` to 2. |
-| `agentsview` | Loopback only. `enabled` defaults to `true` and `port` to 8080. With `enabled: false`, the installer skips the download and removes the service from an existing install. Existing session history is kept. Use `subspace-setup --agentsview` or `--no-agentsview` to set the same option in guided setup. |
+| `agentsview` | Loopback only. `enabled` defaults to `true` and `port` to 8080. See [AgentsView session history](#agentsview-session-history) for PostgreSQL, officer access and the embedding option. With `enabled: false`, the installer skips the download and removes the services from an existing install. Existing session history is kept. Use `subspace-setup --agentsview` or `--no-agentsview` to set the same option in guided setup. |
 | `operatorUsers` | Existing Linux usernames that may access the local operator interfaces and model proxy. Root always has access. Defaults to an empty array. |
 | `officerCode` | Optional [private OpenCode Web routes](../docs/headscale.md#officercode) for paired fleet administrators. When configured, the installer runs a dedicated Caddy service with one route per OpenCode officer. |
 | `toolchains` | mise tool specifications (`node`, `dotnet`, `cargo:cargo-nextest`, `github:example/tool`, ...), each with a version, a list of versions, `false`, or `{"version", "install", "options"}`. `install` is `shared` (root, into `/opt/subspace-fleet/toolchains`; the default) or `user` (each officer's own mise data directory; the default for `rust`, `dotnet` and `yarn` and for the `cargo:`, `npm:`, `gem:`, `pipx:`, `asdf:`, `vfox:` and `conda:` backends, which run third-party code while installing). Node 24 unless `node` is `false`. See [Toolchains](#toolchains). |
