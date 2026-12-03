@@ -11,45 +11,52 @@ use subspace_framework::lucide::IconName;
 
 use crate::conversation::Conversation;
 
+use crate::uploads::outgoing::Owner;
+
 type Channel = (WeakEntity<Conversation>, bool);
 
-/// The shared input owns its tools view. The tools keep only weak references.
-pub(super) fn install(input: &Entity<ChatInput>, channel: Option<Channel>, cx: &mut App) {
+/// The input owns its tools. All callbacks keep weak references to the drafts.
+pub(super) fn install<O: Owner>(
+    input: &Entity<ChatInput>,
+    owner: WeakEntity<O>,
+    channel: Channel,
+    attaches: bool,
+    cx: &mut App,
+) {
     let tools = cx.new(|cx| {
-        let observe = channel
-            .as_ref()
-            .and_then(|(owner, _)| owner.upgrade())
+        let observe = owner
+            .upgrade()
             .map(|owner| cx.observe(&owner, |_, _, cx| cx.notify()));
         Tools {
             input: input.downgrade(),
+            owner,
             channel,
+            attaches,
             _observe: observe,
         }
     });
     input.update(cx, |input, cx| input.set_addon(Some(tools.into()), cx));
 }
 
-struct Tools {
+struct Tools<O> {
     input: WeakEntity<ChatInput>,
-    channel: Option<Channel>,
+    owner: WeakEntity<O>,
+    channel: Channel,
+    attaches: bool,
     _observe: Option<Subscription>,
 }
 
-impl Render for Tools {
+impl<O: Owner> Render for Tools<O> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let input = self.input.clone();
         h_flex()
             .flex_shrink_0()
             .gap_1()
+            .child(commands(self.channel.0.clone(), self.channel.1))
             .children(
-                self.channel
-                    .as_ref()
-                    .map(|(owner, _)| commands(owner.clone())),
+                (self.attaches && subspace_api_client::capabilities().chat_uploads)
+                    .then(|| attach(self.owner.clone(), cx)),
             )
-            .children(self.channel.as_ref().and_then(|(owner, attaches)| {
-                (*attaches && subspace_api_client::capabilities().chat_uploads)
-                    .then(|| attach(owner.clone(), cx))
-            }))
             .child(
                 icon_button(
                     "irc-mention",
@@ -66,22 +73,32 @@ impl Render for Tools {
     }
 }
 
-fn commands(owner: WeakEntity<Conversation>) -> impl IntoElement {
-    action_button(
-        "irc-commands",
-        Intent::Quiet,
-        Some(IconName::Slash),
-        "Commands",
-    )
-    .on_click(move |_, window, cx| {
+fn commands(owner: WeakEntity<Conversation>, compact: bool) -> impl IntoElement {
+    let button = if compact {
+        icon_button(
+            "irc-commands",
+            Intent::Quiet,
+            IconName::Slash,
+            "Channel commands",
+        )
+        .compact()
+    } else {
+        action_button(
+            "irc-commands",
+            Intent::Quiet,
+            Some(IconName::Slash),
+            "Commands",
+        )
+    };
+    button.on_click(move |_, window, cx| {
         _ = owner.update(cx, |view, cx| super::offer::commands(view, window, cx));
     })
 }
 
-fn attach(owner: WeakEntity<Conversation>, cx: &App) -> impl IntoElement {
+fn attach<O: Owner>(owner: WeakEntity<O>, cx: &App) -> impl IntoElement {
     let idle = owner
         .upgrade()
-        .is_some_and(|view| view.read(cx).tray.idle());
+        .is_some_and(|view| view.read(cx).tray().idle());
     icon_button(
         "irc-attach-file",
         Intent::Quiet,

@@ -1136,10 +1136,13 @@ It shows one thread at a time: a request, or any message with replies.
   inspector and focuses it. **Jump to message** reveals the selected origin
   in the transcript. The editor uses `Command::Reply` with
   `+draft/reply=<root msgid>`. The destination line says the channel can see
-  the reply. A leading `//` sends one literal slash. Commands and attachments
-  are available from the channel editor. The footer shows the capability
-  refusal if the connection is down or the server did not agree
-  `message-tags`, and keeps any typed draft.
+  the reply. A leading `//` sends one literal slash. Both composers share
+  the file picker, drop target, clipboard attachments and **Attach draft as
+  Markdown**. Replies with attachments keep their original message ID and
+  send the text and all references together. The thread’s Commands button
+  opens the command list in the channel editor. If the connection is down
+  or the server did not agree to `message-tags`, the footer explains why
+  sending is unavailable and keeps the draft and its attachments.
 - **Left out**: the mock-up's `Wren closed NAV-6` on the settled line and
   the *delegated* and *pull request* steps, which Stargate's progress tag
   does not carry; a reply count from the server rather than the loaded
@@ -1995,12 +1998,12 @@ messages after its anchor.
   notice ends that row in a shorter form that says who can see what is
   sent, “Subspace users see it for 30 days. No credentials.”, named in full
   and shown in full on hover; a narrow pane truncates it. With uploads on,
-  one quiet line above the input holds the paperclip
-  (`irc-attach-file`, **Attach files…**) and, when there is a draft,
-  **Attach draft as Markdown** (`irc-send-attachment`,
-  `uploads/outgoing/view.rs`). The paperclip opens the system file picker.
-  A file dropped on the text box enters the same attachment tray as a file
-  chosen in the picker. `ChatInput` draws its frame
+  the toolbar holds the paperclip (`irc-attach-file`, **Attach files…**).
+  The tray above the editor offers **Attach draft as Markdown**
+  (`irc-send-attachment`) when a draft is ready. Both editors show
+  **Drop files to attach** over the drop target while a file is dragged
+  over it. Dropped files and files from the system picker enter the tray
+  for that editor. `ChatInput` draws its frame
   edge to edge, so the field is not rounded. Up and Down recall sent lines while the draft is empty,
   one line or a recalled line not yet edited (`ChatInput::set_recalled`), so
   a multi-line message does not stop the walk; they move between the lines of

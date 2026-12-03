@@ -79,6 +79,11 @@ fn mixed_files_dropped_over_the_focused_text_box_keep_the_draft(cx: &mut TestApp
         window.render_frame(cx);
         window.dispatch_event(FileDropEvent::Pending { position }.to_platform_input(), cx);
         window.render_frame(cx);
+        assert!(
+            gpui_kit::base::test_support::texts(window)
+                .iter()
+                .any(|text| text.visible() && text.text() == "Drop files to attach")
+        );
         window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
     });
     cx.run_until_parked();

@@ -4,19 +4,20 @@
 //! nothing to IRC and keeps the tray for a retry.
 mod delivery;
 mod follow;
+mod owner;
 mod recovery;
 mod send;
 mod source;
 mod view;
 pub(crate) use delivery::submit;
 pub(crate) use follow::{dismiss, follow};
+pub(crate) use owner::Owner;
 pub(crate) use recovery::check;
 pub(crate) use source::pick;
 pub(crate) use source::{ingest, paths};
-pub(crate) use view::{VISIBILITY, controls};
+pub(crate) use view::{VISIBILITY, editor};
 
 use super::intake::Preview;
-use crate::conversation::Conversation;
 use gpui_kit::{AnyWindowHandle, Context, Window};
 use subspace_api_client::chat_uploads::{Upload, UploadDraft, UploadError};
 use subspace_framework::dashboard::chat_input::attachments::AttachmentBudget;
@@ -109,6 +110,11 @@ impl Tray {
 
     pub(crate) fn idle(&self) -> bool {
         matches!(self.phase, Phase::Idle)
+    }
+
+    /// The runtime wrote the entire message; only its own echo is pending.
+    fn awaiting_echo(&self) -> bool {
+        matches!(self.phase, Phase::Queued { accepted: true, .. })
     }
 
     /// Bytes the admitted files hold.
@@ -206,14 +212,14 @@ fn pending(draft: UploadDraft, preview: Preview) -> Box<Pending> {
 
 /// "Attach draft as Markdown": the composer's text becomes a Markdown attachment
 /// in the tray, and the composer clears.
-pub(crate) fn text(this: &mut Conversation, window: &mut Window, cx: &mut Context<Conversation>) {
-    let text = this.draft.entity.read(cx).text(cx);
-    if text.trim().is_empty() || !this.tray.idle() {
+pub(crate) fn text<O: Owner>(this: &mut O, window: &mut Window, cx: &mut Context<O>) {
+    let text = this.input().read(cx).text(cx);
+    if text.trim().is_empty() || !this.tray().idle() {
         return;
     }
     // The total is checked in tray order, so wait for earlier files.
     let preparing = this
-        .tray
+        .tray()
         .items
         .iter()
         .any(|item| matches!(item.state, ItemState::Preparing(_)));
@@ -226,75 +232,67 @@ pub(crate) fn text(this: &mut Conversation, window: &mut Window, cx: &mut Contex
         "text/markdown".into(),
         text.as_bytes().to_vec(),
     ) {
-        Ok(draft) if this.tray.fits(&draft) => {
+        Ok(draft) if this.tray().fits(&draft) => {
             ItemState::Ready(pending(draft, Preview::Text(text.clone())))
         }
         Ok(_) => {
-            this.tray.notice = Some(LIMIT_NOTICE);
+            this.tray_mut().notice = Some(LIMIT_NOTICE);
             changed(this, cx);
             return;
         }
         Err(e) => ItemState::Failed(e),
     };
     hold(this, cx);
-    if this.tray.push(state, Some(text)).is_some() {
-        this.draft
-            .entity
-            .update(cx, |input, cx| input.clear(window, cx));
+    if this.tray_mut().push(state, Some(text)).is_some() {
+        this.input().update(cx, |input, cx| input.clear(window, cx));
     }
     changed(this, cx);
 }
 
 /// × on a thumbnail. Text moved out of the composer goes back when the
 /// composer holds nothing but blanks.
-pub(crate) fn remove(
-    this: &mut Conversation,
-    id: usize,
-    window: &mut Window,
-    cx: &mut Context<Conversation>,
-) {
-    if !this.tray.idle() {
+pub(crate) fn remove<O: Owner>(this: &mut O, id: usize, window: &mut Window, cx: &mut Context<O>) {
+    if !this.tray().idle() {
         return;
     }
-    let Some(at) = this.tray.items.iter().position(|item| item.id == id) else {
+    let Some(at) = this.tray().items.iter().position(|item| item.id == id) else {
         return;
     };
-    let item = this.tray.items.remove(at);
-    this.tray.notice = None;
+    let item = this.tray_mut().items.remove(at);
+    this.tray_mut().notice = None;
     if let Some(origin) = item.origin
-        && this.draft.entity.read(cx).text(cx).trim().is_empty()
+        && this.input().read(cx).text(cx).trim().is_empty()
     {
-        this.draft
-            .entity
+        this.input()
             .update(cx, |input, cx| input.set_text(&origin, window, cx));
     }
     changed(this, cx);
 }
 
 /// Takes the uploads session's demand while the tray holds anything.
-fn hold(this: &mut Conversation, cx: &mut Context<Conversation>) {
-    if this.tray.lease.is_none() {
-        this.tray.lease = Some(this.hub.update(cx, |hub, _| hub.uploads.demand.hold()));
+fn hold<O: Owner>(this: &mut O, cx: &mut Context<O>) {
+    if this.tray().lease.is_none() {
+        let lease = this.hub().update(cx, |hub, _| hub.uploads.demand.hold());
+        this.tray_mut().lease = Some(lease);
     }
 }
 
 /// Keeps the composer in step with the tray: an empty draft sends while
 /// the tray has files, and a paste may only add what is left.
-pub(crate) fn changed(this: &mut Conversation, cx: &mut Context<Conversation>) {
-    this.tray.settle();
-    let submit_empty = !this.tray.is_empty();
-    let budget = this.tray.budget();
-    this.draft.entity.update(cx, |input, cx| {
+pub(crate) fn changed<O: Owner>(this: &mut O, cx: &mut Context<O>) {
+    this.tray_mut().settle();
+    let submit_empty = !this.tray().is_empty();
+    let budget = this.tray().budget();
+    this.input().update(cx, |input, cx| {
         input.set_submit_empty(submit_empty, cx);
         input.set_attachment_budget(budget, cx);
     });
-    crate::compose::revalidate(this, cx);
+    this.revalidate(cx);
     cx.notify();
 }
 
-fn error(this: &mut Conversation, message: &str, cx: &mut Context<Conversation>) {
-    this.draft
-        .entity
+fn error<O: Owner>(this: &mut O, message: &str, cx: &mut Context<O>) {
+    this.input()
         .update(cx, |input, cx| input.set_error(message.to_owned(), cx));
     cx.notify();
 }

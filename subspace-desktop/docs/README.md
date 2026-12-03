@@ -193,6 +193,8 @@ shared quick-start fragments live in `subspace/includes/`.
 
 - [Channels composers and replies](changes/irc-thread-composer/README.md)
   records the separate thread editor and the compact channel composer.
+- [Shared Channels composer](changes/channels-shared-composer/README.md)
+  records shared attachments and the file-drop cue.
 
 - [Selectable find results and link menus](changes/gpui-text-patch/README.md):
   before-and-after evidence from the Component gallery fixture.

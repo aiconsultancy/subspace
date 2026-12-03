@@ -415,6 +415,10 @@ close button.
 
 ### Shared messaging controls
 
+- `chat_input::file_drop::target` wraps a file-enabled composer and highlights
+  where external files can be dropped. The owning Space supplies the intake
+  handler and decides when the target is enabled.
+
 - `ChatInput` and `ChatInputEvent` are exported at the crate root. Message
   inputs share Kit's `InputGroup` and `Textarea` with the agent input.
   `set_plain_text` removes Write/Preview from the standard message input.
@@ -720,7 +724,7 @@ add a card, see the board's guide.
 | Dialogs | `dialog::frame`, `dialog::footer`, `dialog::backdrop` |
 | Feedback | `copy_details::CopyDetails`, `github_sign_in::status`, `feedback::skeleton`, `feedback::text_skeleton`, `feedback::loading_line`, `feedback::empty_line`, `feedback::empty`, `feedback::configuration`, `feedback::error_box`, `feedback::error_box_with_settings`, `feedback::error_box_with_actions`, `feedback::error_banner`, `feedback::error_banner_with_actions`, `Toast` |
 | Content | `activity_mark::ActivityMark`, `gpu_view::GpuView`, `animated_collapsible::AnimatedCollapsible`, `reference_card::surface`, `reference_card::frame`, `media::tile`, `media::file_chip`, `media::thumbnail`, `badge::badge`, `badge::Pill`, `links::external`, `links::external_marked`, `links::external_marked_with_label`, `truncated::text`, `rich::plain_text`, `rich::rich_text`, `find_in_page::surface`, `typography::group_heading`, `toolbar_label::label`, `avatar::person`, `avatar::group` |
-| Messaging | `chat_input::ChatInput`, `chat_input::completion::CompletionList`, `composer::Composer`, `chat_bubble::bubble`, `chat_bubble::message`, `avatar::sender`, `avatar::member`, `avatar::agent`, `avatar::external`, `avatar::crew_meter` |
+| Messaging | `chat_input::ChatInput`, `chat_input::file_drop::target`, `chat_input::completion::CompletionList`, `composer::Composer`, `chat_bubble::bubble`, `chat_bubble::message`, `avatar::sender`, `avatar::member`, `avatar::agent`, `avatar::external`, `avatar::crew_meter` |
 | Navigation and chrome | `glass::nav_button`, `glass::control`, `overflow_toolbar::OverflowToolbar`, `surface_header::SurfaceHeader`, `workspace::Navigator`, `workspace::Toolbar`, `workspace::dock_switch`, `workspace::Pane`, `workspace::Inspector`, `workspace::InspectorTab`, `tokens::Tokens` |
 | Lists and tables | `list::render`, `list::GroupCaption`, `native_grid::NativeGrid`, `chart::Chart` |
 | Shell surfaces | `shell::window`, `shell::toolbar`, `shell::navigation_rail`, `shell::status_bar`, `shell::command_palette`, `shell::help`, `shell::settings_dialog`, `shell::about_dialog`, `shell::report_issue`, `shell::theme_designer`, `shell::toasts`, `shell::chat_panel`, `shell::chat_canvas`, `shell::search_view`, `shell::log_view` |

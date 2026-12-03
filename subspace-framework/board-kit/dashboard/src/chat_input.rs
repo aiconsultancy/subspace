@@ -24,6 +24,7 @@ use std::fmt;
 pub mod attachments;
 pub mod completion;
 mod counter;
+pub mod file_drop;
 mod message;
 pub use counter::DraftLimits;
 #[cfg(test)]

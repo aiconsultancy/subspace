@@ -15,6 +15,7 @@ use subspace_dashboard::{ChatInput, ChatInputEvent, Tokens, avatar, chat_bubble}
 
 use super::{Sample, bounded, sample, sized};
 
+pub(super) mod files;
 mod identity;
 use crate::ComponentGallery;
 use crate::catalog::Item;
@@ -42,6 +43,13 @@ pub(crate) const ITEMS: &[Item] = &[
         source: CHAT_INPUT,
         used_in: "The host chat panel's agent input and IRC's plain-text message input.",
         samples: chat_inputs,
+        kit: None,
+    },
+    Item {
+        name: "chat_input::file_drop::target",
+        source: "board-kit/dashboard/src/chat_input/file_drop.rs",
+        used_in: "File attachments in the channel and Thread composers.",
+        samples: files::sample_targets,
         kit: None,
     },
     Item {
@@ -116,6 +124,7 @@ pub(crate) struct Messaging {
     pub(crate) growing: Entity<ChatInput>,
     pub(crate) completion: Entity<CompletionList>,
     pub(crate) composer: Entity<Composer>,
+    file_drop: files::Demo,
     _reply_submit: Subscription,
 }
 
@@ -140,6 +149,7 @@ impl Messaging {
             growing,
             completion,
             composer: cx.new(|cx| Composer::new("Comment", "Leave a fixture comment", window, cx)),
+            file_drop: files::Demo::new(window, cx),
             _reply_submit: reply_submit,
         }
     }

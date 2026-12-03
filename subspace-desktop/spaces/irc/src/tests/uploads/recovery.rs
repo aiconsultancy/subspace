@@ -25,6 +25,22 @@ fn enter_while_queued_sends_plain_text_and_dismiss_clears_without_resending(
     assert_eq!(after.len(), 2, "{after:?}");
     assert_eq!(after[1], "still here?");
     assert!(subspace_api_client::chat_uploads::references(&after[1]).is_empty());
+    cx.update(|window, _| assert!(window.try_find("irc-dismiss-attachments").is_none()));
+    let (hub, buffer, id) = view.read_with(cx, |view, _| {
+        let Phase::Queued { id, .. } = view.tray.phase else {
+            panic!("send should be queued");
+        };
+        (view.hub.clone(), view.buffer.clone(), id)
+    });
+    crate::tests::inject(
+        &hub,
+        vec![subspace_client_irc::Event::Sent {
+            buffer,
+            id,
+            result: subspace_client_irc::SendResult::Written,
+        }],
+        cx,
+    );
     cx.update(|window, cx| {
         window.render_frame(cx);
         window.click("irc-dismiss-attachments", cx);

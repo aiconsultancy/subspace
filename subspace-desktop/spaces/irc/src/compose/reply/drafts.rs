@@ -52,7 +52,7 @@ impl Drafts {
             self.by_root
                 .get(root)?
                 .read(cx)
-                .has_text(cx)
+                .has_draft(cx)
                 .then_some(root.as_str())
         })
     }
@@ -85,7 +85,7 @@ impl Drafts {
 
     fn retire(&mut self, root: String, cx: &mut App) {
         let Some(draft) = self.get(&root) else { return };
-        if draft.read(cx).has_text(cx) {
+        if draft.read(cx).has_draft(cx) {
             return;
         }
         let recall = draft.update(cx, |draft, _| draft.recall.take_sent());
@@ -121,7 +121,7 @@ impl Drafts {
         let written: Vec<_> = self
             .by_root
             .iter()
-            .filter(|(_, draft)| draft.read(cx).has_text(cx))
+            .filter(|(_, draft)| draft.read(cx).has_draft(cx))
             .collect();
         if written.is_empty() {
             return Vec::new();
@@ -159,7 +159,9 @@ pub(crate) fn select(
         let buffer = conversation.buffer.clone();
         let hub = conversation.hub.clone();
         let recall = conversation.reply_drafts.recall(root);
-        let draft = cx.new(|cx| ReplyDraft::new(buffer, root.to_owned(), hub, window, cx));
+        let channel = cx.weak_entity();
+        let draft =
+            cx.new(|cx| ReplyDraft::new((buffer, root.to_owned()), hub, channel, window, cx));
         draft.update(cx, |draft, _| draft.recall = recall);
         draft
     });

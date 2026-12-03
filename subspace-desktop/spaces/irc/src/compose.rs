@@ -50,7 +50,8 @@ pub(crate) struct Draft {
     typing_since: Option<Instant>,
     pub recall: Recall,
     oversized: bool,
-    saving: bool,
+    export: Entity<paste::Export>,
+    has_text: bool,
     /// The choices for the word at the cursor, above the input.
     list: Entity<CompletionList>,
     /// What the list offers now; `None` while it is closed.
@@ -70,31 +71,25 @@ impl Draft {
             Target::Server => "Enter a command…",
             _ => "Write a message…",
         };
-        let entity = cx.new(|cx| {
-            let mut input =
-                ChatInput::compact_message("Send", placeholder(&buffer.target), window, cx);
-            input.set_attachment_budget(crate::uploads::outgoing::Tray::default().budget(), cx);
-            input.set_recall_keys(true, cx);
-            input.set_placeholder(hint, window, cx);
-            input.set_limits(
-                Some(DraftLimits::new(
-                    draft_line_limit("", false),
-                    MAX_INLINE_BYTES,
-                )),
-                cx,
-            );
-            input
-        });
+        let entity =
+            cx.new(|cx| message_input("Send", placeholder(&buffer.target), hint, window, cx));
         let attaches = !matches!(buffer.target, Target::Server);
-        tools::install(&entity, Some((cx.entity().downgrade(), attaches)), cx);
+        tools::install(
+            &entity,
+            cx.weak_entity(),
+            (cx.weak_entity(), false),
+            attaches,
+            cx,
+        );
         let list = cx.new(|cx| CompletionList::new("irc-completion", window, cx));
         let subscription = cx.subscribe_in(&list, window, offer::clicked);
         Self {
+            export: cx.new(|_| paste::Export::new(entity.clone())),
             entity,
             typing_since: None,
             recall: Recall::default(),
             oversized: false,
-            saving: false,
+            has_text: false,
             list,
             offer: None,
             run_client: None,
@@ -141,12 +136,37 @@ impl Draft {
                     .as_ref()
                     .map(|notice| agents::notice(notice, cx)),
             )
-            .children(self.oversized.then(|| paste::notice(self.saving, cx)))
-            .children(uploads.then(|| crate::uploads::outgoing::controls(&self.entity, tray, cx)))
-            .child(self.list.clone())
-            .child(self.entity.clone())
+            .children(self.oversized.then(|| self.export.clone()))
+            .child(crate::uploads::outgoing::editor(
+                &self.entity,
+                tray,
+                uploads,
+                self.list.clone(),
+                cx,
+            ))
             .into_any_element()
     }
+}
+
+fn message_input(
+    label: &'static str,
+    destination: String,
+    hint: &'static str,
+    window: &mut Window,
+    cx: &mut Context<ChatInput>,
+) -> ChatInput {
+    let mut input = ChatInput::compact_message(label, destination, window, cx);
+    input.set_attachment_budget(crate::uploads::outgoing::Tray::default().budget(), cx);
+    input.set_recall_keys(true, cx);
+    input.set_placeholder(hint, window, cx);
+    input.set_limits(
+        Some(DraftLimits::new(
+            draft_line_limit("", false),
+            MAX_INLINE_BYTES,
+        )),
+        cx,
+    );
+    input
 }
 
 /// The channel composer’s visible destination.
@@ -189,6 +209,11 @@ pub(crate) fn handle(
 fn changed(conversation: &mut Conversation, text: &str, cx: &mut Context<Conversation>) {
     let batches = batches_lines(conversation, cx);
     validate_draft(&mut conversation.draft, text, batches, cx);
+    let has_text = !text.trim().is_empty();
+    if conversation.draft.has_text != has_text {
+        conversation.draft.has_text = has_text;
+        cx.notify();
+    }
     recall::follow(conversation, text, cx);
     if conversation.draft.oversized {
         typed(conversation, "", Instant::now(), cx);

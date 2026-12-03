@@ -61,11 +61,11 @@ fn describe(command: &Command, name: &str) -> Option<Reply> {
             text: format!("Not connected to {name}"),
         },
         Command::SendAll { buffer, id, .. } | Command::SendAllTogether { buffer, id, .. } => {
-            Reply::Event(Event::Sent {
-                buffer: buffer.clone(),
-                id: *id,
-                result: SendResult::Refused(format!("Not connected to {name}")),
-            })
+            Reply::Event(refused_send(
+                buffer,
+                *id,
+                format!("Not connected to {name}"),
+            ))
         }
         Command::Join {
             network, channel, ..
@@ -107,8 +107,30 @@ fn describe(command: &Command, name: &str) -> Option<Reply> {
     Some(reply)
 }
 
+/// A command the runtime could not deliver to a network task.
+pub(crate) fn refuse_unrouted(command: &Command) -> Option<Update> {
+    match command {
+        Command::SendAll { buffer, id, .. } | Command::SendAllTogether { buffer, id, .. } => {
+            Some(Update::Event(refused_send(
+                buffer,
+                *id,
+                "This IRC network is no longer available.".into(),
+            )))
+        }
+        _ => refuse_reaction(command),
+    }
+}
+
+fn refused_send(buffer: &BufferKey, id: u64, reason: String) -> Event {
+    Event::Sent {
+        buffer: buffer.clone(),
+        id,
+        result: SendResult::Refused(reason),
+    }
+}
+
 /// A reaction command's refusal without a session: nothing is sent.
-pub(crate) fn refuse_reaction(command: &Command) -> Option<Update> {
+pub(super) fn refuse_reaction(command: &Command) -> Option<Update> {
     match command {
         Command::React { buffer, msgid, .. } | Command::Unreact { buffer, msgid, .. } => {
             Some(Update::ReactionRefused {
