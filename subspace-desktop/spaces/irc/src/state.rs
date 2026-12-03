@@ -94,6 +94,8 @@ pub(crate) struct Buffer {
     pub entries: VecDeque<Entry>,
     /// Live outgoing message echoes while their lines are held.
     pub sent_echoes: SentEchoes,
+    /// Recent own messages received live, separate from history and replay.
+    pub(crate) live_own_messages: VecDeque<i64>,
     pub topic: Option<Topic>,
     pub members: Vec<Member>,
     /// Nick to the time their typing notice expires.
@@ -118,6 +120,14 @@ pub(crate) struct Buffer {
 }
 
 impl Buffer {
+    fn record_live_own_message(&mut self, seq: i64) {
+        const RECENT_OWN_MESSAGES: usize = 50;
+        if self.live_own_messages.len() >= RECENT_OWN_MESSAGES {
+            self.live_own_messages.pop_front();
+        }
+        self.live_own_messages.push_back(seq);
+    }
+
     pub fn shown_unread(&self) -> &HashSet<i64> {
         if self.opened_unread.is_empty() {
             &self.unread_entries

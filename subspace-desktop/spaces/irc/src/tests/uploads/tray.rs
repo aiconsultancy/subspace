@@ -261,6 +261,15 @@ fn text_and_references_share_one_line_and_clear_once_echoed(cx: &mut TestAppCont
     assert!(view.read_with(cx, |view, _| !view.tray.is_empty()));
     crate::tests::inject(
         &hub,
+        vec![Event::Backfill {
+            buffer: room.clone(),
+            lines: vec![crate::fixtures::message(&room, "subspace", &lines[0], 5)],
+        }],
+        cx,
+    );
+    assert!(view.read_with(cx, |view, _| !view.tray.is_empty()));
+    crate::tests::inject(
+        &hub,
         vec![Event::Line(crate::fixtures::message(
             &room, "subspace", &lines[0], 6,
         ))],
