@@ -100,12 +100,51 @@ def idle(overview, detail, ships):
     return True
 
 
-def local_work_idle(database, engines):
-    """Include in-flight delivery and direct OpenCode activity that the fleet map can omit."""
-    if database:
-        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True, timeout=3)) as db:
-            if db.execute("SELECT 1 FROM jobs WHERE status IN ('running','responding') LIMIT 1").fetchone():
-                return False
+_IRC_KEYS = """
+const [source, config] = Bun.argv.slice(1);
+const { loadConfig } = await import(source + "/src/config/composition.ts");
+const { ircKey } = await import(source + "/src/transports/irc/ship.ts");
+const { irc } = await loadConfig(config);
+console.log(JSON.stringify((irc ?? []).map(({ id, server, account, backend }) => ircKey(id, server, account, backend))));
+"""
+
+
+def is_irc_key(key):
+    try:
+        identity = json.loads(key)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(identity, list) and len(identity) == 7 and identity[0] == "irc"
+
+
+def active_irc_keys(bun, source, runtime, user):
+    """Ask the installed Stargate how the primary gateway namespaces its IRC outboxes."""
+    try:
+        settings = json.loads(runtime.read_text())
+        if settings["entrypoint"] != str(source / "src/main.ts"):
+            return None
+        result = subprocess.run(
+            ["/usr/sbin/runuser", "-u", user, "--", str(bun), "-e", _IRC_KEYS, str(source), settings["config"]],
+            env=settings["environment"], capture_output=True, check=True, timeout=10,
+        )
+        keys = json.loads(result.stdout)
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        return None
+    return set(keys) if isinstance(keys, list) and all(is_irc_key(key) for key in keys) else None
+
+
+def gateway_idle(database, active_irc):
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True, timeout=3)) as db:
+        unfinished = db.execute(
+            "SELECT DISTINCT status, botKey, response IS NOT NULL FROM jobs WHERE status IN ('running','responding')"
+        ).fetchall()
+    # A saved IRC reply can only be delivered by its original registration key.
+    return all(status == "responding" and saved and active_irc is not None
+               and is_irc_key(key) and key not in active_irc for status, key, saved in unfinished)
+
+
+def local_work_idle(database, engines, active_irc=None):
+    """Include direct OpenCode activity and the live outboxes that the fleet map can omit."""
     for engine in engines:
         client = OpenCode(f"http://127.0.0.1:{engine['port']}", engine["environment"]["OPENCODE_PASSWORD"])
         if client.request("GET", "/api/session/active"):
@@ -116,7 +155,7 @@ def local_work_idle(database, engines):
             if any(client.request("GET", endpoint + location, data_type=list)
                    for endpoint in ("/api/form", "/api/permission/request")):
                 return False
-    return True
+    return database is None or gateway_idle(database, active_irc)
 
 
 def wait_for(predicate, seconds):

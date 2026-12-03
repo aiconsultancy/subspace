@@ -3702,9 +3702,6 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     dirty = STATE / "pending"
     receipt = STATE / "pending-fleet-checkouts"
     rejected = ETC / "fleet-checkouts-rejected.json"
-    if dirty.exists() and not receipt.exists():
-        print("Fleet checkout waits for the current installer changes to be applied.")
-        return
     rear, *captains = cfg["members"]
     user = f"ss-{rear['id']}"
     ships = [person["id"] for person in captains]
@@ -3712,6 +3709,10 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     active = read_json(registry, private=True) if registry.exists() else []
     progress = (read_json(receipt, private=True) if receipt.exists() else
                 {"previous": active, "phase": "staging", "staged": active})
+    recovering = progress["phase"] == "activating"
+    if dirty.exists() and not recovering:
+        print("Fleet checkout waits for the current installer changes to be applied.")
+        return
     previous = progress["previous"]
     saved = progress["staged"]
     sources = ETC / "repository-sources.json"
@@ -3752,6 +3753,16 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     stargate = APP / "src" / f"stargate-{cfg['stargate']['ref']}"
     drain = fleet_checkout.drain_source(stargate)
     port = cfg["stargate"]["api"]["port"]
+    # The installer uses the same maintenance lock. Capture the applied registration
+    # keys before rendering. An interrupted activation can only reuse the original
+    # key set if it still matches the current gateway configuration.
+    active_irc = fleet_checkout.active_irc_keys(APP / "bin/bun", stargate, ETC / "gateway.json", GATEWAY)
+    if active_irc is None:
+        print("Fleet checkout could not identify the current IRC registrations. Saved replies will count as active work.")
+    elif recovering and (progress["signature"]["stargateRef"] != cfg["stargate"]["ref"]
+                         or progress.get("ircKeys") != sorted(active_irc)):
+        print("Fleet checkout recovery could not confirm the original IRC registrations.")
+        active_irc = None
 
     def observe():
         token = (STATE / "gateway/data/api-token").read_text().strip()
@@ -3770,7 +3781,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
                 database = None
             engines = [read_json(ETC / f"engine-{person['id']}.json") for person in cfg["members"]
                        if not recovering or active(officer_unit(cfg, person))]
-            return fleet_checkout.local_work_idle(database, engines)
+            return fleet_checkout.local_work_idle(database, engines, active_irc)
         except (OSError, sqlite3.Error, HTTPException, ValueError, KeyError, TypeError):
             return False
 
@@ -3870,15 +3881,16 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
             receipt.unlink()
             return
         signature["repositories"] = sorted(authorized)
-        write(receipt, json_text({**progress, "staged": ready, "phase": "activating", "signature": signature}),
+        write(receipt, json_text({**progress, "staged": ready, "phase": "activating", "signature": signature,
+                                  "ircKeys": sorted(active_irc) if active_irc is not None else None}),
               pending=False, durable=True)
         try:
             activate(ready)
         except CheckoutBusy as error:
             activate(previous, restart=False)
             run("systemctl", "daemon-reload")
-            write(receipt, json_text(progress), pending=False, durable=True)
             dirty.unlink(missing_ok=True)
+            write(receipt, json_text(progress), pending=False, durable=True)
             print(error)
             return
         except (OSError, Invalid, ValueError, subprocess.SubprocessError):
