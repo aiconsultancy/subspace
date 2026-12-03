@@ -68,6 +68,7 @@ impl Issues {
         if let Some(editor) = &mut self.editor
             && matches!(editor.phase, Phase::ConfirmingChildren(_))
         {
+            editor.after_save = None;
             editor.phase = Phase::Editing;
             cx.notify();
             return;

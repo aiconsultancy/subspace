@@ -492,6 +492,20 @@ impl SubspaceApp {
         if self.intercepted(route, cx) {
             return;
         }
+        if self.defer_space_change(window, cx, move |app, window, cx| {
+            app.open_notification(route, window, cx);
+        }) {
+            return;
+        }
+        self.reveal_notification(route, window, cx);
+    }
+
+    fn reveal_notification(
+        &mut self,
+        route: crate::notifications::Route,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dismiss_shortcuts(window, cx);
         if let crate::notifications::Route::Board(id, _) = route {
             self.note_arrival_at(id, cx);
@@ -623,15 +637,21 @@ impl SubspaceApp {
         if sign_in_gate::shown(cx) {
             return;
         }
+        let Some(id) = self.dashboards.get(index).map(|dashboard| dashboard.id) else {
+            return;
+        };
+        if index != self.active
+            && self.defer_space_change(window, cx, move |app, window, cx| {
+                app.switch_to_tab(id, window, cx);
+            })
+        {
+            return;
+        }
         self.dismiss_shortcuts(window, cx);
         self.note_arrival(index, cx);
         let board_showing = self.leave_main();
         self.search_navigation = self.search_navigation.wrapping_add(1);
         self.notification_unavailable = false;
-        let Some(dashboard) = self.dashboards.get(index) else {
-            return;
-        };
-        let id = dashboard.id;
         if board_showing
             && index != self.active
             && let Some(previous) = self.dashboards.get(self.active)
@@ -712,6 +732,14 @@ impl SubspaceApp {
         let Some(index) = self.dashboards.iter().position(|board| board.id == target) else {
             return;
         };
+        if index != self.active {
+            let link = link.clone();
+            if self.defer_space_change(window, cx, move |app, window, cx| {
+                app.open_board_link(requester, &link, window, cx);
+            }) {
+                return;
+            }
+        }
         // The link came from the requester's view: a Back there returns to it.
         self.note_arrival_from(index, link.origin.clone(), cx);
         if self.dashboards[index].open_link(&link.url, cx) {

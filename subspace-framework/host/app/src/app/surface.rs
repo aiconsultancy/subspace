@@ -1,7 +1,7 @@
 //! What the board area shows: the active board, or one Framework view in
 //! its place. The board is inactive exactly while a view replaces it.
 
-use gpui_kit::{AnyView, App, Entity, FocusHandle, Focusable as _, Subscription, Window};
+use gpui_kit::{AnyView, App, Context, Entity, FocusHandle, Focusable as _, Subscription, Window};
 use subspace_dashboard::log_view::LogView;
 use subspace_search_ui::SearchView;
 
@@ -69,6 +69,35 @@ impl SubspaceApp {
     /// current while a Framework view replaces the board.
     pub(super) fn shows_current(&self, index: usize) -> bool {
         index == self.active && self.main.is_board()
+    }
+
+    /// Lets the current Space resolve pending edits before replacement.
+    pub(super) fn defer_space_change(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        resume: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let Some(board) = self.dashboard().filter(|_| self.main.is_board()) else {
+            return false;
+        };
+        let source = board.id;
+        let app = cx.weak_entity();
+        !board.prepare_to_leave(
+            Box::new(move |window, cx| {
+                window.defer(cx, move |window, cx| {
+                    let _ = app.update(cx, |app, cx| {
+                        if app.main.is_board()
+                            && app.dashboard().is_some_and(|board| board.id == source)
+                        {
+                            resume(app, window, cx);
+                        }
+                    });
+                });
+            }),
+            window,
+            cx,
+        )
     }
 
     /// Show `next` in the board area. The board deactivates once when a view

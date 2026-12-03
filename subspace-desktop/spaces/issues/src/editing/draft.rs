@@ -108,6 +108,8 @@ impl IssueEditor {
             phase: Phase::default(),
             elsewhere: None,
             discard: false,
+            leave_prompt_open: false,
+            after_save: None,
             previous_focus,
             _subscriptions: subscriptions,
         }

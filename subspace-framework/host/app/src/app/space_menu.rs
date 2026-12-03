@@ -119,6 +119,13 @@ impl SubspaceApp {
         let title = self.dashboards[index].title.clone();
         let next = self.dashboards[next].id;
         let was_active = index == self.active;
+        if was_active
+            && self.defer_space_change(window, cx, move |app, window, cx| {
+                app.close_space(id, window, cx);
+            })
+        {
+            return;
+        }
         match board_choice::save_board_enabled(id, false, window, cx) {
             Ok(applied) => {
                 self.closed_space(&title, applied, was_active.then_some(next), window, cx)
