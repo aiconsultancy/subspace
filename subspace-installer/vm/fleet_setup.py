@@ -3030,6 +3030,11 @@ def history_database(secret_store, agentsview=False):
             "GRANT CONNECT ON DATABASE agentsview TO agentsview_reader;",
             "\\connect agentsview",
             "REVOKE CREATE ON SCHEMA public FROM PUBLIC;",
+            "REVOKE EXECUTE ON FUNCTION pg_catalog.lo_creat(integer), pg_catalog.lo_create(oid), "
+            "pg_catalog.lo_from_bytea(oid, bytea) FROM PUBLIC;",
+            "GRANT EXECUTE ON FUNCTION pg_catalog.lo_creat(integer), pg_catalog.lo_create(oid), "
+            "pg_catalog.lo_from_bytea(oid, bytea) TO agentsview;",
+            "ALTER ROLE agentsview_reader IN DATABASE agentsview SET default_transaction_read_only = on;",
             "CREATE SCHEMA IF NOT EXISTS agentsview AUTHORIZATION agentsview;",
             "GRANT USAGE ON SCHEMA agentsview TO agentsview_reader;",
             "GRANT SELECT ON ALL TABLES IN SCHEMA agentsview TO agentsview_reader;",
@@ -3785,8 +3790,9 @@ def configure(args):
     check_outbound(answers)
     rear, captains = check_answers(answers)
     if answers.get("agentsview") and answers.get("agentsviewReaderUrlFile"):
-        _, reader = agentsview_external_urls(answers)
+        writer, reader = agentsview_external_urls(answers)
         try:
+            runtime.agentsview.check_writer(writer)
             runtime.agentsview.check_reader(reader)
         except runtime.Invalid as error:
             raise SetupError(str(error)) from None

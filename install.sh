@@ -1023,7 +1023,7 @@ do_install() {
             die "Could not copy the database URL to the VM."
         passthrough+=(--database-url-file "$inputs/database-url")
     fi
-    local view_option view_file view_name view_perms
+    local view_option view_file view_name view_perms view_remote
     for view_option in database reader; do
         if [ "$view_option" = database ]; then
             view_file=$agentsview_database_url_file
@@ -1039,9 +1039,9 @@ do_install() {
             view_perms=$(stat -c %a "$view_file")
         fi
         case $view_perms in [0-7]00) ;; *) die "Set the AgentsView URL file to mode 0600." ;; esac
-        vm sudo -n sh -c "'umask 077; mkdir -p $inputs; cat > $inputs/$view_name.new && mv -f $inputs/$view_name.new $inputs/$view_name'" < "$view_file" ||
+        view_remote=$(vm sudo -n sh -c "'umask 077; mkdir -p $inputs; f=\$(mktemp $inputs/$view_name.XXXXXXXX) && cat > \"\$f\" && printf \"%s\\n\" \"\$f\"'" < "$view_file") ||
             die "Could not copy the AgentsView $view_option URL to the VM."
-        passthrough+=("--$view_name-file" "$inputs/$view_name")
+        passthrough+=("--$view_name-file" "$view_remote")
     done
     if [ -n "$database_ca_file" ]; then
         [ -f "$database_ca_file" ] || die "Cannot read --database-ca-file $database_ca_file."

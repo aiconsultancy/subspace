@@ -5,7 +5,8 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
+import shutil
+import tempfile
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from toolchains import Invalid
@@ -82,20 +83,48 @@ def mirror_claude(home, destination):
     """Run as the officer and put its archived JSONL in the fleet collector's read-only source tree."""
     os.umask(0o027)  # Keep the collector group on newly copied directories and files.
     for root in claude_roots(home):
-        if not root.is_dir():
-            continue
         namespace = hashlib.sha256(str(root.relative_to(home)).encode()).hexdigest()[:16]
-        for project in sorted(root.iterdir()):
-            if project.is_symlink() or not project.is_dir():
+        for source in root.rglob("*.jsonl"):
+            if source.is_symlink() or not source.is_file():
                 continue
-            # Keep each transport's project and subagent layout. Never overwrite another namespace's files.
-            archive = destination / f"{namespace}-{project.name}"
-            subprocess.run(["rsync", "-rt", "--omit-dir-times", "--chmod=Du=rwx,Dg=rx,Do=,Fu=rw,Fg=r,Fo=",
-                            "--include=*/", "--include=*.jsonl", "--exclude=*",
-                            f"{project}/", str(archive)], check=True)
+            relative = source.relative_to(root)
+            if len(relative.parts) < 2:
+                continue
+            project, *parts = relative.parts
+            target = destination.joinpath(f"{namespace}-{project}", *parts)
+            try:
+                mirror_transcript(source, target)
+            except FileNotFoundError:
+                continue  # An active Claude session may move or retire a file during collection.
 
 
-def check_reader(url):
+def mirror_transcript(source, target):
+    info = source.stat()
+    if target.is_file() and not target.is_symlink():
+        previous = target.stat()
+        if (previous.st_mtime_ns, previous.st_size) == (info.st_mtime_ns, info.st_size):
+            return
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o750)
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as copy:
+        staged = Path(copy.name)
+        try:
+            os.fchmod(copy.fileno(), 0o640)
+            with source.open("rb") as stream:
+                shutil.copyfileobj(stream, copy)
+            copy.close()
+            os.utime(staged, ns=(info.st_atime_ns, info.st_mtime_ns))
+            os.replace(staged, target)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+def read_only_url(url):
+    # pgx sends this at connection startup. This also covers functions with PUBLIC
+    # EXECUTE on managed servers where the database owner cannot change system ACLs.
+    return f"{url}&default_transaction_read_only=on"
+
+
+def check_reader(url, *, archive=False):
     from postgres_check import Connection, DatabaseError
 
     ca = parse_qs(urlsplit(url).query).get("sslrootcert", ["system"])[0]
@@ -103,7 +132,8 @@ def check_reader(url):
         connection = Connection(url, None if ca == "system" else ca)
         try:
             rows = connection.query("""
-                SELECT NOT (
+                SELECT coalesce(has_schema_privilege(to_regnamespace('agentsview'), 'USAGE'), false),
+                       NOT (
                     rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
                     OR has_database_privilege(current_database(), 'CREATE,TEMP')
                     OR EXISTS (SELECT FROM pg_roles WHERE rolname <> current_user AND pg_has_role(oid, 'MEMBER'))
@@ -117,9 +147,33 @@ def check_reader(url):
                     )
                 ) FROM pg_roles WHERE rolname = current_user
             """)
+            if rows != [["t", "t"]]:
+                if rows == [["f", "t"]]:
+                    raise Invalid("The AgentsView reader needs USAGE on the agentsview schema.")
+                raise Invalid("The AgentsView reader has PostgreSQL write or role privileges. Grant it only CONNECT, USAGE and SELECT.")
+            if archive:
+                try:
+                    connection.query("SELECT 1 FROM agentsview.sessions LIMIT 0")
+                except DatabaseError:
+                    raise Invalid("The AgentsView reader cannot read sessions. Check the first push and the reader's default SELECT grants.") from None
         finally:
             connection.close()
     except (DatabaseError, OSError):
         raise Invalid("Cannot verify the AgentsView reader's PostgreSQL connection. Check its URL and TLS trust.") from None
+
+
+def check_writer(url):
+    from postgres_check import Connection, DatabaseError
+
+    ca = parse_qs(urlsplit(url).query).get("sslrootcert", ["system"])[0]
+    try:
+        connection = Connection(url, None if ca == "system" else ca)
+        try:
+            rows = connection.query("SELECT has_schema_privilege(oid, 'CREATE') AND has_schema_privilege(oid, 'USAGE') "
+                                    "FROM pg_namespace WHERE nspname = 'agentsview'")
+        finally:
+            connection.close()
+    except (DatabaseError, OSError):
+        raise Invalid("Cannot verify the AgentsView publisher's PostgreSQL connection. Check its URL and TLS trust.") from None
     if rows != [["t"]]:
-        raise Invalid("The AgentsView reader has PostgreSQL write or role privileges. Grant it only CONNECT, USAGE and SELECT.")
+        raise Invalid("The AgentsView publisher needs USAGE and CREATE on the agentsview schema.")

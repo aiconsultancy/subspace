@@ -54,7 +54,7 @@ $SetupCmd = '/opt/subspace/bootstrap/subspace-installer/vm/setup.sh'
 $FleetConsole = 'fleet-console'; $AgentsViewUrl = ''; $AgentsViewKeyFile = ''; $AgentsViewClearKey = $false
 $Command = 'install'; $Mode = ''; $Target = ''; $Remote = ''; $Identity = ''; $SshPort = 22; $HostKey = ''; $SshProxy = ''
 $Cpus = 4; $Memory = 8; $Disk = 60; $InstallDeps = $false; $IrcTarget = ''; $ApiTarget = ''; $AssumeYes = $false
-$Background = $false; $SkillsFailed = $false; $DatabaseUrlFile = ''; $AgentsViewDatabaseUrlFile = ''; $AgentsViewReaderUrlFile = ''; $DatabaseCaFile = ''; $IrcOperatorPasswordFile = ''; $IrcOperatorAccountPasswordFile = ''; $ApiEnrolmentTokenFile = ''; $Passthrough = New-Object System.Collections.Generic.List[string]
+$Background = $false; $SkillsFailed = $false; $DatabaseUrlFile = ''; $AgentsViewDatabaseUrlFile = $null; $AgentsViewReaderUrlFile = ''; $DatabaseCaFile = ''; $IrcOperatorPasswordFile = ''; $IrcOperatorAccountPasswordFile = ''; $ApiEnrolmentTokenFile = ''; $Passthrough = New-Object System.Collections.Generic.List[string]
 
 function Die([string]$Message) { Write-Host "install: $Message" -ForegroundColor Red; exit 1 }
 function Say([string]$Message) { Write-Host "==> $Message" }
@@ -835,13 +835,17 @@ function Invoke-Install {
             if ((Send-VmInput (Resolve-Path -LiteralPath $DatabaseUrlFile).Path @('sudo', '-n', 'sh', '-c', (Quote-Posix $urlScript))) -ne 0) { Die 'Could not copy the database URL to the VM.' }
             $Passthrough.AddRange([string[]]@('--database-url-file', "$inputs/database-url"))
         }
+        if ($null -ne $AgentsViewDatabaseUrlFile -and $AgentsViewDatabaseUrlFile -eq '') {
+            $Passthrough.Add('--agentsview-database-url-file=')
+        }
         foreach ($pair in @(@('agentsview-database-url', $AgentsViewDatabaseUrlFile), @('agentsview-reader-url', $AgentsViewReaderUrlFile))) {
             $name, $file = $pair
             if (-not $file) { continue }
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { Die "Cannot read --$name-file $file." }
-            $urlScript = "umask 077 && mkdir -p $inputs && cat > $inputs/$name.new && mv -f $inputs/$name.new $inputs/$name"
+            $remote = "$inputs/$name.$([guid]::NewGuid().ToString('N'))"
+            $urlScript = "umask 077 && mkdir -p $inputs && cat > $remote"
             if ((Send-VmInput (Resolve-Path -LiteralPath $file).Path @('sudo', '-n', 'sh', '-c', (Quote-Posix $urlScript))) -ne 0) { Die "Could not copy the $name file to the VM." }
-            $Passthrough.AddRange([string[]]@("--$name-file", "$inputs/$name"))
+            $Passthrough.AddRange([string[]]@("--$name-file", $remote))
         }
         if ($DatabaseCaFile) {
             if (-not (Test-Path -LiteralPath $DatabaseCaFile -PathType Leaf)) { Die "Cannot read --database-ca-file $DatabaseCaFile." }

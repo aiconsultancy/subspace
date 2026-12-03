@@ -1685,7 +1685,8 @@ including OpenCode crew sessions.
 The viewer's publisher connects with its own PostgreSQL role. The officer
 listener runs under a separate Linux account and uses a PostgreSQL role
 granted only CONNECT to the database, USAGE on the archive schema and SELECT
-on its tables. The listener checks the role's privileges at startup. Officers
+on its tables. The listener checks the role's privileges at startup and
+opens its connections in PostgreSQL read-only mode. Officers
 receive neither database credential. The firewall grants their Linux UIDs
 access to the officer listener only. The reader port defaults to 8086 and
 can be set with `agentsview.historyPort` in `fleet.json`.
@@ -1744,7 +1745,8 @@ On a server with pgvector available, have the database operator enable
 `vector` in the dedicated `agentsview` database. Configure the `[vector]`
 and embedding sections in the fleet viewer's
 `/var/lib/subspace-fleet/view/config.toml`, set `agentsview.embed: true`
-in `fleet.json` and rerun the installer. Both services use the same recipe.
+in `fleet.json` and rerun the installer. Both services use the same recipe. After the first vector push, restart the
+officer reader service to load the new index.
 Only configure an embeddings endpoint approved to receive the fleet's
 transcripts. Refer to the
 [AgentsView semantic search documentation](https://www.agentsview.io/docs/semantic-search/#postgresql)

@@ -4419,19 +4419,40 @@ def configure_view(destination, desired):
     if not previous_text:
         write_private(destination, desired.encode())
         return
-    tables = re.compile(r"(?m)^\[agents\.([a-z]+)\][ \t]*\n[ \t]*dirs[ \t]*=[^\n]*\n?")
     current = tomllib.loads(previous_text).get("agents", {})
-    if all(current.get(provider, {}).get("dirs") == values["dirs"] for provider, values in expected.items()):
-        return
-    # Replace the installer-written source lines, preserving auth and operator settings such as [vector].
-    def replace(match):
-        provider = match[1]
-        return agentsview.source_config(provider, expected.pop(provider)["dirs"]) if provider in expected else match[0]
-    updated = tables.sub(replace, previous_text).rstrip() + "\n"
+    updated = previous_text.rstrip() + "\n"
     for provider, values in expected.items():
-        require(provider not in current, f"Update the custom [agents.{provider}] dirs to match the fleet sources.")
-        updated += "\n" + agentsview.source_config(provider, values["dirs"])
-    write_private(destination, updated.encode())
+        dirs = values["dirs"]
+        if current.get(provider, {}).get("dirs") == dirs:
+            continue
+        header = re.search(rf"(?m)^\[agents\.{provider}\][ \t]*(?:#[^\n]*)?\n", updated)
+        if not header:
+            require(provider not in current, f"Update the custom [agents.{provider}] dirs to match the fleet sources.")
+            updated += "\n" + agentsview.source_config(provider, dirs)
+            continue
+        after_header = updated[header.end():]
+        next_table = re.search(r"(?m)^\[", after_header)
+        section = after_header[:next_table.start()] if next_table else after_header
+        assignment = re.search(r"(?m)^[ \t]*dirs[ \t]*=", section)
+        line = f"dirs = {json.dumps(dirs)}\n"
+        if not assignment:
+            updated = updated[:header.end()] + line + after_header
+            continue
+        # Find the complete TOML value, including any continuation lines.
+        start = assignment.start()
+        for newline in re.finditer(r"\n", section[assignment.end():]):
+            end = assignment.end() + newline.end()
+            try:
+                tomllib.loads(section[start:end])
+            except tomllib.TOMLDecodeError:
+                continue
+            updated = updated[:header.end() + start] + line + after_header[end:]
+            break
+        else:
+            raise Invalid(f"Could not update [agents.{provider}] dirs.")
+    if updated != previous_text:
+        tomllib.loads(updated)  # Check the updated document before replacing the old configuration.
+        write_private(destination, updated.encode())
 
 
 def reader_config(source):
@@ -4447,7 +4468,9 @@ def reader_config(source):
 
 
 def history_read(port):
-    agentsview.check_reader(os.environ["AGENTSVIEW_PG_URL"])
+    url = os.environ["AGENTSVIEW_PG_URL"]
+    agentsview.check_reader(url, archive=True)
+    os.environ["AGENTSVIEW_PG_URL"] = agentsview.read_only_url(url)
     config = Path(os.environ["AGENTSVIEW_DATA_DIR"]) / "config.toml"
     write_private(config, (ETC / "agentsview-reader.toml").read_bytes())
     binary = str(APP / "bin/agentsview")
