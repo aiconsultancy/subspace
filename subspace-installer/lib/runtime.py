@@ -3696,6 +3696,9 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
 
     restart_attempted = False
 
+    class CheckoutBusy(Invalid):
+        pass
+
     def activate(rows, restart=True, recovering=False):
         nonlocal restart_attempted
         candidate = validate(config, secrets_snapshot, check_files=False, checkout_rows=rows)
@@ -3707,7 +3710,8 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         if has_repository_refresh(candidate, rear):
             units.append(f"{PREFIX}repo-refresh.socket")
         run("systemctl", "daemon-reload")
-        require(services_idle(recovering=recovering), "Fleet checkout waits for running work to finish.")
+        if not services_idle(recovering=recovering):
+            raise CheckoutBusy("Fleet checkout waits for running work to finish.")
         restart_attempted = True
         run("systemctl", "restart", *units, f"{PREFIX}gateway.service")
 
@@ -3783,6 +3787,13 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
               pending=False, durable=True)
         try:
             activate(ready)
+        except CheckoutBusy as error:
+            activate(previous, restart=False)
+            run("systemctl", "daemon-reload")
+            write(receipt, json_text(progress), pending=False, durable=True)
+            dirty.unlink(missing_ok=True)
+            print(error)
+            return
         except (OSError, Invalid, ValueError, subprocess.SubprocessError):
             activate(previous, restart=restart_attempted, recovering=True)
             write(rejected, json_text(signature), pending=False, durable=True)

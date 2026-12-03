@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import json
 import sqlite3
 import subprocess
@@ -5,12 +6,15 @@ import sys
 from tempfile import TemporaryDirectory
 from pathlib import Path
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import fleet_checkout
+import crew_mapping
+import runtime
 from toolchains import Invalid
 
 
@@ -113,6 +117,56 @@ class FleetCheckoutTests(unittest.TestCase):
             ("ss-second", "claim", "draining"),
             ("ss-first", "write", "aborted"),
         ])
+
+    def test_activity_before_restart_keeps_staged_repositories_for_the_next_run(self):
+        default = {"url": "https://github.com/example/default.git", "private": False}
+        extra = {"id": "site", "url": "https://github.com/example/site.git", "private": False}
+        admiral = {"id": "example-admiral"}
+        fleet = {"fleetCheckout": {"defaultRepository": "default"}, "members": [admiral],
+                 "stargate": {"ref": "example-ref", "api": {"port": 8484}}}
+        staged = {"previous": [], "phase": "staging", "staged": [extra]}
+
+        def validate(_config, _secrets, *, check_files, checkout_rows):
+            repositories = {"default": default, **{row["id"]: row for row in checkout_rows}}
+            return {**fleet, "repositories": repositories}
+
+        def write(path, content, **_):
+            path.write_text(content)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            receipt = root / "pending-fleet-checkouts"
+            receipt.write_text(json.dumps(staged))
+            token = root / "gateway/data/api-token"
+            token.parent.mkdir(parents=True)
+            token.write_text("fixture")
+            for name in ("engine-example-admiral.json", "extra-secrets.json"):
+                (root / name).write_text("{}")
+            lookup = SimpleNamespace(returncode=0, stdout=json.dumps({"repositories": ["example/site"]}))
+            with (patch.multiple(runtime, APP=root, ETC=root, STATE=root),
+                  patch.object(runtime, "validate", validate), patch.object(runtime, "write", write),
+                  patch.object(runtime, "read_json", lambda path, **_: json.loads(path.read_text())),
+                  patch.object(runtime, "subspace_request", return_value=[]),
+                  patch.object(runtime.subprocess, "run", return_value=lookup),
+                  patch.object(runtime, "run") as service,
+                  patch.object(runtime, "render") as render,
+                  patch.object(runtime, "officer_unit", return_value="example-officer.service"),
+                  patch.object(runtime, "has_repository_refresh", return_value=False),
+                  patch.object(crew_mapping, "read", return_value={"admiral": {"activity": "idle"}, "ships": []}),
+                  patch.object(fleet_checkout, "drain_source", return_value=root),
+                  patch.object(fleet_checkout, "hold_admission", side_effect=lambda *args: nullcontext()),
+                  patch.object(fleet_checkout, "local_work_idle", side_effect=[True, True, False]) as idle):
+                runtime.provision_fleet_checkouts({}, {}, fleet, {})
+                self.assertEqual(json.loads(receipt.read_text()), staged)
+                self.assertFalse((root / "fleet-checkouts-rejected.json").exists())
+                self.assertEqual(list(render.call_args.args[0]["repositories"]), ["default"])
+                self.assertFalse(any(call.args[:2] == ("systemctl", "restart") for call in service.call_args_list))
+
+                idle.side_effect = None
+                idle.return_value = True
+                runtime.provision_fleet_checkouts({}, {}, fleet, {})
+                self.assertFalse(receipt.exists())
+                self.assertEqual(json.loads((root / "fleet-checkouts.json").read_text()), [extra])
 
 
 if __name__ == "__main__":
