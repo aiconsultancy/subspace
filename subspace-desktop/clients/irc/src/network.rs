@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod cleanroom_acceptance;
 mod offline;
-pub(crate) use offline::refuse_reaction;
+pub(crate) use offline::refuse_unrouted;
 mod secrets;
 #[cfg(test)]
 mod tests;

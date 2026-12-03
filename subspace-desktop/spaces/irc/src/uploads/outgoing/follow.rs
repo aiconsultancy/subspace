@@ -104,7 +104,7 @@ fn clear_sent<O: Owner>(
     });
 }
 
-/// × or Dismiss on a queued tray whose echo never came: clears the tray
+/// Dismiss on a written message whose echo never came: clears the tray
 /// without sending anything again.
 pub(crate) fn dismiss<O: Owner>(this: &mut O, cx: &mut Context<O>) {
     if !this.tray().awaiting_echo() {
