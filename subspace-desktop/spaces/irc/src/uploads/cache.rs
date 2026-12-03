@@ -81,6 +81,23 @@ impl References {
         self.checked.clear();
         self.pending.clear();
     }
+    fn make_room(&mut self, key: &str, cx: &mut App) {
+        self.order.retain(|old| old != key);
+        while !self.cards.contains_key(key) && self.cards.len() >= MAX_CARDS {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(image) = self.cards.remove(&old).and_then(Card::into_image) {
+                retire(image, cx);
+            }
+            self.checked.remove(&old);
+            if let Some(queued) = self.queue.iter().position(|key| key == &old) {
+                self.queue.remove(queued);
+                self.pending.remove(&old);
+            }
+        }
+    }
+
     fn insert(&mut self, key: String, card: Card, cx: &mut App) {
         self.checked.insert(key.clone(), std::time::Instant::now());
         let next_image = card.image().cloned();
@@ -108,21 +125,7 @@ pub(crate) fn want(hub: &mut Hub, keys: Vec<String>, cx: &mut Context<Hub>) {
         {
             continue;
         }
-        hub.uploads.order.retain(|old| old != &key);
-        while !hub.uploads.cards.contains_key(&key) && hub.uploads.cards.len() >= MAX_CARDS {
-            if let Some(old) = hub.uploads.order.pop_front() {
-                if let Some(Card::Ready(_, Some(image))) = hub.uploads.cards.remove(&old) {
-                    retire(image, cx);
-                }
-                hub.uploads.checked.remove(&old);
-                if let Some(queued) = hub.uploads.queue.iter().position(|key| key == &old) {
-                    hub.uploads.queue.remove(queued);
-                    hub.uploads.pending.remove(&old);
-                }
-            } else {
-                break;
-            }
-        }
+        hub.uploads.make_room(&key, cx);
         hub.uploads
             .cards
             .entry(key.clone())

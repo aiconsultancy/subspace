@@ -17,8 +17,9 @@ dropped or their matching session's request finishes.
 
 ## Tasks and evidence
 
-- [x] Test aspect ratio and size, and confirm the cache releases retired GPU
-  textures while keeping the texture for an unchanged image.
+- [x] Test thumbnail aspect ratio and size. Check that card replacement and
+  cache clearing release their GPU textures, and that an unchanged card
+  retains its texture.
 - [x] Run all 1,101 Channels unit tests and the three image decoder tests.
 - [x] Exercise both composers in the macOS capture app with 67 thread replies,
   including 32 images at 2048 × 2048. Send 60 keystrokes to each composer at

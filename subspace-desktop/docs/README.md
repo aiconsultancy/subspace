@@ -194,8 +194,9 @@ shared quick-start fragments live in `subspace/includes/`.
 - [Channels composers and replies](changes/irc-thread-composer/README.md)
   records the separate thread editor and the compact channel composer.
 - [Shared Channels composer](changes/channels-shared-composer/README.md)
-- [Channels thumbnail memory](changes/channels-thumbnail-memory/README.md)
   records shared attachments and the file-drop cue.
+- [Channels thumbnail memory](changes/channels-thumbnail-memory/README.md)
+  records thumbnail downscaling and texture release.
 - [Stable Projects refresh](changes/projects-stable-refresh/README.md)
   records how Projects keeps its cached view during background reads.
 
