@@ -23,11 +23,10 @@ def fleet_api():
             if self.headers.get("Authorization") != f"Bearer {TOKEN}":
                 self.send_error(401)
                 return
-            if self.path == "/api/v1/fleet":
-                body = {"ships": [{"id": "test-ship"}, {"id": "offline"}]}
-            elif self.path == "/api/v1/ships/test-ship":
+            if self.path in {"/api/v1/ships/test-ship", "/api/v1/ships/partial-ship"}:
                 body = {
                     "available": True,
+                    "crew": {"partial": self.path.endswith("partial-ship")},
                     "repository": "example/site",
                     "crewMembers": [{
                         "id": "worker",
@@ -70,7 +69,8 @@ class CrewMappingTests(unittest.TestCase):
 
             def serve():
                 with listener.accept()[0] as connection:
-                    subprocess.run([sys.executable, SCRIPT, "serve", str(port), token_file],
+                    subprocess.run([sys.executable, SCRIPT, "serve", str(port), token_file,
+                                    "test-ship", "offline"],
                                    stdin=connection, stdout=connection, check=True)
 
             thread = Thread(target=serve)
@@ -89,6 +89,7 @@ class CrewMappingTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {"ships": [{
             "ship": "test-ship",
             "available": True,
+            "partial": False,
             "crew": [{
                 "id": "worker",
                 "name": "Worker",
@@ -107,6 +108,12 @@ class CrewMappingTests(unittest.TestCase):
         ready, offline = json.loads(result.stdout)["ships"]
         self.assertTrue(ready["available"])
         self.assertEqual(offline, {"ship": "offline", "available": False, "error": "Fleet API returned HTTP 503"})
+
+    def test_partial_ship_is_labelled_and_returns_failure(self):
+        with fleet_api() as port:
+            result = self.query(port, "partial-ship")
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(json.loads(result.stdout)["ships"][0]["partial"])
 
     def test_ship_input_cannot_select_another_endpoint(self):
         result = subprocess.run([sys.executable, SCRIPT, "serve", "1", "/missing"], input="../fleet\n",

@@ -3268,7 +3268,7 @@ the pin is reported and ignored. Remove the file when the pin moves.
 ## Verification
 
 On a fleet with the Stargate Fleet API enabled, an OpenCode rear admiral can
-run `subspace-crew-mapping` for all captain ships or
+run `subspace-crew-mapping` for all configured OpenCode captains or
 `subspace-crew-mapping <ship-id>` for one ship. A null project is the crew's
 default. The command shows live checkout readiness through a private socket.
 

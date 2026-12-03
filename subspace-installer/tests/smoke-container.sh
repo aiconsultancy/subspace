@@ -26,6 +26,16 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/irc.key" -out "$work/ir
 python3 /installer/tests/fixture.py write "$work" /installer/fleet.example.json
 config=$work/fleet.json
 secrets=$work/fleet.secrets.json
+python3 - "$config" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+config = json.loads(path.read_text())
+config.setdefault("stargate", {})["api"] = {}
+path.write_text(json.dumps(config))
+PY
 mkdir "$work/repos"
 for repo in sample second; do
     git init --quiet --initial-branch=main "$work/$repo"
@@ -46,6 +56,8 @@ zip -q -j "$work/check.zip" "$config"
 unzip -tq "$work/check.zip"
 mapfile -t units < "$etc/units"
 systemd-analyze verify "${units[@]/#//etc/systemd/system/}"
+grep -Fxq 'subspace-fleet-crew-mapping.socket' "$etc/units"
+test -x "$app/bin/subspace-crew-mapping"
 python3 /installer/tests/fixture.py check_shape "$work" uncommissioned
 python3 /installer/tests/fixture.py officer_file_tools "$work"
 python3 -B /installer/tests/policy_test.py

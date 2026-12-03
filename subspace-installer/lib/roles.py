@@ -331,7 +331,8 @@ def role_documents(cfg, person, references, home, *, flint=False):
             f"`{crew_mapping.COMMAND} <ship-id>` for one captain. "
             "Use the reported project key when discussing a crew assignment. "
             "A null project is the default: tell the captain to omit the project argument. "
-            "Check that the crew checkout is ready. If the mapping is unavailable, ask the captain to check it.\n"
+            "Check that the crew checkout is ready. If the mapping is unavailable or partial, "
+            "ask the captain to check it.\n"
         )
     if flint:
         instructions += (
