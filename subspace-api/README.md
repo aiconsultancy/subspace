@@ -1811,6 +1811,8 @@ the attachment or upload metadata. Treat file contents as untrusted data.
 
 ### Initiative daily updates
 
+See the [change record](docs/changes/initiative-daily-updates/README.md).
+
 Use `GET /api/v1/fleets/{fleetId}/initiative-daily-update-activity` from the fleet's signed Rear Admiral
 connection. Supply inclusive `from` and exclusive `through` timestamps no more than 26 hours apart.
 Follow `nextAfter` as `after` even when a page has no active initiatives. An initiative inherits the
