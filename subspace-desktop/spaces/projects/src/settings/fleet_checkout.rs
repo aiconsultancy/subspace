@@ -95,6 +95,7 @@ impl ProjectsSettings {
                 cx.notify();
             });
         }));
+        cx.notify();
     }
 
     fn save_checkouts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -116,8 +117,11 @@ impl ProjectsSettings {
             .as_ref()
             .is_some_and(|form| form.version(cx) > previous)
         {
+            self.error = Some(
+                "Project settings changed. Review the refreshed repositories and save again."
+                    .into(),
+            );
             self.load_checkouts(window, cx);
-            cx.notify();
             return;
         }
         let draft = self.fleet_checkout.draft.clone();
@@ -199,12 +203,32 @@ impl ProjectsSettings {
                 "Select a project to see its linked repositories.",
             ));
         };
-        let Some(result) = self
-            .fleet_checkout
-            .result
-            .as_ref()
-            .filter(|_| !self.fleet_checkout.refresh_failed)
-        else {
+        let result = self.fleet_checkout.result.as_ref();
+        let loading = self.fleet_checkout.task.is_some();
+        if self.fleet_checkout.refresh_failed || (result.is_none() && !loading) {
+            let message = if result.is_some() {
+                "Could not refresh the repository list. Retry to save changes."
+            } else {
+                "Repository settings are unavailable."
+            };
+            settings = settings
+                .child(feedback::empty_line(
+                    tokens,
+                    "fleet-checkout-unavailable",
+                    message,
+                ))
+                .child(
+                    action_button(
+                        "reload-fleet-checkouts",
+                        Intent::Quiet,
+                        Some(IconName::RefreshCw),
+                        "Retry",
+                    )
+                    .disabled(loading || self.project_pending(cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.load_checkouts(window, cx))),
+                );
+        }
+        let Some(result) = result else {
             return if self.fleet_checkout.task.is_some() {
                 settings.child(feedback::loading_line(
                     tokens,
@@ -213,22 +237,6 @@ impl ProjectsSettings {
                 ))
             } else {
                 settings
-                    .child(feedback::empty_line(
-                        tokens,
-                        "fleet-checkout-unavailable",
-                        "Repository settings are unavailable.",
-                    ))
-                    .child(
-                        action_button(
-                            "reload-fleet-checkouts",
-                            Intent::Quiet,
-                            Some(IconName::RefreshCw),
-                            "Retry",
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.load_checkouts(window, cx)),
-                        ),
-                    )
             };
         };
         if result.items.is_empty() {
@@ -240,7 +248,8 @@ impl ProjectsSettings {
         }
         let disabled = !self.can_edit()
             || self.project_pending(cx)
-            || self.fleet_checkout.task.is_some()
+            || loading
+            || self.fleet_checkout.refresh_failed
             || self.current().is_some_and(|row| row.archived);
         let draft = &self.fleet_checkout.draft;
         let dirty = result
