@@ -39,6 +39,7 @@ pub fn decode_with_limits(
 }
 
 /// Decode within the source budget, then downsize before creating a GPU image.
+// qual:api - consumed by Channels in the Desktop workspace.
 pub fn decode_thumbnail(
     bytes: &[u8],
     mime: &str,
