@@ -1,0 +1,217 @@
+import { describe, expect, test } from "bun:test";
+import { Effect } from "effect";
+import { DecisionChoices, resolveChoice } from "../src/decision-choices";
+import { type ApprovalReads, canAnswerDecisionWith } from "../src/stores/decision-access/policy";
+import { type DecisionJoin, decisionDto } from "../src/stores/decision-reads/contract";
+
+const choices: typeof DecisionChoices.Type = {
+  recommendedOptionId: "pilot",
+  options: [
+    { id: "pilot", label: "Pilot", notes: "optional" },
+    { id: "all", label: "All routes", notes: "required" },
+    { id: "later", label: "Later" },
+  ],
+};
+const now = new Date("2026-12-02T09:00:00.000Z");
+const proposal = { choices, chatExpiresAt: null, version: 1 };
+
+type Answer = Partial<Parameters<typeof resolveChoice>[1]>;
+const resolve = (answer: Answer, isAgent = false) =>
+  Effect.runPromise(
+    resolveChoice(proposal, { status: "accepted", version: 1, ...answer }, isAgent, now),
+  );
+const refuse = (answer: Answer, isAgent = false) =>
+  Effect.runPromise(
+    Effect.flip(
+      resolveChoice(proposal, { status: "accepted", version: 1, ...answer }, isAgent, now),
+    ),
+  );
+
+describe("decision answer notes", () => {
+  test("trims accepted notes and keeps them with the selected option", async () => {
+    expect(
+      await resolve({ selectedOptionId: "all", answerNotes: "  Keep **literal** text.  " }),
+    ).toEqual({
+      selectedOptionId: "all",
+      chatAnswerSource: null,
+      answerNotes: "Keep **literal** text.",
+    });
+  });
+
+  test("drops blank optional notes", async () => {
+    expect(await resolve({ selectedOptionId: "pilot", answerNotes: "   " })).toMatchObject({
+      answerNotes: null,
+    });
+  });
+
+  test("requires notes on an option that needs them", async () => {
+    expect(await refuse({ selectedOptionId: "all", answerNotes: " " })).toMatchObject({
+      status: 400,
+      detail: "Add notes for this option.",
+    });
+    expect(await refuse({ selectedOptionId: "all" })).toMatchObject({
+      status: 400,
+      detail: "Add notes for this option.",
+    });
+  });
+
+  test("refuses notes on an option without them, on a rejection and on a chat answer", async () => {
+    expect(await refuse({ selectedOptionId: "later", answerNotes: "Not needed." })).toMatchObject({
+      status: 400,
+      detail: "This answer doesn't take notes.",
+    });
+    expect(await refuse({ status: "rejected", answerNotes: "Not needed." })).toMatchObject({
+      status: 400,
+      detail: "This answer doesn't take notes.",
+    });
+    expect(
+      await refuse({
+        selectedOptionId: "pilot",
+        answerNotes: "Chat notes.",
+        chatAnswerSource: { kind: "ircMessage", reference: "msg-1" },
+      }),
+    ).toMatchObject({ status: 400, detail: "This answer doesn't take notes." });
+    expect(
+      await refuse({
+        selectedOptionId: "pilot",
+        answerNotes: "Slack notes.",
+        chatAnswerSource: { kind: "slackMessage", reference: "C0123/1700000000.000100" },
+      }),
+    ).toMatchObject({ status: 400, detail: "This answer doesn't take notes." });
+  });
+
+  test("leaves agents out of answering a decision with options", async () => {
+    expect(await refuse({ selectedOptionId: "pilot" }, true)).toMatchObject({ status: 403 });
+  });
+});
+
+function proposed(
+  fields: {
+    recordedById?: string;
+    status?: string;
+    choices?: typeof DecisionChoices.Type | null;
+    archivedAt?: Date | null;
+  } = {},
+) {
+  return {
+    decision: {
+      recordedById: fields.recordedById ?? "owner",
+      status: fields.status ?? "proposed",
+      choices: fields.choices ?? null,
+    },
+    project: { archivedAt: fields.archivedAt ?? null },
+  } as unknown as DecisionJoin;
+}
+
+const unread = () => Effect.die("no approval target is read in these cases");
+const reads: ApprovalReads = {
+  canReadTarget: unread,
+  currentDocument: unread,
+  isCandidate: unread,
+  documentType: unread,
+  member: unread,
+};
+const canAnswer = (member: Parameters<typeof canAnswerDecisionWith>[1], row: DecisionJoin) =>
+  Effect.runPromise(canAnswerDecisionWith(reads, member, null, row.decision, row.project));
+
+describe("canAnswerDecisionWith without an initiative policy", () => {
+  const person = { id: "owner", role: "member" as const, agentRank: null, source: "rest" as const };
+  const captain = { ...person, id: "captain", agentRank: "captain" as const };
+
+  test("lets a person answer a proposal on an active project, options included", async () => {
+    expect(await canAnswer(person, proposed())).toBe(true);
+    expect(await canAnswer(person, proposed({ choices }))).toBe(true);
+  });
+
+  test("lets an agent answer only its own decision, and never one with options", async () => {
+    expect(await canAnswer(captain, proposed())).toBe(false);
+    expect(await canAnswer(captain, proposed({ recordedById: "captain" }))).toBe(true);
+    expect(await canAnswer(captain, proposed({ recordedById: "captain", choices }))).toBe(false);
+  });
+
+  test("refuses MCP answers to a decision with options", async () => {
+    expect(await canAnswer({ ...person, source: "mcp" }, proposed({ choices }))).toBe(false);
+  });
+
+  test("refuses decisions that are not proposed or sit on an archived project", async () => {
+    expect(await canAnswer(person, proposed({ status: "accepted" }))).toBe(false);
+    expect(await canAnswer(person, proposed({ archivedAt: now }))).toBe(false);
+  });
+});
+
+describe("decision DTO answer notes", () => {
+  const recorder = "00000000-0000-4000-8000-000000000003";
+  const answered = {
+    decision: {
+      id: "00000000-0000-4000-8000-000000000010",
+      identifier: "D-00001-NAV",
+      title: "Route",
+      decidedOn: "2026-12-01",
+      status: "accepted",
+      choices,
+      selectedOptionId: "all",
+      answerNotes: "Keep the cache.",
+      chatExpiresAt: null,
+      chatAnswerSource: null,
+      tags: [],
+      madeByType: "human",
+      madeByUserId: recorder,
+      madeByAgentName: null,
+      madeByAgentRank: null,
+      madeByAgentModel: null,
+      evidenceKind: null,
+      evidenceReference: null,
+      evidenceExcerpt: null,
+      recordedById: recorder,
+      supersedesId: null,
+      supersededById: null,
+      decision: "Choose a route.",
+      context: "",
+      why: "",
+      implications: "",
+      alternatives: "",
+      acceptedAt: now,
+      acceptedByUserId: recorder,
+      rejectedAt: null,
+      rejectedByUserId: null,
+      version: 2,
+      createdAt: now,
+      updatedAt: now,
+      projectId: "00000000-0000-4000-8000-000000000020",
+    },
+    project: {
+      id: "00000000-0000-4000-8000-000000000020",
+      key: "NAV",
+      name: "Navigation",
+      archivedAt: null,
+    },
+    actor: {
+      id: recorder,
+      displayName: "Owner",
+      active: true,
+      agentRank: null,
+      agentIrcNick: null,
+    },
+    maker: null,
+    cursorTime: "2026-12-02T09:00:00.0000000+00:00",
+  } as unknown as DecisionJoin;
+
+  test("shows the selected option and its notes while approval is visible", () => {
+    expect(decisionDto(answered, [], new Map(), true)).toMatchObject({
+      canAnswer: true,
+      requiredApprover: null,
+      choices,
+      selectedOptionId: "all",
+      answerNotes: "Keep the cache.",
+    });
+  });
+
+  test("nulls the option and its notes when approval is hidden", () => {
+    expect(decisionDto(answered, [], new Map(), true, false)).toMatchObject({
+      canAnswer: true,
+      choices: null,
+      selectedOptionId: null,
+      answerNotes: null,
+    });
+  });
+});

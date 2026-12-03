@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Effect } from "effect";
-import { Database, databaseLayer } from "../src/db";
+import { databaseLayer } from "../src/db";
+import { SelectedDatabase } from "../src/db/selected";
 import { provisionMember } from "../src/registration";
 import { applyTokenRole } from "../src/registration";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
@@ -16,7 +17,7 @@ describe.skipIf(!testDatabase)("invites of a member who may no longer issue them
     await database?.drop();
   });
 
-  const run = <A, E>(effect: Effect.Effect<A, E, Database>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, SelectedDatabase>) =>
     Effect.runPromise(effect.pipe(Effect.provide(databaseLayer(database.url, 2))));
   const provision = (subject: string, role: "admin" | "member", active = true) =>
     run(

@@ -1,0 +1,44 @@
+import { and, eq, sql } from "drizzle-orm";
+import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
+import { Effect } from "effect";
+import { agentCredentials, agentTokenIds, fleets, organisations, ships, users } from "../../schema";
+import * as schema from "../../schema";
+import { claimTokenPostgres } from "../token-replay/postgres";
+import type { KeyTokenStore } from "./store";
+import { credentialQuery } from "../sign-in-queries";
+
+/** The key token queries and database clock PostgreSQL has always used, behind the store operations. */
+export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
+  const query = credentialQuery(schema);
+  return {
+    findCredentials: (fingerprint) =>
+      db
+        .select(query.fields)
+        .from(agentCredentials)
+        .innerJoin(users, query.memberJoin)
+        .innerJoin(organisations, query.organisationJoin)
+        .leftJoin(fleets, query.fleetJoin)
+        .leftJoin(ships, query.shipJoin)
+        .where(query.where(fingerprint))
+        .limit(2),
+    claim: (claim) => claimTokenPostgres(db, claim),
+    touch: (credentialId) =>
+      Effect.gen(function* () {
+        yield* db
+          .update(agentCredentials)
+          .set({ lastUsedAt: sql`now()` })
+          .where(
+            and(
+              eq(agentCredentials.id, credentialId),
+              sql`(${agentCredentials.lastUsedAt} is null or ${agentCredentials.lastUsedAt} < now() - interval '1 minute')`,
+            ),
+          );
+      }),
+    prune: () =>
+      Effect.gen(function* () {
+        yield* db
+          .delete(agentTokenIds)
+          .where(sql`${agentTokenIds.expiresAt} < now() - interval '5 minutes'`);
+      }),
+  };
+}

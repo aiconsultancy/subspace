@@ -1,13 +1,18 @@
 import { PgClient } from "@effect/sql-pg";
 import * as PgDrizzle from "drizzle-orm/effect-postgres";
-import { Context, Layer, Redacted } from "effect";
+import { Context, Effect, Layer, Redacted } from "effect";
+import { SelectedDatabase } from "./db/selected";
 
 export class Database extends Context.Service<Database, PgDrizzle.EffectPgDatabase>()(
   "subspace/Database",
 ) {}
 
 export function databaseLayer(url: string, maxConnections = 10) {
-  return Layer.effect(Database, PgDrizzle.makeWithDefaults()).pipe(
+  return Layer.effectContext(
+    Effect.map(PgDrizzle.makeWithDefaults(), (db) =>
+      Context.make(Database, db).pipe(Context.add(SelectedDatabase, { backend: "postgres", db })),
+    ),
+  ).pipe(
     Layer.provideMerge(
       PgClient.layer({
         url: Redacted.make(url),
@@ -15,10 +20,4 @@ export function databaseLayer(url: string, maxConnections = 10) {
       }),
     ),
   );
-}
-
-export function databaseUrl(env: NodeJS.ProcessEnv = process.env) {
-  const url = env.DATABASE_URL;
-  if (!url) throw new Error("DATABASE_URL is required");
-  return url;
 }

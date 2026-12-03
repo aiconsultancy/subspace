@@ -1,0 +1,316 @@
+import { Effect } from "effect";
+import type { DeploymentState, GithubIntegration, RepositoryChange } from "../../github";
+import { isAdministrator, type Member } from "../../identity";
+import { byKey, page } from "../../paging";
+import { problem } from "../../problems";
+import { projectDto } from "../../projects";
+import { dateTime, dateTimeOrNull } from "../../validation";
+import {
+  type InitiativeCaller,
+  requireProjectContributor,
+  visibleProject,
+  waitingForInitiative,
+} from "../initiative-access/policy";
+import type { ProjectLookup } from "../project-lookup/lookup";
+import type {
+  DeploymentStatusRow,
+  GithubEdits,
+  GithubReadReads,
+  GithubReadStore,
+  LinkedPullRequest,
+  ProjectRow,
+  PullRequestLinkRow,
+  PullRequestRow,
+  RepositoryProjectReference,
+} from "./contract";
+
+type Integration = (typeof GithubIntegration)["Service"];
+
+const fullUrl = (repository: string) => `https://github.com/${repository}`;
+
+function requireRepositoryManager(
+  integration: Integration,
+  member: Pick<Member, "id" | "organisationId" | "role">,
+  project: ProjectRow,
+) {
+  if (integration.organisationId) {
+    return member.organisationId === integration.organisationId && member.role === "admin"
+      ? Effect.void
+      : Effect.fail(
+          problem(
+            403,
+            "Repository configuration requires an administrator of the GitHub integration organisation.",
+          ),
+        );
+  }
+  return member.role === "admin" || member.id === project.leadId
+    ? Effect.void
+    : Effect.fail(
+        problem(
+          403,
+          "Repository configuration requires the project lead or an organisation admin.",
+        ),
+      );
+}
+
+function requireEditableRepositoryProject(project: ProjectRow, version?: number) {
+  if (project.archivedAt) {
+    return Effect.fail(problem(409, "Unarchive the project before managing repositories."));
+  }
+  if (version !== undefined && project.version !== version) {
+    return Effect.fail(problem(409, "The project version is stale.", project.version));
+  }
+  return Effect.void;
+}
+
+/** The project a reference names, when the caller's scope shows it; a missing project and a hidden one look alike. */
+function readVisibleProject(
+  reads: Pick<GithubReadReads, "scope" | "project">,
+  member: InitiativeCaller,
+  reference: string,
+) {
+  return Effect.gen(function* () {
+    const policy = yield* reads.scope(member);
+    const row = yield* reads.project(member.organisationId, reference);
+    if (!row || !visibleProject(policy, row.project.initiativeId))
+      return yield* Effect.fail(problem(404, "Project not found."));
+    return row;
+  });
+}
+
+function repositoryList(project: string, version: number, repositories: readonly string[]) {
+  return {
+    project,
+    version,
+    items: repositories.map((repository) => ({
+      repository,
+      githubRepositoryId: null,
+      url: fullUrl(repository),
+      archived: null,
+    })),
+  };
+}
+
+function currentRepositories(reads: GithubReadReads, member: InitiativeCaller, reference: string) {
+  return Effect.gen(function* () {
+    const { project } = yield* readVisibleProject(reads, member, reference);
+    const repositories = yield* reads.repositories(member.organisationId, project.id);
+    return repositoryList(project.key, project.version, repositories);
+  });
+}
+
+/**
+ * A project change needs Contributor access to the project's initiative, unless the caller is an
+ * administrator in a project with no initiative. Organisation mode asks nothing of the caller.
+ */
+function requireProjectWrite(store: GithubEdits, member: InitiativeCaller, project: ProjectRow) {
+  return Effect.gen(function* () {
+    if ((yield* store.mode(member)) !== "scoped") return member;
+    const actor = yield* store.currentScopedActor(member);
+    if (project.initiativeId || !isAdministrator(actor))
+      yield* requireProjectContributor(yield* store.loadScoped(actor), project);
+    return actor;
+  });
+}
+
+export function repoListWith(store: GithubReadStore, member: InitiativeCaller, reference: string) {
+  return store.reads((reads) => currentRepositories(reads, member, reference));
+}
+
+export function setRepositoriesWith(
+  store: GithubReadStore,
+  integration: Integration,
+  member: InitiativeCaller,
+  reference: string,
+  payload: RepositoryChange,
+) {
+  return Effect.gen(function* () {
+    const { project: target } = yield* store.reads((reads) =>
+      readVisibleProject(reads, member, reference),
+    );
+    yield* requireRepositoryManager(integration, member, target);
+    yield* requireEditableRepositoryProject(target, payload.version);
+    const requested =
+      "repositories" in payload
+        ? payload.repositories
+        : payload.mode === "add"
+          ? [payload.repository]
+          : [];
+    const candidates = [...new Set(requested.map((name) => name.toLowerCase()))];
+    const client = integration.client;
+    if (client && candidates.length) {
+      const installed = yield* Effect.tryPromise((signal) =>
+        client.installedRepositories(candidates, signal),
+      ).pipe(Effect.mapError(() => problem(503, "The GitHub App repository list is unavailable.")));
+      if (!installed)
+        return yield* Effect.fail(
+          problem(403, "The GitHub App installation cannot access every requested repository."),
+        );
+    }
+    return yield* store.transaction((tx) =>
+      Effect.gen(function* () {
+        yield* tx.lockIssues(member.organisationId);
+        const { project: visible } = yield* readVisibleProject(tx, member, target.id);
+        const actor = yield* requireProjectWrite(tx, member, visible);
+        yield* requireRepositoryManager(integration, actor, visible);
+        yield* requireEditableRepositoryProject(visible, payload.version);
+        const current = yield* currentRepositories(tx, member, visible.id);
+        const existing = current.items.map(({ repository }) => repository);
+        const names =
+          "repositories" in payload
+            ? payload.repositories
+            : payload.mode === "add"
+              ? [...existing, payload.repository]
+              : existing.filter((name) => name !== payload.repository.toLowerCase());
+        const repositories = [...new Set(names.map((name) => name.toLowerCase()))].sort();
+        if (repositories.length > 50)
+          return yield* Effect.fail(problem(400, "A project can map at most 50 repositories."));
+        if (repositories.join() === existing.join()) return current;
+        const version = yield* tx.bumpProject(member.organisationId, visible.id, visible.version);
+        if (version === undefined)
+          return yield* Effect.fail(problem(409, "The project version is stale."));
+        yield* tx.removeRepositoriesExcept(member.organisationId, visible.id, repositories);
+        if (repositories.length)
+          yield* tx.addRepositories(member.organisationId, visible.id, repositories);
+        return repositoryList(visible.key, version, repositories);
+      }),
+    );
+  });
+}
+
+function prDto(row: PullRequestRow, link: PullRequestLinkRow) {
+  const [owner, name] = row.repository.split("/");
+  const repository = {
+    owner: owner!,
+    name: name!,
+    fullName: row.repository,
+    url: fullUrl(row.repository),
+  };
+  return {
+    id: row.id,
+    repository,
+    number: row.number,
+    url: `${repository.url}/pull/${row.number}`,
+    title: row.title,
+    authorLogin: row.authorLogin,
+    state: row.state,
+    isDraft: row.isDraft,
+    headBranch: row.headBranch,
+    baseBranch: row.baseBranch,
+    referenceKind: link.kind,
+    referenceSources: link.sources,
+    referenceActive: link.active,
+    completion: link.completion,
+    mergedAt: dateTimeOrNull(row.mergedAt),
+    closedAt: dateTimeOrNull(row.closedAt),
+    githubUpdatedAt: dateTime(row.githubUpdatedAt),
+    lastObservedAt: dateTime(row.lastObservedAt),
+  };
+}
+
+export function listPullRequestsWith(
+  store: GithubReadStore,
+  member: InitiativeCaller,
+  reference: string,
+  query: { includeInactive?: boolean; cursor?: string; limit?: number },
+) {
+  return store.reads((reads) =>
+    Effect.gen(function* () {
+      const org = member.organisationId;
+      const policy = yield* reads.scope(member);
+      const issue = yield* reads.issue(member, policy, reference);
+      if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
+      const includeInactive = Boolean(query.includeInactive);
+      const rows = yield* reads.pullRequests(org, issue, includeInactive, policy !== null);
+      const key = ({ pr }: LinkedPullRequest) =>
+        `${String(Number.MAX_SAFE_INTEGER - pr.githubUpdatedAt.valueOf()).padStart(16, "0")}:${pr.id}`;
+      const result = yield* page(
+        [...rows].sort(byKey(key)),
+        { org, prIssue: issue.id, includeInactive },
+        key,
+        query.limit ?? 20,
+        query.cursor,
+      );
+      return { ...result, items: result.items.map(({ pr, link }) => prDto(pr, link)) };
+    }),
+  );
+}
+
+export function listDeploymentStatusesWith(
+  store: GithubReadStore,
+  member: InitiativeCaller,
+  reference: string,
+  query: { cursor?: string; limit?: number },
+) {
+  return store.reads((reads) =>
+    Effect.gen(function* () {
+      const { project } = yield* readVisibleProject(reads, member, reference);
+      const rows = yield* reads.deploymentStatuses(member.organisationId, project.id);
+      const key = (status: DeploymentStatusRow) =>
+        `${String(Number.MAX_SAFE_INTEGER - status.occurredAt.valueOf()).padStart(16, "0")}:${status.repository}:${status.deploymentId}:${status.statusId}`;
+      const result = yield* page(
+        [...rows].sort(byKey(key)),
+        { org: member.organisationId, deployments: project.id },
+        key,
+        query.limit,
+        query.cursor,
+      );
+      return {
+        ...result,
+        items: result.items.map((status) => ({
+          ...status,
+          state: status.state as typeof DeploymentState.Type,
+          occurredAt: dateTime(status.occurredAt),
+        })),
+      };
+    }),
+  );
+}
+
+export function repositoryProjectsWith(
+  store: GithubReadStore,
+  member: InitiativeCaller,
+  input: { repository: string; includeArchived?: boolean; cursor?: string; limit?: number },
+) {
+  return store.reads((reads) =>
+    Effect.gen(function* () {
+      const org = member.organisationId;
+      const repo = input.repository.toLowerCase();
+      const includeArchived = Boolean(input.includeArchived);
+      const policy = yield* reads.scope(member);
+      if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
+      const records = yield* reads.repositoryProjects(org, repo, includeArchived, policy);
+      const key = ({ project }: ProjectLookup) => project.key;
+      const result = yield* page(
+        [...records].sort(byKey(key)),
+        { org, repo, includeArchived },
+        key,
+        input.limit,
+        input.cursor,
+      );
+      return {
+        ...result,
+        items: result.items.map(({ project, lead }) => projectDto(project, lead)),
+      };
+    }),
+  );
+}
+
+/** Active projects linked to the requested repositories, in request order then project-key order. */
+export function repositoryProjectReferencesWith(
+  store: Pick<GithubReadStore, "reads">,
+  organisationId: string,
+  repositories: readonly string[],
+) {
+  const requested = [...new Set(repositories.map((repository) => repository.toLowerCase()))];
+  if (!requested.length) return Effect.succeed<RepositoryProjectReference[]>([]);
+  return store.reads((reads) =>
+    Effect.map(reads.repositoryProjectReferences(organisationId, requested), (references) => {
+      const grouped = Map.groupBy(
+        references.sort(byKey((project) => project.key)),
+        (row) => row.repository,
+      );
+      return requested.flatMap((repository) => grouped.get(repository) ?? []);
+    }),
+  );
+}

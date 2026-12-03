@@ -1,0 +1,350 @@
+import { Effect } from "effect";
+import { withCrew } from "../../crew";
+import type { Member } from "../../identity";
+import type {
+  CommentInput,
+  EditComment,
+  RemoveComment,
+  ResolveComment,
+} from "../../issue-contract";
+import { markdownMentions, mentionStatuses, validatedMentionsWith } from "../../mentions";
+import { byKey, cursorAfter, page } from "../../paging";
+import { problem } from "../../problems";
+import { person } from "../../projects";
+import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
+import { issueActivityInput } from "../issue-activity/activity";
+import { readIssueProjectForWriteWith } from "../project-access/policy";
+import { activityDto } from "../issue-summary/summary";
+import type {
+  CommentRecord,
+  CommentRow,
+  CommentTimelineEntry,
+  CommentUpdate,
+  IssueCommentReadStore,
+  IssueCommentStore,
+} from "./contract";
+
+export type CommentChange =
+  | ({ action: "edit" } & typeof EditComment.Type)
+  | ({ action: "remove" } & typeof RemoveComment.Type)
+  | ({ action: "resolve" } & typeof ResolveComment.Type);
+
+export type CommentQuery = { readonly limit?: number; readonly cursor?: string };
+
+export const commentKey = ({ comment }: Pick<CommentRecord, "comment">) =>
+  `${dateTime(comment.createdAt)}:${comment.id}`;
+
+const timelineKey = ({ event }: CommentTimelineEntry) =>
+  `${String(Number.MAX_SAFE_INTEGER - event.createdAt.valueOf()).padStart(16, "0")}:${event.id}`;
+
+function requireIssue(store: Pick<IssueCommentReadStore, "issueByReference">, reference: string) {
+  return Effect.gen(function* () {
+    const issue = yield* store.issueByReference(reference);
+    if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
+    return issue;
+  });
+}
+
+export function commentDtoWith(
+  store: IssueCommentReadStore,
+  row: CommentRow,
+  author: Member,
+  replies: number,
+) {
+  return Effect.gen(function* () {
+    const mentions = row.deletedAt ? [] : markdownMentions(row.body);
+    const ids = [
+      ...new Set([
+        ...mentions.map(({ userId }) => userId),
+        ...(row.resolvedById ? [row.resolvedById] : []),
+      ]),
+    ];
+    const people = new Map(
+      (yield* store.mentionPeople(ids)).map((entry) => [entry.id, entry] as const),
+    );
+    const media = row.deletedAt ? [] : yield* store.media(row.issueId, row.body, false);
+    return {
+      id: row.id,
+      issueId: row.issueId,
+      parentCommentId: row.parentCommentId,
+      body: row.deletedAt ? "" : row.body,
+      version: row.version,
+      actualAuthor: person(author)!,
+      createdAt: dateTime(row.createdAt),
+      displayCreatedAt: dateTime(row.createdAt),
+      editedAt: dateTimeOrNull(row.editedAt),
+      deletedAt: dateTimeOrNull(row.deletedAt),
+      resolved: Boolean(row.resolvedAt),
+      resolvedBy: row.resolvedById ? person(people.get(row.resolvedById)) : null,
+      resolvedAt: dateTimeOrNull(row.resolvedAt),
+      replyCount: replies,
+      hasReplies: replies > 0,
+      provenance: null,
+      relayedCrew: row.relayedCrew,
+      media,
+      mentions: row.deletedAt ? [] : mentionStatuses(row.body, people),
+    };
+  });
+}
+
+function olderReplies(items: readonly CommentRecord[], before: string, limit: number) {
+  return Effect.gen(function* () {
+    const index = items.findIndex(({ comment }) => comment.id === before);
+    if (index < 0)
+      return yield* Effect.fail(problem(400, "The reply cursor is invalid for this thread."));
+    const start = Math.max(0, index - limit);
+    return {
+      items: items.slice(start, index),
+      nextCursor: start ? `before:${items[start]!.comment.id}` : null,
+    };
+  });
+}
+
+export function listCommentsWith(
+  store: IssueCommentReadStore,
+  member: Member,
+  reference: string,
+  query: CommentQuery,
+  root?: string,
+) {
+  return Effect.gen(function* () {
+    const issue = yield* requireIssue(store, reference);
+    const rows = yield* store.commentRows(issue.id);
+    if (
+      root &&
+      !rows.some(({ comment }) => comment.id === root && comment.parentCommentId === null)
+    )
+      return yield* Effect.fail(problem(404, "Comment thread not found."));
+    const descendants = Map.groupBy(rows, ({ comment }) => comment.parentCommentId);
+    const items = [...(descendants.get(root ?? null) ?? [])].sort(byKey(commentKey));
+    const before = root && query.cursor?.startsWith("before:") ? query.cursor.slice(7) : null;
+    const limit = query.limit ?? 50;
+    const result =
+      before === null
+        ? yield* page(
+            items,
+            { org: member.organisationId, issue: issue.id, root },
+            commentKey,
+            limit,
+            query.cursor,
+          )
+        : yield* olderReplies(items, before, limit);
+    return {
+      ...result,
+      items: yield* Effect.forEach(result.items, ({ comment, author }) =>
+        commentDtoWith(store, comment, author, descendants.get(comment.id)?.length ?? 0),
+      ),
+    };
+  });
+}
+
+export function getCommentWith(store: IssueCommentReadStore, reference: string, id: string) {
+  return Effect.gen(function* () {
+    const issue = yield* requireIssue(store, reference);
+    const [row] = yield* store.commentRows(issue.id, id);
+    if (!row) return yield* Effect.fail(problem(404, "Comment not found."));
+    const count = row.comment.parentCommentId
+      ? 0
+      : yield* store.replyCount(issue.id, row.comment.id);
+    return yield* commentDtoWith(store, row.comment, row.author, count);
+  });
+}
+
+export function locateCommentWith(store: IssueCommentReadStore, member: Member, id: string) {
+  return Effect.gen(function* () {
+    const [target] = yield* store.commentRows(undefined, id);
+    if (!target) return yield* Effect.fail(problem(404, "Comment not found."));
+    const issueId = target.comment.issueId;
+    if (!(yield* store.issueByReference(issueId)))
+      return yield* Effect.fail(problem(404, "Comment not found."));
+    const rootId = target.comment.parentCommentId ?? id;
+    const rows = yield* store.commentRows(issueId);
+    const root = rows.find(({ comment }) => comment.id === rootId)!;
+    const replies = rows
+      .filter(({ comment }) => comment.parentCommentId === rootId)
+      .sort(byKey(commentKey));
+    const focus = rootId === id ? 0 : replies.findIndex(({ comment }) => comment.id === id);
+    const start = Math.max(focus - 10, 0);
+    const end = rootId === id ? 20 : focus + 10;
+    const window = replies.slice(start, end);
+    return {
+      issueId,
+      requestedCommentId: id,
+      root: yield* commentDtoWith(store, root.comment, root.author, replies.length),
+      replies: yield* Effect.forEach(window, ({ comment, author }) =>
+        commentDtoWith(store, comment, author, 0),
+      ),
+      beforeCursor: start ? `before:${window[0]!.comment.id}` : null,
+      afterCursor:
+        end < replies.length
+          ? cursorAfter(
+              { org: member.organisationId, issue: issueId, root: rootId },
+              commentKey(window.at(-1)!),
+            )
+          : null,
+    };
+  });
+}
+
+export function issueTimelineWith(
+  store: IssueCommentReadStore,
+  member: Member,
+  reference: string,
+  query: CommentQuery,
+) {
+  return Effect.gen(function* () {
+    const issue = yield* requireIssue(store, reference);
+    const rows = yield* store.timeline(issue.id);
+    const result = yield* page(
+      [...rows].sort(byKey(timelineKey)),
+      { org: member.organisationId, timeline: issue.id },
+      timelineKey,
+      query.limit,
+      query.cursor,
+    );
+    const data = yield* store.visibleTimelineData(issue.projectId, result.items);
+    const ids = [
+      ...new Set(
+        data.flatMap(({ decisionId }) =>
+          typeof decisionId === "string" && isUuid(decisionId) ? [decisionId] : [],
+        ),
+      ),
+    ];
+    const decisions = ids.length ? yield* store.decisionRefs(ids) : [];
+    const items = yield* Effect.forEach(result.items, ({ event, actor }, index) =>
+      Effect.gen(function* () {
+        const commentId = event.data.commentId;
+        const [row] =
+          typeof commentId === "string" && isUuid(commentId)
+            ? yield* store.commentRows(issue.id, commentId)
+            : [];
+        const comment = row ? yield* commentDtoWith(store, row.comment, row.author, 0) : null;
+        return {
+          ...activityDto({ ...event, data: data[index]! }, actor),
+          displayAt: dateTime(event.createdAt),
+          comment,
+        };
+      }),
+    );
+    return { ...result, items, references: { decisions } };
+  });
+}
+
+export function createCommentWith(
+  store: IssueCommentStore,
+  member: Member,
+  reference: string,
+  payload: typeof CommentInput.Type,
+) {
+  return Effect.gen(function* () {
+    const actor = yield* withCrew(member, payload.relayedCrew);
+    const issue = yield* requireIssue(store, reference);
+    const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
+    if (issue.archivedAt || project.archivedAt)
+      return yield* Effect.fail(problem(409, "Unarchive the issue and project before commenting."));
+    if (payload.parentCommentId) {
+      const parent = yield* store.rootComment(issue.id, payload.parentCommentId);
+      if (!parent) return yield* Effect.fail(problem(404, "Comment thread not found."));
+    }
+    const row = yield* store.insertComment({
+      ...payload,
+      body: payload.body.trim(),
+      organisationId: member.organisationId,
+      issueId: issue.id,
+      authorId: member.id,
+    });
+    if (!row) return yield* Effect.fail(problem(500, "The comment could not be created."));
+    yield* store.touchIssue(issue.id);
+    yield* store.recordActivity(
+      issueActivityInput(actor, issue.id, "comment.created", {
+        commentId: row.id,
+        mentionUserIds: yield* validatedMentionsWith((ids) => store.mentionPeople(ids), row.body),
+      }),
+    );
+    yield* store.media(issue.id, row.body, true);
+    if (row.parentCommentId) {
+      yield* store.recordAudit(actor, {
+        action: "issueCommentAdded",
+        entityType: "IssueComment",
+        entityId: row.id,
+        projectId: issue.projectId,
+        summary: "Replied to an issue comment.",
+        changes: { issueId: issue.id, parentCommentId: row.parentCommentId, imported: false },
+      });
+    }
+    return yield* commentDtoWith(store, row, member, 0);
+  });
+}
+
+export function changeCommentWith(
+  store: IssueCommentStore,
+  member: Member,
+  reference: string,
+  id: string,
+  change: CommentChange,
+) {
+  return Effect.gen(function* () {
+    const actor = yield* withCrew(member, change.relayedCrew);
+    const issue = yield* requireIssue(store, reference);
+    const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
+    const [row] = yield* store.commentRows(issue.id, id);
+    if (!row) return yield* Effect.fail(problem(404, "Comment not found."));
+    const { comment, author } = row;
+    if (issue.archivedAt || project.archivedAt)
+      return yield* Effect.fail(
+        problem(409, "Unarchive the issue and project before changing comments."),
+      );
+    if (change.action === "resolve" && comment.parentCommentId)
+      return yield* Effect.fail(problem(400, "Resolution applies to root threads."));
+    if (
+      author.id !== member.id &&
+      (change.action === "edit" || (change.action === "remove" && member.agentRank))
+    )
+      return yield* Effect.fail(problem(403, "You cannot change this comment."));
+    if (change.version !== undefined && change.version !== comment.version)
+      return yield* Effect.fail(problem(409, "The comment version is stale.", comment.version));
+    const count = comment.parentCommentId ? 0 : yield* store.replyCount(issue.id, comment.id);
+    if (comment.deletedAt) {
+      if (change.action === "remove") return yield* commentDtoWith(store, comment, author, count);
+      return yield* Effect.fail(problem(409, "The comment has been deleted."));
+    }
+    const now = new Date();
+    let fields: CommentUpdate;
+    let mentionUserIds: string[] = [];
+    if (change.action === "edit") {
+      const body = change.body.trim();
+      if (body === comment.body) return yield* commentDtoWith(store, comment, author, count);
+      mentionUserIds = yield* validatedMentionsWith(
+        (ids) => store.mentionPeople(ids),
+        body,
+        comment.body,
+      );
+      yield* store.media(issue.id, body, true);
+      fields = { body, editedAt: now };
+    } else if (change.action === "resolve") {
+      if (change.resolved === Boolean(comment.resolvedAt))
+        return yield* commentDtoWith(store, comment, author, count);
+      fields = {
+        resolvedAt: change.resolved ? now : null,
+        resolvedById: change.resolved ? member.id : null,
+      };
+    } else {
+      fields = { body: "", deletedAt: now };
+    }
+    const saved = yield* store.updateComment(issue.id, comment.id, {
+      ...fields,
+      version: comment.version + 1,
+    });
+    if (!saved) return yield* Effect.fail(problem(500, "The comment could not be changed."));
+    yield* store.touchIssue(issue.id);
+    const kind = {
+      edit: "comment.edited",
+      remove: "comment.deleted",
+      resolve: "comment.resolved",
+    }[change.action];
+    yield* store.recordActivity(
+      issueActivityInput(actor, issue.id, kind, { commentId: id, mentionUserIds }),
+    );
+    return yield* commentDtoWith(store, saved, author, count);
+  });
+}

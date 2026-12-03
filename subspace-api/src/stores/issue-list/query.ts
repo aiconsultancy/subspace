@@ -1,0 +1,185 @@
+import {
+  and,
+  eq,
+  exists,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  notExists,
+  or,
+  sql,
+  type AnyColumn,
+  type SQL,
+  type SQLWrapper,
+} from "drizzle-orm";
+import type * as postgres from "../../schema";
+import type * as sqlite from "../../db/sqlite-schema";
+import type { Member } from "../../identity";
+import type { IssueFilter } from "../../issue-filter";
+import { today } from "../../validation";
+import type { InitiativePolicy } from "../initiative-access/policy";
+import { visibleProjectFilter } from "../initiative-access/query";
+
+type Tables =
+  | "issues"
+  | "projects"
+  | "cycles"
+  | "states"
+  | "users"
+  | "issueLabels"
+  | "issueSubscriptions";
+type IssueQueryBindings = {
+  tables: Pick<typeof postgres, Tables> | Pick<typeof sqlite, Tables>;
+  calendar: Record<"id" | "organisationId" | "projectId" | "state" | "number", AnyColumn>;
+  textId: (column: AnyColumn) => SQLWrapper;
+  cycleNumber: SQLWrapper;
+  stateName: SQLWrapper;
+  search: (column: SQLWrapper, q: string) => SQL;
+  searchColumns: readonly SQLWrapper[];
+  nativeId: (id: string) => string;
+};
+
+/** Shared predicates retain native columns so Drizzle encodes dates and booleans per engine. */
+export function issueWhere(
+  bindings: IssueQueryBindings,
+  member: Member,
+  policy: InitiativePolicy | null,
+  filters: IssueFilter,
+  projectId?: string,
+  parent?: string,
+) {
+  const { tables, calendar, textId, nativeId } = bindings;
+  const { issues, projects, cycles, states, users, issueLabels, issueSubscriptions } = tables;
+  const org = member.organisationId;
+  const self = nativeId(member.id);
+  const personFilter = (column: AnyColumn, values?: readonly string[]) => {
+    if (!values?.length) return;
+    const ids = values
+      .filter((value) => value !== "none")
+      .map((value) => (value === "me" ? member.id : value));
+    return or(
+      ids.length ? inArray(textId(column), ids) : undefined,
+      values.includes("none") ? isNull(column) : undefined,
+    );
+  };
+  const adjacent = (state: "upcoming" | "closed") =>
+    and(
+      eq(cycles.state, state),
+      notExists(sql`(select ${calendar.id} from ${cycles} ${sql.identifier("calendar")}
+        where ${and(
+          eq(calendar.organisationId, cycles.organisationId),
+          eq(calendar.projectId, cycles.projectId),
+          eq(calendar.state, state),
+          state === "upcoming"
+            ? lt(calendar.number, cycles.number)
+            : lt(cycles.number, calendar.number),
+        )})`),
+    );
+  const cycleFilter = (values: readonly string[]) =>
+    or(
+      inArray(textId(cycles.id), values),
+      projectId ? inArray(bindings.cycleNumber, values) : undefined,
+      values.includes("none") || values.includes("unplanned") ? isNull(cycles.id) : undefined,
+      values.includes("current") ? eq(cycles.state, "current") : undefined,
+      values.includes("next") ? adjacent("upcoming") : undefined,
+      values.includes("previous") ? adjacent("closed") : undefined,
+    );
+  const dueFilter = () => {
+    if (filters.due === "none") return isNull(issues.dueDate);
+    if (filters.due === "overdue") return lt(issues.dueDate, today());
+    if (filters.due === "thisWeek") {
+      const monday = new Date(`${today()}T00:00:00.000Z`);
+      monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+      const sunday = new Date(monday);
+      sunday.setUTCDate(sunday.getUTCDate() + 6);
+      return and(
+        gte(issues.dueDate, monday.toISOString().slice(0, 10)),
+        lte(issues.dueDate, sunday.toISOString().slice(0, 10)),
+      );
+    }
+    return undefined;
+  };
+  const subscription = sql`(select ${issueSubscriptions.issueId} from ${issueSubscriptions}
+    where ${and(
+      eq(issueSubscriptions.organisationId, org),
+      eq(issueSubscriptions.issueId, issues.id),
+      eq(issueSubscriptions.userId, self),
+      eq(issueSubscriptions.subscribed, true),
+    )})`;
+  const q = filters.q?.trim().toLowerCase();
+  return and(
+    eq(issues.organisationId, org),
+    visibleProjectFilter(policy, projects.initiativeId),
+    filters.includeArchived
+      ? undefined
+      : and(isNull(issues.archivedAt), isNull(projects.archivedAt)),
+    projectId ? eq(issues.projectId, projectId) : undefined,
+    filters.projectIds ? inArray(issues.projectId, filters.projectIds.map(nativeId)) : undefined,
+    filters.milestone?.length
+      ? inArray(sql`coalesce(${textId(issues.milestoneId)}, 'none')`, filters.milestone)
+      : undefined,
+    filters.cycle?.length ? cycleFilter(filters.cycle) : undefined,
+    filters.subscribed === undefined
+      ? undefined
+      : filters.subscribed
+        ? exists(subscription)
+        : notExists(subscription),
+    filters.updatedSince
+      ? gte(issues.updatedAt, new Date(filters.updatedSince.epochMilliseconds))
+      : undefined,
+    filters.activitySince
+      ? gte(issues.lastActivityAt, new Date(filters.activitySince.epochMilliseconds))
+      : undefined,
+    filters.completedSince
+      ? gte(issues.completedAt, new Date(filters.completedSince.epochMilliseconds))
+      : undefined,
+    parent === "none"
+      ? isNull(issues.parentId)
+      : parent
+        ? eq(issues.parentId, nativeId(parent))
+        : undefined,
+    filters.stateId ? eq(issues.stateId, nativeId(filters.stateId)) : undefined,
+    filters.stateType?.length ? inArray(states.type, filters.stateType) : undefined,
+    filters.state?.length
+      ? or(
+          inArray(textId(states.id), filters.state),
+          inArray(
+            bindings.stateName,
+            filters.state.map((name) => name.toLowerCase()),
+          ),
+        )
+      : undefined,
+    filters.priority?.length ? inArray(issues.priority, filters.priority) : undefined,
+    or(
+      personFilter(issues.assigneeId, filters.assignee),
+      filters.includeOwned ? eq(issues.ownerId, self) : undefined,
+    ),
+    filters.readyForAgents === undefined
+      ? undefined
+      : eq(issues.readyForAgents, filters.readyForAgents),
+    filters.assigneeKind
+      ? exists(sql`(select ${users.id} from ${users}
+      where ${and(
+        eq(users.organisationId, org),
+        eq(users.id, issues.assigneeId),
+        filters.assigneeKind === "agent" ? isNotNull(users.agentRank) : isNull(users.agentRank),
+      )})`)
+      : undefined,
+    personFilter(issues.ownerId, filters.owner),
+    personFilter(issues.createdById, filters.creator),
+    filters.type ? eq(issues.type, filters.type) : undefined,
+    filters.label?.length
+      ? exists(sql`(select ${issueLabels.issueId} from ${issueLabels}
+      where ${and(
+        eq(issueLabels.organisationId, org),
+        eq(issueLabels.issueId, issues.id),
+        inArray(issueLabels.labelId, filters.label.map(nativeId)),
+      )})`)
+      : undefined,
+    q ? or(...bindings.searchColumns.map((column) => bindings.search(column, q))) : undefined,
+    dueFilter(),
+  );
+}

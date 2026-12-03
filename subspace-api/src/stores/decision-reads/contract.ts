@@ -1,0 +1,434 @@
+import { Effect } from "effect";
+import { type Member, memberKind } from "../../identity";
+import { page } from "../../paging";
+import { validationProblem } from "../../problems";
+import type { decisions, projects } from "../../schema";
+import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
+import {
+  type ApprovalReads,
+  canAnswerDecisionWith,
+  canReadDecisionApproval,
+  decisionActionPolicyWith,
+  decisionMissingWith,
+  requiredApproverWith,
+} from "../decision-access/policy";
+import {
+  type initiativeAuthorisation,
+  type InitiativePolicy,
+  waitingForInitiative,
+} from "../initiative-access/policy";
+
+// Engine-neutral decision reads. Each backend selects its rows, then these functions map them,
+// interpret search and filters, and page revisions, so both return the same response data.
+
+export type DecisionScope = Member;
+export type DecisionStatus = DecisionRecord["status"];
+export type DecisionMaker = DecisionRecord["madeByType"];
+
+export const decisionNotFound =
+  "Decision was not found. Use an identifier or ID returned by list decisions.";
+export const decisionIdentifierPattern = /^[Dd]-[0-9]{5,10}-[A-Za-z][A-Za-z0-9]{1,9}$/u;
+
+export type DecisionRecord = typeof decisions.$inferSelect;
+type DecisionActor = Pick<Member, "id" | "displayName" | "active" | "agentRank" | "agentIrcNick">;
+type DecisionProject = Pick<
+  typeof projects.$inferSelect,
+  "id" | "key" | "name" | "archivedAt" | "initiativeId" | "humanApprovalApprovers"
+>;
+
+/** A decision with its project, recorder and maker. `cursorTime` is the position its cursor encodes. */
+export type DecisionJoin = {
+  readonly decision: DecisionRecord;
+  readonly project: DecisionProject;
+  readonly actor: DecisionActor;
+  readonly maker: DecisionActor | null;
+  readonly cursorTime: string;
+};
+
+export type DecisionIssueLink = {
+  readonly id: string;
+  readonly identifier: string;
+  readonly title: string;
+};
+export type DecisionSummaryRow = {
+  readonly id: string;
+  readonly identifier: string;
+  readonly title: string;
+  readonly status: DecisionStatus;
+};
+
+export type DecisionFilters = {
+  readonly issue?: string;
+  readonly project?: string;
+  readonly madeByType?: DecisionMaker;
+  readonly tag?: string;
+  readonly q?: string;
+};
+
+export type DecisionListQuery = DecisionFilters & {
+  readonly limit?: number;
+  readonly cursor?: string;
+  readonly status?: readonly DecisionStatus[];
+};
+
+export type SearchPlan =
+  | { readonly kind: "identifier"; readonly identifier: string }
+  | { readonly kind: "prefix"; readonly prefix: string }
+  | { readonly kind: "text"; readonly needle: string };
+
+export type DecisionFilterPlan = {
+  readonly project?: { readonly id: string } | { readonly key: string };
+  readonly issue?: { readonly id: string } | { readonly identifier: string };
+  readonly madeByType?: DecisionMaker;
+  readonly tag?: string;
+  readonly search?: SearchPlan;
+};
+
+export type RevisionRecord = {
+  readonly id: string;
+  readonly number: number;
+  readonly savedAt: Date;
+  readonly savedBy: unknown;
+  readonly changedFields: readonly string[];
+  readonly snapshot: unknown;
+};
+
+/** A revision as the store returns it. The HTTP layer decodes `savedBy` before responding. */
+export type RevisionItem = {
+  readonly id: string;
+  readonly number: number;
+  readonly savedAt: string;
+  readonly changedFields: readonly string[];
+  readonly savedBy: unknown;
+};
+
+/**
+ * The caller's authority over one read: the initiative policy that limits what it returns, and the
+ * policy that answers are checked against. In scoped mode, administrators read all projects but
+ * still need the action policy to check whether an initiative branch is archived.
+ */
+export type DecisionAccess = {
+  readonly member: DecisionScope;
+  readonly authorisation: ReturnType<typeof initiativeAuthorisation>;
+  readonly reads: ApprovalReads;
+  readonly policy: InitiativePolicy | null;
+  readonly actionPolicy: InitiativePolicy | null;
+};
+
+export function decisionAccessWith(
+  member: DecisionScope,
+  authorisation: ReturnType<typeof initiativeAuthorisation>,
+  reads: ApprovalReads,
+) {
+  return Effect.gen(function* () {
+    const policy = yield* authorisation.scoped(member);
+    const actionPolicy = yield* decisionActionPolicyWith(authorisation, member, policy);
+    return { member, authorisation, reads, policy, actionPolicy } satisfies DecisionAccess;
+  });
+}
+
+export function requireNotWaiting(policy: InitiativePolicy | null) {
+  return policy?.waiting ? Effect.fail(waitingForInitiative()) : Effect.void;
+}
+
+export function decisionMember(actor: DecisionActor) {
+  return {
+    userId: actor.id,
+    displayName: actor.displayName,
+    available: actor.active,
+    kind: memberKind(actor),
+  };
+}
+
+export function decisionDto(
+  row: DecisionJoin,
+  links: readonly DecisionIssueLink[],
+  related: ReadonlyMap<string, DecisionSummaryRow>,
+  canAnswer: boolean,
+  exposeApproval = true,
+  requiredApprover: ReturnType<typeof decisionMember> | null = null,
+) {
+  const { decision: record, project, actor } = row;
+  const provenance = {
+    madeByType: record.madeByType,
+    madeByUserId: record.madeByUserId,
+    madeByAgentName: record.madeByAgentName,
+    madeByAgentModel: record.madeByAgentModel,
+    madeByAgentRank: record.madeByAgentRank,
+    evidenceKind: record.evidenceKind,
+    evidenceReference: record.evidenceReference,
+    evidenceExcerpt: record.evidenceExcerpt,
+  };
+  return {
+    id: record.id,
+    identifier: record.identifier,
+    title: record.title,
+    decidedOn: record.decidedOn,
+    status: record.status,
+    hasChoices: record.choices !== null,
+    requiredApprover,
+    canAnswer,
+    projectId: project.id,
+    projectKey: project.key,
+    project: { id: project.id, name: project.name, archived: project.archivedAt !== null },
+    supersedesId:
+      record.supersedesId && related.has(record.supersedesId) ? record.supersedesId : null,
+    supersededById:
+      record.supersededById && related.has(record.supersededById) ? record.supersededById : null,
+    supersedes: record.supersedesId ? (related.get(record.supersedesId) ?? null) : null,
+    supersededBy: record.supersededById ? (related.get(record.supersededById) ?? null) : null,
+    issues: { items: links.slice(0, 50), count: links.length },
+    tags: record.tags,
+    ...provenance,
+    recordedByUserId: actor.id,
+    version: record.version,
+    revisionNumber: record.version,
+    createdAt: dateTime(record.createdAt),
+    updatedAt: dateTime(record.updatedAt),
+    decision: record.decision,
+    context: record.context,
+    why: record.why,
+    implications: record.implications,
+    alternatives: record.alternatives,
+    choices: exposeApproval ? record.choices : null,
+    selectedOptionId: exposeApproval ? record.selectedOptionId : null,
+    answerNotes: exposeApproval ? record.answerNotes : null,
+    chatExpiresAt: dateTimeOrNull(record.chatExpiresAt),
+    chatAnswerSource: record.chatAnswerSource,
+    recorderIrcAccount: actor.agentIrcNick,
+    acceptedAt: dateTimeOrNull(record.acceptedAt),
+    rejectedAt: dateTimeOrNull(record.rejectedAt),
+    acceptedByUserId: record.acceptedByUserId,
+    rejectedByUserId: record.rejectedByUserId,
+    provenance,
+    recordedBy: decisionMember(actor),
+    madeBy: row.maker ? decisionMember(row.maker) : null,
+  };
+}
+
+export type DecisionDto = ReturnType<typeof decisionDto>;
+
+/** The decision as its caller may read it: approval details, the answer and the approver it names. */
+export function decisionViewWith(
+  access: DecisionAccess,
+  row: DecisionJoin,
+  links: readonly DecisionIssueLink[],
+  related: ReadonlyMap<string, DecisionSummaryRow>,
+) {
+  return Effect.gen(function* () {
+    const exposed = yield* canReadDecisionApproval(
+      access.reads,
+      access.policy,
+      row.decision.choices,
+    );
+    const requiredApprover = yield* requiredApproverWith(
+      access.reads,
+      row.decision,
+      row.project,
+      exposed,
+    );
+    const canAnswer = yield* canAnswerDecisionWith(
+      access.reads,
+      access.member,
+      access.actionPolicy,
+      row.decision,
+      row.project,
+    );
+    return decisionDto(
+      row,
+      links,
+      related,
+      canAnswer,
+      exposed,
+      requiredApprover ? decisionMember(requiredApprover) : null,
+    );
+  });
+}
+
+// Snapshots saved before `madeBy` existed name a human maker only through `madeByUserId`,
+// which was always the recording member, so their saved `recordedBy` is the maker.
+export function withMadeBy(snapshot: unknown) {
+  if (typeof snapshot !== "object" || snapshot === null || "madeBy" in snapshot) return snapshot;
+  const legacy = snapshot as { madeByUserId?: unknown; recordedBy?: unknown };
+  return {
+    ...snapshot,
+    madeBy: typeof legacy.madeByUserId === "string" ? legacy.recordedBy : null,
+  };
+}
+
+export function groupDecisionLinks(
+  rows: readonly ({ readonly decisionId: string } & DecisionIssueLink)[],
+) {
+  // MCP serialises the rows directly and includes the decision ID on each link.
+  return Map.groupBy(rows, ({ decisionId }) => decisionId);
+}
+
+export function relatedDecisionIds(rows: readonly DecisionJoin[]) {
+  return [
+    ...new Set(
+      rows
+        .flatMap(({ decision }) => [decision.supersedesId, decision.supersededById])
+        .filter((id) => id !== null),
+    ),
+  ];
+}
+
+export function searchPlan(search: string): SearchPlan {
+  const reference = search.toUpperCase();
+  if (decisionIdentifierPattern.test(reference))
+    return { kind: "identifier", identifier: reference };
+  if (/^D-[0-9]{0,10}$/u.test(reference)) {
+    // Five or more digits name a short reference. The delimiter keeps it
+    // distinct from a longer number and matches the same number in any project.
+    return { kind: "prefix", prefix: reference.length >= 7 ? `${reference}-` : reference };
+  }
+  if (/^D-[0-9]{5,10}-(?:[A-Z])?$/u.test(reference)) return { kind: "prefix", prefix: reference };
+  return { kind: "text", needle: search };
+}
+
+export function decisionFilterPlan(filters: DecisionFilters) {
+  const { project, issue, madeByType, tag, q } = filters;
+  if (issue !== undefined && !isUuid(issue) && !/^.+-[1-9][0-9]*$/u.test(issue))
+    return Effect.fail(validationProblem("issue", "Use an issue ID or identifier such as BIO-42."));
+  const search = q?.trim().toLowerCase();
+  const plan: DecisionFilterPlan = {
+    project:
+      project === undefined
+        ? undefined
+        : isUuid(project)
+          ? { id: project }
+          : { key: project.toUpperCase() },
+    issue:
+      issue === undefined
+        ? undefined
+        : isUuid(issue)
+          ? { id: issue }
+          : { identifier: issue.toUpperCase() },
+    madeByType,
+    tag,
+    search: search ? searchPlan(search) : undefined,
+  };
+  return Effect.succeed(plan);
+}
+
+export function decisionCounts(
+  rows: readonly { readonly status: DecisionStatus; readonly count: number }[],
+) {
+  const counts = { proposed: 0, accepted: 0, rejected: 0, superseded: 0, total: 0 };
+  for (const { status, count } of rows) {
+    counts[status] = count;
+    counts.total += count;
+  }
+  return counts;
+}
+
+export function revisionItem(row: RevisionRecord): RevisionItem {
+  return {
+    id: row.id,
+    number: row.number,
+    savedAt: dateTime(row.savedAt),
+    changedFields: row.changedFields,
+    savedBy: row.savedBy,
+  };
+}
+
+/** Saved revisions in ascending order, or the current decision as the only revision when none were saved. */
+export function revisionHistory(
+  current: DecisionDto,
+  rows: readonly RevisionRecord[],
+): readonly RevisionRecord[] {
+  if (rows.length) return rows;
+  return [
+    {
+      id: current.id,
+      number: current.revisionNumber,
+      savedAt: new Date(current.updatedAt),
+      savedBy: current.recordedBy,
+      snapshot: current,
+      changedFields: [],
+    },
+  ];
+}
+
+export function pageRevisions(
+  scope: DecisionScope,
+  current: { readonly id: string },
+  rows: readonly RevisionRecord[],
+  query: { readonly limit?: number; readonly cursor?: string },
+) {
+  const key = (row: RevisionRecord) => String(2147483647 - row.number).padStart(10, "0");
+  return Effect.map(
+    page(
+      [...rows].reverse(),
+      { org: scope.organisationId, decisionId: current.id },
+      key,
+      query.limit,
+      query.cursor,
+    ),
+    (result) => ({ ...result, items: result.items.map(revisionItem) }),
+  );
+}
+
+/**
+ * A saved snapshot as its caller may read it. Issues the caller cannot read drop out, and an
+ * approval target stays hidden with its options and answer. A related decision shows only while
+ * the current decision still names it.
+ */
+function redactRevision(
+  saved: DecisionDto,
+  current: DecisionDto,
+  visibleIssueIds: ReadonlySet<string>,
+  canReadApproval: boolean,
+): DecisionDto {
+  const items = saved.issues.items.filter(({ id }) => visibleIssueIds.has(id));
+  const supersedes = saved.supersedesId === current.supersedesId ? saved.supersedes : null;
+  const supersededBy = saved.supersededById === current.supersededById ? saved.supersededBy : null;
+  return {
+    ...saved,
+    choices: canReadApproval ? saved.choices : null,
+    requiredApprover: canReadApproval ? saved.requiredApprover : null,
+    selectedOptionId: canReadApproval ? saved.selectedOptionId : null,
+    answerNotes: canReadApproval ? (saved.answerNotes ?? null) : null,
+    supersedes,
+    supersededBy,
+    supersedesId: supersedes?.id ?? null,
+    supersededById: supersededBy?.id ?? null,
+    issues: { items, count: items.length },
+  };
+}
+
+export function revisionDetailWith<E>(
+  access: DecisionAccess,
+  current: DecisionDto,
+  rows: readonly RevisionRecord[],
+  revisionId: string,
+  visibleIssueIds: (ids: readonly string[]) => Effect.Effect<ReadonlySet<string>, E>,
+) {
+  return Effect.gen(function* () {
+    const index = rows.findIndex((row) => row.id === revisionId);
+    const row = rows[index];
+    if (!row)
+      return yield* decisionMissingWith(
+        access.authorisation,
+        access.member,
+        "Decision revision not found.",
+      );
+    const saved = withMadeBy(row.snapshot) as DecisionDto;
+    const snapshot: unknown = access.policy
+      ? redactRevision(
+          saved,
+          current,
+          yield* visibleIssueIds(saved.issues.items.map(({ id }) => id)),
+          yield* canReadDecisionApproval(access.reads, access.policy, saved.choices ?? null),
+        )
+      : saved;
+    return {
+      revision: revisionItem(row),
+      snapshot,
+      currentVersion: current.version,
+      currentRevisionNumber: current.revisionNumber,
+      previousRevisionId: rows[index - 1]?.id ?? null,
+      nextRevisionId: rows[index + 1]?.id ?? null,
+    };
+  });
+}

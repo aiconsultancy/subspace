@@ -1,14 +1,15 @@
 import { createHash, X509Certificate, type KeyObject } from "node:crypto";
-import { and, eq, isNull, sql } from "drizzle-orm";
 import { Effect, Result, Schema } from "effect";
 import { decodeProtectedHeader, importSPKI, jwtVerify, type JWTPayload } from "jose";
 import { agentTokenIssuer, deviceTokenIssuer, externalClockTolerance } from "./auth";
 import { type Provider } from "./config";
-import { Database } from "./db";
+import { onBackend } from "./db/selected";
 import { type KeyCredentialUse, type Member } from "./identity";
 import { databaseFailure } from "./middleware";
 import { isProblem, problem } from "./problems";
-import { agentCredentials, agentTokenIds, fleets, organisations, ships, users } from "./schema";
+import { keyTokenStorePostgres } from "./stores/key-token/postgres";
+import { keyTokenStoreSqlite } from "./stores/key-token/sqlite";
+import type { KeyTokenStore } from "./stores/key-token/store";
 
 /**
  * Key credentials. An agent, or a person's paired device, holds an X.509 certificate, normally
@@ -178,21 +179,7 @@ function claimsProblem(payload: JWTPayload, fingerprint: string, audience: strin
   return undefined;
 }
 
-/** Records a credential's use, at most once a minute, so that busy agents do not write each time. */
-export const touchCredential = (id: string) =>
-  Effect.flatMap(Database, (db) =>
-    db
-      .update(agentCredentials)
-      .set({ lastUsedAt: sql`now()` })
-      .where(
-        and(
-          eq(agentCredentials.id, id),
-          sql`(${agentCredentials.lastUsedAt} is null or ${agentCredentials.lastUsedAt} < now() - interval '1 minute')`,
-        ),
-      ),
-  );
-
-const checkKeyToken = (token: string, policy: KeyTokenPolicy) =>
+const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPolicy) =>
   Effect.gen(function* () {
     if (token.length > 8192) return yield* refuse("size");
     let header: ReturnType<typeof decodeProtectedHeader>;
@@ -209,28 +196,7 @@ const checkKeyToken = (token: string, policy: KeyTokenPolicy) =>
     const fingerprint = typeof header.kid === "string" ? header.kid.toLowerCase() : "";
     if (!fingerprintPattern.test(fingerprint)) return yield* refuse("kid");
 
-    const db = yield* Database;
-    const rows = yield* db
-      .select({
-        credential: agentCredentials,
-        member: users,
-        provider: organisations.provider,
-        fleet: fleets.slug,
-        ship: ships.name,
-      })
-      .from(agentCredentials)
-      .innerJoin(
-        users,
-        and(
-          eq(users.organisationId, agentCredentials.organisationId),
-          eq(users.id, agentCredentials.userId),
-        ),
-      )
-      .innerJoin(organisations, eq(organisations.id, agentCredentials.organisationId))
-      .leftJoin(fleets, eq(fleets.id, users.agentFleetId))
-      .leftJoin(ships, eq(ships.id, users.agentShipId))
-      .where(and(eq(agentCredentials.fingerprint, fingerprint), isNull(agentCredentials.revokedAt)))
-      .limit(2);
+    const rows = yield* store.findCredentials(fingerprint);
     // The unique index allows one active credential per fingerprint; anything else is refused.
     if (rows.length !== 1) return yield* refuse("unknown credential", fingerprint);
     const { credential, member, provider, fleet, ship } = rows[0]!;
@@ -269,17 +235,13 @@ const checkKeyToken = (token: string, policy: KeyTokenPolicy) =>
       );
 
     // Recorded until it can no longer be accepted, so a replay to any instance is refused.
-    const [fresh] = yield* db
-      .insert(agentTokenIds)
-      .values({
-        credentialId: credential.id,
-        jti: payload.jti!,
-        expiresAt: new Date((payload.exp! + externalClockTolerance) * 1000),
-      })
-      .onConflictDoNothing()
-      .returning({ jti: agentTokenIds.jti });
-    if (!fresh) return yield* refuse("replayed jti", fingerprint);
-    yield* touchCredential(credential.id);
+    const claimed = yield* store.claim({
+      credentialId: credential.id,
+      jti: payload.jti!,
+      expiresAt: new Date((payload.exp! + externalClockTolerance) * 1000),
+    });
+    if (claimed === "replayed") return yield* refuse("replayed jti", fingerprint);
+    yield* store.touch(credential.id);
 
     return {
       member: {
@@ -307,8 +269,8 @@ const isRefusal = (error: unknown): error is Refusal => isProblem(error);
  * that no instance accepts it again. Everything else is 401, with the same detail whatever the
  * reason. A database failure is 500.
  */
-export const verifyKeyToken = (token: string, policy: KeyTokenPolicy) =>
-  checkKeyToken(token, policy).pipe(
+export const verifyKeyTokenWith = (store: KeyTokenStore, token: string, policy: KeyTokenPolicy) =>
+  checkKeyToken(store, token, policy).pipe(
     Effect.catch((error): Effect.Effect<never, Failure> =>
       isRefusal(error)
         ? Effect.fail(error)
@@ -318,11 +280,18 @@ export const verifyKeyToken = (token: string, policy: KeyTokenPolicy) =>
     ),
   );
 
+export const verifyKeyToken = (token: string, policy: KeyTokenPolicy) =>
+  onBackend({
+    postgres: (db) => verifyKeyTokenWith(keyTokenStorePostgres(db), token, policy),
+    sqlite: ({ db }) => verifyKeyTokenWith(keyTokenStoreSqlite(db), token, policy),
+  });
+
 /**
  * Removes the record of agent and device tokens that expired more than five minutes ago, by the
  * database's clock. The margin covers a difference between the database's and the instances'
  * clocks, so a token is always refused by its expiry before its record goes.
  */
-export const purgeAgentTokenIds = Effect.flatMap(Database, (db) =>
-  db.delete(agentTokenIds).where(sql`${agentTokenIds.expiresAt} < now() - interval '5 minutes'`),
-);
+export const purgeAgentTokenIds = onBackend({
+  postgres: (db) => keyTokenStorePostgres(db).prune(),
+  sqlite: ({ db }) => keyTokenStoreSqlite(db).prune(),
+});

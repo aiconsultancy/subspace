@@ -4,6 +4,7 @@ import { isSqlError } from "effect/sql/SqlError";
 import { HttpServerRequest } from "effect/http";
 import { HttpApiMiddleware, HttpApiSecurity } from "effect/http-api";
 import { CurrentMember } from "./identity";
+import { SqliteError } from "./db/sqlite";
 import {
   BadRequest,
   endpointErrors,
@@ -108,6 +109,7 @@ const isDomainProblem = (error: unknown): error is DomainProblem => isProblem(er
 /** What may be logged about a failed database operation: its category and SQL state only. */
 export function databaseFailure(error: unknown) {
   const cause = error instanceof EffectDrizzleQueryError ? error.cause : error;
+  if (cause instanceof SqliteError) return { category: cause.reason };
   if (!isSqlError(cause)) {
     return { category: cause instanceof TypeError ? "TypeError" : "UnexpectedError" };
   }

@@ -1,20 +1,26 @@
-import { and, eq, gte, inArray, isNotNull, lte, notInArray } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { RelayedCrew } from "./crew";
-import {
-  readableProjectIds,
-  scopedInitiativePolicy,
-  waitingForInitiative,
-} from "./initiative-policy";
-import { scopeWorkReferences } from "./work-references";
 import { Database } from "./db";
-import { AgentRank, CurrentMember, isAdministrator, memberKind, type Member } from "./identity";
+import { AgentRank, CurrentMember, isAdministrator } from "./identity";
+import {
+  type InitiativePolicy,
+  visibleProject,
+  waitingForInitiative,
+} from "./stores/initiative-access/policy";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
-import { readProject } from "./projects";
-import { auditLogs } from "./schema";
+import {
+  type AuditActor,
+  type AuditFields,
+  type AuditFilter,
+  AuditReader,
+  type AuditRow,
+  type AuditStore,
+} from "./stores/audit/contract";
+import { recordAuditPostgres } from "./stores/audit/postgres";
+import { scopeWorkReferencesWith } from "./work-references";
 import {
   dateTime,
   Line,
@@ -26,22 +32,13 @@ import {
   Uuid,
 } from "./validation";
 
-type Db = (typeof Database)["Service"];
-export type AuditFields = Pick<
-  typeof auditLogs.$inferInsert,
-  "action" | "entityType" | "entityId" | "projectId" | "summary" | "changes"
->;
+export type { AuditFields } from "./stores/audit/contract";
 
-export function recordAudit(db: Db, member: Member, fields: AuditFields) {
-  return db.insert(auditLogs).values({
-    ...fields,
-    organisationId: member.organisationId,
-    actorId: member.id,
-    actorType: memberKind(member),
-    actorDisplayName: member.displayName,
-    actorRank: member.agentRank,
-    source: member.source ?? "rest",
-  });
+type Db = (typeof Database)["Service"];
+
+/** Records one explicit audit row through the PostgreSQL store, in the caller's transaction. */
+export function recordAudit(db: Db, member: AuditActor, fields: AuditFields) {
+  return recordAuditPostgres(db, member, fields);
 }
 
 export const AuditQuery = Schema.Struct({
@@ -73,59 +70,84 @@ const Audit = Schema.Struct({
   changes: Schema.Record(Schema.String, Schema.Unknown),
 });
 
-export function listAudit(member: Member, input: typeof AuditQuery.Type) {
+/** Membership changes are visible to administrators only. */
+const membershipActions = [
+  "initiative.memberAdded",
+  "initiative.memberRoleChanged",
+  "initiative.memberRemoved",
+  "initiative.ownerChanged",
+];
+
+/** The backend-neutral audit read policy: validation, visibility, cursor scope and DTO enrichment. */
+export function listAuditWith(
+  store: AuditStore,
+  member: AuditActor,
+  input: typeof AuditQuery.Type,
+) {
   return Effect.gen(function* () {
-    const db = yield* Database;
     const { project, entityType, entityId, action, actorId, from, to } = input;
     if (from && to && from.epochMilliseconds > to.epochMilliseconds)
       return yield* Effect.fail(problem(400, "The audit start must be on or before its end."));
-    const projectId = project ? (yield* readProject(db, member, project)).project.id : undefined;
-    const policy = yield* scopedInitiativePolicy(db, member);
+    const policy = yield* store.scope(member);
+    const projectId = project ? yield* readAuditProject(store, member, policy, project) : undefined;
     if (!projectId && policy?.waiting) return yield* Effect.fail(waitingForInitiative());
-    const rows = yield* db
-      .select()
-      .from(auditLogs)
-      .where(
-        and(
-          eq(auditLogs.organisationId, member.organisationId),
-          member.agentRank ? isNotNull(auditLogs.projectId) : undefined,
-          isAdministrator(member)
-            ? undefined
-            : notInArray(auditLogs.action, [
-                "initiative.memberAdded",
-                "initiative.memberRoleChanged",
-                "initiative.memberRemoved",
-                "initiative.ownerChanged",
-              ]),
-          projectId
-            ? eq(auditLogs.projectId, projectId)
-            : policy
-              ? inArray(auditLogs.projectId, readableProjectIds(db, member, policy))
-              : undefined,
-          entityType ? eq(auditLogs.entityType, entityType) : undefined,
-          entityId ? eq(auditLogs.entityId, entityId) : undefined,
-          action?.length ? inArray(auditLogs.action, action) : undefined,
-          actorId ? eq(auditLogs.actorId, actorId) : undefined,
-          from ? gte(auditLogs.occurredAt, new Date(from.epochMilliseconds)) : undefined,
-          to ? lte(auditLogs.occurredAt, new Date(to.epochMilliseconds)) : undefined,
-        ),
-      );
-    const key = (row: typeof auditLogs.$inferSelect) =>
+    const rows = yield* store.select({
+      organisationId: member.organisationId,
+      agentVisibleOnly: Boolean(member.agentRank),
+      hiddenActions: isAdministrator(member) ? [] : membershipActions,
+      policy,
+      projectId,
+      entityType,
+      entityId,
+      action: action?.length ? action : undefined,
+      actorId: actorId?.toLowerCase(),
+      from: from ? new Date(from.epochMilliseconds) : undefined,
+      to: to ? new Date(to.epochMilliseconds) : undefined,
+    } satisfies AuditFilter);
+    return yield* auditPage(store, member, policy, rows, input, projectId);
+  });
+}
+
+/** The project a reference names, when the caller's scope shows it; a missing project and a hidden one look alike. */
+function readAuditProject(
+  store: AuditStore,
+  member: AuditActor,
+  policy: InitiativePolicy | null,
+  reference: string,
+) {
+  return Effect.gen(function* () {
+    const row = yield* store.lookupProject(member.organisationId, reference);
+    if (!row || !visibleProject(policy, row.initiativeId))
+      return yield* Effect.fail(problem(404, "Project not found."));
+    return row.id;
+  });
+}
+
+function auditPage(
+  store: AuditStore,
+  member: AuditActor,
+  policy: InitiativePolicy | null,
+  rows: readonly AuditRow[],
+  input: typeof AuditQuery.Type,
+  projectId?: string,
+) {
+  return Effect.gen(function* () {
+    const key = (row: AuditRow) =>
       `${String(Number.MAX_SAFE_INTEGER - row.occurredAt.valueOf()).padStart(16, "0")}:${row.id}`;
     const scope = {
       org: member.organisationId,
       member: member.id,
       projectId,
-      entityType,
-      entityId,
-      action,
-      actorId,
-      from: from?.epochMilliseconds,
-      to: to?.epochMilliseconds,
+      entityType: input.entityType,
+      entityId: input.entityId,
+      action: input.action,
+      actorId: input.actorId,
+      from: input.from?.epochMilliseconds,
+      to: input.to?.epochMilliseconds,
     };
-    const result = yield* page(rows.sort(byKey(key)), scope, key, input.limit, input.cursor);
-    const changes = yield* scopeWorkReferences(
-      db,
+    const result = yield* page([...rows].sort(byKey(key)), scope, key, input.limit, input.cursor);
+    const changes = yield* scopeWorkReferencesWith(
+      store.workReferences,
       member,
       policy,
       result.items.map(({ changes, projectId }) => ({ data: changes, projectId })),
@@ -146,6 +168,10 @@ export function listAudit(member: Member, input: typeof AuditQuery.Type) {
       }),
     };
   });
+}
+
+export function listAudit(member: AuditActor, input: typeof AuditQuery.Type) {
+  return Effect.flatMap(AuditReader, (store) => listAuditWith(store, member, input));
 }
 
 export const auditGroup = HttpApiGroup.make("audit")

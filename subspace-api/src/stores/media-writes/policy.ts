@@ -1,0 +1,120 @@
+import { Effect } from "effect";
+import type { Member } from "../../identity";
+import { problem } from "../../problems";
+import type { UploadRow } from "../media-reads/contract";
+import type { MediaKind, MediaWriteOps, ReservedFile, UploadScope } from "./contract";
+
+/** The issue the member may write, with its project. Call it inside the caller's write transaction. */
+function writableIssue(ops: MediaWriteOps, member: Member, reference: string) {
+  return Effect.gen(function* () {
+    const issue = yield* ops.readableIssue(member, reference);
+    if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
+    const found = yield* ops.projectByReference(member.organisationId, issue.projectId);
+    if (!found) return yield* Effect.fail(problem(404, "Project not found."));
+    yield* ops.requireProjectWrite(member, found.project);
+    return { issue, project: found.project };
+  });
+}
+
+export function reserveIssueMedia(
+  ops: MediaWriteOps,
+  member: Member,
+  reference: string,
+  kind: MediaKind,
+  file: ReservedFile,
+  reuseOriginal = false,
+) {
+  return Effect.gen(function* () {
+    yield* ops.lockIssues(member.organisationId);
+    const { issue, project } = yield* writableIssue(ops, member, reference);
+    if (issue.archivedAt || project.archivedAt)
+      return yield* Effect.fail(
+        problem(409, "Unarchive the issue and project before uploading files."),
+      );
+    const upload = {
+      organisationId: member.organisationId,
+      kind,
+      uploadedById: member.id,
+      issueId: issue.id,
+      fileName: file.name,
+      contentType: file.contentType,
+      sizeBytes: file.sizeBytes,
+      sha256: file.sha256,
+    };
+    if (reuseOriginal) {
+      const existing = yield* ops.findOriginal(upload);
+      if (existing?.state === "pending")
+        return yield* Effect.fail(problem(409, "This attachment is already being saved."));
+      if (existing) return existing;
+    }
+    const row = yield* ops.insertPending(upload);
+    if (!row) return yield* Effect.fail(problem(500, "The file could not be registered."));
+    return row;
+  });
+}
+
+/** Publishes a reserved issue file. The row's own issue is re-checked, so the upload cannot outlive an archive. */
+export function publishIssueMedia(ops: MediaWriteOps, member: Member, row: UploadRow) {
+  return Effect.gen(function* () {
+    yield* ops.lockIssues(member.organisationId);
+    const { issue, project } = yield* writableIssue(ops, member, row.issueId!);
+    if (issue.archivedAt || project.archivedAt)
+      return yield* Effect.fail(
+        problem(409, "Unarchive the issue and project before uploading files."),
+      );
+    return yield* ops.markReady(row);
+  });
+}
+
+export function removeIssueMedia(
+  ops: MediaWriteOps,
+  member: Member,
+  id: string,
+  kind: MediaKind,
+  recoverable: boolean,
+) {
+  return Effect.gen(function* () {
+    yield* ops.lockIssues(member.organisationId);
+    const scope: UploadScope = { organisationId: member.organisationId, id, kind };
+    const row = yield* ops.lockUpload(scope);
+    if (!row || row.state === "pending")
+      return yield* Effect.fail(problem(404, "Issue file not found."));
+    const { issue } = yield* writableIssue(ops, member, row.issueId!);
+    if (row.state === "deleted" || (recoverable && row.state === "removed")) return false;
+    const removal = (yield* ops.removal(issue, [row.id]))(row.id);
+    if (removal === "archived")
+      return yield* Effect.fail(problem(409, "Unarchive the issue before deleting its files."));
+    if (removal === "linked")
+      return yield* Effect.fail(
+        problem(409, "The file is referenced by an issue, comment or document."),
+      );
+    yield* ops.setState(scope, recoverable ? "removed" : "deleted");
+    return true;
+  });
+}
+
+export function restoreIssueMedia(
+  ops: MediaWriteOps,
+  member: Member,
+  reference: string,
+  id: string,
+) {
+  return Effect.gen(function* () {
+    yield* ops.lockIssues(member.organisationId);
+    const { issue } = yield* writableIssue(ops, member, reference);
+    const scope: UploadScope = {
+      organisationId: member.organisationId,
+      id,
+      kind: "file",
+      issueId: issue.id,
+    };
+    const row = yield* ops.lockUpload(scope);
+    if (!row || (row.state !== "removed" && row.state !== "ready"))
+      return yield* Effect.fail(problem(404, "Issue attachment not found."));
+    if (row.state === "ready") return false;
+    if (issue.archivedAt)
+      return yield* Effect.fail(problem(409, "Unarchive the issue before restoring attachments."));
+    yield* ops.setState(scope, "ready");
+    return true;
+  });
+}

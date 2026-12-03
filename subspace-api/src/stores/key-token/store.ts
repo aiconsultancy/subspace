@@ -1,0 +1,28 @@
+import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
+import type { Effect } from "effect";
+import type { SqlError } from "effect/sql/SqlError";
+import type { agentCredentials, organisations, users } from "../../schema";
+import type { TokenClaim, TokenClaimOutcome } from "../token-replay/claim";
+
+/** A failure of the database itself. The key token policy reports it as a server error. */
+export type KeyTokenStoreError = EffectDrizzleQueryError | SqlError;
+
+/** A credential with its member, the member's organisation provider, and the names of their fleet and ship. */
+export interface KeyCredentialRecord {
+  readonly credential: typeof agentCredentials.$inferSelect;
+  readonly member: typeof users.$inferSelect;
+  readonly provider: (typeof organisations.$inferSelect)["provider"];
+  readonly fleet: string | null;
+  readonly ship: string | null;
+}
+
+/** The operations key token verification needs, each implemented natively by a backend. */
+export interface KeyTokenStore {
+  /** The active credentials with a fingerprint: one is accepted, and any other count is refused. */
+  readonly findCredentials: (
+    fingerprint: string,
+  ) => Effect.Effect<readonly KeyCredentialRecord[], KeyTokenStoreError>;
+  readonly claim: (claim: TokenClaim) => Effect.Effect<TokenClaimOutcome, KeyTokenStoreError>;
+  readonly touch: (credentialId: string) => Effect.Effect<void, KeyTokenStoreError>;
+  readonly prune: () => Effect.Effect<void, KeyTokenStoreError>;
+}

@@ -4,6 +4,7 @@ import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { Database } from "../src/db";
+import { SelectedDatabase } from "../src/db/selected";
 import { decisionDto, decisionGroup, decisionHandlers, withMadeBy } from "../src/decisions";
 import { CurrentMember, type Member } from "../src/identity";
 import { BearerAuth, validationErrors } from "../src/middleware";
@@ -195,7 +196,12 @@ const api = HttpApi.make("decisions-test").add(decisionGroup);
 const app = HttpApiBuilder.layer(api).pipe(
   Layer.provide(HttpApiBuilder.group(api, "decisions", decisionHandlers)),
   Layer.provide(Layer.mergeAll(auth, validationErrors)),
-  HttpRouter.provideRequest(Layer.succeed(Database, database as (typeof Database)["Service"])),
+  HttpRouter.provideRequest(
+    Layer.succeed(SelectedDatabase, {
+      backend: "postgres",
+      db: database as (typeof Database)["Service"],
+    }),
+  ),
   Layer.provide(BunHttpServer.layerHttpServices),
 );
 const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true });
@@ -240,9 +246,12 @@ test("the counts route is not taken by the decision ID route, nor the reverse", 
   expect(calls).toEqual(["transaction"]);
 
   calls.length = 0;
-  expect((await get("/decisions/00000000-0000-4000-8000-000000000020")).status).toBe(500);
-  expect(calls).toContain("select");
-  expect(calls).not.toContain("transaction");
+  const decision = dto(row("00000000-0000-4000-8000-000000000020", human, "accepted"));
+  reply = decision;
+  const detail = await get(`/decisions/${decision.id}`);
+  expect(detail.status).toBe(200);
+  expect(await detail.json()).toMatchObject({ id: decision.id, decision: decision.decision });
+  expect(calls).toEqual(["transaction"]);
 });
 
 test("counts validate the list's filters and ignore parameters the list would not know", async () => {

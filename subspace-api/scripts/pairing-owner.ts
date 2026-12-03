@@ -10,9 +10,10 @@
  * also needs --revoke-devices or --keep-devices.
  */
 import { parseArgs } from "node:util";
-import { Effect, Schema } from "effect";
+import { Schema } from "effect";
 import { reservedUsernames } from "../src/config";
-import { databaseLayer, databaseUrl } from "../src/db";
+import { runCommand } from "../src/db/command";
+import { databaseSelection } from "../src/db/settings";
 import {
   defaultInviteLifetime,
   maxInviteLifetime,
@@ -74,17 +75,16 @@ const email =
   values.email === undefined ? undefined : Schema.decodeUnknownSync(Email)(values.email);
 
 try {
-  const result = await Effect.runPromise(
-    bootstrapOwner({
-      externalOrganisation: organisation,
-      displayName: name,
-      email,
-      lifetime,
-      reactivate: values.reactivate,
-      devices,
-      reserved: reservedUsernames(process.env),
-    }).pipe(Effect.provide(databaseLayer(databaseUrl()))),
-  );
+  const request = {
+    externalOrganisation: organisation,
+    displayName: name,
+    email,
+    lifetime,
+    reactivate: values.reactivate,
+    devices,
+    reserved: reservedUsernames(process.env),
+  };
+  const result = await runCommand(bootstrapOwner(request), databaseSelection(process.env));
   const { owner } = result;
   console.log(
     `${result.organisationCreated ? "Created" : "Found"} organisation pairing:${organisation}.`,

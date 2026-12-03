@@ -1,0 +1,433 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { and, eq, isNull } from "drizzle-orm";
+import { Effect } from "effect";
+import { Database, databaseLayer } from "../src/db";
+import type { SqliteDatabase } from "../src/db/sqlite";
+import * as sqlite from "../src/db/sqlite-schema";
+import { BootstrapRefused } from "../src/pairing-owner";
+import { provisionFleet } from "../src/provisioning";
+import * as postgres from "../src/schema";
+import type { FleetProvisionInput } from "../src/stores/fleet-provisioning/contract";
+import { provisionFleetSqlite } from "../src/stores/fleet-provisioning/sqlite";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
+import { isolatedDatabase, testDatabase } from "./entra-stack";
+import { withSqlite } from "./local-sqlite";
+
+/**
+ * Fleet provisioning on a migrated SQLite file and a migrated PostgreSQL database, through the
+ * same scenarios. Each case provisions in its own organisation, with fictional people and names,
+ * and each refusal must leave every table as it was.
+ */
+
+const reserved = new Set<string>();
+
+type Provisioned = Effect.Success<ReturnType<typeof provisionFleet>>;
+
+type Snapshot = {
+  readonly organisations: number;
+  readonly users: number;
+  readonly fleets: readonly { id: string; slug: string; ircHost: string | null; version: number }[];
+  readonly ships: readonly { id: string; name: string; channel: string | null; version: number }[];
+  readonly agents: readonly {
+    id: string;
+    displayName: string;
+    agentModel: string | null;
+    agentShip: string | null;
+    agentFleetId: string | null;
+    active: boolean;
+    version: number;
+  }[];
+  readonly initiatives: readonly { id: string; name: string; fleetId: string | null }[];
+  readonly grants: number;
+  readonly audits: readonly string[];
+};
+
+type Adapter = {
+  readonly organisation: () => string;
+  readonly provision: (spec: FleetProvisionInput) => Effect.Effect<Provisioned, unknown>;
+  readonly deactivateOwner: (externalId: string) => Effect.Effect<void, unknown>;
+  readonly snapshot: (externalId: string) => Effect.Effect<Snapshot, unknown>;
+};
+
+const byId = <T extends { readonly id: string }>(rows: readonly T[]) =>
+  rows.toSorted((a, b) => a.id.localeCompare(b.id));
+const emptySnapshot: Snapshot = {
+  organisations: 0,
+  users: 0,
+  fleets: [],
+  ships: [],
+  agents: [],
+  initiatives: [],
+  grants: 0,
+  audits: [],
+};
+
+function specFor(organisation: string, slug = "example"): FleetProvisionInput {
+  return {
+    organisation,
+    owner: { name: "Aubrey Example", email: "aubrey@example.com" },
+    fleet: {
+      slug,
+      name: `Fleet ${slug}`,
+      ircHost: "irc.example.com",
+      ircPort: 6697,
+      ircTls: true,
+      starbaseChannel: `#${slug}-starbase`,
+      commandChannel: `#${slug}-command`,
+    },
+    rearAdmiral: { name: `${slug}-atlas`, ircNick: `${slug}-atlas`, model: "example-model" },
+    captains: [
+      {
+        name: `${slug}-vega`,
+        ircNick: `${slug}-vega`,
+        model: "example-model",
+        ship: "Vega",
+        channel: `#${slug}-vega`,
+      },
+    ],
+  };
+}
+
+const uniqueOrganisation = () => `org-${crypto.randomUUID().slice(0, 8)}`;
+
+function sqliteAdapter(db: SqliteDatabase): Adapter {
+  const snapshot = (externalId: string) =>
+    Effect.gen(function* () {
+      const [organisation] = yield* db
+        .select({ id: sqlite.organisations.id })
+        .from(sqlite.organisations)
+        .where(
+          and(
+            eq(sqlite.organisations.provider, "pairing"),
+            eq(sqlite.organisations.externalId, externalId),
+          ),
+        );
+      if (!organisation) return emptySnapshot;
+      const org = organisation.id;
+      const audits = yield* db
+        .select({ action: sqlite.auditLogs.action })
+        .from(sqlite.auditLogs)
+        .where(eq(sqlite.auditLogs.organisationId, org));
+      const users = yield* db
+        .select()
+        .from(sqlite.users)
+        .where(eq(sqlite.users.organisationId, org));
+      const fleets = yield* db
+        .select()
+        .from(sqlite.fleets)
+        .where(eq(sqlite.fleets.organisationId, org));
+      const ships = yield* db
+        .select()
+        .from(sqlite.ships)
+        .where(eq(sqlite.ships.organisationId, org));
+      const initiatives = yield* db
+        .select()
+        .from(sqlite.initiatives)
+        .where(eq(sqlite.initiatives.organisationId, org));
+      const grants = yield* db
+        .select({ id: sqlite.enrolmentTokens.id })
+        .from(sqlite.enrolmentTokens)
+        .where(eq(sqlite.enrolmentTokens.organisationId, org));
+      return {
+        organisations: 1,
+        users: users.length,
+        fleets: byId(
+          fleets.map((f) => ({ id: f.id, slug: f.slug, ircHost: f.ircHost, version: f.version })),
+        ),
+        ships: byId(
+          ships.map((s) => ({ id: s.id, name: s.name, channel: s.channel, version: s.version })),
+        ),
+        agents: byId(
+          users
+            .filter((u) => u.agentRank !== null)
+            .map((u) => ({
+              id: u.id,
+              displayName: u.displayName,
+              agentModel: u.agentModel,
+              agentShip: u.agentShip,
+              agentFleetId: u.agentFleetId,
+              active: Boolean(u.active),
+              version: u.version,
+            })),
+        ),
+        initiatives: byId(initiatives.map((i) => ({ id: i.id, name: i.name, fleetId: i.fleetId }))),
+        grants: grants.length,
+        audits: audits.map((row) => row.action).toSorted(),
+      } satisfies Snapshot;
+    });
+  return {
+    organisation: uniqueOrganisation,
+    provision: (spec) =>
+      provisionFleetSqlite(
+        sqliteIssueActivity(db, () => Effect.void),
+        spec,
+        reserved,
+      ),
+    deactivateOwner: (externalId) =>
+      Effect.gen(function* () {
+        const [organisation] = yield* db
+          .select({ id: sqlite.organisations.id })
+          .from(sqlite.organisations)
+          .where(eq(sqlite.organisations.externalId, externalId));
+        yield* db
+          .update(sqlite.users)
+          .set({ active: false })
+          .where(
+            and(
+              eq(sqlite.users.organisationId, organisation!.id),
+              isNull(sqlite.users.agentRank),
+              eq(sqlite.users.role, "admin"),
+            ),
+          );
+      }),
+    snapshot,
+  };
+}
+
+function postgresAdapter(url: string): Adapter {
+  const withDb = <A>(use: (db: (typeof Database)["Service"]) => Effect.Effect<A, unknown>) =>
+    Effect.flatMap(Database, use).pipe(Effect.provide(databaseLayer(url)));
+  const snapshot = (externalId: string) =>
+    withDb((db) =>
+      Effect.gen(function* () {
+        const [organisation] = yield* db
+          .select({ id: postgres.organisations.id })
+          .from(postgres.organisations)
+          .where(
+            and(
+              eq(postgres.organisations.provider, "pairing"),
+              eq(postgres.organisations.externalId, externalId),
+            ),
+          );
+        if (!organisation) return emptySnapshot;
+        const org = organisation.id;
+        const audits = yield* db
+          .select({ action: postgres.auditLogs.action })
+          .from(postgres.auditLogs)
+          .where(eq(postgres.auditLogs.organisationId, org));
+        const users = yield* db
+          .select()
+          .from(postgres.users)
+          .where(eq(postgres.users.organisationId, org));
+        const fleets = yield* db
+          .select()
+          .from(postgres.fleets)
+          .where(eq(postgres.fleets.organisationId, org));
+        const ships = yield* db
+          .select()
+          .from(postgres.ships)
+          .where(eq(postgres.ships.organisationId, org));
+        const initiatives = yield* db
+          .select()
+          .from(postgres.initiatives)
+          .where(eq(postgres.initiatives.organisationId, org));
+        const grants = yield* db
+          .select({ id: postgres.enrolmentTokens.id })
+          .from(postgres.enrolmentTokens)
+          .where(eq(postgres.enrolmentTokens.organisationId, org));
+        return {
+          organisations: 1,
+          users: users.length,
+          fleets: byId(
+            fleets.map((f) => ({ id: f.id, slug: f.slug, ircHost: f.ircHost, version: f.version })),
+          ),
+          ships: byId(
+            ships.map((s) => ({ id: s.id, name: s.name, channel: s.channel, version: s.version })),
+          ),
+          agents: byId(
+            users
+              .filter((u) => u.agentRank !== null)
+              .map((u) => ({
+                id: u.id,
+                displayName: u.displayName,
+                agentModel: u.agentModel,
+                agentShip: u.agentShip,
+                agentFleetId: u.agentFleetId,
+                active: u.active,
+                version: u.version,
+              })),
+          ),
+          initiatives: byId(
+            initiatives.map((i) => ({ id: i.id, name: i.name, fleetId: i.fleetId })),
+          ),
+          grants: grants.length,
+          audits: audits.map((row) => row.action).toSorted(),
+        } satisfies Snapshot;
+      }),
+    );
+  return {
+    organisation: uniqueOrganisation,
+    provision: (spec) => provisionFleet(spec, reserved).pipe(Effect.provide(databaseLayer(url))),
+    deactivateOwner: (externalId) =>
+      withDb((db) =>
+        Effect.gen(function* () {
+          const [organisation] = yield* db
+            .select({ id: postgres.organisations.id })
+            .from(postgres.organisations)
+            .where(eq(postgres.organisations.externalId, externalId));
+          yield* db
+            .update(postgres.users)
+            .set({ active: false })
+            .where(
+              and(
+                eq(postgres.users.organisationId, organisation!.id),
+                isNull(postgres.users.agentRank),
+                eq(postgres.users.role, "admin"),
+              ),
+            );
+        }),
+      ),
+    snapshot,
+  };
+}
+
+const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> = [
+  [
+    "provisions a fresh fleet, and a rerun reuses every record without new fleet, ship or officer rows",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const spec = specFor(externalId);
+        const first = yield* a.provision(spec);
+        expect(first.ownerCreated).toBe(true);
+        expect(first.grant.maxUses).toBe(2);
+        expect(first.officers.map((officer) => officer.name)).toEqual([
+          spec.rearAdmiral.name,
+          spec.captains[0]!.name,
+        ]);
+        const afterFirst = yield* a.snapshot(externalId);
+        expect(afterFirst.audits).toEqual([
+          "agentRegistered",
+          "agentRegistered",
+          "enrolmentTokenCreated",
+          "fleetCreated",
+          "fleetInitiativeCreated",
+          "initiative.memberAdded",
+          "memberRegistered",
+          "shipCreated",
+        ]);
+
+        const rerun = yield* a.provision({ ...spec, owner: undefined });
+        expect(rerun).toMatchObject({
+          ownerCreated: false,
+          organisationId: first.organisationId,
+          fleetId: first.fleetId,
+          initiativeId: first.initiativeId,
+          officers: first.officers,
+        });
+        expect(rerun.grant.id).not.toBe(first.grant.id);
+        const afterRerun = yield* a.snapshot(externalId);
+        expect(afterRerun.grants).toBe(afterFirst.grants + 1);
+        expect({ ...afterRerun, audits: [], grants: 0 }).toEqual({
+          ...afterFirst,
+          audits: [],
+          grants: 0,
+        });
+        expect(afterRerun.audits).toEqual(
+          [...afterFirst.audits, "enrolmentTokenCreated"].toSorted(),
+        );
+      }),
+  ],
+  [
+    "reconciles drift in the fleet, a ship and an officer, bumping each version once",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const spec = specFor(externalId);
+        const first = yield* a.provision(spec);
+        const captain = spec.captains[0]!;
+        const changed = yield* a.provision({
+          ...spec,
+          owner: undefined,
+          fleet: { ...spec.fleet, ircHost: "new-irc.example.com" },
+          captains: [{ ...captain, model: "new-example-model", channel: "#example-vega-2" }],
+        });
+        expect(changed).toMatchObject({
+          fleetId: first.fleetId,
+          initiativeId: first.initiativeId,
+          officers: first.officers,
+        });
+        const state = yield* a.snapshot(externalId);
+        expect(state.fleets).toEqual([
+          expect.objectContaining({
+            id: first.fleetId,
+            ircHost: "new-irc.example.com",
+            version: 2,
+          }),
+        ]);
+        expect(state.ships).toEqual([
+          expect.objectContaining({ name: "Vega", channel: "#example-vega-2", version: 2 }),
+        ]);
+        expect(state.agents.find((agent) => agent.id === first.officers[1]!.id)).toMatchObject({
+          agentModel: "new-example-model",
+          version: 2,
+        });
+        expect(state.audits).toContain("fleetUpdated");
+        expect(state.audits).toContain("shipUpdated");
+        expect(state.audits).toContain("agentUpdated");
+      }),
+  ],
+  [
+    "refuses an inactive owner and leaves every table as it was",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const spec = specFor(externalId);
+        yield* a.provision(spec);
+        yield* a.deactivateOwner(externalId);
+        const before = yield* a.snapshot(externalId);
+        const refusal = yield* Effect.flip(a.provision({ ...spec, owner: undefined }));
+        expect(refusal).toBeInstanceOf(BootstrapRefused);
+        expect((refusal as Error).message).toContain("is deactivated");
+        expect(yield* a.snapshot(externalId)).toEqual(before);
+      }),
+  ],
+  [
+    "rolls back a late refusal to adopt another fleet's initiative, then adopts it explicitly",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const first = yield* a.provision(specFor(externalId, "first"));
+        const second = specFor(externalId, "second");
+        const before = yield* a.snapshot(externalId);
+        const refusal = yield* Effect.flip(
+          a.provision({ ...second, initiative: { id: first.initiativeId } }),
+        );
+        expect((refusal as Error).message).toBe(
+          "This initiative belongs to another fleet. Explicitly adopt it to move it.",
+        );
+        expect(yield* a.snapshot(externalId)).toEqual(before);
+
+        const adopted = yield* a.provision({
+          ...second,
+          initiative: { id: first.initiativeId, adopt: true },
+        });
+        expect(adopted.initiativeId).toBe(first.initiativeId);
+        const state = yield* a.snapshot(externalId);
+        expect(state.initiatives.find((row) => row.id === first.initiativeId)?.fleetId).toBe(
+          adopted.fleetId,
+        );
+        expect(state.audits).toContain("initiativeFleetAssigned");
+      }),
+  ],
+];
+
+describe("fleet provisioning on SQLite", () => {
+  for (const [name, body] of scenarios) {
+    test(name, () => withSqlite((db) => body(sqliteAdapter(db))));
+  }
+});
+
+describe.skipIf(!testDatabase)("fleet provisioning on PostgreSQL", () => {
+  let database: Awaited<ReturnType<typeof isolatedDatabase>>;
+  beforeAll(async () => {
+    database = await isolatedDatabase("fleet_provisioning_store");
+  });
+  afterAll(async () => {
+    await database?.drop();
+  });
+
+  for (const [name, body] of scenarios) {
+    test(name, () => Effect.runPromise(body(postgresAdapter(database.url))));
+  }
+});

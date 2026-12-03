@@ -1,6 +1,9 @@
 import { parseArgs } from "node:util";
 import { Effect, Schema } from "effect";
-import { Database, databaseLayer, databaseUrl } from "../src/db";
+import { runCommand } from "../src/db/command";
+import { onBackend } from "../src/db/selected";
+import { databaseSelection } from "../src/db/settings";
+import { releaseUsernameSqlite, setUsernameSqlite } from "../src/stores/usernames/sqlite";
 import { releaseUsername, setUsername, UsernameRefused } from "../src/usernames";
 import { Uuid } from "../src/validation";
 
@@ -49,15 +52,18 @@ const subjectOf = (subject: string) =>
       ? subject.toLowerCase()
       : subject;
 
+const identityOf = () => ({ ...organisationRef, subject: subjectOf(rest[0]!) });
+const options = { reuseRetired: values.retired === true };
+
 const work = values.release
-  ? Effect.flatMap(Database, (db) => releaseUsername(db, organisationRef, rest[0]!)).pipe(
-      Effect.map((result) => `Released ${result.name}; it may be allocated or given again.`),
-    )
-  : Effect.flatMap(Database, (db) =>
-      setUsername(db, { ...organisationRef, subject: subjectOf(rest[0]!) }, rest[1]!, {
-        reuseRetired: values.retired === true,
-      }),
-    ).pipe(
+  ? onBackend({
+      postgres: (db) => releaseUsername(db, organisationRef, rest[0]!),
+      sqlite: ({ db }) => releaseUsernameSqlite(db, organisationRef, rest[0]!),
+    }).pipe(Effect.map((result) => `Released ${result.name}; it may be allocated or given again.`))
+  : onBackend({
+      postgres: (db) => setUsername(db, identityOf(), rest[1]!, options),
+      sqlite: ({ db }) => setUsernameSqlite(db, identityOf(), rest[1]!, options),
+    }).pipe(
       Effect.map((result) =>
         result.previous
           ? `Username changed from ${result.previous} to ${result.username}; ${result.previous} is retired.`
@@ -66,7 +72,7 @@ const work = values.release
     );
 
 try {
-  console.log(await Effect.runPromise(work.pipe(Effect.provide(databaseLayer(databaseUrl(), 2)))));
+  console.log(await runCommand(work, databaseSelection(process.env), 2));
 } catch (error) {
   const refusal = error instanceof UsernameRefused ? error : (error as { cause?: unknown }).cause;
   console.error(

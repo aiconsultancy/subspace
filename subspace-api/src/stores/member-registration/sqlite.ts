@@ -1,0 +1,135 @@
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { Effect } from "effect";
+import type { SqliteDatabase } from "../../db/sqlite";
+import * as sqlite from "../../db/sqlite-schema";
+import { accessColumnsChanged } from "../agent-catalogue/sqlite";
+import { type SqliteIssueActivity } from "../issue-activity/sqlite";
+import { findSignedInMemberSqlite } from "../member-lookup/sqlite";
+import { issuedPendingInvites } from "../pairing-invite-ops/query";
+import { providerOrganisationClaimSqlite } from "../provider-organisations/sqlite";
+import { allocateUsernameWith } from "../usernames/policy";
+import { usernameEditsSqlite } from "../usernames/sqlite";
+import type { MemberEdits, MemberRegistrationStore } from "./contract";
+
+type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
+
+/**
+ * The SQLite operations of a registration transaction. Its `BEGIN IMMEDIATE` holds the write lock
+ * that PostgreSQL's advisory and organisation row locks serialise, so no lock is taken here. A
+ * change to an access column publishes through `accessChanged` after the transaction commits.
+ */
+export function memberEditsSqlite(
+  tx: SqliteTransaction,
+  accessChanged: (organisationId: string) => Effect.Effect<void>,
+): MemberEdits {
+  return {
+    claim: (identity) => providerOrganisationClaimSqlite(tx, identity),
+    signedIn: (account) => findSignedInMemberSqlite(tx, account),
+    lockOrganisation: () => Effect.void,
+    insertOrganisation: (account) =>
+      Effect.asVoid(
+        tx
+          .insert(sqlite.organisations)
+          .values({ provider: account.provider, externalId: account.externalOrganisation })
+          .onConflictDoNothing(),
+      ),
+    organisationForUpdate: (account) =>
+      tx
+        .select({ id: sqlite.organisations.id })
+        .from(sqlite.organisations)
+        .where(
+          and(
+            eq(sqlite.organisations.provider, account.provider),
+            eq(sqlite.organisations.externalId, account.externalOrganisation),
+          ),
+        )
+        .pipe(Effect.map(([org]) => org!.id)),
+    memberBySubject: (organisationId, subject) =>
+      tx
+        .select()
+        .from(sqlite.users)
+        .where(
+          and(eq(sqlite.users.organisationId, organisationId), eq(sqlite.users.subject, subject)),
+        )
+        .pipe(Effect.map(([row]) => row)),
+    usernameOf: (memberId) =>
+      tx
+        .select({ username: sqlite.users.username })
+        .from(sqlite.users)
+        .where(eq(sqlite.users.id, memberId))
+        .pipe(Effect.map(([row]) => row?.username)),
+    allocateUsername: (organisationId, source, reserved) =>
+      allocateUsernameWith(usernameEditsSqlite(tx), organisationId, source, reserved),
+    insertRegistered: (values) =>
+      tx
+        .insert(sqlite.users)
+        .values(values)
+        .onConflictDoNothing({ target: [sqlite.users.organisationId, sqlite.users.subject] })
+        .returning()
+        .pipe(Effect.map(([row]) => row)),
+    insertMember: (values) =>
+      tx
+        .insert(sqlite.users)
+        .values(values)
+        .returning()
+        .pipe(Effect.map(([row]) => row!)),
+    updateMember: (memberId, change) =>
+      Effect.gen(function* () {
+        const [before] = yield* tx.select().from(sqlite.users).where(eq(sqlite.users.id, memberId));
+        const [row] = yield* tx
+          .update(sqlite.users)
+          .set(change)
+          .where(eq(sqlite.users.id, memberId))
+          .returning();
+        if (row && accessColumnsChanged(before!, row)) yield* accessChanged(row.organisationId);
+        return row!;
+      }),
+    setTokenRole: (memberId, tokenRole) =>
+      tx
+        .update(sqlite.users)
+        .set({ tokenRole, updatedAt: sqlite.epochMilliseconds })
+        .where(
+          and(
+            eq(sqlite.users.id, memberId),
+            isNull(sqlite.users.agentRank),
+            sql`${sqlite.users.tokenRole} is not ${tokenRole}`,
+          ),
+        )
+        .returning()
+        .pipe(
+          Effect.map(([row]) => row),
+          Effect.tap((row) => (row ? accessChanged(row.organisationId) : Effect.void)),
+        ),
+    setUsername: (memberId, username) =>
+      tx
+        .update(sqlite.users)
+        .set({ username })
+        .where(
+          and(
+            eq(sqlite.users.id, memberId),
+            isNull(sqlite.users.username),
+            isNull(sqlite.users.agentRank),
+          ),
+        )
+        .returning({ id: sqlite.users.id })
+        .pipe(Effect.map((rows) => rows.length > 0)),
+    revokeIssuedInvites: (member) => {
+      const now = new Date();
+      return tx
+        .update(sqlite.pairingInvites)
+        .set({ revokedAt: now })
+        .where(issuedPendingInvites(sqlite.pairingInvites, member, now))
+        .returning({ id: sqlite.pairingInvites.id, userId: sqlite.pairingInvites.userId });
+    },
+    audit: (row) => Effect.asVoid(tx.insert(sqlite.auditLogs).values(row)),
+  };
+}
+
+export function memberRegistrationSqlite(activity: SqliteIssueActivity): MemberRegistrationStore {
+  const accessChanged = activity.publishAccessChanged;
+  return {
+    signedIn: (account) => findSignedInMemberSqlite(activity.db, account),
+    transaction: (work) =>
+      activity.db.transaction((tx) => work(memberEditsSqlite(tx, accessChanged))),
+  };
+}

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Effect } from "effect";
-import { Database, databaseLayer } from "../src/db";
+import { databaseLayer } from "../src/db";
+import { SelectedDatabase } from "../src/db/selected";
 import { bootstrapOwner } from "../src/pairing-owner";
 import {
   providerOrganisationBindings,
@@ -20,7 +21,7 @@ describe.skipIf(!testDatabase)(
     let api: Awaited<ReturnType<typeof startApi>>;
     let owner: { id: string; key: AgentKey };
 
-    const run = <A, E>(effect: Effect.Effect<A, E, Database>) =>
+    const run = <A, E>(effect: Effect.Effect<A, E, SelectedDatabase>) =>
       Effect.runPromise(effect.pipe(Effect.provide(databaseLayer(database.url, 2))));
 
     beforeAll(async () => {

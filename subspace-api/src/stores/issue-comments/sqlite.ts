@@ -1,0 +1,198 @@
+import { sql } from "drizzle-orm";
+import { Effect } from "effect";
+import { recordAuditSqlite } from "../audit/sqlite";
+import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
+import * as sqlite from "../../db/sqlite-schema";
+import type { Member } from "../../identity";
+import type { CommentInput } from "../../issue-contract";
+import { scopeWorkReferencesWith } from "../../work-references";
+import {
+  lookupReadableIssueSqlite,
+  sqliteInitiativeAuthorisation,
+} from "../initiative-access/sqlite";
+import { localMediaSqlite } from "../issue-media/sqlite";
+import { mentionPeopleSqlite } from "../mention-people/sqlite";
+import {
+  type SqliteIssueTransaction,
+  type AppendSqliteIssueActivity,
+  type SqliteIssueActivity,
+  touchIssueSqlite,
+} from "../issue-activity/sqlite";
+import { projectAccessSqlite } from "../project-access/sqlite";
+import { lookupProjectSqlite } from "../project-lookup/sqlite";
+import { sqliteWorkReferenceStore } from "../work-references/sqlite";
+import type { IssueCommentReadStore, IssueCommentStore } from "./contract";
+import { commentQueries } from "./query";
+import {
+  changeCommentWith,
+  type CommentChange,
+  type CommentQuery,
+  createCommentWith,
+  getCommentWith,
+  issueTimelineWith,
+  listCommentsWith,
+  locateCommentWith,
+} from "./policy";
+
+/** The SQLite comment reads, inside the caller's transaction. */
+export function sqliteIssueCommentReadStore(
+  tx: SqliteIssueTransaction,
+  member: Member,
+): IssueCommentReadStore {
+  const org = member.organisationId;
+  const query = commentQueries(sqlite, org);
+  const { scoped } = sqliteInitiativeAuthorisation(tx);
+  return {
+    issueByReference: (reference) =>
+      Effect.flatMap(scoped(member), (policy) =>
+        lookupReadableIssueSqlite(tx, member, policy, reference),
+      ),
+    commentRows: (issueId, commentId) =>
+      tx
+        .select({ comment: sqlite.comments, author: sqlite.users })
+        .from(sqlite.comments)
+        .innerJoin(sqlite.users, query.authorJoin)
+        .where(query.rows(issueId, commentId)),
+    rootComment: (issueId, commentId) =>
+      tx
+        .select()
+        .from(sqlite.comments)
+        .where(query.root(issueId, commentId))
+        .pipe(Effect.map(([row]) => row)),
+    replyCount: (issueId, rootId) =>
+      tx
+        .select({ count: sql<number>`count(*)` })
+        .from(sqlite.comments)
+        .where(query.replies(issueId, rootId))
+        .pipe(Effect.map(([row]) => row?.count ?? 0)),
+    mentionPeople: (ids) => mentionPeopleSqlite(tx, org, [...ids]),
+    media: (issueId, body, strict) => localMediaSqlite(tx, member, issueId, body, strict),
+    timeline: (issueId) =>
+      tx
+        .select({ event: sqlite.issueActivity, actor: sqlite.users })
+        .from(sqlite.issueActivity)
+        .leftJoin(sqlite.users, query.actorJoin)
+        .where(query.timeline(issueId)),
+    visibleTimelineData: (projectId, entries) =>
+      Effect.flatMap(scoped(member), (policy) =>
+        scopeWorkReferencesWith(
+          sqliteWorkReferenceStore(tx),
+          member,
+          policy,
+          entries.map(({ event }) => ({ projectId, data: event.data })),
+        ),
+      ),
+    decisionRefs: (ids) =>
+      tx
+        .select({
+          id: sqlite.decisions.id,
+          title: sqlite.decisions.title,
+          status: sqlite.decisions.status,
+        })
+        .from(sqlite.decisions)
+        .where(query.decisionRefs(ids)),
+  };
+}
+
+/**
+ * The comment writes and their activity, inside one SQLite write transaction. Activity goes through
+ * `append`, which records the audit, inbox and live rows in that transaction and publishes after
+ * it commits. BEGIN IMMEDIATE holds the write lock, so the issue needs no row lock here.
+ */
+export function sqliteIssueCommentStore(
+  tx: SqliteIssueTransaction,
+  member: Member,
+  append: AppendSqliteIssueActivity,
+): IssueCommentStore {
+  const org = member.organisationId;
+  const query = commentQueries(sqlite, org);
+  return {
+    ...sqliteIssueCommentReadStore(tx, member),
+    ...projectAccessSqlite(tx),
+    projectLookup: (organisationId, reference, policy) =>
+      lookupProjectSqlite(tx, organisationId, reference, policy),
+    insertComment: (values) =>
+      tx
+        .insert(sqlite.comments)
+        .values({ ...values, organisationId: org })
+        .returning()
+        .pipe(Effect.map(([row]) => row)),
+    updateComment: (issueId, commentId, change) =>
+      tx
+        .update(sqlite.comments)
+        .set(change)
+        .where(query.row(issueId, commentId))
+        .returning()
+        .pipe(Effect.map(([row]) => row)),
+    touchIssue: (issueId) => touchIssueSqlite(tx, org, issueId),
+    recordActivity: (activity) => append(activity).pipe(Effect.asVoid),
+    recordAudit: (actor, fields) => recordAuditSqlite(tx, actor, fields).pipe(Effect.asVoid),
+  };
+}
+
+export function issueCommentsSqlite(
+  db: SqliteDatabase,
+  member: Member,
+  reference: string,
+  query: CommentQuery,
+  root?: string,
+) {
+  return sqliteReadSnapshot(
+    db.transaction((tx) =>
+      listCommentsWith(sqliteIssueCommentReadStore(tx, member), member, reference, query, root),
+    ),
+  );
+}
+
+export function getCommentSqlite(
+  db: SqliteDatabase,
+  member: Member,
+  reference: string,
+  id: string,
+) {
+  return sqliteReadSnapshot(
+    db.transaction((tx) => getCommentWith(sqliteIssueCommentReadStore(tx, member), reference, id)),
+  );
+}
+
+export function locateCommentSqlite(db: SqliteDatabase, member: Member, id: string) {
+  return sqliteReadSnapshot(
+    db.transaction((tx) => locateCommentWith(sqliteIssueCommentReadStore(tx, member), member, id)),
+  );
+}
+
+export function issueTimelineSqlite(
+  db: SqliteDatabase,
+  member: Member,
+  reference: string,
+  query: CommentQuery,
+) {
+  return sqliteReadSnapshot(
+    db.transaction((tx) =>
+      issueTimelineWith(sqliteIssueCommentReadStore(tx, member), member, reference, query),
+    ),
+  );
+}
+
+export function createCommentSqlite(
+  activity: SqliteIssueActivity,
+  member: Member,
+  reference: string,
+  payload: typeof CommentInput.Type,
+) {
+  return activity.withIssueActivity((tx, append) =>
+    createCommentWith(sqliteIssueCommentStore(tx, member, append), member, reference, payload),
+  );
+}
+
+export function changeCommentSqlite(
+  activity: SqliteIssueActivity,
+  member: Member,
+  reference: string,
+  id: string,
+  change: CommentChange,
+) {
+  return activity.withIssueActivity((tx, append) =>
+    changeCommentWith(sqliteIssueCommentStore(tx, member, append), member, reference, id, change),
+  );
+}

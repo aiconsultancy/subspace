@@ -1,0 +1,179 @@
+import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
+import { Effect } from "effect";
+import { approvalTarget } from "../../decision-choices";
+import { approvalType } from "../../document-approval-policy";
+import { isAdministrator, type Member } from "../../identity";
+import { problem, problemTypes, typedProblem } from "../../problems";
+import type { decisions, projects } from "../../schema";
+import {
+  requireProjectContributor,
+  type initiativeAuthorisation,
+  type InitiativePolicy,
+} from "../initiative-access/policy";
+
+type Proposal = Pick<
+  typeof decisions.$inferSelect,
+  "status" | "version" | "choices" | "projectId" | "madeByType" | "recordedById"
+>;
+type Project = Pick<
+  typeof projects.$inferSelect,
+  "initiativeId" | "archivedAt" | "humanApprovalApprovers"
+>;
+type Actor = Pick<Member, "id" | "role" | "agentRank" | "source">;
+type Target = NonNullable<ReturnType<typeof approvalTarget>>;
+type Query<A, E = never> = Effect.Effect<A, EffectDrizzleQueryError | E>;
+
+export type ApprovalDocument = {
+  readonly reference: string;
+  readonly type: string;
+  readonly documentTypeId: string | null;
+};
+
+export type ApprovalReads = {
+  readonly canReadTarget: (policy: InitiativePolicy, target: Target["target"]) => Query<boolean>;
+  readonly currentDocument: (
+    projectId: string,
+    approval: Target,
+  ) => Query<ApprovalDocument | undefined>;
+  readonly isCandidate: (
+    initiativeId: string | null,
+    userId: string,
+  ) => Query<boolean, ReturnType<typeof problem<404>>>;
+  readonly documentType: (
+    target: Target["target"],
+  ) => Query<Pick<ApprovalDocument, "type" | "documentTypeId"> | undefined>;
+  readonly member: (id: string) => Query<Member | undefined>;
+};
+
+export function decisionMissingWith(
+  authorisation: ReturnType<typeof initiativeAuthorisation>,
+  member: Member,
+  detail: string,
+) {
+  return Effect.gen(function* () {
+    const mode = yield* authorisation.mode(member);
+    return yield* Effect.fail(
+      mode === "scoped"
+        ? problem(404, detail)
+        : typedProblem(404, problemTypes.legacyDecisionMissing, detail),
+    );
+  });
+}
+
+export function decisionActionPolicyWith(
+  authorisation: ReturnType<typeof initiativeAuthorisation>,
+  member: Member,
+  visible: InitiativePolicy | null,
+) {
+  return Effect.gen(function* () {
+    if (visible || !isAdministrator(member)) return visible;
+    const mode = yield* authorisation.mode(member);
+    return mode === "scoped" ? yield* authorisation.load(member, undefined, mode) : null;
+  });
+}
+
+export function requiredApproverWith(
+  reads: Pick<ApprovalReads, "documentType" | "member">,
+  decision: Proposal,
+  project: Project,
+  exposed: boolean,
+) {
+  return Effect.gen(function* () {
+    const approval = approvalTarget(decision.choices);
+    const named = project.humanApprovalApprovers;
+    if (!exposed || !approval || decision.status !== "proposed" || !Object.keys(named).length)
+      return undefined;
+    const document = yield* reads.documentType(approval.target);
+    if (!document) return undefined;
+    const userId = named[approvalType(document)];
+    return userId ? yield* reads.member(userId) : undefined;
+  });
+}
+
+export function canReadDecisionApproval(
+  reads: Pick<ApprovalReads, "canReadTarget">,
+  policy: InitiativePolicy | null,
+  choices: Proposal["choices"],
+) {
+  const approval = approvalTarget(choices);
+  return policy && approval ? reads.canReadTarget(policy, approval.target) : Effect.succeed(true);
+}
+
+export function currentApprovalDocument(
+  reads: Pick<ApprovalReads, "currentDocument">,
+  projectId: string,
+  approval: Target,
+) {
+  return Effect.gen(function* () {
+    const document = yield* reads.currentDocument(projectId, approval);
+    if (!document)
+      return yield* Effect.fail(
+        problem(
+          409,
+          approval.field === "designApproval"
+            ? "Choose the current design revision on an active issue in this project."
+            : "Choose the current document revision on an active issue in this project.",
+        ),
+      );
+    return document;
+  });
+}
+
+/** Use the same answer rules for the client's canAnswer and the locked decision write. */
+export function requireDecisionAnswerWith(
+  reads: ApprovalReads,
+  member: Actor,
+  policy: InitiativePolicy | null,
+  decision: Proposal,
+  project: Project,
+) {
+  return Effect.gen(function* () {
+    const admin = isAdministrator(member);
+    if (project.initiativeId || !admin) yield* requireProjectContributor(policy, project);
+    if (decision.status !== "proposed" || project.archivedAt)
+      return yield* Effect.fail(
+        problem(
+          409,
+          "Only proposed decisions on active projects can be changed.",
+          decision.version,
+        ),
+      );
+    if (decision.choices && member.source === "mcp")
+      return yield* Effect.fail(
+        problem(403, "Answer this proposal from the chat controls or Decisions."),
+      );
+    if (member.agentRank && (decision.choices || (policy && decision.madeByType === "human")))
+      return yield* Effect.fail(problem(403, "A person must resolve this decision."));
+    const approval = approvalTarget(decision.choices);
+    if (!approval) return;
+    if (!admin && !(yield* canReadDecisionApproval(reads, policy, decision.choices)))
+      return yield* Effect.fail(problem(404, "Document not found."));
+    const document = yield* currentApprovalDocument(reads, decision.projectId, approval);
+    const requiredUser = project.humanApprovalApprovers[approvalType(document)];
+    if (
+      requiredUser &&
+      (member.id !== requiredUser ||
+        !(yield* reads.isCandidate(project.initiativeId, requiredUser)))
+    )
+      return yield* Effect.fail(
+        problem(403, "The project’s selected approver must resolve this decision."),
+      );
+  });
+}
+
+export function canAnswerDecisionWith(
+  reads: ApprovalReads,
+  member: Actor,
+  policy: InitiativePolicy | null,
+  decision: Proposal,
+  project: Project,
+) {
+  if (member.agentRank && decision.recordedById !== member.id) return Effect.succeed(false);
+  return requireDecisionAnswerWith(reads, member, policy, decision, project).pipe(
+    Effect.as(true),
+    Effect.catchIf(
+      (failure) => "status" in failure && failure.status < 500,
+      () => Effect.succeed(false),
+    ),
+  );
+}

@@ -1,21 +1,28 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { PgClient } from "@effect/sql-pg";
 import { Context, Effect, Layer, Option, Queue, Schedule, Schema, Stream } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { type Config } from "./config";
-import { Database } from "./db";
+import { type Database } from "./db";
+import { onBackend, SelectedDatabase } from "./db/selected";
+import { sqliteReadSnapshot, type SqliteDatabase } from "./db/sqlite";
+import * as sqlite from "./db/sqlite-schema";
 import { CurrentMember, isAdministrator, type Member } from "./identity";
 import {
   currentInitiativeActor,
+  type InitiativePolicy,
   initiativeMode,
   loadInitiativePolicy,
   readableProjectIds,
 } from "./initiative-policy";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem, TooManyRequests } from "./problems";
-import { readProject } from "./projects";
+import { readSelectedProject } from "./projects";
 import { issues, projects } from "./schema";
+import {
+  readableProjectIdsSqlite,
+  sqliteInitiativeAuthorisation,
+} from "./stores/initiative-access/sqlite";
 import { NullableString, Ref, Timestamp, Uuid } from "./validation";
 import { Version } from "./initiative-contract";
 
@@ -45,16 +52,32 @@ const ScopeNotification = Schema.fromJsonString(
 );
 const decodeChange = Schema.decodeUnknownOption(Notification);
 const decodeScope = Schema.decodeUnknownOption(ScopeNotification);
-type Update = { projectId: string; data: typeof Change.Type } | "accessChanged";
 type Db = (typeof Database)["Service"];
+type Mode = "organisation" | "scoped";
 
-type Subscriber = {
+export type IssueChange = typeof Change.Type;
+export type ProjectUpdate = { projectId: string; data: IssueChange };
+export type Update = ProjectUpdate | "accessChanged";
+
+export type Subscriber = {
   organisationId: string;
   memberId: string;
   projects: ReadonlySet<string>;
   accessRevision: number;
   queue: Queue.Queue<Update, import("effect/Cause").Done>;
 };
+
+/** Opens the backend's issue change notifications as a scoped payload stream. */
+export class IssueChangeSource extends Context.Service<
+  IssueChangeSource,
+  {
+    readonly open: () => Effect.Effect<
+      Stream.Stream<string, unknown>,
+      unknown,
+      import("effect/Scope").Scope
+    >;
+  }
+>()("subspace/IssueChangeSource") {}
 
 export class UpdateHub extends Context.Service<
   UpdateHub,
@@ -73,11 +96,11 @@ export function updateHubLayer(limits: Config["updates"]) {
   return Layer.effect(
     UpdateHub,
     Effect.gen(function* () {
-      const pg = yield* PgClient.PgClient;
+      const source = yield* IssueChangeSource;
       const subscribers = new Set<Subscriber>();
       let online = false;
       const listen = Effect.gen(function* () {
-        const queue = yield* pg.listen("subspace_issues");
+        const changes = yield* source.open();
         yield* Effect.acquireRelease(
           Effect.sync(() => {
             online = true;
@@ -88,7 +111,7 @@ export function updateHubLayer(limits: Config["updates"]) {
               for (const subscriber of subscribers) Queue.shutdownUnsafe(subscriber.queue);
             }),
         );
-        yield* Stream.runForEach(Stream.fromQueue(queue), ({ payload }) =>
+        yield* Stream.runForEach(changes, (payload) =>
           Effect.sync(() => {
             const access = decodeScope(payload);
             if (Option.isSome(access)) {
@@ -151,18 +174,68 @@ export const updatesGroup = HttpApiGroup.make("updates")
   .middleware(BearerAuth)
   .middleware(ValidationErrors);
 
-function streamAccess(db: Db, member: Member, requested: ReadonlySet<string>, update?: Update) {
+type Access = {
+  readonly mode: Mode;
+  readonly fingerprint: string;
+  readonly projects: ReadonlySet<string>;
+  readonly data: IssueChange | null;
+};
+
+function organisationAccess(
+  mode: "organisation",
+  requested: ReadonlySet<string>,
+  update?: Update,
+): Access {
+  return {
+    mode,
+    fingerprint: mode,
+    projects: requested,
+    data: update && update !== "accessChanged" ? update.data : null,
+  };
+}
+
+function scopedAccess<E, R>(
+  actor: Member,
+  policy: Pick<InitiativePolicy, "grants">,
+  readable: readonly string[],
+  requested: ReadonlySet<string>,
+  update: Update | undefined,
+  visibleUpdate: (
+    update: ProjectUpdate,
+    visible: string[],
+  ) => Effect.Effect<IssueChange | null, E, R>,
+): Effect.Effect<Access, E, R> {
+  return Effect.gen(function* () {
+    const ids = [...readable].sort();
+    const grants = [...policy.grants.entries()].sort(([left], [right]) =>
+      left.localeCompare(right),
+    );
+    const allowed = new Set(ids.filter((id) => requested.has(id)));
+    const data =
+      update && update !== "accessChanged" && allowed.has(update.projectId)
+        ? yield* visibleUpdate(update, ids)
+        : null;
+    const access: Access = {
+      mode: "scoped",
+      fingerprint: JSON.stringify(["scoped", actor.role, grants, ids]),
+      projects: allowed,
+      data,
+    };
+    return access;
+  });
+}
+
+function postgresStreamAccess(
+  db: Db,
+  member: Member,
+  requested: ReadonlySet<string>,
+  update?: Update,
+) {
   return db.transaction(
     (tx) =>
       Effect.gen(function* () {
         const mode = yield* initiativeMode(tx, member);
-        if (mode === "organisation")
-          return {
-            mode,
-            fingerprint: mode,
-            projects: requested,
-            data: update && update !== "accessChanged" ? update.data : null,
-          };
+        if (mode === "organisation") return organisationAccess(mode, requested, update);
         const actor = yield* currentInitiativeActor(tx, member);
         const policy = yield* loadInitiativePolicy(tx, actor, undefined, mode);
         const rows = yield* tx
@@ -174,30 +247,70 @@ function streamAccess(db: Db, member: Member, requested: ReadonlySet<string>, up
               isNull(projects.archivedAt),
               isAdministrator(actor)
                 ? undefined
-                : inArray(projects.id, readableProjectIds(tx, actor, policy)),
+                : inArray(projects.id, readableProjectIds(actor, policy)),
             ),
           );
-        const grants = [...policy.grants.entries()].sort(([left], [right]) =>
-          left.localeCompare(right),
+        return yield* scopedAccess(
+          actor,
+          policy,
+          rows.map(({ id }) => id),
+          requested,
+          update,
+          (change, visible) => visiblePostgresUpdate(tx, actor, change, visible),
         );
-        const ids = rows.map(({ id }) => id).sort();
-        const allowed = new Set(ids.filter((id) => requested.has(id)));
-        const data =
-          update && update !== "accessChanged" && allowed.has(update.projectId)
-            ? yield* visibleUpdate(tx, actor, update, ids)
-            : null;
-        return {
-          mode,
-          fingerprint: JSON.stringify([mode, actor.role, grants, ids]),
-          projects: allowed,
-          data,
-        };
       }),
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
 }
 
-function visibleUpdate(db: Db, actor: Member, update: Exclude<Update, string>, visible: string[]) {
+function sqliteStreamAccess(
+  db: SqliteDatabase,
+  member: Member,
+  requested: ReadonlySet<string>,
+  update?: Update,
+) {
+  return sqliteReadSnapshot(
+    db.transaction((tx) =>
+      Effect.gen(function* () {
+        const reads = sqliteInitiativeAuthorisation(tx);
+        const mode = yield* reads.mode(member);
+        if (mode === "organisation") return organisationAccess(mode, requested, update);
+        const actor = yield* reads.currentActor(member);
+        const policy = yield* reads.load(actor, undefined, mode);
+        const rows = yield* tx
+          .select({ id: sqlite.projects.id })
+          .from(sqlite.projects)
+          .where(
+            and(
+              eq(sqlite.projects.organisationId, member.organisationId),
+              isNull(sqlite.projects.archivedAt),
+              isAdministrator(actor)
+                ? undefined
+                : inArray(sqlite.projects.id, readableProjectIdsSqlite(actor, policy)),
+            ),
+          );
+        return yield* scopedAccess(
+          actor,
+          policy,
+          rows.map(({ id }) => id),
+          requested,
+          update,
+          (change, visible) => visibleSqliteUpdate(tx, actor, change, visible),
+        );
+      }),
+    ),
+  );
+}
+
+/** The live access of a stream's requested projects, read from the selected database's snapshot. */
+export function streamAccess(member: Member, requested: ReadonlySet<string>, update?: Update) {
+  return onBackend({
+    postgres: (db) => postgresStreamAccess(db, member, requested, update),
+    sqlite: ({ db }) => sqliteStreamAccess(db, member, requested, update),
+  });
+}
+
+function visiblePostgresUpdate(db: Db, actor: Member, update: ProjectUpdate, visible: string[]) {
   return Effect.gen(function* () {
     if (isAdministrator(actor)) return update.data;
     const { organisationId } = actor;
@@ -228,8 +341,43 @@ function visibleUpdate(db: Db, actor: Member, update: Exclude<Update, string>, v
   });
 }
 
+function visibleSqliteUpdate(
+  db: Pick<SqliteDatabase, "select">,
+  actor: Member,
+  update: ProjectUpdate,
+  visible: string[],
+) {
+  return Effect.gen(function* () {
+    if (isAdministrator(actor)) return update.data;
+    const { organisationId } = actor;
+    const [row] = yield* db
+      .select({ id: sqlite.issues.id, parentId: sqlite.issues.parentId })
+      .from(sqlite.issues)
+      .where(
+        and(
+          eq(sqlite.issues.organisationId, organisationId),
+          eq(sqlite.issues.id, update.data.issueId),
+          eq(sqlite.issues.projectId, update.projectId),
+        ),
+      );
+    if (!row) return null;
+    if (!row.parentId || !update.data.parentIdentifier)
+      return { ...update.data, parentIdentifier: null };
+    const [parent] = yield* db
+      .select({ identifier: sqlite.issues.identifier })
+      .from(sqlite.issues)
+      .where(
+        and(
+          eq(sqlite.issues.organisationId, organisationId),
+          eq(sqlite.issues.id, row.parentId),
+          inArray(sqlite.issues.projectId, visible),
+        ),
+      );
+    return { ...update.data, parentIdentifier: parent?.identifier ?? null };
+  });
+}
+
 function confirmStreamAccess(
-  db: Db,
   member: Member,
   subscriber: Subscriber,
   requested: ReadonlySet<string>,
@@ -238,7 +386,7 @@ function confirmStreamAccess(
   return Effect.gen(function* () {
     for (let attempt = 0; attempt < 3; attempt++) {
       const revision = subscriber.accessRevision;
-      const access = yield* streamAccess(db, member, requested, update);
+      const access = yield* streamAccess(member, requested, update);
       if (subscriber.accessRevision === revision) return access;
     }
     return yield* Effect.fail(problem(503, "Live access is changing. Reconnect and reload."));
@@ -247,12 +395,12 @@ function confirmStreamAccess(
 
 function subscribe(references: readonly string[]) {
   return Effect.gen(function* () {
-    const db = yield* Database;
     const hub = yield* UpdateHub;
+    const selected = yield* SelectedDatabase;
     const member = yield* CurrentMember;
     const requestedIds = yield* Effect.forEach([...new Set(references)], (reference) =>
       Effect.gen(function* () {
-        const { project } = yield* readProject(db, member, reference);
+        const { project } = yield* readSelectedProject(member, reference);
         if (project.archivedAt) return yield* Effect.fail(problem(404, "Project unavailable."));
         return project.id;
       }),
@@ -276,7 +424,7 @@ function subscribe(references: readonly string[]) {
       }),
       () => Effect.sync(() => hub.remove(subscriber)),
     );
-    let access = yield* streamAccess(db, member, requested);
+    let access = yield* streamAccess(member, requested);
     if (!requested.size && access.mode !== "scoped")
       return yield* Effect.fail(problem(400, "Supply at least one project."));
     if (access.projects.size !== requested.size)
@@ -285,7 +433,7 @@ function subscribe(references: readonly string[]) {
     const changes = Stream.fromQueue(queue).pipe(
       Stream.mapEffect((update) =>
         Effect.gen(function* () {
-          const current = yield* confirmStreamAccess(db, member, subscriber, requested, update);
+          const current = yield* confirmStreamAccess(member, subscriber, requested, update);
           if (current.fingerprint !== access.fingerprint) {
             access = current;
             subscriber.projects.clear();
@@ -302,6 +450,7 @@ function subscribe(references: readonly string[]) {
       ),
       Stream.filter((event): event is string => event !== null),
       Stream.catch(() => Stream.empty),
+      Stream.provideService(SelectedDatabase, selected),
     );
     const events = Stream.succeed("event: ready\ndata: null\n\n").pipe(
       Stream.concat(changes),

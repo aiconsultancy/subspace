@@ -1,0 +1,124 @@
+import type { Member } from "../../identity";
+import { markdownMentions } from "../../mentions";
+import type {
+  issueActivity,
+  labels,
+  pullRequestLinks,
+  pullRequests,
+  stateTypes,
+} from "../../schema";
+
+export type SnapshotLabel = typeof labels.$inferSelect;
+export type SnapshotActivity = typeof issueActivity.$inferSelect;
+export type SnapshotStateType = (typeof stateTypes)[number];
+
+/** The issue fields a snapshot reads. Either backend's issue row satisfies it. */
+export type SnapshotIssue = {
+  readonly id: string;
+  readonly projectId: string;
+  readonly parentId: string | null;
+  readonly assigneeId: string | null;
+  readonly ownerId: string | null;
+  readonly createdById: string;
+  readonly archivedById: string | null;
+  readonly description: string | null;
+};
+
+export type SnapshotRow = { readonly issue: SnapshotIssue };
+
+export type SnapshotPull = {
+  readonly issueId: string;
+  readonly kind: (typeof pullRequestLinks.$inferSelect)["kind"];
+  readonly state: (typeof pullRequests.$inferSelect)["state"];
+  readonly seen: Date;
+};
+
+export type SnapshotProgressSample = { readonly id: string; readonly stateType: SnapshotStateType };
+
+export type SnapshotProgress = {
+  readonly issueId: string;
+  readonly total: number;
+  readonly done: number;
+  readonly canceled: number;
+  readonly duplicate: number;
+  readonly sample: readonly SnapshotProgressSample[];
+  readonly hasMore: boolean;
+};
+
+/** The per-issue facts a backend reads for a snapshot, before people and DTO mapping. */
+export type IssueSnapshotFacts = {
+  readonly labels: readonly { readonly issueId: string; readonly label: SnapshotLabel }[];
+  readonly comments: readonly { readonly issueId: string; readonly count: number }[];
+  readonly todos: readonly {
+    readonly issueId: string;
+    readonly total: number;
+    readonly done: number;
+  }[];
+  readonly heads: readonly SnapshotActivity[];
+  readonly blocked: readonly string[];
+  readonly pulls: readonly SnapshotPull[];
+  readonly visibleParents: readonly string[];
+};
+
+export const emptySnapshotFacts: IssueSnapshotFacts = {
+  labels: [],
+  comments: [],
+  todos: [],
+  heads: [],
+  blocked: [],
+  pulls: [],
+  visibleParents: [],
+};
+
+export const maxProgressSamples = 40;
+
+export function snapshotIssueIds(rows: readonly SnapshotRow[]) {
+  return [...new Set(rows.map(({ issue }) => issue.id))];
+}
+
+export function snapshotParentIds(rows: readonly SnapshotRow[]) {
+  return [...new Set(rows.flatMap(({ issue }) => (issue.parentId ? [issue.parentId] : [])))];
+}
+
+/**
+ * The people the rows' DTOs name: the assignees, owners and latest actors, and a detail's creator,
+ * archiver and mentions. Both backends gather them here before reading their member placement.
+ */
+export function snapshotPeopleIds(
+  rows: readonly SnapshotRow[],
+  heads: readonly SnapshotActivity[],
+  detail?: SnapshotRow,
+) {
+  const people = new Set<string>();
+  for (const { issue } of rows) {
+    if (issue.assigneeId) people.add(issue.assigneeId);
+    if (issue.ownerId) people.add(issue.ownerId);
+  }
+  for (const head of heads) if (head.actorId) people.add(head.actorId);
+  if (detail) {
+    people.add(detail.issue.createdById);
+    if (detail.issue.archivedById) people.add(detail.issue.archivedById);
+    for (const { userId } of markdownMentions(detail.issue.description)) people.add(userId);
+  }
+  return [...people];
+}
+
+export function assembleIssueSnapshot(
+  facts: IssueSnapshotFacts,
+  members: readonly Member[],
+  progress: readonly SnapshotProgress[],
+) {
+  return {
+    visibleParents: new Set(facts.visibleParents),
+    membersById: new Map(members.map((user) => [user.id, user])),
+    labelsByIssue: Map.groupBy(facts.labels, ({ issueId }) => issueId),
+    commentsByIssue: new Map(facts.comments.map(({ issueId, count }) => [issueId, count])),
+    headByIssue: new Map(facts.heads.map((event) => [event.issueId, event])),
+    blocked: new Set(facts.blocked),
+    pullSummary: Map.groupBy(facts.pulls, ({ issueId }) => issueId),
+    todoCounts: new Map(facts.todos.map(({ issueId, total, done }) => [issueId, { total, done }])),
+    progress: new Map(progress.map(({ issueId, ...entry }) => [issueId, entry])),
+  };
+}
+
+export type IssueSnapshot = ReturnType<typeof assembleIssueSnapshot>;

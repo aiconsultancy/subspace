@@ -12,6 +12,9 @@ interface BlobStore {
 
 export class Storage extends Context.Service<Storage, BlobStore>()("subspace/Storage") {}
 
+export const uploadObjectKey = (row: { organisationId: string; id: string }) =>
+  `${row.organisationId}-${row.id}`;
+
 export function storage(env: NodeJS.ProcessEnv): BlobStore {
   if (env.STORAGE_DRIVER === "s3") {
     const client = new Bun.S3Client({

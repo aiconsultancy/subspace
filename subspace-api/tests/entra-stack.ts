@@ -171,15 +171,16 @@ function freePort() {
   return port!;
 }
 
-/** The API process on an ephemeral loopback port, against `databaseUrl`. */
+/** Start the API on an ephemeral loopback port. SQLite callers supply their database in `env`. */
 export async function startApi(
-  databaseUrl: string,
+  databaseUrl: string | undefined,
   env: Record<string, string>,
   fetchRemote?: RemoteFetch,
   store = {} as (typeof Storage)["Service"],
 ) {
   const port = freePort();
-  const options = config({ ...env, DATABASE_URL: databaseUrl, PORT: String(port) });
+  const database = databaseUrl === undefined ? {} : { DATABASE_URL: databaseUrl };
+  const options = config({ ...env, ...database, PORT: String(port) });
   const scope = await Effect.runPromise(Scope.make());
   await Effect.runPromise(
     Layer.buildWithScope(server(options, null, { store, fetchRemote }), scope),

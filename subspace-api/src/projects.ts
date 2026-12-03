@@ -1,51 +1,76 @@
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { inArray } from "drizzle-orm";
 import { Effect, Schema } from "effect";
-import { recordAudit } from "./audit";
-import { Database } from "./db";
-import {
-  HumanApprovalApprovers,
-  RequiredHumanApprovalTypes,
-  validateHumanApprovalTypes,
-} from "./document-approval-policy";
+import type { Database } from "./db";
+import { onBackend } from "./db/selected";
+import { sqliteReadSnapshot, type SqliteDatabase } from "./db/sqlite";
+import { cycles as sqliteCycles, projects as sqliteProjects } from "./db/sqlite-schema";
+import { HumanApprovalApprovers, RequiredHumanApprovalTypes } from "./document-approval-policy";
 export { stateTypes } from "./schema";
 import { EstimateScale } from "./estimates";
-import { AgentRank, isAdministrator, memberKind, type Member } from "./identity";
+import { AgentRank, memberKind, type Member } from "./identity";
 import { InitiativeMemberRole, Version } from "./initiative-contract";
 import {
-  initiativeMode,
-  loadInitiativePolicy,
   readableProjectIds,
-  requireProjectWrite,
-  requireScopedAdmin,
   scopedInitiativePolicy,
-  usersInInitiativeScope,
   visibleProjectFilter,
   waitingForInitiative,
 } from "./initiative-policy";
-import { ReviewRequirementsInput, writeReviewRequirements } from "./model-review-policy";
-import { addActivity } from "./issue-activity";
+import { ReviewRequirementsInput } from "./model-review-policy";
 import { lockInitiativeWrites } from "./organisation-lock";
 import { byKey, page } from "./paging";
-import { problem } from "./problems";
 import {
   cycleStartDays,
   cycles,
-  initiatives,
-  issues,
-  labels,
   milestones,
-  organisations,
   projects,
   projectStatuses,
-  states,
   stateTypes,
-  users,
 } from "./schema";
+import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
+import {
+  readableProjectIdsSqlite,
+  sqliteInitiativeAuthorisation,
+} from "./stores/initiative-access/sqlite";
+import { createLabelWith, listLabelsWith, type LabelQuery } from "./stores/labels/policy";
+import { labelInventoryPostgres } from "./stores/labels/postgres";
+import { labelInventorySqlite } from "./stores/labels/sqlite";
+import {
+  createMilestoneWith,
+  listMilestonesWith,
+  type MilestoneCreate,
+  type MilestoneListQuery,
+} from "./stores/milestones/policy";
+import { milestonesPostgres } from "./stores/milestones/postgres";
+import { createMilestoneSqlite, listMilestonesSqlite } from "./stores/milestones/sqlite";
+import { readProjectForWriteWith, readProjectWith } from "./stores/project-access/policy";
+import { projectAccessPostgres } from "./stores/project-access/postgres";
+import { projectAccessSqlite } from "./stores/project-access/sqlite";
+import {
+  listCyclesWith,
+  listUsersInScopeWith,
+  projectStatesWith,
+} from "./stores/project-inventory/policy";
+import { projectInventoryPostgres } from "./stores/project-inventory/postgres";
+import { projectInventorySqlite } from "./stores/project-inventory/sqlite";
+import type { ProjectLookup } from "./stores/project-lookup/lookup";
+import { lookupProjectPostgres } from "./stores/project-lookup/postgres";
+import { lookupProjectSqlite } from "./stores/project-lookup/sqlite";
+import {
+  listProjectRowsPostgres,
+  takeIssueNumberPostgres,
+} from "./stores/project-operations/postgres";
+import { listProjectRowsSqlite } from "./stores/project-operations/sqlite";
+import {
+  assignProjectWith,
+  createProjectWith,
+  validateProjectInitiativeWith,
+} from "./stores/project-writes/policy";
+import { projectWritesPostgres } from "./stores/project-writes/postgres";
+import { assignProjectSqlite, createProjectSqlite } from "./stores/project-writes/sqlite";
 import {
   DateOnly,
   dateTime,
   dateTimeOrNull,
-  isUuid,
   Name,
   NullableString,
   PageQuery,
@@ -251,57 +276,74 @@ export function projectDto(project: ProjectRow, lead: Member) {
   };
 }
 
-const projectScope = (member: Member, reference: string) =>
-  and(
-    eq(projects.organisationId, member.organisationId),
-    isUuid(reference) ? eq(projects.id, reference) : eq(projects.key, reference.toUpperCase()),
-  );
+function projectReadsPostgres(db: Db) {
+  return {
+    ...projectAccessPostgres(db),
+    projectLookup: (
+      organisationId: string,
+      reference: string,
+      policy: Parameters<typeof lookupProjectPostgres>[3],
+    ) => lookupProjectPostgres(db, organisationId, reference, policy),
+  };
+}
+
+function projectReadsSqlite(db: Pick<SqliteDatabase, "select">) {
+  return {
+    ...projectAccessSqlite(db),
+    projectLookup: (
+      organisationId: string,
+      reference: string,
+      policy: Parameters<typeof lookupProjectSqlite>[3],
+    ) => lookupProjectSqlite(db, organisationId, reference, policy),
+  };
+}
 
 export function readProject(db: Db, member: Member, reference: string) {
-  return Effect.gen(function* () {
-    const policy = yield* scopedInitiativePolicy(db, member);
-    const [row] = yield* db
-      .select({ project: projects, lead: users })
-      .from(projects)
-      .innerJoin(
-        users,
-        and(eq(projects.leadId, users.id), eq(projects.organisationId, users.organisationId)),
-      )
-      .where(
-        and(projectScope(member, reference), visibleProjectFilter(policy, projects.initiativeId)),
-      );
-    if (!row) return yield* Effect.fail(problem(404, "Project not found."));
-    return row;
-  });
+  return readProjectWith(projectReadsPostgres(db), member, reference);
+}
+
+export function readProjectSqlite(
+  db: Pick<SqliteDatabase, "select">,
+  member: Member,
+  reference: string,
+) {
+  return readProjectWith(projectReadsSqlite(db), member, reference);
 }
 
 export function readProjectForWrite(db: Db, member: Member, reference: string) {
-  return Effect.gen(function* () {
-    const row = yield* readProject(db, member, reference);
-    const actor = yield* requireProjectWrite(db, member, row.project);
-    return { ...row, actor };
-  });
+  return readProjectForWriteWith(projectReadsPostgres(db), member, reference);
 }
 
-export const listProjects = (member: Member, query: typeof ProjectQuery.Type) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
+export function readProjectForWriteSqlite(
+  db: Pick<SqliteDatabase, "select">,
+  member: Member,
+  reference: string,
+) {
+  return readProjectForWriteWith(projectReadsSqlite(db), member, reference);
+}
+
+const readOnly = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
+
+/** The project a reference names with its lead, read from the selected database. */
+export const readSelectedProject = (member: Member, reference: string) =>
+  onBackend({
+    postgres: (db) => db.transaction((tx) => readProject(tx, member, reference), readOnly),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(db.transaction((tx) => readProjectSqlite(tx, member, reference))),
+  });
+
+/**
+ * The project list over a backend's rows: the archived, status and search filters, name order with
+ * ID ties, the cursor and the DTO. Every backend lists through this, so its semantics are shared.
+ */
+export function projectList(
+  rows: readonly ProjectLookup[],
+  member: Pick<Member, "organisationId">,
+  query: typeof ProjectQuery.Type,
+  actor?: string,
+) {
+  return Effect.gen(function* () {
     const { limit, cursor, ...filters } = query;
-    const policy = yield* scopedInitiativePolicy(db, member);
-    if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
-    const rows = yield* db
-      .select({ project: projects, lead: users })
-      .from(projects)
-      .innerJoin(
-        users,
-        and(eq(projects.leadId, users.id), eq(projects.organisationId, users.organisationId)),
-      )
-      .where(
-        and(
-          eq(projects.organisationId, member.organisationId),
-          visibleProjectFilter(policy, projects.initiativeId),
-        ),
-      );
     const q = filters.q?.trim().toLowerCase();
     const items = rows.filter(
       ({ project }) =>
@@ -313,139 +355,59 @@ export const listProjects = (member: Member, query: typeof ProjectQuery.Type) =>
       `${project.name.toLowerCase()}:${project.id}`;
     const result = yield* page(
       items.sort(byKey(key)),
-      { org: member.organisationId, ...(policy ? { actor: member.id } : {}), ...filters },
+      { org: member.organisationId, ...(actor ? { actor } : {}), ...filters },
       key,
       limit,
       cursor,
     );
     return { ...result, items: result.items.map(({ project, lead }) => projectDto(project, lead)) };
   });
+}
+
+export const listProjects = (member: Member, query: typeof ProjectQuery.Type) =>
+  onBackend({
+    postgres: (db) =>
+      db.transaction(
+        (tx) =>
+          Effect.gen(function* () {
+            const policy = yield* scopedInitiativePolicy(tx, member);
+            if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
+            const rows = yield* listProjectRowsPostgres(
+              tx,
+              member.organisationId,
+              visibleProjectFilter(policy, projects.initiativeId),
+            );
+            return yield* projectList(rows, member, query, policy ? member.id : undefined);
+          }),
+        readOnly,
+      ),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          Effect.gen(function* () {
+            const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
+            if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
+            const rows = yield* listProjectRowsSqlite(
+              tx,
+              member.organisationId,
+              visibleProjectFilter(policy, sqliteProjects.initiativeId),
+            );
+            return yield* projectList(rows, member, query, policy ? member.id : undefined);
+          }),
+        ),
+      ),
+  });
 
 export const getProject = (member: Member, reference: string) =>
-  Effect.flatMap(Database, (db) =>
-    db.transaction(
-      (tx) =>
-        Effect.map(readProject(tx, member, reference), ({ project, lead }) =>
-          projectDto(project, lead),
-        ),
-      { isolationLevel: "repeatable read", accessMode: "read only" },
-    ),
+  Effect.map(readSelectedProject(member, reference), ({ project, lead }) =>
+    projectDto(project, lead),
   );
 
 export const createProject = (member: Member, payload: typeof ProjectInput.Type) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockInitiativeWrites(tx, member.organisationId);
-        yield* requireScopedAdmin(tx, member);
-        const leadId = payload.leadId ?? member.id;
-        const [lead] = yield* tx
-          .select()
-          .from(users)
-          .where(
-            and(
-              eq(users.id, leadId),
-              isNull(users.agentRank),
-              eq(users.organisationId, member.organisationId),
-              eq(users.active, true),
-            ),
-          );
-        if (!lead)
-          return yield* Effect.fail(problem(400, "Project lead must be an active member."));
-        if (payload.startDate && payload.targetDate && payload.startDate > payload.targetDate) {
-          return yield* Effect.fail(
-            problem(400, "The project target date must be on or after its start date."),
-          );
-        }
-        const defaultStateId = crypto.randomUUID();
-        const {
-          requiredHumanApprovalTypes: approvalTypes,
-          reviewRequirements,
-          ...fields
-        } = payload;
-        if (
-          member.agentRank &&
-          (approvalTypes !== undefined || fields.requireFrontendDesignApproval !== undefined)
-        )
-          return yield* Effect.fail(problem(403, "A person must set human approval rules."));
-        const requiredHumanApprovalTypes = yield* validateHumanApprovalTypes(
-          tx,
-          member,
-          approvalTypes ?? [],
-        );
-        if (fields.initiativeId !== undefined)
-          yield* validateProjectInitiative(tx, member, fields.initiativeId);
-        const [project] = yield* tx
-          .insert(projects)
-          .values({
-            ...fields,
-            requiredHumanApprovalTypes,
-            leadId,
-            organisationId: member.organisationId,
-            createdByUserId: member.id,
-            defaultStateId,
-          })
-          .onConflictDoNothing()
-          .returning();
-        if (!project) return yield* Effect.fail(problem(409, "A project already uses that key."));
-        if (reviewRequirements)
-          yield* writeReviewRequirements(
-            tx,
-            member,
-            project.id,
-            project.version,
-            reviewRequirements,
-          );
-        const stateNames = {
-          triage: "Triage",
-          backlog: "Backlog",
-          unstarted: "Todo",
-          started: "In progress",
-          completed: "Done",
-          canceled: "Cancelled",
-          duplicate: "Duplicate",
-        };
-        yield* tx.insert(states).values(
-          stateTypes.map((type) => ({
-            ...(type === "backlog" ? { id: defaultStateId } : {}),
-            organisationId: member.organisationId,
-            projectId: project.id,
-            name: stateNames[type],
-            type,
-            position: 0,
-            isDefault: type === "backlog",
-          })),
-        );
-        const [counter] = yield* takeIssueNumber(tx, member, project.id);
-        if (!counter)
-          return yield* Effect.fail(
-            problem(500, "The project could not allocate its first issue."),
-          );
-        const number = counter.nextIssueNumber - 1;
-        const [tracker] = yield* tx
-          .insert(issues)
-          .values({
-            organisationId: member.organisationId,
-            projectId: project.id,
-            number,
-            identifier: `${project.key}-${number}`,
-            type: "tracker",
-            title: "General updates",
-            summary: "One-off requests without a dedicated tracker need a place to be recorded.",
-            description: "File one-off requests here when they do not have a dedicated tracker.",
-            stateId: defaultStateId,
-            createdById: member.id,
-          })
-          .returning({ id: issues.id });
-        if (!tracker)
-          return yield* Effect.fail(
-            problem(500, "The General updates tracker could not be created."),
-          );
-        yield* addActivity(tx, member, tracker.id, "issue.created", { mentionUserIds: [] });
-        return projectDto(project, lead);
-      }),
-    );
+  onBackend({
+    postgres: (db) =>
+      db.transaction((tx) => createProjectWith(projectWritesPostgres(tx), member, payload)),
+    sqlite: (activity) => createProjectSqlite(activity, member, payload),
   });
 
 export const projectStates = (
@@ -453,169 +415,108 @@ export const projectStates = (
   reference: string,
   query: { cursor?: string; limit?: number },
 ) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    const { project } = yield* readProject(db, member, reference);
-    const rows = yield* db
-      .select()
-      .from(states)
-      .where(
-        and(eq(states.organisationId, member.organisationId), eq(states.projectId, project.id)),
-      );
-    const key = (row: typeof states.$inferSelect) =>
-      `${stateTypes.indexOf(row.type)}:${String(row.position).padStart(8, "0")}:${row.id}`;
-    return yield* page(
-      rows.sort(byKey(key)),
-      { org: member.organisationId, states: project.id },
-      key,
-      query.limit,
-      query.cursor,
-    );
+  onBackend({
+    postgres: (db) =>
+      db.transaction(
+        (tx) =>
+          Effect.gen(function* () {
+            const policy = yield* scopedInitiativePolicy(tx, member);
+            return yield* projectStatesWith(
+              projectInventoryPostgres(tx, { policy }),
+              member.organisationId,
+              reference,
+              query,
+            );
+          }),
+        readOnly,
+      ),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          Effect.gen(function* () {
+            const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
+            return yield* projectStatesWith(
+              projectInventorySqlite(tx, { policy }),
+              member.organisationId,
+              reference,
+              query,
+            );
+          }),
+        ),
+      ),
   });
 
 export const listUsers = (
   member: Member,
   query: { cursor?: string; limit?: number; project?: string },
 ) =>
-  Effect.flatMap(Database, (db) =>
-    db.transaction(
-      (tx) =>
-        Effect.gen(function* () {
-          const mode = yield* initiativeMode(tx, member);
-          const project =
-            mode === "scoped" && query.project
-              ? (yield* readProject(tx, member, query.project)).project
-              : undefined;
-          const scope =
-            mode === "scoped" && (project || !isAdministrator(member))
-              ? yield* loadInitiativePolicy(tx, member, undefined, mode)
-              : null;
-          if (scope?.waiting && !project) return yield* Effect.fail(waitingForInitiative());
-          const rows = yield* tx
-            .select()
-            .from(users)
-            .where(and(eq(users.organisationId, member.organisationId), eq(users.active, true)));
-          const allowed = scope
-            ? yield* usersInInitiativeScope(
-                tx,
-                member.organisationId,
-                scope.rows,
-                rows,
-                new Set(
-                  project
-                    ? project.initiativeId
-                      ? [project.initiativeId]
-                      : []
-                    : scope.grants.keys(),
-                ),
-                project?.initiativeId === null,
-              )
-            : null;
-          const key = (row: (typeof rows)[number]) => `${row.displayName.toLowerCase()}:${row.id}`;
-          const result = yield* page(
-            rows
-              .filter(({ id }) => !allowed || allowed.has(id) || (!project && id === member.id))
-              .sort(byKey(key)),
-            { org: member.organisationId, resource: "users", project: project?.id },
-            key,
-            query.limit,
-            query.cursor,
-          );
-          return {
-            ...result,
-            items: result.items.map(({ id, displayName, username, email, agentRank }) => ({
-              id,
-              displayName,
-              username,
-              email,
-              kind: memberKind({ agentRank }),
-            })),
-          };
-        }),
-      { isolationLevel: "repeatable read", accessMode: "read only" },
-    ),
-  );
-
-type LabelQuery = { cursor?: string; limit?: number; includeArchived?: boolean };
+  onBackend({
+    postgres: (db) =>
+      db.transaction(
+        (tx) =>
+          listUsersInScopeWith(
+            projectInventoryPostgres(tx),
+            member,
+            query,
+            postgresInitiativeAuthorisation(tx),
+          ),
+        readOnly,
+      ),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          listUsersInScopeWith(
+            projectInventorySqlite(tx),
+            member,
+            query,
+            sqliteInitiativeAuthorisation(tx),
+          ),
+        ),
+      ),
+  });
 
 export const listLabels = (member: Member, query: LabelQuery) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    const policy = yield* scopedInitiativePolicy(db, member);
-    if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
-    const rows = yield* db
-      .select()
-      .from(labels)
-      .where(
-        and(
-          eq(labels.organisationId, member.organisationId),
-          query.includeArchived ? undefined : eq(labels.state, "active"),
+  onBackend({
+    postgres: (db) =>
+      db.transaction(
+        (tx) =>
+          Effect.gen(function* () {
+            if ((yield* scopedInitiativePolicy(tx, member))?.waiting)
+              return yield* Effect.fail(waitingForInitiative());
+            return yield* listLabelsWith(labelInventoryPostgres(tx), member, query);
+          }),
+        readOnly,
+      ),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          Effect.gen(function* () {
+            if ((yield* sqliteInitiativeAuthorisation(tx).scoped(member))?.waiting)
+              return yield* Effect.fail(waitingForInitiative());
+            return yield* listLabelsWith(labelInventorySqlite(tx), member, query);
+          }),
         ),
-      );
-    const key = (row: typeof labels.$inferSelect) => `${row.name.toLowerCase()}:${row.id}`;
-    return yield* page(
-      rows.sort(byKey(key)),
-      { org: member.organisationId, labels: Boolean(query.includeArchived) },
-      key,
-      query.limit,
-      query.cursor,
-    );
+      ),
   });
 
 export const createLabel = (member: Member, fields: typeof LabelInput.Type) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockInitiativeWrites(tx, member.organisationId);
-        yield* requireScopedAdmin(tx, member);
-        const [row] = yield* tx
-          .insert(labels)
-          .values({ ...fields, organisationId: member.organisationId })
-          .onConflictDoNothing()
-          .returning();
-        if (!row) return yield* Effect.fail(problem(409, "A label already uses that name."));
-        return row;
-      }),
-    );
+  onBackend({
+    postgres: (db) =>
+      db.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* lockInitiativeWrites(tx, member.organisationId);
+          yield* postgresInitiativeAuthorisation(tx).requireAdmin(member);
+          return yield* createLabelWith(labelInventoryPostgres(tx), member, fields);
+        }),
+      ),
+    sqlite: ({ db }) =>
+      db.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* sqliteInitiativeAuthorisation(tx).requireAdmin(member);
+          return yield* createLabelWith(labelInventorySqlite(tx), member, fields);
+        }),
+      ),
   });
-
-export function milestoneProgress(
-  db: Db,
-  member: Member,
-  projectId: string,
-  ids: readonly string[],
-) {
-  if (!ids.length) return Effect.succeed(new Map<string, { total: number; done: number }>());
-  return Effect.map(
-    db
-      .select({
-        milestoneId: issues.milestoneId,
-        total: sql<number>`count(*) filter (where ${states.type} not in ('canceled', 'duplicate'))::int`,
-        done: sql<number>`count(*) filter (where ${states.type} = 'completed')::int`,
-      })
-      .from(issues)
-      .innerJoin(
-        states,
-        and(
-          eq(issues.organisationId, states.organisationId),
-          eq(issues.projectId, states.projectId),
-          eq(issues.stateId, states.id),
-        ),
-      )
-      .where(
-        and(
-          eq(issues.organisationId, member.organisationId),
-          eq(issues.projectId, projectId),
-          isNotNull(issues.milestoneId),
-          inArray(issues.milestoneId, [...ids]),
-          isNull(issues.archivedAt),
-        ),
-      )
-      .groupBy(issues.milestoneId),
-    (rows) => new Map(rows.map(({ milestoneId, total, done }) => [milestoneId!, { total, done }])),
-  );
-}
 
 export function milestoneDto(
   row: typeof milestones.$inferSelect,
@@ -652,189 +553,76 @@ export function milestoneDto(
   };
 }
 
-type MilestoneQuery = {
-  cursor?: string;
-  limit?: number;
-  milestoneId?: string;
-  includeContent?: boolean;
-};
-
-export const listMilestones = (member: Member, reference: string, query: MilestoneQuery) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    const { project } = yield* readProject(db, member, reference);
-    const rows = yield* db
-      .select()
-      .from(milestones)
-      .where(
-        and(
-          eq(milestones.organisationId, member.organisationId),
-          eq(milestones.projectId, project.id),
-          query.milestoneId ? eq(milestones.id, query.milestoneId) : undefined,
-        ),
-      );
-    const key = (row: typeof milestones.$inferSelect) =>
-      `${String(row.sortOrder).padStart(10, "0")}:${row.id}`;
-    const result = yield* page(
-      rows.sort(byKey(key)),
-      { project: project.id, milestoneId: query.milestoneId },
-      key,
-      query.limit,
-      query.cursor,
-    );
-    const people = new Map(
-      (yield* db.select().from(users).where(eq(users.organisationId, member.organisationId))).map(
-        (entry) => [entry.id, entry],
-      ),
-    );
-    const progress = yield* milestoneProgress(
-      db,
-      member,
-      project.id,
-      rows.map((row) => row.id),
-    );
-    const next = rows.find(
-      (row) =>
-        !row.completedAt &&
-        (!row.targetDate || row.targetDate >= today()) &&
-        milestoneDto(row, undefined, false, progress.get(row.id)).status !== "done",
-    );
-    return {
-      ...result,
-      items: result.items.map((row) =>
-        milestoneDto(
-          row,
-          row.completedById ? people.get(row.completedById) : undefined,
-          query.includeContent !== false,
-          progress.get(row.id),
-          next?.id === row.id,
-        ),
-      ),
-    };
+export const listMilestones = (member: Member, reference: string, query: MilestoneListQuery) =>
+  onBackend({
+    postgres: (db) => listMilestonesWith(milestonesPostgres(db), member, reference, query),
+    sqlite: ({ db }) => listMilestonesSqlite(db, member, reference, query),
   });
 
-export const createMilestone = (
-  member: Member,
-  reference: string,
-  fields: typeof MilestoneInput.Type,
-) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* tx
-          .select({ id: organisations.id })
-          .from(organisations)
-          .where(eq(organisations.id, member.organisationId))
-          .for("update");
-        const { project } = yield* readProjectForWrite(tx, member, reference);
-        if (project.archivedAt)
-          return yield* Effect.fail(
-            problem(409, "Unarchive the project before adding milestones."),
-          );
-        const { position, ...metadata } = fields;
-        const scope = and(
-          eq(milestones.organisationId, member.organisationId),
-          eq(milestones.projectId, project.id),
-        );
-        const rows = yield* tx
-          .select({ id: milestones.id, sortOrder: milestones.sortOrder })
-          .from(milestones)
-          .where(scope)
-          .orderBy(asc(milestones.sortOrder), asc(milestones.id));
-        const index = (position ?? rows.length + 1) - 1;
-        if (index > rows.length)
-          return yield* Effect.fail(
-            problem(400, "Choose a milestone position within the project."),
-          );
-        const [row] = yield* tx
-          .insert(milestones)
-          .values({
-            ...metadata,
-            organisationId: member.organisationId,
-            projectId: project.id,
-            sortOrder: index + 1,
-          })
-          .returning();
-        if (!row) return yield* Effect.fail(problem(500, "The milestone could not be created."));
-        rows.splice(index, 0, row);
-        for (const [order, entry] of rows.entries()) {
-          if (entry.id === row.id || entry.sortOrder === order + 1) continue;
-          yield* tx
-            .update(milestones)
-            .set({
-              sortOrder: order + 1,
-              version: sql`${milestones.version} + 1`,
-              updatedAt: sql`now()`,
-            })
-            .where(and(scope, eq(milestones.id, entry.id)));
-        }
-        yield* recordAudit(tx, member, {
-          action: "milestoneCreated",
-          entityType: "ProjectMilestone",
-          entityId: row.id,
-          projectId: project.id,
-          summary: "Created a project milestone.",
-          changes: {},
-        });
-        return milestoneDto(row);
-      }),
-    );
+export const createMilestone = (member: Member, reference: string, fields: MilestoneCreate) =>
+  onBackend({
+    postgres: (db) =>
+      db.transaction((tx) =>
+        Effect.andThen(
+          lockInitiativeWrites(tx, member.organisationId),
+          createMilestoneWith(milestonesPostgres(tx), member, reference, fields),
+        ),
+      ),
+    sqlite: (activity) => createMilestoneSqlite(activity, member, reference, fields),
   });
 
 export const listCycles = (
   member: Member,
   query: { project?: string; limit?: number; cursor?: string },
 ) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    const project = query.project
-      ? (yield* readProject(db, member, query.project)).project
-      : undefined;
-    const policy = yield* scopedInitiativePolicy(db, member);
-    if (!project && policy?.waiting) return yield* Effect.fail(waitingForInitiative());
-    const rows = yield* db
-      .select()
-      .from(cycles)
-      .where(
-        and(
-          eq(cycles.organisationId, member.organisationId),
-          project
-            ? eq(cycles.projectId, project.id)
-            : policy
-              ? inArray(cycles.projectId, readableProjectIds(db, member, policy))
-              : undefined,
+  onBackend({
+    postgres: (db) =>
+      db.transaction(
+        (tx) =>
+          Effect.gen(function* () {
+            const policy = yield* scopedInitiativePolicy(tx, member);
+            if (!query.project && policy?.waiting)
+              return yield* Effect.fail(waitingForInitiative());
+            return yield* listCyclesWith(
+              projectInventoryPostgres(tx, {
+                policy,
+                cycle: policy
+                  ? inArray(cycles.projectId, readableProjectIds(member, policy))
+                  : undefined,
+              }),
+              member.organisationId,
+              query,
+            );
+          }),
+        readOnly,
+      ),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          Effect.gen(function* () {
+            const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
+            if (!query.project && policy?.waiting)
+              return yield* Effect.fail(waitingForInitiative());
+            return yield* listCyclesWith(
+              projectInventorySqlite(tx, {
+                policy,
+                cycle: policy
+                  ? inArray(sqliteCycles.projectId, readableProjectIdsSqlite(member, policy))
+                  : undefined,
+              }),
+              member.organisationId,
+              query,
+            );
+          }),
         ),
-      );
-    const key = (row: typeof cycles.$inferSelect) => `${row.startDate}:${row.id}`;
-    return yield* page(
-      rows.sort(byKey(key)),
-      { org: member.organisationId, cycles: project?.id },
-      key,
-      query.limit,
-      query.cursor,
-    );
+      ),
   });
 
 export const takeIssueNumber = (db: Db, member: Member, projectId: string) =>
-  db
-    .update(projects)
-    .set({ nextIssueNumber: sql`${projects.nextIssueNumber} + 1` })
-    .where(and(eq(projects.organisationId, member.organisationId), eq(projects.id, projectId)))
-    .returning({ nextIssueNumber: projects.nextIssueNumber });
+  takeIssueNumberPostgres(db, member.organisationId, projectId);
 
 export function validateProjectInitiative(db: Db, member: Member, id: string | null) {
-  return Effect.gen(function* () {
-    if (member.agentRank)
-      return yield* Effect.fail(problem(403, "Project initiative changes require a human member."));
-    if (!id) return;
-    const [initiative] = yield* db
-      .select()
-      .from(initiatives)
-      .where(and(eq(initiatives.organisationId, member.organisationId), eq(initiatives.id, id)));
-    if (!initiative || initiative.archived || !["active", "planned"].includes(initiative.status))
-      return yield* Effect.fail(problem(400, "Select an active or planned initiative."));
-  });
+  return validateProjectInitiativeWith(projectWritesPostgres(db), member, id);
 }
 
 export const assignProject = (
@@ -842,45 +630,10 @@ export const assignProject = (
   reference: string,
   payload: typeof ProjectAssignment.Type,
 ) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockInitiativeWrites(tx, member.organisationId);
-        if (member.agentRank)
-          return yield* Effect.fail(
-            problem(403, "Project initiative changes require a human member."),
-          );
-        const { project, lead, actor } = yield* readProjectForWrite(tx, member, reference);
-        yield* requireScopedAdmin(tx, member);
-        if (actor.role !== "admin" && actor.id !== project.leadId) {
-          return yield* Effect.fail(
-            problem(403, "Project assignment requires the project lead or an organisation admin."),
-          );
-        }
-        if (project.archivedAt)
-          return yield* Effect.fail(problem(409, "Unarchive the project before editing."));
-        if (project.version !== payload.version)
-          return yield* Effect.fail(problem(409, "The project version is stale.", project.version));
-        if (
-          (payload.initiativeId?.toLowerCase() ?? null) !== project.initiativeId &&
-          Object.keys(project.humanApprovalApprovers).length
-        )
-          return yield* Effect.fail(
-            problem(409, "Clear named approvers before moving the project."),
-          );
-        yield* validateProjectInitiative(tx, member, payload.initiativeId);
-        const [saved] = yield* tx
-          .update(projects)
-          .set({
-            initiativeId: payload.initiativeId,
-            updatedAt: sql`now()`,
-            version: payload.version + 1,
-          })
-          .where(and(projectScope(member, project.id), eq(projects.version, payload.version)))
-          .returning();
-        if (!saved) return yield* Effect.fail(problem(409, "The project version is stale."));
-        return projectDto(saved, lead);
-      }),
-    );
+  onBackend({
+    postgres: (db) =>
+      db.transaction((tx) =>
+        assignProjectWith(projectWritesPostgres(tx), member, reference, payload),
+      ),
+    sqlite: (activity) => assignProjectSqlite(activity, member, reference, payload),
   });

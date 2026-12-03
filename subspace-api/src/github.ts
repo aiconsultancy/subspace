@@ -1,48 +1,32 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { and, asc, eq, exists, inArray, notInArray, or, sql } from "drizzle-orm";
 import { Context, Effect, Option, Redacted, Schema } from "effect";
 import { marked, type Token } from "marked";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
-import { Database } from "./db";
+import type { Database } from "./db";
+import { onBackend } from "./db/selected";
 import { type createGitHubClient } from "./github-app";
 import { repositoryProjects } from "./github-projects";
 import { githubStatus } from "./github-poll";
 import { CurrentMember, type Member } from "./identity";
-import { initiativeMode, scopedInitiativePolicy } from "./initiative-policy";
 import { Version } from "./initiative-contract";
-import {
-  addActivity,
-  clearReadyForAgents,
-  datesForState,
-  lockIssues,
-  readIssue,
-  refreshTrackers,
-} from "./issues";
+import { lockIssues } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { byKey, page } from "./paging";
 import { endpointErrors, problem, Unauthorised } from "./problems";
-import { Project, readProject, readProjectForWrite } from "./projects";
+import { Project } from "./projects";
+import { pullRequestLinks } from "./schema";
+import { observePullWith, recordDeploymentWith } from "./stores/github-event-writes/policy";
+import { postgresGithubEventStore } from "./stores/github-event-writes/postgres";
+import { recordDeploymentSqlite, sqlitePullRecorder } from "./stores/github-event-writes/sqlite";
+import type { GithubReadStore } from "./stores/github-read-settings/contract";
+import { githubReadSettingsPostgres } from "./stores/github-read-settings/postgres";
 import {
-  githubDeploymentStatuses,
-  issueAliases,
-  issues,
-  projectRepositories,
-  projects,
-  pullRequestLinks,
-  pullRequests,
-  states,
-} from "./schema";
-import {
-  dateTime,
-  dateTimeOrNull,
-  Line,
-  NullableString,
-  PageQuery,
-  Ref,
-  Timestamp,
-  Uuid,
-  pageOf,
-} from "./validation";
+  listDeploymentStatusesWith,
+  listPullRequestsWith,
+  repoListWith,
+  setRepositoriesWith,
+} from "./stores/github-read-settings/policy";
+import { githubReadSettingsSqlite } from "./stores/github-read-settings/sqlite";
+import { Line, NullableString, PageQuery, Ref, Timestamp, Uuid, pageOf } from "./validation";
 
 export class GithubIntegration extends Context.Service<
   GithubIntegration,
@@ -125,36 +109,7 @@ const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Webhook));
 export { repositoryProjects, repositoryProjectReferences } from "./github-projects";
 
 type Db = (typeof Database)["Service"];
-type Pr = typeof pullRequests.$inferSelect;
 type Link = typeof pullRequestLinks.$inferSelect;
-
-const fullUrl = (repository: string) => `https://github.com/${repository}`;
-
-export const repoList = (member: Member, ref: string) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    const { project } = yield* readProject(db, member, ref);
-    const rows = yield* db
-      .select()
-      .from(projectRepositories)
-      .where(
-        and(
-          eq(projectRepositories.organisationId, member.organisationId),
-          eq(projectRepositories.projectId, project.id),
-        ),
-      )
-      .orderBy(projectRepositories.repository);
-    return {
-      project: project.key,
-      version: project.version,
-      items: rows.map(({ repository }) => ({
-        repository,
-        githubRepositoryId: null,
-        url: fullUrl(repository),
-        archived: null,
-      })),
-    };
-  });
 
 const SingleRepo = Schema.Struct({ repository: Repo, version: Schema.optional(Version) });
 const RepositoryQuery = Schema.Struct({
@@ -162,219 +117,24 @@ const RepositoryQuery = Schema.Struct({
   ...PageQuery,
   includeArchived: Schema.optional(Schema.Boolean),
 });
-type RepositoryChange =
+export type RepositoryChange =
   | typeof SetRepos.Type
   | (typeof SingleRepo.Type & { mode: "add" | "remove" });
 
-function requireRepositoryManager(
-  integration: (typeof GithubIntegration)["Service"],
-  member: Member,
-  project: typeof projects.$inferSelect,
-) {
-  if (integration.organisationId) {
-    return member.organisationId === integration.organisationId && member.role === "admin"
-      ? Effect.void
-      : Effect.fail(
-          problem(
-            403,
-            "Repository configuration requires an administrator of the GitHub integration organisation.",
-          ),
-        );
-  }
-  return member.role === "admin" || member.id === project.leadId
-    ? Effect.void
-    : Effect.fail(
-        problem(
-          403,
-          "Repository configuration requires the project lead or an organisation admin.",
-        ),
-      );
-}
+/** Runs one repository settings operation on the selected database. */
+const readSettings = <A, E, R>(use: (store: GithubReadStore) => Effect.Effect<A, E, R>) =>
+  onBackend({
+    postgres: (db) => use(githubReadSettingsPostgres(db)),
+    sqlite: ({ db }) => use(githubReadSettingsSqlite(db)),
+  });
 
-function requireEditableRepositoryProject(project: typeof projects.$inferSelect, version?: number) {
-  if (project.archivedAt) {
-    return Effect.fail(problem(409, "Unarchive the project before managing repositories."));
-  }
-  if (version !== undefined && project.version !== version) {
-    return Effect.fail(problem(409, "The project version is stale.", project.version));
-  }
-  return Effect.void;
-}
+export const repoList = (member: Member, ref: string) =>
+  readSettings((store) => repoListWith(store, member, ref));
 
 export const setRepos = (member: Member, ref: string, payload: RepositoryChange) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    const integration = yield* GithubIntegration;
-    const { project: target } = yield* readProject(db, member, ref);
-    yield* requireRepositoryManager(integration, member, target);
-    yield* requireEditableRepositoryProject(target, payload.version);
-    const requested =
-      "repositories" in payload
-        ? payload.repositories
-        : payload.mode === "add"
-          ? [payload.repository]
-          : [];
-    const candidates = [...new Set(requested.map((name) => name.toLowerCase()))];
-    const client = integration.client;
-    if (client && candidates.length) {
-      const installed = yield* Effect.tryPromise((signal) =>
-        client.installedRepositories(candidates, signal),
-      ).pipe(Effect.mapError(() => problem(503, "The GitHub App repository list is unavailable.")));
-      if (!installed)
-        return yield* Effect.fail(
-          problem(403, "The GitHub App installation cannot access every requested repository."),
-        );
-    }
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockIssues(tx, member);
-        const { project, actor } = yield* readProjectForWrite(tx, member, target.id);
-        yield* requireRepositoryManager(integration, actor, project);
-        yield* requireEditableRepositoryProject(project, payload.version);
-        const current = yield* repoList(member, project.id).pipe(
-          Effect.provideService(Database, tx),
-        );
-        const existing = current.items.map(({ repository }) => repository);
-        const names =
-          "repositories" in payload
-            ? payload.repositories
-            : payload.mode === "add"
-              ? [...existing, payload.repository]
-              : existing.filter((name) => name !== payload.repository.toLowerCase());
-        const repositories = [...new Set(names.map((name) => name.toLowerCase()))].sort();
-        if (repositories.length > 50)
-          return yield* Effect.fail(problem(400, "A project can map at most 50 repositories."));
-        if (repositories.join() === existing.join()) return current;
-        const [saved] = yield* tx
-          .update(projects)
-          .set({ version: project.version + 1, updatedAt: sql`now()` })
-          .where(
-            and(
-              eq(projects.organisationId, member.organisationId),
-              eq(projects.id, project.id),
-              eq(projects.version, project.version),
-            ),
-          )
-          .returning();
-        if (!saved) return yield* Effect.fail(problem(409, "The project version is stale."));
-        yield* tx
-          .delete(projectRepositories)
-          .where(
-            and(
-              eq(projectRepositories.organisationId, member.organisationId),
-              eq(projectRepositories.projectId, project.id),
-              repositories.length
-                ? notInArray(projectRepositories.repository, repositories)
-                : undefined,
-            ),
-          );
-        if (repositories.length)
-          yield* tx
-            .insert(projectRepositories)
-            .values(
-              repositories.map((repository) => ({
-                organisationId: member.organisationId,
-                projectId: project.id,
-                repository,
-              })),
-            )
-            .onConflictDoNothing();
-        return {
-          project: project.key,
-          version: saved.version,
-          items: repositories.map((repository) => ({
-            repository,
-            githubRepositoryId: null,
-            url: fullUrl(repository),
-            archived: null,
-          })),
-        };
-      }),
-    );
-  });
-
-function prDto(row: Pr, link: Link) {
-  const [owner, name] = row.repository.split("/");
-  const repository = {
-    owner: owner!,
-    name: name!,
-    fullName: row.repository,
-    url: fullUrl(row.repository),
-  };
-  return {
-    id: row.id,
-    repository,
-    number: row.number,
-    url: `${repository.url}/pull/${row.number}`,
-    title: row.title,
-    authorLogin: row.authorLogin,
-    state: row.state,
-    isDraft: row.isDraft,
-    headBranch: row.headBranch,
-    baseBranch: row.baseBranch,
-    referenceKind: link.kind,
-    referenceSources: link.sources,
-    referenceActive: link.active,
-    completion: link.completion,
-    mergedAt: dateTimeOrNull(row.mergedAt),
-    closedAt: dateTimeOrNull(row.closedAt),
-    githubUpdatedAt: dateTime(row.githubUpdatedAt),
-    lastObservedAt: dateTime(row.lastObservedAt),
-  };
-}
-
-export const listPullRequests = (
-  member: Member,
-  reference: string,
-  query: { includeInactive?: boolean; cursor?: string; limit?: number },
-) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    const issue = yield* readIssue(db, member, reference);
-    const org = member.organisationId;
-    const policy = yield* scopedInitiativePolicy(db, member);
-    const rows = yield* db
-      .select({ pr: pullRequests, link: pullRequestLinks })
-      .from(pullRequestLinks)
-      .innerJoin(
-        pullRequests,
-        and(
-          eq(pullRequests.organisationId, org),
-          eq(pullRequests.id, pullRequestLinks.pullRequestId),
-        ),
-      )
-      .where(
-        and(
-          eq(pullRequestLinks.organisationId, org),
-          eq(pullRequestLinks.issueId, issue.id),
-          policy
-            ? exists(
-                db
-                  .select({ id: projectRepositories.projectId })
-                  .from(projectRepositories)
-                  .where(
-                    and(
-                      eq(projectRepositories.organisationId, org),
-                      eq(projectRepositories.projectId, issue.projectId),
-                      eq(projectRepositories.repository, pullRequests.repository),
-                    ),
-                  ),
-              )
-            : undefined,
-          query.includeInactive ? undefined : eq(pullRequestLinks.active, true),
-        ),
-      );
-    const key = ({ pr }: (typeof rows)[number]) =>
-      `${String(Number.MAX_SAFE_INTEGER - pr.githubUpdatedAt.valueOf()).padStart(16, "0")}:${pr.id}`;
-    const result = yield* page(
-      rows.sort(byKey(key)),
-      { org, prIssue: issue.id, includeInactive: Boolean(query.includeInactive) },
-      key,
-      query.limit ?? 20,
-      query.cursor,
-    );
-    return { ...result, items: result.items.map(({ pr, link }) => prDto(pr, link)) };
-  });
+  Effect.flatMap(GithubIntegration, (integration) =>
+    readSettings((store) => setRepositoriesWith(store, integration, member, ref, payload)),
+  );
 
 function visible(tokens: Token[]): string {
   return tokens
@@ -434,249 +194,22 @@ export function extractLinks(pr: Pick<typeof PullObservation.Type, "title" | "bo
   return links;
 }
 
-function completeIssue(db: Db, issue: typeof issues.$inferSelect, pr: Pr) {
-  return Effect.gen(function* () {
-    if (issue.type === "tracker") return "skippedTracker" as const;
-    const [project] = yield* db
-      .select({ archivedAt: projects.archivedAt })
-      .from(projects)
-      .where(
-        and(eq(projects.organisationId, issue.organisationId), eq(projects.id, issue.projectId)),
-      );
-    if (issue.archivedAt || project?.archivedAt) return "skippedArchived" as const;
-    const [state] = yield* db
-      .select({ type: states.type })
-      .from(states)
-      .where(and(eq(states.organisationId, issue.organisationId), eq(states.id, issue.stateId)));
-    if (state && ["completed", "canceled", "duplicate"].includes(state.type))
-      return "skippedTerminal" as const;
-    const [completed] = yield* db
-      .select({ id: states.id })
-      .from(states)
-      .where(
-        and(
-          eq(states.organisationId, issue.organisationId),
-          eq(states.projectId, issue.projectId),
-          eq(states.type, "completed"),
-        ),
-      )
-      .orderBy(asc(states.position), asc(states.id))
-      .limit(1);
-    if (!completed) return "skippedNoState" as const;
-    const cleared = clearReadyForAgents(issue, true);
-    yield* db
-      .update(issues)
-      .set({
-        stateId: completed.id,
-        ...datesForState("completed", issue),
-        ...cleared.set,
-        version: issue.version + 1,
-        updatedAt: sql`now()`,
-        lastActivityAt: sql`now()`,
-      })
-      .where(and(eq(issues.organisationId, issue.organisationId), eq(issues.id, issue.id)));
-    yield* addActivity(
-      db,
-      { organisationId: issue.organisationId, id: null },
-      issue.id,
-      "issue.changed",
-      {
-        fields: ["stateId", ...cleared.fields],
-        pullRequest: { repository: pr.repository, number: pr.number },
-      },
-    );
-    return "completed" as const;
-  });
-}
-
-function mappedProjects(db: Db, repository: string, organisationId: string) {
-  return db
-    .select()
-    .from(projectRepositories)
-    .where(
-      and(
-        eq(projectRepositories.repository, repository),
-        eq(projectRepositories.organisationId, organisationId),
-      ),
-    )
-    .orderBy(projectRepositories.projectId);
-}
-
-function targetsFor(db: Db, org: string, projectIds: string[], identifiers: string[]) {
-  if (!projectIds.length || !identifiers.length) {
-    return Effect.succeed([] as { issue: typeof issues.$inferSelect; alias: string | null }[]);
-  }
-  return db
-    .select({ issue: issues, alias: issueAliases.identifier })
-    .from(issues)
-    .leftJoin(
-      issueAliases,
-      and(
-        eq(issueAliases.organisationId, org),
-        eq(issueAliases.issueId, issues.id),
-        inArray(issueAliases.identifier, identifiers),
-      ),
-    )
-    .where(
-      and(
-        eq(issues.organisationId, org),
-        inArray(issues.projectId, projectIds),
-        or(inArray(issues.identifier, identifiers), inArray(issueAliases.identifier, identifiers)),
-      ),
-    );
-}
-
-function observePull(db: Db, org: string, repo: string, incoming: typeof PullObservation.Type) {
-  return Effect.gen(function* () {
-    const mapped = yield* mappedProjects(db, repo, org);
-    if (!mapped.length) return;
-    const priorRows = yield* db
-      .select()
-      .from(pullRequests)
-      .where(
-        and(
-          eq(pullRequests.organisationId, org),
-          eq(pullRequests.repository, repo),
-          eq(pullRequests.number, incoming.number),
-        ),
-      );
-    const prior = priorRows[0];
-    const githubUpdatedAt = new Date(incoming.updated_at.epochMilliseconds);
-    const mergedAt = incoming.merged_at ? new Date(incoming.merged_at.epochMilliseconds) : null;
-    if (prior && (prior.githubUpdatedAt > githubUpdatedAt || (prior.mergedAt && !mergedAt))) return;
-    const fields = {
-      title: incoming.title,
-      authorLogin: incoming.user?.login ?? null,
-      state: mergedAt ? ("merged" as const) : incoming.state,
-      isDraft: incoming.draft,
-      headBranch: incoming.head.ref,
-      baseBranch: incoming.base.ref,
-      mergedAt,
-      closedAt: incoming.closed_at ? new Date(incoming.closed_at.epochMilliseconds) : null,
-      githubUpdatedAt,
-      lastObservedAt: new Date(),
-    };
-    const [pr] = yield* db
-      .insert(pullRequests)
-      .values({
-        organisationId: org,
-        repository: repo,
-        number: incoming.number,
-        ...fields,
-      })
-      .onConflictDoUpdate({
-        target: [pullRequests.organisationId, pullRequests.repository, pullRequests.number],
-        set: fields,
-      })
-      .returning();
-    if (!pr) return;
-    const previous = yield* db
-      .select()
-      .from(pullRequestLinks)
-      .where(
-        and(eq(pullRequestLinks.organisationId, org), eq(pullRequestLinks.pullRequestId, pr.id)),
-      );
-    const byIssue = new Map(previous.map((link) => [link.issueId, link]));
-    const wanted = extractLinks(incoming);
-    const mappedAt = new Map(mapped.map((row) => [row.projectId, row.createdAt]));
-    const targets = yield* targetsFor(db, org, [...mappedAt.keys()], [...wanted.keys()]);
-    const parents: (string | null)[] = [];
-    const actor = { organisationId: org, id: null };
-    for (const [id, matches] of Map.groupBy(targets, ({ issue }) => issue.id)) {
-      const issue = matches[0]!.issue;
-      const links = [
-        issue.identifier,
-        ...matches.flatMap(({ alias }) => (alias ? [alias] : [])),
-      ].flatMap((identifier) => wanted.get(identifier) ?? []);
-      const kind = links.some((link) => link.kind === "closes")
-        ? ("closes" as const)
-        : ("mentions" as const);
-      const sources = [...new Set(links.flatMap((link) => [...link.sources]))].sort();
-      const old = byIssue.get(id);
-      const eligible = mergedAt && !prior?.mergedAt && mergedAt >= mappedAt.get(issue.projectId)!;
-      const completion =
-        eligible && kind === "closes" && (!old || old.completion === "none")
-          ? yield* completeIssue(db, issue, pr)
-          : (old?.completion ?? "none");
-      if (completion === "completed" && old?.completion !== "completed")
-        parents.push(issue.parentId);
-      const facts = { kind, sources, active: true, completion };
-      yield* db
-        .insert(pullRequestLinks)
-        .values({ organisationId: org, issueId: id, pullRequestId: pr.id, ...facts })
-        .onConflictDoUpdate({
-          target: [
-            pullRequestLinks.organisationId,
-            pullRequestLinks.issueId,
-            pullRequestLinks.pullRequestId,
-          ],
-          set: facts,
-        });
-      if (
-        !old ||
-        !old.active ||
-        old.kind !== kind ||
-        old.sources.join() !== sources.join() ||
-        prior?.state !== pr.state ||
-        prior?.title !== pr.title ||
-        prior?.isDraft !== pr.isDraft
-      ) {
-        yield* addActivity(db, actor, id, old ? "pull-request.updated" : "pull-request.linked", {
-          repository: repo,
-          number: pr.number,
-          state: pr.state,
-          completion,
-        });
-      }
-      byIssue.delete(id);
-    }
-    const scoped = (yield* initiativeMode(db, { organisationId: org })) === "scoped";
-    const mappedIssues =
-      scoped && byIssue.size
-        ? yield* db
-            .select({ id: issues.id })
-            .from(issues)
-            .where(
-              and(
-                eq(issues.organisationId, org),
-                inArray(issues.id, [...byIssue.keys()]),
-                inArray(issues.projectId, [...mappedAt.keys()]),
-              ),
-            )
-        : [];
-    const eligibleToUnlink = new Set(mappedIssues.map(({ id }) => id));
-    for (const old of byIssue.values()) {
-      if (!old.active || (scoped && !eligibleToUnlink.has(old.issueId))) continue;
-      yield* db
-        .update(pullRequestLinks)
-        .set({ active: false })
-        .where(
-          and(
-            eq(pullRequestLinks.organisationId, org),
-            eq(pullRequestLinks.issueId, old.issueId),
-            eq(pullRequestLinks.pullRequestId, pr.id),
-          ),
-        );
-      yield* addActivity(db, actor, old.issueId, "pull-request.unlinked", {
-        repository: repo,
-        number: pr.number,
-      });
-    }
-    yield* refreshTrackers(db, actor, parents);
-  });
-}
-
 export function recordPullRequest(db: Db, event: typeof Webhook.Type, organisationId: string) {
   return db.transaction((tx) =>
     Effect.gen(function* () {
       const repository = event.repository.full_name.toLowerCase();
       yield* lockIssues(tx, { organisationId });
-      yield* observePull(tx, organisationId, repository, event.pull_request);
+      yield* observePullWith(
+        postgresGithubEventStore(tx, organisationId),
+        repository,
+        event.pull_request,
+        () => extractLinks(event.pull_request),
+      );
     }),
   );
 }
 
-const DeploymentState = Schema.Literals([
+export const DeploymentState = Schema.Literals([
   "error",
   "failure",
   "inactive",
@@ -717,65 +250,46 @@ export function recordDeployment(
   event: typeof DeploymentWebhook.Type,
   organisationId: string,
 ) {
-  return Effect.gen(function* () {
-    const repository = event.repository.full_name.toLowerCase();
-    const mapped = yield* mappedProjects(db, repository, organisationId);
-    if (!mapped.length) return;
-    const status = event.deployment_status;
-    yield* db
-      .insert(githubDeploymentStatuses)
-      .values({
-        organisationId,
-        repository,
-        deploymentId: event.deployment.id,
-        statusId: status.id,
-        environment: status.environment ?? event.deployment.environment,
-        sha: event.deployment.sha,
-        state: status.state,
-        occurredAt: new Date(status.created_at.epochMilliseconds),
-      })
-      .onConflictDoNothing();
+  return recordDeploymentWith(
+    postgresGithubEventStore(db, organisationId),
+    event.repository.full_name.toLowerCase(),
+    event,
+  );
+}
+
+export function recordPullRequestEvent(event: typeof Webhook.Type, organisationId: string) {
+  return onBackend({
+    postgres: (db) => recordPullRequest(db, event, organisationId),
+    sqlite: (activity) =>
+      sqlitePullRecorder(activity)(organisationId, {
+        repository: event.repository.full_name,
+        pull: event.pull_request,
+      }),
   });
 }
+
+export function recordDeploymentEvent(
+  event: typeof DeploymentWebhook.Type,
+  organisationId: string,
+) {
+  return onBackend({
+    postgres: (db) => recordDeployment(db, event, organisationId),
+    sqlite: ({ db }) => recordDeploymentSqlite(db, event, organisationId),
+  });
+}
+
+export const listPullRequests = (
+  member: Member,
+  reference: string,
+  query: { includeInactive?: boolean; cursor?: string; limit?: number },
+) => readSettings((store) => listPullRequestsWith(store, member, reference, query));
 
 function listDeploymentStatuses(
   member: Member,
   reference: string,
   query: { cursor?: string; limit?: number },
 ) {
-  return Effect.gen(function* () {
-    const db = yield* Database;
-    const { project } = yield* readProject(db, member, reference);
-    const rows = yield* db
-      .select({ status: githubDeploymentStatuses })
-      .from(githubDeploymentStatuses)
-      .innerJoin(
-        projectRepositories,
-        and(
-          eq(projectRepositories.organisationId, member.organisationId),
-          eq(projectRepositories.projectId, project.id),
-          eq(projectRepositories.repository, githubDeploymentStatuses.repository),
-        ),
-      )
-      .where(eq(githubDeploymentStatuses.organisationId, member.organisationId));
-    const key = ({ status }: (typeof rows)[number]) =>
-      `${String(Number.MAX_SAFE_INTEGER - status.occurredAt.valueOf()).padStart(16, "0")}:${status.repository}:${status.deploymentId}:${status.statusId}`;
-    const result = yield* page(
-      rows.sort(byKey(key)),
-      { org: member.organisationId, deployments: project.id },
-      key,
-      query.limit,
-      query.cursor,
-    );
-    return {
-      ...result,
-      items: result.items.map(({ status }) => ({
-        ...status,
-        state: status.state as typeof DeploymentState.Type,
-        occurredAt: dateTime(status.occurredAt),
-      })),
-    };
-  });
+  return readSettings((store) => listDeploymentStatusesWith(store, member, reference, query));
 }
 
 const pullQuery = { ...PageQuery, includeInactive: Schema.optional(Schema.Boolean) };
@@ -933,7 +447,7 @@ export const githubEventHandlers = (
             return yield* Effect.fail(
               problem(403, "Webhook installation does not match this integration."),
             );
-          yield* recordPullRequest(yield* Database, event.value, organisationId);
+          yield* recordPullRequestEvent(event.value, organisationId);
         }
         if (type === "deployment_status") {
           const event = decodeDeploymentBody(body);
@@ -943,7 +457,7 @@ export const githubEventHandlers = (
             return yield* Effect.fail(
               problem(403, "Webhook installation does not match this integration."),
             );
-          yield* recordDeployment(yield* Database, event.value, organisationId);
+          yield* recordDeploymentEvent(event.value, organisationId);
         }
       }),
     ),

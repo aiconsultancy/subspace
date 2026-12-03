@@ -1,0 +1,180 @@
+import { Effect } from "effect";
+import {
+  certificateProblemDetail,
+  type CredentialScope,
+  type ParsedCertificate,
+  parseCertificate,
+} from "../../agent-keys";
+import { isAdministrator, type Member } from "../../identity";
+import { problem, validationProblem } from "../../problems";
+import { dateTime, dateTimeOrNull } from "../../validation";
+import type { CredentialEdits, CredentialRow, CredentialStore } from "./contract";
+
+export interface AddCredential {
+  readonly certificate: string;
+  readonly scopes: readonly CredentialScope[];
+  readonly label?: string | null;
+}
+
+export interface CertificateRegistration {
+  readonly organisationId: string;
+  readonly userId: string;
+  readonly certificate: ParsedCertificate;
+  readonly scopes: readonly CredentialScope[];
+  readonly label?: string | null;
+  readonly createdById?: string | null;
+  readonly enrolmentTokenId?: string | null;
+  readonly pairingInviteId?: string | null;
+}
+
+/** A certificate read strictly, or a 400 naming the field. */
+export const readCertificate = (pem: string, field = "certificate") =>
+  Effect.flatMap(
+    Effect.promise(() => parseCertificate(pem)),
+    (check) =>
+      check.ok
+        ? Effect.succeed(check.certificate)
+        : Effect.fail(validationProblem(field, certificateProblemDetail[check.reason])),
+  );
+
+export const credentialDto = (row: CredentialRow) => ({
+  id: row.id,
+  agentId: row.userId,
+  fingerprint: row.fingerprint,
+  algorithm: row.algorithm,
+  scopes: row.scopes,
+  label: row.label,
+  certificate: row.certificate,
+  createdAt: dateTime(row.createdAt),
+  createdByUserId: row.createdById,
+  enrolmentTokenId: row.enrolmentTokenId,
+  lastUsedAt: dateTimeOrNull(row.lastUsedAt),
+  revokedAt: dateTimeOrNull(row.revokedAt),
+  revokedByUserId: row.revokedById,
+});
+
+const activeConflict = () => problem(409, "This certificate is already registered.");
+
+/**
+ * Registers a certificate as a credential of an agent, or of a person's device, in the caller's
+ * transaction, which holds the organisation's lock and has checked that the member belongs to it.
+ * A certificate that is active anywhere, or was revoked in this organisation, is refused (409): a
+ * fingerprint names one active credential, because a token names no organisation, and a revoked
+ * key stays revoked.
+ */
+export function registerCertificate(edits: CredentialEdits, values: CertificateRegistration) {
+  return Effect.gen(function* () {
+    const { certificate } = values;
+    if (yield* edits.activeCredential(certificate.fingerprint))
+      return yield* Effect.fail(activeConflict());
+    if (yield* edits.revokedInOrganisation(values.organisationId, certificate.fingerprint))
+      return yield* Effect.fail(
+        problem(409, "This certificate was revoked. Generate a new key and certificate."),
+      );
+    const row = yield* edits.insert({
+      organisationId: values.organisationId,
+      userId: values.userId,
+      fingerprint: certificate.fingerprint,
+      algorithm: certificate.algorithm,
+      certificate: certificate.pem,
+      publicKey: certificate.publicKey,
+      scopes: [...new Set(values.scopes)].sort(),
+      label: values.label ?? null,
+      createdById: values.createdById ?? null,
+      enrolmentTokenId: values.enrolmentTokenId ?? null,
+      pairingInviteId: values.pairingInviteId ?? null,
+    });
+    if (!row) return yield* Effect.fail(activeConflict());
+    return row;
+  });
+}
+
+const adminOnly = (member: Member) =>
+  !isAdministrator(member)
+    ? Effect.fail(problem(403, "Agent credentials are managed by an organisation administrator."))
+    : Effect.void;
+
+const agentNotFound = () =>
+  problem(404, "Agent was not found. Use the userId returned by the agents list.");
+
+const credentialNotFound = () =>
+  problem(404, "Credential was not found. Use an ID from the agent's credentials.");
+
+export function listCredentialsWith(store: CredentialStore, member: Member, agentId: string) {
+  return Effect.gen(function* () {
+    yield* adminOnly(member);
+    const organisationId = member.organisationId;
+    if (!(yield* store.reads.agentExists(organisationId, agentId)))
+      return yield* Effect.fail(agentNotFound());
+    const rows = yield* store.reads.listCredentials(organisationId, agentId);
+    return { items: rows.map(credentialDto) };
+  });
+}
+
+export function addCredentialWith(
+  store: CredentialStore,
+  member: Member,
+  agentId: string,
+  payload: AddCredential,
+) {
+  return Effect.gen(function* () {
+    yield* adminOnly(member);
+    const certificate = yield* readCertificate(payload.certificate);
+    return yield* store.transaction(
+      (tx) =>
+        Effect.gen(function* () {
+          if (!(yield* tx.agentExists(member.organisationId, agentId)))
+            return yield* Effect.fail(agentNotFound());
+          const row = yield* registerCertificate(tx, {
+            organisationId: member.organisationId,
+            userId: agentId,
+            certificate,
+            scopes: payload.scopes,
+            label: payload.label,
+            createdById: member.id,
+          });
+          yield* tx.audit(member, {
+            action: "agentCredentialAdded",
+            entityType: "AgentCredential",
+            entityId: row.id,
+            summary: "Added a key credential to an agent.",
+            changes: { agentId, fingerprint: row.fingerprint, scopes: row.scopes },
+          });
+          return credentialDto(row);
+        }),
+      member.organisationId,
+    );
+  });
+}
+
+export function revokeCredentialWith(
+  store: CredentialStore,
+  member: Member,
+  agentId: string,
+  credentialId: string,
+) {
+  return Effect.gen(function* () {
+    yield* adminOnly(member);
+    return yield* store.transaction(
+      (tx) =>
+        Effect.gen(function* () {
+          // A person's device credentials are not an agent's, whatever the path names.
+          if (!(yield* tx.agentExists(member.organisationId, agentId)))
+            return yield* Effect.fail(agentNotFound());
+          const old = yield* tx.lockCredential(member.organisationId, agentId, credentialId);
+          if (!old) return yield* Effect.fail(credentialNotFound());
+          if (old.revokedAt) return credentialDto(old);
+          const row = yield* tx.revoke(old.id, member.id);
+          yield* tx.audit(member, {
+            action: "agentCredentialRevoked",
+            entityType: "AgentCredential",
+            entityId: row.id,
+            summary: "Revoked an agent's key credential.",
+            changes: { agentId, fingerprint: row.fingerprint },
+          });
+          return credentialDto(row);
+        }),
+      member.organisationId,
+    );
+  });
+}

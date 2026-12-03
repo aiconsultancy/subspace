@@ -1,8 +1,9 @@
 import { parseArgs } from "node:util";
-import { Effect, Schema } from "effect";
+import { Schema } from "effect";
 import { type PrincipalIdentity } from "../src/auth";
 import { reservedUsernames } from "../src/config";
-import { databaseLayer, databaseUrl } from "../src/db";
+import { runCommand } from "../src/db/command";
+import { databaseSelection } from "../src/db/settings";
 import { isLinkProvider } from "../src/identity";
 import { provisionMember } from "../src/registration";
 import { Email, Name, Uuid } from "../src/validation";
@@ -79,10 +80,9 @@ const profile = {
 const reserved = reservedUsernames(process.env);
 
 try {
-  await Effect.runPromise(
-    provisionMember(identity, profile, role, !values.deactivate, reserved).pipe(
-      Effect.provide(databaseLayer(databaseUrl())),
-    ),
+  await runCommand(
+    provisionMember(identity, profile, role, !values.deactivate, reserved),
+    databaseSelection(process.env),
   );
   console.log(values.deactivate ? "Membership deactivated." : "Membership saved.");
 } catch {

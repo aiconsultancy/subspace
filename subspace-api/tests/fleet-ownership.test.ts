@@ -7,6 +7,7 @@ import { HttpRouter } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import pg from "pg";
 import { Database } from "../src/db";
+import { SelectedDatabase } from "../src/db/selected";
 import {
   dispatchesIssue,
   foreignFleetDetail,
@@ -366,7 +367,9 @@ describe("the refusal on the issue routes", () => {
   const app = HttpApiBuilder.layer(api).pipe(
     Layer.provide(HttpApiBuilder.group(api, "issues", issuesHandlers)),
     Layer.provide(Layer.mergeAll(auth, validationErrors)),
-    HttpRouter.provideRequest(Layer.succeed(Database, refusing as Db)),
+    HttpRouter.provideRequest(
+      Layer.succeed(SelectedDatabase, { backend: "postgres", db: refusing as Db }),
+    ),
     Layer.provide(BunHttpServer.layerHttpServices),
   );
   const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true });
@@ -378,7 +381,7 @@ describe("the refusal on the issue routes", () => {
       expect(
         await Effect.runPromise(
           Effect.flip(assignFleet(rearAdmiral, child, fleetId)).pipe(
-            Effect.provideService(Database, refusing as Db),
+            Effect.provideService(SelectedDatabase, { backend: "postgres", db: refusing as Db }),
           ),
         ),
       ).toEqual(problem(403, "Fleet assignment requires organisation admin access."));
