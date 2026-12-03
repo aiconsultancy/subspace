@@ -82,6 +82,22 @@ describe("certificates", () => {
 });
 
 describe("AGENT_TOKEN_AUDIENCE", () => {
+  test("the document policy defaults on with signed agent auth and validates its override", () => {
+    const base = {
+      DATABASE_URL: "postgresql://subspace@127.0.0.1/subspace",
+      WORKOS_CLIENT_ID: "client_example",
+    };
+    expect(config(base).rearAdmiralDocumentWrites).toBe(false);
+    const signed = { ...base, AGENT_TOKEN_AUDIENCE: audience };
+    expect(config(signed).rearAdmiralDocumentWrites).toBe(true);
+    expect(
+      config({ ...signed, REAR_ADMIRAL_DOCUMENT_WRITES: "false" }).rearAdmiralDocumentWrites,
+    ).toBe(false);
+    expect(() => config({ ...signed, REAR_ADMIRAL_DOCUMENT_WRITES: "anything" })).toThrow(
+      "REAR_ADMIRAL_DOCUMENT_WRITES must be true or false",
+    );
+  });
+
   test("it is the API's public origin, or unset", () => {
     expect(agentTokenAudience({})).toBeNull();
     expect(agentTokenAudience({ AGENT_TOKEN_AUDIENCE: " " })).toBeNull();
@@ -236,6 +252,101 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
   };
   const mcp = (token: string, method: string, params?: unknown) =>
     api.call("/mcp", token, "POST", { jsonrpc: "2.0", id: 1, method, params });
+
+  test("signed deployments default to rear-admiral document changes", async () => {
+    const { key: admiralKey } = await keyedAgent("p256");
+    const registeredFleet = await api.call("/api/v1/fleets/keys", admin);
+    expect(registeredFleet.status).toBe(200);
+    const { id: fleetId } = (await registeredFleet.json()) as { id: string };
+    const ship = await api.call(`/api/v1/fleets/${fleetId}/ships`, admin, "POST", {
+      name: "Signed test ship",
+      channel: "#signed-test",
+    });
+    expect(ship.status).toBe(201);
+    const captain = await api.call("/api/v1/agents", admin, "POST", {
+      name: "Document-delegate",
+      rank: "captain",
+      fleet: "keys",
+      ship: "Signed test ship",
+      defaultModel: "example-model",
+      serviceTokenClientId: crypto.randomUUID(),
+    });
+    expect(captain.status).toBe(201);
+    const { userId } = (await captain.json()) as { userId: string };
+    const captainKey = agentKey("ed25519");
+    await addKey(userId, captainKey);
+    const project = await api.call("/api/v1/projects", admin, "POST", {
+      name: "Signed documents",
+      key: "SDOC",
+    });
+    expect(project.status).toBe(201);
+    const { id: projectId } = (await project.json()) as { id: string };
+    const issue = await api.call("/api/v1/issues", admin, "POST", {
+      projectId,
+      title: "Keep one document revision trail",
+      summary: "Verify the signed fleet document boundary.",
+    });
+    expect(issue.status).toBe(201);
+    const { id: issueId } = (await issue.json()) as { id: string };
+    const created = await api.call(
+      `/api/v1/issues/${issueId}/documents`,
+      await agentToken(captainKey, audience),
+      "POST",
+      { type: "general", title: "Runbook", content: "First revision" },
+    );
+    expect(created.status).toBe(201);
+    const { reference } = (await created.json()) as { reference: string };
+    const documentPath = `/api/v1/documents/${reference}`;
+    const denied = await api.call(documentPath, await agentToken(captainKey, audience), "PUT", {
+      baseRevision: 1,
+      content: "Captain revision",
+    });
+    expect(denied.status).toBe(403);
+    const deniedMcp = await mcp(await agentToken(captainKey, audience), "tools/call", {
+      name: "subspace_update_document",
+      arguments: { document: reference, baseRevision: 1, content: "Captain revision" },
+    });
+    expect((await deniedMcp.json()).result.isError).toBe(true);
+    for (const action of ["archive", "unarchive"]) {
+      const refused = await api.call(
+        `${documentPath}/${action}`,
+        await agentToken(captainKey, audience),
+        "POST",
+      );
+      expect(refused.status).toBe(403);
+    }
+    const edited = await mcp(await agentToken(admiralKey, audience), "tools/call", {
+      name: "subspace_update_document",
+      arguments: { document: reference, baseRevision: 1, content: "Rear admiral revision" },
+    });
+    expect(edited.status).toBe(200);
+    const reply = (await edited.json()) as { result: { isError?: boolean } };
+    expect(reply.result.isError).not.toBe(true);
+    for (const action of ["subspace_archive_document", "subspace_unarchive_document"]) {
+      const changed = await mcp(await agentToken(admiralKey, audience), "tools/call", {
+        name: action,
+        arguments: { document: reference },
+      });
+      expect(changed.status).toBe(200);
+      expect((await changed.json()).result.isError).not.toBe(true);
+    }
+    const compatibility = await startApi(
+      database.url,
+      { ...tenant.env, AGENT_TOKEN_AUDIENCE: audience, REAR_ADMIRAL_DOCUMENT_WRITES: "false" },
+      tenant.fetchRemote,
+    );
+    try {
+      const override = await compatibility.call(
+        documentPath,
+        await agentToken(captainKey, audience),
+        "PUT",
+        { baseRevision: 2, content: "Compatible captain revision" },
+      );
+      expect(override.status).toBe(200);
+    } finally {
+      await compatibility.close();
+    }
+  });
 
   test("an officer reads a shared chat file with its own API identity", async () => {
     const { key } = await keyedAgent();

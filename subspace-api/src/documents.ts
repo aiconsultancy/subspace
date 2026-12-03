@@ -388,6 +388,19 @@ export function changeDocument(
   reference: string,
   change: typeof EditDocument.Type | boolean,
 ) {
+  if (
+    member.rearAdmiralDocumentWrites &&
+    member.agentRank &&
+    (member.agentRank !== "rearAdmiral" || !member.keyCredential)
+  ) {
+    return Effect.fail(
+      problem(
+        403,
+        "Ask your rear admiral to make this change through their signed Subspace connection.",
+      ),
+    );
+  }
+
   return Effect.flatMap(Database, (db) =>
     db.transaction((tx) =>
       Effect.gen(function* () {

@@ -490,19 +490,19 @@ export const mcpTools = {
     listProjectDocumentTypes,
   ),
   subspace_update_document: tool(
-    "Save a new revision of a document.",
+    "Save a new revision using the current baseRevision. With rear-admiral document writes enabled, captains ask their rear admiral and include the document reference, proposed change and original request reference. Rear admirals use their signed connection.",
     false,
     Schema.Struct({ ...document, ...EditDocument.fields }),
     (member, { document, ...input }) => changeDocument(member, document, input),
   ),
   subspace_archive_document: tool(
-    "Archive a document.",
+    "Archive a document. When signed officer document writes are enabled, captains ask the rear admiral. A person archives a document that requires human approval.",
     false,
     Schema.Struct(document),
     (member, { document }) => changeDocument(member, document, true),
   ),
   subspace_unarchive_document: tool(
-    "Restore a document.",
+    "Restore a document. When signed officer document writes are enabled, captains ask the rear admiral to use their signed connection.",
     false,
     Schema.Struct(document),
     (member, { document }) => changeDocument(member, document, false),

@@ -357,6 +357,12 @@ there. Also acknowledge receipt when the outcome needs no follow-up work.
   `subspace_get_document`, `subspace_create_document`, `subspace_update_document`
   (with `baseRevision`), `subspace_archive_document`,
   `subspace_unarchive_document` and `subspace_list_document_revisions`.
+  If a document change returns 403 asking for your rear admiral, ask them
+  in Fleet command. Include the original request reference, document reference
+  and proposed change. The rear admiral checks the original instruction and
+  its scope, reads the current revision and uses their signed Subspace
+  connection. Include the original request reference in the revision note.
+  Ask a person to archive a document that requires human approval.
 - **Reviews**: `subspace_get_review_requirements`, `subspace_record_review`,
   `subspace_list_reviews` and `subspace_get_review_status`.
 - **Chat files**: use `subspace_read_chat_upload` when advertised with the
