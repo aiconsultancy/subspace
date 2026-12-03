@@ -1,9 +1,9 @@
 /* oxlint-disable no-control-regex -- File validation rejects disallowed control bytes. */
 const zip = "application/zip";
-const word = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-const excel = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+export const word = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+export const excel = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const slides = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-const pdf = "application/pdf";
+export const pdf = "application/pdf";
 
 export const imageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 export const fileTypes = ["text/plain", "text/markdown", pdf, word, excel, slides] as const;
@@ -72,7 +72,7 @@ function matches(buffer: Buffer, offset: number, text: string) {
   return buffer.subarray(offset, offset + text.length).equals(Buffer.from(text, "latin1"));
 }
 
-function zipNames(bytes: Buffer) {
+export function zipEntries(bytes: Buffer) {
   // Inspect the central directory without extracting controlled data, which
   // also avoids writing archive filenames into the filesystem.
   const stop = Math.max(0, bytes.length - 65_557);
@@ -85,13 +85,17 @@ function zipNames(bytes: Buffer) {
   let at = bytes.readUInt32LE(end + 16);
   if (at + bytes.readUInt32LE(end + 12) !== end) return null;
   let expanded = 0;
-  const names = new Set<string>();
+  const entries = new Map<
+    string,
+    { method: number; offset: number; compressed: number; size: number; crc: number }
+  >();
   for (let i = 0; i < count; i++) {
     if (at + 46 > end || !matches(bytes, at, "PK\x01\x02")) return null;
     const method = bytes.readUInt16LE(at + 10);
     const flags = bytes.readUInt16LE(at + 8);
     const compressed = bytes.readUInt32LE(at + 20);
-    expanded += bytes.readUInt32LE(at + 24);
+    const size = bytes.readUInt32LE(at + 24);
+    expanded += size;
     const nameLength = bytes.readUInt16LE(at + 28);
     const next = at + 46 + nameLength + bytes.readUInt16LE(at + 30) + bytes.readUInt16LE(at + 32);
     const local = bytes.readUInt32LE(at + 42);
@@ -105,16 +109,14 @@ function zipNames(bytes: Buffer) {
     )
       return null;
     const name = bytes.subarray(at + 46, at + 46 + nameLength).toString("utf8");
-    if (!name || /^[/\\]|[\u0000\\:]|(^|\/)\.\.(\/|$)/u.test(name) || names.has(name)) return null;
-    if (
-      local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28) + compressed >
-      at
-    )
+    if (!name || /^[/\\]|[\u0000\\:]|(^|\/)\.\.(\/|$)/u.test(name) || entries.has(name))
       return null;
-    names.add(name);
+    const offset = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28);
+    if (offset + compressed > at) return null;
+    entries.set(name, { method, offset, compressed, size, crc: bytes.readUInt32LE(at + 16) });
     at = next;
   }
-  return at === end ? names : null;
+  return at === end ? entries : null;
 }
 
 export function validContent(name: string, type: string, bytes: Buffer, chat = false) {
@@ -168,7 +170,7 @@ export function validContent(name: string, type: string, bytes: Buffer, chat = f
         /%%EOF\s*$/u.test(bytes.subarray(-1024).toString("ascii"))
       );
     case zip:
-      return zipNames(bytes) !== null;
+      return zipEntries(bytes) !== null;
     case word:
     case excel:
     case slides: {
@@ -178,12 +180,12 @@ export function validContent(name: string, type: string, bytes: Buffer, chat = f
           : type === excel
             ? "xl/workbook.xml"
             : "ppt/presentation.xml";
-      const names = zipNames(bytes);
+      const entries = zipEntries(bytes);
       return Boolean(
-        names?.has("[Content_Types].xml") &&
-        names.has("_rels/.rels") &&
-        names.has(root) &&
-        ![...names].some((entry) => /vbaProject\.bin$|(^|\/)embeddings\//iu.test(entry)),
+        entries?.has("[Content_Types].xml") &&
+        entries.has("_rels/.rels") &&
+        entries.has(root) &&
+        ![...entries.keys()].some((entry) => /vbaProject\.bin$|(^|\/)embeddings\//iu.test(entry)),
       );
     }
     default:

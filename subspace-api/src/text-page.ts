@@ -61,7 +61,14 @@ export function readTextPage(member: Member, input: typeof TextPageInput.Type) {
       return yield* Effect.fail(problem(400, "Only documents take a revision."));
     if (kind === "attachment" && !isUuid(reference))
       return yield* Effect.fail(problem(400, "Use an attachment media UUID."));
-    const { bytes, size } = yield* mediaTextRange(member, reference, kind, offset, pageBytes + 1);
-    return yield* textPage(bytes, size, offset, null);
+    const { bytes, size, truncated } = yield* mediaTextRange(
+      member,
+      reference,
+      kind,
+      offset,
+      pageBytes + 1,
+    );
+    const page = yield* textPage(bytes, size, offset, null);
+    return truncated === undefined ? page : { ...page, truncated };
   });
 }

@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
+import { documentText } from "../src/document-text";
+import { pdf, word } from "../src/file-validation";
+import { extractOffice, maximumTextCharacters } from "../src/office-text";
 import { textPage } from "../src/text-page";
+import { documentFixtures, officeFixture, wordFixture } from "./document-fixtures";
 
 test("byte offsets preserve BOMs, CRLF, trailing whitespace and every Unicode boundary", () => {
   for (const character of ["é", "€", "🪐"]) {
@@ -28,4 +32,31 @@ test("byte offsets preserve BOMs, CRLF, trailing whitespace and every Unicode bo
       revision: 7,
     });
   }
+});
+
+for (const { contentType, name, bytes, expected } of documentFixtures) {
+  test.skipIf(contentType === pdf && !Bun.which("pdftotext"))(
+    `read ${name} into a bounded text projection`,
+    async () => {
+      const result = await documentText(name, contentType, bytes);
+      const text = new TextDecoder().decode(result.bytes);
+      expect(text).toContain(expected);
+      expect(result.truncated).toBeFalse();
+    },
+  );
+}
+
+test("Word extraction stops on a Unicode boundary", () => {
+  const prefix = "a".repeat(maximumTextCharacters - 1);
+  expect(extractOffice(word, wordFixture(prefix + "🌕 remainder"))).toEqual({
+    text: prefix,
+    truncated: true,
+  });
+});
+
+test("Office extraction refuses document type declarations", () => {
+  const bytes = officeFixture({
+    "word/document.xml": '<!DOCTYPE document SYSTEM "file:///example.xml"><document/>',
+  });
+  expect(() => extractOffice(word, bytes)).toThrow("cannot contain a document type");
 });

@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
+import { documentFixtures } from "./document-fixtures";
 
 const origin = process.env.TEST_API_URL?.replace(/\/$/u, "");
 const webhookSecret = process.env.TEST_GITHUB_WEBHOOK_SECRET;
@@ -1910,6 +1911,56 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
       } while (offset !== null);
       expect(joined).toBe(content);
       expect((await tool(name, { kind, reference, offset: 1536, revision })).isError).toBe(true);
+    }
+  });
+
+  test("officers read common document formats and attach the original bytes", async () => {
+    const issue = await createIssue("Office attachment fixture");
+    for (const { contentType, name, bytes, expected } of documentFixtures) {
+      const { reference } = await call<{ reference: string }>(
+        201,
+        "/chat/uploads",
+        "admin",
+        "POST",
+        {
+          uploadId: crypto.randomUUID(),
+          contentType,
+          fileName: name,
+          base64: bytes.toString("base64"),
+        },
+      );
+      const attach = () =>
+        tool<{ mediaId: string }>("subspace_attach_chat_upload", { issue: issue.id, reference });
+      const attached = await attach();
+      expect(attached.isError).toBe(false);
+      const { mediaId } = attached.structuredContent;
+      expect((await attach()).structuredContent.mediaId).toBe(mediaId);
+      const original = await http(`/issues/attachments/${mediaId}`, "captain");
+      expect(original.status).toBe(200);
+      expect(Buffer.from(await original.arrayBuffer())).toEqual(bytes);
+      for (const role of ["rearAdmiral", "captain", "crew"] as const) {
+        const page = await tool<{ text: string; truncated: boolean }>(
+          "subspace_read_text_page",
+          { kind: "attachment", reference: mediaId },
+          role,
+        );
+        expect(page.isError).toBe(false);
+        expect(page.structuredContent.text).toContain(expected);
+        expect(page.structuredContent.truncated).toBeFalse();
+      }
+      const chat = await tool<{ text: string }>("subspace_read_text_page", {
+        kind: "chatUpload",
+        reference,
+      });
+      expect(chat.structuredContent.text).toContain(expected);
+      expect(
+        (await tool("subspace_read_text_page", { kind: "attachment", reference: mediaId }, "other"))
+          .isError,
+      ).toBeTrue();
+      expect(
+        (await tool("subspace_attach_chat_upload", { issue: issue.id, reference }, "other"))
+          .isError,
+      ).toBeTrue();
     }
   });
 
