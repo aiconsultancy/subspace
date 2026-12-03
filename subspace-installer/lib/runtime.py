@@ -3683,7 +3683,10 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
                 database = None
             engines = [read_json(ETC / f"engine-{person['id']}.json") for person in cfg["members"]
                        if not recovering or active(officer_unit(cfg, person))]
-            return fleet_checkout.local_work_idle(database, engines)
+            return fleet_checkout.local_work_idle(
+                database, engines,
+                lambda: fleet_checkout.active_irc_keys(APP / "bin/bun", stargate, ETC / "gateway.json", GATEWAY),
+            )
         except (OSError, sqlite3.Error, HTTPException, ValueError, KeyError, TypeError):
             return False
 

@@ -63,13 +63,27 @@ class FleetCheckoutTests(unittest.TestCase):
             path = Path(directory) / "stargate.sqlite"
             db = sqlite3.connect(path)
             try:
-                db.execute("create table jobs (status text)")
-                db.execute("insert into jobs values ('queued'), ('responding')")
+                db.execute("create table jobs (status text, botKey text, response text)")
+                active = json.dumps(["irc", "captain", "irc.example.com", 6697, None, "captain", "current"])
+                retired = json.dumps(["irc", "captain", "irc.example.com", 6697, None, "captain", "old"])
+                cases = [
+                    ("queued", active, None, True),
+                    ("responding", retired, "saved reply", True),
+                    ("responding", active, "saved reply", False),
+                    ("responding", retired, None, False),
+                    ("responding", "other-transport", "saved reply", False),
+                    ("running", retired, None, False),
+                ]
+                for status, key, response, idle in cases:
+                    with self.subTest(status=status, key=key, response=response):
+                        db.execute("delete from jobs")
+                        db.execute("insert into jobs values (?, ?, ?)", (status, key, response))
+                        db.commit()
+                        self.assertEqual(fleet_checkout.local_work_idle(path, [], lambda: {active}), idle)
+                        self.assertEqual(db.execute("select * from jobs").fetchall(), [(status, key, response)])
+                db.execute("update jobs set status = 'responding', response = 'saved reply'")
                 db.commit()
                 self.assertFalse(fleet_checkout.local_work_idle(path, []))
-                db.execute("delete from jobs where status = 'responding'")
-                db.commit()
-                self.assertTrue(fleet_checkout.local_work_idle(path, []))
             finally:
                 db.close()
 
