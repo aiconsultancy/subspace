@@ -61,6 +61,7 @@ pub(super) fn control(
         !selected.is_empty(),
     )
     .accessibility_label(format!("Parent: {label}"))
+    .loading(editor.saving_inline())
     .disabled(locked)
     .on_click(cx.listener(|board, _, window, cx| open(board, window, cx)));
     board
@@ -97,7 +98,10 @@ pub(in crate::editing) fn open(board: &mut Issues, window: &mut Window, cx: &mut
                     search(board, menu, None, cx)
                 }
                 MenuEvent::Pick(value) => pick(board, value.as_str(), window, cx),
-                MenuEvent::Close => close(board, cx),
+                MenuEvent::Close => {
+                    close(board, cx);
+                    board.dismiss_issue_picker(window, cx);
+                }
             }
         },
     )
@@ -134,9 +138,14 @@ fn pick(board: &mut Issues, value: &str, window: &mut Window, cx: &mut Context<I
         editor.parent.update(cx, |input, cx| {
             input.set_value(value.to_owned(), window, cx)
         });
-        board.menu_anchors.dismiss(window, cx);
+        let autosave = matches!(editor.inline, Some(crate::editing::EditTarget::Parent));
         close(board, cx);
         board.editor_changed(cx);
+        if autosave {
+            board.finish_inline_pick(window, cx);
+        } else {
+            board.menu_anchors.dismiss(window, cx);
+        }
     }
 }
 

@@ -217,7 +217,6 @@ fn owner_picker_offers_humans_and_saves_only_the_versioned_owner(cx: &mut TestAp
         w.press("enter", cx);
     });
     render(cx);
-    cx.update(|w, cx| w.click("issue-inline-save", cx));
     settle_board(&board, cx, |b| {
         b.editor.is_none()
             && b.issue_view

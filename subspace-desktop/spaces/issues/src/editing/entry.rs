@@ -13,6 +13,11 @@ pub(crate) enum EditTarget {
 }
 
 impl EditTarget {
+    pub(super) fn saves_on_pick(self) -> bool {
+        matches!(self, Self::Property(_))
+            || matches!(self, Self::Parent) && super::view::searches_trackers()
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Property(field) => field.facts().1,
@@ -62,7 +67,13 @@ impl Issues {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_edit_issue() || self.editor.is_some() {
+        if !self.can_edit_issue() {
+            return;
+        }
+        if self.clean_inline_picker(cx) {
+            self.close_issue_editor(window, cx);
+        }
+        if self.editor.is_some() {
             return;
         }
         if matches!(target, EditTarget::ProjectMove) {
@@ -75,6 +86,55 @@ impl Issues {
         };
         editor.inline = (!matches!(target, EditTarget::Description)).then_some(target);
         target.focus(self, window, cx);
+    }
+
+    pub(super) fn move_from_issue_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let Some(issue) = editor.basis.as_ref().map(|issue| issue.fields.id.clone()) else {
+            return;
+        };
+        let scope = editor.scope.clone();
+        let board = cx.weak_entity();
+        let resume = Box::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
+            // The leave continuation is called from inside an Issues update.
+            window.defer(cx, move |window, cx| {
+                let _ = board.update(cx, |board, cx| {
+                    board.resume_project_move(&issue, &scope, window, cx);
+                });
+            });
+        });
+        if self.prepare_to_leave_issue(resume, window, cx) {
+            self.close_issue_editor(window, cx);
+            self.open_project_move(window, cx);
+        }
+    }
+
+    pub(crate) fn clean_inline_picker(&self, cx: &gpui_kit::App) -> bool {
+        self.editor.as_ref().is_some_and(|editor| {
+            editor.inline.is_some_and(EditTarget::saves_on_pick)
+                && !editor.frozen()
+                && !editor.dirty(cx)
+        })
+    }
+
+    pub(super) fn dismiss_issue_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        if self.clean_inline_picker(cx) {
+            self.close_issue_editor(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_inline_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.menu_anchors.dismiss(window, cx);
+        if self.clean_inline_picker(cx) {
+            self.close_issue_editor(window, cx);
+        } else {
+            self.save_issue_editor(window, cx);
+        }
     }
 }
 

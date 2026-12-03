@@ -15,7 +15,7 @@ use crate::Issues;
 
 pub(super) fn notice(editor: &IssueEditor, tokens: &Tokens, cx: &mut Context<Issues>) -> Div {
     if let Phase::ConfirmingChildren(confirmation) = editor.phase {
-        return tracker_confirmation(confirmation, tokens, cx);
+        return tracker_confirmation(confirmation, editor.inline.is_some(), tokens, cx);
     }
     if editor.discard {
         return discard(editor, cx);
@@ -63,6 +63,7 @@ pub(super) fn notice(editor: &IssueEditor, tokens: &Tokens, cx: &mut Context<Iss
 
 fn tracker_confirmation(
     confirmation: TrackerConfirmation,
+    inline: bool,
     tokens: &Tokens,
     cx: &mut Context<Issues>,
 ) -> Div {
@@ -80,20 +81,42 @@ fn tracker_confirmation(
         .gap_2()
         .child(message_row(div(), message.into(), tokens))
         .child(
-            h_flex().flex_wrap().gap_2().children(
-                [
-                    ("issue-tracker-children-yes", yes, Intent::Primary, true),
-                    ("issue-tracker-children-no", no, Intent::Neutral, false),
-                ]
-                .into_iter()
-                .map(|(id, text, intent, answer)| {
-                    action_button(id, intent, None, text)
-                        .compact()
-                        .on_click(cx.listener(move |board, _, window, cx| {
-                            board.answer_tracker_confirmation(answer, window, cx);
-                        }))
-                }),
-            ),
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .children(
+                    [
+                        ("issue-tracker-children-yes", yes, Intent::Primary, true),
+                        ("issue-tracker-children-no", no, Intent::Neutral, false),
+                    ]
+                    .into_iter()
+                    .map(|(id, text, intent, answer)| {
+                        action_button(id, intent, None, text)
+                            .compact()
+                            .on_click(cx.listener(move |board, _, window, cx| {
+                                board.answer_tracker_confirmation(answer, window, cx);
+                            }))
+                    }),
+                )
+                .when(
+                    inline && matches!(confirmation, TrackerConfirmation::Assignment),
+                    |row| {
+                        row.child(
+                            action_button(
+                                "issue-tracker-children-cancel",
+                                Intent::Quiet,
+                                None,
+                                "Cancel",
+                            )
+                            .compact()
+                            .on_click(cx.listener(
+                                |board, _, window, cx| {
+                                    board.cancel_inline_field(window, cx);
+                                },
+                            )),
+                        )
+                    },
+                ),
         )
 }
 

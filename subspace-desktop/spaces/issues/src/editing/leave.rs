@@ -43,7 +43,7 @@ impl Issues {
         let answer = window.prompt(
             PromptLevel::Warning,
             "Unsaved issue changes",
-            Some("Save or discard your changes before leaving Issues."),
+            Some("Save or discard your changes before continuing."),
             choices,
             cx,
         );

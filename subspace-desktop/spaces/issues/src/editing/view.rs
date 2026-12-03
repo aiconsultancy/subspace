@@ -229,7 +229,11 @@ fn properties(
             h_flex().gap_3().flex_wrap().children(
                 Field::ALL
                     .into_iter()
-                    .filter(|field| owner || *field != Field::Owner)
+                    .filter(|field| match field {
+                        Field::Owner => owner,
+                        Field::ReadyForAgents => editor.properties.ready_for_agents_supported(),
+                        _ => true,
+                    })
                     .map(|field| {
                         reveal_focus::scope(
                             field.facts().0,

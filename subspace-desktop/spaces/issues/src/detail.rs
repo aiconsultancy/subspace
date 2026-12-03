@@ -41,6 +41,13 @@ pub(crate) struct IssueView {
     /// The open issue's end-state change, from the write until the reload
     /// that shows its outcome.
     pub(crate) state_change: Option<StateChange>,
+    pub(crate) saved_field: Option<SavedField>,
+}
+
+pub(crate) struct SavedField {
+    pub(crate) issue: String,
+    pub(crate) label: &'static str,
+    pub(crate) _clear: gpui_kit::Task<()>,
 }
 
 /// An end-state change in flight. `reload_after` is unset while the write is
