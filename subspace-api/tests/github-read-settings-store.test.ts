@@ -503,11 +503,13 @@ function cases(run: Run) {
         expect(yield* repoListWith(b.store, b.members.editor, "WEB")).toEqual({
           project: "WEB",
           version,
+          supportsFleetCheckout: true,
           items: ["example/api", "example/app"].map((repository) => ({
             repository,
             githubRepositoryId: null,
             url: `https://github.com/${repository}`,
             archived: null,
+            fleetCheckoutEnabled: false,
           })),
         });
         expect(
@@ -620,11 +622,13 @@ function cases(run: Run) {
         expect(same).toEqual({
           project: "WEB",
           version: start,
+          supportsFleetCheckout: true,
           items: ["example/api", "example/app"].map((repository) => ({
             repository,
             githubRepositoryId: null,
             url: `https://github.com/${repository}`,
             archived: null,
+            fleetCheckoutEnabled: false,
           })),
         });
         expect(yield* b.version("web")).toBe(start);

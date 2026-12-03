@@ -52,7 +52,7 @@ class OpenCode:
         self.opener = opener or build_opener(ProxyHandler({}), NoRedirect())
         self.timeout = timeout
 
-    def request(self, method, path, body=None, empty=False):
+    def request(self, method, path, body=None, empty=False, *, data_type=dict, wrapped=True):
         data = None if body is None else json.dumps(body).encode()
         headers = {**self.headers, **({"Content-Type": "application/json"} if data is not None else {})}
         request = Request(self.url + path, data=data, headers=headers, method=method)
@@ -61,8 +61,11 @@ class OpenCode:
         if empty:
             return None
         value = json.loads(payload)
-        require(isinstance(value, dict) and isinstance(value.get("data"), dict), "Unexpected OpenCode session response.")
-        return value["data"]
+        if wrapped:
+            require(isinstance(value, dict), "Unexpected OpenCode session response.")
+            value = value.get("data")
+        require(isinstance(value, data_type), "Unexpected OpenCode session response.")
+        return value
 
     def get(self, session_id):
         try:

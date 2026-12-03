@@ -162,6 +162,17 @@ impl Form {
             .map_or(self.version, |workflow| workflow.read(cx).version())
     }
 
+    pub(super) fn accept_checkout_version(&mut self, previous: u32, version: u32, cx: &mut App) {
+        if self.version(cx) == previous {
+            self.version = version;
+            if let Some(workflow) = &self.workflow {
+                workflow.update(cx, |workflow, cx| {
+                    workflow.accept_checkout_version(version, cx)
+                });
+            }
+        }
+    }
+
     pub(super) fn workflow_pending(&self, cx: &App) -> bool {
         self.workflow
             .as_ref()

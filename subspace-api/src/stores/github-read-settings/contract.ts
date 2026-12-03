@@ -33,6 +33,11 @@ export type RepositoryProjectReference = {
   readonly key: string;
 };
 
+export type RepositoryMapping = {
+  readonly repository: string;
+  readonly fleetCheckoutEnabled: boolean;
+};
+
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
 /** The reads of one request. PostgreSQL runs them directly; SQLite runs them in one snapshot. */
@@ -60,7 +65,7 @@ export type GithubReadReads = {
     projectId: string,
   ) => Query<DeploymentStatusRow[]>;
   /** The project's repositories in repository order. */
-  readonly repositories: (organisationId: string, projectId: string) => Query<string[]>;
+  readonly repositories: (organisationId: string, projectId: string) => Query<RepositoryMapping[]>;
   /** The projects that map a repository, filtered by the scope and ordered by the policy. */
   readonly repositoryProjects: (
     organisationId: string,
@@ -106,6 +111,12 @@ export type GithubEdits = GithubReadReads & {
     organisationId: string,
     projectId: string,
     repositories: readonly string[],
+  ) => Query<void>;
+  readonly setCheckoutEnabled: (
+    organisationId: string,
+    projectId: string,
+    repositories: readonly string[],
+    enabled: boolean,
   ) => Query<void>;
 };
 

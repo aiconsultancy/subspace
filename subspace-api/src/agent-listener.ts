@@ -38,7 +38,7 @@ export const adminOnlyEndpoints = {
     "removeInitiativeMember",
   ],
   agents: ["registerAgent", "editAgent", "deactivateAgent", "reactivateAgent"],
-  github: ["githubStatus"],
+  github: ["githubStatus", "setFleetCheckout"],
 } as const;
 
 /** Groups the agent listener does not serve: the signed GitHub webhook. */

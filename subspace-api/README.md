@@ -1963,6 +1963,14 @@ Pass the returned `nextBefore` as `before` to page to older updates.
 
 See [OpenAPI](openapi.json) for versioned routes, request shapes, status codes and
 responses. The running server serves its enabled contract at `/openapi.json`.
+Administrators can update the enabled fleet checkouts for a project's linked
+repositories with `PUT /api/v1/projects/{reference}/repositories/fleet-checkout`.
+Send the current project version and the complete list of linked repositories
+to enable. New links start disabled. A rear admiral reads the distinct enabled
+repositories for their fleet at `GET /api/v1/fleet-checkouts`. The fleet comes
+from the agent's registration and each project uses its initiative's nearest
+fleet assignment. Archived projects and initiatives do not supply checkouts.
+
 Fleets have a flat IRC configuration for installer writes and an additive
 `irc` object for desktop reads. Assign and unassign a fleet with
 `PUT /api/v1/initiatives/{id}/fleet`, supplying a fleet UUID or null in
