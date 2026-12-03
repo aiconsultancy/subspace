@@ -1390,6 +1390,12 @@ struct ParticipantPaintOrder {
     refresh_requested: bool,
 }
 
+/// The clipped bounds where a drag can start even between text rows.
+struct PointerPane {
+    bounds: Bounds<Pixels>,
+    rendered: WeakEntity<RenderedMarker>,
+}
+
 /// Copy source for rows not drawn by a virtual list. The frame marker also
 /// distinguishes a scrolled-out endpoint from an unmounted list.
 struct VirtualPane {
@@ -1408,6 +1414,7 @@ struct WindowSelectionState {
     participants: RefCell<HashMap<EntityId, ParticipantRegistration>>,
     root_scope: TextSelectionScopeId,
     active_scope: TextSelectionScopeId,
+    pointer_panes: RefCell<HashMap<TextSelectionScopeId, PointerPane>>,
     virtual_panes: RefCell<HashMap<TextSelectionScopeId, VirtualPane>>,
     virtual_drag_position: Option<Point<Pixels>>,
     /// A prepaint projection owned by this window and reset with its selection.
@@ -1682,6 +1689,9 @@ impl WindowSelectionState {
     /// would invalidate every retained view that registered a participant.
     /// Returns whether one complete frame is needed to recover paint order.
     fn finish_registrations(&self) -> bool {
+        self.pointer_panes
+            .borrow_mut()
+            .retain(|_, pane| pane.rendered.upgrade().is_some());
         self.virtual_panes
             .borrow_mut()
             .retain(|_, pane| pane.rendered.upgrade().is_some());
@@ -2556,6 +2566,16 @@ impl WindowSelectionState {
             .map(|participant| participant.registration.scope);
         hovered
             .or_else(|| {
+                self.pointer_panes
+                    .borrow()
+                    .iter()
+                    .find_map(|(&scope, pane)| {
+                        (pane.bounds.contains(&window.mouse_position())
+                            && pane.rendered.upgrade().is_some())
+                        .then_some(scope)
+                    })
+            })
+            .or_else(|| {
                 self.virtual_panes
                     .borrow()
                     .iter()
@@ -2714,7 +2734,9 @@ impl WindowSelectionState {
                 let mut position = position;
                 if clamped && !inside {
                     let bounds = registration.bounds;
-                    let top = bounds.top().max(registration.hitbox.content_mask.bounds.top());
+                    let top = bounds
+                        .top()
+                        .max(registration.hitbox.content_mask.bounds.top());
                     position = if position.y < top {
                         point(bounds.left(), bounds.top() - px(1.))
                     } else {
@@ -3301,6 +3323,30 @@ impl TextSelection {
         })
     }
 
+    fn register_pointer_pane(
+        scope: TextSelectionScopeId,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(state) = WindowSelectionState::existing(window, cx) else {
+            return;
+        };
+        let marker = window.use_keyed_state(
+            ElementId::NamedInteger("pointer-text-selection-pane".into(), scope.0),
+            cx,
+            |_, _| RenderedMarker,
+        );
+        let bounds = bounds.intersect(&window.content_mask().bounds);
+        state.read(cx).pointer_panes.borrow_mut().insert(
+            scope,
+            PointerPane {
+                bounds,
+                rendered: marker.downgrade(),
+            },
+        );
+    }
+
     /// Registers the viewport and copy source of a virtual list from its paint callback.
     pub fn register_virtual_pane(
         scope: TextSelectionScopeId,
@@ -3494,6 +3540,9 @@ impl<E: Element> Element for TextSelectionScopeMarker<E> {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if self.scope.1 {
+            TextSelection::register_pointer_pane(self.scope, bounds, window, cx);
+        }
         let window_id = window.window_handle().window_id();
         with_text_selection_scope(window_id, self.scope, cx, |cx| {
             self.element.paint(

@@ -112,4 +112,12 @@ fn each_pane_keeps_its_drag_when_the_pointer_crosses_into_the_other(cx: &mut Tes
     assert!(thread.contains("Reply r1."), "{thread:?}");
     assert!(thread.contains("Reply r2."), "{thread:?}");
     assert!(!thread.contains("Transcript only text"), "{thread:?}");
+
+    let from_gap = drag(
+        point(root.left() + px(1.), root.top() - px(3.)),
+        point(reply.right() - px(3.), reply.bottom() + px(3.)),
+        cx,
+    );
+    assert!(from_gap.contains("Reply r2."), "{from_gap:?}");
+    assert!(!from_gap.contains("Transcript only text"), "{from_gap:?}");
 }
