@@ -182,6 +182,9 @@ shared quick-start fragments live in `subspace/includes/`.
 
 ## Change records
 
+- [Account-managed connection settings](changes/managed-connection-settings/README.md)
+  records the build option for account-assigned IRC networks and fleets.
+
 - [Hidden sub-issue recovery](changes/hidden-sub-issue-recovery/README.md):
   show matching sub-issues from an empty Issues view.
 
@@ -195,6 +198,10 @@ shared quick-start fragments live in `subspace/includes/`.
   records the separate thread editor and the compact channel composer.
 - [Shared Channels composer](changes/channels-shared-composer/README.md)
   records shared attachments and the file-drop cue.
+- [Channels thumbnail memory](changes/channels-thumbnail-memory/README.md)
+  records thumbnail downscaling and texture release.
+- [Stable Projects refresh](changes/projects-stable-refresh/README.md)
+  records how Projects keeps its cached view during background reads.
 
 - [Selectable find results and link menus](changes/gpui-text-patch/README.md):
   before-and-after evidence from the Component gallery fixture.

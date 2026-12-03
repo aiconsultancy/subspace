@@ -17,7 +17,8 @@ import {
 import type { ChatAnswerSource, DecisionChoices } from "../decision-choices";
 
 // SQLite declarations of the final PostgreSQL schema, for the baseline in drizzle-sqlite/. Names
-// match PostgreSQL so tests/sqlite-schema.test.ts can compare them. There are no triggers. The
+// match PostgreSQL so tests/sqlite-schema.test.ts can compare them. The
+// GitHub observation triggers preserve pull request history on insert and relevant updates. Other
 // stores must make these writes in the same transaction as the change that causes them:
 // - issue_activity: the audit_logs row; the issue_subscriptions and issue_notifications rows that
 //   subspace_issue_inbox writes; the post-commit issue change that pg_notify sends.
@@ -1995,6 +1996,55 @@ export const issueViews = sqliteTable(
     foreignKey({
       columns: [t.organisationId, t.ownerId],
       foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const initiativeDailyUpdates = sqliteTable(
+  "initiative_daily_updates",
+  {
+    organisationId: organisationId(),
+    initiativeId: uuid("initiative_id").notNull(),
+    reportDate: calendarDate("report_date").notNull(),
+    authorId: uuid("author_id").notNull(),
+    body: text().notNull(),
+    publishedAt: timestamp("published_at").notNull().default(epochMilliseconds),
+  },
+  (t) => [
+    ...canonicalUuids("initiative_daily_updates", t.organisationId, t.initiativeId, t.authorId),
+    primaryKey({ columns: [t.organisationId, t.initiativeId, t.reportDate] }),
+    dateCheck("initiative_daily_updates", t.reportDate),
+    foreignKey({
+      columns: [t.organisationId, t.initiativeId],
+      foreignColumns: [initiatives.organisationId, initiatives.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
+export const pullRequestActivity = sqliteTable(
+  "github_pull_request_activity",
+  {
+    organisationId: organisationId(),
+    pullRequestId: uuid("pull_request_id").notNull(),
+    changedAt: timestamp("changed_at").notNull(),
+    observedAt: timestamp("observed_at").notNull(),
+    title: text(),
+    state: text(),
+  },
+  (t) => [
+    ...canonicalUuids("github_pull_request_activity", t.organisationId, t.pullRequestId),
+    primaryKey({ columns: [t.organisationId, t.pullRequestId, t.changedAt, t.observedAt] }),
+    index("github_pull_request_activity_organisation_id_observed_at_index").on(
+      t.organisationId,
+      t.observedAt,
+    ),
+    foreignKey({
+      columns: [t.organisationId, t.pullRequestId],
+      foreignColumns: [pullRequests.organisationId, pullRequests.id],
     }).onDelete("cascade"),
   ],
 );

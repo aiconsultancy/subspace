@@ -546,6 +546,14 @@ such as a symbolic link, it leaves both files unchanged and says so.
 
 ### Instructions, permissions and toolchains
 
+The installer gives captains, their crew and the rear admiral document-file
+guidance and access to the Subspace tools by default. They can read Word
+(DOCX), Excel (XLSX) and PDFs with a text layer through
+`subspace_read_text_page`. They can attach an existing Subspace chat upload
+to an issue they can edit through `subspace_attach_chat_upload`. This copies
+the original bytes. The local API image includes the PDF reader. A hosted
+API must advertise the corresponding tools. See the [API guide](../subspace-api/README.md#reading-long-text-through-mcp).
+
 When a person attaches a file and addresses an officer in the same IRC
 message, the desktop shows a `UPL-…` reference. With the hosted Subspace
 bridge, Stargate reads supported attachments as that officer. If the
@@ -2139,14 +2147,25 @@ its IRC account, and any other name must be the IRC account itself.
 
 With a Stargate version that supports assignment requests, agent dispatch
 asks captains in their ship channels to take Backlog or Todo issues assigned
-to them when they have eligible idle crew. Requests repeat after four hours
-if the work is still waiting and crew are available. Use
+to them when they have eligible idle crew. Requests repeat after 24 hours
+if the work is still waiting and crew are available. Stargate versions with
+assignment escalation send at most three requests per assignment. A captain
+can reply `Blocked ISSUE: reason` to pause requests and alert the rear admiral.
+Use `Resume ISSUE` when the work can proceed. Use
 `subspace-setup --no-assignment-requests` or set
 `agentDispatch.assignmentRequests` to `false` in `fleet.json` to turn those
 requests off while keeping Ready for agents offers enabled.
 `assignmentReminderSeconds` sets the reminder interval, from 3,600 to
 604,800 seconds. Older Stargate versions keep their existing one-time
 command-channel notices.
+
+Use `subspace-setup --agent-dispatch --comment-reply-wake` or set `agentDispatch.commentReplyWake`
+to `true` in `fleet.json` to wake the assigned captain when a human replies to
+an issue comment. The rear admiral records confirmed delivery in Fleet Audit.
+This setting defaults to off and needs agent dispatch, assignment requests,
+a Fleet Audit channel, and versions of Subspace API and Stargate that support
+reply dispatch. Use `--no-comment-reply-wake` to disable these wakes.
+See the [installer change record](docs/changes/comment-reply-wake/README.md).
 
 Use `--no-ready-for-agents-offers` to run assigned work requests alone.
 Enrolled fleets use the rear admiral's existing local signing socket on a

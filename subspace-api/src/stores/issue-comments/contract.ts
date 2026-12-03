@@ -4,6 +4,7 @@ import type { Member } from "../../identity";
 import type { mediaDescriptor } from "../../issue-media";
 import type { problem } from "../../problems";
 import type { comments, decisions, issueActivity, issues, users } from "../../schema";
+import type { AuditFields } from "../audit/contract";
 import type { IssueActivity } from "../issue-activity/activity";
 import type { ProjectReads } from "../project-access/contract";
 
@@ -78,4 +79,5 @@ export type IssueCommentStore = IssueCommentReadStore &
     ) => Query<CommentRow | undefined>;
     readonly touchIssue: (issueId: string) => Query<void>;
     readonly recordActivity: (activity: IssueActivity) => Query<void>;
+    readonly recordAudit: (actor: Member, fields: AuditFields) => Query<void>;
   };

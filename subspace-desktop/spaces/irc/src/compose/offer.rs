@@ -37,6 +37,9 @@ pub(super) fn commands(
     window: &mut Window,
     cx: &mut Context<Conversation>,
 ) {
+    if conversation.upload_viewer.is_some() {
+        crate::uploads::viewer::close(conversation, window, cx);
+    }
     let input = conversation.draft.entity.clone();
     let text = input.read(cx).text(cx);
     let head = text.split_whitespace().next().unwrap_or_default();

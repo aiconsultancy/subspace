@@ -4,6 +4,7 @@ mod activity;
 pub mod agent_tools;
 pub mod backend;
 pub mod chat_uploads;
+mod connection_policy;
 pub mod decision_writes;
 mod dev_sign_in;
 pub mod documents;
@@ -39,6 +40,7 @@ pub use backend::{
     may_serve_initiative_channels, service_name, set_sign_in_unavailable, sign_in_state,
     sign_in_unavailable, unreachable_message,
 };
+pub use connection_policy::{account_connections_only, configure_account_connections_only};
 pub use dev_sign_in::{DevSignIn, DevUser};
 pub use embedded_proxy::{
     configure_embedded_proxy, configure_embedded_proxy_with_ca, pairing_agent,

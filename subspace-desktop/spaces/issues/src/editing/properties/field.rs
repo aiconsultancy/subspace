@@ -18,13 +18,14 @@ pub(crate) enum Field {
     ReadyForAgents,
 }
 impl Field {
-    pub(in crate::editing) const ALL: [Self; 10] = [
+    pub(in crate::editing) const ALL: [Self; 11] = [
         Self::Project,
         Self::Type,
         Self::State,
         Self::Priority,
         Self::Owner,
         Self::Assignee,
+        Self::ReadyForAgents,
         Self::Labels,
         Self::Estimate,
         Self::Milestone,

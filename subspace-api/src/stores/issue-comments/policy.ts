@@ -262,6 +262,16 @@ export function createCommentWith(
       }),
     );
     yield* store.media(issue.id, row.body, true);
+    if (row.parentCommentId) {
+      yield* store.recordAudit(actor, {
+        action: "issueCommentAdded",
+        entityType: "IssueComment",
+        entityId: row.id,
+        projectId: issue.projectId,
+        summary: "Replied to an issue comment.",
+        changes: { issueId: issue.id, parentCommentId: row.parentCommentId, imported: false },
+      });
+    }
     return yield* commentDtoWith(store, row, member, 0);
   });
 }

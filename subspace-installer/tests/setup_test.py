@@ -1668,6 +1668,50 @@ class AgentDispatchSetupTests(unittest.TestCase):
         with self.assertRaisesRegex(fleet_setup.SetupError, "needs the API on this VM"):
             answers_for([*self.argv, "--agent-dispatch", "--no-api"])
 
+    def test_reply_wake_option_survives_setup_and_can_be_disabled(self):
+        _, config, _ = self.config([*self.argv, "--agent-dispatch", "--comment-reply-wake"], self.api)
+        self.assertEqual(config["agentDispatch"], {"enabled": True, "commentReplyWake": True})
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
+        _, config, _ = self.config([*self.argv, "--agent-dispatch"], self.api)
+        self.assertIs(config["agentDispatch"]["commentReplyWake"], True)
+        _, config, _ = self.config([*self.argv, "--agent-dispatch", "--no-comment-reply-wake"], self.api)
+        self.assertEqual(config["agentDispatch"], {"enabled": True, "commentReplyWake": False})
+
+    def test_setup_refuses_invalid_reply_dispatch_before_changing_inputs_or_ingress(self):
+        for flag, problem in (("--no-assignment-requests", "assignmentRequests"),
+                              ("--no-fleet-audit", "Fleet Audit channel")):
+            argv = [*self.argv, "--non-interactive", "--operator", "operator", "--agent-dispatch",
+                    "--comment-reply-wake", flag]
+            with self.subTest(flag=flag), patch.object(fleet_setup.pwd, "getpwnam"), \
+                    patch.object(fleet_setup, "check_outbound"), \
+                    patch.object(fleet_setup, "stargate_release", return_value=("fixture", "b" * 40)), \
+                    patch.object(fleet_setup, "check_usage_guard_source"), patch.object(fleet_setup, "say"), \
+                    patch.object(fleet_setup, "check_officer_tool_source", check_officer_tool_source), \
+                    patch.object(fleet_setup, "save_answers") as save, \
+                    patch.object(fleet_setup.private_network, "remove") as remove, \
+                    patch.object(fleet_setup, "installer") as installer:
+                with self.assertRaisesRegex(fleet_setup.SetupError, problem):
+                    fleet_setup.configure(fleet_setup.parse_args(argv))
+            save.assert_not_called()
+            remove.assert_not_called()
+            installer.assert_not_called()
+
+    def test_setup_rerun_uses_the_installed_default_fleet_audit(self):
+        argv = [*self.argv, "--agent-dispatch", "--comment-reply-wake"]
+        answers, rear, captains = answers_for(argv)
+        members = fleet_setup.roster(answers, rear, captains)
+        inputs = fleet_setup.fleet_config(answers, members, "a" * 40, self.api, stargate_ref="b" * 40)
+        self.assertNotIn("fleetAudit", inputs["irc"])
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", inputs)
+        installed_dir = fleet_setup.INPUTS / "installed"
+        installed_dir.mkdir()
+        inputs["irc"]["fleetAudit"] = True
+        fleet_setup.write_json(installed_dir / "fleet.json", inputs)
+        with patch.object(fleet_setup, "FLEET_ETC", installed_dir), \
+                patch.object(runtime, "require_officer_tool_sources") as capabilities:
+            check_officer_tool_source(answers, members, "b" * 40)
+        self.assertIs(capabilities.call_args.args[0]["agentDispatch"]["commentReplyWake"], True)
+
     def test_local_signed_access_uses_the_same_audience_as_the_gateway(self):
         answers, _, _ = answers_for(self.argv)
         env, listener = fleet_setup.api_environment(answers, {})

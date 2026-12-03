@@ -67,7 +67,7 @@ impl Projects {
         let initiative = self
             .projects
             .as_ref()
-            .ok()
+            .and_then(|rows| rows.as_ref().ok())
             .and_then(|rows| {
                 rows.iter()
                     .find(|project| project.id == destination.project)

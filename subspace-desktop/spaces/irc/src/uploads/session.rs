@@ -26,10 +26,15 @@ impl Scope {
         Ok(&self.client)
     }
     pub(crate) fn same(&self, other: &Self) -> bool {
-        self.epoch == other.epoch && self.same_user(other)
+        self.epoch == other.epoch
+            && self.user == other.user
+            && Arc::ptr_eq(&self.client, &other.client)
     }
     pub(crate) fn same_user(&self, other: &Self) -> bool {
-        self.user == other.user && Arc::ptr_eq(&self.client, &other.client)
+        self.user == other.user
+            && self.client.api_origin() == other.client.api_origin()
+            && self.client.service() == other.client.service()
+            && self.client.organisation() == other.client.organisation()
     }
 }
 #[derive(Default)]
@@ -98,7 +103,7 @@ pub(crate) fn refresh(hub: &mut Hub, cx: &mut Context<Hub>) {
         hub.uploads.session.connect();
         hub.uploads.session.record(None);
         hub.uploads.session.checked = None;
-        hub.uploads.clear();
+        hub.uploads.clear(cx);
         cx.notify();
     }
     let session = &mut hub.uploads.session;
@@ -118,7 +123,7 @@ pub(crate) fn refresh(hub: &mut Hub, cx: &mut Context<Hub>) {
             let observation = (started_at, identity);
             hub.observe_initiative_identity(&observation, cx);
             if hub.uploads.session.record(observation.1.ok()) {
-                hub.uploads.clear();
+                hub.uploads.clear(cx);
                 cx.notify();
             }
         });

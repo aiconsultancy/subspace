@@ -159,8 +159,10 @@ narrow for it, they follow Activity at the end of the reading column.
 Properties show state, priority, owner, assignee, labels, due date, project,
 milestone, parent and type. Populated estimates and cycles also appear. The
 owner is the person accountable for the issue. The assignee is the person or
-agent doing the work. Click an editable property or its pencil to change
-it, then choose **Save** or **Cancel**. Right-click a value for the text menu.
+agent doing the work. Click an editable property or its pencil to open the
+field. Choosing a value from a picker saves it and briefly shows a checkmark.
+Text and date fields have **Save** and **Cancel**. Right-click a value for the
+text menu.
 Click the arrow by a parent identifier to open that issue. Record shows the creator, lifecycle dates, archive
 facts and update date. Imported dates are labelled **Originally created**,
 **Originally started**, **Originally completed** or **Originally cancelled**
@@ -220,9 +222,11 @@ its title or identifier. Supported Markdown media references show images or file
 Choose **New issue…** or press `c`. From loaded detail, choose **Edit issue…**
 or press `e` to change several fields. A property pencil instead edits just that
 value inline, keeping the issue page visible. Pencils show when the pointer is
-over their row or section, or when you Tab to them. Choose the checkmark to save or
-× to cancel. Command/Ctrl+Enter saves; Escape closes a picker before cancelling
-the field. The Description pencil opens the full editor.
+over their row or section, or when you Tab to them. Selecting a picker option
+saves that property. Click away or press Escape to dismiss a picker you
+haven’t changed. For a text or date field, use the checkmark or
+Command/Ctrl+Enter to save, or × to cancel. The Description pencil opens the
+full editor.
 
 Edit the description as formatted text in **Markdown**. Switch to **Source**
 to edit the same draft with the Markdown characters visible and highlighted.
@@ -242,12 +246,15 @@ Once a summary is set, it can be changed but cannot be cleared.
 Summaries need an API with the issue `summary` field; an older API rejects
 unknown write fields.
 
-Use the Project pencil to select another project, then choose the checkmark to
-review the move. Confirmation lists the total and every new key and number.
+Use the Project field in **Edit issue…** or the Project pencil to open a move.
+Select another project and review the move. Confirmation lists the total and every new key and number.
 Moving a tracker includes all its children. Cycle, milestone and estimate are
 cleared; a separately moved child leaves its parent. History, files and old
 issue links remain available. Review changed previews again before moving.
-Assignees include people and agents. Estimates follow the project scale.
+Assignees include people and agents. **Ready for agents** is available for
+open, unassigned issues on supported connections. Clear the assignee and
+set the flag in the same **Edit issue…** save when you need both changes.
+Estimates follow the project scale.
 Milestones come from the issue's project. Cycles offer current and upcoming
 cycles in that project; choose **No milestone** or **No cycle** to clear a link.
 Trackers derive their state from children, accept no direct estimate and cannot join a cycle; the

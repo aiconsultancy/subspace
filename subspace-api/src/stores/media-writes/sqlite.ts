@@ -6,7 +6,7 @@ import { markUploadReadySqlite, uploadStateSqlite } from "../chat-uploads/sqlite
 import { mediaRemovalSqlite } from "../issue-media/sqlite";
 import { readableIssueSqlite } from "../media-reads/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
-import { uploadRowFilter } from "../uploads/query";
+import { originalAttachment, pendingUpload, uploadRowFilter } from "../uploads/query";
 import type { MediaWriteOps, MediaWriteStore } from "./contract";
 import {
   publishIssueMedia,
@@ -38,6 +38,16 @@ function mediaWriteOpsSqlite(
         .values(upload)
         .returning()
         .pipe(Effect.map(([row]) => row)),
+    findOriginal: (upload) => {
+      const { where, order } = originalAttachment(uploads, upload);
+      return db
+        .select()
+        .from(uploads)
+        .where(where)
+        .orderBy(...order)
+        .limit(1)
+        .pipe(Effect.map(([row]) => row));
+    },
     markReady: (row) => markUploadReadySqlite(db, row),
     setState: (scope, state) =>
       db.update(uploads).set({ state }).where(uploadRowFilter(uploads, scope)).pipe(Effect.asVoid),
@@ -47,13 +57,19 @@ function mediaWriteOpsSqlite(
 
 export function mediaWriteStoreSqlite(db: SqliteDatabase): MediaWriteStore {
   return {
-    reserve: (member, reference, kind, file) =>
+    reserve: (member, reference, kind, file, reuseOriginal) =>
       db.transaction((tx) =>
-        reserveIssueMedia(mediaWriteOpsSqlite(tx), member, reference, kind, file),
+        reserveIssueMedia(mediaWriteOpsSqlite(tx), member, reference, kind, file, reuseOriginal),
       ),
     publish: (member, row) =>
       db.transaction((tx) => publishIssueMedia(mediaWriteOpsSqlite(tx), member, row)),
     stateOf: (row) => uploadStateSqlite(db, row),
+    discardPending: (row) =>
+      db
+        .update(uploads)
+        .set({ state: "deleted" })
+        .where(pendingUpload(uploads, row))
+        .pipe(Effect.asVoid),
     remove: (member, id, kind, recoverable) =>
       db.transaction((tx) =>
         removeIssueMedia(mediaWriteOpsSqlite(tx), member, id, kind, recoverable),

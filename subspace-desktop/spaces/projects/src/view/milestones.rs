@@ -56,9 +56,8 @@ pub(super) fn render(
                 .then(|| div().text_color(tokens.muted).child("No milestones yet.")),
         )
         .children(rows.iter().enumerate().map(|(index, row)| {
-            let actions = this
-                .may_write()
-                .then(|| milestone_actions(row, index, rows.len(), cx));
+            let actions = (!record.project.archived)
+                .then(|| milestone_actions(row, index, rows.len(), !this.may_write(), cx));
             milestone_row(row, actions, tokens, cx)
         }))
         .into_any_element()
@@ -220,7 +219,13 @@ fn progress_labels(progress: &IssueProgress) -> (f32, String, Option<String>) {
     (percent, summary, note)
 }
 
-fn milestone_actions(row: &Milestone, index: usize, count: usize, cx: &Context<Projects>) -> Div {
+fn milestone_actions(
+    row: &Milestone,
+    index: usize,
+    count: usize,
+    disabled: bool,
+    cx: &Context<Projects>,
+) -> Div {
     let edit = row.clone();
     let delete = row.clone();
     let complete = row.clone();
@@ -236,6 +241,7 @@ fn milestone_actions(row: &Milestone, index: usize, count: usize, cx: &Context<P
                     Some(IconName::Check),
                     if reopen { "Reopen" } else { "Mark as done" },
                 )
+                .disabled(disabled)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.send(
                         Write::Change(complete.clone(), MilestoneChange::Complete(!reopen)),
@@ -252,12 +258,18 @@ fn milestone_actions(row: &Milestone, index: usize, count: usize, cx: &Context<P
                 IconName::Pencil,
                 "Edit milestone",
             )
+            .disabled(disabled)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_editor(Some(edit.clone()), window, cx)
             })),
         )
-        .child(move_button(row, Move::Up, index == 0, cx))
-        .child(move_button(row, Move::Down, index + 1 == count, cx))
+        .child(move_button(row, Move::Up, disabled || index == 0, cx))
+        .child(move_button(
+            row,
+            Move::Down,
+            disabled || index + 1 == count,
+            cx,
+        ))
         .child(
             icon_button(
                 format!("delete:{}", row.id),
@@ -265,6 +277,7 @@ fn milestone_actions(row: &Milestone, index: usize, count: usize, cx: &Context<P
                 IconName::Trash,
                 "Delete milestone",
             )
+            .disabled(disabled)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.confirm_remove(delete.clone(), window, cx)
             })),

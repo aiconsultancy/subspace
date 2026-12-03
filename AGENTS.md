@@ -298,6 +298,17 @@ See the project guidance for prerequisites, integration checks and release
 commands. For changes across projects, run the checks in each affected folder
 and exercise the shared behaviour with the local stack.
 
+## Background refreshes in the desktop app
+
+For every desktop page or panel, show the last valid cached data for the
+current account and scope immediately. Refresh in the background while that
+content stays mounted. Compare responses with the displayed data and update
+only what changed. Preserve selection, scroll position, focus and unsaved
+edits during refresh. Show a loading placeholder only when there is no
+usable data. Keep the last valid data visible through transient failures and
+clear it if the account, scope or access changes. Verify that pending,
+unchanged and changed responses do not make populated content flash.
+
 ## Deeper guidance
 
 - [Desktop AGENTS.md](subspace-desktop/AGENTS.md) and

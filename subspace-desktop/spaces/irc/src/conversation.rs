@@ -450,7 +450,12 @@ impl Conversation {
         let tokens = Tokens::current(cx);
         let me = self.me.clone();
         let hub = self.hub.downgrade();
-        let activity = transcript::activity::line(&self.hub.read(cx).state, &self.buffer, &tokens);
+        let activity = transcript::activity::line(
+            &self.hub.read(cx).state,
+            &self.buffer,
+            &self.statuses.shown,
+            &tokens,
+        );
         v_flex()
             .id("irc-transcript-pane")
             .test_support()

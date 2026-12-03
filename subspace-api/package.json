@@ -29,7 +29,8 @@
     "effect": "4.1.4",
     "jose": "6.2.18",
     "marked": "18.2.1",
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "saxes": "6.0.0"
   },
   "devDependencies": {
     "@types/bun": "1.4.4",

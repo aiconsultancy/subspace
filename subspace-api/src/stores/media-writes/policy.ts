@@ -22,6 +22,7 @@ export function reserveIssueMedia(
   reference: string,
   kind: MediaKind,
   file: ReservedFile,
+  reuseOriginal = false,
 ) {
   return Effect.gen(function* () {
     yield* ops.lockIssues(member.organisationId);
@@ -30,7 +31,7 @@ export function reserveIssueMedia(
       return yield* Effect.fail(
         problem(409, "Unarchive the issue and project before uploading files."),
       );
-    const row = yield* ops.insertPending({
+    const upload = {
       organisationId: member.organisationId,
       kind,
       uploadedById: member.id,
@@ -39,7 +40,14 @@ export function reserveIssueMedia(
       contentType: file.contentType,
       sizeBytes: file.sizeBytes,
       sha256: file.sha256,
-    });
+    };
+    if (reuseOriginal) {
+      const existing = yield* ops.findOriginal(upload);
+      if (existing?.state === "pending")
+        return yield* Effect.fail(problem(409, "This attachment is already being saved."));
+      if (existing) return existing;
+    }
+    const row = yield* ops.insertPending(upload);
     if (!row) return yield* Effect.fail(problem(500, "The file could not be registered."));
     return row;
   });

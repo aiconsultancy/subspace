@@ -706,6 +706,33 @@ function mediaWriteTests(open: () => Promise<Store>, sqliteEngine: boolean) {
     expect(await store.rows(data.plain)).toEqual(before);
   });
 
+  test("an original copy can retry a discarded reservation and reuse a completed attachment", async () => {
+    const { uploader } = members;
+    const file = {
+      name: "original.txt",
+      contentType: "text/plain",
+      sizeBytes: notesText.length,
+      sha256: digest(notesText),
+    };
+    const reserve = () =>
+      run(({ writes }) => writes.reserve(uploader, "MED-2", "file", file, true));
+    const first = await reserve();
+    await expect(reserve()).rejects.toMatchObject({
+      status: 409,
+      detail: "This attachment is already being saved.",
+    });
+    await run(({ writes }) => writes.discardPending(first));
+    expect(await rowOf(data.plain, first.id)).toMatchObject({ state: "deleted" });
+
+    const retry = await reserve();
+    expect(retry.id).not.toBe(first.id);
+    expect(await run(({ writes }) => writes.publish(uploader, retry))).toMatchObject({
+      state: "ready",
+    });
+    await run(({ writes }) => writes.discardPending(retry));
+    expect(await reserve()).toMatchObject({ id: retry.id, state: "ready" });
+  });
+
   test("refuses unknown, foreign, archived and retired targets without writing", async () => {
     const { uploader, foreign } = members;
     const notes = await source("target.txt", notesText);

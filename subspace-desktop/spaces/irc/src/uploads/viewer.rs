@@ -100,7 +100,7 @@ pub(crate) fn open(
     cx.notify();
 }
 
-fn close(this: &mut Conversation, window: &mut Window, cx: &mut Context<Conversation>) {
+pub(crate) fn close(this: &mut Conversation, window: &mut Window, cx: &mut Context<Conversation>) {
     if let Some(viewer) = this.upload_viewer.take() {
         if let Some(focus) = viewer.previous {
             focus.focus(window, cx);

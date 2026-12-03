@@ -15,7 +15,7 @@ use subspace_api_client::{
 };
 use subspace_framework::dashboard::{DashboardEvent, Toast};
 
-use crate::{Projects, Tab};
+use crate::{Projects, Tab, requests::transient_read};
 
 #[derive(Default)]
 pub(crate) struct Documents {
@@ -40,44 +40,37 @@ impl Documents {
     pub(crate) fn stays_open(&self) -> bool {
         self.form.is_some() || (self.writing && self.busy())
     }
+
+    fn failed_page(&mut self, candidates: bool, error: Error) {
+        match error {
+            error if transient_read(error) => {}
+            _ if candidates => self.candidates = None,
+            Error::Forbidden | Error::NotFound => {
+                self.close_page();
+                self.list = None;
+                self.recent = Recent::default();
+            }
+            _ => self.list = None,
+        }
+        self.error = Some(error.to_string());
+    }
+
+    pub(crate) fn close_page(&mut self) {
+        self.reader = None;
+        self.candidates = None;
+        self.choosing = false;
+        self.error = None;
+        self.task = None;
+        self.uncertain = false;
+    }
 }
 
 // qual:allow(coupling, oi) reason: "The project owns the scope and task lifetime for its documents panel."
 impl Projects {
-    pub(crate) fn read_recent_documents(&mut self, cx: &mut Context<Self>) {
-        let Some(project) = self.selected.clone().filter(|_| self.tab == Tab::Overview) else {
-            return;
-        };
-        let account = self.account;
-        let target = project.clone();
-        let read = cx.background_spawn(async move {
-            let client = Client::new()?;
-            if signed_in_generation() != account {
-                return Err(Error::SignInNeeded);
-            }
-            client.recent_project_documents(&target)
-        });
-        self.documents.recent.task = Some(cx.spawn(async move |owner, cx| {
-            let result = read.await;
-            _ = owner.update(cx, |this, cx| {
-                if this.selected.as_deref() == Some(&project)
-                    && this.tab == Tab::Overview
-                    && signed_in_generation() == account
-                {
-                    let recent = &mut this.documents.recent;
-                    recent.task = None;
-                    if !matches!(result, Err(Error::Network)) || recent.result.is_none() {
-                        recent.result = Some(result);
-                    }
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
     pub(crate) fn show_documents(&mut self, cx: &mut Context<Self>) {
-        self.documents = Documents::default();
-        self.read_documents(false, false, cx);
+        if !self.documents.busy() {
+            self.read_documents(false, false, cx);
+        }
     }
 
     fn read_documents(&mut self, candidates: bool, more: bool, cx: &mut Context<Self>) {
@@ -120,10 +113,12 @@ impl Projects {
                             {
                                 form.version = Some(page.version);
                             }
-                            *current = Some(page);
+                            if current.as_ref() != Some(&page) {
+                                *current = Some(page);
+                            }
                         }
                     }
-                    Err(error) => docs.error = Some(error.to_string()),
+                    Err(error) => docs.failed_page(candidates, error),
                 }
             },
             cx,
@@ -301,5 +296,29 @@ impl Projects {
             });
         }));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_documents_refusal_closes_the_reader() {
+        let mut docs = Documents {
+            reader: Some(DocumentContent {
+                issue_id: None,
+                title: "Fixture notes".into(),
+                content: "Project content".into(),
+                revision: 1,
+            }),
+            ..Documents::default()
+        };
+        docs.failed_page(false, Error::Network);
+        assert!(docs.reader.is_some());
+        docs.failed_page(true, Error::Forbidden);
+        assert!(docs.reader.is_some());
+        docs.failed_page(false, Error::Forbidden);
+        assert!(docs.reader.is_none());
     }
 }

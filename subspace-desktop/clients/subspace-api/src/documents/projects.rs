@@ -4,7 +4,7 @@ use ureq::http::StatusCode;
 
 use crate::{Backend, Client, Error, projects::PlanningWriteError, transport};
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectDocument {
     pub id: String,
@@ -18,7 +18,7 @@ pub struct ProjectDocument {
     pub already_referenced: bool,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectDocuments {
     pub version: u32,
@@ -28,7 +28,7 @@ pub struct ProjectDocuments {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentType {
     pub id: String,

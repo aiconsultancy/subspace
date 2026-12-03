@@ -6,6 +6,7 @@ import { localMedia } from "../../issue-media";
 import { mentionPeople } from "../../mentions";
 import { comments, decisions, issueActivity, users } from "../../schema";
 import { scopeWorkReferences } from "../../work-references";
+import { recordAuditPostgres } from "../audit/postgres";
 import {
   lookupReadableIssuePostgres,
   postgresInitiativeAuthorisation,
@@ -92,5 +93,6 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
         .pipe(Effect.map(([row]) => row)),
     touchIssue: (issueId) => touchIssuePostgres(db, org, issueId),
     recordActivity: (activity) => appendPostgresIssueActivity(db, activity).pipe(Effect.asVoid),
+    recordAudit: (actor, fields) => recordAuditPostgres(db, actor, fields).pipe(Effect.asVoid),
   };
 }

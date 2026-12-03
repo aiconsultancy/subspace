@@ -134,13 +134,39 @@ impl ProjectMove {
 // qual:allow(coupling, oi) reason: "The move workflow owns async result fences and coordinates the board, scope and focus."
 impl Issues {
     pub(crate) fn open_project_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_edit_issue() || self.editor.is_some() || self.project_move.is_some() {
+        if !self.can_edit_issue() {
             return;
         }
-        let Some(detail) = self.issue_view.snapshot.as_ref().and_then(|s| s.detail()) else {
+        let Some(issue) = self.issue_view.snapshot.as_ref().and_then(|s| s.detail()) else {
             return;
         };
-        let Some(scope) = self.hub.as_ref().and_then(|h| h.issue_write_scope()) else {
+        self.start_project_move(issue.fields.id.clone(), window, cx);
+    }
+
+    pub(crate) fn resume_project_move(
+        &mut self,
+        id: &str,
+        scope: &IssueWriteScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.issue_view.snapshot.as_ref().and_then(|s| s.detail());
+        let current_scope = self.hub.as_ref().and_then(|hub| hub.issue_write_scope());
+        // Saving refreshes the issue while keeping its detail. The preview
+        // reads the issue again before offering any move.
+        if self.is_ready()
+            && current_scope.as_ref() == Some(scope)
+            && open.is_some_and(|open| open.fields.id == id && open.fields.archived_at.is_none())
+        {
+            self.start_project_move(id.to_owned(), window, cx);
+        }
+    }
+
+    fn start_project_move(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_some() || self.project_move.is_some() {
+            return;
+        }
+        let Some(scope) = self.hub.as_ref().and_then(|hub| hub.issue_write_scope()) else {
             return;
         };
         let previous_focus = window.focused(cx);
@@ -149,7 +175,7 @@ impl Issues {
         self.project_move = Some(ProjectMove {
             focus,
             confirming: false,
-            id: detail.fields.id.clone(),
+            id,
             scope,
             destination: None,
             phase: Phase::Choosing,

@@ -111,22 +111,25 @@ fn prepare_together(
     reply: Option<&str>,
     prepared: &mut Output,
 ) -> Result<(), String> {
-    let line = lines.join("\n");
-    if let Some(root) = reply {
-        let messages = send::reply(session, &buffer.target, root, &literal(&line)?, prepared)?;
-        prepared.send.extend(messages);
-    } else {
-        prepare_all(session, buffer, &[line], prepared)?;
-    }
+    let line = literal(&lines.join("\n"))?;
+    let messages = match reply {
+        Some(root) => send::reply(session, &buffer.target, root, &line, prepared)?,
+        None => {
+            send::check_draft(&line, send::batches(session))?;
+            send::say(session, &buffer.target, LineKind::Privmsg, &line, prepared)?
+        }
+    };
+    prepared.send.extend(messages);
     let logical_messages = prepared
         .send
         .iter()
-        .filter(|message| {
-            (message.command == "PRIVMSG" && message.tag("batch").is_none())
-                || (message.command == "BATCH" && message.param(0).starts_with('+'))
-        })
+        .filter(|message| send::logical_start(message))
         .count();
     if logical_messages == 1 {
+        if let Some(Event::Line(echo)) = prepared.events.first_mut() {
+            echo.text = line;
+            prepared.events.truncate(1);
+        }
         Ok(())
     } else {
         Err("This server cannot send this message and its attachments together. Shorten the message and try again.".into())

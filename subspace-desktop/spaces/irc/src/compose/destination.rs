@@ -56,7 +56,7 @@ fn resume(root: &str, cx: &Context<Conversation>) -> impl IntoElement {
 }
 
 /// The retention notice at the row's trailing end, named in full.
-fn retention(tokens: &Tokens) -> AnyElement {
+pub(crate) fn retention(tokens: &Tokens) -> AnyElement {
     div()
         .id("irc-retention")
         .aria_label(crate::uploads::outgoing::VISIBILITY)

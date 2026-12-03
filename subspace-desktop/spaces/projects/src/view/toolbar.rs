@@ -112,11 +112,13 @@ pub(super) fn show_page(this: &mut Projects, tab: Tab, cx: &mut Context<Projects
     }
     this.milestone_pages.detail = None;
     this.milestone_pages.preview = None;
+    if this.tab != tab {
+        this.documents.close_page();
+    }
     this.tab = tab;
     if tab == Tab::Documents {
         this.show_documents(cx);
     } else {
-        this.documents = Default::default();
         this.read_recent_documents(cx);
     }
     cx.notify();

@@ -177,6 +177,7 @@ impl Issues {
         match result {
             Ok(IssueSave::Saved(issue)) => {
                 let edit = editor.editing_existing();
+                let saved_field = editor.inline.map(super::EditTarget::label);
                 let saved_parent =
                     issue.fields.parent_id.as_ref().filter(|id| {
                         editor.subissue_of.as_ref().map(|parent| &parent.id) == Some(*id)
@@ -189,6 +190,9 @@ impl Issues {
                         .is_some_and(|open| &open.fields.id == id)
                 });
                 self.close_issue_editor(window, cx);
+                if let Some(label) = saved_field {
+                    self.show_saved_field(issue.fields.id.clone(), label, cx);
+                }
                 self.reload_list(cx);
                 if keep_parent {
                     self.issue_view.project_subissue(issue.fields);
@@ -215,6 +219,23 @@ impl Issues {
             Err(error) => editor.phase = Phase::Failed(error),
         }
         cx.notify();
+    }
+
+    fn show_saved_field(&mut self, issue: String, label: &'static str, cx: &mut Context<Self>) {
+        let clear = cx.spawn(async move |board, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(2))
+                .await;
+            let _ = board.update(cx, |board, cx| {
+                board.issue_view.saved_field = None;
+                cx.notify();
+            });
+        });
+        self.issue_view.saved_field = Some(crate::detail::SavedField {
+            issue,
+            label,
+            _clear: clear,
+        });
     }
 
     pub(super) fn current_editor(&mut self, key: u64) -> Option<&mut IssueEditor> {

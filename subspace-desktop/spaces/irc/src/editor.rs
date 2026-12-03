@@ -32,6 +32,8 @@ pub(crate) enum Page {
 
 pub(crate) struct IrcSettings {
     networks: Vec<NetworkForm>,
+    account_settings: bool,
+    show_manual: bool,
     highlights: Entity<InputState>,
     captain_notifications: bool,
     page: Page,
@@ -106,6 +108,8 @@ impl IrcSettings {
         Self {
             next_key: networks.len() as u64,
             networks,
+            account_settings: subspace_api_client::account_connections_only(),
+            show_manual: false,
             highlights,
             captain_notifications: crate::config::captain_notifications(saved),
             page: Page::List,
@@ -169,6 +173,7 @@ impl IrcSettings {
     }
 
     pub(crate) fn open(&mut self, key: u64, cx: &mut Context<Self>) {
+        self.show_manual = true;
         self.removing = None;
         self.hint = None;
         self.page = Page::Edit(key);
@@ -195,6 +200,7 @@ impl IrcSettings {
     }
 
     pub(crate) fn ask_remove(&mut self, key: Option<u64>, cx: &mut Context<Self>) {
+        self.show_manual |= key.is_some();
         self.removing = key;
         self.account.switching = None;
         cx.notify();

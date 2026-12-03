@@ -250,10 +250,28 @@ fn text_and_references_share_one_line_and_clear_once_echoed(cx: &mut TestAppCont
     );
     let hub = view.read_with(cx, |view, _| view.hub.clone());
     let room = view.read_with(cx, |view, _| view.buffer.clone());
+    let other = lines[0].replacen("look", "Previous draft", 1);
     crate::tests::inject(
         &hub,
         vec![Event::Line(crate::fixtures::message(
-            &room, "subspace", &lines[0], 5,
+            &room, "subspace", &other, 5,
+        ))],
+        cx,
+    );
+    assert!(view.read_with(cx, |view, _| !view.tray.is_empty()));
+    crate::tests::inject(
+        &hub,
+        vec![Event::Backfill {
+            buffer: room.clone(),
+            lines: vec![crate::fixtures::message(&room, "subspace", &lines[0], 5)],
+        }],
+        cx,
+    );
+    assert!(view.read_with(cx, |view, _| !view.tray.is_empty()));
+    crate::tests::inject(
+        &hub,
+        vec![Event::Line(crate::fixtures::message(
+            &room, "subspace", &lines[0], 6,
         ))],
         cx,
     );

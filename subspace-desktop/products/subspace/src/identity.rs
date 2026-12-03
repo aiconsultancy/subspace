@@ -64,6 +64,9 @@ pub(crate) fn configure_backend(
 ) -> Result<(), launch::Failure> {
     let resolved = launch::resolve_with(&STAMPED, connection, variables)?;
     launch::install(&resolved).map_err(launch::Failure::Environment)?;
+    if env!("SUBSPACE_BUILD_ACCOUNT_CONNECTIONS_ONLY") == "true" {
+        subspace_api_client::configure_account_connections_only();
+    }
     let _ = LAUNCH.set(resolved);
     Ok(())
 }

@@ -74,46 +74,38 @@ fn navigator(this: &Projects, cx: &Context<Projects>) -> workspace::Navigator {
 }
 
 fn content_body(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) -> AnyElement {
-    let retained = this
-        .retained
-        .as_ref()
-        .and_then(|record| record.current())
-        .filter(|record| this.in_scope(&record.project));
-    if let (None, Some(record)) = (&this.record, retained) {
-        record_body(this, record, tokens, cx)
-    } else {
-        match &this.record {
-            Some(Ok(record)) if this.in_scope(&record.project) => {
-                record_body(this, record, tokens, cx)
-            }
-            Some(Err(error)) => failure(&error.to_string(), tokens, cx),
-            Some(Ok(_)) => div().into_any_element(),
-            None if this.directory_task.is_some()
-                || this.record_task.is_some()
-                || this.initiatives.read(cx).reading() =>
-            {
-                feedback::loading_line(tokens, "projects-loading", "Loading projects…")
-                    .into_any_element()
-            }
-            None => match &this.projects {
-                Err(error) => failure(&error.to_string(), tokens, cx),
-                Ok(_) if this.initiative_hidden => {
-                    let catalog = this.initiatives.read(cx);
-                    if not_a_member(subspace_api_client::capabilities(), catalog) {
-                        div()
-                            .text_color(tokens.muted)
-                            .child(NO_MEMBERSHIPS)
-                            .into_any_element()
-                    } else {
-                        failure("Initiatives are unavailable.", tokens, cx)
-                    }
-                }
-                Ok(_) => div()
+    if let Some(record) = this.visible_record() {
+        return record_body(this, record, tokens, cx);
+    }
+    if let Some(Err(error)) = &this.record {
+        return failure(&error.to_string(), tokens, cx);
+    }
+    if (this.selected.is_some() && this.record_task.is_some())
+        || (this.projects.is_none()
+            && (this.directory_task.is_some() || this.initiatives.read(cx).reading()))
+    {
+        return feedback::loading_line(tokens, "projects-loading", "Loading projects…")
+            .into_any_element();
+    }
+    match &this.projects {
+        Some(Err(error)) => failure(&error.to_string(), tokens, cx),
+        _ if this.initiative_hidden => {
+            if not_a_member(
+                subspace_api_client::capabilities(),
+                this.initiatives.read(cx),
+            ) {
+                div()
                     .text_color(tokens.muted)
-                    .child("No projects in this initiative.")
-                    .into_any_element(),
-            },
+                    .child(NO_MEMBERSHIPS)
+                    .into_any_element()
+            } else {
+                failure("Initiatives are unavailable.", tokens, cx)
+            }
         }
+        _ => div()
+            .text_color(tokens.muted)
+            .child("No projects in this initiative.")
+            .into_any_element(),
     }
 }
 

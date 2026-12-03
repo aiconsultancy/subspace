@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { Effect } from "effect";
+import { recordAuditSqlite } from "../audit/sqlite";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
@@ -125,6 +126,7 @@ export function sqliteIssueCommentStore(
         .pipe(Effect.map(([row]) => row)),
     touchIssue: (issueId) => touchIssueSqlite(tx, org, issueId),
     recordActivity: (activity) => append(activity).pipe(Effect.asVoid),
+    recordAudit: (actor, fields) => recordAuditSqlite(tx, actor, fields).pipe(Effect.asVoid),
   };
 }
 

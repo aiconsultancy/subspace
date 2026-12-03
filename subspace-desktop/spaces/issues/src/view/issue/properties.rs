@@ -1,8 +1,7 @@
 use super::panel::{self, Fact};
-use crate::{Issues, editing::EditTarget, model::IssuePriority};
+use crate::{Issues, model::IssuePriority};
 use gpui_kit::Styled as _;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, TestSupportExt as _,
@@ -14,6 +13,7 @@ use subspace_framework::lucide::IconName;
 
 mod labels;
 mod preview;
+mod row;
 pub(in crate::view) use preview::render as preview;
 
 #[derive(Default)]
@@ -154,7 +154,7 @@ pub(super) fn render(
                     .child(inline)
                     .into_any_element();
             }
-            property_row(issues, fact, detail, tokens, cx)
+            row::property_row(issues, fact, detail, tokens, cx)
         });
     grid(rows)
 }
@@ -172,64 +172,10 @@ fn grid<E: IntoElement>(rows: impl IntoIterator<Item = E>) -> AnyElement {
         .into_any_element()
 }
 
-fn property_row(
-    issues: &Issues,
-    fact: Fact,
-    detail: &IssueDetail,
-    tokens: &Tokens,
-    cx: &mut Context<Issues>,
-) -> AnyElement {
-    let target = issues
-        .can_edit_issue()
-        .then(|| EditTarget::property(fact.label, detail.fields.kind == "tracker"))
-        .flatten()
-        .filter(|_| fact.label != "Ready for agents" || can_mark_ready(&detail.fields));
-    let disabled = issues.inline_field_active();
-    let value = value(&fact, &detail.fields, detail.parent.is_some(), tokens, cx);
-    panel::fact_row(fact.label, fact.value, "property", tokens)
-        .when_some(target.filter(|_| !disabled), |row, target| {
-            row.on_click(cx.listener(move |this, event, window, cx| {
-                if panel::is_single_click(event) {
-                    this.edit_issue_field(target, window, cx);
-                }
-            }))
-        })
-        .child(value)
-        .children(target.map(|target| edit_action(fact.label, target, disabled, cx)))
-        .into_any_element()
-}
-
-fn can_mark_ready(fields: &IssueFields) -> bool {
-    fields.assignee.is_none() && !crate::model::StateKind::parse(&fields.state.kind).is_terminal()
-}
-
 fn milestone_label(issues: &Issues) -> Option<&str> {
     let open = issues.issue_view.snapshot.as_ref()?;
     open.milestone_name()
         .or_else(|| open.milestone_loading().then_some("Loading milestone…"))
-}
-
-fn edit_action(
-    label: &'static str,
-    target: EditTarget,
-    disabled: bool,
-    cx: &mut Context<Issues>,
-) -> impl IntoElement {
-    // Quiet until the row is under the pointer or the pencil has keyboard
-    // focus; Edit issue… in the toolbar is the path that always shows.
-    let button = icon_button(
-        SharedString::from(format!("issue-property-edit:{label}")),
-        Intent::Quiet,
-        IconName::Pencil,
-        format!("Edit {}…", label.to_lowercase()),
-    )
-    .compact()
-    .disabled(disabled)
-    .on_click(cx.listener(move |this, _, window, cx| {
-        cx.stop_propagation();
-        this.edit_issue_field(target, window, cx);
-    }));
-    panel::quiet_until_hover(button, panel::hover_group("property", label))
 }
 
 fn value(

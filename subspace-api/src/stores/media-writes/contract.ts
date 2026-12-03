@@ -3,7 +3,7 @@ import type { Effect } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 import type { Member } from "../../identity";
 import type { problem } from "../../problems";
-import type { ChatUploadStore } from "../chat-uploads/contract";
+import type { ChatUploadStore, UploadIdentity } from "../chat-uploads/contract";
 import type { IssueRow, RemovalCheck, UploadRow } from "../media-reads/contract";
 import type { ProjectLookup } from "../project-lookup/lookup";
 
@@ -63,6 +63,7 @@ export type MediaWriteOps = {
   ) => Effect.Effect<void, StoreError | Problem>;
   readonly lockUpload: (scope: UploadScope) => Effect.Effect<UploadRow | undefined, StoreError>;
   readonly insertPending: (upload: NewUpload) => Effect.Effect<UploadRow | undefined, StoreError>;
+  readonly findOriginal: (upload: NewUpload) => Effect.Effect<UploadRow | undefined, StoreError>;
   readonly markReady: ChatUploadStore["markReady"];
   readonly setState: (
     scope: UploadScope,
@@ -78,6 +79,7 @@ export type MediaWriteStore = {
     reference: string,
     kind: MediaKind,
     file: ReservedFile,
+    reuseOriginal?: boolean,
   ) => Effect.Effect<UploadRow, StoreError | Problem>;
   /**
    * Makes a reserved issue file ready. The issue and project checks run in the same transaction as
@@ -88,6 +90,7 @@ export type MediaWriteStore = {
     row: UploadRow,
   ) => Effect.Effect<UploadRow | undefined, StoreError | Problem>;
   readonly stateOf: ChatUploadStore["stateOf"];
+  readonly discardPending: (row: UploadIdentity) => Effect.Effect<void, StoreError>;
   readonly remove: (
     member: Member,
     id: string,

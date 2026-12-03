@@ -55,8 +55,6 @@ fn choose_tracker_edit(cx: &mut VisualTestContext, property: &str, option: &str)
         w.press("enter", cx);
     });
     render(cx);
-    cx.update(|w, cx| w.click("issue-inline-save", cx));
-    render(cx);
     assert!(has(cx, "issue-tracker-children-yes"));
 }
 
@@ -89,7 +87,7 @@ fn tracker_assignment_yes_requests_unassigned_children(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn tracker_state_cancellation_keeps_the_draft_and_confirmation_moves_children(
+fn tracker_state_cancellation_closes_the_picker_and_confirmation_moves_children(
     cx: &mut TestAppContext,
 ) {
     let (fixture, board, cx) = open_tracker_editor(cx);
@@ -97,9 +95,8 @@ fn tracker_state_cancellation_keeps_the_draft_and_confirmation_moves_children(
     cx.update(|w, cx| w.click("issue-tracker-children-no", cx));
     render(cx);
     assert!(patch_bodies(&fixture).is_empty());
-    assert!(has(cx, "issue-inline-save"));
-    cx.update(|w, cx| w.click("issue-inline-save", cx));
-    render(cx);
+    assert!(!has(cx, "issue-inline-editor"));
+    choose_tracker_edit(cx, "State", "Todo");
     cx.update(|w, cx| w.click("issue-tracker-children-yes", cx));
     settle_board(&board, cx, |b| b.editor.is_none());
     assert_eq!(
@@ -178,4 +175,15 @@ fn tracker_parent_and_child_changes_wait_for_both_confirmations(cx: &mut TestApp
             "assignUnassignedChildren":true, "stateId":"state-todo", "moveOpenChildren":true
         })]
     );
+}
+
+#[gpui_kit::test]
+fn the_tracker_assignment_prompt_can_be_cancelled_without_a_write(cx: &mut TestAppContext) {
+    let (fixture, board, cx) = open_tracker_editor(cx);
+    choose_tracker_edit(cx, "Assignee", "Orbit");
+    cx.update(|w, cx| w.click("issue-tracker-children-cancel", cx));
+    render(cx);
+    assert!(!has(cx, "issue-inline-editor"));
+    assert!(board.read_with(cx, |board, _| board.editor.is_none()));
+    assert!(patch_bodies(&fixture).is_empty());
 }

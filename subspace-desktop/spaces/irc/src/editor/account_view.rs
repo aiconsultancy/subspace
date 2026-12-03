@@ -140,7 +140,7 @@ pub(super) fn section(
             .test_support()
             .gap_3()
             .child(fields::heading("From your account", cx))
-            .child(fields::note(tokens, intro(username)))
+            .children((!editor.account_settings).then(|| fields::note(tokens, intro(username))))
             .children(
                 editor
                     .account

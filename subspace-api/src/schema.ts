@@ -1714,3 +1714,46 @@ export const cycleResults = pgTable(
     }).onDelete("cascade"),
   ],
 );
+
+export const initiativeDailyUpdates = pgTable(
+  "initiative_daily_updates",
+  {
+    organisationId: organisationId(),
+    initiativeId: uuid("initiative_id").notNull(),
+    reportDate: date("report_date").notNull(),
+    authorId: uuid("author_id").notNull(),
+    body: text().notNull(),
+    publishedAt: timestamp("published_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.initiativeId, t.reportDate] }),
+    foreignKey({
+      columns: [t.organisationId, t.initiativeId],
+      foreignColumns: [initiatives.organisationId, initiatives.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
+export const pullRequestActivity = pgTable(
+  "github_pull_request_activity",
+  {
+    organisationId: organisationId(),
+    pullRequestId: uuid("pull_request_id").notNull(),
+    changedAt: timestamp("changed_at", { withTimezone: true }).notNull(),
+    observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
+    title: text(),
+    state: text(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.pullRequestId, t.changedAt, t.observedAt] }),
+    index().on(t.organisationId, t.observedAt),
+    foreignKey({
+      columns: [t.organisationId, t.pullRequestId],
+      foreignColumns: [pullRequests.organisationId, pullRequests.id],
+    }).onDelete("cascade"),
+  ],
+);

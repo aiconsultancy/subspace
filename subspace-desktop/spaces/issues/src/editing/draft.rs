@@ -172,6 +172,10 @@ impl IssueEditor {
             )
     }
 
+    pub(super) fn saving_inline(&self) -> bool {
+        self.inline.is_some() && matches!(self.phase, Phase::Sending)
+    }
+
     pub(super) fn controls_locked(&self) -> bool {
         self.frozen() || self.discard
     }
