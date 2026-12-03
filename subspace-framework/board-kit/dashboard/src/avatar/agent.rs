@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use subspace_lucide::IconName;
 
-use super::{AgentIcons, MEMBER_SIZE_PX, SENDER_SIZE_PX};
+use super::{AgentIcons, FleetUniverse, MEMBER_SIZE_PX, SENDER_SIZE_PX};
 use crate::{Tokens, Tone};
 
 /// The side of an agent's small icon under the Icons setting's **Small**:
@@ -29,6 +29,8 @@ const PERCENT: f32 = 100.;
 /// The progress of a crew of none.
 const NO_CREW: f32 = 0.;
 
+const DIRECTOR_CHAIR: IconName = IconName::new(include_bytes!("director-chair.svg"));
+
 /// The rank a fleet agent's avatar shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -38,6 +40,8 @@ pub enum AgentRank {
     RearAdmiral,
     /// An agent that commands a ship: a navigation arrow in blue.
     Captain,
+    /// A runner in the Movies universe.
+    Crew,
 }
 
 impl AgentRank {
@@ -46,22 +50,40 @@ impl AgentRank {
         match self {
             Self::RearAdmiral => Tone::Accent,
             Self::Captain => Tone::Blue,
+            Self::Crew => Tone::Muted,
         }
     }
 
     /// The rank's glyph inside the avatar.
     pub fn glyph(self) -> IconName {
-        match self {
-            Self::RearAdmiral => IconName::Diamond,
-            Self::Captain => IconName::Navigation2,
+        self.glyph_in(FleetUniverse::Space)
+    }
+
+    /// The rank's glyph in the selected universe.
+    pub fn glyph_in(self, universe: FleetUniverse) -> IconName {
+        match (self, universe) {
+            (Self::RearAdmiral, FleetUniverse::Space) => IconName::Diamond,
+            (Self::RearAdmiral, FleetUniverse::Movies) => DIRECTOR_CHAIR,
+            (Self::RearAdmiral, FleetUniverse::Business) => IconName::Building2,
+            (Self::Captain, FleetUniverse::Space) => IconName::Navigation2,
+            (Self::Captain, FleetUniverse::Movies) => IconName::Star,
+            (Self::Captain, FleetUniverse::Business) => IconName::Network,
+            (Self::Crew, FleetUniverse::Business) => IconName::Code,
+            (Self::Crew, _) => IconName::Footprints,
         }
     }
 
     /// The rank in words, for the avatar's accessible name.
     pub fn title(self) -> &'static str {
+        self.title_in(FleetUniverse::Space)
+    }
+
+    /// The displayed role in the selected universe.
+    pub fn title_in(self, universe: FleetUniverse) -> &'static str {
         match self {
-            Self::RearAdmiral => "rear admiral",
-            Self::Captain => "captain",
+            Self::RearAdmiral => universe.word("rear admiral", "director", "head of engineering"),
+            Self::Captain => universe.word("captain", "actor", "tech lead"),
+            Self::Crew => universe.word("crew", "runner", "engineer"),
         }
     }
 }
@@ -120,10 +142,15 @@ impl AgentAvatar {
 
     /// The accessible name: the agent, its rank and any crew.
     pub fn spoken(&self) -> String {
-        let rank = self.rank.title();
+        self.spoken_in(FleetUniverse::Space)
+    }
+
+    fn spoken_in(&self, universe: FleetUniverse) -> String {
+        let rank = self.rank.title_in(universe);
         match self.crew {
             Some(Crew { busy, total }) => {
-                format!("{}, {rank}, {busy} of {total} crew busy", self.name)
+                let roster = universe.word("crew", "runners", "engineers");
+                format!("{}, {rank}, {busy} of {total} {roster} busy", self.name)
             }
             None => format!("{}, {rank}", self.name),
         }
@@ -164,9 +191,14 @@ fn face_side(side: f32, ringed: bool) -> f32 {
     if ringed { side * RINGED_SHARE } else { side }
 }
 
+#[derive(Clone, Copy)]
+struct AgentStyle {
+    tone: gpui_kit::Hsla,
+    glyph: IconName,
+}
+
 /// The circle with the rank's glyph; `ring` draws its own outline.
-fn face(rank: AgentRank, side: f32, ring: bool, tokens: &Tokens) -> gpui_kit::Div {
-    let tone = tokens.tone(rank.tone());
+fn face(AgentStyle { tone, glyph }: AgentStyle, side: f32, ring: bool) -> gpui_kit::Div {
     let face = div()
         .size(px(side))
         .flex_shrink_0()
@@ -176,7 +208,7 @@ fn face(rank: AgentRank, side: f32, ring: bool, tokens: &Tokens) -> gpui_kit::Di
         .justify_center()
         .bg(tone.opacity(FILL))
         .text_color(tone)
-        .child(Icon::from(rank.glyph()).with_size(Size::Size(px(side * GLYPH_SHARE))));
+        .child(Icon::from(glyph).with_size(Size::Size(px(side * GLYPH_SHARE))));
     if ring {
         face.border_1().border_color(tone)
     } else {
@@ -185,24 +217,29 @@ fn face(rank: AgentRank, side: f32, ring: bool, tokens: &Tokens) -> gpui_kit::Di
 }
 
 /// The crew ring around `face`.
-fn ringed(id: ElementId, crew: Crew, rank: AgentRank, side: f32, tokens: &Tokens) -> AnyElement {
+fn ringed(id: ElementId, crew: Crew, style: AgentStyle, side: f32) -> AnyElement {
     ProgressCircle::new(id)
         .value(busy_percent(crew.busy, crew.total))
-        .color(tokens.tone(rank.tone()))
+        .color(style.tone)
         .size(px(side))
         .flex_shrink_0()
-        .child(face(rank, face_side(side, true), false, tokens))
+        .child(face(style, face_side(side, true), false))
         .into_any_element()
 }
 
 impl RenderOnce for AgentAvatar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = Tokens::current(cx);
-        let spoken = self.spoken();
+        let universe = FleetUniverse::current(cx);
+        let spoken = self.spoken_in(universe);
+        let style = AgentStyle {
+            tone: tokens.tone(self.rank.tone()),
+            glyph: self.rank.glyph_in(universe),
+        };
         let ring_id = ElementId::Name(format!("{}:crew", self.id).into());
         let body = match self.crew {
-            Some(crew) => ringed(ring_id, crew, self.rank, self.side, &tokens),
-            None => face(self.rank, self.side, true, &tokens).into_any_element(),
+            Some(crew) => ringed(ring_id, crew, style, self.side),
+            None => face(style, self.side, true).into_any_element(),
         };
         div()
             .id(self.id)

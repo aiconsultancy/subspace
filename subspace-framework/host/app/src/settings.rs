@@ -27,6 +27,7 @@ mod connection_secrets;
 mod connection_tests;
 mod copy;
 pub(crate) mod extensions;
+pub(crate) mod fleet_universe;
 mod form;
 #[cfg(test)]
 mod icon_button_tests;
@@ -165,6 +166,7 @@ pub struct Settings {
     font_sizes: Vec<Entity<InputState>>,
     icon_buttons: icon_buttons::Draft<subspace_dashboard::icon_button::IconButtonSize>,
     agent_icons: icon_buttons::Draft<subspace_dashboard::avatar::AgentIcons>,
+    fleet_universe: Option<icon_buttons::Draft<subspace_dashboard::avatar::FleetUniverse>>,
     account: Choice,
     initial_account: Option<String>,
     /// The accounts under GitHub accounts, and the shared sign-in.
@@ -208,8 +210,7 @@ struct SubscriptionInputs<'a> {
     themes: &'a ThemePicker,
     fonts: &'a [FontPicker; 3],
     font_sizes: &'a [Entity<InputState>],
-    icon_buttons: &'a Choice,
-    agent_icons: &'a Choice,
+    staged_appearance: [Option<&'a Choice>; 3],
     chat_engine: &'a Choice,
     navigation: &'a Navigation,
 }
@@ -243,8 +244,11 @@ impl Settings {
                 themes: &settings.themes,
                 fonts: &settings.fonts,
                 font_sizes: &settings.font_sizes,
-                icon_buttons: &settings.icon_buttons.choice,
-                agent_icons: &settings.agent_icons.choice,
+                staged_appearance: [
+                    Some(&settings.icon_buttons.choice),
+                    Some(&settings.agent_icons.choice),
+                    settings.fleet_universe.as_ref().map(|draft| &draft.choice),
+                ],
                 chat_engine: &settings.chat_engine,
                 navigation: &settings.navigation,
             },
@@ -366,6 +370,7 @@ impl Settings {
             font_sizes,
             icon_buttons: icon_buttons::Draft::new(window, cx),
             agent_icons: icon_buttons::Draft::new(window, cx),
+            fleet_universe: fleet_universe::draft(window, cx),
             account,
             initial_account,
             github: AccountList::new(accounts, cx),
@@ -407,8 +412,13 @@ impl Settings {
                 .map(|select| Self::preview_on_confirm(select, window, cx)),
         );
         subscriptions.extend(sizes::subscribe(inputs.font_sizes, window, cx));
-        subscriptions.push(cx.observe(inputs.icon_buttons, |_, _, cx| cx.notify()));
-        subscriptions.push(cx.observe(inputs.agent_icons, |_, _, cx| cx.notify()));
+        subscriptions.extend(
+            inputs
+                .staged_appearance
+                .into_iter()
+                .flatten()
+                .map(|choice| cx.observe(choice, |_, _, cx| cx.notify())),
+        );
         // The ACP agent choice shows only while ACP is the selected engine.
         subscriptions.push(cx.observe(inputs.chat_engine, |_, _, cx| cx.notify()));
         subscriptions.extend(inputs.navigation.states().map(|state| {
@@ -605,6 +615,9 @@ impl Settings {
         self.save_staged_preferences(cx)?;
         self.icon_buttons.save(cx)?;
         self.agent_icons.save(cx)?;
+        if let Some(universe) = &mut self.fleet_universe {
+            universe.save(cx)?;
+        }
         self.initial_appearance = theme::AppearanceSnapshot::capture(cx);
         self.initial_draft = Some(self.draft_snapshot(cx));
         self.partial_draft = None;
