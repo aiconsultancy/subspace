@@ -1,31 +1,43 @@
-import { and, type Column, eq, inArray, type SQL, type SQLWrapper } from "drizzle-orm";
+import {
+  and,
+  type Column,
+  eq,
+  inArray,
+  sql,
+  type SQL,
+  type SQLWrapper,
+  type Table,
+} from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
 import type { Member } from "../../identity";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import type { WorkReferenceStore } from "./contract";
 
-type Select<A> = (where: SQL | undefined) => Effect.Effect<readonly A[], EffectDrizzleQueryError>;
+type Read = <A extends Record<string, unknown>>(
+  query: SQL,
+) => Effect.Effect<readonly A[], EffectDrizzleQueryError>;
 
-interface ReferenceSource {
+type ReferenceTable = Table & {
   readonly organisationId: Column;
   readonly id: Column;
-  readonly projectId: Column;
-  readonly select: Select<{ id: string }>;
-}
+};
+type ProjectReferenceTable = ReferenceTable & { readonly projectId: Column };
 
-interface WorkReferenceSources {
-  readonly projects: ReferenceSource;
-  readonly documents: ReferenceSource & { readonly issueId: Column };
-  readonly decisions: ReferenceSource;
-  readonly states: ReferenceSource;
-  readonly cycles: ReferenceSource;
-  readonly milestones: ReferenceSource;
-  readonly repositories: {
+interface WorkReferenceTables {
+  readonly projects: ReferenceTable;
+  readonly issueDocuments: ReferenceTable & {
+    readonly issueId: Column;
+    readonly originalProjectId: Column;
+  };
+  readonly decisions: ProjectReferenceTable;
+  readonly states: ProjectReferenceTable;
+  readonly cycles: ProjectReferenceTable;
+  readonly milestones: ProjectReferenceTable;
+  readonly projectRepositories: Table & {
     readonly organisationId: Column;
     readonly repository: Column;
     readonly projectId: Column;
-    readonly select: Select<{ name: string; projectId: string }>;
   };
 }
 
@@ -34,45 +46,66 @@ type Scope = (
   policy: InitiativePolicy,
 ) => { readonly projects: SQLWrapper; readonly issues: SQLWrapper };
 
-/** Define the access checks once, with selectors bound to the caller's native read or transaction. */
+/** Share bounded SQL while using the caller's native tables and transaction. */
 export function workReferenceStore(
-  sources: WorkReferenceSources,
+  tables: WorkReferenceTables,
+  read: Read,
   scope: Scope,
 ): WorkReferenceStore {
   return {
     visible: (member, policy, request) => {
       const org = member.organisationId;
       const ids = scope(member, policy);
-      const visibleIds = (source: ReferenceSource, requested: readonly string[], extra?: SQL) =>
+      const visibleIds = (
+        table: ReferenceTable,
+        requested: readonly string[],
+        projectId: Column,
+        extra?: SQL,
+      ) =>
         requested.length
-          ? source
-              .select(
-                and(
-                  eq(source.organisationId, org),
-                  inArray(source.id, requested),
-                  inArray(source.projectId, ids.projects),
-                  extra,
-                ),
-              )
-              .pipe(Effect.map((rows) => rows.map(({ id }) => id)))
+          ? read<{ id: string }>(sql`
+              SELECT ${table.id} AS id FROM ${table}
+              WHERE ${and(
+                eq(table.organisationId, org),
+                inArray(table.id, requested),
+                inArray(projectId, ids.projects),
+                extra,
+              )}
+            `).pipe(Effect.map((rows) => rows.map(({ id }) => id)))
           : Effect.succeed([]);
-      const { documents, repositories } = sources;
+      const {
+        projects,
+        issueDocuments,
+        decisions,
+        states,
+        cycles,
+        milestones,
+        projectRepositories,
+      } = tables;
       return Effect.all({
-        projects: visibleIds(sources.projects, request.projects),
-        documents: visibleIds(documents, request.documents, inArray(documents.issueId, ids.issues)),
-        decisions: visibleIds(sources.decisions, request.decisions),
-        states: visibleIds(sources.states, request.states),
-        cycles: visibleIds(sources.cycles, request.cycles),
-        milestones: visibleIds(sources.milestones, request.milestones),
+        projects: visibleIds(projects, request.projects, projects.id),
+        documents: visibleIds(
+          issueDocuments,
+          request.documents,
+          issueDocuments.originalProjectId,
+          inArray(issueDocuments.issueId, ids.issues),
+        ),
+        decisions: visibleIds(decisions, request.decisions, decisions.projectId),
+        states: visibleIds(states, request.states, states.projectId),
+        cycles: visibleIds(cycles, request.cycles, cycles.projectId),
+        milestones: visibleIds(milestones, request.milestones, milestones.projectId),
         repositories:
           request.repositories.length && request.eventProjects.length
-            ? repositories.select(
-                and(
-                  eq(repositories.organisationId, org),
-                  inArray(repositories.repository, [...request.repositories]),
-                  inArray(repositories.projectId, request.eventProjects),
-                ),
-              )
+            ? read<{ name: string; projectId: string }>(sql`
+                SELECT ${projectRepositories.repository} AS name,
+                  ${projectRepositories.projectId} AS "projectId"
+                FROM ${projectRepositories}
+                WHERE ${and(
+                  eq(projectRepositories.organisationId, org),
+                  inArray(projectRepositories.repository, [...request.repositories]),
+                  inArray(projectRepositories.projectId, request.eventProjects),
+                )}
+              `)
             : Effect.succeed([]),
       });
     },
