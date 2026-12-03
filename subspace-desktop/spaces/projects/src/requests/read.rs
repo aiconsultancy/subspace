@@ -240,39 +240,6 @@ impl Projects {
             });
         }));
     }
-
-    fn publish_project_cache(&mut self, cx: &mut Context<Self>) {
-        // This cache has one revision for the Projects scope. Publishing either
-        // response invalidates permits for both retained views.
-        if self.directory_task.is_some()
-            || self.record_task.is_some()
-            || self.cache_task.is_some()
-            || (self.pending_directory_cache.is_empty() && self.pending_record_cache.is_empty())
-            || self
-                .retained_directory
-                .iter()
-                .any(|row| row.current().is_some())
-            || self.retained.as_ref().and_then(Restored::current).is_some()
-        {
-            return;
-        }
-        let directory = std::mem::take(&mut self.pending_directory_cache);
-        let record = std::mem::take(&mut self.pending_record_cache);
-        let account = self.account;
-        let publish = cx.background_spawn(async move {
-            directory.publish();
-            record.publish();
-        });
-        self.cache_task = Some(cx.spawn(async move |this, cx| {
-            publish.await;
-            _ = this.update(cx, |this, cx| {
-                if this.account == account {
-                    this.cache_task = None;
-                    this.publish_project_cache(cx);
-                }
-            });
-        }));
-    }
 }
 
 fn prefer_newer_project(project: &mut PlanningProject, row: Option<&PlanningProject>) -> bool {
