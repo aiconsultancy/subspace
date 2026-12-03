@@ -183,6 +183,38 @@ async function withPostgres(use: (harness: Harness) => Effect.Effect<void, unkno
 function scenarios(
   run: (use: (harness: Harness) => Effect.Effect<void, unknown>) => Promise<void>,
 ) {
+  test("scans only the oldest 100 eligible uploads before retrying the remainder", () =>
+    run((harness) =>
+      withBlobs((blobs) =>
+        Effect.gen(function* () {
+          const data = fixture(
+            Array.from({ length: 101 }, (_, index) => ({
+              fileName: `deleted-${index}`,
+              state: "deleted" as const,
+              ageMs: index * hour,
+            })),
+          );
+          yield* harness.insert(data);
+          yield* putBlobs(blobs, data);
+          const removed: string[] = [];
+          const recordingRemoval = {
+            ...blobs,
+            delete: async (name: string) => {
+              removed.push(name);
+              await blobs.delete(name);
+            },
+          };
+          const purge = harness.purge.pipe(Effect.provideService(Storage, recordingRemoval));
+          yield* purge;
+          expect(removed).toEqual(data.uploads.slice(1).reverse().map(uploadObjectKey));
+          expect((yield* harness.rows).filter((row) => row.purgedAt !== null)).toHaveLength(100);
+          yield* purge;
+          expect(removed).toEqual(data.uploads.toReversed().map(uploadObjectKey));
+          expect((yield* harness.rows).every((row) => row.purgedAt !== null)).toBe(true);
+        }),
+      ),
+    ));
+
   test("purges eligible uploads and retries failed blob removals", () =>
     run((harness) =>
       withBlobs((blobs) =>
