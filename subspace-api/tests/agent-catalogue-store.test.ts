@@ -282,6 +282,51 @@ const officerFleet = (fleet: {
 });
 
 function catalogueTests(open: Open) {
+  test("claimants keep self-exclusion, conditional ASCII names and boolean states", () =>
+    open((engine) =>
+      Effect.gen(function* () {
+        const data = fixture();
+        data.agents[0] = {
+          ...data.ada,
+          displayName: "Élan",
+          agentIrcNick: "Signal",
+          username: "Signal",
+        };
+        data.persons[2] = { ...data.persons[2]!, username: "Alias" };
+        yield* engine.seed(data);
+        const claim = {
+          subject: "unclaimed",
+          displayName: "Nobody",
+          nameKey: "alias",
+          nickKey: null,
+          newName: false,
+          newNick: false,
+        };
+        const find = (change: Partial<Parameters<AgentCatalogueEdits["claimants"]>[1]>) =>
+          engine.run((edits) => edits.claimants(data.organisationId, { ...claim, ...change }));
+        expect(yield* find({})).toEqual([]);
+        expect(yield* find({ displayName: "ÉLAN" })).toMatchObject([
+          { displayName: "Élan", active: true, fleet: "alpha" },
+        ]);
+        expect(yield* find({ displayName: "ÉLAN", excludeId: data.ada.id.toUpperCase() })).toEqual(
+          [],
+        );
+        expect(yield* find({ newName: true })).toMatchObject([{ displayName: "Wren" }]);
+        expect(yield* find({ nickKey: "signal" })).toMatchObject([{ displayName: "Élan" }]);
+        expect(yield* find({ nickKey: "alias" })).toMatchObject([{ displayName: "Wren" }]);
+        // Registration comparison is not the ASCII key used for nick-to-display-name claims.
+        expect(yield* find({ nickKey: "élan", newNick: true })).toEqual([]);
+        expect(yield* find({ nickKey: "Élan", newNick: false })).toEqual([]);
+        expect(yield* find({ nickKey: "Élan", newNick: true })).toMatchObject([
+          { displayName: "Élan" },
+        ]);
+        expect(yield* find({ subject: data.agents[2]!.subject })).toMatchObject([
+          { displayName: "Sleep", active: false },
+        ]);
+        expect(yield* find({ subject: data.agents[3]!.subject, nickKey: "foreign" })).toEqual([]);
+      }),
+    ));
+
   test("pages only the organisation's agents and displays their linked fleet and ship", () =>
     open((engine) =>
       Effect.gen(function* () {
