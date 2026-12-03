@@ -3265,6 +3265,41 @@ is opened. A newer Stargate release than `holding`, or the day after
 hold is renewed in another reviewed change. A hold that no longer describes
 the pin is reported and ignored. Remove the file when the pin moves.
 
+## Initiative repository checkouts
+
+On an enrolled OpenCode fleet with the Stargate Fleet API enabled, an operator
+can add a `fleetCheckout` block to its fleet definition:
+
+```json
+{
+  "fleetCheckout": {
+    "defaultRepository": "existing-default",
+    "calendar": "*-*-* 03:00:00"
+  }
+}
+```
+
+Set `defaultRepository` to the first repository in the operator's
+`repositories` list. Choose a maintenance time when the fleet is normally
+idle. An organisation administrator can then enable checkout for existing
+repository links in Projects settings. The fleet reads its own links through
+the rear admiral's signing proxy, and uses the installed GitHub Apps for
+private clones and existing GitHub operations. An operator must grant any
+missing GitHub App access.
+
+The maintenance timer adds checkouts and worktrees. Stargate holds new work
+while the existing work drains. The installer reloads the gateway and engines,
+then verifies their crew mappings before releasing the drain. If the new
+configuration fails to start, it attempts to restore the previous registry
+and configuration. A rolled-back checkout list waits for a list or Stargate
+revision change before retrying. Busy fleets retry at the next configured time.
+Enabling another repository cannot select it as the default. Turning off checkout in admin stops future
+provisioning. To take a repository out of a fleet that already received it,
+also remove its entry from `/etc/subspace-fleet/fleet-checkouts.json`, with
+the timer stopped, and rerun the installer. Existing Git checkouts and
+worktrees need separate manual removal. Stop the checkout timer and remove
+the `fleetCheckout` block before reverting to an older installer.
+
 ## Verification
 
 On a fleet with the Stargate Fleet API enabled, an OpenCode rear admiral can
@@ -3290,6 +3325,7 @@ run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/private_network_test.py`,
 `python3 -B subspace-installer/tests/sessions_test.py`,
 `python3 -B subspace-installer/tests/crew_mapping_test.py`,
+`python3 -B subspace-installer/tests/fleet_checkout_test.py`,
 `python3 -B subspace-installer/tests/setup_test.py`,
 `python3 -B subspace-installer/tests/memory_test.py`,
 `python3 -B subspace-installer/tests/medical_test.py` and

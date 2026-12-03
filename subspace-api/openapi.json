@@ -35140,6 +35140,12 @@
                       "minimum": 1,
                       "maximum": 2147483647
                     },
+                    "supportsFleetCheckout": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
                     "items": {
                       "type": "array",
                       "items": {
@@ -35157,13 +35163,17 @@
                           },
                           "archived": {
                             "type": "null"
+                          },
+                          "fleetCheckoutEnabled": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
                           "repository",
                           "githubRepositoryId",
                           "url",
-                          "archived"
+                          "archived",
+                          "fleetCheckoutEnabled"
                         ],
                         "additionalProperties": false
                       }
@@ -35172,6 +35182,7 @@
                   "required": [
                     "project",
                     "version",
+                    "supportsFleetCheckout",
                     "items"
                   ],
                   "additionalProperties": false
@@ -35301,6 +35312,12 @@
                       "minimum": 1,
                       "maximum": 2147483647
                     },
+                    "supportsFleetCheckout": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
                     "items": {
                       "type": "array",
                       "items": {
@@ -35318,13 +35335,17 @@
                           },
                           "archived": {
                             "type": "null"
+                          },
+                          "fleetCheckoutEnabled": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
                           "repository",
                           "githubRepositoryId",
                           "url",
-                          "archived"
+                          "archived",
+                          "fleetCheckoutEnabled"
                         ],
                         "additionalProperties": false
                       }
@@ -35333,6 +35354,7 @@
                   "required": [
                     "project",
                     "version",
+                    "supportsFleetCheckout",
                     "items"
                   ],
                   "additionalProperties": false
@@ -35494,6 +35516,12 @@
                       "minimum": 1,
                       "maximum": 2147483647
                     },
+                    "supportsFleetCheckout": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
                     "items": {
                       "type": "array",
                       "items": {
@@ -35511,13 +35539,17 @@
                           },
                           "archived": {
                             "type": "null"
+                          },
+                          "fleetCheckoutEnabled": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
                           "repository",
                           "githubRepositoryId",
                           "url",
-                          "archived"
+                          "archived",
+                          "fleetCheckoutEnabled"
                         ],
                         "additionalProperties": false
                       }
@@ -35526,6 +35558,7 @@
                   "required": [
                     "project",
                     "version",
+                    "supportsFleetCheckout",
                     "items"
                   ],
                   "additionalProperties": false
@@ -35687,6 +35720,12 @@
                       "minimum": 1,
                       "maximum": 2147483647
                     },
+                    "supportsFleetCheckout": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
                     "items": {
                       "type": "array",
                       "items": {
@@ -35704,13 +35743,17 @@
                           },
                           "archived": {
                             "type": "null"
+                          },
+                          "fleetCheckoutEnabled": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
                           "repository",
                           "githubRepositoryId",
                           "url",
-                          "archived"
+                          "archived",
+                          "fleetCheckoutEnabled"
                         ],
                         "additionalProperties": false
                       }
@@ -35719,7 +35762,285 @@
                   "required": [
                     "project",
                     "version",
+                    "supportsFleetCheckout",
                     "items"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem400",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem400"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem401",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem401"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem403",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem403"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Problem404",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem404"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Problem409",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem409"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Problem410",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem410"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Problem500",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem500"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem503",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem503"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "repositories": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9-]{1,39}\\/[A-Za-z0-9_.-]{1,100}$"
+                    },
+                    "maxItems": 50
+                  }
+                },
+                "required": [
+                  "version",
+                  "repositories"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/v1/fleet-checkouts": {
+      "get": {
+        "tags": [
+          "github"
+        ],
+        "operationId": "github.fleetCheckouts",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "repositories": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9-]{1,39}\\/[A-Za-z0-9_.-]{1,100}$"
+                      }
+                    }
+                  },
+                  "required": [
+                    "repositories"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem400",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem400"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Problem401",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem401"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem403",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem403"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Problem404",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem404"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Problem409",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem409"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Problem410",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem410"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Problem500",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem500"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem503",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem503"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{reference}/repositories/fleet-checkout": {
+      "put": {
+        "tags": [
+          "github"
+        ],
+        "operationId": "github.setFleetCheckout",
+        "parameters": [
+          {
+            "name": "reference",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "maxLength": 120,
+              "minLength": 1
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "version": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    }
+                  },
+                  "required": [
+                    "version"
                   ],
                   "additionalProperties": false
                 }

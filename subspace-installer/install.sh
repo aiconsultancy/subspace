@@ -445,7 +445,7 @@ if [[ ${source[2]} == local ]]; then
     checkout_source irc "${source[3]}" "${source[4]}"
     [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
-for program in runtime.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py medical.py sessions.py standard_channels.py fleet_records.py toolchains.py screenshots.py memory.py mockups.py officer_code.py crew_mapping.py; do
+for program in runtime.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py medical.py sessions.py standard_channels.py fleet_records.py toolchains.py screenshots.py memory.py mockups.py officer_code.py crew_mapping.py fleet_checkout.py; do
     install_file "$here/lib/$program" "$app/lib/$program" 0755
 done
 # The screenshot tools' pinned versions and renderer, which runtime.py render installs from.
@@ -501,6 +501,7 @@ else
         rm -f -- "$state/pending"
     fi
     "$commissioned" || die 'Commissioning did not complete (see above). Running services keep running. Fix the cause and run the installer again.'
+    rm -f -- "$state/pending-fleet-checkouts"
 fi
 if "$prune_secrets"; then
     python3 "$app/lib/runtime.py" prune-app-keys

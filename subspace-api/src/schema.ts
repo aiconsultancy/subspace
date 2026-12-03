@@ -1148,6 +1148,7 @@ export const projectRepositories = pgTable(
     organisationId: organisationId(),
     projectId: uuid("project_id").notNull(),
     repository: text().notNull(),
+    fleetCheckoutEnabled: boolean("fleet_checkout_enabled").default(false).notNull(),
     createdAt: createdAt(),
   },
   (table) => [
