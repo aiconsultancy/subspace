@@ -628,8 +628,6 @@ def agent_dispatch_config(value, api, agents):
             "agentDispatch.retryLadderSeconds must be an array of at most 10 waits ([] means a single round).")
     settings["assignmentRequests"] = boolean(value.get("assignmentRequests", True))
     settings["commentReplyWake"] = boolean(value.get("commentReplyWake", False)) and settings["enabled"]
-    require(not settings["commentReplyWake"] or settings["assignmentRequests"],
-            "Reply dispatch needs agentDispatch.assignmentRequests. Enable it or turn off agentDispatch.commentReplyWake.")
     settings["readyOffers"] = boolean(value.get("readyOffers", True))
     settings["assignmentReminderSeconds"] = dispatch_seconds(value.get("assignmentReminderSeconds", 86400),
                                                              "agentDispatch.assignmentReminderSeconds", 3600, 604800)
@@ -1214,8 +1212,7 @@ def require_officer_tool_sources(cfg, installed_only=False):
         paths.extend(mockups.SCRIPTS)
     if teams.get("attachmentFileHosts"):
         capabilities["teamsAttachmentFiles"] = 1
-    dispatch = cfg.get("agentDispatch") or {}
-    if dispatch.get("enabled") and dispatch.get("commentReplyWake"):
+    if reply_dispatch_enabled(cfg.get("agentDispatch")):
         capabilities["commentReplyDispatch"] = 1
     if not capabilities:
         return
@@ -1400,6 +1397,32 @@ def usage_guard_settings(cfg, home):
     }
 
 
+def fleet_audit_channel(slug, irc, channels, installed):
+    audit = standard_channels.audit(slug)
+    available = audit not in channels and audit not in irc.get("compose", {}).get("channels", [])
+    previous_irc = (installed or {}).get("irc", {})
+    default = irc["mode"] == "local" and (
+        available if installed is None else
+        previous_irc.get("mode") == "local" and previous_irc.get("fleetAudit") is True
+    )
+    enabled = boolean(irc.get("fleetAudit", default))
+    require(not enabled or available,
+            f"Fleet Audit needs {audit}, already used by this fleet. Disable irc.fleetAudit to keep that channel.")
+    return audit if enabled else None
+
+
+def reply_dispatch_enabled(dispatch):
+    return bool(dispatch and dispatch.get("enabled") and dispatch.get("commentReplyWake"))
+
+
+def require_reply_dispatch(dispatch, audit_channel):
+    if reply_dispatch_enabled(dispatch):
+        require(dispatch.get("assignmentRequests", True),
+                "Reply dispatch needs agentDispatch.assignmentRequests. Enable it or turn off agentDispatch.commentReplyWake.")
+        require(audit_channel,
+                "Reply dispatch needs a Fleet Audit channel. Enable irc.fleetAudit or turn off agentDispatch.commentReplyWake.")
+
+
 def validate(config, credentials, check_files=True, installed=None):
     cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages repositories stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
     slug = pattern(cfg["slug"], r"[a-z0-9][a-z0-9-]{0,34}", "fleet slug")
@@ -1429,17 +1452,7 @@ def validate(config, credentials, check_files=True, installed=None):
     # Stargate joins at most 20 channels per registration, and the rear admiral joins every standard one.
     require(len(channels) <= 20, f"Use at most 18 captains: the rear admiral joins Starbase, {irc['commandChannel']} "
             "and every ship channel, and Stargate joins at most 20 channels.")
-    audit = standard_channels.audit(slug)
-    audit_available = audit not in channels and audit not in irc.get("compose", {}).get("channels", [])
-    previous_irc = (installed or {}).get("irc", {})
-    audit_default = irc["mode"] == "local" and (
-        audit_available if installed is None else
-        previous_irc.get("mode") == "local" and previous_irc.get("fleetAudit") is True
-    )
-    audit_enabled = boolean(cfg["irc"].get("fleetAudit", audit_default))
-    require(not audit_enabled or audit_available,
-            f"Fleet Audit needs {audit}, already used by this fleet. Disable irc.fleetAudit to keep that channel.")
-    irc.update(channels=channels, auditChannel=audit if audit_enabled else None)
+    irc.update(channels=channels, auditChannel=fleet_audit_channel(slug, cfg["irc"], channels, installed))
     # Each role's default model, then the fleet's harness, then its captain or rearAdmiral block, then the officer's.
     fleet_harness = cfg.get("harness", {})
     require(isinstance(fleet_harness, dict), "harness must be an object.")
@@ -1555,8 +1568,7 @@ def validate(config, credentials, check_files=True, installed=None):
             "api.fleetApiUrl is the address of Stargate's Fleet API, which is off: set stargate.api, or remove it.")
     peer_messages = boolean(cfg.get("captainPeerMessages", False))
     dispatch = agent_dispatch_config(cfg.get("agentDispatch", {}), api, agents)
-    require(not (dispatch or {}).get("commentReplyWake") or irc["auditChannel"],
-            "Reply dispatch needs a Fleet Audit channel. Enable irc.fleetAudit or turn off agentDispatch.commentReplyWake.")
+    require_reply_dispatch(dispatch, irc["auditChannel"])
     monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
     operators = cfg.get("operatorUsers", [])
     require(isinstance(operators, list), "operatorUsers must be an array.")
@@ -3792,7 +3804,9 @@ def agent_dispatch_settings(cfg):
         block["readyOffers"] = dispatch["readyOffers"]
         block["assignmentRequests"] = {
             "reminderSeconds": dispatch["assignmentReminderSeconds"],
-            "shipChannels": {person["account"]: person["channel"] for person in captains if person["crew"]},
+            # Replies need a ship route even without crew. Assignment requests still require a capacity reply.
+            "shipChannels": {person["account"]: person["channel"] for person in captains
+                             if person["crew"] or dispatch["commentReplyWake"]},
             **({"commentReplyWake": True} if dispatch["commentReplyWake"] else {}),
         } if dispatch["assignmentRequests"] else None
     return block, {} if signed else {DISPATCH_TOKEN_ENV: dispatch["token"]}

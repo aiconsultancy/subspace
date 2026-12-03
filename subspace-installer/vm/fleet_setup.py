@@ -2072,6 +2072,14 @@ def check_officer_tool_source(answers, members, ref):
     planned = fleet_config(answers, members, '0' * 40, planned_api_block(answers), stargate_ref=ref)
     try:
         dispatch = planned.get("agentDispatch", {})
+        requested_dispatch = {**dispatch, "enabled": answers.get("agentDispatch", False)}
+        if runtime.reply_dispatch_enabled(requested_dispatch):
+            slug = planned["slug"]
+            channels = runtime.standard_channels.standard(
+                slug, [captain["id"] for captain in planned["captains"]], planned.get("officerNames") == "plain",
+            )
+            audit = runtime.fleet_audit_channel(slug, planned["irc"], channels, read_json(INPUTS / "fleet.json"))
+            runtime.require_reply_dispatch(requested_dispatch, audit)
         if dispatch.get("enabled") and (answers.get("apiUrl") or dispatch.get("readyOffers") is False
                                         or dispatch.get("assignmentRequests") is False):
             runtime.require_assignment_requests_source(ref, STARGATE_REPO)
@@ -2080,6 +2088,7 @@ def check_officer_tool_source(answers, members, ref):
             api["agentMcpUrl"] = api["agentUrl"]
         runtime.require_officer_tool_sources({
             **planned, "stargate": {**planned["stargate"], "repo": STARGATE_REPO},
+            "agentDispatch": requested_dispatch,
             "repositories": runtime.repository_config(planned["repositories"]),
             "integrations": runtime.integrations_config(planned),
             "api": api, "members": [planned["rearAdmiral"], *planned["captains"]],

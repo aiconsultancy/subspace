@@ -1677,6 +1677,25 @@ class AgentDispatchSetupTests(unittest.TestCase):
         _, config, _ = self.config([*self.argv, "--agent-dispatch", "--no-comment-reply-wake"], self.api)
         self.assertEqual(config["agentDispatch"], {"enabled": True, "commentReplyWake": False})
 
+    def test_setup_refuses_invalid_reply_dispatch_before_changing_inputs_or_ingress(self):
+        for flag, problem in (("--no-assignment-requests", "assignmentRequests"),
+                              ("--no-fleet-audit", "Fleet Audit channel")):
+            argv = [*self.argv, "--non-interactive", "--operator", "operator", "--agent-dispatch",
+                    "--comment-reply-wake", flag]
+            with self.subTest(flag=flag), patch.object(fleet_setup.pwd, "getpwnam"), \
+                    patch.object(fleet_setup, "check_outbound"), \
+                    patch.object(fleet_setup, "stargate_release", return_value=("fixture", "b" * 40)), \
+                    patch.object(fleet_setup, "check_usage_guard_source"), patch.object(fleet_setup, "say"), \
+                    patch.object(fleet_setup, "check_officer_tool_source", check_officer_tool_source), \
+                    patch.object(fleet_setup, "save_answers") as save, \
+                    patch.object(fleet_setup.private_network, "remove") as remove, \
+                    patch.object(fleet_setup, "installer") as installer:
+                with self.assertRaisesRegex(fleet_setup.SetupError, problem):
+                    fleet_setup.configure(fleet_setup.parse_args(argv))
+            save.assert_not_called()
+            remove.assert_not_called()
+            installer.assert_not_called()
+
     def test_local_signed_access_uses_the_same_audience_as_the_gateway(self):
         answers, _, _ = answers_for(self.argv)
         env, listener = fleet_setup.api_environment(answers, {})

@@ -1690,10 +1690,17 @@ class AgentDispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "Reply dispatch needs a Fleet Audit channel"):
             validate(self.config, self.secrets)
         self.config["irc"]["fleetAudit"] = True
+        self.config["captains"].append({
+            "id": "vega", "name": "Vega", "account": "example-vega",
+            "crew": {"claude": {"count": 0}, "codex": {"count": 0}},
+        })
+        self.secrets["ircPasswords"]["example-vega"] = "fixture-password"
         cfg = validate(self.config, self.secrets)
         with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
             block, _ = runtime.agent_dispatch_settings(cfg)
         self.assertIs(block["assignmentRequests"]["commentReplyWake"], True)
+        self.assertEqual(block["assignmentRequests"]["shipChannels"]["example-vega"],
+                         cfg["members"][2]["channel"])
         self.config["agentDispatch"]["enabled"] = False
         del self.secrets["rearAdmiralApiToken"]
         self.assertIsNone(validate(self.config, self.secrets)["agentDispatch"])
