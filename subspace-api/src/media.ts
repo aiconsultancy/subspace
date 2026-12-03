@@ -2,7 +2,7 @@ import { and, asc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { Database } from "./db";
-import { cachedDocumentText, documentText } from "./document-text";
+import { DocumentTextUnavailable, documentText } from "./document-text";
 import {
   chatTypes,
   excel,
@@ -478,7 +478,7 @@ function storeIssueMedia(
                 or(eq(uploads.state, "ready"), eq(uploads.state, "pending")),
               ),
             )
-            .orderBy(asc(uploads.createdAt))
+            .orderBy(sql`(${uploads.state} = 'ready') desc`, asc(uploads.createdAt))
             .limit(1);
           if (existing[0]?.state === "pending")
             return yield* Effect.fail(problem(409, "This attachment is already being saved."));
@@ -501,8 +501,32 @@ function storeIssueMedia(
     );
     if (!row) return yield* Effect.fail(problem(500, "The file could not be registered."));
     if (row.state === "ready") return row;
-    return yield* commitBlob(db, store, row, bytes, member);
+    const commit = commitBlob(db, store, row, bytes, member);
+    if (!reuseOriginal) return yield* commit;
+    return yield* commit.pipe(
+      Effect.tapError(() => discardFailedIssueCopy(db, store, row).pipe(Effect.ignore)),
+    );
   });
+}
+
+function discardFailedIssueCopy(db: Db, store: (typeof Storage)["Service"], row: Row) {
+  return db.transaction((tx) =>
+    Effect.gen(function* () {
+      const filter = and(
+        eq(uploads.organisationId, row.organisationId),
+        eq(uploads.id, row.id),
+        eq(uploads.state, "pending"),
+      );
+      const [pending] = yield* tx
+        .select({ id: uploads.id })
+        .from(uploads)
+        .where(filter)
+        .for("update");
+      if (!pending) return;
+      yield* storageOperation(() => store.delete(objectKey(row)));
+      yield* tx.delete(uploads).where(filter);
+    }),
+  );
 }
 
 export const addImage = (member: Member, ref: string, file: Parameters<typeof addIssueMedia>[3]) =>
@@ -616,15 +640,18 @@ export const mediaTextRange = (
         : yield* readChat(yield* Database, member, isUuid(ref) ? reference(ref) : ref);
     if (row.contentType === word || row.contentType === excel || row.contentType === pdf) {
       const key = `${row.contentType}:${row.sha256}`;
-      let projection = cachedDocumentText(key);
-      if (!projection) {
-        const bytes = yield* verifiedBytes(row);
-        projection = yield* Effect.tryPromise({
-          try: () => documentText(key, row.contentType, bytes),
-          catch: () =>
-            problem(400, "The file could not be read within the document extraction limits."),
-        });
-      }
+      const store = yield* Storage;
+      const load = verifiedBytes(row).pipe(
+        Effect.provideService(Storage, store),
+        Effect.mapError(({ detail }) => new DocumentTextUnavailable(detail)),
+      );
+      const projection = yield* Effect.tryPromise({
+        try: () => documentText(key, row.contentType, () => Effect.runPromise(load)),
+        catch: (error) =>
+          error instanceof DocumentTextUnavailable
+            ? problem(503, error.message)
+            : problem(400, "The file could not be read within the document extraction limits."),
+      });
       const size = projection.bytes.length;
       if (!size)
         return yield* Effect.fail(

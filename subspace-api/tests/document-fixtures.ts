@@ -1,7 +1,7 @@
 import { deflateRawSync } from "node:zlib";
 import { excel, pdf, word } from "../src/file-validation";
 
-export function officeFixture(parts: Record<string, string>) {
+export function officeFixture(parts: Record<string, string | Buffer>) {
   const contents = {
     "[Content_Types].xml": "<Types/>",
     "_rels/.rels": "<Relationships/>",
@@ -12,7 +12,7 @@ export function officeFixture(parts: Record<string, string>) {
   let offset = 0;
   for (const [path, content] of Object.entries(contents)) {
     const name = Buffer.from(path);
-    const bytes = Buffer.from(content);
+    const bytes = typeof content === "string" ? Buffer.from(content) : content;
     const encoded = deflateRawSync(bytes);
     const crc = Bun.hash.crc32(bytes);
     const header = Buffer.alloc(30);
@@ -42,24 +42,26 @@ export function officeFixture(parts: Record<string, string>) {
   return Buffer.concat([...local, directory, end]);
 }
 
-export function wordFixture(value = "Quarterly example") {
+export function wordFixture(value = "Quarterly example", utf16 = false) {
+  const content =
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    `<w:body><w:p><w:r><w:t>${value}</w:t></w:r></w:p></w:body></w:document>`;
   return officeFixture({
-    "word/document.xml":
-      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
-      `<w:body><w:p><w:r><w:t>${value}</w:t></w:r></w:p></w:body></w:document>`,
+    "word/document.xml": utf16 ? Buffer.from("\uFEFF" + content, "utf16le") : content,
   });
 }
 
 function excelFixture() {
   const main = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
   const relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  const text = `<sst ${main}><si><t>Quarterly example_x000D__x005F_x0041_</t><rPh><t>guide</t></rPh></si></sst>`;
   return officeFixture({
     "xl/workbook.xml": `<workbook ${main} xmlns:r="${relationships}"><sheets><sheet name="Example" r:id="r1"/></sheets></workbook>`,
     "xl/_rels/workbook.xml.rels":
       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
       `<Relationship Id="r1" Type="${relationships}/worksheet" Target="worksheets/sheet1.xml"/>` +
       `<Relationship Id="r2" Type="${relationships}/sharedStrings" Target="strings.xml"/></Relationships>`,
-    "xl/strings.xml": `<sst ${main}><si><t>Quarterly example_x000D__x005F_x0041_</t><rPh><t>guide</t></rPh></si></sst>`,
+    "xl/strings.xml": Buffer.from("\uFEFF" + text, "utf16le").swap16(),
     "xl/worksheets/sheet1.xml":
       `<worksheet ${main}><sheetData><row><c t="s"><v>0</v></c>` +
       "<c/><c><f>1+2</f><v>3</v></c></row></sheetData></worksheet>",

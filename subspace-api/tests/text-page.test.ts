@@ -38,7 +38,7 @@ for (const { contentType, name, bytes, expected } of documentFixtures) {
   test.skipIf(contentType === pdf && !Bun.which("pdftotext"))(
     `read ${name} into a bounded text projection`,
     async () => {
-      const result = await documentText(name, contentType, bytes);
+      const result = await documentText(name, contentType, async () => bytes);
       const text = new TextDecoder().decode(result.bytes);
       expect(text).toContain(expected);
       expect(result.truncated).toBeFalse();
@@ -52,6 +52,25 @@ test("Word extraction stops on a Unicode boundary", () => {
     text: prefix,
     truncated: true,
   });
+});
+
+test("document admission coalesces cold reads before opening storage", async () => {
+  let loads = 0;
+  const bytes = wordFixture();
+  const load = async () => {
+    loads++;
+    return bytes;
+  };
+  const results = await Promise.all([
+    documentText("shared cold document", word, load),
+    documentText("shared cold document", word, load),
+  ]);
+  expect(results[0]).toBe(results[1]);
+  expect(loads).toBe(1);
+});
+
+test("Word extraction recognises a UTF-16LE XML part", () => {
+  expect(extractOffice(word, wordFixture("Example Ω", true)).text).toBe("Example Ω\n");
 });
 
 test("Office extraction refuses document type declarations", () => {

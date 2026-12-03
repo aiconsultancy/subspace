@@ -8,6 +8,18 @@ const maximumOfficeBytes = 24 * 1024 * 1024;
 export const maximumTextCharacters = 256 * 1024;
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
+const utf16le = new TextDecoder("utf-16le", { fatal: true });
+const utf16be = new TextDecoder("utf-16be", { fatal: true });
+
+function decodeXml(part: Uint8Array) {
+  const first = part[0];
+  const second = part[1];
+  if ((first === 0xff && second === 0xfe) || (first === 0x3c && second === 0))
+    return utf16le.decode(part);
+  if ((first === 0xfe && second === 0xff) || (first === 0 && second === 0x3c))
+    return utf16be.decode(part);
+  return utf8.decode(part);
+}
 
 function readParts(bytes: Buffer) {
   const entries = zipEntries(bytes);
@@ -25,7 +37,7 @@ function readParts(bytes: Buffer) {
         : inflateRawSync(compressed, { maxOutputLength: Math.max(1, entry.size) });
     if (part.length !== entry.size || Bun.hash.crc32(part) !== entry.crc)
       throw new Error("An Office part failed its integrity check.");
-    return utf8.decode(part);
+    return decodeXml(part);
   };
 }
 

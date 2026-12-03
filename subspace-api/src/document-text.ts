@@ -1,5 +1,5 @@
 import { pdf } from "./file-validation";
-import { extractOffice, maximumTextCharacters } from "./office-text";
+import { maximumTextCharacters } from "./office-text";
 
 type Projection = { bytes: Uint8Array; truncated: boolean };
 type CacheEntry = { expires: number; projection: Projection };
@@ -17,7 +17,7 @@ function evict(key: string, entry: CacheEntry) {
   cache.delete(key);
 }
 
-export function cachedDocumentText(key: string) {
+function cachedDocumentText(key: string) {
   const entry = cache.get(key);
   if (!entry) return undefined;
   if (entry.expires <= Date.now()) {
@@ -27,12 +27,34 @@ export function cachedDocumentText(key: string) {
   return entry.projection;
 }
 
+export class DocumentTextUnavailable extends Error {}
+
+function extractOfficeText(contentType: string, bytes: Uint8Array) {
+  return new Promise<{ text: string; truncated: boolean }>((resolve, reject) => {
+    const worker = new Worker(new URL("./office-text-worker.ts", import.meta.url));
+    const finish = (result: { text: string; truncated: boolean } | null) => {
+      clearTimeout(timer);
+      worker.terminate();
+      if (result) resolve(result);
+      else reject(new Error("Office text extraction failed."));
+    };
+    const timer = setTimeout(() => finish(null), 5000);
+    worker.onmessage = ({ data }) => finish(data);
+    worker.onerror = (error) => {
+      error.preventDefault();
+      finish(null);
+    };
+    const input = Uint8Array.from(bytes);
+    worker.postMessage({ contentType, bytes: input }, [input.buffer]);
+  });
+}
+
 async function extractPdf(bytes: Uint8Array) {
   const executable = Bun.which("pdftotext");
-  if (!executable) throw new Error("Install Poppler to read PDF text.");
+  if (!executable) throw new DocumentTextUnavailable("Install Poppler to read PDF text.");
   const limiter = process.platform === "linux" ? Bun.which("prlimit") : null;
   if (process.platform === "linux" && !limiter)
-    throw new Error("Install util-linux to read PDF text.");
+    throw new DocumentTextUnavailable("Install util-linux to read PDF text.");
   const cmd = [
     ...(limiter ? [limiter, "--as=536870912", "--cpu=6", "--"] : []),
     executable,
@@ -84,17 +106,17 @@ async function extractPdf(bytes: Uint8Array) {
   return { text: text.slice(0, end).replaceAll("\f", "\n"), truncated };
 }
 
-export function documentText(key: string, contentType: string, bytes: Uint8Array) {
+export function documentText(key: string, contentType: string, load: () => Promise<Uint8Array>) {
   const cached = cachedDocumentText(key);
   if (cached) return Promise.resolve(cached);
   const running = active.get(key);
   if (running) return running;
-  if (active.size >= 2) throw new Error("Document readers are busy.");
+  if (active.size >= 2)
+    throw new DocumentTextUnavailable("Document readers are busy. Try again shortly.");
   const project = async (): Promise<Projection> => {
+    const bytes = await load();
     const { text, truncated } =
-      contentType === pdf
-        ? await extractPdf(bytes)
-        : extractOffice(contentType, Buffer.from(bytes));
+      contentType === pdf ? await extractPdf(bytes) : await extractOfficeText(contentType, bytes);
     const projection = { bytes: new TextEncoder().encode(text.trim() ? text : ""), truncated };
     const size = projection.bytes.length + cacheEntryOverhead;
     while (cachedBytes + size > maxCacheBytes) {
