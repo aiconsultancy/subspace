@@ -27,7 +27,7 @@ import {
   locateCommentSqlite,
 } from "../src/stores/issue-comments/sqlite";
 import type { CommentChange, CommentQuery } from "../src/stores/issue-comments/policy";
-import { isolatedDatabase, testDatabase } from "./entra-stack";
+import { acrossOrganisationLock, isolatedDatabase, testDatabase } from "./entra-stack";
 import { isIssueChange } from "./issue-channel";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
@@ -786,6 +786,31 @@ const engines: readonly Engine[] = [
   { name: "SQLite", skip: false, run: withSqlite },
   { name: "PostgreSQL", skip: !testDatabase, run: withPostgres },
 ];
+
+test.skipIf(!testDatabase)(
+  "PostgreSQL comment creation waits for the organisation lock before validating the thread",
+  async () => {
+    const database = await isolatedDatabase("issue_comment_lock");
+    const fx = plan();
+    try {
+      await Effect.runPromise(seedPostgres(fx).pipe(Effect.provide(databaseLayer(database.url))));
+      const h = postgresHarness(fx, database.url, () => Effect.succeed([]));
+      const result = await acrossOrganisationLock(
+        database.url,
+        fx.org,
+        () =>
+          Effect.runPromise(
+            Effect.flip(h.create("admin", "subject", comment("Reply", { parentCommentId: id() }))),
+          ),
+        async () => {},
+      );
+      refusal(result, 404, "Comment thread not found.");
+      expect((await Effect.runPromise(h.counts())).comments).toBe(0);
+    } finally {
+      await database.drop();
+    }
+  },
+);
 
 /** Every count and record a refused change must leave as it was. */
 function untouched(h: Harness) {

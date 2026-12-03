@@ -124,6 +124,8 @@ export async function workosEnvironment() {
 /** Waits until `count` connections to the database wait for a lock, other than `client`'s. */
 export async function lockWaiters(client: pg.Client, count: number) {
   for (let waited = 0; ; waited += 25) {
+    // A lock holder may call this inside a transaction, which otherwise keeps its first sample.
+    await client.query("SELECT pg_stat_clear_snapshot()");
     const { rows } = await client.query(
       "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
     );

@@ -238,6 +238,7 @@ export function createCommentWith(
 ) {
   return Effect.gen(function* () {
     const actor = yield* withCrew(member, payload.relayedCrew);
+    yield* store.lockForWrite();
     const issue = yield* requireIssue(store, reference);
     const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
     if (issue.archivedAt || project.archivedAt)
@@ -285,6 +286,7 @@ export function changeCommentWith(
 ) {
   return Effect.gen(function* () {
     const actor = yield* withCrew(member, change.relayedCrew);
+    yield* store.lockForWrite();
     const issue = yield* requireIssue(store, reference);
     const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
     const [row] = yield* store.commentRows(issue.id, id);

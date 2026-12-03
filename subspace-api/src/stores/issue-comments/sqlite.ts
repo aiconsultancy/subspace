@@ -109,6 +109,7 @@ export function sqliteIssueCommentStore(
   return {
     ...sqliteIssueCommentReadStore(tx, member),
     ...projectAccessSqlite(tx),
+    lockForWrite: () => Effect.void,
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectSqlite(tx, organisationId, reference, policy),
     insertComment: (values) =>

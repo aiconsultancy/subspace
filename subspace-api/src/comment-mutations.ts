@@ -9,7 +9,6 @@ import {
   RemoveComment,
   ResolveComment,
 } from "./issue-contract";
-import { lockIssues } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
 import { postgresIssueCommentStore } from "./stores/issue-comments/postgres";
@@ -53,16 +52,7 @@ export function changeComment(
   return onBackend({
     postgres: (db) =>
       db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* lockIssues(tx, member);
-          return yield* changeCommentWith(
-            postgresIssueCommentStore(tx, member),
-            member,
-            reference,
-            id,
-            change,
-          );
-        }),
+        changeCommentWith(postgresIssueCommentStore(tx, member), member, reference, id, change),
       ),
     sqlite: (activity) => changeCommentSqlite(activity, member, reference, id, change),
   });
