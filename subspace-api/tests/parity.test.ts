@@ -2590,4 +2590,41 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
   ])("foreign organisation has no access to %s", async (path) => {
     await call(404, path, "other");
   });
+
+  test("issue replies appear in project audit without their text", async () => {
+    const issue = await createIssue("Reply audit fixture");
+    const commentsPath = `/issues/${issue.id}/comments`;
+    const auditPath = "/audit?entityType=IssueComment&action=issueCommentAdded";
+    const root = await call<{ id: string }>(201, commentsPath, "member", "POST", {
+      body: "Root comment",
+    });
+    const reply = await call<{ id: string }>(201, commentsPath, "member", "POST", {
+      body: "The human reply body stays in the issue.",
+      parentCommentId: root.id,
+    });
+    const agent = await call<{ id: string }>(201, commentsPath, "captain", "POST", {
+      body: "The agent reply body stays in the issue.",
+      parentCommentId: root.id,
+    });
+
+    expect(
+      (await call<Page<unknown>>(200, `${auditPath}&entityId=${root.id}`, "rearAdmiral")).items,
+    ).toEqual([]);
+    expect(
+      (await call<Page<unknown>>(200, `${auditPath}&entityId=${reply.id}`, "other")).items,
+    ).toEqual([]);
+    const page = await call<Page<unknown>>(200, `${auditPath}&entityId=${reply.id}`, "rearAdmiral");
+    expect(page.items).toEqual([
+      expect.objectContaining({
+        entityId: reply.id,
+        projectId,
+        actorType: "human",
+        changes: { issueId: issue.id, parentCommentId: root.id, imported: false },
+      }),
+    ]);
+    expect(JSON.stringify(page)).not.toContain("The human reply body");
+    expect(
+      (await call<Page<unknown>>(200, `${auditPath}&entityId=${agent.id}`, "rearAdmiral")).items,
+    ).toEqual([expect.objectContaining({ entityId: agent.id, actorType: "agent" })]);
+  });
 });

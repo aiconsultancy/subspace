@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, exists, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import { scopeWorkReferences } from "./work-references";
+import { recordAudit } from "./audit";
 import { addActivity } from "./issue-activity";
 export { addActivity } from "./issue-activity";
 import { withCrew } from "./crew";
@@ -1544,6 +1545,16 @@ export const createComment = (
           mentionUserIds: yield* validatedMentions(tx, member, row.body),
         });
         yield* localMedia(tx, member, issue.id, row.body, true);
+        if (row.parentCommentId) {
+          yield* recordAudit(tx, actor, {
+            action: "issueCommentAdded",
+            entityType: "IssueComment",
+            entityId: row.id,
+            projectId: issue.projectId,
+            summary: "Replied to an issue comment.",
+            changes: { issueId: issue.id, parentCommentId: row.parentCommentId, imported: false },
+          });
+        }
         return yield* commentDto(tx, member, row, member, 0);
       }),
     );

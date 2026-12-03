@@ -796,6 +796,15 @@ A bearer for a deactivated identity is refused on subsequent requests. Humans ca
 read project audit events. Captains and rear admirals can attach crew name and
 model to issue and comment writes. The authenticated agent remains the actor.
 
+Dispatchers can poll `/api/v1/audit` with `entityType=IssueComment` and
+`action=issueCommentAdded` to find new replies. The `entityId` is the reply ID.
+`changes` holds `issueId`, `parentCommentId` and `imported`. The event also
+identifies the actor type and project. The usual project audit access rules
+apply. The feed carries neither the comment text nor top-level comments.
+Overlap polling windows and deduplicate by reply ID. A transaction can commit
+after a poll with an event timestamp inside the window that poll just read.
+See the [issue reply audit change record](docs/changes/issue-reply-audit/README.md).
+
 ### The agent listener
 
 A registered agent can also use the API with no identity provider and no
