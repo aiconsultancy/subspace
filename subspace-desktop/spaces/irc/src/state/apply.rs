@@ -244,12 +244,7 @@ fn append(state: &mut IrcState, line: Line, live: bool) -> Option<Attention> {
     if matches!(line.kind, LineKind::Join) && line.own {
         buffer.joined = true;
     }
-    if live && line.sent_here {
-        buffer.sent_echoes.record(seq, seq);
-    }
-    if live && line.own && line.kind == LineKind::Privmsg {
-        buffer.record_live_own_message(seq);
-    }
+    buffer.sent_echoes.received(seq, &line, live);
     let entry = Entry {
         seq,
         line,

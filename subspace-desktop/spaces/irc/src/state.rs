@@ -94,8 +94,6 @@ pub(crate) struct Buffer {
     pub entries: VecDeque<Entry>,
     /// Live outgoing message echoes while their lines are held.
     pub sent_echoes: SentEchoes,
-    /// Recent own messages received live, separate from history and replay.
-    pub(crate) live_own_messages: VecDeque<i64>,
     pub topic: Option<Topic>,
     pub members: Vec<Member>,
     /// Nick to the time their typing notice expires.
@@ -120,14 +118,6 @@ pub(crate) struct Buffer {
 }
 
 impl Buffer {
-    fn record_live_own_message(&mut self, seq: i64) {
-        const RECENT_OWN_MESSAGES: usize = 50;
-        if self.live_own_messages.len() >= RECENT_OWN_MESSAGES {
-            self.live_own_messages.pop_front();
-        }
-        self.live_own_messages.push_back(seq);
-    }
-
     pub fn shown_unread(&self) -> &HashSet<i64> {
         if self.opened_unread.is_empty() {
             &self.unread_entries
@@ -574,10 +564,32 @@ fn newest_received(buffer: &Buffer) -> Option<DateTime<Utc>> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SentEchoes {
     by_entry: BTreeMap<i64, i64>,
+    /// Recent own messages received live, separate from history and replay.
+    recent_own: VecDeque<i64>,
     pub(crate) latest: Option<i64>,
 }
 
 impl SentEchoes {
+    fn received(&mut self, seq: i64, line: &Line, live: bool) {
+        const RECENT_OWN_MESSAGES: usize = 50;
+        if !live {
+            return;
+        }
+        if line.sent_here {
+            self.record(seq, seq);
+        }
+        if line.own && line.kind == LineKind::Privmsg {
+            if self.recent_own.len() >= RECENT_OWN_MESSAGES {
+                self.recent_own.pop_front();
+            }
+            self.recent_own.push_back(seq);
+        }
+    }
+
+    pub(crate) fn received_live(&self, seq: i64) -> bool {
+        self.recent_own.contains(&seq)
+    }
+
     fn record(&mut self, entry: i64, received: i64) -> bool {
         let std::collections::btree_map::Entry::Vacant(slot) = self.by_entry.entry(entry) else {
             return false;

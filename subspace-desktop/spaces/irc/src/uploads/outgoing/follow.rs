@@ -48,7 +48,7 @@ fn settle_echo<O: Owner>(this: &mut O, cx: &mut Context<O>) {
         .is_some_and(|b| {
             b.entries.iter().rev().any(|entry| {
                 confirms_send(entry, echo, this.reply_root())
-                    && b.live_own_messages.contains(&entry.seq)
+                    && b.sent_echoes.received_live(entry.seq)
             })
         });
     if !seen {
