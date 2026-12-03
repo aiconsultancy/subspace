@@ -1,0 +1,289 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "44e0ff6b-ac54-42d9-93a2-44fa5da12bff",
+  "prevIds": [
+    "cc5216ef-1f65-4713-b013-a1945e40a3b1"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "initiative_daily_updates"
+      ],
+      "writes": [
+        "s|tbl|public.initiative_daily_updates",
+        "n|tbl|public.initiative_daily_updates",
+        "e|tbl|public.initiative_daily_updates",
+        "n|rel|public.initiative_daily_updates",
+        "n|type|public.initiative_daily_updates",
+        "n|rel|public.initiative_daily_updates_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "initiative_daily_updates"
+      ],
+      "writes": [
+        "s|fk|public.initiative_daily_updates.initiative_daily_updates_organisation_id_organisations_id_fkey",
+        "n|fk|public.initiative_daily_updates.initiative_daily_updates_organisation_id_organisations_id_fkey",
+        "e|fk|public.initiative_daily_updates.initiative_daily_updates_organisation_id_organisations_id_fkey",
+        "n|con|public.initiative_daily_updates.initiative_daily_updates_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.initiative_daily_updates",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.initiative_daily_updates.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "initiative_daily_updates"
+      ],
+      "writes": [
+        "s|fk|public.initiative_daily_updates.initiative_daily_updates_Kh30RcUFxOvA_fkey",
+        "n|fk|public.initiative_daily_updates.initiative_daily_updates_Kh30RcUFxOvA_fkey",
+        "e|fk|public.initiative_daily_updates.initiative_daily_updates_Kh30RcUFxOvA_fkey",
+        "n|con|public.initiative_daily_updates.initiative_daily_updates_Kh30RcUFxOvA_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.initiative_daily_updates",
+        "n|sch|public",
+        "n|tbl|public.initiatives",
+        "n|sch|public",
+        "n|col|public.initiative_daily_updates.organisation_id",
+        "n|col|public.initiative_daily_updates.initiative_id",
+        "n|col|public.initiatives.organisation_id",
+        "n|col|public.initiatives.id",
+        "e|uniqueness|public.initiatives.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "initiative_daily_updates"
+      ],
+      "writes": [
+        "s|fk|public.initiative_daily_updates.initiative_daily_updates_D69DZ9JdKpoo_fkey",
+        "n|fk|public.initiative_daily_updates.initiative_daily_updates_D69DZ9JdKpoo_fkey",
+        "e|fk|public.initiative_daily_updates.initiative_daily_updates_D69DZ9JdKpoo_fkey",
+        "n|con|public.initiative_daily_updates.initiative_daily_updates_D69DZ9JdKpoo_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.initiative_daily_updates",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.initiative_daily_updates.organisation_id",
+        "n|col|public.initiative_daily_updates.author_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "initiative_daily_updates",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiative_daily_updates",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiative_daily_updates",
+        "name": "initiative_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiative_daily_updates",
+        "name": "report_date",
+        "type": "date",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiative_daily_updates",
+        "name": "author_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiative_daily_updates",
+        "name": "body",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiative_daily_updates",
+        "name": "published_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiative_daily_updates",
+        "name": "initiative_daily_updates_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiative_daily_updates",
+        "name": "initiative_daily_updates_Kh30RcUFxOvA_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "initiative_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "initiatives",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiative_daily_updates",
+        "name": "initiative_daily_updates_D69DZ9JdKpoo_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "author_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "initiative_daily_updates",
+        "name": "initiative_daily_updates_pkey",
+        "columns": [
+          "organisation_id",
+          "initiative_id",
+          "report_date"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

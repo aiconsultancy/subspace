@@ -21,7 +21,7 @@ type InitiativeGrant = {
 const maxInitiativeDepth = 5;
 
 /** Start at the target, walking towards the root. Corrupt placements cannot grant access. */
-function lineage(id: string, rows: ReadonlyMap<string, InitiativeScopeNode>) {
+export function initiativeLineage(id: string, rows: ReadonlyMap<string, InitiativeScopeNode>) {
   const branch: InitiativeScopeNode[] = [];
   let row = rows.get(id);
   while (row && branch.length < maxInitiativeDepth) {
@@ -69,7 +69,7 @@ export function initiativeAccess(
   const admin = isAdministrator(caller);
   const scopes = new Map<string, InitiativeGrant & { archived: boolean }>();
   for (const id of rows.keys()) {
-    const branch = lineage(id, rows);
+    const branch = initiativeLineage(id, rows);
     if (branch.length === 0) continue;
     const directOwner = mode === "scoped" && !caller.agentRank && branch[0]?.ownerId === caller.id;
     const grant = directOwner

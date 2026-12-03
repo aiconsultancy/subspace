@@ -5,6 +5,14 @@ import { recordAudit } from "./audit";
 import { Database } from "./db";
 import { CurrentMember, isAdministrator, type Member } from "./identity";
 import { requireScopedAdmin } from "./initiative-policy";
+import {
+  initiativeDailyUpdateActivity,
+  initiativeDailyUpdateActivityEndpoint,
+  listInitiativeDailyUpdates,
+  listInitiativeDailyUpdatesEndpoint,
+  publishInitiativeDailyUpdate,
+  publishInitiativeDailyUpdateEndpoint,
+} from "./initiative-daily-updates";
 import { Version } from "./initiative-contract";
 import { Mention } from "./issue-contract";
 import { addActivity, lockIssues } from "./issues";
@@ -489,6 +497,9 @@ const projectUpdate = "/projects/:reference/updates";
 const updateItem = `${projectUpdate}/:id`;
 export const planningGroup = HttpApiGroup.make("planning")
   .add(
+    initiativeDailyUpdateActivityEndpoint,
+    listInitiativeDailyUpdatesEndpoint,
+    publishInitiativeDailyUpdateEndpoint,
     HttpApiEndpoint.put("changeLabel", "/labels/:id", {
       params: { id: Uuid },
       payload: LabelInput,
@@ -540,6 +551,27 @@ export const planningHandlers = (
   handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof planningGroup>,
 ) =>
   handlers
+    .handle("listInitiativeDailyUpdates", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          listInitiativeDailyUpdates(member, params.id, query),
+        ),
+      ),
+    )
+    .handle("publishInitiativeDailyUpdate", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          publishInitiativeDailyUpdate(member, params.id, params.reportDate, payload),
+        ),
+      ),
+    )
+    .handle("initiativeDailyUpdateActivity", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          initiativeDailyUpdateActivity(member, params.fleetId, query),
+        ),
+      ),
+    )
     .handle("changeLabel", ({ params, payload }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => changeLabel(member, params.id, payload))),
     )
