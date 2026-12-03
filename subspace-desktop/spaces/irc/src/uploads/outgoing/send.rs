@@ -1,8 +1,8 @@
 //! Sending the line: once every file uploaded in this session, the text
 //! and every reference go to IRC in as few lines as fit, and the tray
 //! waits for their echo.
+use super::Owner;
 use super::{ItemState, Phase, error};
-use crate::conversation::Conversation;
 use gpui_kit::{Context, Window};
 use subspace_api_client::chat_uploads::{self, UploadError};
 use subspace_client_irc::Command;
@@ -10,14 +10,15 @@ use subspace_client_irc::Command;
 /// Every upload, once each is ready to send in this session. An upload
 /// made before the session changed becomes unclear: Check upload confirms
 /// it with the same ID, so nothing uploads or sends again by itself.
-fn ready_uploads(
-    this: &mut Conversation,
-    cx: &mut Context<Conversation>,
+fn ready_uploads<O: Owner>(
+    this: &mut O,
+    cx: &mut Context<O>,
 ) -> Result<Vec<chat_uploads::Upload>, UploadError> {
-    let session = &this.hub.read(cx).uploads.session;
+    let hub = this.hub().clone();
+    let session = &hub.read(cx).uploads.session;
     let mut uploads = Vec::new();
     let mut failure = None;
-    for item in &mut this.tray.items {
+    for item in &mut this.tray_mut().items {
         let ItemState::Ready(p) = &mut item.state else {
             failure.get_or_insert(UploadError::Unavailable);
             continue;
@@ -43,42 +44,57 @@ fn ready_uploads(
 }
 
 /// Sends the text and every reference, in as few lines as fit.
-pub(super) fn queue(this: &mut Conversation, window: &mut Window, cx: &mut Context<Conversation>) {
-    let Phase::Uploading { text } = std::mem::take(&mut this.tray.phase) else {
+pub(super) fn queue<O: Owner>(this: &mut O, window: &mut Window, cx: &mut Context<O>) {
+    let Phase::Uploading { text } = std::mem::take(&mut this.tray_mut().phase) else {
         return;
     };
-    if !super::delivery::sendable(this, cx) {
-        error(this, "Uploaded. Reconnect, then press Enter to send.", cx);
+    if let Some(problem) = super::delivery::destination_problem(this, cx) {
+        let message = if this.reply_root().is_some() {
+            problem
+        } else {
+            "Uploaded. Reconnect, then press Enter to send."
+        };
+        error(this, message, cx);
         return;
     }
     let uploads = match ready_uploads(this, cx) {
         Ok(uploads) => uploads,
         Err(failure) => return super::delivery::stop(this, failure, cx),
     };
-    let budget = crate::hub::message_budget(this.hub.read(cx), &this.buffer);
+    let budget = crate::hub::message_budget(this.hub().read(cx), this.buffer());
     let references: Vec<String> = uploads
         .iter()
         .map(|upload| chat_uploads::reference_text(upload, budget))
         .collect();
     // Keep the draft and references in one IRC message so a recipient can
     // handle them together. The runtime refuses before writing if they split.
-    let id = this.hub.update(cx, |hub, _| hub.state.next_send());
-    this.send(
-        Command::SendAllTogether {
-            buffer: this.buffer.clone(),
+    let buffer = this.buffer().clone();
+    let reply_to = this.reply_root().map(str::to_owned);
+    let queued = this.hub().update(cx, |hub, _| {
+        let id = hub.state.next_send();
+        hub.send(Command::SendAllTogether {
+            buffer,
             id,
             lines: chat_uploads::lines(&text, &references, budget),
-        },
-        cx,
-    );
+            reply_to,
+        })
+        .then_some(id)
+    });
+    let Some(id) = queued else {
+        error(
+            this,
+            "This connection can no longer send messages. Draft kept.",
+            cx,
+        );
+        return;
+    };
     let keys = uploads.into_iter().map(|upload| upload.reference).collect();
-    this.tray.phase = Phase::Queued {
+    this.tray_mut().phase = Phase::Queued {
         text,
         keys,
         window: window.window_handle(),
         id,
         accepted: false,
     };
-    this.focus_composer(window, cx);
     cx.notify();
 }

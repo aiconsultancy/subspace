@@ -21,6 +21,7 @@ use crate::{Irc, view};
 
 mod status_and_send;
 
+mod attachments;
 mod composing;
 mod live;
 mod selection;

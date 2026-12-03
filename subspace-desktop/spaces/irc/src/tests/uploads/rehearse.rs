@@ -6,7 +6,7 @@ use subspace_client_irc::Command;
 use subspace_client_irc::test_support::Rehearsal;
 
 /// How the client answering a recorded send is connected.
-pub(super) enum Rehearsed<'a> {
+pub(in crate::tests) enum Rehearsed<'a> {
     /// Welcomed on a server offering these caps; the write succeeds.
     Welcomed(&'a str),
     /// Welcomed, but the connection fails while writing.
@@ -18,7 +18,7 @@ pub(super) enum Rehearsed<'a> {
 /// Answers the newest recorded `SendAllTogether` as the real client does
 /// when connected as `how`, and hands its events to the hub. Returns what
 /// went to the server.
-pub(super) fn rehearse(
+pub(in crate::tests) fn rehearse(
     view: &Entity<Conversation>,
     how: Rehearsed<'_>,
     cx: &mut VisualTestContext,

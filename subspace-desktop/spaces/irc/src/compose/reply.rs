@@ -4,7 +4,7 @@
 use gpui_kit::component::v_flex;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, TestSupportExt as _, Window,
+    ParentElement as _, Render, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window,
 };
 use subspace_client_irc::{
     BufferKey, Command, MAX_INLINE_BYTES, Target, check_draft, connection_batches, draft_line_limit,
@@ -15,8 +15,10 @@ use subspace_framework::dashboard::{ChatInput, ChatInputEvent};
 
 use super::recall::{self, Recall};
 use super::suggest::{Facts, Offer, suggest};
+use crate::conversation::Conversation;
 use crate::hub::Hub;
-use crate::state::Network;
+use crate::state::{IrcState, Network};
+use crate::uploads::outgoing::{self, Tray};
 
 mod drafts;
 #[cfg(test)]
@@ -26,28 +28,31 @@ pub(crate) use drafts::{Drafts, select};
 
 pub(crate) const COMMAND: &str =
     "Use the channel composer for commands. Start with // for a literal slash.";
-pub(crate) const ATTACHMENTS: &str = "Use the channel composer to attach files.";
 const CHANNEL_ONLY: &str = "Thread replies are sent in a channel.";
 pub(crate) const GONE: &str = "The original message is no longer loaded. Draft kept.";
 const TOO_LONG: &str = "This reply is too long to send in IRC.";
 /// The editor and completion state for one reply. Its destination never changes.
 pub(crate) struct ReplyDraft {
     root: String,
-    buffer: BufferKey,
-    hub: Entity<Hub>,
-    input: Entity<ChatInput>,
+    pub(crate) buffer: BufferKey,
+    pub(crate) hub: Entity<Hub>,
+    pub(crate) input: Entity<ChatInput>,
+    pub(crate) tray: Tray,
     list: Entity<CompletionList>,
     offer: Option<Offer>,
     draft_present: bool,
-    recall: Recall,
-    _subscriptions: [Subscription; 2],
+    has_text: bool,
+    oversized: bool,
+    export: Entity<super::paste::Export>,
+    pub(crate) recall: Recall,
+    _subscriptions: [Subscription; 3],
 }
 
 impl ReplyDraft {
     fn new(
-        buffer: BufferKey,
-        root: String,
+        (buffer, root): (BufferKey, String),
         hub: Entity<Hub>,
+        channel: WeakEntity<Conversation>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -56,14 +61,12 @@ impl ReplyDraft {
                 Target::Channel(channel) => format!("Reply to thread in {channel}"),
                 _ => "Reply in thread".to_owned(),
             };
-            let mut input = ChatInput::compact_message("Reply", destination, window, cx);
-            input.set_recall_keys(true, cx);
-            input.set_placeholder("Write a reply…", window, cx);
-            input
+            super::message_input("Reply", destination, "Write a reply…", window, cx)
         });
-        super::tools::install(&input, None, cx);
+        super::tools::install(&input, cx.weak_entity(), (channel, true), true, cx);
         let list = cx.new(|cx| CompletionList::new("irc-reply-completion", window, cx));
         let subscriptions = [
+            cx.observe(&hub, |draft, _, cx| outgoing::follow(draft, cx)),
             cx.subscribe_in(&input, window, |this, _, event, window, cx| {
                 this.handle(event, window, cx)
             }),
@@ -76,10 +79,14 @@ impl ReplyDraft {
             root,
             buffer,
             hub,
+            export: cx.new(|_| super::paste::Export::new(input.clone())),
             input,
+            tray: Tray::default(),
             list,
             offer: None,
             draft_present: false,
+            has_text: false,
+            oversized: false,
             recall: Recall::default(),
             _subscriptions: subscriptions,
         }
@@ -93,8 +100,8 @@ impl ReplyDraft {
         self.input.read(cx).text(cx)
     }
 
-    pub(crate) fn has_text(&self, cx: &App) -> bool {
-        !self.text(cx).is_empty()
+    pub(crate) fn has_draft(&self, cx: &App) -> bool {
+        !self.tray.is_empty() || !self.text(cx).is_empty()
     }
 
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -119,23 +126,21 @@ impl ReplyDraft {
             ChatInputEvent::Cancel => self.show(None, cx),
             ChatInputEvent::Previous => self.navigate(true, window, cx),
             ChatInputEvent::Next => self.navigate(false, window, cx),
-            ChatInputEvent::PasteAttachments(_) => self.error(ATTACHMENTS, cx),
+            ChatInputEvent::PasteAttachments(paste) => {
+                outgoing::ingest(self, paste.batch().clone(), cx)
+            }
         }
     }
 
     fn send(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let state = &self.hub.read(cx).state;
-        if let Some(reason) = crate::thread::channel_reply_refusal(state, &self.buffer) {
+        if let Some(reason) = refusal(state, &self.buffer, &self.root) {
             self.error(reason, cx);
             return;
         }
         let network = state.network(&self.buffer.network);
-        let loaded = state.buffer(&self.buffer).is_some_and(|held| {
-            held.entries
-                .iter()
-                .any(|entry| entry.line.id.as_deref() == Some(self.root.as_str()))
-        });
-        match command(&self.buffer, &self.root, text, loaded, network) {
+        match command(&self.buffer, &self.root, text, true, network) {
+            Ok(_) if outgoing::submit(self, text.to_owned(), window, cx) => {}
             Ok(command) => {
                 if !self.hub.update(cx, |hub, _| hub.send(command)) {
                     self.error(
@@ -166,8 +171,13 @@ impl ReplyDraft {
         let state = &self.hub.read(cx).state;
         let network = state.network(&self.buffer.network);
         let batches = network.is_some_and(|network| connection_batches(&network.caps));
-        let blocked = check_draft(&text, batches).is_err()
-            || crate::thread::channel_reply_refusal(state, &self.buffer).is_some();
+        let oversized = check_draft(&text, batches).is_err();
+        let blocked =
+            oversized || crate::thread::channel_reply_refusal(state, &self.buffer).is_some();
+        if self.oversized != oversized {
+            self.oversized = oversized;
+            cx.notify();
+        }
         let limits = DraftLimits::new(draft_line_limit(&text, batches), MAX_INLINE_BYTES);
         self.input.update(cx, |input, cx| {
             input.set_limits(Some(limits), cx);
@@ -191,7 +201,17 @@ impl ReplyDraft {
             .then(|| suggest(&text, cursor, &self.facts(cx)))
             .flatten();
         self.show(offer, cx);
-        self.update_draft_presence(!text.is_empty(), cx);
+        self.update_draft_presence(self.has_draft(cx), cx);
+        let has_text = !text.trim().is_empty();
+        if self.has_text != has_text {
+            self.has_text = has_text;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn attachments_changed(&mut self, cx: &mut Context<Self>) {
+        self.revalidate(cx);
+        self.update_draft_presence(self.has_draft(cx), cx);
     }
 
     fn update_draft_presence(&mut self, draft_present: bool, cx: &mut Context<Self>) {
@@ -251,22 +271,39 @@ impl ReplyDraft {
                 .update(cx, |list, cx| list.step(if older { -1 } else { 1 }, cx));
         } else if recall::replace(&mut self.recall, &self.input, older, window, cx).is_some() {
             self.revalidate(cx);
-            self.update_draft_presence(self.has_text(cx), cx);
+            self.update_draft_presence(self.has_draft(cx), cx);
         }
     }
 }
 
 impl Render for ReplyDraft {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .id("irc-reply-editor")
             .test_support()
             .w_full()
             .min_w_0()
             .gap_1()
-            .child(self.list.clone())
-            .child(self.input.clone())
+            .children(self.oversized.then(|| self.export.clone()))
+            .child(outgoing::editor(
+                &self.input,
+                &self.tray,
+                subspace_api_client::capabilities().chat_uploads,
+                self.list.clone(),
+                cx,
+            ))
     }
+}
+
+pub(crate) fn refusal(state: &IrcState, buffer: &BufferKey, root: &str) -> Option<&'static str> {
+    crate::thread::channel_reply_refusal(state, buffer).or_else(|| {
+        let loaded = state.buffer(buffer).is_some_and(|held| {
+            held.entries
+                .iter()
+                .any(|entry| entry.line.id.as_deref() == Some(root))
+        });
+        (!loaded).then_some(GONE)
+    })
 }
 
 fn is_command(text: &str) -> bool {

@@ -10,6 +10,7 @@ fn messaging_and_navigation_builders_caption_every_state(cx: &mut TestAppContext
     let items = captions(cx, |g, t, w, cx| {
         vec![
             messaging::chat_inputs(g, t, w, cx),
+            messaging::files::sample_targets(g, t, w, cx),
             messaging::completion_lists(g, t, w, cx),
             messaging::composers(g, t, w, cx),
             messaging::bubbles(g, t, w, cx),

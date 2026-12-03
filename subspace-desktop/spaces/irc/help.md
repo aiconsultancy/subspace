@@ -435,10 +435,11 @@ none.
 
 ### Send files as attachments
 
-Choose the paperclip (**Attach files…**) to browse for one or more files.
-You can also drop several files at once onto the message box or paste them into the
-conversation. The draft stays in the message box. When you want to send the
-draft itself as a Markdown file, choose **Attach draft as Markdown**.
+In either the channel composer or a thread reply, choose the paperclip
+(**Attach files…**) to browse for one or more files. You can also paste files
+into the editor or drag them onto it. Release them when the editor shows
+**Drop files to attach**. Each editor keeps its own draft and files. To send
+the draft itself as a Markdown file, choose **Attach draft as Markdown**.
 
 Each file waits above the composer as a small thumbnail. Hover it for the name
 and size, or choose **×** to remove it. Removing a converted draft puts its
