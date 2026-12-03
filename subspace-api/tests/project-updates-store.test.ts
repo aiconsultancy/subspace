@@ -27,6 +27,7 @@ import {
 } from "../src/stores/project-updates/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
+import { scopeProjectForContributor } from "./scoped-project-fixture";
 
 type Health = "onTrack" | "atRisk" | "offTrack";
 type Role = "admin" | "lead" | "editor" | "captain" | "inactive" | "foreign";
@@ -79,6 +80,7 @@ type Backend = {
   health: (projectId: string) => Effect.Effect<Health | null, unknown>;
   updateCount: (projectId: string) => Effect.Effect<number, unknown>;
   auditCount: () => Effect.Effect<number, unknown>;
+  scope: () => Effect.Effect<void, unknown>;
 };
 
 const at = new Date("2026-12-01T10:00:00.000Z");
@@ -235,6 +237,13 @@ function sqliteBackend(db: SqliteDatabase) {
       org: data.org,
       members: membersById(rows, data.ids),
       projects: data.projects,
+      scope: () =>
+        scopeProjectForContributor((statement) => db.run(statement), {
+          organisationId: data.org,
+          projectId: data.projects.web,
+          ownerId: data.ids.admin,
+          contributorId: data.ids.editor,
+        }),
       write: (member, reference, input, failAudit = false) =>
         failAudit
           ? db.transaction((tx) =>
@@ -290,6 +299,13 @@ function postgresBackend(db: (typeof Database)["Service"]) {
       org: data.org,
       members: membersById(rows, data.ids),
       projects: data.projects,
+      scope: () =>
+        scopeProjectForContributor((statement) => db.execute(statement), {
+          organisationId: data.org,
+          projectId: data.projects.web,
+          ownerId: data.ids.admin,
+          contributorId: data.ids.editor,
+        }),
       write: (member, reference, input, failAudit = false) =>
         failAudit
           ? db.transaction((tx) =>
@@ -535,6 +551,30 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
           outcome: "updated",
         });
         expect(yield* b.updateCount(b.projects.web)).toBe(2);
+      }),
+    ));
+
+  test("uses refreshed membership rather than a stale administrator role for update changes", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        const { admin, editor } = b.members;
+        yield* b.scope();
+        const row = update(b.projects.web, admin.id, "Original", "onTrack", at);
+        yield* b.seed(row);
+        const staleMember = { ...editor, role: "admin" as const };
+        for (const input of [
+          { id: row.id, edit: { version: 1, body: "Changed", health: "atRisk" } },
+          { id: row.id, remove: 1 },
+        ] satisfies ProjectUpdateWrite[])
+          expect(yield* Effect.flip(b.write(staleMember, "WEB", input))).toMatchObject({
+            status: 403,
+          });
+        expect((yield* b.list(admin, "WEB")).items).toMatchObject([
+          { id: row.id, body: "Original", version: 1 },
+        ]);
+        expect(yield* b.updateCount(b.projects.web)).toBe(1);
+        expect(yield* b.health(b.projects.web)).toBeNull();
+        expect(yield* b.auditCount()).toBe(0);
       }),
     ));
 

@@ -39,12 +39,12 @@ function newestFirst(store: ProjectUpdateReads, member: Member, projectId: strin
 /** Run inside the caller's write lock, so the project and its updates do not change under it. */
 function writableProject(store: ProjectUpdateReads, member: Member, reference: string) {
   return Effect.gen(function* () {
-    const { project } = yield* readProjectForWriteWith(store, member, reference);
+    const { project, actor } = yield* readProjectForWriteWith(store, member, reference);
     if (project.archivedAt)
       return yield* Effect.fail(
         problem(409, "Unarchive the project before changing its planning records."),
       );
-    return project;
+    return { project, actor };
   });
 }
 
@@ -137,15 +137,15 @@ export function changeProjectUpdateWith(
 ) {
   return Effect.gen(function* () {
     const org = member.organisationId;
-    const project = yield* writableProject(store, member, reference);
+    const { project, actor } = yield* writableProject(store, member, reference);
     const rows = yield* newestFirst(store, member, project.id);
     const index = "id" in input ? rows.findIndex(({ row }) => row.id === input.id) : -1;
     const before = rows[index];
     if ("id" in input) {
       if (!before) return yield* Effect.fail(problem(404, "Project update not found."));
       if (
-        before.author.id !== member.id &&
-        (member.agentRank || (member.role !== "admin" && project.leadId !== member.id))
+        before.author.id !== actor.id &&
+        (actor.agentRank || (actor.role !== "admin" && project.leadId !== actor.id))
       )
         return yield* Effect.fail(
           problem(403, "Only the author, project lead or an administrator may change this update."),

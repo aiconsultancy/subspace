@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
+import type { Member } from "../src/identity";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
 import type { SqliteDatabase } from "../src/db/sqlite";
@@ -30,6 +31,7 @@ import {
 } from "../src/stores/model-reviews/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
+import { scopeProjectForContributor } from "./scoped-project-fixture";
 
 type PgDb = (typeof Database)["Service"];
 type Actor = "owner" | "editor";
@@ -119,9 +121,11 @@ type State = {
 };
 type Engine = {
   readonly seed: () => Effect.Effect<void, unknown>;
+  readonly member: (actor: Actor) => Effect.Effect<Member, unknown>;
+  readonly scope: () => Effect.Effect<void, unknown>;
   readonly requirements: (reference: string) => Effect.Effect<Requirements, unknown>;
   readonly setRequirements: (
-    actor: Actor,
+    actor: Actor | Member,
     reference: string,
     input: RequirementsInput,
     abort?: boolean,
@@ -597,18 +601,28 @@ function sqliteEngine(
   db: SqliteDatabase,
   publish: IssueActivityPublisher = () => Effect.void,
 ): Engine {
-  const member = (who: Actor) =>
-    db
-      .select()
-      .from(sqlite.users)
-      .where(eq(sqlite.users.id, who === "owner" ? ids.owner : ids.editor))
-      .pipe(Effect.map(([row]) => row!));
+  const member = (who: Actor | Member): Effect.Effect<Member, unknown> =>
+    typeof who !== "string"
+      ? Effect.succeed(who)
+      : db
+          .select()
+          .from(sqlite.users)
+          .where(eq(sqlite.users.id, who === "owner" ? ids.owner : ids.editor))
+          .pipe(Effect.map(([row]) => row!));
   const activity = sqliteIssueActivity(db, publish);
   const selected = { backend: "sqlite" as const, ...activity };
   const onSelected = <A, E>(effect: Effect.Effect<A, E, SelectedDatabase>) =>
     effect.pipe(Effect.provideService(SelectedDatabase, selected));
   return {
     seed: () => seedSqlite(db),
+    member,
+    scope: () =>
+      scopeProjectForContributor((statement) => db.run(statement), {
+        organisationId: ids.home,
+        projectId: ids.project,
+        ownerId: ids.owner,
+        contributorId: ids.editor,
+      }),
     requirements: (reference) =>
       Effect.flatMap(member("owner"), (m) => onSelected(getRequirements(m, reference))),
     setRequirements: (actor, reference, input, abort = false) =>
@@ -706,14 +720,24 @@ function sqliteEngine(
 }
 
 function postgresEngine(db: PgDb): Engine {
-  const member = (who: Actor) =>
-    db
-      .select()
-      .from(postgres.users)
-      .where(eq(postgres.users.id, who === "owner" ? ids.owner : ids.editor))
-      .pipe(Effect.map(([row]) => row!));
+  const member = (who: Actor | Member): Effect.Effect<Member, unknown> =>
+    typeof who !== "string"
+      ? Effect.succeed(who)
+      : db
+          .select()
+          .from(postgres.users)
+          .where(eq(postgres.users.id, who === "owner" ? ids.owner : ids.editor))
+          .pipe(Effect.map(([row]) => row!));
   return {
     seed: () => seedPostgres(db),
+    member,
+    scope: () =>
+      scopeProjectForContributor((statement) => db.execute(statement), {
+        organisationId: ids.home,
+        projectId: ids.project,
+        ownerId: ids.owner,
+        contributorId: ids.editor,
+      }),
     requirements: (reference) =>
       Effect.flatMap(member("owner"), (m) =>
         getRequirements(m, reference).pipe(
@@ -871,6 +895,30 @@ function cases(run: Harness) {
           version: 2,
           kinds: { spec: [{ model: "Example Reviewer", reasoning: null }] },
         });
+      }),
+    ));
+
+  test("uses refreshed membership rather than a stale administrator role for requirements", () =>
+    run((engine) =>
+      Effect.gen(function* () {
+        yield* engine.seed();
+        const editor = yield* engine.member("editor");
+        yield* engine.scope();
+        const before = yield* engine.state(ids.issue);
+        expect(
+          yield* Effect.flip(
+            engine.setRequirements({ ...editor, role: "admin" }, "NAV", {
+              version: 1,
+              kinds: erSpec,
+            }),
+          ),
+        ).toMatchObject({ status: 403, detail: leadOnly });
+        expect(yield* engine.requirements("NAV")).toEqual({
+          project: "NAV",
+          version: 1,
+          kinds: noEmpty,
+        });
+        expect(yield* engine.state(ids.issue)).toEqual(before);
       }),
     ));
 
