@@ -8,6 +8,7 @@ import {
   isNull,
   lt,
   lte,
+  ne,
   notInArray,
   notExists,
   gt,
@@ -123,6 +124,7 @@ type Evidence = typeof Evidence.Type;
 const evidenceLimit = 12;
 const pageSize = 25;
 const officerRequired = "A verified Rear Admiral of this initiative's fleet is required.";
+const windowStillOpen = "The reporting window is still open. Retry after the cutoff.";
 
 const result = ({
   initiativeId,
@@ -241,6 +243,9 @@ export function publishInitiativeDailyUpdate(
             problem(409, "An update already exists for this initiative and date."),
           );
         }
+        if (through.getTime() > Date.now())
+          return yield* Effect.fail(problem(503, windowStillOpen));
+
         const [target] = yield* tx
           .select({ name: initiatives.name })
           .from(initiatives)
@@ -365,7 +370,7 @@ function activityEvidence(db: Db, member: Member, id: string, from: Date, throug
         and(
           eq(projectRepositories.organisationId, org),
           isNull(projects.archivedAt),
-          sql`${projects.initiativeId} is distinct from ${id}::uuid`,
+          ne(projects.initiativeId, id),
         ),
       );
     const repos = db
@@ -513,6 +518,7 @@ export function initiativeDailyUpdateActivity(
     const window = through.getTime() - from.getTime();
     if (!(window > 0) || window > 26 * 60 * 60_000)
       return yield* Effect.fail(problem(400, "Choose a positive window up to 26 hours."));
+    if (through.getTime() > Date.now()) return yield* Effect.fail(problem(503, windowStillOpen));
     const db = yield* Database;
     return yield* db.transaction(
       (tx) =>
@@ -555,6 +561,7 @@ function literal(value: string) {
     .replace(/[\s\p{Cc}]+/gu, " ")
     .trim()
     .slice(0, 200)
+    .replace(/\p{Cs}$/u, "")
     .replace(/[^ \p{L}\p{N}:./·–-]/gu, (character) => "&#" + character.codePointAt(0) + ";");
 }
 

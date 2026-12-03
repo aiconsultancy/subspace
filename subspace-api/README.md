@@ -1830,7 +1830,8 @@ connection. Supply inclusive `from` and exclusive `through` timestamps no more t
 Follow `nextAfter` as `after` even when a page has no active initiatives. An initiative inherits the
 nearest fleet assignment and takes activity from its direct, unarchived projects. The evidence includes
 issues, decisions and synced pull requests. A shared repository can contribute through tracked work
-attributed to the initiative's own projects. A synced pull-request update counts in the window
+attributed to the initiative's own projects. A project with no initiative does not make its
+repository shared for this purpose. A synced pull-request update counts in the window
 when the integration first observes it. Later updates do not erase the recorded title or state.
 
 Publish with `PUT /api/v1/initiatives/{id}/daily-updates/{reportDate}` and the same
@@ -1838,7 +1839,8 @@ Publish with `PUT /api/v1/initiatives/{id}/daily-updates/{reportDate}` and the s
 The date must match the end of the window in that time zone.
 The API assembles the Markdown from current, attributable activity and derives its author
 from the verified Rear Admiral credential. A same-author retry returns the saved row.
-An empty window returns 204 and creates no briefing. Initiative readers can use
+An empty window returns 204 and creates no briefing. Discovery and new publication return a retryable 503 while the window is open.
+Retry after `through` has passed on the API server. Initiative readers can use
 `GET /api/v1/initiatives/{id}/daily-updates` with inclusive `from` and `through` dates.
 Pass the returned `nextBefore` as `before` to page to older updates.
 

@@ -274,7 +274,7 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
     expect(
       (await api.call(`/api/v1/initiatives/${parent.id}/fleet`, admin, "PUT", { fleetId })).status,
     ).toBe(200);
-    const createProject = async (key: string, initiativeId: string) => {
+    const createProject = async (key: string, initiativeId?: string) => {
       const response = await api.call("/api/v1/projects", admin, "POST", {
         key,
         name: key,
@@ -286,6 +286,7 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
     };
     const project = await createProject("REPORT", child.id);
     const outsideProject = await createProject("OUTSIDE", unrelated.id);
+    const unplacedProject = await createProject("UNPLACED");
     const db = database.client;
     const { rows } = await db.query<{ organisation_id: string }>(
       "SELECT organisation_id FROM projects WHERE id=$1",
@@ -294,6 +295,7 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
     const org = rows[0]!.organisation_id;
     for (const [id, repo] of [
       [project.id, "example/local"],
+      [unplacedProject.id, "example/local"],
       [project.id, "example/shared"],
       [outsideProject.id, "example/shared"],
     ])
@@ -320,9 +322,11 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
       "UPDATE github_pull_requests SET github_updated_at = github_updated_at, last_observed_at = $1 WHERE organisation_id=$2 AND repository='example/legacy'",
       ["2026-07-01T04:30:00Z", org],
     );
+    const titlePrefix = "A".repeat(199);
+    const revisedTitle = titlePrefix + "😀";
     await db.query(
-      "UPDATE github_pull_requests SET title = 'Revised work', last_observed_at = $1 WHERE organisation_id=$2 AND repository='example/local'",
-      ["2026-07-01T04:15:00Z", org],
+      "UPDATE github_pull_requests SET title = $1, last_observed_at = $2 WHERE organisation_id=$3 AND repository='example/local'",
+      [revisedTitle, "2026-07-01T04:15:00Z", org],
     );
     await db.query(
       "UPDATE github_pull_requests SET github_updated_at = $1, last_observed_at = $1, title = 'Later work' WHERE organisation_id=$2 AND repository='example/local'",
@@ -355,7 +359,7 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
             {
               kind: "pullRequest",
               reference: "https://github.com/example/local/pull/7",
-              title: "Revised work",
+              title: revisedTitle,
             },
             {
               kind: "decision",
@@ -381,9 +385,29 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
         .status,
     ).toBe(403);
     expect((await callSigned(`${feed}/2026-07-02`, "PUT", window)).status).toBe(400);
+    const now = Date.now();
+    const cutoff = new Date(now + 60 * 60_000).toISOString();
+    await db.query(
+      "INSERT INTO github_pull_requests(organisation_id, repository, number, title, state, is_draft, head_branch, base_branch, github_updated_at, last_observed_at) VALUES($1,'example/local',8,'Work before the cutoff','open',false,'test','main',$2,$2)",
+      [org, new Date(now).toISOString()],
+    );
+    const from = new Date(now - 60_000).toISOString();
+    const earlyActivity = await callSigned(
+      `/api/v1/fleets/${fleetId}/initiative-daily-update-activity?${new URLSearchParams({ from, through: cutoff })}`,
+    );
+    expect(earlyActivity.status).toBe(503);
+    const future = await callSigned(`${feed}/${cutoff.slice(0, 10)}`, "PUT", {
+      from,
+      through: cutoff,
+      timeZone: "UTC",
+    });
+    expect(future.status).toBe(503);
+    expect(await (await api.call(feed, admin)).json()).toEqual({ items: [], nextBefore: null });
+
     const first = await callSigned(`${feed}/${date}`, "PUT", window);
     expect(first.status).toBe(200);
-    const saved = await first.json();
+    const saved = (await first.json()) as { body: string };
+    expect(saved.body).toContain(` · ${titlePrefix} (merged)`);
     expect(saved).toMatchObject({
       initiativeId: child.id,
       reportDate: date,
