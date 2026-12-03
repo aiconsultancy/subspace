@@ -121,6 +121,8 @@ def active_irc_keys(bun, source, runtime, user):
     """Ask the installed Stargate how the primary gateway namespaces its IRC outboxes."""
     try:
         settings = json.loads(runtime.read_text())
+        if settings["entrypoint"] != str(source / "src/main.ts"):
+            return None
         result = subprocess.run(
             ["/usr/sbin/runuser", "-u", user, "--", str(bun), "-e", _IRC_KEYS, str(source), settings["config"]],
             env=settings["environment"], capture_output=True, check=True, timeout=10,

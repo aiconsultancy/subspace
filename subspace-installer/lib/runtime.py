@@ -3667,15 +3667,15 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     drain = fleet_checkout.drain_source(stargate)
     port = cfg["stargate"]["api"]["port"]
     # The installer uses the same maintenance lock. Capture the applied registration
-    # keys before rendering candidate settings. Recovery uses the saved snapshot.
-    if recovering:
-        saved_keys = progress.get("ircKeys")
-        if saved_keys is not None and progress["signature"]["stargateRef"] == cfg["stargate"]["ref"]:
-            active_irc = set(saved_keys)
-        else:
-            active_irc = None
-    else:
-        active_irc = fleet_checkout.active_irc_keys(APP / "bin/bun", stargate, ETC / "gateway.json", GATEWAY)
+    # keys before rendering. An interrupted activation can only reuse the original
+    # key set if it still matches the current gateway configuration.
+    active_irc = fleet_checkout.active_irc_keys(APP / "bin/bun", stargate, ETC / "gateway.json", GATEWAY)
+    if active_irc is None:
+        print("Fleet checkout could not identify the current IRC registrations. Saved replies will count as active work.")
+    elif recovering and (progress["signature"]["stargateRef"] != cfg["stargate"]["ref"]
+                         or progress.get("ircKeys") != sorted(active_irc)):
+        print("Fleet checkout recovery could not confirm the original IRC registrations.")
+        active_irc = None
 
     def observe():
         token = (STATE / "gateway/data/api-token").read_text().strip()
