@@ -15,24 +15,36 @@ impl Render for ProjectsSettings {
         if signed_in_generation() != self.account {
             self.account = signed_in_generation();
             self.listing = None;
+            self.fleet_checkout = Default::default();
             self.select(None, window, cx);
             self.reload(window, cx);
         }
         let tokens = Tokens::current(cx);
         let owner = cx.entity().downgrade();
+        let mut labels = vec!["Projects", "Document types"];
+        if self.checkouts_supported() || self.fleet_checkout.tab {
+            labels.push("Fleet checkout");
+        }
         let sections = segmented::control(
             "projects-settings-section",
-            ["Projects", "Document types"].map(segmented::Segment::new),
-            Some(usize::from(self.document_types)),
+            labels.into_iter().map(segmented::Segment::new),
+            Some(if self.fleet_checkout.tab {
+                2
+            } else {
+                usize::from(self.document_types)
+            }),
             &tokens,
             move |index, _, _, cx| {
                 _ = owner.update(cx, |this, cx| {
                     this.document_types = index == 1;
+                    this.fleet_checkout.tab = index == 2;
                     cx.notify();
                 });
             },
         );
-        let body = if self.document_types {
+        let body = if self.fleet_checkout.tab {
+            self.project_controls(&tokens, cx).into_any_element()
+        } else if self.document_types {
             self.types.view().into_any_element()
         } else {
             self.project_controls(&tokens, cx).into_any_element()
@@ -45,7 +57,7 @@ impl ProjectsSettings {
     fn project_controls(&self, tokens: &Tokens, cx: &Context<Self>) -> impl IntoElement {
         v_flex()
             .gap_3()
-            .child(self.toolbar(cx))
+            .children((!self.fleet_checkout.tab).then(|| self.toolbar(cx)))
             .children(
                 self.error.as_ref().map(|error| {
                     feedback::empty_line(tokens, "manage-project-error", error.clone())
@@ -59,7 +71,11 @@ impl ProjectsSettings {
                     .items_start()
                     .gap_4()
                     .child(self.directory(tokens, cx))
-                    .child(div().min_w_0().flex_1().child(self.form_view(tokens, cx))),
+                    .child(div().min_w_0().flex_1().child(if self.fleet_checkout.tab {
+                        self.checkout_view(tokens, cx).into_any_element()
+                    } else {
+                        self.form_view(tokens, cx).into_any_element()
+                    })),
             )
     }
 

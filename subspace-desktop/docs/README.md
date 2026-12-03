@@ -237,6 +237,7 @@ record. [Change records](changes/README.md) explains the convention.
 - [Tracker parent picker in the Component gallery](changes/gallery-tracker-picker/README.md) shows search, paging and selection using local fixtures.
 - [Wider issue editor](changes/wider-issue-editor/README.md): a larger issue form with Markdown and Plain text editing.
 - [Project settings and document approval](changes/project-settings-approvals/README.md) covers the project editor and revision approvals in Decisions.
+- [Initiative fleet checkout](changes/initiative-fleet-checkout/README.md) covers the repository opt-in in Projects settings.
 - [Issue Activity data](changes/issue-activity-data/README.md) and
   [Issue Activity pane](changes/issue-activity-pane/README.md): data retrieval,
   refresh and the Issues Space view.
