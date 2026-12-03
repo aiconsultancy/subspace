@@ -26,6 +26,14 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    pub(crate) fn supports_assignment(&self) -> bool {
+        self.account.as_ref().is_some_and(|me| {
+            me.features
+                .iter()
+                .any(|feature| feature == "decisionLifecycle")
+        })
+    }
+
     pub(crate) fn account_name(&self) -> Option<&str> {
         self.account.as_ref().map(|me| me.display_name.as_str())
     }

@@ -32,6 +32,7 @@ import {
   decisionCounts,
   decisionDto,
   decisionFilterPlan,
+  decisionMember,
   decisionNotFound,
   decisionViewWith,
   groupDecisionLinks,
@@ -220,7 +221,18 @@ export function decisionSnapshotPostgres(db: Reader, member: DecisionScope, id: 
         member,
         decisionNotFound,
       );
-    return decisionDto(data.row, data.links, data.related, false);
+    const assignee = data.row.decision.assigneeId
+      ? yield* decisionApprovalReadsPostgres(db, member).member(data.row.decision.assigneeId)
+      : undefined;
+    return decisionDto(
+      data.row,
+      data.links,
+      data.related,
+      false,
+      true,
+      null,
+      assignee ? decisionMember(assignee) : null,
+    );
   });
 }
 

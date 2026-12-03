@@ -55,15 +55,20 @@ describe("decision answer notes", () => {
     });
   });
 
-  test("refuses notes on an option without them, on a rejection and on a chat answer", async () => {
-    expect(await refuse({ selectedOptionId: "later", answerNotes: "Not needed." })).toMatchObject({
-      status: 400,
-      detail: "This answer doesn't take notes.",
+  test("keeps a comment on either ordinary outcome", async () => {
+    expect(await resolve({ selectedOptionId: "later", answerNotes: "  Agree.  " })).toMatchObject({
+      selectedOptionId: "later",
+      answerNotes: "Agree.",
     });
-    expect(await refuse({ status: "rejected", answerNotes: "Not needed." })).toMatchObject({
-      status: 400,
-      detail: "This answer doesn't take notes.",
-    });
+    expect(await resolve({ status: "rejected", answerNotes: "  Please recheck.  " })).toMatchObject(
+      {
+        selectedOptionId: null,
+        answerNotes: "Please recheck.",
+      },
+    );
+  });
+
+  test("refuses comments through the chat answer routes", async () => {
     expect(
       await refuse({
         selectedOptionId: "pilot",

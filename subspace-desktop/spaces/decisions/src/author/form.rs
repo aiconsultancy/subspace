@@ -196,7 +196,12 @@ pub(super) fn paragraph(
     fields::form_field(label, fields::textarea(field, label).disabled(sending))
 }
 
-fn select(picker: &Picker, id: &'static str, label: &'static str, sending: bool) -> gpui_kit::Div {
+pub(super) fn select(
+    picker: &Picker,
+    id: &'static str,
+    label: &'static str,
+    sending: bool,
+) -> gpui_kit::Div {
     fields::form_field(
         label,
         anchored::select(&picker.select)

@@ -30,7 +30,11 @@ export type EarlierApproval = {
 /** A decision with the archive state of its project, as the caller's transaction reads them. */
 export type DecisionState = {
   readonly decision: DecisionRecord;
-  readonly project: Pick<ProjectRow, "archivedAt" | "initiativeId" | "humanApprovalApprovers">;
+
+  readonly project: Pick<
+    ProjectRow,
+    "archivedAt" | "leadId" | "initiativeId" | "humanApprovalApprovers"
+  >;
 };
 
 /**

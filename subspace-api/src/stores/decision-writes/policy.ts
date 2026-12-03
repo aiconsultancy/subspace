@@ -8,14 +8,17 @@ import {
   validateChoices,
 } from "../../decision-choices";
 import type { DecisionEdit, NewDecision, StatusChange } from "../../decisions";
-import { type Member, memberKind } from "../../identity";
+import { isAdministrator, type Member, memberKind } from "../../identity";
 import { problem } from "../../problems";
 import { isUuid, today } from "../../validation";
 import {
   currentApprovalDocument,
+  canReadDecisionApproval,
   decisionActionPolicyWith,
   decisionMissingWith,
   requireDecisionAnswerWith,
+  mayReassignDecision,
+  mayWithdrawDecision,
 } from "../decision-access/policy";
 import {
   type DecisionDto,
@@ -23,7 +26,8 @@ import {
   decisionNotFound,
   type DecisionRecord,
 } from "../decision-reads/contract";
-import type { DecisionWriteStore, EarlierApproval } from "./contract";
+import { requireProjectContributor } from "../initiative-access/policy";
+import type { DecisionWriteStore, EarlierApproval, ProjectRow } from "./contract";
 
 export type NewDecisionInput = typeof NewDecision.Type;
 export type DecisionChange = typeof DecisionEdit.Type | typeof StatusChange.Type;
@@ -267,6 +271,69 @@ function chatExpiry(member: Member, minutes: number | undefined, hasChoices: boo
   });
 }
 
+function validateAssignee(
+  store: DecisionWriteStore,
+  actor: Member,
+  project: Pick<ProjectRow, "initiativeId">,
+  assigneeId: string | null | undefined,
+) {
+  return Effect.gen(function* () {
+    if (!assigneeId) return;
+    const person = yield* store.approvals.member(assigneeId);
+    if (!person?.active || person.agentRank)
+      return yield* Effect.fail(
+        problem(400, "Choose an active human who can answer in this project."),
+      );
+    if ((yield* store.authorisation.mode(actor)) === "scoped") {
+      const candidate = person.tokenRole ? { ...person, role: person.tokenRole } : person;
+      const scope = yield* store.authorisation.load(candidate, undefined, "scoped");
+      if (project.initiativeId || !isAdministrator(candidate)) {
+        const eligible = yield* Effect.result(requireProjectContributor(scope, project));
+        if (eligible._tag === "Failure")
+          return yield* Effect.fail(
+            problem(400, "Choose an active human who can answer in this project."),
+          );
+      }
+    }
+  });
+}
+
+function initialAssignment(
+  store: DecisionWriteStore,
+  member: Member,
+  project: ProjectRow,
+  fields: Pick<NewDecisionInput, "assigneeId" | "primaryIssueId">,
+  links: readonly string[],
+  ordinaryProposal: boolean,
+) {
+  return Effect.gen(function* () {
+    const ids = [...new Set(links.map((id) => id.toLowerCase()))];
+    if (!ordinaryProposal) {
+      if (fields.primaryIssueId || fields.assigneeId)
+        return yield* Effect.fail(problem(400, "Only ordinary proposals have an assignment."));
+      return {};
+    }
+    const primaryIssueId =
+      fields.primaryIssueId?.toLowerCase() ??
+      (member.agentRank && ids.length === 1 ? ids[0] : null);
+    if (primaryIssueId && !ids.includes(primaryIssueId))
+      return yield* Effect.fail(problem(400, "Choose a linked primary issue."));
+    if (member.agentRank && ids.length > 1 && !primaryIssueId)
+      return yield* Effect.fail(problem(400, "Choose the primary work issue for this proposal."));
+    const primary = primaryIssueId ? yield* store.issue(primaryIssueId) : undefined;
+    if (primaryIssueId && !primary) return yield* Effect.fail(problem(404, "Issue not found."));
+    if (primary && primary.projectId !== project.id)
+      return yield* Effect.fail(problem(400, "Decision issues must belong to its project."));
+    const assigneeId = member.agentRank && primary ? primary.ownerId : fields.assigneeId;
+    if (member.agentRank && (fields.assigneeId !== undefined || (primary && !assigneeId)))
+      return yield* Effect.fail(
+        problem(400, "Link an issue with a human owner and let the API assign the decision."),
+      );
+    yield* validateAssignee(store, member, project, assigneeId);
+    return { primaryIssueId, assigneeId, humanResponseRequired: true };
+  });
+}
+
 export function createDecisionWith(
   store: DecisionWriteStore,
   member: Member,
@@ -274,7 +341,7 @@ export function createDecisionWith(
 ) {
   return Effect.gen(function* () {
     yield* store.lockIssues();
-    const { issueIds, chatAnswerWindowMinutes, ...fields } = input;
+    const { issueIds, chatAnswerWindowMinutes, primaryIssueId, assigneeId, ...fields } = input;
     const provenance = yield* resolveMaker(store, member, input);
     const project = yield* store.project(fields.projectId);
     if (!project) return yield* Effect.fail(problem(404, "Project not found."));
@@ -321,6 +388,14 @@ export function createDecisionWith(
       };
       linkedIssueIds = [...new Set([...linkedIssueIds, approval.target.issueId.toLowerCase()])];
     }
+    const assignment = yield* initialAssignment(
+      store,
+      member,
+      project,
+      { primaryIssueId, assigneeId },
+      linkedIssueIds,
+      status === "proposed" && !approval,
+    );
     const chatExpiresAt = yield* chatExpiry(member, chatAnswerWindowMinutes, !!choices);
     const target = yield* predecessor(store, member, project.id, fields.supersedesId);
     const number = project.nextDecisionNumber;
@@ -329,6 +404,7 @@ export function createDecisionWith(
     yield* store.setNextDecisionNumber(project.id, number + 1);
     const row = yield* store.insertDecision({
       ...fields,
+      ...assignment,
       choices,
       ...provenance,
       ...statusFields(status, member.id),
@@ -431,6 +507,57 @@ export function changeDecisionWith(
       return yield* Effect.fail(problem(403, "Submit Slack answers through the Slack relay."));
     const status = "status" in input ? input.status : undefined;
     const approval = approvalTarget(prior.choices);
+    if (
+      approval &&
+      !(yield* canReadDecisionApproval(
+        store.approvals,
+        yield* store.authorisation.scoped(actor),
+        prior.choices,
+      ))
+    )
+      return yield* Effect.fail(problem(404, "Decision not found."));
+    if ("withdrawalReason" in input && status !== "withdrawn")
+      return yield* Effect.fail(problem(400, "A withdrawal reason belongs to a withdrawal."));
+    if ("status" in input && input.status === "withdrawn") {
+      if (!mayWithdrawDecision(actor, prior))
+        return yield* Effect.fail(
+          problem(
+            403,
+            "Only the recording officer or an administrator can withdraw this proposal.",
+          ),
+        );
+      if (input.version !== prior.version)
+        return yield* Effect.fail(
+          problem(409, "Read the current proposal before withdrawing it.", prior.version),
+        );
+      const reason = input.withdrawalReason?.trim();
+      if (
+        !reason ||
+        input.selectedOptionId ||
+        input.chatAnswerSource ||
+        input.revisionNotes !== undefined ||
+        input.answerNotes !== undefined
+      )
+        return yield* Effect.fail(problem(400, "Withdraw with a reason and the current version."));
+      const now = new Date();
+      yield* saveRevision(store, actor, id, [], true);
+      yield* store.updateDecision(id, {
+        status,
+        withdrawalReason: reason,
+        withdrawnAt: now,
+        withdrawnByUserId: actor.id,
+        version: prior.version + 1,
+      });
+      const result = yield* store.detail(id);
+      yield* saveRevision(store, actor, id, ["status", "withdrawalReason"]);
+      yield* auditDecision(store, result, "decisionStatusChanged", {
+        before: prior.status,
+        after: status,
+        reason,
+      });
+      yield* notifyDecision(store, id, yield* store.linkedIssueIds(id), "decision.status-changed");
+      return result;
+    }
     if (status) {
       const policy = yield* decisionActionPolicyWith(
         store.authorisation,
@@ -439,9 +566,16 @@ export function changeDecisionWith(
       );
       yield* requireDecisionAnswerWith(store.approvals, actor, policy, prior, joined.project);
     }
-    const resolution =
-      "status" in input
-        ? yield* resolveChoice(prior, input, memberKind(member) === "agent", new Date())
+    const resolution: Partial<
+      Pick<DecisionRecord, "selectedOptionId" | "chatAnswerSource" | "answerNotes" | "choices">
+    > =
+      "status" in input && input.status !== "withdrawn"
+        ? yield* resolveChoice(
+            prior,
+            { ...input, status: input.status },
+            memberKind(member) === "agent",
+            new Date(),
+          )
         : {};
     const {
       version: _version,
@@ -449,6 +583,30 @@ export function changeDecisionWith(
       chatAnswerWindowMinutes,
       ...fields
     } = "status" in input ? {} : input;
+    if (fields.assigneeId !== undefined) {
+      if (input.version !== prior.version)
+        return yield* Effect.fail(
+          problem(409, "Read the current proposal before reassigning it.", prior.version),
+        );
+      const primaryId = prior.primaryIssueId;
+      const primary = primaryId ? yield* store.issue(primaryId) : undefined;
+      if (
+        !mayReassignDecision(
+          actor,
+          prior,
+          joined.project.leadId,
+          primary?.projectId === prior.projectId ? primary.ownerId : null,
+        )
+      )
+        return yield* Effect.fail(problem(403, "You cannot reassign this proposal."));
+      yield* validateAssignee(store, actor, joined.project, fields.assigneeId);
+    }
+    if (
+      prior.primaryIssueId &&
+      issueIds &&
+      !issueIds.some((issue) => issue.toLowerCase() === prior.primaryIssueId)
+    )
+      return yield* Effect.fail(problem(400, "Keep the primary issue linked to this decision."));
     if (approvalTarget(fields.choices) || (approval && fields.choices))
       return yield* Effect.fail(
         problem(400, "Create a new proposal to change a document approval target."),
@@ -506,6 +664,8 @@ export function changeDecisionWith(
     if (issueIds) yield* replaceIssueLinks(store, prior, issueIds);
     yield* store.updateDecision(id, {
       ...fields,
+      assigneeId: fields.assigneeId?.toLowerCase() ?? fields.assigneeId,
+      humanResponseRequired: fields.assigneeId !== undefined ? true : undefined,
       ...(status ? { status, ...statusFields(status, member.id) } : {}),
       ...resolution,
       ...attribution,

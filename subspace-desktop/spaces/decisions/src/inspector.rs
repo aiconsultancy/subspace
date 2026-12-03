@@ -3,24 +3,28 @@
 //! select or open the other decision, and linked issue rows open the issue
 //! in the Space that answers for issues.
 
+mod evidence;
+mod issues;
+pub(crate) use evidence::evidence;
+use evidence::fact_line;
+
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, div,
 };
+use subspace_api_client::decision_writes::DecisionReview;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::row_menu::MenuChat;
-use subspace_framework::dashboard::{Tokens, feedback, links, rich, truncated, workspace};
+use subspace_framework::dashboard::{Tokens, feedback, rich, truncated, workspace};
 use subspace_framework::lucide::IconName;
 
 use crate::Decisions;
-use crate::page::{Page, PageState, references};
-use crate::peek::{self, Evidence, Peek, Related, Relations};
+use crate::page::{Page, PageState};
+use crate::peek::{self, Peek, Related, Relations};
 use crate::words;
-
-mod issues;
 
 const INSPECTOR_ID: &str = "decisions-inspector";
 const NOTHING_SELECTED: &str = "Select a decision to see it here.";
@@ -103,6 +107,35 @@ fn page_body(
     );
     let relations = peek::relations(detail);
     let mut parts = vec![fact_section("Properties", &facts, "page", cx)];
+    if this.history.snapshot().is_none()
+        && let Some(version) = detail.version
+    {
+        for (enabled, button, label, review) in [
+            (
+                detail.can_reassign,
+                "decision-change-assignment",
+                "Change assignment",
+                DecisionReview::Reassign(detail.assignee_id.clone()),
+            ),
+            (
+                detail.can_withdraw,
+                "decision-withdraw",
+                "Withdraw proposal",
+                DecisionReview::Withdraw(String::new()),
+            ),
+        ] {
+            if enabled == Some(true) {
+                let id = detail.id.clone();
+                parts.push(
+                    action_button(button, Intent::Neutral, None, label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.manage_decision(&id, version, review.clone(), window, cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+    }
     // The page shows the evidence itself.
     parts.extend(relation_parts(&relations, Evidenced::No, tokens, cx));
     parts
@@ -239,50 +272,5 @@ fn related_section(
                 .min_w_0()
                 .child(button),
         )
-        .into_any_element()
-}
-
-/// The evidence: where it came from, its reference, a link when it is a
-/// safe address, and the excerpt. The page draws the same section.
-pub(crate) fn evidence(
-    evidence: &Evidence,
-    scope: &'static str,
-    tokens: &Tokens,
-    cx: &mut Context<Decisions>,
-) -> AnyElement {
-    let kind = evidence
-        .kind
-        .map(|kind| fact_line("Kind", kind, SharedString::from(kind), cx));
-    let reference = evidence.reference.as_deref().map(|reference| {
-        let value = match links::safe_url(reference) {
-            Some(url) => links::external_marked(
-                SharedString::from(format!("decisions-{scope}-evidence-link")),
-                reference.to_owned(),
-                url,
-                tokens,
-            ),
-            None => references::evidence_reference(reference, scope, cx),
-        };
-        fact_line("Reference", reference, value, cx)
-    });
-    let excerpt = evidence.excerpt.as_deref().map(|excerpt| {
-        div().text_color(tokens.fg).child(rich::plain_text_with(
-            SharedString::from(format!("decisions-{scope}-evidence-excerpt")),
-            excerpt,
-            MenuChat::Off,
-        ))
-    });
-    workspace::section("Evidence", cx)
-        .children(kind)
-        .children(reference)
-        .children(excerpt)
-        .into_any_element()
-}
-
-/// One evidence fact, named "label: text" for assistive technology.
-fn fact_line(label: &'static str, text: &str, value: impl IntoElement, cx: &App) -> AnyElement {
-    workspace::fact(label, value, cx)
-        .aria_label(format!("{label}: {text}"))
-        .test_support()
         .into_any_element()
 }

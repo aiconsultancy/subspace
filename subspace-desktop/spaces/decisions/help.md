@@ -36,8 +36,9 @@ decision shown before the switch.
 ## Main view
 
 The navigator on the left is titled **Decisions**. Under **Views**, choose
-**All decisions**, **Proposed**, **Accepted**, **Rejected** or
-**Superseded**. Under **Made by**, choose **Anyone**, **People** or
+**All decisions**, **Proposed**, **Accepted**, **Rejected**,
+**Superseded**, **Withdrawn** or **Assigned to me**. **Assigned to me** shows
+your pending proposals. Under **Made by**, choose **Anyone**, **People** or
 **Agents**. Under **Projects**, choose **All projects** or one project you
 can see. Each choice reads the list again, and the Space remembers the view,
 the maker and the project.
@@ -49,8 +50,8 @@ count ending in **+** means there is another page. Use **Previous** and
 the decisions on the current page.
 
 The list groups decisions by status: **Proposed**, **Accepted**,
-**Superseded**, then **Rejected**. In **All decisions**, Superseded and
-Rejected start folded; a search opens every group. Within a group the most
+**Superseded**, **Rejected**, then **Withdrawn**. In **All decisions**,
+Superseded, Rejected and Withdrawn start folded; a search opens every group. Within a group the most
 recently recorded come first. A row shows the decision reference, such as
 `D-00042-EXA`, the title, a
 **supersedes** or **superseded** mark, the number of linked issues, who made
@@ -115,8 +116,8 @@ A reference such as `[PR:example-org/tools#7]` opens in **PRs** when that
 Space is available, or on GitHub in your browser.
 
 Beside the page, the inspector shows the decision's facts: status, decided
-on, made by, recorded by, when and by whom it was accepted or rejected, the
-project, tags and revision, then its supersession and linked issues.
+on, made by, recorded by, who is assigned, and the outcome. It also shows
+the project, tags and revision, then supersession and linked issues.
 
 Choose the list's tab to see the list again; the decision's tab stays open.
 Close the decision's tab, or press Escape on the page, to close it.
@@ -166,6 +167,20 @@ draft and shows the current revision. Select **Use current version** after
 reviewing it, then save again. Your link and tag changes are applied to the
 current list. If the API returns only some of a decision's linked issues,
 the editor preserves all of its links when you save other changes.
+
+On a server that supports decision assignment, eligible people can add a
+comment when accepting an option or rejecting a proposal. A required option
+still needs its requested text. The response is saved with the decision.
+
+Use **Change assignment** in the inspector to choose an eligible person or
+**Open to eligible people**. The assigned person, the primary issue owner,
+the project lead and administrators can change an ordinary proposal's
+assignment when they can edit work in the project. Named document approvals
+use their configured approvers.
+
+The recording officer or an authorised administrator can use **Withdraw
+proposal** and enter a reason. Withdrawn proposals remain visible with their
+reason and revision history.
 
 To replace an accepted decision, open it and choose **Propose replacement**.
 The earlier decision is superseded when the replacement is accepted.

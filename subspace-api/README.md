@@ -727,15 +727,30 @@ and still available to resolve in Decisions. The usual decision-outcome feed
 notifies the captain who recorded it. The outcome includes the selected option
 and any answer notes.
 
-Once Desktop and the web app support notes, set an option's `notes` to
-`"required"` when asking the person to explain what
-should change. Use `"optional"` when an explanation is welcome. A human can
-send `answerNotes` with that option when accepting from Decisions. The API
-saves up to 2,000 UTF-16 code units as plain text with the answer and its
-revision. Options requiring notes must be answered in Decisions when opened
-from chat. Optional-note options can be answered in chat without notes.
-Typed document approvals continue to use `revisionNotes` to request changes.
-MCP keeps its existing restriction on answering selectable decisions.
+In Decisions, a human can add `answerNotes` with either an accepted or
+rejected outcome. Use `notes: "required"` on an option that needs a comment
+when selected. The API trims the comment and saves at most 2,000 UTF-16 code
+units of plain text with the outcome and its revision. Chat controls still
+require Decisions for options that require a comment. A document changes
+request carries its required feedback in `revisionNotes`.
+
+An agent proposing a decision on an issue links it in `issueIds`. Supply
+`primaryIssueId` when linking several issues. The proposal is assigned to
+the primary issue's human owner. Standalone proposals can be open. The
+current assignee, primary issue owner, project lead or administrator can send
+`assigneeId` and the current `version` to `PUT /decisions/{id}`; a null ID
+opens it to eligible people. Configured document approvers use their
+existing project rules. List and count decisions with `assignedToMe=true`
+to find proposals assigned to the caller.
+
+A fleet officer can withdraw a pending proposal they recorded, and an
+administrator can withdraw a pending proposal. Use the status route with
+`status: "withdrawn"`, `withdrawalReason` and the current version, or
+`subspace_withdraw_decision`. Withdrawn proposals keep their history, leave
+the proposed count and cannot be answered through an old link. Withdrawal
+does not send design changes or a rejection outcome. General MCP decision
+reads omit comments. The recording officer can read a comment through
+`subspace_get_recorded_decision_response`.
 
 Slack answering is optional. Set `SLACK_DECISION_RELAY` as a server-side
 secret containing a JSON object with `secret` (a random string of at least 32

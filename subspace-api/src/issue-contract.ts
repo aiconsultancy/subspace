@@ -310,7 +310,7 @@ export const ActivityPage = Schema.Struct({
       Schema.Struct({
         id: Uuid,
         title: Line(200),
-        status: Schema.Literals(["proposed", "accepted", "rejected", "superseded"]),
+        status: Schema.Literals(["proposed", "accepted", "rejected", "superseded", "withdrawn"]),
       }),
     ),
   }),

@@ -748,6 +748,7 @@ function contract(harness: Harness) {
           accepted: 2,
           rejected: 1,
           superseded: 1,
+          withdrawn: 0,
           total: 5,
         });
         expect(yield* reads.count({ project: "NAV" })).toEqual({
@@ -755,6 +756,7 @@ function contract(harness: Harness) {
           accepted: 1,
           rejected: 1,
           superseded: 1,
+          withdrawn: 0,
           total: 4,
         });
         expect(yield* reads.count({ madeByType: "agent" })).toEqual({
@@ -762,6 +764,7 @@ function contract(harness: Harness) {
           accepted: 0,
           rejected: 1,
           superseded: 0,
+          withdrawn: 0,
           total: 1,
         });
       }),

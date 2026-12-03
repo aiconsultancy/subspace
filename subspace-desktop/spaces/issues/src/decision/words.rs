@@ -17,13 +17,7 @@ use subspace_framework::dashboard::{
 use subspace_framework::lucide::IconName;
 
 pub(crate) fn status(value: DecisionStatus) -> &'static str {
-    match value {
-        DecisionStatus::Proposed => "Proposed",
-        DecisionStatus::Accepted => "Accepted",
-        DecisionStatus::Rejected => "Rejected",
-        DecisionStatus::Superseded => "Superseded",
-        _ => "Unknown status",
-    }
+    value.label()
 }
 
 pub(crate) fn status_badge(

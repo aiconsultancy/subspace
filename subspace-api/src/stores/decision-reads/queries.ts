@@ -19,11 +19,13 @@ export function decisionQueries<T extends Tables>(tables: T, organisationId: str
     status: tables.decisions.status,
   };
   const links: Pick<T["decisionIssues"], "decisionId"> &
-    Pick<T["issues"], "id" | "identifier" | "title"> = {
+    Pick<T["issues"], "id" | "identifier" | "title" | "ownerId" | "projectId"> = {
     decisionId: tables.decisionIssues.decisionId,
     id: tables.issues.id,
     identifier: tables.issues.identifier,
     title: tables.issues.title,
+    ownerId: tables.issues.ownerId,
+    projectId: tables.issues.projectId,
   };
   const issueJoin = and(
     eq(issues.organisationId, organisationId),
@@ -45,7 +47,7 @@ export function decisionQueries<T extends Tables>(tables: T, organisationId: str
     actorJoin: and(eq(users.organisationId, organisationId), eq(users.id, decisions.recordedById)),
     issueJoin,
     filter: (
-      { project, issue, madeByType }: DecisionFilterPlan,
+      { project, issue, madeByType, assigneeId }: DecisionFilterPlan,
       visibleProject: SQL | undefined,
       visibleIssue: SQL | undefined,
     ) =>
@@ -57,6 +59,7 @@ export function decisionQueries<T extends Tables>(tables: T, organisationId: str
             ? eq(decisions.projectId, project.id.toLowerCase())
             : eq(projects.key, project.key)
           : undefined,
+        assigneeId ? eq(decisions.assigneeId, assigneeId.toLowerCase()) : undefined,
         madeByType ? eq(decisions.madeByType, madeByType) : undefined,
         issue
           ? exists(sql`(select ${decisionIssues.issueId}

@@ -34,6 +34,7 @@ import {
   decisionCounts,
   decisionDto,
   decisionFilterPlan,
+  decisionMember,
   decisionNotFound,
   decisionViewWith,
   groupDecisionLinks,
@@ -53,7 +54,12 @@ const actorJoin = (organisationId: string) => decisionQueries(schema, organisati
 
 function joinedDecisionsSqlite(db: Reader, organisationId: string) {
   return db
-    .select({ decision: decisions, project: projects, actor: users, maker })
+    .select({
+      decision: decisions,
+      project: projects,
+      actor: users,
+      maker,
+    })
     .from(decisions)
     .innerJoin(projects, projectJoin(organisationId))
     .innerJoin(users, actorJoin(organisationId))
@@ -226,7 +232,18 @@ export function decisionSnapshotSqlite(db: Reader, member: DecisionScope, id: st
         member,
         decisionNotFound,
       );
-    return decisionDto(data.row, data.links, data.related, false);
+    const assignee = data.row.decision.assigneeId
+      ? yield* decisionApprovalReadsSqlite(db, member).member(data.row.decision.assigneeId)
+      : undefined;
+    return decisionDto(
+      data.row,
+      data.links,
+      data.related,
+      false,
+      true,
+      null,
+      assignee ? decisionMember(assignee) : null,
+    );
   });
 }
 

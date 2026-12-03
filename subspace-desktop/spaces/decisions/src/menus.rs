@@ -66,11 +66,18 @@ fn option(section: &'static str, value: String, label: String, checked: bool) ->
 
 /// The view menu holds everything the navigator does: the views, who made
 /// the decisions and the active projects.
-pub(crate) fn view_options(choice: &Choice, projects: &[Project]) -> Vec<MenuOption> {
-    let views = View::ALL.into_iter().map(|view| {
-        let value = format!("{VIEW_PREFIX}{}", view.key());
-        option("Views", value, view.label().to_owned(), view == choice.view)
-    });
+pub(crate) fn view_options(
+    choice: &Choice,
+    projects: &[Project],
+    assignment_supported: bool,
+) -> Vec<MenuOption> {
+    let views = View::ALL
+        .into_iter()
+        .filter(|view| *view != View::AssignedToMe || assignment_supported)
+        .map(|view| {
+            let value = format!("{VIEW_PREFIX}{}", view.key());
+            option("Views", value, view.label().to_owned(), view == choice.view)
+        });
     let makers = Maker::ALL.into_iter().map(|maker| {
         let value = format!("{MAKER_PREFIX}{}", maker.key());
         option(
@@ -153,7 +160,11 @@ pub(crate) fn open(
             MenuContents::new(
                 "View",
                 "Find a view",
-                view_options(&this.choice, &this.session.projects),
+                view_options(
+                    &this.choice,
+                    &this.session.projects,
+                    this.session.supports_assignment(),
+                ),
             ),
         ),
         Kind::Tag => (
@@ -226,7 +237,7 @@ mod tests {
             maker: Maker::People,
             ..Choice::default()
         };
-        let options = view_options(&choice, &fixtures::projects());
+        let options = view_options(&choice, &fixtures::projects(), true);
         assert_eq!(
             labels(&options),
             [
@@ -235,6 +246,8 @@ mod tests {
                 "Accepted",
                 "Rejected",
                 "Superseded",
+                "Withdrawn",
+                "Assigned to me",
                 "Anyone",
                 "People",
                 "Agents",
@@ -247,7 +260,7 @@ mod tests {
             checked(&options),
             ["view:all", "maker:people", "projects:all"]
         );
-        assert_eq!(options[5].section.as_deref(), Some("Made by"));
+        assert_eq!(options[7].section.as_deref(), Some("Made by"));
     }
 
     #[test]

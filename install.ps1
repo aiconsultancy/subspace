@@ -466,7 +466,7 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
     try {
         Push-Location $Root
         try {
-            $paths = @('subspace-installer', 'subspace-api', 'subspace-irc', 'scripts/local-stack')
+            $paths = @('subspace-installer', 'subspace-api', 'subspace-irc', 'scripts/local-stack', 'agent-skills')
             $inGit = $false
             if (Get-Command git -ErrorAction SilentlyContinue) {
                 $inGit = (Invoke-Quiet { & git rev-parse --is-inside-work-tree }) -contains 'true'

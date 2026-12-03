@@ -293,6 +293,7 @@ const issueRows = [
     summary: "Sign in",
     stateId: ids.navState,
     createdById: ids.owner,
+    ownerId: ids.owner,
   },
   {
     id: ids.issueTwo,
@@ -304,6 +305,7 @@ const issueRows = [
     summary: "Kiosk mode",
     stateId: ids.navState,
     createdById: ids.owner,
+    ownerId: ids.owner,
   },
   {
     id: ids.arcIssue,
@@ -315,6 +317,7 @@ const issueRows = [
     summary: "Old pages",
     stateId: ids.arcState,
     createdById: ids.owner,
+    ownerId: ids.owner,
   },
   {
     id: ids.foreignIssue,
@@ -1128,22 +1131,116 @@ function contract(harness: Harness) {
       }),
     ));
 
+  test("routes issue proposals to humans, records rejection comments and isolates withdrawal", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const ada = yield* b.member(ids.ada);
+        const captain = yield* b.member(ids.captain);
+        const rearAdmiral = yield* b.member(ids.rearAdmiral);
+        const work = { ...choicesProposal, issueIds: [ids.issueOne] };
+        const proposed = yield* b.create(captain, work);
+        expect(proposed).toMatchObject({ assigneeId: owner.id, primaryIssueId: ids.issueOne });
+        expect(
+          yield* Effect.flip(b.change(ada, proposed.id, { status: "rejected", version: 1 })),
+        ).toMatchObject({ status: 403 });
+        const reassigned = yield* b.change(owner, proposed.id, { assigneeId: ada.id, version: 1 });
+        expect(reassigned).toMatchObject({ assigneeId: ada.id, version: 2 });
+        const opened = yield* b.change(ada, proposed.id, { assigneeId: null, version: 2 });
+        expect(opened).toMatchObject({ assigneeId: null, version: 3 });
+        const rejected = yield* b.change(ada, proposed.id, {
+          status: "rejected",
+          version: 3,
+          answerNotes: "  Check the assumptions.  ",
+        });
+        expect(rejected).toMatchObject({
+          answerNotes: "Check the assumptions.",
+          status: "rejected",
+        });
+        const withdrawn = yield* b.create(captain, work);
+        const withdrawal = {
+          status: "withdrawn",
+          version: 1,
+          withdrawalReason: "Duplicate",
+        } as const;
+        expect(yield* Effect.flip(b.change(rearAdmiral, withdrawn.id, withdrawal))).toMatchObject({
+          status: 403,
+        });
+        expect(yield* b.change(captain, withdrawn.id, withdrawal)).toMatchObject({
+          status: "withdrawn",
+          withdrawnByUserId: captain.id,
+          withdrawalReason: "Duplicate",
+          version: 2,
+        });
+        expect(
+          yield* Effect.flip(
+            b.change(owner, withdrawn.id, {
+              status: "accepted",
+              version: 1,
+              selectedOptionId: "pilot",
+            }),
+          ),
+        ).toMatchObject({ status: 409 });
+        expect(yield* b.outcomes(withdrawn.id)).toEqual([]);
+      }),
+    ));
+
+  test("withdrawal leaves the same document revision available for a fresh approval", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const captain = yield* b.member(ids.captain);
+        const first = yield* b.queue(captain, ids.nav, designDocument);
+        const withdrawn = yield* b.change(captain, first.id, {
+          status: "withdrawn",
+          version: first.version,
+          withdrawalReason: "Withdraw the test approval.",
+        });
+        expect(withdrawn.status).toBe("withdrawn");
+        expect(yield* b.outcomes(first.id)).toEqual([]);
+        const second = yield* b.queue(captain, ids.nav, designDocument);
+        expect(second.id).not.toBe(first.id);
+        expect(second).toMatchObject({ status: "proposed", selectedOptionId: null });
+      }),
+    ));
+
+  test("an answer and withdrawal at the same version cannot both commit", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const officer = yield* b.member(ids.captain);
+        const person = yield* b.member(ids.owner);
+        const proposed = yield* b.create(officer, choicesProposal);
+        const results = yield* Effect.all(
+          [
+            Effect.result(
+              b.change(officer, proposed.id, {
+                status: "withdrawn",
+                version: proposed.version,
+                withdrawalReason: "No longer needed.",
+              }),
+            ),
+            Effect.result(
+              b.change(person, proposed.id, {
+                status: "accepted",
+                version: proposed.version,
+                selectedOptionId: "pilot",
+              }),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect(results.filter((result) => result._tag === "Success")).toHaveLength(1);
+        const final = yield* b.decision(proposed.id);
+        expect(final.version).toBe(proposed.version + 1);
+        expect(yield* b.outcomes(proposed.id)).toHaveLength(final.status === "withdrawn" ? 0 : 1);
+      }),
+    ));
+
   test("trims answer notes onto the decision and its revision, and refuses misplaced ones", () =>
     harness((b) =>
       Effect.gen(function* () {
         const owner = yield* b.member(ids.owner);
         const captain = yield* b.member(ids.captain);
         const answered = yield* b.create(captain, notesProposal);
-        expect(
-          yield* Effect.flip(
-            b.change(owner, answered.id, {
-              status: "accepted",
-              selectedOptionId: "later",
-              answerNotes: "Not needed.",
-              version: 1,
-            }),
-          ),
-        ).toMatchObject({ status: 400, detail: "This answer doesn't take notes." });
         expect(
           yield* Effect.flip(
             b.change(owner, answered.id, {
@@ -1299,7 +1396,7 @@ describe("SQLite decision write events", () => {
             const captain = yield* b.member(ids.captain);
             const proposed = yield* b.create(
               captain,
-              proposal({ issueIds: [ids.issueOne, ids.issueTwo] }),
+              proposal({ issueIds: [ids.issueOne, ids.issueTwo], primaryIssueId: ids.issueOne }),
             );
             yield* b.change(owner, proposed.id, { status: "accepted" });
             expect(published).toHaveLength(4);

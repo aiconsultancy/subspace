@@ -56,10 +56,14 @@ pub(crate) fn views(current: View, loaded: Option<Loaded<'_>>) -> Vec<Entry<View
         .map(|view| Entry {
             value: view,
             label: view.label().to_owned(),
-            count: mark(loaded, every || view == current, |items| {
-                view.status()
-                    .map_or(items.len(), |status| listing::count_status(items, status))
-            }),
+            count: mark(
+                loaded,
+                (every && view != View::AssignedToMe) || view == current,
+                |items| {
+                    view.status()
+                        .map_or(items.len(), |status| listing::count_status(items, status))
+                },
+            ),
             selected: view == current,
         })
         .collect()
@@ -156,6 +160,9 @@ pub(crate) fn render(this: &Decisions, cx: &Context<Decisions>) -> workspace::Na
         .rows(
             views(this.choice.view, loaded)
                 .into_iter()
+                .filter(|entry| {
+                    entry.value != View::AssignedToMe || this.session.supports_assignment()
+                })
                 .map(|entry| view_row(entry, cx)),
         )
         .section("Made by")

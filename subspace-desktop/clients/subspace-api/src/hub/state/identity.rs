@@ -72,6 +72,7 @@ mod tests {
             user_id: "first".into(),
             kind: "human".into(),
             display_name: "Fixture".into(),
+            features: Vec::new(),
             is_admin: false,
             username: None,
         });
@@ -94,6 +95,7 @@ mod tests {
             user_id: "first".into(),
             kind: "human".into(),
             display_name: "Fixture".into(),
+            features: Vec::new(),
             is_admin: false,
             username: None,
         });

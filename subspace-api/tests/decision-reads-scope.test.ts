@@ -554,6 +554,7 @@ function contract(harness: Harness) {
           accepted: 2,
           rejected: 0,
           superseded: 0,
+          withdrawn: 0,
           total: 3,
         });
         const admin = yield* api.member(ids.admin);

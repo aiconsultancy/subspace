@@ -30,12 +30,22 @@ fn every_view_counts_its_status_while_all_decisions_is_shown() {
             "Proposed",
             "Accepted",
             "Rejected",
-            "Superseded"
+            "Superseded",
+            "Withdrawn",
+            "Assigned to me",
         ]
     );
     assert_eq!(
         counts(&entries),
-        [Some("8"), Some("1"), Some("4"), Some("1"), Some("2")]
+        [
+            Some("8"),
+            Some("1"),
+            Some("4"),
+            Some("1"),
+            Some("2"),
+            Some("0"),
+            None
+        ]
     );
     assert_eq!(selected(&entries), [View::All]);
 }
@@ -51,11 +61,14 @@ fn a_status_view_counts_only_itself() {
         more: true,
     });
     let entries = views(View::Superseded, loaded);
-    assert_eq!(counts(&entries), [None, None, None, None, Some("2+")]);
+    assert_eq!(
+        counts(&entries),
+        [None, None, None, None, Some("2+"), None, None]
+    );
     assert_eq!(selected(&entries), [View::Superseded]);
     assert_eq!(
         counts(&views(View::All, None)),
-        [None; 5],
+        [None; 7],
         "nothing read yet"
     );
 }

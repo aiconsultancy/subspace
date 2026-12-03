@@ -24,26 +24,32 @@ pub(crate) enum View {
     Accepted,
     Rejected,
     Superseded,
+    Withdrawn,
+    AssignedToMe,
 }
 
 impl View {
     /// The navigator's order, which is also the keys `1`–`5`.
-    pub(crate) const ALL: [View; 5] = [
+    pub(crate) const ALL: [View; 7] = [
         View::All,
         View::Proposed,
         View::Accepted,
         View::Rejected,
         View::Superseded,
+        View::Withdrawn,
+        View::AssignedToMe,
     ];
 
     /// Each view's stored value and the status it reads, in the order the
     /// variants are declared, so a view's discriminant is its entry.
-    const READS: [(&'static str, Option<DecisionStatus>); 5] = [
+    const READS: [(&'static str, Option<DecisionStatus>); 7] = [
         ("all", None),
         ("proposed", Some(DecisionStatus::Proposed)),
         ("accepted", Some(DecisionStatus::Accepted)),
         ("rejected", Some(DecisionStatus::Rejected)),
         ("superseded", Some(DecisionStatus::Superseded)),
+        ("withdrawn", Some(DecisionStatus::Withdrawn)),
+        ("assigned-to-me", Some(DecisionStatus::Proposed)),
     ];
 
     /// The view's stored value and the end of its navigator row's id.
@@ -61,7 +67,11 @@ impl View {
     }
 
     pub(crate) fn label(self) -> &'static str {
-        self.status().map_or("All decisions", words::status)
+        if self == Self::AssignedToMe {
+            "Assigned to me"
+        } else {
+            self.status().map_or("All decisions", words::status)
+        }
     }
 
     pub(crate) fn icon(self) -> SvgIcon {
@@ -212,6 +222,7 @@ impl Choice {
 pub(crate) fn query(choice: &Choice, search: &str) -> DecisionQuery {
     let mut query = DecisionQuery::default();
     query.status = choice.view.status().into_iter().collect();
+    query.assigned_to_me = choice.view == View::AssignedToMe;
     query.made_by_type = choice.maker.kind();
     query.project = choice.project.project_key().map(str::to_owned);
     query.tag = choice.tag.clone();
@@ -257,7 +268,9 @@ mod tests {
                 "Proposed",
                 "Accepted",
                 "Rejected",
-                "Superseded"
+                "Superseded",
+                "Withdrawn",
+                "Assigned to me",
             ]
         );
         assert_eq!(View::All.status(), None);

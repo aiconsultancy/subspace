@@ -17,6 +17,7 @@ pub struct DecisionQuery {
     pub project: Option<String>,
     pub status: Vec<crate::model::DecisionStatus>,
     pub made_by_type: Option<crate::model::DecisionMakerType>,
+    pub assigned_to_me: bool,
     pub tag: Option<String>,
     pub q: Option<String>,
 }
@@ -51,6 +52,9 @@ impl DecisionQuery {
                 query.push((key.into(), value.into()));
             }
         }
+        if self.assigned_to_me {
+            query.push(("assignedToMe".into(), "true".into()));
+        }
         for status in &self.status {
             query.push(("status".into(), decision_status(*status)?.into()));
         }
@@ -79,6 +83,7 @@ fn decision_status(status: crate::model::DecisionStatus) -> Result<&'static str,
         (DecisionStatus::Accepted, "accepted"),
         (DecisionStatus::Rejected, "rejected"),
         (DecisionStatus::Superseded, "superseded"),
+        (DecisionStatus::Withdrawn, "withdrawn"),
     ]
     .into_iter()
     .find_map(|(candidate, value)| (candidate == status).then_some(value))
