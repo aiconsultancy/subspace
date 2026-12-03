@@ -702,10 +702,12 @@ class Fleet:
         longest = min(idle) if idle else None
         summaries = [{key: value for key, value in detail.items() if key not in ('crewMembers', 'detailUpdatedAt')}
                      for detail in self.ships]
-        return copy.deepcopy(dict(apiVersion=1, generatedAt=self.now, name=self.name, host=self.host,
-                                  overviewStale=self.overview_stale,
-                                  gateway=self.gateway, admiral=self.admiral, ships=summaries,
-                                  longestIdle=dict(ship=longest[1], member=longest[2], since=longest[0]) if longest else None))
+        overview = dict(apiVersion=1, generatedAt=self.now, name=self.name, host=self.host,
+                        gateway=self.gateway, admiral=self.admiral, ships=summaries,
+                        longestIdle=dict(ship=longest[1], member=longest[2], since=longest[0]) if longest else None)
+        if self.overview_stale:
+            overview['overviewStale'] = True
+        return copy.deepcopy(overview)
 
     def ship(self, ship_id):
         detail = next((entry for entry in self.ships if entry['id'] == ship_id), None)
