@@ -2159,6 +2159,14 @@ requests off while keeping Ready for agents offers enabled.
 604,800 seconds. Older Stargate versions keep their existing one-time
 command-channel notices.
 
+Use `subspace-setup --agent-dispatch --comment-reply-wake` or set `agentDispatch.commentReplyWake`
+to `true` in `fleet.json` to wake the assigned captain when a human replies to
+an issue comment. The rear admiral records confirmed delivery in Fleet Audit.
+This setting defaults to off and needs agent dispatch, assignment requests,
+a Fleet Audit channel, and versions of Subspace API and Stargate that support
+reply dispatch. Use `--no-comment-reply-wake` to disable these wakes.
+See the [installer change record](docs/changes/comment-reply-wake/README.md).
+
 Use `--no-ready-for-agents-offers` to run assigned work requests alone.
 Enrolled fleets use the rear admiral's existing local signing socket on a
 compatible Stargate version. The gateway can make requests as that officer

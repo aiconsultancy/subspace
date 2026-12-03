@@ -334,6 +334,8 @@ def parse_args(argv):
                         help="root-only JSON file of STARGATE_MONITOR_ credential environment variables")
     parser.add_argument("--assignment-requests", action=argparse.BooleanOptionalAction, default=None,
                         help="ask captains to take assigned issues when crew are ready (default on with agent dispatch)")
+    parser.add_argument("--comment-reply-wake", action=argparse.BooleanOptionalAction, default=None,
+                        help="wake the assigned captain on issue replies (default off; needs Fleet Audit)")
     parser.add_argument("--ready-for-agents-offers", action=argparse.BooleanOptionalAction, default=None,
                         help="offer unassigned Ready for agents issues (default on with agent dispatch)")
     parser.add_argument("--decision-outcome-dms", action=argparse.BooleanOptionalAction, default=None,
@@ -706,6 +708,7 @@ def gather(args, saved):
         say("Fleet Audit is off on the new IRC server. Provision its private channel before enabling it.")
     installed_dispatch = installed.get("agentDispatch")
     for key, flag in (("assignmentRequests", args.assignment_requests),
+                      ("commentReplyWake", args.comment_reply_wake),
                       ("readyOffers", args.ready_for_agents_offers)):
         if flag is not None:
             answers[key] = flag
@@ -1447,7 +1450,8 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
     # Keep hand-set timings and omit unsupported feature keys when their effective value is off.
     dispatch = previous.get("agentDispatch") if isinstance(previous.get("agentDispatch"), dict) else {}
     dispatch = {key: value for key, value in dispatch.items() if key != "decisionOutcomeDms"}
-    dispatch_options = {key: answers[key] for key in ("assignmentRequests", "readyOffers") if key in answers}
+    dispatch_options = {key: answers[key] for key in ("assignmentRequests", "readyOffers", "commentReplyWake")
+                        if key in answers}
     if answers.get("decisionOutcomeDms") and (config.get("api") or {}).get("enrolment"):
         dispatch_options["decisionOutcomeDms"] = True
     if dispatch or answers.get("agentDispatch") or dispatch_options:

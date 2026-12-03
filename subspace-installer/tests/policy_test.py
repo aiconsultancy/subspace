@@ -1681,6 +1681,23 @@ class AgentDispatchTests(unittest.TestCase):
         self.assertTrue(block["assignmentRequests"]["shipChannels"])
         self.assertEqual(environment, {})
 
+    def test_issue_reply_wakes_require_assignment_requests_and_fleet_audit(self):
+        self.enable(commentReplyWake=True, assignmentRequests=False)
+        with self.assertRaisesRegex(Invalid, "Reply dispatch needs agentDispatch.assignmentRequests"):
+            validate(self.config, self.secrets)
+        self.enable(commentReplyWake=True)
+        self.config["irc"]["fleetAudit"] = False
+        with self.assertRaisesRegex(Invalid, "Reply dispatch needs a Fleet Audit channel"):
+            validate(self.config, self.secrets)
+        self.config["irc"]["fleetAudit"] = True
+        cfg = validate(self.config, self.secrets)
+        with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
+            block, _ = runtime.agent_dispatch_settings(cfg)
+        self.assertIs(block["assignmentRequests"]["commentReplyWake"], True)
+        self.config["agentDispatch"]["enabled"] = False
+        del self.secrets["rearAdmiralApiToken"]
+        self.assertIsNone(validate(self.config, self.secrets)["agentDispatch"])
+
     def test_timings_are_overridable_within_stargates_ranges(self):
         self.enable(pollIntervalSeconds=30, answerTimeoutSeconds=600, retryLadderSeconds=[])
         block, _ = runtime.agent_dispatch_settings(validate(self.config, self.secrets))
@@ -2705,6 +2722,18 @@ class RepositoryAccessTests(unittest.TestCase):
             runtime.require_officer_tool_sources({})
             runtime.require_officer_tool_sources({"members": [{"githubApp": {"botLogin": "fixture[bot]"}}]})
         git.assert_not_called()
+
+    def test_issue_reply_dispatch_requires_the_selected_gateway_capability(self):
+        cfg = {"agentDispatch": {"enabled": True, "commentReplyWake": True},
+               "stargate": {"repo": "https://example.test/stargate.git", "ref": "a" * 40}}
+        with patch.object(runtime, "APP", self.work / "app"):
+            contract = runtime.stargate_entry(cfg).parents[1] / "scripts/officer-tools-contract.json"
+            contract.parent.mkdir(parents=True)
+            contract.write_text("{}")
+            with self.assertRaisesRegex(Invalid, "incompatible officer tool interfaces"):
+                runtime.require_officer_tool_sources(cfg, installed_only=True)
+            contract.write_text(json.dumps({"commentReplyDispatch": 1}))
+            runtime.require_officer_tool_sources(cfg, installed_only=True)
 
     def test_explicit_http_previews_require_the_http_publisher_contract(self):
         cfg = {"mockupPreviews": {"enabled": True},

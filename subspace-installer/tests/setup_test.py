@@ -1668,6 +1668,15 @@ class AgentDispatchSetupTests(unittest.TestCase):
         with self.assertRaisesRegex(fleet_setup.SetupError, "needs the API on this VM"):
             answers_for([*self.argv, "--agent-dispatch", "--no-api"])
 
+    def test_reply_wake_option_survives_setup_and_can_be_disabled(self):
+        _, config, _ = self.config([*self.argv, "--agent-dispatch", "--comment-reply-wake"], self.api)
+        self.assertEqual(config["agentDispatch"], {"enabled": True, "commentReplyWake": True})
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
+        _, config, _ = self.config([*self.argv, "--agent-dispatch"], self.api)
+        self.assertIs(config["agentDispatch"]["commentReplyWake"], True)
+        _, config, _ = self.config([*self.argv, "--agent-dispatch", "--no-comment-reply-wake"], self.api)
+        self.assertEqual(config["agentDispatch"], {"enabled": True, "commentReplyWake": False})
+
     def test_local_signed_access_uses_the_same_audience_as_the_gateway(self):
         answers, _, _ = answers_for(self.argv)
         env, listener = fleet_setup.api_environment(answers, {})

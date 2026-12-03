@@ -614,7 +614,7 @@ def agent_dispatch_config(value, api, agents):
     Timings default to Stargate's own and use its ranges, so the generated block always passes its check.
     """
     value = fields(value, "agentDispatch", "enabled decisionOutcomeDms pollIntervalSeconds answerTimeoutSeconds retryLadderSeconds "
-                   "assignmentRequests assignmentReminderSeconds readyOffers")
+                   "assignmentRequests assignmentReminderSeconds readyOffers commentReplyWake")
     settings = {
         "enabled": boolean(value.get("enabled", False)),
         "decisionOutcomeDms": boolean(value.get("decisionOutcomeDms", False)),
@@ -627,6 +627,9 @@ def agent_dispatch_config(value, api, agents):
     require(isinstance(ladder, list) and len(ladder) <= 10,
             "agentDispatch.retryLadderSeconds must be an array of at most 10 waits ([] means a single round).")
     settings["assignmentRequests"] = boolean(value.get("assignmentRequests", True))
+    settings["commentReplyWake"] = boolean(value.get("commentReplyWake", False)) and settings["enabled"]
+    require(not settings["commentReplyWake"] or settings["assignmentRequests"],
+            "Reply dispatch needs agentDispatch.assignmentRequests. Enable it or turn off agentDispatch.commentReplyWake.")
     settings["readyOffers"] = boolean(value.get("readyOffers", True))
     settings["assignmentReminderSeconds"] = dispatch_seconds(value.get("assignmentReminderSeconds", 86400),
                                                              "agentDispatch.assignmentReminderSeconds", 3600, 604800)
@@ -1211,6 +1214,9 @@ def require_officer_tool_sources(cfg, installed_only=False):
         paths.extend(mockups.SCRIPTS)
     if teams.get("attachmentFileHosts"):
         capabilities["teamsAttachmentFiles"] = 1
+    dispatch = cfg.get("agentDispatch") or {}
+    if dispatch.get("enabled") and dispatch.get("commentReplyWake"):
+        capabilities["commentReplyDispatch"] = 1
     if not capabilities:
         return
     ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
@@ -1549,6 +1555,8 @@ def validate(config, credentials, check_files=True, installed=None):
             "api.fleetApiUrl is the address of Stargate's Fleet API, which is off: set stargate.api, or remove it.")
     peer_messages = boolean(cfg.get("captainPeerMessages", False))
     dispatch = agent_dispatch_config(cfg.get("agentDispatch", {}), api, agents)
+    require(not (dispatch or {}).get("commentReplyWake") or irc["auditChannel"],
+            "Reply dispatch needs a Fleet Audit channel. Enable irc.fleetAudit or turn off agentDispatch.commentReplyWake.")
     monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
     operators = cfg.get("operatorUsers", [])
     require(isinstance(operators, list), "operatorUsers must be an array.")
@@ -3766,7 +3774,7 @@ def agent_dispatch_settings(cfg):
                 accounts[name] = person["account"]
     supports_assignment_requests = stargate_has_assignment_requests(cfg)
     signed = dispatch["token"] is None
-    if signed or not dispatch["readyOffers"] or not dispatch["assignmentRequests"]:
+    if signed or dispatch["commentReplyWake"] or not dispatch["readyOffers"] or not dispatch["assignmentRequests"]:
         require(supports_assignment_requests, "This agent dispatch configuration needs a Stargate that supports "
                 "assignment requests. Set stargate.ref to a compatible merged revision.")
     api = {"socketPath": str(agent_socket(rear["id"]))} if signed else {
@@ -3785,6 +3793,7 @@ def agent_dispatch_settings(cfg):
         block["assignmentRequests"] = {
             "reminderSeconds": dispatch["assignmentReminderSeconds"],
             "shipChannels": {person["account"]: person["channel"] for person in captains if person["crew"]},
+            **({"commentReplyWake": True} if dispatch["commentReplyWake"] else {}),
         } if dispatch["assignmentRequests"] else None
     return block, {} if signed else {DISPATCH_TOKEN_ENV: dispatch["token"]}
 
