@@ -56,7 +56,11 @@ fn ships_section(ships: &[ShipLive], last_known: bool, cx: &App) -> AnyElement {
     let section = workspace::section(format!("Ships · {}{status}", ships.len()), cx)
         .id("irc-inspector-ships");
     if ships.is_empty() {
-        let none = "The fleet's Fleet API lists none of the roster's ships.";
+        let none = if last_known {
+            "The last overview listed none of the roster's ships."
+        } else {
+            "The fleet's Fleet API lists none of the roster's ships."
+        };
         return section
             .child(feedback::empty_line(
                 &tokens,

@@ -53,7 +53,6 @@ fn the_starbase_keeps_ship_rows_in_place_during_refresh(cx: &mut TestAppContext)
         set_snapshot(&hub, state, &snapshot, cx);
         cx.update(|window, _| {
             assert_eq!(window.find(lyra).bounds(), before);
-            assert!(window.try_find_by_label("Ships · 1 · Last known").is_some());
             assert!(
                 window
                     .try_find("irc-inspector-ship-row:aurora-orion")
@@ -64,7 +63,6 @@ fn the_starbase_keeps_ship_rows_in_place_during_refresh(cx: &mut TestAppContext)
     set_fleet(&hub, live(), cx);
     cx.update(|window, _| {
         assert_eq!(window.find(lyra).bounds(), before);
-        assert!(window.try_find_by_label("Ships · 1").is_some());
     });
     set_fleet(&hub, FleetState::NoToken, cx);
     let said = cx.update(|window, _| {

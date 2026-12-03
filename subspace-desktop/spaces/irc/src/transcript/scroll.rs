@@ -125,6 +125,7 @@ impl Scroller {
         let change = change(&self.ids, &ids);
         if let Some((range, _)) = &change
             && range.start < self.ids.len()
+            && !extends_membership(&self.rows, &rows, range.start)
         {
             if let Some(trimmed) = head_trim(&self.rows, &self.ids, &ids, range.start) {
                 self.selection_offset += trimmed as u64;
@@ -142,6 +143,20 @@ impl Scroller {
                 .update(cx, |state, cx| _ = state.splice(range, count, cx));
         }
     }
+}
+
+/// A live presence event can extend the last summary in place.
+fn extends_membership(old: &[Row], new: &[Row], start: usize) -> bool {
+    if start + 1 != old.len() {
+        return false;
+    }
+    matches!(
+        (old.last(), new.get(start)),
+        (
+            Some(Row::Item(Item::Membership { first: before, last: old_last })),
+            Some(Row::Item(Item::Membership { first: after, last: new_last })),
+        ) if before == after && new_last > old_last
+    )
 }
 
 /// How many rows a capped transcript dropped before appending new lines.
@@ -216,7 +231,7 @@ pub(crate) fn load_older(hub: &Entity<Hub>, buffer: &BufferKey, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Row, change, head_trim, row_of};
+    use super::{Row, change, extends_membership, head_trim, row_of};
     use crate::lines::Item;
 
     #[test]
@@ -281,6 +296,20 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn growth_of_the_last_membership_row_preserves_selection_order() {
+        let old = [
+            Row::History,
+            Row::Item(Item::Membership { first: 1, last: 2 }),
+        ];
+        let new = [
+            Row::History,
+            Row::Item(Item::Membership { first: 1, last: 3 }),
+        ];
+        assert!(extends_membership(&old, &new, 1));
+        assert!(!extends_membership(&old, &new, 0));
     }
 
     #[test]
