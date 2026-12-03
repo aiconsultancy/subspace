@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, notInArray } from "drizzle-orm";
+import { and, asc, eq, notInArray } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -12,10 +12,7 @@ import { githubProjectQueries } from "./query";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
-const query = githubProjectQueries({
-  projectRepositories: sqlite.projectRepositories,
-  projects: sqlite.projects,
-});
+const query = githubProjectQueries(sqlite);
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
@@ -26,53 +23,18 @@ export function readsSqlite(tx: SqliteTransaction): GithubReadReads {
     project: (organisationId, reference) =>
       lookupProjectSqlite(tx, canonical(organisationId), reference),
     issue: (member, policy, reference) => lookupReadableIssueSqlite(tx, member, policy, reference),
-    pullRequests: (organisationId, issue, includeInactive, scoped) => {
-      const organisation = canonical(organisationId);
-      return tx
+    pullRequests: (organisationId, issue, includeInactive, scoped) =>
+      tx
         .select({ pr: sqlite.pullRequests, link: sqlite.pullRequestLinks })
         .from(sqlite.pullRequestLinks)
-        .innerJoin(
-          sqlite.pullRequests,
-          and(
-            eq(sqlite.pullRequests.organisationId, organisation),
-            eq(sqlite.pullRequests.id, sqlite.pullRequestLinks.pullRequestId),
-          ),
-        )
-        .where(
-          and(
-            eq(sqlite.pullRequestLinks.organisationId, organisation),
-            eq(sqlite.pullRequestLinks.issueId, canonical(issue.id)),
-            scoped
-              ? exists(
-                  tx
-                    .select({ id: sqlite.projectRepositories.projectId })
-                    .from(sqlite.projectRepositories)
-                    .where(
-                      and(
-                        eq(sqlite.projectRepositories.organisationId, organisation),
-                        eq(sqlite.projectRepositories.projectId, canonical(issue.projectId)),
-                        eq(sqlite.projectRepositories.repository, sqlite.pullRequests.repository),
-                      ),
-                    ),
-                )
-              : undefined,
-            includeInactive ? undefined : eq(sqlite.pullRequestLinks.active, true),
-          ),
-        );
-    },
+        .innerJoin(sqlite.pullRequests, query.pullJoin(organisationId))
+        .where(query.pulls(organisationId, issue, includeInactive, scoped)),
     deploymentStatuses: (organisationId, projectId) => {
       const organisation = canonical(organisationId);
       return tx
         .select({ status: sqlite.githubDeploymentStatuses })
         .from(sqlite.githubDeploymentStatuses)
-        .innerJoin(
-          sqlite.projectRepositories,
-          and(
-            eq(sqlite.projectRepositories.organisationId, organisation),
-            eq(sqlite.projectRepositories.projectId, canonical(projectId)),
-            eq(sqlite.projectRepositories.repository, sqlite.githubDeploymentStatuses.repository),
-          ),
-        )
+        .innerJoin(sqlite.projectRepositories, query.deploymentJoin(organisation, projectId))
         .where(eq(sqlite.githubDeploymentStatuses.organisationId, organisation))
         .pipe(Effect.map((rows) => rows.map(({ status }) => status)));
     },

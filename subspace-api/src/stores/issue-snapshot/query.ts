@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
+import { repositoryMapping } from "../github-read-settings/query";
 
 /** The native tables whose joins, scopes and visibility the snapshot readers share. */
 type Tables = Pick<
@@ -48,12 +49,8 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
     join ${issues} on ${and(
       eq(issues.organisationId, organisationId),
       eq(issues.id, pullRequestLinks.issueId),
-      eq(issues.projectId, projectRepositories.projectId),
     )}
-    where ${and(
-      eq(projectRepositories.organisationId, organisationId),
-      eq(projectRepositories.repository, pullRequests.repository),
-    )})`;
+    where ${repositoryMapping(projectRepositories, organisationId, issues.projectId, pullRequests.repository)})`;
 
   return {
     parents: (ids: readonly string[], visible: SQL | undefined) =>

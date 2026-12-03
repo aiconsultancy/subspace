@@ -303,12 +303,7 @@ function revisionsPostgres(
     const rows = yield* db
       .select()
       .from(decisionRevisions)
-      .where(
-        and(
-          eq(decisionRevisions.organisationId, member.organisationId),
-          eq(decisionRevisions.decisionId, current.id),
-        ),
-      )
+      .where(queries(member).revisions(current.id))
       .orderBy(decisionRevisions.number);
     return { current, rows: revisionHistory(current, rows) };
   });
@@ -338,9 +333,8 @@ function visibleIssueIdsPostgres(
     .select({ id: issues.id })
     .from(issues)
     .where(
-      and(
-        eq(issues.organisationId, member.organisationId),
-        inArray(issues.id, [...ids]),
+      queries(member).visibleIssueIds(
+        ids,
         policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
       ),
     )

@@ -1,4 +1,4 @@
-import { and, eq, exists, notInArray, sql } from "drizzle-orm";
+import { and, eq, notInArray, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import {
@@ -21,7 +21,13 @@ import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { GithubEdits, GithubReadReads, GithubReadStore } from "./contract";
 import { githubProjectQueries } from "./query";
 
-const query = githubProjectQueries({ projectRepositories, projects });
+const query = githubProjectQueries({
+  projectRepositories,
+  projects,
+  pullRequestLinks,
+  pullRequests,
+  githubDeploymentStatuses,
+});
 
 function readsPostgres(db: EffectPgDatabase): GithubReadReads {
   return {
@@ -33,46 +39,13 @@ function readsPostgres(db: EffectPgDatabase): GithubReadReads {
       db
         .select({ pr: pullRequests, link: pullRequestLinks })
         .from(pullRequestLinks)
-        .innerJoin(
-          pullRequests,
-          and(
-            eq(pullRequests.organisationId, organisationId),
-            eq(pullRequests.id, pullRequestLinks.pullRequestId),
-          ),
-        )
-        .where(
-          and(
-            eq(pullRequestLinks.organisationId, organisationId),
-            eq(pullRequestLinks.issueId, issue.id),
-            scoped
-              ? exists(
-                  db
-                    .select({ id: projectRepositories.projectId })
-                    .from(projectRepositories)
-                    .where(
-                      and(
-                        eq(projectRepositories.organisationId, organisationId),
-                        eq(projectRepositories.projectId, issue.projectId),
-                        eq(projectRepositories.repository, pullRequests.repository),
-                      ),
-                    ),
-                )
-              : undefined,
-            includeInactive ? undefined : eq(pullRequestLinks.active, true),
-          ),
-        ),
+        .innerJoin(pullRequests, query.pullJoin(organisationId))
+        .where(query.pulls(organisationId, issue, includeInactive, scoped)),
     deploymentStatuses: (organisationId, projectId) =>
       db
         .select({ status: githubDeploymentStatuses })
         .from(githubDeploymentStatuses)
-        .innerJoin(
-          projectRepositories,
-          and(
-            eq(projectRepositories.organisationId, organisationId),
-            eq(projectRepositories.projectId, projectId),
-            eq(projectRepositories.repository, githubDeploymentStatuses.repository),
-          ),
-        )
+        .innerJoin(projectRepositories, query.deploymentJoin(organisationId, projectId))
         .where(eq(githubDeploymentStatuses.organisationId, organisationId))
         .pipe(Effect.map((rows) => rows.map(({ status }) => status))),
     repositories: (organisationId, projectId) =>

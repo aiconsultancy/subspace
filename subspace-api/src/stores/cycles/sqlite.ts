@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -25,19 +25,12 @@ import {
   listCycleTrackersWith,
   reconcileCyclesWith,
 } from "./policy";
-
-// SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
-const canonical = (id: string) => id.toLowerCase();
+import { cycleQueries } from "./query";
 
 /** The SQLite cycle reads for one member, on the caller's transaction so one call's reads share a snapshot. */
 export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): CycleReads {
-  const org = canonical(member.organisationId);
-  const stateScope = () =>
-    and(
-      eq(sqlite.states.organisationId, org),
-      eq(sqlite.states.id, sqlite.issues.stateId),
-      eq(sqlite.states.projectId, sqlite.issues.projectId),
-    );
+  const org = member.organisationId;
+  const query = cycleQueries(sqlite, org);
   const scoped = () => sqliteInitiativeAuthorisation(tx).scoped(member);
   return {
     project: (reference) => readProjectSqlite(tx, member, reference),
@@ -46,55 +39,32 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
       tx
         .select()
         .from(sqlite.cycles)
-        .where(and(eq(sqlite.cycles.organisationId, org), eq(sqlite.cycles.id, canonical(id))))
+        .where(query.cycle(id))
         .pipe(Effect.map(([row]) => row)),
     projectCycles: (projectId) =>
       tx
         .select()
         .from(sqlite.cycles)
-        .where(
-          and(
-            eq(sqlite.cycles.organisationId, org),
-            eq(sqlite.cycles.projectId, canonical(projectId)),
-          ),
-        )
+        .where(query.projectCycles(projectId))
         .orderBy(asc(sqlite.cycles.number)),
     cycleIssues: (cycleId) =>
       tx
         .select({ issue: sqlite.issues, state: sqlite.states })
         .from(sqlite.issues)
-        .innerJoin(sqlite.states, stateScope())
-        .where(
-          and(
-            eq(sqlite.issues.organisationId, org),
-            eq(sqlite.issues.cycleId, canonical(cycleId)),
-            isNull(sqlite.issues.archivedAt),
-          ),
-        ),
+        .innerJoin(sqlite.states, query.issueStateJoin)
+        .where(query.cycleIssues(cycleId)),
     enrolledIssues: (cycleId) =>
-      tx
-        .select()
-        .from(sqlite.issues)
-        .where(
-          and(eq(sqlite.issues.organisationId, org), eq(sqlite.issues.cycleId, canonical(cycleId))),
-        ),
+      tx.select().from(sqlite.issues).where(query.enrolledIssues(cycleId)),
     frozenIssues: (cycleId) =>
       Effect.gen(function* () {
         const policy = yield* scoped();
         return yield* tx
           .select({ issue: sqlite.issues, state: sqlite.cycleResults.stateType })
           .from(sqlite.cycleResults)
-          .innerJoin(
-            sqlite.issues,
-            and(
-              eq(sqlite.issues.organisationId, org),
-              eq(sqlite.issues.id, sqlite.cycleResults.issueId),
-            ),
-          )
+          .innerJoin(sqlite.issues, query.resultIssueJoin)
           .where(
-            and(
-              eq(sqlite.cycleResults.organisationId, org),
-              eq(sqlite.cycleResults.cycleId, canonical(cycleId)),
+            query.results(
+              cycleId,
               policy
                 ? inArray(sqlite.issues.id, readableIssueIdsSqlite(member, policy))
                 : undefined,
@@ -108,9 +78,8 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
           .select()
           .from(sqlite.cycleResults)
           .where(
-            and(
-              eq(sqlite.cycleResults.organisationId, org),
-              eq(sqlite.cycleResults.cycleId, canonical(cycleId)),
+            query.results(
+              cycleId,
               policy
                 ? inArray(sqlite.cycleResults.issueId, readableIssueIdsSqlite(member, policy))
                 : undefined,
@@ -137,33 +106,9 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
       tx
         .select({ issue: sqlite.issues, state: sqlite.states, previous: sqlite.cycles })
         .from(sqlite.issues)
-        .innerJoin(
-          sqlite.states,
-          and(
-            eq(sqlite.states.organisationId, org),
-            eq(sqlite.states.projectId, sqlite.issues.projectId),
-            eq(sqlite.states.id, sqlite.issues.stateId),
-          ),
-        )
-        .leftJoin(
-          sqlite.cycles,
-          and(
-            eq(sqlite.cycles.organisationId, org),
-            eq(sqlite.cycles.projectId, sqlite.issues.projectId),
-            eq(sqlite.cycles.id, sqlite.issues.cycleId),
-          ),
-        )
-        .where(
-          and(
-            eq(sqlite.issues.organisationId, org),
-            or(
-              inArray(sqlite.issues.id, ids.map(canonical)),
-              trackerIds.length
-                ? inArray(sqlite.issues.parentId, trackerIds.map(canonical))
-                : undefined,
-            ),
-          ),
-        ),
+        .innerJoin(sqlite.states, query.issueStateJoin)
+        .leftJoin(sqlite.cycles, query.issueCycleJoin)
+        .where(query.candidates(ids, trackerIds)),
     issueSummaries: (ids) =>
       Effect.gen(function* () {
         const policy = yield* scoped();
@@ -174,7 +119,7 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
           .where(
             and(
               eq(sqlite.issues.organisationId, org),
-              inArray(sqlite.issues.id, ids.map(canonical)),
+              inArray(sqlite.issues.id, ids),
               inArray(sqlite.issues.id, readableIssueIdsSqlite(member, policy)),
             ),
           );
@@ -182,7 +127,7 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
         return yield* issueRowsByIdSqlite(
           tx,
           member,
-          ids.filter((id) => readable.has(canonical(id))),
+          ids.filter((id) => readable.has(id.toLowerCase())),
         );
       }),
   };
@@ -197,13 +142,8 @@ export function cyclesSqlite(
   member: Member,
   append: AppendSqliteIssueActivity,
 ): CycleStore {
-  const org = canonical(member.organisationId);
-  const projectScope = (projectId: string) =>
-    and(eq(sqlite.cycles.organisationId, org), eq(sqlite.cycles.projectId, canonical(projectId)));
-  const cycleIn = (projectId: string, cycleId: string) =>
-    and(projectScope(projectId), eq(sqlite.cycles.id, canonical(cycleId)));
-  const projectIn = (projectId: string) =>
-    and(eq(sqlite.projects.organisationId, org), eq(sqlite.projects.id, canonical(projectId)));
+  const org = member.organisationId;
+  const query = cycleQueries(sqlite, org);
   return {
     ...cycleReadsSqlite(tx, member),
     lockIssues: () => Effect.void,
@@ -211,7 +151,7 @@ export function cyclesSqlite(
       tx
         .update(sqlite.projects)
         .set({ cycleSettings, version: version + 1, updatedAt: sqlite.epochMilliseconds })
-        .where(projectIn(projectId))
+        .where(query.project(projectId))
         .returning()
         .pipe(
           Effect.flatMap(([row]) => (row ? decodeSqliteProject(row) : Effect.succeed(undefined))),
@@ -221,7 +161,7 @@ export function cyclesSqlite(
         .insert(sqlite.cycles)
         .values({
           organisationId: org,
-          projectId: canonical(fields.projectId),
+          projectId: fields.projectId,
           number: fields.number,
           state: "upcoming",
           startDate: fields.startDate,
@@ -230,12 +170,16 @@ export function cyclesSqlite(
         .returning()
         .pipe(Effect.map(([row]) => row)),
     redateCycle: (projectId, cycleId, dates) =>
-      tx.update(sqlite.cycles).set(dates).where(cycleIn(projectId, cycleId)).pipe(Effect.asVoid),
+      tx
+        .update(sqlite.cycles)
+        .set(dates)
+        .where(query.cycleInProject(projectId, cycleId))
+        .pipe(Effect.asVoid),
     startCycle: (projectId, cycleId) =>
       tx
         .update(sqlite.cycles)
         .set({ state: "current" })
-        .where(cycleIn(projectId, cycleId))
+        .where(query.cycleInProject(projectId, cycleId))
         .pipe(Effect.asVoid),
     finishCycle: (projectId, cycleId, finish) =>
       tx
@@ -246,24 +190,24 @@ export function cyclesSqlite(
           finishedEarly: finish.early,
           carriedToNumber: finish.carriedToNumber,
         })
-        .where(cycleIn(projectId, cycleId))
+        .where(query.cycleInProject(projectId, cycleId))
         .pipe(Effect.asVoid),
     deleteCycle: (projectId, cycleId) =>
-      tx.delete(sqlite.cycles).where(cycleIn(projectId, cycleId)).pipe(Effect.asVoid),
+      tx.delete(sqlite.cycles).where(query.cycleInProject(projectId, cycleId)).pipe(Effect.asVoid),
     setLastCycleNumber: (projectId, number) =>
       tx
         .update(sqlite.projects)
         .set({ lastCycleNumber: number })
-        .where(projectIn(projectId))
+        .where(query.project(projectId))
         .pipe(Effect.asVoid),
     insertResult: (row) =>
       tx
         .insert(sqlite.cycleResults)
         .values({
           organisationId: org,
-          projectId: canonical(row.projectId),
-          cycleId: canonical(row.cycleId),
-          issueId: canonical(row.issueId),
+          projectId: row.projectId,
+          cycleId: row.cycleId,
+          issueId: row.issueId,
           stateType: row.stateType,
           stateName: row.stateName,
           points: row.points,
@@ -276,15 +220,13 @@ export function cyclesSqlite(
       tx
         .update(sqlite.issues)
         .set({
-          cycleId: cycleId === null ? null : canonical(cycleId),
+          cycleId,
           cycleJoinedAt,
           version: issue.version + 1,
           updatedAt: sqlite.epochMilliseconds,
           lastActivityAt: sqlite.epochMilliseconds,
         })
-        .where(
-          and(eq(sqlite.issues.organisationId, org), eq(sqlite.issues.id, canonical(issue.id))),
-        )
+        .where(query.issue(issue.id))
         .pipe(Effect.asVoid),
     recordActivity: (issueId, kind, data) =>
       append(issueActivityInput(member, issueId, kind, data)).pipe(Effect.asVoid),

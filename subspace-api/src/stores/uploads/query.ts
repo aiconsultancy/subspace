@@ -1,4 +1,4 @@
-import { and, eq, isNull, lt, or } from "drizzle-orm";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import type { UploadIdentity } from "../chat-uploads/contract";
@@ -26,3 +26,15 @@ export const uploadPurgeEligible = (table: UploadTable, expiration: Date, pendin
       and(eq(table.state, "pending"), lt(table.createdAt, pendingCutoff)),
     ),
   );
+
+/** Recheck eligibility in the atomic claim. The caller only needs to know if a row was returned. */
+export const claimUploadStatement = (
+  table: UploadTable,
+  row: UploadIdentity,
+  expiration: Date,
+  pendingCutoff: Date,
+) => sql`
+  update ${table} set ${sql.identifier(table.state.name)} = ${sql.param("deleted", table.state)}
+  where ${and(uploadRowFilter(table, row), uploadPurgeEligible(table, expiration, pendingCutoff))}
+  returning 1
+`;

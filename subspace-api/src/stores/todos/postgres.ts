@@ -8,11 +8,15 @@ import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { TodoStore } from "./contract";
+import {
+  removeTodoStatement,
+  shiftTodoPositionsStatement,
+  todoIssueScope,
+  todoPlacementValues,
+  todoRowScope,
+} from "./query";
 
 type Db = (typeof Database)["Service"];
-
-const scope = (organisationId: string, issueId: string) =>
-  and(eq(todos.organisationId, organisationId), eq(todos.issueId, issueId));
 
 /** The PostgreSQL todo statements. The caller's transaction supplies the locks and its snapshot. */
 export function postgresTodoStore(db: Db): TodoStore {
@@ -23,7 +27,11 @@ export function postgresTodoStore(db: Db): TodoStore {
     issueByReference: (organisationId, reference) =>
       lookupIssuePostgres(db, organisationId, reference),
     rows: (organisationId, issueId) =>
-      db.select().from(todos).where(scope(organisationId, issueId)).orderBy(todos.position),
+      db
+        .select()
+        .from(todos)
+        .where(todoIssueScope(todos, organisationId, issueId))
+        .orderBy(todos.position),
     profiles: (organisationId, userIds) =>
       db
         .select()
@@ -42,7 +50,7 @@ export function postgresTodoStore(db: Db): TodoStore {
       db
         .select()
         .from(todos)
-        .where(and(scope(organisationId, issueId), eq(todos.id, todoId)))
+        .where(todoRowScope(todos, organisationId, issueId, todoId))
         .pipe(Effect.map(([row]) => row)),
     insert: (organisationId, issueId, createdById, entries) =>
       db
@@ -69,34 +77,22 @@ export function postgresTodoStore(db: Db): TodoStore {
           updatedById: change.updatedById,
           updatedAt: sql`now()`,
         })
-        .where(and(scope(organisationId, issueId), eq(todos.id, todoId)))
+        .where(todoRowScope(todos, organisationId, issueId, todoId))
         .returning()
         .pipe(Effect.map(([row]) => row)),
     remove: (organisationId, issueId, todoId) =>
       db
-        .delete(todos)
-        .where(and(scope(organisationId, issueId), eq(todos.id, todoId)))
+        .execute(removeTodoStatement(todos, organisationId, issueId, todoId), "objects")
         .pipe(Effect.asVoid),
     shiftPositions: (organisationId, issueId) =>
       db
-        .update(todos)
-        .set({ position: sql`-${todos.position} - 1` })
-        .where(scope(organisationId, issueId))
+        .execute(shiftTodoPositionsStatement(todos, organisationId, issueId), "objects")
         .pipe(Effect.asVoid),
     place: (organisationId, issueId, placement) =>
       db
         .update(todos)
-        .set({
-          position: placement.position,
-          ...(placement.changedById
-            ? {
-                version: sql`${todos.version} + 1`,
-                updatedById: placement.changedById,
-                updatedAt: sql`now()`,
-              }
-            : {}),
-        })
-        .where(and(scope(organisationId, issueId), eq(todos.id, placement.todoId)))
+        .set(todoPlacementValues(todos, placement, sql`now()`))
+        .where(todoRowScope(todos, organisationId, issueId, placement.todoId))
         .pipe(Effect.asVoid),
     touchIssue: (organisationId, issueId) => touchIssuePostgres(db, organisationId, issueId),
     recordActivity: (activity) => appendPostgresIssueActivity(db, activity).pipe(Effect.asVoid),

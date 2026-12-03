@@ -1,25 +1,16 @@
-import { and, eq, inArray, sql, type SQLWrapper } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { comments, documentRevisions, issueDocuments, uploads } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
-import {
-  type IssueForMediaRemoval,
-  issueMediaPath,
-  issueMediaRoutes,
-  localMediaWith,
-  mediaRemovalWith,
-} from "../../issue-media";
+import { type IssueForMediaRemoval, localMediaWith, mediaRemovalWith } from "../../issue-media";
+import { issueMediaQueries } from "./query";
 
-function references(body: SQLWrapper) {
-  // The pinned locale folds two non-ASCII letters to ASCII: İ to i and K to k.
-  // Neither the reference prefixes nor the UUID can contain k.
-  const folded = sql`lower(replace(${body}, 'İ', 'i'))`;
-  const route = sql`case when ${uploads.kind} = 'image' then ${issueMediaRoutes.image} else ${issueMediaRoutes.file} end`;
-  return sql`(
-    instr(${folded}, ${issueMediaPath} || (${route}) || ${uploads.id}) > 0
-    or instr(${folded}, 'nett-media:' || ${uploads.id}) > 0
-  )`;
-}
+const media = issueMediaQueries(
+  { uploads, comments, issueDocuments, documentRevisions },
+  uploads.id,
+  // The pinned locale folds İ to i and K to k. Neither reference prefix nor UUID can contain k.
+  (body, target) => sql`instr(lower(replace(${body}, 'İ', 'i')), ${target}) > 0`,
+);
 
 /** Run this on the write transaction when deciding whether to remove an upload. */
 export function mediaRemovalSqlite(
@@ -31,29 +22,7 @@ export function mediaRemovalSqlite(
     db
       .select({ id: uploads.id })
       .from(uploads)
-      .where(
-        and(
-          eq(uploads.organisationId, issue.organisationId.toLowerCase()),
-          eq(uploads.issueId, issue.id.toLowerCase()),
-          inArray(
-            uploads.id,
-            ids.map((id) => id.toLowerCase()),
-          ),
-          sql`(
-            ${references(sql`${issue.description}`)}
-            or exists (select 1 from ${comments}
-              where ${comments.organisationId} = ${uploads.organisationId}
-                and ${comments.issueId} = ${uploads.issueId}
-                and ${comments.deletedAt} is null and ${references(comments.body)})
-            or exists (select 1 from ${issueDocuments}
-              join ${documentRevisions} on ${documentRevisions.documentId} = ${issueDocuments.id}
-                and ${documentRevisions.organisationId} = ${issueDocuments.organisationId}
-              where ${issueDocuments.organisationId} = ${uploads.organisationId}
-                and ${issueDocuments.issueId} = ${uploads.issueId}
-                and ${references(documentRevisions.content)})
-          )`,
-        ),
-      ),
+      .where(media.linkedUploads(issue, sql`${issue.description}`, ids)),
   );
 }
 
@@ -70,14 +39,7 @@ export function localMediaSqlite(
       db
         .select()
         .from(uploads)
-        .where(
-          and(
-            eq(uploads.organisationId, member.organisationId),
-            eq(uploads.issueId, issueId.toLowerCase()),
-            eq(uploads.state, "ready"),
-            inArray(uploads.id, ids),
-          ),
-        )
+        .where(media.readyUploads(member.organisationId, issueId, ids))
         .orderBy(uploads.id),
     body,
     strict,

@@ -56,14 +56,11 @@ export function workflowPostgres(db: EffectPgDatabase): WorkflowStore {
         .pipe(Effect.asVoid),
     vacateStatePositions: (organisationId, projectId) =>
       db
-        .update(states)
-        .set({ position: sql`-${states.position} - 1` })
-        .where(stateScope(organisationId, projectId))
+        .execute(postgresScopes.vacateStatePositions(organisationId, projectId), "objects")
         .pipe(Effect.asVoid),
     removeState: (organisationId, projectId, id) =>
       db
-        .delete(states)
-        .where(stateRow(organisationId, projectId, id))
+        .execute(postgresScopes.removeState(organisationId, projectId, id), "objects")
         .pipe(Effect.asVoid),
     updateProject: (organisationId, projectId, change) =>
       db
@@ -80,14 +77,10 @@ export function workflowPostgres(db: EffectPgDatabase): WorkflowStore {
         .pipe(Effect.asVoid),
     setIssueEstimate: (organisationId, projectId, issueId, estimate) =>
       db
-        .update(issues)
-        .set({
-          estimate,
-          version: sql`${issues.version} + 1`,
-          updatedAt: sql`now()`,
-          lastActivityAt: sql`now()`,
-        })
-        .where(issueRow(organisationId, projectId, issueId))
+        .execute(
+          postgresScopes.setIssueEstimate(organisationId, projectId, issueId, estimate, sql`now()`),
+          "objects",
+        )
         .pipe(Effect.asVoid),
     refreshTrackers: (member, ids) =>
       refreshTrackerStates(postgresTrackerRefreshStore(db, member), ids),

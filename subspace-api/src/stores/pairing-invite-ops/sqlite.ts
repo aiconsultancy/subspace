@@ -1,10 +1,11 @@
-import { and, eq, gt, isNull, ne } from "drizzle-orm";
+import { and, eq, isNull, ne } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { allocateUsernameWith } from "../usernames/policy";
 import { usernameEditsSqlite } from "../usernames/sqlite";
 import type { PairingInviteEdits } from "./contract";
+import { pendingInvite } from "./query";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
@@ -45,11 +46,9 @@ export function pairingInviteEditsSqlite(tx: SqliteTransaction): PairingInviteEd
         .set({ revokedAt: now })
         .where(
           and(
-            eq(sqlite.pairingInvites.organisationId, canonical(organisationId)),
-            eq(sqlite.pairingInvites.userId, canonical(userId)),
-            isNull(sqlite.pairingInvites.redeemedAt),
-            isNull(sqlite.pairingInvites.revokedAt),
-            gt(sqlite.pairingInvites.expiresAt, now),
+            eq(sqlite.pairingInvites.organisationId, organisationId),
+            eq(sqlite.pairingInvites.userId, userId),
+            pendingInvite(sqlite.pairingInvites, now),
           ),
         )
         .returning({ id: sqlite.pairingInvites.id }),

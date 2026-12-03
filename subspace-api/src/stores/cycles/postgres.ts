@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import type { Member } from "../../identity";
@@ -13,16 +13,14 @@ import { issueActivityInput } from "../issue-activity/activity";
 import { appendPostgresIssueActivity } from "../issue-activity/postgres";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import type { CycleStore } from "./contract";
+import { cycleQueries } from "./query";
 
 type Db = (typeof Database)["Service"];
 
 /** The PostgreSQL cycle statements. The caller's transaction supplies the locks and snapshot. */
 export function cyclesPostgres(db: Db, member: Member): CycleStore {
   const org = member.organisationId;
-  const scope = (projectId: string) =>
-    and(eq(cycles.organisationId, org), eq(cycles.projectId, projectId));
-  const cycleIn = (projectId: string, cycleId: string) =>
-    and(scope(projectId), eq(cycles.id, cycleId));
+  const query = cycleQueries({ cycles, cycleResults, issues, projects, states }, org);
   const scoped = () => postgresInitiativeAuthorisation(db).scoped(member);
   return {
     lockIssues: () => lockInitiativeWrites(db, org).pipe(Effect.asVoid),
@@ -32,48 +30,27 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
       db
         .select()
         .from(cycles)
-        .where(and(eq(cycles.organisationId, org), eq(cycles.id, id)))
+        .where(query.cycle(id))
         .pipe(Effect.map(([row]) => row)),
     projectCycles: (projectId) =>
-      db.select().from(cycles).where(scope(projectId)).orderBy(asc(cycles.number)),
+      db.select().from(cycles).where(query.projectCycles(projectId)).orderBy(asc(cycles.number)),
     cycleIssues: (cycleId) =>
       db
         .select({ issue: issues, state: states })
         .from(issues)
-        .innerJoin(
-          states,
-          and(
-            eq(states.organisationId, org),
-            eq(states.id, issues.stateId),
-            eq(states.projectId, issues.projectId),
-          ),
-        )
-        .where(
-          and(
-            eq(issues.organisationId, org),
-            eq(issues.cycleId, cycleId),
-            isNull(issues.archivedAt),
-          ),
-        ),
-    enrolledIssues: (cycleId) =>
-      db
-        .select()
-        .from(issues)
-        .where(and(eq(issues.organisationId, org), eq(issues.cycleId, cycleId))),
+        .innerJoin(states, query.issueStateJoin)
+        .where(query.cycleIssues(cycleId)),
+    enrolledIssues: (cycleId) => db.select().from(issues).where(query.enrolledIssues(cycleId)),
     frozenIssues: (cycleId) =>
       Effect.gen(function* () {
         const policy = yield* scoped();
         return yield* db
           .select({ issue: issues, state: cycleResults.stateType })
           .from(cycleResults)
-          .innerJoin(
-            issues,
-            and(eq(issues.organisationId, org), eq(issues.id, cycleResults.issueId)),
-          )
+          .innerJoin(issues, query.resultIssueJoin)
           .where(
-            and(
-              eq(cycleResults.organisationId, org),
-              eq(cycleResults.cycleId, cycleId),
+            query.results(
+              cycleId,
               policy ? inArray(issues.id, readableIssueIds(member, policy)) : undefined,
             ),
           );
@@ -85,9 +62,8 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
           .select()
           .from(cycleResults)
           .where(
-            and(
-              eq(cycleResults.organisationId, org),
-              eq(cycleResults.cycleId, cycleId),
+            query.results(
+              cycleId,
               policy ? inArray(cycleResults.issueId, readableIssueIds(member, policy)) : undefined,
             ),
           );
@@ -107,37 +83,15 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
       db
         .select({ issue: issues, state: states, previous: cycles })
         .from(issues)
-        .innerJoin(
-          states,
-          and(
-            eq(states.organisationId, org),
-            eq(states.projectId, issues.projectId),
-            eq(states.id, issues.stateId),
-          ),
-        )
-        .leftJoin(
-          cycles,
-          and(
-            eq(cycles.organisationId, org),
-            eq(cycles.projectId, issues.projectId),
-            eq(cycles.id, issues.cycleId),
-          ),
-        )
-        .where(
-          and(
-            eq(issues.organisationId, org),
-            or(
-              inArray(issues.id, [...ids]),
-              trackerIds.length ? inArray(issues.parentId, [...trackerIds]) : undefined,
-            ),
-          ),
-        ),
+        .innerJoin(states, query.issueStateJoin)
+        .leftJoin(cycles, query.issueCycleJoin)
+        .where(query.candidates(ids, trackerIds)),
     issueSummaries: (ids) => issueRowsById(db, member, [...ids]),
     saveSettings: (projectId, cycleSettings, version) =>
       db
         .update(projects)
         .set({ cycleSettings, version: version + 1, updatedAt: sql`now()` })
-        .where(and(eq(projects.organisationId, org), eq(projects.id, projectId)))
+        .where(query.project(projectId))
         .returning()
         .pipe(Effect.map(([row]) => row)),
     insertCycle: (fields) =>
@@ -154,12 +108,16 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
         .returning()
         .pipe(Effect.map(([row]) => row)),
     redateCycle: (projectId, cycleId, dates) =>
-      db.update(cycles).set(dates).where(cycleIn(projectId, cycleId)).pipe(Effect.asVoid),
+      db
+        .update(cycles)
+        .set(dates)
+        .where(query.cycleInProject(projectId, cycleId))
+        .pipe(Effect.asVoid),
     startCycle: (projectId, cycleId) =>
       db
         .update(cycles)
         .set({ state: "current" })
-        .where(cycleIn(projectId, cycleId))
+        .where(query.cycleInProject(projectId, cycleId))
         .pipe(Effect.asVoid),
     finishCycle: (projectId, cycleId, finish) =>
       db
@@ -170,15 +128,15 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
           finishedEarly: finish.early,
           carriedToNumber: finish.carriedToNumber,
         })
-        .where(cycleIn(projectId, cycleId))
+        .where(query.cycleInProject(projectId, cycleId))
         .pipe(Effect.asVoid),
     deleteCycle: (projectId, cycleId) =>
-      db.delete(cycles).where(cycleIn(projectId, cycleId)).pipe(Effect.asVoid),
+      db.delete(cycles).where(query.cycleInProject(projectId, cycleId)).pipe(Effect.asVoid),
     setLastCycleNumber: (projectId, number) =>
       db
         .update(projects)
         .set({ lastCycleNumber: number })
-        .where(and(eq(projects.organisationId, org), eq(projects.id, projectId)))
+        .where(query.project(projectId))
         .pipe(Effect.asVoid),
     insertResult: (row) =>
       db
@@ -196,7 +154,7 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
           updatedAt: sql`now()`,
           lastActivityAt: sql`now()`,
         })
-        .where(and(eq(issues.organisationId, org), eq(issues.id, issue.id)))
+        .where(query.issue(issue.id))
         .pipe(Effect.asVoid),
     recordActivity: (issueId, kind, data) =>
       appendPostgresIssueActivity(db, issueActivityInput(member, issueId, kind, data)).pipe(

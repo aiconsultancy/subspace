@@ -564,6 +564,18 @@ function cases(open: () => Promise<Backend>) {
       }),
     ));
 
+  test("a replacement matches the person and organisation whatever the case of their IDs", () =>
+    run(
+      Effect.gen(function* () {
+        const organisationId = yield* fresh();
+        const member = yield* pairedPerson(organisationId);
+        const first = yield* issue(organisationId, member.id);
+        const second = yield* issue(organisationId.toUpperCase(), member.id.toUpperCase());
+        expect(second.revokedInvites).toEqual([{ id: first.invite.id }]);
+        expect((yield* b.admin.inviteRecord(first.invite.id))?.revokedAt).toBeInstanceOf(Date);
+      }),
+    ));
+
   test("expired, redeemed and revoked invites, and invites of other people, are left as they are", () =>
     run(
       Effect.gen(function* () {

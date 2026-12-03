@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -21,6 +21,7 @@ import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { sqliteWorkReferenceStore } from "../work-references/sqlite";
 import type { IssueCommentReadStore, IssueCommentStore } from "./contract";
+import { commentQueries } from "./query";
 import {
   changeCommentWith,
   type CommentChange,
@@ -38,6 +39,7 @@ export function sqliteIssueCommentReadStore(
   member: Member,
 ): IssueCommentReadStore {
   const org = member.organisationId;
+  const query = commentQueries(sqlite, org);
   const { scoped } = sqliteInitiativeAuthorisation(tx);
   return {
     issueByReference: (reference) =>
@@ -48,42 +50,19 @@ export function sqliteIssueCommentReadStore(
       tx
         .select({ comment: sqlite.comments, author: sqlite.users })
         .from(sqlite.comments)
-        .innerJoin(
-          sqlite.users,
-          and(eq(sqlite.users.organisationId, org), eq(sqlite.users.id, sqlite.comments.authorId)),
-        )
-        .where(
-          and(
-            eq(sqlite.comments.organisationId, org),
-            issueId ? eq(sqlite.comments.issueId, issueId) : undefined,
-            commentId ? eq(sqlite.comments.id, commentId) : undefined,
-          ),
-        ),
+        .innerJoin(sqlite.users, query.authorJoin)
+        .where(query.rows(issueId, commentId)),
     rootComment: (issueId, commentId) =>
       tx
         .select()
         .from(sqlite.comments)
-        .where(
-          and(
-            eq(sqlite.comments.organisationId, org),
-            eq(sqlite.comments.issueId, issueId),
-            eq(sqlite.comments.id, commentId),
-            isNull(sqlite.comments.parentCommentId),
-            isNull(sqlite.comments.deletedAt),
-          ),
-        )
+        .where(query.root(issueId, commentId))
         .pipe(Effect.map(([row]) => row)),
     replyCount: (issueId, rootId) =>
       tx
         .select({ count: sql<number>`count(*)` })
         .from(sqlite.comments)
-        .where(
-          and(
-            eq(sqlite.comments.organisationId, org),
-            eq(sqlite.comments.issueId, issueId),
-            eq(sqlite.comments.parentCommentId, rootId),
-          ),
-        )
+        .where(query.replies(issueId, rootId))
         .pipe(Effect.map(([row]) => row?.count ?? 0)),
     mentionPeople: (ids) => mentionPeopleSqlite(tx, org, [...ids]),
     media: (issueId, body, strict) => localMediaSqlite(tx, member, issueId, body, strict),
@@ -91,19 +70,8 @@ export function sqliteIssueCommentReadStore(
       tx
         .select({ event: sqlite.issueActivity, actor: sqlite.users })
         .from(sqlite.issueActivity)
-        .leftJoin(
-          sqlite.users,
-          and(
-            eq(sqlite.users.organisationId, org),
-            eq(sqlite.users.id, sqlite.issueActivity.actorId),
-          ),
-        )
-        .where(
-          and(
-            eq(sqlite.issueActivity.organisationId, org),
-            eq(sqlite.issueActivity.issueId, issueId),
-          ),
-        ),
+        .leftJoin(sqlite.users, query.actorJoin)
+        .where(query.timeline(issueId)),
     visibleTimelineData: (projectId, entries) =>
       Effect.flatMap(scoped(member), (policy) =>
         scopeWorkReferencesWith(
@@ -121,9 +89,7 @@ export function sqliteIssueCommentReadStore(
           status: sqlite.decisions.status,
         })
         .from(sqlite.decisions)
-        .where(
-          and(eq(sqlite.decisions.organisationId, org), inArray(sqlite.decisions.id, [...ids])),
-        ),
+        .where(query.decisionRefs(ids)),
   };
 }
 
@@ -138,6 +104,7 @@ export function sqliteIssueCommentStore(
   append: AppendSqliteIssueActivity,
 ): IssueCommentStore {
   const org = member.organisationId;
+  const query = commentQueries(sqlite, org);
   return {
     ...sqliteIssueCommentReadStore(tx, member),
     ...projectAccessSqlite(tx),
@@ -153,13 +120,7 @@ export function sqliteIssueCommentStore(
       tx
         .update(sqlite.comments)
         .set(change)
-        .where(
-          and(
-            eq(sqlite.comments.organisationId, org),
-            eq(sqlite.comments.issueId, issueId),
-            eq(sqlite.comments.id, commentId),
-          ),
-        )
+        .where(query.row(issueId, commentId))
         .returning()
         .pipe(Effect.map(([row]) => row)),
     touchIssue: (issueId) => touchIssueSqlite(tx, org, issueId),

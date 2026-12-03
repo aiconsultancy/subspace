@@ -327,6 +327,17 @@ function storeTests(open: () => Promise<Backend>) {
       expiresAt: future(),
       revokedAt: past(),
     });
+    const colleague = await backend.seedPerson({
+      organisationId: orgId,
+      subject: randomUuid(),
+      displayName: "Cal Colleague",
+    });
+    const foreign = await backend.seedInvite({
+      organisationId: orgId,
+      issuerId: colleague,
+      userId: person,
+      expiresAt: future(),
+    });
 
     const demoted = await backend.run((store) =>
       signIn(store, entra(tenant, adminSubject), adminPolicy()),
@@ -338,6 +349,9 @@ function storeTests(open: () => Promise<Backend>) {
     expect(byId.get(expired)?.revoked).toBe(false);
     expect(byId.get(redeemed)?.revoked).toBe(false);
     expect(byId.get(withdrawn)?.revoked).toBe(true);
+    expect((await backend.invites(colleague)).find((row) => row.id === foreign)?.revoked).toBe(
+      false,
+    );
     expect(await backend.audits(tenant, "pairingInviteRevoked")).toEqual([
       {
         action: "pairingInviteRevoked",

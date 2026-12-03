@@ -990,6 +990,27 @@ function cases(run: Run) {
       }),
     ));
 
+  test("scoped pull reads exclude links after their repository is unmapped", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        const { org, issues, projects, pullRequests } = b.ids;
+        const issue = { id: issues.web, projectId: projects.web };
+        const linked = (scoped: boolean) =>
+          b.store.reads((reads) => reads.pullRequests(org, issue, false, scoped));
+
+        expect((yield* linked(true)).map(({ pr }) => pr.id).toSorted()).toEqual(
+          [pullRequests.closing, pullRequests.mentioning].toSorted(),
+        );
+        yield* b.store.transaction((edits) =>
+          edits.removeRepositoriesExcept(org, projects.web, ["example/api"]),
+        );
+        expect(yield* linked(true)).toEqual([]);
+        expect((yield* linked(false)).map(({ pr }) => pr.id).toSorted()).toEqual(
+          [pullRequests.closing, pullRequests.mentioning].toSorted(),
+        );
+      }),
+    ));
+
   test("lists projects mapped to a repository in key order, hiding archived projects unless asked", () =>
     run((b) =>
       Effect.gen(function* () {

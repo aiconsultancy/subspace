@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -14,9 +14,13 @@ import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import type { TodoReadStore, TodoStore } from "./contract";
 import { addTodos, editTodo, listTodos, reorderTodos, type TodoAdd, type TodoEdit } from "./policy";
-
-const scope = (organisationId: string, issueId: string) =>
-  and(eq(sqlite.todos.organisationId, organisationId), eq(sqlite.todos.issueId, issueId));
+import {
+  removeTodoStatement,
+  shiftTodoPositionsStatement,
+  todoIssueScope,
+  todoPlacementValues,
+  todoRowScope,
+} from "./query";
 
 /** The reads a todo list and every write's preconditions make, inside the caller's transaction. */
 export function sqliteTodoReadStore(tx: SqliteIssueTransaction): TodoReadStore {
@@ -30,7 +34,7 @@ export function sqliteTodoReadStore(tx: SqliteIssueTransaction): TodoReadStore {
       tx
         .select()
         .from(sqlite.todos)
-        .where(scope(organisationId, issueId))
+        .where(todoIssueScope(sqlite.todos, organisationId, issueId))
         .orderBy(sqlite.todos.position),
     profiles: (organisationId, userIds) =>
       tx
@@ -68,7 +72,7 @@ export function sqliteTodoStore(
       tx
         .select()
         .from(sqlite.todos)
-        .where(and(scope(organisationId, issueId), eq(sqlite.todos.id, todoId)))
+        .where(todoRowScope(sqlite.todos, organisationId, issueId, todoId))
         .pipe(Effect.map(([row]) => row)),
     insert: (organisationId, issueId, createdById, entries) =>
       tx
@@ -95,34 +99,22 @@ export function sqliteTodoStore(
           updatedById: change.updatedById,
           updatedAt: sqlite.epochMilliseconds,
         })
-        .where(and(scope(organisationId, issueId), eq(sqlite.todos.id, todoId)))
+        .where(todoRowScope(sqlite.todos, organisationId, issueId, todoId))
         .returning()
         .pipe(Effect.map(([row]) => row)),
     remove: (organisationId, issueId, todoId) =>
       tx
-        .delete(sqlite.todos)
-        .where(and(scope(organisationId, issueId), eq(sqlite.todos.id, todoId)))
+        .run(removeTodoStatement(sqlite.todos, organisationId, issueId, todoId))
         .pipe(Effect.asVoid),
     shiftPositions: (organisationId, issueId) =>
       tx
-        .update(sqlite.todos)
-        .set({ position: sql`-${sqlite.todos.position} - 1` })
-        .where(scope(organisationId, issueId))
+        .run(shiftTodoPositionsStatement(sqlite.todos, organisationId, issueId))
         .pipe(Effect.asVoid),
     place: (organisationId, issueId, placement) =>
       tx
         .update(sqlite.todos)
-        .set({
-          position: placement.position,
-          ...(placement.changedById
-            ? {
-                version: sql`${sqlite.todos.version} + 1`,
-                updatedById: placement.changedById,
-                updatedAt: sqlite.epochMilliseconds,
-              }
-            : {}),
-        })
-        .where(and(scope(organisationId, issueId), eq(sqlite.todos.id, placement.todoId)))
+        .set(todoPlacementValues(sqlite.todos, placement, sqlite.epochMilliseconds))
+        .where(todoRowScope(sqlite.todos, organisationId, issueId, placement.todoId))
         .pipe(Effect.asVoid),
     touchIssue: (organisationId, issueId) => touchIssueSqlite(tx, organisationId, issueId),
     recordActivity: (activity) => append(activity).pipe(Effect.asVoid),

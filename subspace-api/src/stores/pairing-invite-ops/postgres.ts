@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import {
@@ -11,6 +11,7 @@ import {
 import { allocateUsernameWith } from "../usernames/policy";
 import { usernameEditsPostgres } from "../usernames/postgres";
 import type { PairingInviteEdits } from "./contract";
+import { pendingInvite } from "./query";
 
 type Db = (typeof Database)["Service"];
 
@@ -41,9 +42,7 @@ export function pairingInviteEditsPostgres(tx: Db): PairingInviteEdits {
           and(
             eq(pairingInvites.organisationId, organisationId),
             eq(pairingInvites.userId, userId),
-            isNull(pairingInvites.redeemedAt),
-            isNull(pairingInvites.revokedAt),
-            gt(pairingInvites.expiresAt, now),
+            pendingInvite(pairingInvites, now),
           ),
         )
         .returning({ id: pairingInvites.id }),

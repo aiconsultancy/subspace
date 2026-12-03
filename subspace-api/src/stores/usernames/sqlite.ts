@@ -1,9 +1,10 @@
-import { and, eq, inArray, isNotNull, ne, not, or, type SQLWrapper, sql } from "drizzle-orm";
+import { and, eq, not, sql, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { OrganisationRef, UsernameEdits, UsernameRecord } from "./contract";
 import { commandAudit, releaseUsernameWith, setUsernameWith, validateSetUsername } from "./policy";
+import { takenNamesFrom, usernameQueries } from "./queries";
 import { canonicalName } from "./rules";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -11,26 +12,7 @@ type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]
 /** SQLite's lower() folds ASCII only, as the canonical form and PostgreSQL's COLLATE "C" do. */
 const lowerName = (column: SQLWrapper) => sql`lower(${column})`;
 
-/**
- * Whether a record other than `userId` holds the lower-case `key` as a username, nick or agent
- * name.
- */
-const nameHeldBy = (key: string, userId: string) =>
-  and(
-    ne(sqlite.users.id, userId),
-    or(
-      eq(lowerName(sqlite.users.username), key),
-      eq(lowerName(sqlite.users.agentIrcNick), key),
-      and(isNotNull(sqlite.users.agentRank), eq(lowerName(sqlite.users.displayName), key)),
-    ),
-  );
-
-const recordOf = (row: typeof sqlite.users.$inferSelect): UsernameRecord => ({
-  id: row.id,
-  version: row.version,
-  username: row.username,
-  agentRank: row.agentRank,
-});
+const queries = usernameQueries(sqlite, lowerName);
 
 /** Record the released name in the same transaction as the successful username update. */
 export function retireChangedUsernameSqlite(
@@ -71,116 +53,53 @@ export function usernameEditsSqlite(tx: SqliteTransaction): UsernameEdits {
         .pipe(Effect.map((rows) => rows[0]?.id)),
     recordOf: (organisationId, subject) =>
       tx
-        .select()
+        .select(queries.recordFields)
         .from(sqlite.users)
-        .where(
-          and(eq(sqlite.users.organisationId, organisationId), eq(sqlite.users.subject, subject)),
-        )
-        .pipe(Effect.map((rows) => (rows[0] ? recordOf(rows[0]) : undefined))),
+        .where(queries.record(organisationId, subject))
+        .pipe(Effect.map(([row]) => row)),
     nameHeldByAnother: (organisationId, key, userId) =>
       tx
         .select({ id: sqlite.users.id })
         .from(sqlite.users)
-        .where(and(eq(sqlite.users.organisationId, organisationId), nameHeldBy(key, userId)))
+        .where(queries.nameHeldByAnother(organisationId, key, userId))
         .pipe(Effect.map((rows) => rows.length > 0)),
     usernameHeldByAnother: (organisationId, key, userId) =>
       tx
         .select({ id: sqlite.users.id })
         .from(sqlite.users)
-        .where(
-          and(
-            eq(sqlite.users.organisationId, organisationId),
-            ne(sqlite.users.id, userId),
-            eq(lowerName(sqlite.users.username), key),
-          ),
-        )
+        .where(queries.usernameHeldByAnother(organisationId, key, userId))
         .pipe(Effect.map((rows) => rows.length > 0)),
     takenNames: (organisationId, keys) =>
       Effect.gen(function* () {
-        const held = yield* tx
-          .select({
-            username: sql<string | null>`${lowerName(sqlite.users.username)}`,
-            nick: sql<string | null>`${lowerName(sqlite.users.agentIrcNick)}`,
-            agentName: sql<
-              string | null
-            >`case when ${sqlite.users.agentRank} is not null then ${lowerName(sqlite.users.displayName)} end`,
-          })
+        const heldRows = yield* tx
+          .select(queries.heldFields)
           .from(sqlite.users)
-          .where(
-            and(
-              eq(sqlite.users.organisationId, organisationId),
-              or(
-                inArray(lowerName(sqlite.users.username), keys),
-                inArray(lowerName(sqlite.users.agentIrcNick), keys),
-                and(
-                  isNotNull(sqlite.users.agentRank),
-                  inArray(lowerName(sqlite.users.displayName), keys),
-                ),
-              ),
-            ),
-          );
-        const retired = yield* tx
+          .where(queries.heldNames(organisationId, keys));
+        const retiredRows = yield* tx
           .select({ name: sqlite.retiredUsernames.name })
           .from(sqlite.retiredUsernames)
-          .where(
-            and(
-              eq(sqlite.retiredUsernames.organisationId, organisationId),
-              inArray(sqlite.retiredUsernames.name, keys),
-            ),
-          );
-        const taken = new Set([
-          ...held.flatMap((row) => [row.username, row.nick, row.agentName]),
-          ...retired.map((row) => row.name),
-        ]);
-        return new Set(keys.filter((key) => taken.has(key)));
+          .where(queries.retiredNames(organisationId, keys));
+        return takenNamesFrom(heldRows, retiredRows, keys);
       }),
     retiredByAnother: (organisationId, name, userId) =>
       tx
         .select({ name: sqlite.retiredUsernames.name })
         .from(sqlite.retiredUsernames)
-        .where(
-          and(
-            eq(sqlite.retiredUsernames.organisationId, organisationId),
-            eq(sqlite.retiredUsernames.name, canonicalName(name)),
-            userId ? ne(sqlite.retiredUsernames.userId, userId) : undefined,
-          ),
-        )
+        .where(queries.retiredByAnother(organisationId, name, userId))
         .pipe(Effect.map((rows) => rows.length > 0)),
     retiredHolder: (organisationId, name, userId) =>
       tx
-        .select({
-          displayName: sqlite.users.displayName,
-          agentRank: sqlite.users.agentRank,
-          active: sqlite.users.active,
-          fleet: sql<string | null>`coalesce(${sqlite.fleets.slug}, ${sqlite.users.agentFleet})`,
-        })
+        .select(queries.holderFields)
         .from(sqlite.retiredUsernames)
-        .innerJoin(
-          sqlite.users,
-          and(
-            eq(sqlite.users.organisationId, sqlite.retiredUsernames.organisationId),
-            eq(sqlite.users.id, sqlite.retiredUsernames.userId),
-          ),
-        )
-        .leftJoin(sqlite.fleets, eq(sqlite.fleets.id, sqlite.users.agentFleetId))
-        .where(
-          and(
-            eq(sqlite.retiredUsernames.organisationId, organisationId),
-            eq(sqlite.retiredUsernames.name, canonicalName(name)),
-            userId ? ne(sqlite.retiredUsernames.userId, userId) : undefined,
-          ),
-        )
+        .innerJoin(sqlite.users, queries.holderJoin)
+        .leftJoin(sqlite.fleets, queries.holderFleetJoin)
+        .where(queries.retiredByAnother(organisationId, name, userId))
         .limit(1)
         .pipe(Effect.map((rows) => rows[0])),
     releaseRetired: (organisationId, name) =>
       tx
         .delete(sqlite.retiredUsernames)
-        .where(
-          and(
-            eq(sqlite.retiredUsernames.organisationId, organisationId),
-            eq(sqlite.retiredUsernames.name, canonicalName(name)),
-          ),
-        )
+        .where(queries.retiredName(organisationId, name))
         .returning({ userId: sqlite.retiredUsernames.userId })
         .pipe(Effect.map(([released]) => released?.userId)),
     changeUsername: (organisationId, record, name) =>

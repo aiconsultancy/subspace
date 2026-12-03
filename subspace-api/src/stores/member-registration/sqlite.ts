@@ -1,10 +1,11 @@
-import { and, eq, gt, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { accessColumnsChanged } from "../agent-catalogue/sqlite";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import { findSignedInMemberSqlite } from "../member-lookup/sqlite";
+import { issuedPendingInvites } from "../pairing-invite-ops/query";
 import { providerOrganisationClaimSqlite } from "../provider-organisations/sqlite";
 import { allocateUsernameWith } from "../usernames/policy";
 import { usernameEditsSqlite } from "../usernames/sqlite";
@@ -112,23 +113,12 @@ export function memberEditsSqlite(
         )
         .returning({ id: sqlite.users.id })
         .pipe(Effect.map((rows) => rows.length > 0)),
-    // The same predicates as PostgreSQL's `revokeIssuedInvites`: the member's organisation, the
-    // invites they issued, not for their own device, pending and not yet expired.
     revokeIssuedInvites: (member) => {
       const now = new Date();
       return tx
         .update(sqlite.pairingInvites)
         .set({ revokedAt: now })
-        .where(
-          and(
-            eq(sqlite.pairingInvites.organisationId, member.organisationId),
-            eq(sqlite.pairingInvites.createdById, member.id),
-            ne(sqlite.pairingInvites.userId, member.id),
-            isNull(sqlite.pairingInvites.redeemedAt),
-            isNull(sqlite.pairingInvites.revokedAt),
-            gt(sqlite.pairingInvites.expiresAt, now),
-          ),
-        )
+        .where(issuedPendingInvites(sqlite.pairingInvites, member, now))
         .returning({ id: sqlite.pairingInvites.id, userId: sqlite.pairingInvites.userId });
     },
     audit: (row) => Effect.asVoid(tx.insert(sqlite.auditLogs).values(row)),

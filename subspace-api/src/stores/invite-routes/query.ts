@@ -1,7 +1,8 @@
-import { and, desc, eq, gt, isNull, type SQL } from "drizzle-orm";
+import { and, desc, eq, type SQL } from "drizzle-orm";
 import { column } from "../../db/column";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
+import { pendingInvite } from "../pairing-invite-ops/query";
 
 type Tables = Pick<
   typeof postgres | typeof sqlite,
@@ -13,11 +14,7 @@ export function inviteRouteQueries<S extends Tables>(schema: S, now: SQL) {
   const devices = column(schema, "agentCredentials");
   const users = column(schema, "users");
   const organisation = (id: string) => eq(invites.organisationId, id);
-  const pending = and(
-    isNull(invites.redeemedAt),
-    isNull(invites.revokedAt),
-    gt(invites.expiresAt, now),
-  );
+  const pending = pendingInvite(invites, now);
   return {
     byId: (org: string, id: string) => and(organisation(org), eq(invites.id, id)),
     network: (org: string, coordinator: string, keyId: string) =>

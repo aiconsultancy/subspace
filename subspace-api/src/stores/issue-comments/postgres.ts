@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import type { Member } from "../../identity";
@@ -14,6 +14,7 @@ import { appendPostgresIssueActivity, touchIssuePostgres } from "../issue-activi
 import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { IssueCommentStore } from "./contract";
+import { commentQueries } from "./query";
 
 type Db = (typeof Database)["Service"];
 
@@ -23,6 +24,7 @@ type Db = (typeof Database)["Service"];
  */
 export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentStore {
   const org = member.organisationId;
+  const query = commentQueries({ comments, users, issueActivity, decisions }, org);
   const { scoped } = postgresInitiativeAuthorisation(db);
   return {
     ...projectAccessPostgres(db),
@@ -36,39 +38,19 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
       db
         .select({ comment: comments, author: users })
         .from(comments)
-        .innerJoin(users, and(eq(users.organisationId, org), eq(users.id, comments.authorId)))
-        .where(
-          and(
-            eq(comments.organisationId, org),
-            issueId ? eq(comments.issueId, issueId) : undefined,
-            commentId ? eq(comments.id, commentId) : undefined,
-          ),
-        ),
+        .innerJoin(users, query.authorJoin)
+        .where(query.rows(issueId, commentId)),
     rootComment: (issueId, commentId) =>
       db
         .select()
         .from(comments)
-        .where(
-          and(
-            eq(comments.organisationId, org),
-            eq(comments.issueId, issueId),
-            eq(comments.id, commentId),
-            isNull(comments.parentCommentId),
-            isNull(comments.deletedAt),
-          ),
-        )
+        .where(query.root(issueId, commentId))
         .pipe(Effect.map(([row]) => row)),
     replyCount: (issueId, rootId) =>
       db
         .select({ count: sql<number>`count(*)::int` })
         .from(comments)
-        .where(
-          and(
-            eq(comments.organisationId, org),
-            eq(comments.issueId, issueId),
-            eq(comments.parentCommentId, rootId),
-          ),
-        )
+        .where(query.replies(issueId, rootId))
         .pipe(Effect.map((rows) => rows[0]?.count ?? 0)),
     mentionPeople: (ids) => mentionPeople(db, member, [...ids]),
     media: (issueId, body, strict) => localMedia(db, member, issueId, body, strict),
@@ -76,8 +58,8 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
       db
         .select({ event: issueActivity, actor: users })
         .from(issueActivity)
-        .leftJoin(users, and(eq(users.organisationId, org), eq(users.id, issueActivity.actorId)))
-        .where(and(eq(issueActivity.organisationId, org), eq(issueActivity.issueId, issueId))),
+        .leftJoin(users, query.actorJoin)
+        .where(query.timeline(issueId)),
     visibleTimelineData: (projectId, entries) =>
       Effect.flatMap(scoped(member), (policy) =>
         scopeWorkReferences(
@@ -94,7 +76,7 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
       db
         .select({ id: decisions.id, title: decisions.title, status: decisions.status })
         .from(decisions)
-        .where(and(eq(decisions.organisationId, org), inArray(decisions.id, [...ids]))),
+        .where(query.decisionRefs(ids)),
     insertComment: (values) =>
       db
         .insert(comments)
@@ -105,13 +87,7 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
       db
         .update(comments)
         .set(change)
-        .where(
-          and(
-            eq(comments.organisationId, org),
-            eq(comments.issueId, issueId),
-            eq(comments.id, commentId),
-          ),
-        )
+        .where(query.row(issueId, commentId))
         .returning()
         .pipe(Effect.map(([row]) => row)),
     touchIssue: (issueId) => touchIssuePostgres(db, org, issueId),

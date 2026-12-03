@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import { workflowStateNameChanges, workflowStateNameValues } from "../../db/sqlite-issue-text";
@@ -101,16 +101,9 @@ export function workflowSqlite(
         .where(stateRow(organisationId, projectId, id))
         .pipe(Effect.asVoid),
     vacateStatePositions: (organisationId, projectId) =>
-      tx
-        .update(sqlite.states)
-        .set({ position: sql`-${sqlite.states.position} - 1` })
-        .where(stateScope(organisationId, projectId))
-        .pipe(Effect.asVoid),
+      tx.run(sqliteScopes.vacateStatePositions(organisationId, projectId)).pipe(Effect.asVoid),
     removeState: (organisationId, projectId, id) =>
-      tx
-        .delete(sqlite.states)
-        .where(stateRow(organisationId, projectId, id))
-        .pipe(Effect.asVoid),
+      tx.run(sqliteScopes.removeState(organisationId, projectId, id)).pipe(Effect.asVoid),
     updateProject: (organisationId, projectId, change) =>
       tx
         .update(sqlite.projects)
@@ -136,14 +129,15 @@ export function workflowSqlite(
         .pipe(Effect.asVoid),
     setIssueEstimate: (organisationId, projectId, issueId, estimate) =>
       tx
-        .update(sqlite.issues)
-        .set({
-          estimate,
-          version: sql`${sqlite.issues.version} + 1`,
-          updatedAt: sqlite.epochMilliseconds,
-          lastActivityAt: sqlite.epochMilliseconds,
-        })
-        .where(issueRow(organisationId, projectId, issueId))
+        .run(
+          sqliteScopes.setIssueEstimate(
+            organisationId,
+            projectId,
+            issueId,
+            estimate,
+            sqlite.epochMilliseconds,
+          ),
+        )
         .pipe(Effect.asVoid),
     refreshTrackers: (member, ids) =>
       refreshTrackerStates(sqliteTrackerRefreshStore(tx, member, append), ids),

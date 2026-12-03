@@ -1,62 +1,36 @@
-import { and, eq, inArray, sql, type SQLWrapper } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { marked } from "marked";
 import { type Database } from "./db";
 import { type Member } from "./identity";
 import { problem } from "./problems";
 import { comments, documentRevisions, issueDocuments, uploads } from "./schema";
+import { issueMediaPath, issueMediaQueries, issueMediaRoutes } from "./stores/issue-media/query";
 import { isUuid } from "./validation";
 
 type Db = (typeof Database)["Service"];
 type Row = typeof uploads.$inferSelect;
-export const issueMediaPath = "/api/v1/issues/";
-export const issueMediaRoutes = { image: "media/", file: "attachments/" };
 
-type IssueText = { id: string; organisationId: string; description: string | null };
-export type IssueForMediaRemoval = IssueText & { archivedAt: Date | null };
+export type IssueForMediaRemoval = {
+  id: string;
+  organisationId: string;
+  description: string | null;
+  archivedAt: Date | null;
+};
 
-function references(body: SQLWrapper) {
-  // Find both API and Markdown-editor references, including in link labels
-  // or quoted text. A false positive is safer than deleting linked bytes.
-  const route = sql`case when ${uploads.kind} = 'image' then ${issueMediaRoutes.image} else ${issueMediaRoutes.file} end`;
-  return sql`(
-    position(${issueMediaPath} || (${route}) || ${uploads.id}::text in lower(${body})) > 0
-    or position('nett-media:' || ${uploads.id}::text in lower(${body})) > 0
-  )`;
-}
-
-/** One bounded lookup for an attachment page or the file locked for deletion. */
-function linkedMedia(db: Db, issue: IssueText, ids: readonly string[]) {
-  return Effect.gen(function* () {
-    const rows = yield* db
-      .select({ id: uploads.id })
-      .from(uploads)
-      .where(
-        and(
-          eq(uploads.organisationId, issue.organisationId),
-          eq(uploads.issueId, issue.id),
-          inArray(uploads.id, ids),
-          sql`(
-          ${references(sql`${issue.description}::text`)}
-          or exists (select 1 from ${comments}
-            where ${comments.organisationId} = ${uploads.organisationId}
-              and ${comments.issueId} = ${uploads.issueId}
-              and ${comments.deletedAt} is null and ${references(comments.body)})
-          or exists (select 1 from ${issueDocuments}
-            join ${documentRevisions} on ${documentRevisions.documentId} = ${issueDocuments.id}
-              and ${documentRevisions.organisationId} = ${issueDocuments.organisationId}
-            where ${issueDocuments.organisationId} = ${uploads.organisationId}
-              and ${issueDocuments.issueId} = ${uploads.issueId}
-              and ${references(documentRevisions.content)})
-        )`,
-        ),
-      );
-    return rows;
-  });
-}
+const media = issueMediaQueries(
+  { uploads, comments, issueDocuments, documentRevisions },
+  sql`${uploads.id}::text`,
+  (body, target) => sql`position(${target} in lower(${body})) > 0`,
+);
 
 export function mediaRemoval(db: Db, issue: IssueForMediaRemoval, ids: readonly string[]) {
-  return mediaRemovalWith(issue, ids, (ids) => linkedMedia(db, issue, ids));
+  return mediaRemovalWith(issue, ids, (ids) =>
+    db
+      .select({ id: uploads.id })
+      .from(uploads)
+      .where(media.linkedUploads(issue, sql`${issue.description}::text`, ids)),
+  );
 }
 
 export function mediaRemovalWith<E>(
@@ -102,14 +76,7 @@ export function localMedia(
       const select = db
         .select()
         .from(uploads)
-        .where(
-          and(
-            eq(uploads.organisationId, member.organisationId),
-            eq(uploads.issueId, issueId),
-            eq(uploads.state, "ready"),
-            inArray(uploads.id, ids),
-          ),
-        )
+        .where(media.readyUploads(member.organisationId, issueId, ids))
         .orderBy(uploads.id);
       return lock ? select.for("share") : select;
     },

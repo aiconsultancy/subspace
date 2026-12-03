@@ -1,9 +1,10 @@
-import { and, asc, eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import type { Member } from "../../identity";
 import type { InitiativeQuery } from "../../initiative-contract";
 import { loadInitiativePolicy } from "../../initiative-policy";
+import * as schema from "../../schema";
 import {
   fleets,
   initiativeMemberships,
@@ -14,6 +15,8 @@ import {
 } from "../../schema";
 import { loadFleetReadsPostgres } from "../fleet-reads/postgres";
 import { fleetReadDtos } from "../fleet-reads/reads";
+import { projectLeadJoin } from "../project-lookup/query";
+import { initiativeReadQueries } from "./query";
 import {
   distinctFleets,
   type InitiativeReads,
@@ -27,32 +30,22 @@ import {
 type PgReader = Pick<EffectPgDatabase, "select">;
 
 const repeatableRead = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
+const reads = initiativeReadQueries(schema);
 
 /** Every initiative of the organisation with its owner, fleet and contacts, in name order. */
 export function loadInitiativeRowsPostgres(db: PgReader, organisationId: string) {
   return Effect.gen(function* () {
     const rows = yield* db
-      .select({
-        initiative: initiatives,
-        ownerName: users.displayName,
-        ownerAvailable: users.active,
-        fleet: fleets,
-      })
+      .select(reads.fields)
       .from(initiatives)
-      .innerJoin(
-        users,
-        and(eq(users.id, initiatives.ownerId), eq(users.organisationId, organisationId)),
-      )
-      .leftJoin(
-        fleets,
-        and(eq(fleets.id, initiatives.fleetId), eq(fleets.organisationId, organisationId)),
-      )
-      .where(eq(initiatives.organisationId, organisationId))
+      .innerJoin(users, reads.ownerJoin(organisationId))
+      .leftJoin(fleets, reads.fleetJoin(organisationId))
+      .where(reads.rows(organisationId))
       .orderBy(asc(initiatives.name), asc(initiatives.id));
     const contacts = yield* db
       .select()
       .from(initiativeStakeholders)
-      .where(eq(initiativeStakeholders.organisationId, organisationId))
+      .where(reads.contacts(organisationId))
       .orderBy(asc(initiativeStakeholders.name), asc(initiativeStakeholders.id));
     const fleetDtos = fleetReadDtos(
       yield* loadFleetReadsPostgres(db, organisationId, distinctFleets(rows)),
@@ -67,22 +60,14 @@ function initiativeReadsPostgres(db: EffectPgDatabase): InitiativeReads {
       db
         .select({ id: initiativeMemberships.initiativeId })
         .from(initiativeMemberships)
-        .where(
-          and(
-            eq(initiativeMemberships.organisationId, organisationId),
-            eq(initiativeMemberships.userId, userId),
-          ),
-        )
+        .where(reads.membership(organisationId, userId))
         .pipe(Effect.map((rows) => rows.map(({ id }) => id))),
     rows: (organisationId) => loadInitiativeRowsPostgres(db, organisationId),
     projects: (organisationId) =>
       db
         .select({ project: projects, lead: users })
         .from(projects)
-        .innerJoin(
-          users,
-          and(eq(projects.leadId, users.id), eq(projects.organisationId, users.organisationId)),
-        )
+        .innerJoin(users, projectLeadJoin(projects, users))
         .where(eq(projects.organisationId, organisationId)),
     policy: (member, rows) => loadInitiativePolicy(db, member, rows),
   };

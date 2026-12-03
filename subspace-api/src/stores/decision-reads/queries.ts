@@ -6,12 +6,12 @@ import type { DecisionFilterPlan } from "./contract";
 
 type Tables = Pick<
   typeof postgres | typeof sqlite,
-  "decisions" | "projects" | "users" | "issues" | "decisionIssues"
+  "decisions" | "decisionRevisions" | "projects" | "users" | "issues" | "decisionIssues"
 >;
 
 /** Projections retain the supplied tables' native date and JSON codecs. */
 export function decisionQueries<T extends Tables>(tables: T, organisationId: string) {
-  const { decisions, projects, users, issues, decisionIssues } = tables;
+  const { decisions, decisionRevisions, projects, users, issues, decisionIssues } = tables;
   const summary: Pick<T["decisions"], "id" | "identifier" | "title" | "status"> = {
     id: tables.decisions.id,
     identifier: tables.decisions.identifier,
@@ -32,6 +32,11 @@ export function decisionQueries<T extends Tables>(tables: T, organisationId: str
   return {
     summary,
     links,
+    revisions: (decisionId: string) =>
+      and(
+        eq(decisionRevisions.organisationId, organisationId),
+        eq(decisionRevisions.decisionId, decisionId),
+      ),
     scope: eq(decisions.organisationId, organisationId),
     projectJoin: and(
       eq(projects.organisationId, organisationId),
@@ -81,5 +86,7 @@ export function decisionQueries<T extends Tables>(tables: T, organisationId: str
         inArray(decisionIssues.decisionId, [...ids]),
         visible,
       ),
+    visibleIssueIds: (ids: readonly string[], visibleProjects: SQL | undefined) =>
+      and(eq(issues.organisationId, organisationId), inArray(issues.id, [...ids]), visibleProjects),
   };
 }

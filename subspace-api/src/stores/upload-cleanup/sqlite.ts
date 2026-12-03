@@ -2,7 +2,7 @@ import { and, asc, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { epochMilliseconds, uploads } from "../../db/sqlite-schema";
-import { uploadPurgeEligible, uploadRowFilter } from "../uploads/query";
+import { claimUploadStatement, uploadPurgeEligible, uploadRowFilter } from "../uploads/query";
 import { purgeUploadsWith } from "./cleanup";
 
 export function purgeUploadsSqlite(db: SqliteDatabase) {
@@ -16,15 +16,7 @@ export function purgeUploadsSqlite(db: SqliteDatabase) {
         .limit(100),
     claim: (row, expiration, pendingCutoff) =>
       db
-        .update(uploads)
-        .set({ state: "deleted" })
-        .where(
-          and(
-            uploadRowFilter(uploads, row),
-            uploadPurgeEligible(uploads, expiration, pendingCutoff),
-          ),
-        )
-        .returning({ id: uploads.id })
+        .all(claimUploadStatement(uploads, row, expiration, pendingCutoff))
         .pipe(Effect.map((claimed) => claimed.length > 0)),
     markPurged: (row) =>
       db

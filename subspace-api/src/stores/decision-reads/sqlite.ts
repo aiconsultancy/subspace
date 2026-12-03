@@ -320,12 +320,7 @@ function revisionsSqlite(
     const rows = yield* db
       .select()
       .from(decisionRevisions)
-      .where(
-        and(
-          eq(decisionRevisions.organisationId, member.organisationId),
-          eq(decisionRevisions.decisionId, current.id),
-        ),
-      )
+      .where(decisionQueries(schema, member.organisationId).revisions(current.id))
       .orderBy(decisionRevisions.number);
     return { current, rows: revisionHistory(current, rows) };
   });
@@ -359,12 +354,8 @@ function visibleIssueIdsSqlite(
     .select({ id: issues.id })
     .from(issues)
     .where(
-      and(
-        eq(issues.organisationId, member.organisationId),
-        inArray(
-          issues.id,
-          ids.map((id) => id.toLowerCase()),
-        ),
+      decisionQueries(schema, member.organisationId).visibleIssueIds(
+        ids,
         policy ? inArray(issues.projectId, readableProjectIdsSqlite(member, policy)) : undefined,
       ),
     )

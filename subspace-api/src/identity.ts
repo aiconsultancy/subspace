@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, ne, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { Context, Effect, Schema } from "effect";
 import { type PrincipalIdentity } from "./auth";
 import { type Config } from "./config";
@@ -10,6 +10,7 @@ import { localMemberSqlite } from "./stores/dev-bootstrap/sqlite";
 import { keyOnlySubjectPrefix, pairedSubjectPrefix } from "./stores/member-lookup/lookup";
 import { findSignedInMemberPostgres } from "./stores/member-lookup/postgres";
 import { findSignedInMemberSqlite } from "./stores/member-lookup/sqlite";
+import { issuedPendingInvites } from "./stores/pairing-invite-ops/query";
 import { type NameSource } from "./usernames";
 
 export {
@@ -189,16 +190,7 @@ export const revokeIssuedInvites = (tx: Db, member: Pick<Member, "id" | "organis
   tx
     .update(pairingInvites)
     .set({ revokedAt: new Date() })
-    .where(
-      and(
-        eq(pairingInvites.organisationId, member.organisationId),
-        eq(pairingInvites.createdById, member.id),
-        ne(pairingInvites.userId, member.id),
-        isNull(pairingInvites.redeemedAt),
-        isNull(pairingInvites.revokedAt),
-        gt(pairingInvites.expiresAt, sql`clock_timestamp()`),
-      ),
-    )
+    .where(issuedPendingInvites(pairingInvites, member, sql`clock_timestamp()`))
     .returning({ id: pairingInvites.id, userId: pairingInvites.userId });
 
 /** The audit fields of an invite revoked by `revokeIssuedInvites`. */
