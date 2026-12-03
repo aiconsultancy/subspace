@@ -145,6 +145,9 @@ impl Projects {
 
     fn apply_live_directory(&mut self, result: Result<Vec<PlanningProject>, Error>) {
         self.retained_directory.clear();
+        if let Ok(rows) = &result {
+            self.pending_directory_cache.reconcile_directory(rows);
+        }
         if let (Ok(rows), Some(Ok(record))) = (&result, &mut self.record) {
             let directory = rows.iter().find(|row| row.id == record.project.id);
             if prefer_newer_project(&mut record.project, directory) {

@@ -23,6 +23,16 @@ enum Write {
 }
 
 impl ProjectCacheUpdate {
+    /// Publish the same project versions the desktop adopted.
+    pub fn reconcile_directory(&mut self, reconciled: &[PlanningProject]) {
+        if let Some((_, Write::Directory(rows))) = &mut self.0
+            && rows.as_slice() != reconciled
+        {
+            rows.clear();
+            rows.extend_from_slice(reconciled);
+        }
+    }
+
     /// Keep the milestone update when a newer directory row supplies project metadata.
     pub fn skip_project(&mut self) {
         if let Some((_, Write::Overview { project, .. })) = &mut self.0 {

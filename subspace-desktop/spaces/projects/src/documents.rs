@@ -42,12 +42,15 @@ impl Documents {
     }
 
     fn failed_page(&mut self, candidates: bool, error: Error) {
-        if !transient_read(error) {
-            if candidates {
-                self.candidates = None;
-            } else {
+        match error {
+            error if transient_read(error) => {}
+            _ if candidates => self.candidates = None,
+            Error::Forbidden | Error::NotFound => {
+                self.close_page();
                 self.list = None;
+                self.recent = Recent::default();
             }
+            _ => self.list = None,
         }
         self.error = Some(error.to_string());
     }
@@ -59,6 +62,30 @@ impl Documents {
         self.error = None;
         self.task = None;
         self.uncertain = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_documents_refusal_closes_the_reader() {
+        let mut docs = Documents {
+            reader: Some(DocumentContent {
+                issue_id: None,
+                title: "Fixture notes".into(),
+                content: "Project content".into(),
+                revision: 1,
+            }),
+            ..Documents::default()
+        };
+        docs.failed_page(false, Error::Network);
+        assert!(docs.reader.is_some());
+        docs.failed_page(true, Error::Forbidden);
+        assert!(docs.reader.is_some());
+        docs.failed_page(false, Error::Forbidden);
+        assert!(docs.reader.is_none());
     }
 }
 
