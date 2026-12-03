@@ -36,6 +36,7 @@ impl Projects {
         self.directory_task = None;
         self.record_task = None;
         self.write_task = None;
+        self.cache_task = None;
         self.pending_directory_cache = Default::default();
         self.pending_record_cache = Default::default();
         self.projects = None;

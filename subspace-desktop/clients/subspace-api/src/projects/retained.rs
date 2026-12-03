@@ -1,5 +1,5 @@
 //! Pull-through storage for planning projects and milestones.
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Mutex};
 
 use serde::de::DeserializeOwned;
 
@@ -23,6 +23,10 @@ enum Write {
 }
 
 impl ProjectCacheUpdate {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
     /// Publish the same project versions the desktop adopted.
     pub fn reconcile_directory(&mut self, reconciled: &[PlanningProject]) {
         if let Some((_, Write::Directory(rows))) = &mut self.0
@@ -171,16 +175,29 @@ impl Client {
     }
 }
 
-fn store_projects(cache: &Cache, rows: &[PlanningProject]) {
+fn store_projects<'a>(cache: &Cache, rows: impl IntoIterator<Item = &'a PlanningProject>) {
+    // Both Settings and the Projects workspace publish metadata here. Keep
+    // the version check and its write together across their background tasks.
+    static PROJECT_ROWS: Mutex<()> = Mutex::new(());
+    let Ok(_writer) = PROJECT_ROWS.lock() else {
+        return;
+    };
     cache.publish(
-        rows.iter()
+        rows.into_iter()
+            .filter(|row| {
+                let cached = cache.read::<PlanningProject>(&row.id);
+                cached
+                    .as_ref()
+                    .and_then(Restored::current)
+                    .is_none_or(|old| old.version <= row.version)
+            })
             .map(|project| (search_cache::planning_project(project), Some(project))),
     );
 }
 
 fn store_project(cache: &Cache, id: &str, result: Result<&PlanningProject, &Error>) {
     match result {
-        Ok(project) => cache.publish([(search_cache::planning_project(project), Some(project))]),
+        Ok(project) => store_projects(cache, [project]),
         Err(error) => cache.remove_missing(id, error),
     }
 }

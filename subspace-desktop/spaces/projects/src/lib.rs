@@ -85,6 +85,7 @@ pub struct Projects {
     directory_task: Option<Task<()>>,
     record_task: Option<Task<()>>,
     write_task: Option<Task<()>>,
+    cache_task: Option<Task<()>>,
     pending_directory_cache: ProjectCacheUpdate,
     pending_record_cache: ProjectCacheUpdate,
     _account_task: Task<()>,
@@ -177,6 +178,7 @@ impl Dashboard for Projects {
             directory_task: None,
             record_task: None,
             write_task: None,
+            cache_task: None,
             pending_directory_cache: ProjectCacheUpdate::default(),
             pending_record_cache: ProjectCacheUpdate::default(),
             _account_task: cx.spawn(async |this, cx| {

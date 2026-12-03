@@ -65,30 +65,6 @@ impl Documents {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_project_documents_refusal_closes_the_reader() {
-        let mut docs = Documents {
-            reader: Some(DocumentContent {
-                issue_id: None,
-                title: "Fixture notes".into(),
-                content: "Project content".into(),
-                revision: 1,
-            }),
-            ..Documents::default()
-        };
-        docs.failed_page(false, Error::Network);
-        assert!(docs.reader.is_some());
-        docs.failed_page(true, Error::Forbidden);
-        assert!(docs.reader.is_some());
-        docs.failed_page(false, Error::Forbidden);
-        assert!(docs.reader.is_none());
-    }
-}
-
 // qual:allow(coupling, oi) reason: "The project owns the scope and task lifetime for its documents panel."
 impl Projects {
     pub(crate) fn show_documents(&mut self, cx: &mut Context<Self>) {
@@ -320,5 +296,29 @@ impl Projects {
             });
         }));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_documents_refusal_closes_the_reader() {
+        let mut docs = Documents {
+            reader: Some(DocumentContent {
+                issue_id: None,
+                title: "Fixture notes".into(),
+                content: "Project content".into(),
+                revision: 1,
+            }),
+            ..Documents::default()
+        };
+        docs.failed_page(false, Error::Network);
+        assert!(docs.reader.is_some());
+        docs.failed_page(true, Error::Forbidden);
+        assert!(docs.reader.is_some());
+        docs.failed_page(false, Error::Forbidden);
+        assert!(docs.reader.is_none());
     }
 }
