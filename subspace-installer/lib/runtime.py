@@ -25,6 +25,7 @@ import time
 from urllib.parse import urlsplit
 
 from agent_files import collect_cloud, private_directory, private_file, provision_cloud, write_private
+import crew_mapping
 import fleet_records
 import irc_accounts
 from github_policy import github_repository, officer_github_repositories
@@ -2319,6 +2320,9 @@ def harness_permissions(cfg, person, starter_grants=(), *, flint=False):
                         for tool in ("refresh_origin", "read_origin_file"))
     if enrolled(cfg):
         commands.append(SUBSPACE_REQUEST_GRANT)
+    if crew_mapping.enabled(cfg, person):
+        commands.extend({"action": "shell", "resource": command, "effect": "allow"}
+                        for command in (crew_mapping.COMMAND, f"{crew_mapping.COMMAND} *"))
     if operations := github_officer_operations(cfg, person):
         commands.append({"action": "shell", "resource": "subspace-github-officer --help", "effect": "allow"})
         commands.extend({"action": "shell", "resource": f"subspace-github-officer {operation} *", "effect": "allow"}
@@ -3899,6 +3903,52 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
     return [service_unit, socket_unit]
 
 
+def crew_mapping_units(cfg):
+    rear = cfg["members"][0]
+    command = APP / "bin" / crew_mapping.COMMAND
+    if not crew_mapping.enabled(cfg, rear):
+        command.unlink(missing_ok=True)
+        return []
+    user = f"ss-{rear['id']}"
+    script = APP / "lib/crew_mapping.py"
+    token_file = STATE / "gateway/data/api-token"
+    port = cfg["stargate"]["api"]["port"]
+    ships = "".join(f" {person['id']}" for person in cfg["members"][1:] if person["harness"]["type"] == "opencode")
+    path = crew_mapping.SOCKET_PATH
+    write(command, f'#!/bin/sh\nexec /usr/bin/python3 {script} query {path} "$@"\n', 0o750, user)
+    socket_unit = f"{PREFIX}crew-mapping.socket"
+    service_unit = f"{PREFIX}crew-mapping@.service"
+    write(SYSTEMD / socket_unit, f"""[Unit]
+Description=Rear admiral crew mapping socket
+[Socket]
+ListenStream={path}
+SocketUser={user}
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
+""", 0o644)
+    write(SYSTEMD / service_unit, f"""[Unit]
+Description=Read fleet crew project mappings
+[Service]
+ExecStart=/usr/bin/python3 {script} serve {port} {token_file}{ships}
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=50
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+""", 0o644)
+    return [service_unit, socket_unit]
+
+
 def render(cfg, extra, prune=False):
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
@@ -3984,6 +4034,7 @@ def render(cfg, extra, prune=False):
                 ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "cloud", str(prune).lower()],
                 input=json_text(files), text=True, check=True,
             )
+    units.extend(crew_mapping_units(cfg))
     if enrolled(cfg):
         # The socket directories are owned by groups created with the officer accounts above.
         sockets = agent_socket_directories(cfg)

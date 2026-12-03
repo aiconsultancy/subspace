@@ -3278,6 +3278,11 @@ the pin is reported and ignored. Remove the file when the pin moves.
 
 ## Verification
 
+On a fleet with the Stargate Fleet API enabled, an OpenCode rear admiral can
+run `subspace-crew-mapping` for all configured OpenCode captains or
+`subspace-crew-mapping <ship-id>` for one ship. A null project is the crew's
+default. The command shows live checkout readiness through a private socket.
+
 From the repository root, run
 `shellcheck subspace-installer/*.sh subspace-installer/tests/*.sh` and
 `subspace-installer/tests/smoke.sh`. The Ubuntu container installs pinned
@@ -3295,6 +3300,7 @@ run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/headscale_test.py`,
 `python3 -B subspace-installer/tests/private_network_test.py`,
 `python3 -B subspace-installer/tests/sessions_test.py`,
+`python3 -B subspace-installer/tests/crew_mapping_test.py`,
 `python3 -B subspace-installer/tests/setup_test.py`,
 `python3 -B subspace-installer/tests/memory_test.py`,
 `python3 -B subspace-installer/tests/medical_test.py` and

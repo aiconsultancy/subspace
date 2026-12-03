@@ -80,6 +80,36 @@ def officer_secrets(*extra):
     }}
 
 
+class CrewMappingPolicyTests(unittest.TestCase):
+    def test_only_the_rear_admiral_gets_the_tool_when_the_fleet_api_is_enabled(self):
+        config = example_config()
+        config["stargate"] = {"api": {}}
+        cfg = validate(config, officer_secrets(), check_files=False)
+        rear, captain = cfg["members"]
+        for person, available in ((rear, True), (captain, False)):
+            with self.subTest(role=person["role"]):
+                grants = runtime.harness_permissions(cfg, person)
+                self.assertEqual(any(rule["resource"] == "subspace-crew-mapping" for rule in grants), available)
+                instructions = roles.role_documents(cfg, person, None, Path("/home"))["instructions"]
+                self.assertEqual("subspace-crew-mapping" in instructions, available)
+        cfg["stargate"]["api"] = None
+        self.assertFalse(any(rule["resource"] == "subspace-crew-mapping"
+                             for rule in runtime.harness_permissions(cfg, rear)))
+
+    def test_broker_keeps_the_fleet_api_token_in_the_gateway_directory(self):
+        config = example_config()
+        config["stargate"] = {"api": {"port": 8484}}
+        cfg = validate(config, officer_secrets(), check_files=False)
+        with patch.object(runtime, "write") as write:
+            units = runtime.crew_mapping_units(cfg)
+        launcher, sock, service = write.call_args_list
+        self.assertEqual(launcher.args[2:], (0o750, f"ss-{cfg['members'][0]['id']}"))
+        self.assertNotIn("api-token", launcher.args[1])
+        self.assertEqual(len(units), 2)
+        self.assertIn("SocketMode=0600", sock.args[1])
+        self.assertIn("serve 8484 /var/lib/subspace-fleet/gateway/data/api-token", service.args[1])
+
+
 class OfficerCodeTests(unittest.TestCase):
     options = {
         "address": "10.20.0.6", "domain": "code.fleet.example.com",
