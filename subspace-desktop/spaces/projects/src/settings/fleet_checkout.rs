@@ -147,51 +147,69 @@ impl ProjectsSettings {
         self.task = Some(cx.spawn_in(window, async move |owner, cx| {
             let result = task.await;
             _ = owner.update_in(cx, |this, window, cx| {
-                if signed_in_generation() != account {
-                    return;
+                if signed_in_generation() == account {
+                    this.finish_checkout_save(previous, draft, result, window, cx);
                 }
-                this.task = None;
-                if let Some(form) = &this.form {
-                    form.set_busy(
-                        !this.can_edit() || this.current().is_some_and(|row| row.archived),
-                        cx,
-                    );
-                }
-                match result {
-                    Ok(version) => {
-                        if let Some(state) = &mut this.fleet_checkout.result {
-                            state.version = version;
-                            for (row, enabled) in state.items.iter_mut().zip(draft) {
-                                row.fleet_checkout_enabled = enabled;
-                            }
-                        }
-                        if let Some(form) = &mut this.form {
-                            form.accept_checkout_version(previous, version, cx);
-                        }
-                        if let Some(row) = this.listing.as_mut().and_then(|listing| {
-                            listing
-                                .projects
-                                .iter_mut()
-                                .find(|row| Some(&row.id) == this.selected.as_ref())
-                        }) && row.version == Some(previous)
-                        {
-                            row.version = Some(version);
-                        }
-                    }
-                    Err(error) => {
-                        if matches!(
-                            error,
-                            PlanningWriteError::Conflict | PlanningWriteError::Unconfirmed
-                        ) {
-                            this.load_checkouts(window, cx);
-                        }
-                        this.error = Some(error.to_string());
-                    }
-                }
-                cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    fn finish_checkout_save(
+        &mut self,
+        previous: u32,
+        draft: Vec<bool>,
+        result: Result<u32, PlanningWriteError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.task = None;
+        if let Some(form) = &self.form {
+            form.set_busy(
+                !self.can_edit() || self.current().is_some_and(|row| row.archived),
+                cx,
+            );
+        }
+        match result {
+            Ok(version) => self.record_checkout_save(previous, version, draft, cx),
+            Err(error) => {
+                if matches!(
+                    error,
+                    PlanningWriteError::Conflict | PlanningWriteError::Unconfirmed
+                ) {
+                    self.load_checkouts(window, cx);
+                }
+                self.error = Some(error.to_string());
+            }
+        }
+        cx.notify();
+    }
+
+    fn record_checkout_save(
+        &mut self,
+        previous: u32,
+        version: u32,
+        draft: Vec<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(state) = &mut self.fleet_checkout.result {
+            state.version = version;
+            for (row, enabled) in state.items.iter_mut().zip(draft) {
+                row.fleet_checkout_enabled = enabled;
+            }
+        }
+        if let Some(form) = &mut self.form {
+            form.accept_checkout_version(previous, version, cx);
+        }
+        if let Some(row) = self.listing.as_mut().and_then(|listing| {
+            listing
+                .projects
+                .iter_mut()
+                .find(|row| Some(&row.id) == self.selected.as_ref())
+        }) && row.version == Some(previous)
+        {
+            row.version = Some(version);
+        }
     }
 
     pub(super) fn checkout_view(&self, tokens: &Tokens, cx: &Context<Self>) -> impl IntoElement {
@@ -206,30 +224,10 @@ impl ProjectsSettings {
         let result = self.fleet_checkout.result.as_ref();
         let loading = self.fleet_checkout.task.is_some();
         if self.fleet_checkout.refresh_failed || (result.is_none() && !loading) {
-            let message = if result.is_some() {
-                "Could not refresh the repository list. Retry to save changes."
-            } else {
-                "Repository settings are unavailable."
-            };
-            settings = settings
-                .child(feedback::empty_line(
-                    tokens,
-                    "fleet-checkout-unavailable",
-                    message,
-                ))
-                .child(
-                    action_button(
-                        "reload-fleet-checkouts",
-                        Intent::Quiet,
-                        Some(IconName::RefreshCw),
-                        "Retry",
-                    )
-                    .disabled(loading || self.project_pending(cx))
-                    .on_click(cx.listener(|this, _, window, cx| this.load_checkouts(window, cx))),
-                );
+            settings = settings.child(self.checkout_retry(tokens, result.is_some(), loading, cx));
         }
         let Some(result) = result else {
-            return if self.fleet_checkout.task.is_some() {
+            return if loading {
                 settings.child(feedback::loading_line(
                     tokens,
                     "fleet-checkout-loading",
@@ -246,6 +244,47 @@ impl ProjectsSettings {
                 "This project has no linked repositories.",
             ));
         }
+        settings.child(self.checkout_switches(project, result, loading, cx))
+    }
+
+    fn checkout_retry(
+        &self,
+        tokens: &Tokens,
+        cached: bool,
+        loading: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let message = if cached {
+            "Could not refresh the repository list. Retry to save changes."
+        } else {
+            "Repository settings are unavailable."
+        };
+        v_flex()
+            .gap_3()
+            .child(feedback::empty_line(
+                tokens,
+                "fleet-checkout-unavailable",
+                message,
+            ))
+            .child(
+                action_button(
+                    "reload-fleet-checkouts",
+                    Intent::Quiet,
+                    Some(IconName::RefreshCw),
+                    "Retry",
+                )
+                .disabled(loading || self.project_pending(cx))
+                .on_click(cx.listener(|this, _, window, cx| this.load_checkouts(window, cx))),
+            )
+    }
+
+    fn checkout_switches(
+        &self,
+        project: &str,
+        result: &ProjectRepositories,
+        loading: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let disabled = !self.can_edit()
             || self.project_pending(cx)
             || loading
@@ -257,6 +296,7 @@ impl ProjectsSettings {
             .iter()
             .zip(draft)
             .any(|(row, checked)| row.fleet_checkout_enabled != *checked);
+        let mut switches = v_flex().gap_3();
         for (index, (row, checked)) in result.items.iter().zip(draft).enumerate() {
             let switch = toggle::switch(format!("fleet-checkout:{project}:{}", row.repository), cx)
                 .checked(*checked)
@@ -267,12 +307,12 @@ impl ProjectsSettings {
                         cx.notify();
                     }
                 }));
-            settings = settings.child(toggle::toggle_row(
+            switches = switches.child(toggle::toggle_row(
                 format!("Enable fleet checkout for {}", row.repository),
                 switch,
             ));
         }
-        settings
+        switches
             .child(div().child("Repositories go to the project's initiative fleet. Turning off checkout leaves existing workspaces in place."))
             .child(action_button(
                 "save-fleet-checkouts", Intent::Primary, Some(IconName::Check), "Save fleet checkout",

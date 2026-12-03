@@ -2,6 +2,7 @@
 //! These projects are separate from the issue teams returned by NETT's issue client.
 
 mod configuration;
+mod fleet_checkout;
 mod payloads;
 mod retained;
 
@@ -11,6 +12,7 @@ pub use configuration::{
     CycleSettings, ProjectApprovalCandidate, ProjectFields, ProjectInitiativeChoice,
     ProjectLeadChoice, ReviewRequirements, ReviewerRequirement, WorkflowChange, WorkflowStateInput,
 };
+pub use fleet_checkout::{ProjectRepositories, ProjectRepository};
 use payloads::change_body;
 pub use retained::ProjectCacheUpdate;
 
@@ -25,23 +27,6 @@ use crate::{
 };
 
 const PAGE_SIZE: u32 = 50;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectRepositories {
-    pub version: u32,
-    #[serde(default)]
-    pub supports_fleet_checkout: bool,
-    pub items: Vec<ProjectRepository>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectRepository {
-    pub repository: String,
-    #[serde(default)]
-    pub fleet_checkout_enabled: bool,
-}
 
 #[derive(Clone, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -165,41 +150,6 @@ pub enum PlanningWriteError {
 
 // qual:allow(coupling, oi) reason: "The planning routes share the client’s existing account lease, pagination and HTTP transport."
 impl Client {
-    pub fn project_repositories(&self, project: &str) -> Result<ProjectRepositories, Error> {
-        self.current()?;
-        self.get(&["projects", project, "repositories"], &[])
-    }
-
-    pub fn set_fleet_checkouts(
-        &self,
-        project: &str,
-        version: u32,
-        repositories: &[String],
-    ) -> Result<u32, PlanningWriteError> {
-        #[derive(Deserialize)]
-        struct Saved {
-            version: u32,
-        }
-
-        self.current()?;
-        let url = self.endpoint(
-            &["projects", project, "repositories", "fleet-checkout"],
-            &[],
-        )?;
-        let response = transport::put_json(
-            self,
-            &url,
-            &json!({ "version": version, "repositories": repositories }),
-            transport::READ_TIMEOUT,
-        )
-        .map_err(|_| PlanningWriteError::Unconfirmed)?;
-        self.current()?;
-        write_result(&response, StatusCode::OK)?;
-        self.read::<Saved>(response)
-            .map(|saved| saved.version)
-            .map_err(|_| PlanningWriteError::Unconfirmed)
-    }
-
     pub fn milestone_issues(&self, id: &str) -> Result<Vec<IssueListItem>, Error> {
         transport::validate_segments(std::iter::once(id))?;
         let mut rows = self.planning_pages(&["issues"], &milestone_issue_query(id))?;
