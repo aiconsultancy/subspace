@@ -1,15 +1,13 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
-import { type Database } from "../../db";
 import { cursorTime, encodeCursor, readCursor } from "../../paging";
-import { fleets, ships, users } from "../../schema";
+import { fleets } from "../../schema";
 import { findFleetPostgres } from "../fleet-lookup/postgres";
 import type { FleetReadPage, FleetRow } from "./reads";
-import { fleetIdScope } from "../fleet-lookup/query";
-import { fleetRosterQuery, fleetRosters } from "./queries";
+import { loadFleetReads, postgresRows, readFleetShips } from "./queries";
 
-type PgReader = Pick<(typeof Database)["Service"], "select">;
+type PgReader = Pick<EffectPgDatabase, "execute">;
 
 /** Loads the ships and agents of the given fleets, within the organisation, as the old DTO loader did. */
 export function loadFleetReadsPostgres(
@@ -17,14 +15,7 @@ export function loadFleetReadsPostgres(
   organisationId: string,
   rows: readonly FleetRow[],
 ) {
-  return Effect.gen(function* () {
-    const ids = rows.map(({ id }) => id);
-    if (!ids.length) return [];
-    const query = fleetRosterQuery({ ships, users }, organisationId, ids);
-    const shipRows = yield* db.select().from(ships).where(query.ships);
-    const agents = yield* db.select().from(users).where(query.agents);
-    return fleetRosters(rows, shipRows, agents);
-  });
+  return loadFleetReads(postgresRows(db), organisationId, rows);
 }
 
 /** One organisation's fleet page and cursor, in the existing repeatable-read read transaction. */
@@ -91,12 +82,5 @@ export function findFleetReadPostgres(
 
 /** A fleet's ships in the organisation, or null when the fleet is missing there. */
 export function listFleetShipsPostgres(db: PgReader, organisationId: string, fleetId: string) {
-  return Effect.gen(function* () {
-    const [fleet] = yield* db
-      .select({ id: fleets.id })
-      .from(fleets)
-      .where(fleetIdScope(fleets, organisationId, fleetId));
-    if (!fleet) return null;
-    return yield* db.select().from(ships).where(eq(ships.fleetId, fleetId));
-  });
+  return readFleetShips(postgresRows(db), organisationId, fleetId);
 }

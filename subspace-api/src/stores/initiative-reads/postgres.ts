@@ -27,7 +27,7 @@ import {
   readInitiativeWith,
 } from "./reads";
 
-type PgReader = Pick<EffectPgDatabase, "select">;
+type PgReader = Pick<EffectPgDatabase, "select" | "execute">;
 
 const repeatableRead = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
 const reads = initiativeReadQueries(schema);

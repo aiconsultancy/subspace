@@ -21,7 +21,7 @@ import {
   readInitiativeWith,
 } from "./reads";
 
-type SqliteReader = Pick<SqliteDatabase, "select">;
+type SqliteReader = Pick<SqliteDatabase, "select" | "all">;
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
 // The pinned PostgreSQL image orders these names bytewise. Do not change PostgreSQL's own collation.
