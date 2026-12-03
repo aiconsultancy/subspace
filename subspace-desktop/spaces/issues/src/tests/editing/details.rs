@@ -56,13 +56,12 @@ fn properties_open_the_matching_picker_and_send_a_sparse_versioned_change(cx: &m
     render(cx);
     assert!(has(cx, "issues-detail"));
     assert!(!has(cx, "issue-editor-root"));
-    assert!(has(cx, "issue-inline-save"));
+    assert!(!has(cx, "issue-inline-save"));
+    assert!(!has(cx, "issue-inline-cancel"));
     cx.update(|w, cx| {
         w.input("Urgent", cx);
         w.press("enter", cx);
     });
-    render(cx);
-    cx.update(|w, cx| w.press(subspace_framework::dashboard::secondary!("enter"), cx));
     settle_board(&board, cx, |b| b.editor.is_none());
     assert_eq!(patch_bodies(&fixture), [json!({"version":1,"priority":1})]);
 }
@@ -126,8 +125,6 @@ fn milestone_picker_loads_project_choices_and_saves_only_the_link(cx: &mut TestA
         w.input("First delivery", cx);
         w.press("enter", cx);
     });
-    render(cx);
-    cx.update(|w, cx| w.press(subspace_framework::dashboard::secondary!("enter"), cx));
     settle_board(&board, cx, |b| b.editor.is_none());
     assert_eq!(
         patch_bodies(&fixture),
@@ -205,8 +202,7 @@ fn a_finished_current_cycle_stays_checked_and_selecting_it_does_not_write(cx: &m
     });
     render(cx);
     assert!(crate::tests::labelled(cx, "Cycle: Cycle 3 · finished"));
-    cx.update(|w, cx| w.press(subspace_framework::dashboard::secondary!("enter"), cx));
-    render(cx);
+    assert!(board.read_with(cx, |board, _| board.editor.is_none()));
     assert!(patch_bodies(&fixture).is_empty());
 }
 
@@ -263,10 +259,8 @@ fn cancelling_an_inline_picker_restores_the_property_without_a_patch(cx: &mut Te
     super::properties::wait_for_option(cx, 0);
     cx.update(|w, cx| {
         w.input("Urgent", cx);
-        w.press("enter", cx);
+        w.press("escape", cx);
     });
-    render(cx);
-    cx.update(|w, cx| w.click("issue-inline-cancel", cx));
     render(cx);
     assert!(cx.read(|cx| board.read(cx).editor.is_none()));
     assert!(has(cx, "issue-property-edit:Priority"));
@@ -289,4 +283,34 @@ fn lost_access_clears_an_inline_draft_and_the_issue_content(cx: &mut TestAppCont
         && b.issue_view.snapshot.is_none()));
     render(cx);
     assert!(!has(cx, "issue-inline-editor"));
+}
+
+#[gpui_kit::test]
+fn clicking_outside_an_unchanged_picker_allows_another_edit_without_writing(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, board, cx) = opened(cx);
+    cx.update(|w, cx| w.click("issue-property-edit:Priority", cx));
+    super::properties::wait_for_option(cx, 0);
+    cx.update(|w, cx| w.click("issue-title", cx));
+    render(cx);
+    assert!(!has(cx, "issue-inline-editor"));
+    assert!(board.read_with(cx, |board, _| board.editor.is_none()));
+    assert!(patch_bodies(&fixture).is_empty());
+
+    cx.update(|w, cx| w.click("issue-property-edit:Milestone", cx));
+    super::properties::wait_for_option(cx, 0);
+    assert!(has(cx, "issue-inline-editor"));
+}
+
+#[gpui_kit::test]
+fn the_full_editor_can_open_the_existing_project_move_workflow(cx: &mut TestAppContext) {
+    let (fixture, board, cx) = opened(cx);
+    cx.update(|w, cx| w.press("e", cx));
+    render(cx);
+    cx.update(|w, cx| w.click("issue-edit-project", cx));
+    render(cx);
+    assert!(has(cx, "issue-move-project"));
+    assert!(board.read_with(cx, |board, _| board.editor.is_none()));
+    assert!(patch_bodies(&fixture).is_empty());
 }

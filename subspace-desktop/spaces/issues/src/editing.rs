@@ -8,7 +8,7 @@ mod properties;
 mod saving;
 mod state_change;
 pub(crate) use entry::EditTarget;
-pub(crate) use properties::Field;
+pub(crate) use properties::{Field, ready_for_agents_reason};
 mod target;
 mod text;
 pub(crate) mod view;
@@ -251,6 +251,10 @@ impl Issues {
                 move_children: true,
             },
             TrackerConfirmation::State { .. } => {
+                if editor.inline.is_some_and(EditTarget::saves_on_pick) {
+                    self.close_issue_editor(window, cx);
+                    return;
+                }
                 editor.after_save = None;
                 cx.notify();
                 return;

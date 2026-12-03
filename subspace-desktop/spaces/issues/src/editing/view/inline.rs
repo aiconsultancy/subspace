@@ -24,6 +24,12 @@ pub(crate) fn row(
     let editor = board.editor.as_ref()?;
     let target = editor.inline.filter(|target| target.label() == label)?;
     let input = control(board, target, cx)?;
+    let explicit_save = !target.saves_on_pick() || editor.dirty(cx) && !editor.frozen();
+    let input = if explicit_save {
+        controls(board, input, cx).into_any_element()
+    } else {
+        input
+    };
     Some(
         v_flex()
             .id("issue-inline-editor")
@@ -49,7 +55,7 @@ pub(crate) fn row(
                     this.save_issue_editor(window, cx);
                 }
             }))
-            .child(controls(board, input, cx))
+            .child(input)
             .child(notices::notice(editor, tokens, cx))
             .into_any_element(),
     )
@@ -57,20 +63,16 @@ pub(crate) fn row(
 
 // qual:allow(coupling, oi) reason: "Cancelling coordinates the retained field draft and focus restoration."
 impl Issues {
-    fn cancel_inline_field(&mut self, window: &mut gpui_kit::Window, cx: &mut Context<Self>) {
+    pub(super) fn cancel_inline_field(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .editor
             .as_ref()
             .is_some_and(|e| e.busy() || matches!(e.phase, Phase::Unconfirmed))
         {
-            return;
-        }
-        if let Some(editor) = &mut self.editor
-            && matches!(editor.phase, Phase::ConfirmingChildren(_))
-        {
-            editor.after_save = None;
-            editor.phase = Phase::Editing;
-            cx.notify();
             return;
         }
         self.close_issue_editor(window, cx);

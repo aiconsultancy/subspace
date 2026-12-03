@@ -181,7 +181,11 @@ fn stop_on_a_hidden_reply_targets_the_verified_running_agent(cx: &mut TestAppCon
                 .try_find(format!("irc-thread-line:{unsigned}:stop"))
                 .is_none()
         );
-        assert_eq!(window.find(stop.clone()).label(), Some("Stop aurora-lyra"));
+        let button = window.find(stop.clone());
+        assert_eq!(button.label(), Some("Stop aurora-lyra"));
+        let add = window.find(format!("irc-line:{verified}:add-reaction"));
+        assert_eq!(button.bounds().center().y, add.bounds().center().y);
+        assert!(button.bounds().left() >= add.bounds().right());
         window.click(stop.clone(), cx);
     });
     settle(cx);

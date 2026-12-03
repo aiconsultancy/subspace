@@ -29,6 +29,7 @@ pub struct IssueChoice {
     name: String,
     human: bool,
     username: Option<String>,
+    state_kind: Option<String>,
 }
 impl IssueChoice {
     pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
@@ -37,6 +38,7 @@ impl IssueChoice {
             name: name.into(),
             human: false,
             username: None,
+            state_kind: None,
         }
     }
     pub fn id(&self) -> &str {
@@ -55,6 +57,19 @@ impl IssueChoice {
         self.username.as_deref()
     }
 }
+impl IssueChoice {
+    /// A workflow choice keeps its state kind available for eligibility checks.
+    pub fn workflow_state(id: &str, name: &str, kind: &str) -> Self {
+        let mut choice = Self::new(id, name);
+        choice.state_kind = Some(kind.to_owned());
+        choice
+    }
+
+    pub fn state_kind(&self) -> Option<&str> {
+        self.state_kind.as_deref()
+    }
+}
+
 impl std::fmt::Debug for IssueChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("IssueChoice([redacted])")
@@ -85,12 +100,12 @@ impl Client {
             ChoiceSource::States(project) | ChoiceSource::TrackerStates(project) => {
                 let rows: Vec<WorkflowState> = all_pages(|p| self.workflow_states(project, p))?;
                 Ok(rows
-                    .into_iter()
+                    .iter()
                     .filter(|s| {
                         !matches!(source, ChoiceSource::TrackerStates(_))
                             || matches!(s.kind.as_str(), "backlog" | "unstarted")
                     })
-                    .map(|s| IssueChoice::new(s.id, s.name))
+                    .map(|s| IssueChoice::workflow_state(&s.id, &s.name, &s.kind))
                     .collect())
             }
             ChoiceSource::Assignees => {
@@ -159,8 +174,8 @@ impl Client {
             ChoiceSource::Milestones(_) | ChoiceSource::TrackerStates(_) => Vec::new(),
             ChoiceSource::States(team) => {
                 let rows: Vec<WorkflowState> = self.nett_workflow_states(team)?.items;
-                rows.into_iter()
-                    .map(|s| IssueChoice::new(s.id, s.name))
+                rows.iter()
+                    .map(|s| IssueChoice::workflow_state(&s.id, &s.name, &s.kind))
                     .collect()
             }
             ChoiceSource::Cycles(team) => self.cycle_choices(team)?,

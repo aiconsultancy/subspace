@@ -22,6 +22,7 @@ use subspace_framework::lucide::SvgIcon;
 /// The label column of a fact row, as the workspace's inspector facts have
 /// it (wide enough for "Created by").
 const FACT_LABEL_REM: f32 = 5.5;
+const PROPERTY_LABEL_REM: f32 = 7.5;
 /// A quiet control before the pointer or keyboard reaches it, and after.
 /// At rest it is all but transparent rather than fully so: an element at
 /// opacity 0 counts as hidden (the test harness will not click it), while
@@ -176,10 +177,14 @@ pub(super) fn fact_row(
         .py_1()
         .text_size(tokens.secondary_size())
         .child(
-            label_cell(tokens).child(subspace_framework::dashboard::rich::plain_text(
-                format!("issue-{prefix}-label:{label}"),
-                label,
-            )),
+            label_cell(tokens)
+                .when(prefix == "property", |cell| {
+                    cell.w(rems(PROPERTY_LABEL_REM))
+                })
+                .child(subspace_framework::dashboard::rich::plain_text(
+                    format!("issue-{prefix}-label:{label}"),
+                    label,
+                )),
         )
 }
 

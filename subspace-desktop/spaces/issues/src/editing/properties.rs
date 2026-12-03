@@ -1,5 +1,5 @@
 //! Sparse selections. Names stay in the view; only IDs go to Subspace API.
-use crate::model::IssuePriority;
+use crate::model::{IssuePriority, StateKind};
 use std::collections::HashMap;
 use subspace_api_client::{
     issue_writes::{IssueChanges, IssueChoice},
@@ -70,7 +70,11 @@ impl Properties {
         self.basis.extend([
             (
                 Field::State,
-                vec![IssueChoice::new(&f.state.id, &f.state.name)],
+                vec![IssueChoice::workflow_state(
+                    &f.state.id,
+                    &f.state.name,
+                    &f.state.kind,
+                )],
             ),
             (Field::Priority, vec![priority_choice(f.priority)]),
             (
@@ -162,6 +166,20 @@ impl Properties {
     pub(super) fn tracker(&self) -> bool {
         self.id(Field::Type) == Some("tracker")
     }
+    pub(super) fn ready_for_agents_supported(&self) -> bool {
+        self.basis.contains_key(&Field::ReadyForAgents)
+    }
+    pub(super) fn ready_for_agents_reason(&self) -> Option<&'static str> {
+        let state_kind = self
+            .selected(Field::State)
+            .first()
+            .and_then(IssueChoice::state_kind);
+        ready_for_agents_reason(
+            self.tracker(),
+            self.id(Field::Assignee).is_some(),
+            state_kind,
+        )
+    }
     pub(super) fn pick(&mut self, field: Field, choice: Option<IssueChoice>) {
         let selection = if field == Field::Labels {
             toggle(self.selected(field), choice)
@@ -192,8 +210,13 @@ impl Properties {
             self.edits.insert(field, selection);
         }
     }
+
     pub(super) fn install(&self, changes: &mut IssueChanges) {
         for (&field, values) in &self.edits {
+            // Keep the draft selection available if a pending edit restores eligibility.
+            if field == Field::ReadyForAgents && self.ready_for_agents_reason().is_some() {
+                continue;
+            }
             if self.tracker()
                 && (matches!(field, Field::Estimate | Field::Cycle)
                     || field == Field::State && !self.can_move_tracker_children())
@@ -216,9 +239,27 @@ impl Properties {
         self.edits.get(&field).map(Vec::as_slice)
     }
     pub(super) fn has_edits(&self) -> bool {
-        !self.edits.is_empty()
+        self.edits.keys().any(|&field| {
+            field != Field::ReadyForAgents || self.ready_for_agents_reason().is_none()
+        })
     }
 }
+pub(crate) fn ready_for_agents_reason(
+    tracker: bool,
+    assigned: bool,
+    state_kind: Option<&str>,
+) -> Option<&'static str> {
+    if tracker {
+        Some("Trackers cannot be marked ready for agents.")
+    } else if assigned {
+        Some("Remove the assignee before marking this issue ready for agents.")
+    } else if state_kind.is_some_and(|kind| StateKind::parse(kind).is_terminal()) {
+        Some("Reopen this issue before marking it ready for agents.")
+    } else {
+        None
+    }
+}
+
 pub(super) fn ready_for_agents_choice(ready: bool) -> IssueChoice {
     IssueChoice::new(ready.to_string(), if ready { "Yes" } else { "No" })
 }
@@ -238,6 +279,38 @@ mod tests {
     use super::{Field, Properties};
     use serde_json::json;
     use subspace_api_client::{issue_writes::IssueChanges, model::IssueDetail};
+
+    #[test]
+    fn a_temporary_assignment_preserves_the_ready_flag_draft() {
+        use super::{IssueChoice, ready_for_agents_choice};
+
+        let mut value = crate::tests::offline::row("1", "Ready fixture");
+        value["readyForAgents"] = json!(false);
+        value["assignee"] = serde_json::Value::Null;
+        value["todos"] = json!([]);
+        let issue: IssueDetail = serde_json::from_value(value).unwrap();
+        let mut properties = Properties::new(&[], "project-SUB", Some(&issue));
+        properties.pick(Field::ReadyForAgents, Some(ready_for_agents_choice(true)));
+        properties.pick(
+            Field::Assignee,
+            Some(IssueChoice::new("person", "Fixture person")),
+        );
+
+        let mut assigned = IssueChanges::default();
+        properties.install(&mut assigned);
+        assert_eq!(
+            serde_json::to_value(assigned).unwrap(),
+            json!({"assigneeId":"person"})
+        );
+
+        properties.pick(Field::Assignee, None);
+        let mut unassigned = IssueChanges::default();
+        properties.install(&mut unassigned);
+        assert_eq!(
+            serde_json::to_value(unassigned).unwrap(),
+            json!({"readyForAgents":true})
+        );
+    }
 
     #[test]
     fn known_milestone_name_labels_the_baseline_without_changing_the_link() {

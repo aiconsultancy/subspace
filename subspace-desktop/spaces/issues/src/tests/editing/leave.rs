@@ -88,3 +88,31 @@ fn a_failed_leave_save_keeps_the_issue_and_its_edit(cx: &mut TestAppContext) {
     assert!(has(cx, "issue-editor-reload-version"));
     assert!(board.read_with(cx, |b, cx| b.issue_editor_dirty(cx)));
 }
+
+fn project_move_from_dirty_editor(cx: &mut TestAppContext, answer: &str) -> Vec<serde_json::Value> {
+    let fixture = offline_with(issue_edit_route);
+    let (board, cx) = super::open_editor(&fixture, cx);
+    cx.update(|w, cx| {
+        w.press(subspace_framework::dashboard::secondary!("a"), cx);
+        w.input("Title before the move", cx);
+        w.click("issue-edit-project", cx);
+    });
+    cx.simulate_prompt_answer(answer);
+    settle_board(&board, cx, |board| board.project_move.is_some());
+    render(cx);
+    assert!(has(cx, "issue-move-project"));
+    patch_bodies(&fixture)
+}
+
+#[gpui_kit::test]
+fn the_full_editor_opens_the_move_after_discarding_its_draft(cx: &mut TestAppContext) {
+    assert!(project_move_from_dirty_editor(cx, "Discard and leave").is_empty());
+}
+
+#[gpui_kit::test]
+fn the_full_editor_opens_the_move_after_saving_its_draft(cx: &mut TestAppContext) {
+    assert_eq!(
+        project_move_from_dirty_editor(cx, "Save and leave"),
+        [json!({"version":1,"title":"Title before the move"})]
+    );
+}

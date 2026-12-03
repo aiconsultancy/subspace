@@ -801,8 +801,8 @@ that, or while the network is disconnected, the pills stay but you can't
 add or take back a reaction. A message without a server message ID can't
 take one.
 
-**Stop an agent.** Choose **Stop** in the message toolbar or beside the
-request or its reply in **Thread**. The toolbar shows Stop on fleet channel
+**Stop an agent.** Choose **Stop** in the message toolbar, below the request
+in **Thread**, or beside **Add reaction** under a thread reply. The toolbar shows Stop on fleet channel
 messages. The button is enabled for a running request to one verified
 fleet agent or that agent's verified reply, when the network can send
 reactions.

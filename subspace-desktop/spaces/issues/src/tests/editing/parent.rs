@@ -72,14 +72,24 @@ fn search_route(r: &Request) -> Option<(u16, String)> {
 
 #[gpui_kit::test]
 fn inline_tracker_parent_can_be_cleared(cx: &mut TestAppContext) {
-    let fixture = offline_with(|r| {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let cleared = Arc::new(AtomicBool::new(false));
+    let fixture = offline_with(move |r| {
         let (status, body) = search_route(r)?;
         if r.path != "/api/v1/issues/SUB-2" && r.path != "/api/v1/issues/2" {
             return Some((status, body));
         }
         let mut value: serde_json::Value = serde_json::from_str(&body).unwrap();
         value["type"] = json!("tracker");
-        if r.method == "GET" {
+        if r.method == "PATCH" {
+            cleared.store(true, Ordering::SeqCst);
+        }
+        if cleared.load(Ordering::SeqCst) {
+            value["version"] = json!(2);
+        } else {
             value["parentId"] = json!("1");
             value["parent"] = row("1", "Roadmap");
             value["parent"]["archived"] = json!(false);
@@ -93,9 +103,16 @@ fn inline_tracker_parent_can_be_cleared(cx: &mut TestAppContext) {
     cx.update(|w, cx| w.press("enter", cx));
     render(cx);
     assert!(!has(cx, "menu"));
+    settle_board(&board, cx, |b| {
+        b.editor.is_none()
+            && b.issue_view
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.detail())
+                .is_some_and(|d| d.fields.parent_id.is_none())
+    });
+    render(cx);
     assert!(crate::tests::labelled(cx, "Parent: No parent"));
-    cx.update(|w, cx| w.click("issue-inline-save", cx));
-    settle_board(&board, cx, |b| b.editor.is_none());
     assert_eq!(
         patch_bodies(&fixture),
         [json!({"version":1,"parentId":null})]
