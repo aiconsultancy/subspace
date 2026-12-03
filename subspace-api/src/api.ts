@@ -774,6 +774,7 @@ export function routes(
                   ...signedInAs(signedIn.member, otherSignInRoleSource(signIn)),
                   tokenExpiresAt: signedIn.expiresAt,
                   keyCredential: signedIn.credential,
+                  rearAdmiralDocumentWrites: options.rearAdmiralDocumentWrites,
                 }),
                 Effect.tap((response) => recordActiveMember(db, signedIn.member, response.status)),
                 Effect.map(noStore),
@@ -806,6 +807,7 @@ export function routes(
               Effect.provideService(CurrentMember, {
                 ...member,
                 tokenExpiresAt: identity.expiresAt,
+                rearAdmiralDocumentWrites: options.rearAdmiralDocumentWrites,
               }),
               Effect.tap((response) => recordActiveMember(db, member, response.status)),
               Effect.map(noStore),
@@ -930,11 +932,12 @@ export const agentHandlerLayers = () =>
 export function agentRoutes(
   listener: AgentListener,
   shared: Pick<Resources, "dbLayer" | "resources">,
+  rearAdmiralDocumentWrites: boolean,
   directory: Layer.Layer<AgentDirectory, unknown> = agentDirectory(listener).pipe(
     Layer.provide(shared.dbLayer),
   ),
 ) {
-  const auth = agentAuth.pipe(Layer.provide(directory));
+  const auth = agentAuth(rearAdmiralDocumentWrites).pipe(Layer.provide(directory));
   return Layer.mergeAll(
     HttpApiBuilder.layer(agentApi).pipe(
       Layer.provide(agentHandlerLayers()),
@@ -976,9 +979,12 @@ export function server(
     ),
   );
   if (!options.agent) return main.pipe(Layer.provide(shared.resources));
-  const agent = HttpRouter.serve(agentRoutes(options.agent, shared, overrides.directory), {
-    disableLogger: true,
-  }).pipe(
+  const agent = HttpRouter.serve(
+    agentRoutes(options.agent, shared, options.rearAdmiralDocumentWrites, overrides.directory),
+    {
+      disableLogger: true,
+    },
+  ).pipe(
     Layer.provide(
       BunHttpServer.layer({
         hostname: options.agent.hostname,
