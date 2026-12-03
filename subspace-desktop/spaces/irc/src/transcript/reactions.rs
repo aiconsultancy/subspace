@@ -128,9 +128,16 @@ pub(crate) fn describe(summary: &ReactionSummary, agent: Option<&AgentMessage>) 
     }
 }
 
-/// The same pills read-only, for the inspector's Thread tab.
+/// The root's read-only pills and its Stop action in the Thread tab.
 pub(crate) fn read_only(entry: &Entry, context: &RowContext) -> Option<AnyElement> {
-    let summaries = context.reactions.get(&entry.seq)?;
+    let summaries = context
+        .reactions
+        .get(&entry.seq)
+        .map_or(&[][..], Vec::as_slice);
+    let stop = super::actions::thread_stop(entry, context);
+    if summaries.is_empty() && stop.is_none() {
+        return None;
+    }
     let agent = context.stops.get(&entry.seq);
     let (shown, hidden) = summaries.split_at(summaries.len().min(SHOWN_PILLS));
     let pills = shown.iter().enumerate().map(|(index, summary)| {
@@ -149,7 +156,11 @@ pub(crate) fn read_only(entry: &Entry, context: &RowContext) -> Option<AnyElemen
             Pill::new("more", format!("+{}", hidden.len())),
         )
     });
-    Some(frame(entry.seq, "irc-thread-line", pills.chain(more)))
+    Some(frame(
+        entry.seq,
+        "irc-thread-line",
+        pills.chain(more).chain(stop),
+    ))
 }
 
 fn frame(seq: i64, prefix: &str, children: impl Iterator<Item = AnyElement>) -> AnyElement {
@@ -157,7 +168,11 @@ fn frame(seq: i64, prefix: &str, children: impl Iterator<Item = AnyElement>) -> 
         .id(SharedString::from(format!("{prefix}:{seq}:reactions")))
         .test_support()
         .role(Role::Group)
-        .aria_label("Reactions")
+        .aria_label(if prefix == "irc-thread-line" {
+            "Message actions"
+        } else {
+            "Reactions"
+        })
         .flex_wrap()
         .gap_1()
         .pt_0p5()
