@@ -406,7 +406,13 @@ def lyra(c):
                 NAVIGATION, [
         member('wren', 'Wren', 'Chart rendering', [context(
             'navigation-console', observed=True,
-            current=running(c, 'Cancel tile decodes that leave the viewport (NAV-7)', 'Running tests',
+            current=running(c, '## Cancel tile decodes that leave the viewport (NAV-7)\n\n'
+                            '**Verify** the decode queue before the pilot run.\n\n'
+                            '- Pan the chart past the seam.\n'
+                            '- Check the `viewport-epoch` counter.\n'
+                            '- Keep the pilot laptop on the stable build.\n\n'
+                            'Record the fixture results in the navigation handover and confirm that the next '
+                            'chart refresh uses the same measurement window and sample data.', 'Running tests',
                             'Decode jobs carry the viewport epoch now. 38 of 41 chart tests pass; the seam-crossing cases are still running.', 34),
             queued=[waiting(c, 'Capture a cold-cache pan trace for NAV-1', 12)],
             recent=[done(c, 'Capture a chart-pan baseline on the pilot laptop (NAV-6)', 205, 46),

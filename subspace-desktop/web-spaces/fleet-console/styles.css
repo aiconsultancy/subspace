@@ -101,9 +101,12 @@ button.crumb:hover { background: var(--hair); color: var(--strong); }
 .tier:disabled { cursor: default; }
 .tier:disabled:not(.on) { opacity: .45; }
 .tier:not(:disabled):hover { color: var(--strong); }
-.tip { position: absolute; z-index: 3; pointer-events: none; max-width: 280px; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--pane) 92%, transparent); border: 1px solid var(--line); box-shadow: 0 10px 30px -12px var(--gshadow); backdrop-filter: blur(10px); font-size: 12px; display: grid; gap: 2px; }
+.tip { position: absolute; z-index: 3; pointer-events: none; max-width: min(280px, calc(100% - 16px)); max-height: calc(100% - 16px); overflow: hidden; overflow-wrap: anywhere; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--pane) 92%, transparent); border: 1px solid var(--line); box-shadow: 0 10px 30px -12px var(--gshadow); backdrop-filter: blur(10px); font-size: 12px; display: grid; gap: 2px; }
 .tip b { color: var(--strong); font-weight: 600; }
-.tip em { font: 500 10.5px var(--mono); font-style: normal; color: var(--accent); margin-top: 2px; }
+.tip > em { font: 500 10.5px var(--mono); font-style: normal; color: var(--accent); margin-top: 2px; }
+
+.tip .task-prose { font-size: inherit; max-height: min(12rem, 40vh); overflow: hidden; }
+.tip .tip-more { color: var(--muted); font-size: 11px; }
 
 /* Inspector */
 .inspector { border-left: 1px solid var(--hair); overflow: auto; padding: 18px 18px 24px; display: grid; align-content: start; gap: 18px; background: var(--bg); min-width: 0; outline: none; }
