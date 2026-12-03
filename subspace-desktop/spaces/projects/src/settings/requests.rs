@@ -24,11 +24,6 @@ impl Listing {
 pub(super) enum Change {
     New(String, Box<ProjectFields>),
     Edit(String, Box<ProjectFields>),
-    FleetCheckout {
-        id: String,
-        version: u32,
-        repositories: Vec<String>,
-    },
     Archive {
         id: String,
         version: u32,
@@ -42,14 +37,6 @@ impl Change {
             Self::New(key, fields) => Ok(client.create_planning_project(&key, &fields)?.id),
             Self::Edit(id, fields) => {
                 client.change_project(&id, &fields)?;
-                Ok(id)
-            }
-            Self::FleetCheckout {
-                id,
-                version,
-                repositories,
-            } => {
-                client.set_fleet_checkouts(&id, version, &repositories)?;
                 Ok(id)
             }
             Self::Archive {

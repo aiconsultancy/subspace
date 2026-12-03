@@ -175,7 +175,12 @@ impl Client {
         project: &str,
         version: u32,
         repositories: &[String],
-    ) -> Result<(), PlanningWriteError> {
+    ) -> Result<u32, PlanningWriteError> {
+        #[derive(Deserialize)]
+        struct Saved {
+            version: u32,
+        }
+
         self.current()?;
         let url = self.endpoint(
             &["projects", project, "repositories", "fleet-checkout"],
@@ -189,7 +194,10 @@ impl Client {
         )
         .map_err(|_| PlanningWriteError::Unconfirmed)?;
         self.current()?;
-        write_result(&response, StatusCode::OK)
+        write_result(&response, StatusCode::OK)?;
+        self.read::<Saved>(response)
+            .map(|saved| saved.version)
+            .map_err(|_| PlanningWriteError::Unconfirmed)
     }
 
     pub fn milestone_issues(&self, id: &str) -> Result<Vec<IssueListItem>, Error> {
