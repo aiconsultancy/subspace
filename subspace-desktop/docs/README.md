@@ -195,6 +195,8 @@ shared quick-start fragments live in `subspace/includes/`.
   records the separate thread editor and the compact channel composer.
 - [Shared Channels composer](changes/channels-shared-composer/README.md)
   records shared attachments and the file-drop cue.
+- [Stable Projects refresh](changes/projects-stable-refresh/README.md)
+  records how Projects keeps its cached view during background reads.
 
 - [Selectable find results and link menus](changes/gpui-text-patch/README.md):
   before-and-after evidence from the Component gallery fixture.

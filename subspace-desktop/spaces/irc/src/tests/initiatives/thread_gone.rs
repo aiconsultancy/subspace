@@ -38,6 +38,13 @@ fn an_evicted_root_keeps_text_converted_to_an_attachment(cx: &mut TestAppContext
 
     evict_root(&hub, cx);
     assert_can_copy(words, cx);
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("draft.md");
+    cx.update(|window, cx| window.click("irc-save-reply:ask1:0", cx));
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    settle(cx);
+    assert_eq!(std::fs::read_to_string(path).unwrap().trim_end(), words);
 }
 
 fn open_reply<'a>(

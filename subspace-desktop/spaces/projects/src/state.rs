@@ -1,5 +1,5 @@
 //! Account, initiative and selection changes for the Projects Space.
-use crate::{Projects, Tab, initiative, milestone_page};
+use crate::{Projects, Record, Tab, initiative, milestone_page};
 use gpui_kit::{Context, Window};
 use subspace_api_client::{
     projects::PlanningProject, search_cache::Restored, signed_in_generation,
@@ -36,12 +36,16 @@ impl Projects {
         self.directory_task = None;
         self.record_task = None;
         self.write_task = None;
-        self.projects = Ok(Vec::new());
+        self.cache_task = None;
+        self.pending_directory_cache = Default::default();
+        self.pending_record_cache = Default::default();
+        self.projects = None;
         self.retained_directory.clear();
         self.selected = None;
         self.search_destination = None;
         self.record = None;
         self.retained = None;
+        self.milestones_stale = false;
         self.editor = None;
         self.error = None;
         self.blocked_write = false;
@@ -80,6 +84,7 @@ impl Projects {
         self.documents = Default::default();
         self.record = None;
         self.retained = None;
+        self.milestones_stale = false;
         self.error = None;
         self.blocked_write = false;
         self.tab = Tab::Overview;
@@ -96,11 +101,29 @@ impl Projects {
     }
 
     pub(super) fn visible_projects(&self) -> impl Iterator<Item = &PlanningProject> {
+        self.directory_projects()
+            .filter(|project| self.in_scope(project))
+    }
+
+    pub(super) fn directory_projects(&self) -> impl Iterator<Item = &PlanningProject> {
         self.projects
             .iter()
             .flatten()
+            .flatten()
             .chain(self.retained_directory.iter().filter_map(Restored::current))
-            .filter(|project| self.in_scope(project))
+    }
+
+    pub(super) fn visible_record(&self) -> Option<&Record> {
+        if self.projects.as_ref().is_some_and(Result::is_err) {
+            return None;
+        }
+        self.record
+            .as_ref()
+            .and_then(|record| record.as_ref().ok())
+            .or_else(|| self.retained.as_ref().and_then(Restored::current))
+            .filter(|record| {
+                self.selected.as_ref() == Some(&record.project.id) && self.in_scope(&record.project)
+            })
     }
 
     pub(super) fn select(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -112,6 +135,7 @@ impl Projects {
         self.documents = Default::default();
         self.record = None;
         self.retained = None;
+        self.milestones_stale = false;
         self.error = None;
         self.blocked_write = false;
         self.tab = Tab::Overview;

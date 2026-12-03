@@ -12,6 +12,7 @@ pub use configuration::{
     ProjectLeadChoice, ReviewRequirements, ReviewerRequirement, WorkflowChange, WorkflowStateInput,
 };
 use payloads::change_body;
+pub use retained::ProjectCacheUpdate;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -25,7 +26,7 @@ use crate::{
 
 const PAGE_SIZE: u32 = 50;
 
-#[derive(Clone, Default, Deserialize, serde::Serialize)]
+#[derive(Clone, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanningProject {
     pub id: String,
@@ -50,19 +51,27 @@ pub struct PlanningProject {
     pub cycle_settings: Option<CycleSettings>,
 }
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
 pub struct ProjectInitiative {
     pub name: String,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectUpdate {
     pub body: Option<String>,
     pub created_at: String,
 }
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+/// The independently loaded parts of a project overview.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PlanningRecord {
+    pub project: PlanningProject,
+    pub milestones: Result<Vec<Milestone>, Error>,
+    pub update: Result<Option<ProjectUpdate>, Error>,
+}
+
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Milestone {
     pub id: String,
@@ -92,7 +101,7 @@ pub enum CompletionSource {
     ManualAndIssues,
 }
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
 pub struct IssueProgress {
     pub done: u32,
     pub total: u32,

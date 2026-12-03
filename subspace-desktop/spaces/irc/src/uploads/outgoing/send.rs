@@ -2,7 +2,7 @@
 //! and every reference go to IRC in as few lines as fit, and the tray
 //! waits for their echo.
 use super::Owner;
-use super::{ItemState, Phase, error};
+use super::{Delivery, Echo, ItemState, Phase, delivery};
 use gpui_kit::{Context, Window};
 use subspace_api_client::chat_uploads::{self, UploadError};
 use subspace_client_irc::Command;
@@ -54,12 +54,12 @@ pub(super) fn queue<O: Owner>(this: &mut O, window: &mut Window, cx: &mut Contex
         } else {
             "Uploaded. Reconnect, then press Enter to send."
         };
-        error(this, message, cx);
+        delivery::failed(this, text, message, cx);
         return;
     }
     let uploads = match ready_uploads(this, cx) {
         Ok(uploads) => uploads,
-        Err(failure) => return super::delivery::stop(this, failure, cx),
+        Err(failure) => return delivery::failed(this, text, &failure.to_string(), cx),
     };
     let budget = crate::hub::message_budget(this.hub().read(cx), this.buffer());
     let references: Vec<String> = uploads
@@ -70,31 +70,33 @@ pub(super) fn queue<O: Owner>(this: &mut O, window: &mut Window, cx: &mut Contex
     // handle them together. The runtime refuses before writing if they split.
     let buffer = this.buffer().clone();
     let reply_to = this.reply_root().map(str::to_owned);
+    let lines = chat_uploads::lines(&text, &references, budget);
     let queued = this.hub().update(cx, |hub, _| {
         let id = hub.state.next_send();
+        let echo = Echo::expected(hub.state.buffer(&buffer), &lines);
         hub.send(Command::SendAllTogether {
             buffer,
             id,
-            lines: chat_uploads::lines(&text, &references, budget),
+            lines,
             reply_to,
         })
-        .then_some(id)
+        .then_some((id, echo))
     });
-    let Some(id) = queued else {
-        error(
+    let Some((id, echo)) = queued else {
+        delivery::failed(
             this,
+            text,
             "This connection can no longer send messages. Draft kept.",
             cx,
         );
         return;
     };
-    let keys = uploads.into_iter().map(|upload| upload.reference).collect();
     this.tray_mut().phase = Phase::Queued {
         text,
-        keys,
+        echo,
         window: window.window_handle(),
         id,
-        accepted: false,
+        delivery: Delivery::Pending,
     };
     cx.notify();
 }

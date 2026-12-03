@@ -102,6 +102,34 @@ fn local_echoes_wait_for_the_write() {
 }
 
 #[test]
+fn an_attachment_reply_has_one_local_echo_with_paragraphs_and_the_reply_tag() {
+    let caps = "batch message-tags draft/multiline=max-bytes=4096,max-lines=100";
+    let text = format!("first\n\nsecond\n{REFERENCE}");
+    let out = command(
+        &mut in_channel(caps),
+        Command::SendAllTogether {
+            buffer: buffer(Target::Channel("#c".into())),
+            id: 7,
+            lines: vec!["first\n\nsecond".into(), REFERENCE.into()],
+            reply_to: Some("root".into()),
+        },
+    );
+    assert_eq!(out.send[0].tag("+draft/reply"), Some("root"));
+    let [
+        Event::Line(echo),
+        Event::Sent {
+            result: SendResult::Written,
+            ..
+        },
+    ] = out.written.as_slice()
+    else {
+        panic!("one echo and one write receipt expected");
+    };
+    assert_eq!(echo.text, text);
+    assert_eq!(echo.reply_to.as_deref(), Some("root"));
+}
+
+#[test]
 fn before_the_welcome_nothing_is_prepared_and_the_send_is_refused() {
     let mut config = config();
     config.sasl = None;

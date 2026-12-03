@@ -34,6 +34,7 @@ const TOO_LONG: &str = "This reply is too long to send in IRC.";
 /// The editor and completion state for one reply. Its destination never changes.
 pub(crate) struct ReplyDraft {
     root: String,
+    channel: WeakEntity<Conversation>,
     pub(crate) buffer: BufferKey,
     pub(crate) hub: Entity<Hub>,
     pub(crate) input: Entity<ChatInput>,
@@ -63,7 +64,7 @@ impl ReplyDraft {
             };
             super::message_input("Reply", destination, "Write a reply…", window, cx)
         });
-        super::tools::install(&input, cx.weak_entity(), (channel, true), true, cx);
+        super::tools::install(&input, cx.weak_entity(), (channel.clone(), true), true, cx);
         let list = cx.new(|cx| CompletionList::new("irc-reply-completion", window, cx));
         let subscriptions = [
             cx.observe(&hub, |draft, _, cx| outgoing::follow(draft, cx)),
@@ -77,6 +78,7 @@ impl ReplyDraft {
         ];
         Self {
             root,
+            channel,
             buffer,
             hub,
             export: cx.new(|_| super::paste::Export::new(input.clone())),
@@ -218,6 +220,14 @@ impl ReplyDraft {
         if draft_present != self.draft_present {
             self.draft_present = draft_present;
             cx.notify();
+            if !draft_present {
+                let (channel, root) = (self.channel.clone(), self.root.clone());
+                cx.defer(move |cx| {
+                    _ = channel.update(cx, |channel, cx| {
+                        channel.reply_drafts.retire_inactive(root, cx);
+                    });
+                });
+            }
         }
     }
 

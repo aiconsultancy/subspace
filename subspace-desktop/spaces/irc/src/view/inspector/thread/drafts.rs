@@ -1,5 +1,7 @@
 //! Recovery for replies whose original message has dropped from history.
 
+mod save;
+
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -49,7 +51,10 @@ fn recovery(
     let root = draft.read(cx).root().to_owned();
     let text = recoverable_text(draft.read(cx), cx);
     let has_text = !text.is_empty();
-    let files = draft.read(cx).tray.items.len();
+    let tray = &draft.read(cx).tray;
+    let files = tray.items.len();
+    let unconfirmed = tray.awaiting_echo() || tray.delivery_unknown();
+    let save_files = save::buttons(&root, &tray.items, &conversation);
     let copy = action_button(
         SharedString::from(format!("irc-copy-reply:{root}")),
         Intent::Quiet,
@@ -82,25 +87,32 @@ fn recovery(
                 truncated::text("irc-unsent-reply-text", text).text_size(tokens.secondary_size()),
             )
         })
-        .when(files > 0, |item| {
-            let label = if files == 1 {
-                "1 unsent attachment".to_owned()
-            } else {
-                format!("{files} unsent attachments")
-            };
-            item.child(
-                div()
-                    .text_size(tokens.secondary_size())
-                    .text_color(tokens.muted)
-                    .child(label),
-            )
-        })
+        .children((files > 0).then(|| attachment_count(files, unconfirmed, tokens)))
         .child(
             h_flex()
                 .gap_1()
+                .flex_wrap()
                 .when(has_text, |actions| actions.child(copy))
+                .children(save_files)
                 .child(discard),
         )
+}
+
+fn attachment_count(files: usize, unconfirmed: bool, tokens: &Tokens) -> impl IntoElement {
+    let noun = if files == 1 {
+        "attachment"
+    } else {
+        "attachments"
+    };
+    let text = if unconfirmed {
+        format!("{files} {noun} · delivery unconfirmed")
+    } else {
+        format!("{files} unsent {noun}")
+    };
+    div()
+        .text_size(tokens.secondary_size())
+        .text_color(tokens.muted)
+        .child(text)
 }
 
 /// Keep the original text of each draft converted into a Markdown attachment.
@@ -111,6 +123,12 @@ fn recoverable_text(draft: &ReplyDraft, cx: &App) -> String {
         .items
         .iter()
         .filter_map(|item| item.origin.as_deref())
+        .chain(
+            draft
+                .tray
+                .retained_text()
+                .filter(|held| !held.is_empty() && *held != text),
+        )
         .chain((!text.is_empty()).then_some(text.as_str()))
         .collect::<Vec<_>>()
         .join("\n\n")

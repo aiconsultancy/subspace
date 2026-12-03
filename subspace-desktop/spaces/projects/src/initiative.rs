@@ -13,9 +13,7 @@ pub(crate) const ANCHOR: &str = "projects-initiative";
 pub(super) fn scope(catalog: &Catalog) -> (Option<String>, bool) {
     let selected = catalog.selected().map(|initiative| initiative.id.clone());
     let hidden = not_a_member(subspace_api_client::capabilities(), catalog)
-        || (selected.is_none()
-            && (catalog.reading()
-                || (may_serve_initiative_channels() && !catalog.memberships_known())));
+        || (selected.is_none() && may_serve_initiative_channels() && !catalog.memberships_known());
     (selected, hidden)
 }
 

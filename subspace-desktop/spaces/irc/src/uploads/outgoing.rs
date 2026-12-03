@@ -79,17 +79,46 @@ pub(crate) enum Phase {
     Idle,
     /// Uploading in tray order; `text` goes with the references.
     Uploading { text: String },
+    /// The send failed and the editor has since changed. Keep the original
+    /// text with its attachments until the user can restore it.
+    Recovery { text: String },
     /// The lines went to the runtime as one `SendAllTogether`, `id`.
     /// Once the runtime accepts them, the tray clears when every key
     /// echoes, or on Dismiss; a refusal returns the tray to `Idle` with the
     /// draft. Nothing is ever sent again from here.
     Queued {
         text: String,
-        keys: Vec<String>,
+        echo: Echo,
         window: AnyWindowHandle,
         id: u64,
-        accepted: bool,
+        delivery: Delivery,
     },
+}
+
+pub(crate) struct Echo {
+    /// A matching echo must arrive after this local message sequence.
+    after: i64,
+    body: String,
+}
+
+impl Echo {
+    fn expected(buffer: Option<&crate::state::Buffer>, lines: &[String]) -> Self {
+        let after = buffer
+            .and_then(|held| held.entries.iter().map(|entry| entry.seq).max())
+            .unwrap_or(-1);
+        let mut body = lines.join("\n");
+        if body.starts_with("//") {
+            body.remove(0);
+        }
+        Self { after, body }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    Pending,
+    Written,
+    Unknown,
 }
 
 impl Pending {
@@ -112,9 +141,38 @@ impl Tray {
         matches!(self.phase, Phase::Idle)
     }
 
+    pub(crate) fn retained_text(&self) -> Option<&str> {
+        match &self.phase {
+            Phase::Idle => None,
+            Phase::Uploading { text } | Phase::Recovery { text } | Phase::Queued { text, .. } => {
+                Some(text)
+            }
+        }
+    }
+
+    fn can_recover(&self) -> bool {
+        matches!(&self.phase, Phase::Recovery { .. }) || self.delivery_unknown()
+    }
+
     /// The runtime wrote the entire message; only its own echo is pending.
-    fn awaiting_echo(&self) -> bool {
-        matches!(self.phase, Phase::Queued { accepted: true, .. })
+    pub(crate) fn awaiting_echo(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Queued {
+                delivery: Delivery::Written,
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn delivery_unknown(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Queued {
+                delivery: Delivery::Unknown,
+                ..
+            }
+        )
     }
 
     /// Bytes the admitted files hold.
@@ -260,6 +318,7 @@ pub(crate) fn remove<O: Owner>(this: &mut O, id: usize, window: &mut Window, cx:
     };
     let item = this.tray_mut().items.remove(at);
     this.tray_mut().notice = None;
+    this.tray_mut().admit();
     if let Some(origin) = item.origin
         && this.input().read(cx).text(cx).trim().is_empty()
     {

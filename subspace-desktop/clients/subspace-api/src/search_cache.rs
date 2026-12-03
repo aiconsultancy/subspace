@@ -235,10 +235,11 @@ impl Cache {
     }
 
     pub(crate) fn remove(&self, ids: &[String]) {
-        if !ids.is_empty() && signed_in_generation() == Some(self.generation) {
-            let _ = self
-                .service
-                .remove_leased(&self.lease, &ids[..ids.len().min(RECORD_PAGE_SIZE)]);
+        for batch in ids.chunks(RECORD_PAGE_SIZE) {
+            if signed_in_generation() != Some(self.generation) {
+                break;
+            }
+            let _ = self.service.remove_leased(&self.lease, batch);
         }
     }
 

@@ -46,15 +46,25 @@ impl PageAction {
     /// New milestone on the milestones page, or Edit project on the
     /// overview; nothing on a milestone's page.
     fn of(this: &Projects) -> Option<Self> {
+        let record = this
+            .visible_record()
+            .filter(|record| !record.project.archived)?;
         if this.milestone_pages.detail.is_some() {
-            None
-        } else if this.tab == Tab::Milestones && this.may_write() {
-            Some(Self::NewMilestone)
-        } else if this.tab == Tab::Overview && this.editable_project().is_some() {
-            Some(Self::EditProject)
-        } else {
-            None
+            return None;
         }
+        match this.tab {
+            Tab::Milestones if record.milestones.is_ok() => Some(Self::NewMilestone),
+            Tab::Overview if record.project.version.is_some() => Some(Self::EditProject),
+            _ => None,
+        }
+    }
+
+    fn enabled(self, this: &Projects) -> bool {
+        this.editor.is_none()
+            && match self {
+                Self::NewMilestone => this.may_write(),
+                Self::EditProject => this.editable_project().is_some(),
+            }
     }
 
     fn run(self, owner: &WeakEntity<Projects>, window: &mut Window, cx: &mut App) {
@@ -68,7 +78,7 @@ impl PageAction {
 /// The page's action, the Space's main one on the milestones page.
 fn page_action(this: &Projects, owner: WeakEntity<Projects>) -> Option<OverflowUnit> {
     let action = PageAction::of(this)?;
-    let blocked = this.editor.is_some();
+    let blocked = !action.enabled(this);
     let (id, icon, label) = match action {
         PageAction::NewMilestone => ("projects-new-milestone", IconName::Plus, NEW_MILESTONE),
         PageAction::EditProject => ("projects-edit", IconName::Pencil, EDIT_PROJECT),
