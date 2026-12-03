@@ -253,6 +253,72 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
   const mcp = (token: string, method: string, params?: unknown) =>
     api.call("/mcp", token, "POST", { jsonrpc: "2.0", id: 1, method, params });
 
+  test("fleet checkouts are opt-in, versioned and scoped to the project's inherited fleet", async () => {
+    const { key } = await keyedAgent();
+    const desired = () =>
+      agentToken(key, audience).then((token) => api.call("/api/v1/fleet-checkouts", token));
+    const { id: fleetId } = (await (await api.call("/api/v1/fleets/keys", admin)).json()) as {
+      id: string;
+    };
+    const { userId: ownerId } = (await me(admin)).body as { userId: string };
+    const createInitiative = async (name: string, parentId?: string) => {
+      const response = await api.call("/api/v1/initiatives", admin, "POST", {
+        name,
+        ownerId,
+        parentId,
+      });
+      expect(response.status).toBe(201);
+      return (await response.json()) as { id: string };
+    };
+    const parent = await createInitiative("Checkout parent");
+    const child = await createInitiative("Checkout child", parent.id);
+    expect(
+      (await api.call(`/api/v1/initiatives/${parent.id}/fleet`, admin, "PUT", { fleetId })).status,
+    ).toBe(200);
+    const repository = "example/checkout";
+    const linkProject = async (key: string, initiativeId?: string) => {
+      const response = await api.call("/api/v1/projects", admin, "POST", {
+        key,
+        name: key,
+        initiativeId,
+      });
+      expect(response.status).toBe(201);
+      const { id, version } = (await response.json()) as { id: string; version: number };
+      const endpoint = `/api/v1/projects/${id}/repositories`;
+      const link = await api.call(endpoint, admin, "PUT", { version, repositories: [repository] });
+      expect(link.status).toBe(200);
+      const data = (await link.json()) as {
+        version: number;
+        items: { fleetCheckoutEnabled: boolean }[];
+      };
+      expect(data.items[0]?.fleetCheckoutEnabled).toBe(false);
+      return { enable: `${endpoint}/fleet-checkout`, version: data.version };
+    };
+    const own = await linkProject("OWNCO", child.id);
+    const unassigned = await linkProject("OUTCO");
+    const payload = (project: { version: number }, repositories = [repository]) => ({
+      version: project.version,
+      repositories,
+    });
+    expect((await api.call("/api/v1/fleet-checkouts", admin)).status).toBe(403);
+    expect((await api.call(own.enable, member, "PUT", payload(own))).status).toBe(403);
+    expect(
+      (await api.call(own.enable, await agentToken(key, audience), "PUT", payload(own))).status,
+    ).toBe(403);
+    expect(
+      (await api.call(own.enable, admin, "PUT", payload(own, ["example/unlinked"]))).status,
+    ).toBe(404);
+    expect((await api.call(unassigned.enable, admin, "PUT", payload(unassigned))).status).toBe(200);
+    expect(await (await desired()).json()).toEqual({ repositories: [] });
+    const enabled = await api.call(own.enable, admin, "PUT", payload(own));
+    expect(enabled.status).toBe(200);
+    expect(await (await desired()).json()).toEqual({ repositories: [repository] });
+    expect((await api.call(own.enable, admin, "PUT", payload(own, []))).status).toBe(409);
+    const updated = (await enabled.json()) as { version: number };
+    expect((await api.call(own.enable, admin, "PUT", payload(updated, []))).status).toBe(200);
+    expect(await (await desired()).json()).toEqual({ repositories: [] });
+  });
+
   test("initiative daily activity and writes use signed fleet and project scope", async () => {
     const { agent, key } = await keyedAgent("p256");
     const { id: fleetId } = (await (await api.call("/api/v1/fleets/keys", admin)).json()) as {

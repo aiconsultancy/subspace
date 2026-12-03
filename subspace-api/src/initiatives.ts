@@ -127,6 +127,16 @@ function inArchivedBranch(row: Row, rows: ReadonlyMap<string, Joined>) {
   return row.archived || ancestors(row, rows).some((parent) => parent.archived);
 }
 
+export const activeFleetInitiatives = (db: Db, member: Member) =>
+  loadRows(db, member.organisationId).pipe(
+    Effect.map((rows) =>
+      [...rows.values()]
+        .map(({ initiative }) => initiative)
+        .filter((row) => fleetAgentOf(member, row, rows) && !inArchivedBranch(row, rows))
+        .map(({ id }) => id),
+    ),
+  );
+
 function membership(row: Joined, member: Member, policy: InitiativePolicy) {
   const { id, name, channels, fleetId } = row.initiative;
   return {
