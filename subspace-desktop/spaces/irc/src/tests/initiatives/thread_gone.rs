@@ -3,7 +3,7 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use subspace_client_irc::Event;
-use subspace_framework::dashboard::ChatInputEvent;
+use subspace_framework::dashboard::{ChatInput, ChatInputEvent};
 
 use super::super::{inject, remove::settle};
 use super::thread::{finished, front, reply_input};
@@ -13,14 +13,8 @@ use crate::thread::MESSAGE_TAGS;
 
 #[gpui_kit::test]
 fn an_evicted_root_keeps_a_copyable_draft_and_refuses_send(cx: &mut TestAppContext) {
-    let (board, hub, cx) = finished(cx, &[MESSAGE_TAGS]);
-    cx.update(|window, cx| window.click("irc-status:ask1", cx));
-    settle(cx);
-    let conversation = front(&board, cx);
-    let input = reply_input(&conversation, "ask1", cx);
     let words = "Ready for review.";
-    cx.update(|window, cx| input.update(cx, |input, cx| input.set_text(words, window, cx)));
-    settle(cx);
+    let (hub, input, cx) = open_reply(cx, words);
     evict_root(&hub, cx);
     let before = hub.read_with(cx, |hub, _| hub.sent().len());
     input.update(cx, |_, cx| cx.emit(ChatInputEvent::Submit(words.into())));
@@ -32,14 +26,8 @@ fn an_evicted_root_keeps_a_copyable_draft_and_refuses_send(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn an_evicted_root_keeps_text_converted_to_an_attachment(cx: &mut TestAppContext) {
-    let (board, hub, cx) = finished(cx, &[MESSAGE_TAGS]);
-    cx.update(|window, cx| window.click("irc-status:ask1", cx));
-    settle(cx);
-    let conversation = front(&board, cx);
-    let input = reply_input(&conversation, "ask1", cx);
     let words = "**Ready for review.**";
-    cx.update(|window, cx| input.update(cx, |input, cx| input.set_text(words, window, cx)));
-    settle(cx);
+    let (hub, input, cx) = open_reply(cx, words);
     cx.update(|window, cx| {
         window
             .within("irc-reply-editor")
@@ -50,6 +38,20 @@ fn an_evicted_root_keeps_text_converted_to_an_attachment(cx: &mut TestAppContext
 
     evict_root(&hub, cx);
     assert_can_copy(words, cx);
+}
+
+fn open_reply<'a>(
+    cx: &'a mut TestAppContext,
+    words: &str,
+) -> (Entity<Hub>, Entity<ChatInput>, &'a mut VisualTestContext) {
+    let (board, hub, cx) = finished(cx, &[MESSAGE_TAGS]);
+    cx.update(|window, cx| window.click("irc-status:ask1", cx));
+    settle(cx);
+    let conversation = front(&board, cx);
+    let input = reply_input(&conversation, "ask1", cx);
+    cx.update(|window, cx| input.update(cx, |input, cx| input.set_text(words, window, cx)));
+    settle(cx);
+    (hub, input, cx)
 }
 
 fn evict_root(hub: &Entity<Hub>, cx: &mut VisualTestContext) {
