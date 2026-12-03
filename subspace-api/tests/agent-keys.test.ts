@@ -253,6 +253,159 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
   const mcp = (token: string, method: string, params?: unknown) =>
     api.call("/mcp", token, "POST", { jsonrpc: "2.0", id: 1, method, params });
 
+  test("initiative daily activity and writes use signed fleet and project scope", async () => {
+    const { agent, key } = await keyedAgent("p256");
+    const { id: fleetId } = (await (await api.call("/api/v1/fleets/keys", admin)).json()) as {
+      id: string;
+    };
+    const { userId: ownerId } = (await me(admin)).body as { userId: string };
+    const createInitiative = async (name: string, parentId?: string) => {
+      const response = await api.call("/api/v1/initiatives", admin, "POST", {
+        name,
+        ownerId,
+        parentId,
+      });
+      expect(response.status).toBe(201);
+      return (await response.json()) as { id: string };
+    };
+    const parent = await createInitiative("Reporting parent");
+    const child = await createInitiative("Reporting child", parent.id);
+    const unrelated = await createInitiative("Unrelated initiative");
+    expect(
+      (await api.call(`/api/v1/initiatives/${parent.id}/fleet`, admin, "PUT", { fleetId })).status,
+    ).toBe(200);
+    const createProject = async (key: string, initiativeId: string) => {
+      const response = await api.call("/api/v1/projects", admin, "POST", {
+        key,
+        name: key,
+        leadId: ownerId,
+        initiativeId,
+      });
+      expect(response.status).toBe(201);
+      return (await response.json()) as { id: string };
+    };
+    const project = await createProject("REPORT", child.id);
+    const outsideProject = await createProject("OUTSIDE", unrelated.id);
+    const db = database.client;
+    const { rows } = await db.query<{ organisation_id: string }>(
+      "SELECT organisation_id FROM projects WHERE id=$1",
+      [project.id],
+    );
+    const org = rows[0]!.organisation_id;
+    for (const [id, repo] of [
+      [project.id, "example/local"],
+      [project.id, "example/shared"],
+      [outsideProject.id, "example/shared"],
+    ])
+      await db.query(
+        "INSERT INTO project_repositories(organisation_id, project_id, repository) VALUES($1,$2,$3)",
+        [org, id, repo],
+      );
+    for (const repo of ["example/local", "example/shared", "example/unlinked", "example/legacy"]) {
+      await db.query(
+        "INSERT INTO github_pull_requests(organisation_id, repository, number, title, state, is_draft, head_branch, base_branch, github_updated_at, last_observed_at) VALUES($1,$2,7,'Recent work','merged',false,'test','main',$3,$3)",
+        [org, repo, "2026-07-01T04:00:00Z"],
+      );
+    }
+    // A row that already existed before activity tracking may be read again with the same version.
+    await db.query(
+      "INSERT INTO project_repositories(organisation_id, project_id, repository) VALUES($1,$2,'example/legacy')",
+      [org, project.id],
+    );
+    await db.query(
+      "DELETE FROM github_pull_request_activity WHERE organisation_id=$1 AND pull_request_id IN (SELECT id FROM github_pull_requests WHERE organisation_id=$1 AND repository='example/legacy')",
+      [org],
+    );
+    await db.query(
+      "UPDATE github_pull_requests SET github_updated_at = github_updated_at, last_observed_at = $1 WHERE organisation_id=$2 AND repository='example/legacy'",
+      ["2026-07-01T04:30:00Z", org],
+    );
+    await db.query(
+      "UPDATE github_pull_requests SET title = 'Revised work', last_observed_at = $1 WHERE organisation_id=$2 AND repository='example/local'",
+      ["2026-07-01T04:15:00Z", org],
+    );
+    await db.query(
+      "UPDATE github_pull_requests SET github_updated_at = $1, last_observed_at = $1, title = 'Later work' WHERE organisation_id=$2 AND repository='example/local'",
+      ["2026-07-01T10:00:00Z", org],
+    );
+    const decision = await db.query<{ id: string }>(
+      `INSERT INTO project_decisions(organisation_id, identifier, project_id, recorded_by_id,
+        title, decided_on, decision, made_by_type, updated_at, version)
+       VALUES($1,'REPORT-DEC-1',$2,$3,'Later decision','2026-07-01','Proceed','agent','2026-07-02T03:00:00Z',2)
+       RETURNING id`,
+      [org, project.id, agent.userId],
+    );
+    await db.query(
+      `INSERT INTO project_decision_revisions(organisation_id, decision_id, number, snapshot, saved_at, saved_by, changed_fields)
+       VALUES($1,$2,1,'{"title":"Initial decision","status":"proposed"}','2026-07-01T03:00:00Z','{}','[]'),
+             ($1,$2,2,'{"title":"Later decision","status":"proposed"}','2026-07-02T03:00:00Z','{}','["title"]')`,
+      [org, decision.rows[0]!.id],
+    );
+    const activity = `/api/v1/fleets/${fleetId}/initiative-daily-update-activity?from=2026-06-30T08:30:00Z&through=2026-07-01T08:30:00Z`;
+    const callSigned = async (path: string, method?: "PUT", body?: unknown) =>
+      api.call(path, await agentToken(key, audience), method, body);
+    expect((await api.call(activity, admin)).status).toBe(403);
+    const active = await callSigned(activity);
+    expect(active.status).toBe(200);
+    expect(await active.json()).toMatchObject({
+      items: [
+        {
+          initiativeId: child.id,
+          evidence: [
+            {
+              kind: "pullRequest",
+              reference: "https://github.com/example/local/pull/7",
+              title: "Revised work",
+            },
+            {
+              kind: "decision",
+              reference: "REPORT-DEC-1",
+              title: "Initial decision",
+            },
+          ],
+        },
+      ],
+      nextAfter: null,
+    });
+
+    const feed = `/api/v1/initiatives/${child.id}/daily-updates`;
+    const date = "2026-07-01";
+    const window = {
+      from: "2026-06-30T08:30:00Z",
+      through: "2026-07-01T08:30:00Z",
+      timeZone: "Europe/London",
+    };
+    expect((await api.call(`${feed}/${date}`, admin, "PUT", window)).status).toBe(403);
+    expect(
+      (await callSigned(`/api/v1/initiatives/${unrelated.id}/daily-updates/${date}`, "PUT", window))
+        .status,
+    ).toBe(403);
+    expect((await callSigned(`${feed}/2026-07-02`, "PUT", window)).status).toBe(400);
+    const first = await callSigned(`${feed}/${date}`, "PUT", window);
+    expect(first.status).toBe(200);
+    const saved = await first.json();
+    expect(saved).toMatchObject({
+      initiativeId: child.id,
+      reportDate: date,
+      authorId: agent.userId,
+      body: expect.stringContaining("example/local"),
+    });
+    expect(await (await callSigned(`${feed}/${date}`, "PUT", window)).json()).toEqual(saved);
+    expect(
+      (
+        await callSigned(`${feed}/2026-06-30`, "PUT", {
+          from: "2026-06-29T08:30:00Z",
+          through: "2026-06-30T08:30:00Z",
+          timeZone: window.timeZone,
+        })
+      ).status,
+    ).toBe(204);
+    expect(await (await api.call(`${feed}?from=${date}&through=${date}`, admin)).json()).toEqual({
+      items: [saved],
+      nextBefore: null,
+    });
+  });
+
   test("signed deployments default to rear-admiral document changes", async () => {
     const { key: admiralKey } = await keyedAgent("p256");
     const registeredFleet = await api.call("/api/v1/fleets/keys", admin);

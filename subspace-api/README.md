@@ -1821,6 +1821,27 @@ See the [document attachment change record](docs/changes/office-attachment-reade
 
 ## Contract and verification
 
+### Initiative daily updates
+
+See the [change record](docs/changes/initiative-daily-updates/README.md).
+
+Use `GET /api/v1/fleets/{fleetId}/initiative-daily-update-activity` from the fleet's signed Rear Admiral
+connection. Supply inclusive `from` and exclusive `through` timestamps no more than 26 hours apart.
+Follow `nextAfter` as `after` even when a page has no active initiatives. An initiative inherits the
+nearest fleet assignment and takes activity from its direct, unarchived projects. The evidence includes
+issues, decisions and synced pull requests. A shared repository can contribute through tracked work
+attributed to the initiative's own projects. A synced pull-request update counts in the window
+when the integration first observes it. Later updates do not erase the recorded title or state.
+
+Publish with `PUT /api/v1/initiatives/{id}/daily-updates/{reportDate}` and the same
+`from` and `through` used for discovery, plus the scheduler's IANA `timeZone`.
+The date must match the end of the window in that time zone.
+The API assembles the Markdown from current, attributable activity and derives its author
+from the verified Rear Admiral credential. A same-author retry returns the saved row.
+An empty window returns 204 and creates no briefing. Initiative readers can use
+`GET /api/v1/initiatives/{id}/daily-updates` with inclusive `from` and `through` dates.
+Pass the returned `nextBefore` as `before` to page to older updates.
+
 See [OpenAPI](openapi.json) for versioned routes, request shapes, status codes and
 responses. The running server serves its enabled contract at `/openapi.json`.
 Fleets have a flat IRC configuration for installer writes and an additive
