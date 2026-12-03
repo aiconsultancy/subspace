@@ -252,7 +252,8 @@
         "columns": [
           "organisation_id",
           "pull_request_id",
-          "changed_at"
+          "changed_at",
+          "observed_at"
         ],
         "nameExplicit": false,
         "entityType": "pks"

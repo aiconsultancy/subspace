@@ -16,7 +16,7 @@ import {
   or,
 } from "drizzle-orm";
 import { Effect, Schema } from "effect";
-import { HttpApiEndpoint } from "effect/http-api";
+import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api";
 import { Database } from "./db";
 import { lockInitiativeFleet } from "./fleet-ownership";
 import { type Member } from "./identity";
@@ -26,6 +26,7 @@ import { lockInitiativeWrites } from "./organisation-lock";
 import { endpointErrors, problem } from "./problems";
 import {
   decisions,
+  decisionRevisions,
   initiativeDailyUpdates,
   initiatives,
   issues,
@@ -92,8 +93,8 @@ export const publishInitiativeDailyUpdateEndpoint = HttpApiEndpoint.put(
   `${path}/:reportDate`,
   {
     params: { id: Uuid, reportDate: DateOnly },
-    payload: Schema.Struct(reportWindow),
-    success: DailyUpdate,
+    payload: Schema.Struct({ ...reportWindow, timeZone: Schema.String }),
+    success: [DailyUpdate, HttpApiSchema.NoContent],
     error: endpointErrors,
   },
 );
@@ -180,7 +181,7 @@ export function publishInitiativeDailyUpdate(
   member: Member,
   id: string,
   reportDate: string,
-  window: { from: string; through: string },
+  window: { from: string; through: string; timeZone: string },
 ) {
   return Effect.gen(function* () {
     if (!isVerifiedOfficer(member) || !member.agentFleetId)
@@ -191,6 +192,19 @@ export function publishInitiativeDailyUpdate(
     const duration = through.getTime() - from.getTime();
     if (!(duration > 0) || duration > 26 * 60 * 60_000)
       return yield* Effect.fail(problem(400, "Choose a positive window up to 26 hours."));
+    let localDate: string;
+    try {
+      localDate = new Intl.DateTimeFormat("sv-SE", {
+        timeZone: window.timeZone,
+        dateStyle: "short",
+      }).format(through);
+    } catch {
+      return yield* Effect.fail(problem(400, "Choose a valid reporting time zone."));
+    }
+    if (reportDate !== localDate)
+      return yield* Effect.fail(
+        problem(400, "Report date must match the end of the reporting window in its time zone."),
+      );
     const db = yield* Database;
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
@@ -235,8 +249,7 @@ export function publishInitiativeDailyUpdate(
           );
         if (!target) return yield* Effect.fail(problem(404, "Initiative not found."));
         const evidence = yield* activityEvidence(tx, member, id, from, through);
-        if (!evidence.length)
-          return yield* Effect.fail(problem(404, "No activity was found for this initiative."));
+        if (!evidence.length) return;
         const body = render(target.name, evidence);
         const [saved] = yield* tx
           .insert(initiativeDailyUpdates)
@@ -299,24 +312,45 @@ function activityEvidence(db: Db, member: Member, id: string, from: Date, throug
       )
       .orderBy(desc(recent.at), issues.id)
       .limit(evidenceLimit);
+    const laterRevision = alias(decisionRevisions, "later_decision_revision");
     const changedDecisions = yield* db
       .select({
         reference: decisions.identifier,
-        title: decisions.title,
-        state: decisions.status,
-        occurredAt: decisions.updatedAt,
+        title: sql<string>`${decisionRevisions.snapshot}->>'title'`,
+        state: sql<string>`${decisionRevisions.snapshot}->>'status'`,
+        occurredAt: decisionRevisions.savedAt,
       })
       .from(decisions)
+      .innerJoin(
+        decisionRevisions,
+        and(
+          eq(decisionRevisions.organisationId, org),
+          eq(decisionRevisions.decisionId, decisions.id),
+        ),
+      )
       .where(
         and(
           eq(decisions.organisationId, org),
           inArray(decisions.projectId, projectIds),
           sql`${decisions.choices}->>'documentApproval' is null and ${decisions.choices}->>'designApproval' is null`,
-          gte(decisions.updatedAt, from),
-          lt(decisions.updatedAt, through),
+          gte(decisionRevisions.savedAt, from),
+          lt(decisionRevisions.savedAt, through),
+          notExists(
+            db
+              .select({ id: laterRevision.id })
+              .from(laterRevision)
+              .where(
+                and(
+                  eq(laterRevision.organisationId, org),
+                  eq(laterRevision.decisionId, decisions.id),
+                  gt(laterRevision.number, decisionRevisions.number),
+                  lt(laterRevision.savedAt, through),
+                ),
+              ),
+          ),
         ),
       )
-      .orderBy(desc(decisions.updatedAt), decisions.id)
+      .orderBy(desc(decisionRevisions.savedAt), decisions.id)
       .limit(evidenceLimit);
 
     // Repositories shared with another initiative require issue attribution to count there.

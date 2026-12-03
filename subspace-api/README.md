@@ -1822,10 +1822,11 @@ attributed to the initiative's own projects. A synced pull-request update counts
 when the integration first observes it. Later updates do not erase the recorded title or state.
 
 Publish with `PUT /api/v1/initiatives/{id}/daily-updates/{reportDate}` and the same
-`from` and `through` used for discovery. The date is the scheduler's local calendar day.
+`from` and `through` used for discovery, plus the scheduler's IANA `timeZone`.
+The date must match the end of the window in that time zone.
 The API assembles the Markdown from current, attributable activity and derives its author
 from the verified Rear Admiral credential. A same-author retry returns the saved row.
-An empty window has no briefing. Initiative readers can use
+An empty window returns 204 and creates no briefing. Initiative readers can use
 `GET /api/v1/initiatives/{id}/daily-updates` with inclusive `from` and `through` dates.
 Pass the returned `nextBefore` as `before` to page to older updates.
 

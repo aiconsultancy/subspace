@@ -1749,7 +1749,7 @@ export const pullRequestActivity = pgTable(
     state: text(),
   },
   (t) => [
-    primaryKey({ columns: [t.organisationId, t.pullRequestId, t.changedAt] }),
+    primaryKey({ columns: [t.organisationId, t.pullRequestId, t.changedAt, t.observedAt] }),
     index().on(t.organisationId, t.observedAt),
     foreignKey({
       columns: [t.organisationId, t.pullRequestId],

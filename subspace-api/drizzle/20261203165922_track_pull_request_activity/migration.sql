@@ -3,7 +3,7 @@ CREATE TABLE "github_pull_request_activity" (
 	"pull_request_id" uuid,
 	"changed_at" timestamp with time zone,
 	"observed_at" timestamp with time zone NOT NULL,
-	CONSTRAINT "github_pull_request_activity_pkey" PRIMARY KEY("organisation_id","pull_request_id","changed_at")
+	CONSTRAINT "github_pull_request_activity_pkey" PRIMARY KEY("organisation_id","pull_request_id","changed_at","observed_at")
 );
 --> statement-breakpoint
 CREATE INDEX "github_pull_request_activity_organisation_id_observed_at_index" ON "github_pull_request_activity" ("organisation_id","observed_at");--> statement-breakpoint
@@ -12,6 +12,13 @@ ALTER TABLE "github_pull_request_activity" ADD CONSTRAINT "github_pull_request_a
 --> statement-breakpoint
 CREATE FUNCTION record_github_pull_request_activity() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.github_updated_at IS NOT DISTINCT FROM OLD.github_updated_at
+            AND NEW.title IS NOT DISTINCT FROM OLD.title
+            AND NEW.state IS NOT DISTINCT FROM OLD.state THEN
+            RETURN NEW;
+        END IF;
+    END IF;
     INSERT INTO github_pull_request_activity (organisation_id, pull_request_id, changed_at, observed_at)
     VALUES (NEW.organisation_id, NEW.id, NEW.github_updated_at, NEW.last_observed_at)
     ON CONFLICT DO NOTHING;
@@ -20,5 +27,5 @@ END;
 $$;
 --> statement-breakpoint
 CREATE TRIGGER record_github_pull_request_activity
-AFTER INSERT OR UPDATE OF github_updated_at ON github_pull_requests
+AFTER INSERT OR UPDATE OF github_updated_at, title, state ON github_pull_requests
 FOR EACH ROW EXECUTE FUNCTION record_github_pull_request_activity();
