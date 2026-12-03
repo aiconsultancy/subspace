@@ -127,8 +127,13 @@ export function observePullWith(
       }
       byIssue.delete(id);
     }
+    const unlinkable = new Set(
+      byIssue.size
+        ? (yield* store.unlinkableIssues(projectIds, [...byIssue.keys()])).map(({ id }) => id)
+        : [],
+    );
     for (const old of byIssue.values()) {
-      if (!old.active) continue;
+      if (!old.active || !unlinkable.has(old.issueId)) continue;
       yield* store.deactivateLink(old.issueId, pr.id);
       yield* store.recordActivity(old.issueId, "pull-request.unlinked", {
         repository,

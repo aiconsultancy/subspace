@@ -71,8 +71,13 @@ export interface RosterEdits {
   ) => Query<void>;
   readonly setVersion: (organisationId: string, id: string, version: number) => Query<void>;
   readonly audit: (actor: AuditActor, fields: AuditFields) => Query<void>;
-  /** The active humans of the organisation, or only those with no direct membership and no ownership. */
-  readonly people: (organisationId: string, withoutAccess: boolean) => Query<readonly PersonRow[]>;
+  /** Active humans in bytewise key order, optionally limited to people with no access. */
+  readonly people: (
+    organisationId: string,
+    withoutAccess: boolean,
+    after: string | undefined,
+    take: number,
+  ) => Query<readonly PersonRow[]>;
   readonly personMemberships: (
     organisationId: string,
     userIds: readonly string[],

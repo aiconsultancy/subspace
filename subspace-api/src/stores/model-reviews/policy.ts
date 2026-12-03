@@ -169,8 +169,8 @@ export function setRequirementsWith(
 ) {
   return Effect.gen(function* () {
     yield* store.lockIssues();
-    const { project } = yield* readProjectForWriteWith(store, member, reference);
-    if (member.role !== "admin" && member.id !== project.leadId)
+    const { project, actor } = yield* readProjectForWriteWith(store, member, reference);
+    if (actor.role !== "admin" && actor.id !== project.leadId)
       return yield* Effect.fail(
         problem(403, "Review requirements can be set by the project lead or an administrator."),
       );

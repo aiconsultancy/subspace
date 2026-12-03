@@ -661,9 +661,16 @@ function mediaReadTests(open: () => Promise<Store>) {
 
     const markdown = await range(uploader, data.markdown, "attachment", 0, 6);
     expect(Buffer.from(markdown.bytes).toString()).toBe("# Note");
+
+    // Reject changed bytes before attempting document extraction.
+    const changedPdf = Buffer.from(pdf);
+    changedPdf.write(" ", changedPdf.length - 1);
+    const reportKey = blobKey(data.org, data.report);
+    await store.blobs.delete(reportKey);
+    await store.blobs.put(reportKey, changedPdf);
     await expect(range(uploader, data.report, "attachment", 0, 10)).rejects.toMatchObject({
-      status: 400,
-      detail: "Choose a UTF-8 plain-text or Markdown file.",
+      status: 503,
+      detail: "The file could not be verified.",
     });
 
     await store.blobs.delete(blobKey(data.org, data.truncated));

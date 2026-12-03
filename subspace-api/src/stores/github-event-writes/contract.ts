@@ -90,6 +90,11 @@ export type GithubEventStore = {
     fields: PullFields,
   ) => Query<StoredPull | undefined>;
   readonly pullLinks: (pullRequestId: string) => Query<readonly StoredLink[]>;
+  /** In scoped mode, only issues whose current project still maps the repository may be unlinked. */
+  readonly unlinkableIssues: (
+    projectIds: readonly string[],
+    issueIds: readonly string[],
+  ) => Query<readonly { readonly id: string }[]>;
   readonly targets: (
     projectIds: readonly string[],
     identifiers: readonly string[],

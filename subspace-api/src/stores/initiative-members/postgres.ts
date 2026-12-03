@@ -1,4 +1,4 @@
-import { asc, sql } from "drizzle-orm";
+import { and, asc, gt, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { lockInitiativeWrites } from "../../organisation-lock";
@@ -11,6 +11,7 @@ import { rosterQueries } from "./query";
 const repeatableRead = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
 const grants = initiativeGrantQueries({ initiatives, initiativeMemberships });
 const query = rosterQueries({ users, initiatives, initiativeMemberships, memberActivity });
+const peopleKey = sql<string>`(lower(${users.displayName}) || ':' || ${users.id}::text) collate "C"`;
 
 export function rosterEditsPostgres(tx: EffectPgDatabase): RosterEdits {
   return {
@@ -71,15 +72,19 @@ export function rosterEditsPostgres(tx: EffectPgDatabase): RosterEdits {
         .where(query.initiativeScope(organisationId, id))
         .pipe(Effect.asVoid),
     audit: (actor, fields) => recordAuditPostgres(tx, actor, fields).pipe(Effect.asVoid),
-    people: (organisationId, withoutAccess) =>
+    people: (organisationId, withoutAccess, after, take) =>
       tx
-        .select({
-          ...query.peopleFields,
-          key: sql<string>`(lower(${users.displayName}) || ':' || ${users.id}::text)`,
-        })
+        .select({ ...query.peopleFields, key: peopleKey })
         .from(users)
         .leftJoin(memberActivity, query.peopleActivityJoin)
-        .where(query.people(organisationId, withoutAccess)),
+        .where(
+          and(
+            query.people(organisationId, withoutAccess),
+            after === undefined ? undefined : gt(peopleKey, after),
+          ),
+        )
+        .orderBy(asc(peopleKey))
+        .limit(take),
     personMemberships: (organisationId, userIds) =>
       tx
         .select(grants.memberships)

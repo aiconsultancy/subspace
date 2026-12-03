@@ -4,6 +4,7 @@ import { type Database } from "../../db";
 import type { Member } from "../../identity";
 import { localMedia } from "../../issue-media";
 import { mentionPeople } from "../../mentions";
+import { lockOrganisation } from "../../organisation-lock";
 import { comments, decisions, issueActivity, users } from "../../schema";
 import { scopeWorkReferences } from "../../work-references";
 import { recordAuditPostgres } from "../audit/postgres";
@@ -20,8 +21,8 @@ import { commentQueries } from "./query";
 type Db = (typeof Database)["Service"];
 
 /**
- * The PostgreSQL comment statements. The caller's transaction supplies the snapshot its reads see
- * and any lock it takes.
+ * The PostgreSQL comment statements, on the caller's connection. Writes use the caller's
+ * transaction and acquire the organisation lock before reading the issue.
  */
 export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentStore {
   const org = member.organisationId;
@@ -29,6 +30,7 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
   const { scoped } = postgresInitiativeAuthorisation(db);
   return {
     ...projectAccessPostgres(db),
+    lockForWrite: () => lockOrganisation(db, org, "update").pipe(Effect.asVoid),
     issueByReference: (reference) =>
       Effect.flatMap(scoped(member), (policy) =>
         lookupReadableIssuePostgres(db, member, policy, reference),

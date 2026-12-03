@@ -405,6 +405,29 @@ function sqliteHarness(path: string): Harness {
 }
 
 function pollStoreTests(current: () => Harness) {
+  test("canonicalises configured UUIDs for polling, checkpoints and error bookkeeping", async () => {
+    const harness = current();
+    const { org } = await harness.seed();
+    const state = pollState(org.toUpperCase());
+    expect(state.organisationId).toBe(org);
+    const configuredOrg = state.organisationId!;
+    const newest = Date.now() - hour;
+    const github = fakeGitHub({ "example/one": [[pullRow(20, newest)]] });
+    await harness.poll(configuredOrg, github.client, state);
+    expect(github.calls.sort()).toEqual(["example/one:1", "example/shared:1"]);
+    expect(await harness.pulls(org)).toEqual(["example/one#20"]);
+    expect(await harness.checkpoint(org, "example/one")).toBe(newest);
+    await harness.poll(configuredOrg, fakeGitHub({ "example/one": ["fail"] }).client, state);
+    expect(await harness.status(state, org)).toMatchObject({
+      configured: true,
+      lastPollStartedAt: expect.any(String),
+      lastPollFinishedAt: expect.any(String),
+      lastPollErrorCount: 1,
+      totalErrorCount: 1,
+    });
+    expect(await harness.checkpoint(org, "example/one")).toBe(newest);
+  });
+
   test("polls each active mapping once and skips archived and other organisations' mappings", async () => {
     const harness = current();
     const { org } = await harness.seed();

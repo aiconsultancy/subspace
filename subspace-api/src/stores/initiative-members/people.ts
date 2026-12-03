@@ -1,8 +1,8 @@
 import { Effect } from "effect";
 import { type Member } from "../../identity";
-import { byKey, page } from "../../paging";
+import { cursorAfter, cursorAnchor } from "../../paging";
 import { dateTimeOrNull } from "../../validation";
-import type { PersonRow, RosterStore } from "./contract";
+import type { RosterStore } from "./contract";
 import { requireInitiativeAdministrator } from "./policy";
 
 export type PeopleQueryInput = {
@@ -22,17 +22,20 @@ export function listPeopleWith(store: RosterStore, member: Member, query: People
       Effect.gen(function* () {
         yield* requireInitiativeAdministrator(edits, member);
         const organisationId = member.organisationId;
-        const people = yield* edits.people(organisationId, query.membership === "none");
-        const key = ({ key }: PersonRow) => key;
-        const result = yield* page(
-          [...people].sort(byKey(key)),
-          { organisationId, view: "initiativeAccess", membership: query.membership },
-          key,
-          query.limit ?? 50,
-          query.cursor,
+        const filter = { organisationId, view: "initiativeAccess", membership: query.membership };
+        const after = yield* cursorAnchor(filter, query.cursor);
+        const limit = query.limit ?? 50;
+        const people = yield* edits.people(
+          organisationId,
+          query.membership === "none",
+          after,
+          limit + 1,
         );
-        if (result.items.length === 0) return { items: [], nextCursor: result.nextCursor };
-        const ids = result.items.map(({ id }) => id);
+        const items = people.slice(0, limit);
+        const last = items.at(-1);
+        if (!last) return { items: [], nextCursor: null };
+        const nextCursor = people.length > limit ? cursorAfter(filter, last.key) : null;
+        const ids = items.map(({ id }) => id);
         const memberships = Map.groupBy(
           yield* edits.personMemberships(organisationId, ids),
           ({ userId }) => userId,
@@ -42,7 +45,7 @@ export function listPeopleWith(store: RosterStore, member: Member, query: People
           ({ userId }) => userId,
         );
         return {
-          items: result.items.map(({ id, displayName, username, email, lastActiveAt }) => ({
+          items: items.map(({ id, displayName, username, email, lastActiveAt }) => ({
             id,
             displayName,
             username,
@@ -57,7 +60,7 @@ export function listPeopleWith(store: RosterStore, member: Member, query: People
             ),
             lastActiveAt: dateTimeOrNull(lastActiveAt),
           })),
-          nextCursor: result.nextCursor,
+          nextCursor,
         };
       }),
     member.organisationId,

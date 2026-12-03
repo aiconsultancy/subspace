@@ -34,8 +34,8 @@ function writableProject(store: WorkflowStore, member: Member, reference: string
   return Effect.gen(function* () {
     yield* store.lockIssues(member.organisationId);
     const joined = yield* readProjectForWriteWith(store, member, reference);
-    const { project } = joined;
-    if (member.agentRank || (member.role !== "admin" && member.id !== project.leadId))
+    const { project, actor } = joined;
+    if (actor.agentRank || (actor.role !== "admin" && actor.id !== project.leadId))
       return yield* Effect.fail(
         problem(403, "Workflow and estimates require the human project lead or an administrator."),
       );

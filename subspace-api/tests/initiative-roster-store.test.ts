@@ -519,6 +519,30 @@ describe("SQLite initiative people view", () => {
       }),
     ));
 
+  test("continues people pages in bytewise name order", () =>
+    withSqlite((db) =>
+      Effect.gen(function* () {
+        yield* seed(db);
+        yield* db
+          .update(sqlite.users)
+          .set({ displayName: "Ａlex" })
+          .where(eq(sqlite.users.id, ids.ben));
+        yield* db
+          .update(sqlite.users)
+          .set({ displayName: "𐐀na" })
+          .where(eq(sqlite.users.id, ids.wren));
+        const admin = yield* row(db, ids.admin);
+        const page = (cursor?: string) =>
+          onSqlite(db, [], peopleView(admin, { view: "initiativeAccess", limit: 3, cursor }));
+        const first = yield* page();
+        expect(first.items.map(({ id }) => id)).toEqual([ids.admin, ids.owner, ids.ben]);
+        expect(first.nextCursor).not.toBeNull();
+        const second = yield* page(first.nextCursor!);
+        expect(second.items.map(({ id }) => id)).toEqual([ids.wren]);
+        expect(second.nextCursor).toBeNull();
+      }),
+    ));
+
   test("records activity for people's successful requests at most once in five minutes", () =>
     withSqlite((db) =>
       Effect.gen(function* () {

@@ -64,12 +64,13 @@ export type IssueCommentReadStore = {
 };
 
 /**
- * The reads and writes one comment change makes in a single write transaction. The caller holds
- * the write lock for the whole change: PostgreSQL's organisation row lock, or SQLite's BEGIN
- * IMMEDIATE. Each store is bound to one organisation and member.
+ * The reads and writes one comment change makes in a single write transaction. Each store is
+ * bound to one organisation and member.
  */
 export type IssueCommentStore = IssueCommentReadStore &
   ProjectReads & {
+    /** Lock before reading issue or thread state. SQLite already holds its write lock. */
+    readonly lockForWrite: () => Query<void>;
     readonly insertComment: (values: CommentInsert) => Query<CommentRow | undefined>;
     /** Writes the change and the version it leaves, and returns the row. */
     readonly updateComment: (

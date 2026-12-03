@@ -37,8 +37,9 @@ import {
   previewEstimates,
   replaceWorkflow,
 } from "../src/workflow";
-import { isolatedDatabase, testDatabase } from "./entra-stack";
+import { acrossOrganisationLock, isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
+import { scopeProjectForContributor } from "./scoped-project-fixture";
 
 type Role = "admin" | "editor";
 type StateKey =
@@ -842,6 +843,27 @@ describe("SQLite workflow store", () => {
       }),
     ));
 
+  test("requires workflow authority from the current scoped membership", () =>
+    withSqlite((db, path) =>
+      Effect.gen(function* () {
+        const b = yield* sqliteBackend(db, path);
+        const { admin, editor } = b.members;
+        yield* scopeProjectForContributor((statement) => db.run(statement), {
+          organisationId: admin.organisationId,
+          projectId: b.web,
+          ownerId: admin.id,
+          contributorId: editor.id,
+        });
+
+        const request: Member = { ...editor, role: "admin" };
+        expect(
+          yield* Effect.flip(b.changeScale(request, { version: 1, scale: "fibonacci" })),
+        ).toMatchObject({ status: 403, detail: expect.stringContaining("human project lead") });
+        expect(yield* b.project()).toMatchObject({ version: 1 });
+        expect(yield* b.audits()).toEqual([]);
+      }),
+    ));
+
   test("writes the comparison key of each renamed or added state with its name", () =>
     withSqlite((db, path) =>
       Effect.gen(function* () {
@@ -884,41 +906,6 @@ describe("SQLite workflow store", () => {
     ));
 });
 
-/**
- * Holds the organisation row lock that a workflow change takes until `request` waits for it, runs
- * `during`, then releases the lock. Waiters are counted from `observer`, outside any transaction: a
- * transaction keeps one snapshot of pg_stat_activity, so counting from the holder would never see them.
- */
-async function lockOrganisationWhile<T>(
-  url: string,
-  observer: pg.Client,
-  organisationId: string,
-  request: () => Promise<T>,
-  during: () => Promise<unknown>,
-) {
-  const barrier = new pg.Client({ connectionString: url });
-  await barrier.connect();
-  try {
-    await barrier.query("BEGIN");
-    await barrier.query("SELECT id FROM organisations WHERE id = $1 FOR UPDATE", [organisationId]);
-    const pending = request();
-    pending.catch(() => {});
-    for (let attempt = 0; ; attempt++) {
-      const { rows } = await observer.query(
-        "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
-      );
-      if (rows[0].n > 0) break;
-      if (attempt > 100) throw new Error("No request waited for the organisation lock.");
-      await Bun.sleep(25);
-    }
-    await during();
-    await barrier.query("COMMIT");
-    return await pending;
-  } finally {
-    await barrier.end();
-  }
-}
-
 describe.skipIf(!testDatabase)("PostgreSQL workflow store", () => {
   let database: Awaited<ReturnType<typeof isolatedDatabase>> | undefined;
   let listener: pg.Client | undefined;
@@ -954,9 +941,8 @@ describe.skipIf(!testDatabase)("PostgreSQL workflow store", () => {
           const b = yield* postgresBackend(db, notified);
           const { admin } = b.members;
           const pending = yield* Effect.promise(() =>
-            lockOrganisationWhile(
+            acrossOrganisationLock(
               url,
-              database!.client,
               admin.organisationId,
               () =>
                 Effect.runPromise(
