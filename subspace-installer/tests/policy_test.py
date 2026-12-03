@@ -80,6 +80,23 @@ def officer_secrets(*extra):
     }}
 
 
+class CrewMappingPolicyTests(unittest.TestCase):
+    def test_only_the_rear_admiral_gets_the_tool_when_the_fleet_api_is_enabled(self):
+        config = example_config()
+        config["stargate"] = {"api": {}}
+        cfg = validate(config, officer_secrets(), check_files=False)
+        rear, captain = cfg["members"]
+        for person, available in ((rear, True), (captain, False)):
+            with self.subTest(role=person["role"]):
+                grants = runtime.harness_permissions(cfg, person)
+                self.assertEqual(any(rule["resource"] == "subspace-crew-mapping" for rule in grants), available)
+                instructions = roles.role_documents(cfg, person, None, Path("/home"))["instructions"]
+                self.assertEqual("subspace-crew-mapping" in instructions, available)
+        cfg["stargate"]["api"] = None
+        self.assertFalse(any(rule["resource"] == "subspace-crew-mapping"
+                             for rule in runtime.harness_permissions(cfg, rear)))
+
+
 class OfficerCodeTests(unittest.TestCase):
     options = {
         "address": "10.20.0.6", "domain": "code.fleet.example.com",

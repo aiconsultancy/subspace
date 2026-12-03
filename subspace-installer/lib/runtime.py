@@ -25,6 +25,7 @@ import time
 from urllib.parse import urlsplit
 
 from agent_files import collect_cloud, private_directory, private_file, provision_cloud, write_private
+import crew_mapping
 import fleet_records
 import irc_accounts
 from github_policy import github_repository, officer_github_repositories
@@ -2293,6 +2294,9 @@ def harness_permissions(cfg, person, starter_grants=(), *, flint=False):
                         for tool in ("refresh_origin", "read_origin_file"))
     if enrolled(cfg):
         commands.append(SUBSPACE_REQUEST_GRANT)
+    if crew_mapping.enabled(cfg, person):
+        commands.extend({"action": "shell", "resource": command, "effect": "allow"}
+                        for command in (crew_mapping.COMMAND, f"{crew_mapping.COMMAND} *"))
     if operations := github_officer_operations(cfg, person):
         commands.append({"action": "shell", "resource": "subspace-github-officer --help", "effect": "allow"})
         commands.extend({"action": "shell", "resource": f"subspace-github-officer {operation} *", "effect": "allow"}
@@ -3955,6 +3959,14 @@ def render(cfg, extra, prune=False):
                 ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "cloud", str(prune).lower()],
                 input=json_text(files), text=True, check=True,
             )
+    rear = cfg["members"][0]
+    mapping_command = APP / "bin" / crew_mapping.COMMAND
+    if crew_mapping.enabled(cfg, rear):
+        port = cfg["stargate"]["api"]["port"]
+        write(mapping_command, f'#!/bin/sh\nexec /usr/bin/python3 {APP}/lib/crew_mapping.py {port} "$@"\n',
+              0o750, f"ss-{rear['id']}")
+    else:
+        mapping_command.unlink(missing_ok=True)
     if enrolled(cfg):
         # The socket directories are owned by groups created with the officer accounts above.
         sockets = agent_socket_directories(cfg)
@@ -3999,7 +4011,6 @@ def render(cfg, extra, prune=False):
         medical_after.append(local_unit)
     units.extend(medical_units(cfg, extra.get("medical", {}), medical_after))
     groups = {}
-    rear = cfg["members"][0]
     default_group = "gateway" if rear["harness"]["type"] == "opencode" else "gateway-opencode"
     for person in cfg["members"]:
         agent_id = person["id"]

@@ -7,6 +7,7 @@ from string import Template
 import sys
 
 from agent_files import MAX_BYTES, agent_directory, write_private
+import crew_mapping
 from github_policy import officer_github_repositories
 import screenshots
 import mockups
@@ -323,6 +324,15 @@ def role_documents(cfg, person, references, home, *, flint=False):
     else:
         values["crew"] = "You have no crew in this fleet. Do the work yourself in your checkout."
     instructions = render(role, "AGENTS.md", values)
+    if crew_mapping.enabled(cfg, person):
+        instructions += (
+            "\n## Crew project mapping\n\n"
+            f"Run `{crew_mapping.COMMAND}` for the live mappings, or "
+            f"`{crew_mapping.COMMAND} <ship-id>` for one captain. "
+            "Use the reported project key when discussing a crew assignment. "
+            "A null project is the default: tell the captain to omit the project argument. "
+            "Check that the crew checkout is ready. If the mapping is unavailable, ask the captain to check it.\n"
+        )
     if flint:
         instructions += (
             "\n## Flint charts\n\n"
