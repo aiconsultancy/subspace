@@ -122,7 +122,7 @@ def active_irc_keys(bun, source, runtime, user):
     try:
         settings = json.loads(runtime.read_text())
         result = subprocess.run(
-            ["runuser", "-u", user, "--", str(bun), "-e", _IRC_KEYS, str(source), settings["config"]],
+            ["/usr/sbin/runuser", "-u", user, "--", str(bun), "-e", _IRC_KEYS, str(source), settings["config"]],
             env=settings["environment"], capture_output=True, check=True, timeout=10,
         )
         keys = json.loads(result.stdout)
