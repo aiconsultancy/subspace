@@ -79,11 +79,12 @@ class FleetCheckoutTests(unittest.TestCase):
                         db.execute("delete from jobs")
                         db.execute("insert into jobs values (?, ?, ?)", (status, key, response))
                         db.commit()
-                        self.assertEqual(fleet_checkout.local_work_idle(path, [], lambda: {active}), idle)
+                        self.assertEqual(fleet_checkout.local_work_idle(path, [], {active}), idle)
                         self.assertEqual(db.execute("select * from jobs").fetchall(), [(status, key, response)])
                 db.execute("update jobs set status = 'responding', response = 'saved reply'")
                 db.commit()
                 self.assertFalse(fleet_checkout.local_work_idle(path, []))
+                self.assertTrue(fleet_checkout.local_work_idle(path, [], set()))
             finally:
                 db.close()
 
