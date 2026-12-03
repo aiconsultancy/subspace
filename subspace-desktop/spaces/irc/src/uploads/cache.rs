@@ -1,16 +1,18 @@
 use super::session::{Demand, Scope, Session};
 use crate::hub::Hub;
-use gpui_kit::{AppContext as _, Context, RenderImage};
+use gpui_kit::{App, AppContext as _, Context, RenderImage};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 use subspace_api_client::chat_uploads::Upload;
-const RGBA_CHANNELS: usize = 4;
+use subspace_framework::dashboard::images::{DecodeLimits, decode_thumbnail};
+
 const CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
-use subspace_framework::dashboard::images::{DecodeLimits, decode_with_limits};
+// Together these limits bound the decoded thumbnail cache to 64 MiB of BGRA.
+const THUMBNAIL_EDGE: u32 = 512;
 const MAX_CARDS: usize = 64;
-const MAX_PIXELS_BYTES: usize = 128 * 1024 * 1024;
+
 #[derive(Clone)]
 pub(crate) enum Card {
     Loading,
@@ -21,6 +23,29 @@ pub(crate) enum Card {
     /// Couldn't load now (network, sign-in): opening it tries again.
     Failed,
 }
+impl Card {
+    fn image(&self) -> Option<&Arc<RenderImage>> {
+        match self {
+            Self::Ready(_, image) => image.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn into_image(self) -> Option<Arc<RenderImage>> {
+        match self {
+            Self::Ready(_, image) => image,
+            _ => None,
+        }
+    }
+}
+
+/// A RenderImage outlives its CPU cache entry in GPUI's sprite atlas.
+fn retire(image: Arc<RenderImage>, cx: &mut App) {
+    // Demand may be called inside a window update. Retire after that window
+    // returns to App so its atlas is included too.
+    cx.defer(move |cx| cx.drop_image(image, None));
+}
+
 #[derive(Default)]
 pub(crate) struct References {
     pub(crate) session: Session,
@@ -35,8 +60,8 @@ pub(crate) struct References {
 impl References {
     /// A card as if it had loaded, for tests.
     #[cfg(test)]
-    pub(crate) fn test_insert(&mut self, key: String, card: Card) {
-        self.insert(key, card);
+    pub(crate) fn test_insert(&mut self, key: String, card: Card, cx: &mut App) {
+        self.insert(key, card, cx);
     }
     pub(crate) fn has_cards(&self) -> bool {
         !self.cards.is_empty()
@@ -45,35 +70,43 @@ impl References {
         self.session.scope()?;
         self.cards.get(key)
     }
-    pub(crate) fn clear(&mut self) {
-        self.cards.clear();
+    pub(crate) fn clear(&mut self, cx: &mut App) {
+        for (_, card) in self.cards.drain() {
+            if let Some(image) = card.into_image() {
+                retire(image, cx);
+            }
+        }
         self.order.clear();
         self.queue.clear();
         self.checked.clear();
         self.pending.clear();
     }
-    fn bytes(&self) -> usize {
-        self.cards
-            .values()
-            .map(|c| match c {
-                Card::Ready(_, Some(image)) => {
-                    let size = image.size(0);
-                    size.width.0 as usize * size.height.0 as usize * RGBA_CHANNELS
-                }
-                _ => 0,
-            })
-            .sum()
-    }
-    fn insert(&mut self, key: String, card: Card) {
-        self.checked.insert(key.clone(), std::time::Instant::now());
-        self.cards.insert(key, card);
-        for old in &self.order {
-            if self.bytes() <= MAX_PIXELS_BYTES {
+    fn make_room(&mut self, key: &str, cx: &mut App) {
+        self.order.retain(|old| old != key);
+        while !self.cards.contains_key(key) && self.cards.len() >= MAX_CARDS {
+            let Some(old) = self.order.pop_front() else {
                 break;
+            };
+            if let Some(image) = self.cards.remove(&old).and_then(Card::into_image) {
+                retire(image, cx);
             }
-            if let Some(Card::Ready(_, image)) = self.cards.get_mut(old) {
-                *image = None;
+            self.checked.remove(&old);
+            if let Some(queued) = self.queue.iter().position(|key| key == &old) {
+                self.queue.remove(queued);
+                self.pending.remove(&old);
             }
+        }
+    }
+
+    fn insert(&mut self, key: String, card: Card, cx: &mut App) {
+        self.checked.insert(key.clone(), std::time::Instant::now());
+        let next_image = card.image().cloned();
+        if let Some(image) = self.cards.insert(key, card).and_then(Card::into_image)
+            && !next_image
+                .as_ref()
+                .is_some_and(|next| Arc::ptr_eq(next, &image))
+        {
+            retire(image, cx);
         }
     }
 }
@@ -92,16 +125,7 @@ pub(crate) fn want(hub: &mut Hub, keys: Vec<String>, cx: &mut Context<Hub>) {
         {
             continue;
         }
-        hub.uploads.order.retain(|old| old != &key);
-        while !hub.uploads.cards.contains_key(&key) && hub.uploads.cards.len() >= MAX_CARDS {
-            if let Some(old) = hub.uploads.order.pop_front() {
-                hub.uploads.cards.remove(&old);
-                hub.uploads.checked.remove(&old);
-                hub.uploads.queue.retain(|key| key != &old);
-            } else {
-                break;
-            }
-        }
+        hub.uploads.make_room(&key, cx);
         hub.uploads
             .cards
             .entry(key.clone())
@@ -131,9 +155,11 @@ fn start(hub: &mut Hub, cx: &mut Context<Hub>) {
                 .await;
             let _ = this.update(cx, |hub, cx| {
                 hub.uploads.busy = hub.uploads.busy.saturating_sub(1);
-                if hub.uploads.session.matches(&scope) && hub.uploads.cards.contains_key(&key) {
+                if hub.uploads.session.matches(&scope) {
                     hub.uploads.pending.remove(&key);
-                    hub.uploads.insert(key, card);
+                    if hub.uploads.cards.contains_key(&key) {
+                        hub.uploads.insert(key, card, cx);
+                    }
                 }
                 start(hub, cx);
                 cx.notify();
@@ -162,10 +188,9 @@ fn load(key: &str, scope: &Scope, previous: Option<Card>) -> Card {
     let image = if held.is_some() {
         held
     } else if meta.content_type.starts_with("image/") {
-        client
-            .chat_upload_bytes(&meta)
-            .ok()
-            .and_then(|bytes| decode_with_limits(&bytes, &meta.content_type, limits()).ok())
+        client.chat_upload_bytes(&meta).ok().and_then(|bytes| {
+            decode_thumbnail(&bytes, &meta.content_type, limits(), THUMBNAIL_EDGE).ok()
+        })
     } else {
         None
     };
