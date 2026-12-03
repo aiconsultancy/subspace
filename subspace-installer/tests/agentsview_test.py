@@ -3,13 +3,13 @@
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 INSTALLER = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(INSTALLER / "lib"), str(INSTALLER / "vm")]
 import agentsview  # noqa: E402
-import network  # noqa: E402
 import runtime  # noqa: E402
 import fleet_setup  # noqa: E402
 
@@ -39,9 +39,28 @@ class AgentsViewTests(unittest.TestCase):
         self.assertEqual(command[-2:], ["--server", "http://127.0.0.1:8086"])
         self.assertNotIn(cfg["agentsview"]["readerUrl"], " ".join(command))
         self.assertFalse(runtime.officer_history_enabled({"agentsview": {"enabled": True}}))
-        rules = network.rules({"agentsview": 8080, "agentsview-history": 8086}, [1000], [], 701, officers=[703, 704])
+
+    def test_installed_firewall_allows_reader_to_probe_only_its_own_listener(self):
+        cfg = {
+            "agentsview": {"enabled": True, "readerUrl": "fixture", "port": 8080, "historyPort": 8086},
+            "dashboard": {"port": 8070}, "proxy": {"port": 8317}, "stargate": {"api": None},
+            "operators": ["operator"], "members": [{"id": "example", "harness": {"type": "opencode"}}],
+            "irc": {"mode": "remote"}, "agentEgress": [], "mockupPreviews": {"enabled": False},
+            "officerCode": None,
+        }
+        uids = {"operator": 1000, runtime.VIEW: 701, runtime.VIEW_READER: 702,
+                "ss-example": 703, runtime.GATEWAY: 704}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "identity").mkdir()
+            with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
+                    patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
+                    patch.object(runtime.network, "resolvers", return_value=[]):
+                runtime.render_firewall(cfg)
+        rules = write.call_args_list[0].args[1]
         self.assertIn("dport 8080 meta skuid != { 0, 701, 1000 }", rules)
-        self.assertIn("dport 8086 meta skuid != { 0, 703, 704, 1000 }", rules)
+        self.assertIn("dport 8086 meta skuid != { 0, 702, 703, 1000 }", rules)
+        self.assertIn('iifname != "lo" tcp dport { 8070, 8080, 8086, 8317 } reject', rules)
 
     def test_source_update_preserves_auth_and_embedding_settings(self):
         with tempfile.TemporaryDirectory() as tmp:

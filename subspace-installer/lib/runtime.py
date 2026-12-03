@@ -3315,8 +3315,10 @@ def render_firewall(cfg):
     ports = {service: cfg[service]["port"] for service in ("dashboard", "proxy")}
     if cfg["agentsview"]["enabled"]:
         ports["agentsview"] = cfg["agentsview"]["port"]
+    history_reader = None
     if officer_history_enabled(cfg):
         ports["agentsview-history"] = cfg["agentsview"]["historyPort"]
+        history_reader = pwd.getpwnam(VIEW_READER).pw_uid
     if cfg["stargate"]["api"]:
         ports["stargate-api"] = cfg["stargate"]["api"]["port"]
     preview_clients = set()
@@ -3346,7 +3348,8 @@ def render_firewall(cfg):
     config = ETC / "firewall.nft"
     write(config, network.rules(ports, admins, clients, pwd.getpwnam(VIEW).pw_uid,
                                 officers=officers.values(), dns=dns, allowed=allowed,
-                                preview_clients=preview_clients, officer_code_clients=officer_code_clients), 0o600)
+                                preview_clients=preview_clients, officer_code_clients=officer_code_clients,
+                                history_reader=history_reader), 0o600)
     write(SYSTEMD / FIREWALL, "\n".join([
         "[Unit]", "Description=Subspace fleet local service firewall",
         "After=nftables.service",
