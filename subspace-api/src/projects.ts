@@ -23,6 +23,7 @@ import {
   waitingForInitiative,
 } from "./initiative-policy";
 import { ReviewRequirementsInput, writeReviewRequirements } from "./model-review-policy";
+import { addActivity } from "./issue-activity";
 import { lockInitiativeWrites } from "./organisation-lock";
 import { byKey, page } from "./paging";
 import { problem } from "./problems";
@@ -416,6 +417,32 @@ export const createProject = (member: Member, payload: typeof ProjectInput.Type)
             isDefault: type === "backlog",
           })),
         );
+        const [counter] = yield* takeIssueNumber(tx, member, project.id);
+        if (!counter)
+          return yield* Effect.fail(
+            problem(500, "The project could not allocate its first issue."),
+          );
+        const number = counter.nextIssueNumber - 1;
+        const [tracker] = yield* tx
+          .insert(issues)
+          .values({
+            organisationId: member.organisationId,
+            projectId: project.id,
+            number,
+            identifier: `${project.key}-${number}`,
+            type: "tracker",
+            title: "General updates",
+            summary: "One-off requests without a dedicated tracker need a place to be recorded.",
+            description: "File one-off requests here when they do not have a dedicated tracker.",
+            stateId: defaultStateId,
+            createdById: member.id,
+          })
+          .returning({ id: issues.id });
+        if (!tracker)
+          return yield* Effect.fail(
+            problem(500, "The General updates tracker could not be created."),
+          );
+        yield* addActivity(tx, member, tracker.id, "issue.created", { mentionUserIds: [] });
         return projectDto(project, lead);
       }),
     );

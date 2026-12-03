@@ -60,6 +60,15 @@ listener. Local Compose opts in and publishes to loopback. Its
 container. Use that setting only with loopback port publishing and a trusted
 container network. The default server provider outside Compose is WorkOS.
 
+## Default project tracker
+
+Creating a project also creates its **General updates** tracker in Backlog.
+It uses the first issue number in the project. Find it with
+`GET /api/v1/issues?project=KEY&type=tracker&q=General%20updates`. File new one-off
+issues without a dedicated tracker as children by setting their `parentId` to
+the tracker's ID or issue key. Keep its title so agents can find it. Its state follows
+its children, so completing all the children can close the tracker until new work is filed.
+
 ## Issue attachments and recent project documents
 
 Projects can set `requireFrontendDesignApproval` and
