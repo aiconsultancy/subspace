@@ -107,6 +107,37 @@ test("the last outcome has a compact preview and full formatted task text", asyn
   assert.doesNotMatch(html, /<img/);
 });
 
+test("task hover cards preserve formatting and keep long tasks brief", async () => {
+  const state = await loadedState();
+  const context = state.ships.galactica.crewMembers[0].contexts[0];
+  const summary = [
+    "# Repair the relay",
+    "",
+    "- **Check** the `relay-status` output.",
+    "- Keep the *pilot* online.",
+    "",
+    EVIL,
+    "",
+    "Detailed rollout notes. ".repeat(30),
+    "End of the task.",
+  ].join("\n");
+  context.current.summary = summary;
+  const m = model(state);
+  for (const hit of [
+    { kind: "ctx", ref: context },
+    { kind: "recent", ref: { ...context.current, summary } },
+    { kind: "crew", ship: "galactica", crew: "starbuck" },
+  ]) {
+    const html = tooltip(m, hit);
+    assert.match(html, /<p class="task-heading"><strong>Repair the relay<\/strong><\/p>/);
+    assert.match(html, /<ul><li><strong>Check<\/strong> the <code>relay-status<\/code> output\.<\/li><li>Keep the <em>pilot<\/em> online\.<\/li><\/ul>/);
+    assert.match(html, /&lt;img/);
+    assert.doesNotMatch(html, /<img|End of the task|task-disclosure/);
+    assert.match(html, /Full task in crew details/);
+  }
+  assert.match(tooltip(m, { kind: "ctx", ref: { project: "Relay" } }), /No task/);
+});
+
 test("issue tiles: available ones are buttons with glyphs; others degrade to quiet rows", () => {
   const get = (id) => ({ "FLT-212": sampleResolve(["FLT-212"])[0], "ABC-1": { identifier: "ABC-1", state: "signed-out" } })[id] ?? null;
   const html = issueTiles(["FLT-212", "ABC-1", "ABC-2"], get, true);

@@ -97,6 +97,12 @@ impl SubspaceApp {
             self.push_toast(Toast::info(format!("{} is closed.", point.label)), cx);
             return;
         };
+        let return_point = point.clone();
+        if self.defer_space_change(window, cx, move |app, window, cx| {
+            app.return_to_view(requester, &return_point, window, cx);
+        }) {
+            return;
+        }
         if let Some(key) = &point.location
             && !self.dashboards[index].return_to(key, window, cx)
         {

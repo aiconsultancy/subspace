@@ -4,7 +4,7 @@
 
 use gpui_kit::{
     AnyElement, App, Context, FocusHandle, Global, InteractiveElement as _, IntoElement, Keystroke,
-    ParentElement, SharedString, Window, div,
+    ParentElement, SharedString, WeakEntity, Window, div,
 };
 use subspace_dashboard::action::{Intent, dialog_button};
 use subspace_dashboard::{Tokens, dialog, prefs};
@@ -13,6 +13,30 @@ use subspace_lucide::IconName;
 use super::SubspaceApp;
 use super::keys::save_prefs;
 use crate::settings::CONFIRM_QUIT_KEY;
+
+#[derive(Default)]
+struct ExitWindows(Vec<WeakEntity<SubspaceApp>>);
+
+impl Global for ExitWindows {}
+
+pub(super) fn register(cx: &mut Context<SubspaceApp>) {
+    let current = cx.weak_entity();
+    let windows = &mut cx.default_global::<ExitWindows>().0;
+    windows.retain(|window| window.upgrade().is_some());
+    windows.push(current);
+}
+
+/// Read peer windows without re-entering the window handling the exit.
+fn peer_exit_warnings(cx: &Context<SubspaceApp>) -> Vec<SharedString> {
+    let current = cx.weak_entity();
+    cx.try_global::<ExitWindows>()
+        .into_iter()
+        .flat_map(|windows| &windows.0)
+        .filter(|window| **window != current)
+        .filter_map(WeakEntity::upgrade)
+        .flat_map(|window| window.read(cx).exit_warnings(cx))
+        .collect()
+}
 
 /// What happens after the app quits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,11 +65,25 @@ impl SubspaceApp {
     }
 
     fn request_exit(&mut self, exit: Exit, cx: &mut Context<Self>) {
-        if prefs::get(cx, CONFIRM_QUIT_KEY).as_deref() != Some("true") {
+        let confirm = prefs::get(cx, CONFIRM_QUIT_KEY).as_deref() == Some("true");
+        let warnings = if confirm || exit == Exit::Restart {
+            self.exit_warnings(cx)
+                .into_iter()
+                .chain(peer_exit_warnings(cx))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !confirm && warnings.is_empty() {
             exit_now(exit, cx);
             return;
         }
         self.quit_exit = exit;
+        self.quit_warnings = Some(warnings);
+        cx.notify();
+    }
+
+    fn exit_warnings(&self, cx: &App) -> Vec<SharedString> {
         let warnings = self
             .dashboards
             .iter()
@@ -53,8 +91,7 @@ impl SubspaceApp {
             .map(|dashboard| dashboard.quit_warnings(cx))
             .chain([self.terminal_quit_warnings(cx)])
             .collect::<Vec<_>>();
-        self.quit_warnings = Some(collect_quit_warnings(&warnings));
-        cx.notify();
+        collect_quit_warnings(&warnings)
     }
 
     fn cancel_quit(&mut self, cx: &mut Context<Self>) {
@@ -70,7 +107,7 @@ impl SubspaceApp {
         let warnings = self.quit_warnings.as_ref()?;
         let exit = self.quit_exit;
         let focus = quit_focus(cx);
-        let body = div().child(quit_heading(warnings)).children(
+        let body = div().child(quit_heading(exit, warnings)).children(
             warnings
                 .iter()
                 .map(|warning| div().child(warning.clone()).into_any_element()),
@@ -163,11 +200,11 @@ fn confirm_icon(exit: Exit) -> subspace_lucide::SvgIcon {
     }
 }
 
-fn quit_heading(warnings: &[SharedString]) -> &'static str {
-    if warnings.is_empty() {
-        "Quit the app?"
-    } else {
-        "Quit the app? These programs are still running:"
+fn quit_heading(exit: Exit, warnings: &[SharedString]) -> &'static str {
+    match (exit, warnings.is_empty()) {
+        (Exit::Quit, true) => "Quit the app?",
+        (Exit::Restart, true) => "Quit and restart the app?",
+        (_, false) => "Review these before you continue.",
     }
 }
 
@@ -200,8 +237,18 @@ mod tests {
     }
 
     #[test]
-    fn the_heading_names_running_programs_only_when_there_are_some() {
-        assert_eq!(quit_heading(&[]), "Quit the app?");
-        assert!(quit_heading(&[SharedString::from("vim")]).ends_with("still running:"));
+    fn the_heading_names_the_action_or_asks_to_review_warnings() {
+        assert_eq!(quit_heading(Exit::Quit, &[]), "Quit the app?");
+        assert_eq!(
+            quit_heading(Exit::Restart, &[]),
+            "Quit and restart the app?"
+        );
+        assert_eq!(
+            quit_heading(
+                Exit::Restart,
+                &[SharedString::from("Unsaved issue changes")]
+            ),
+            "Review these before you continue."
+        );
     }
 }

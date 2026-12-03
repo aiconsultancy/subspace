@@ -316,6 +316,9 @@ record. [Change records](changes/README.md) explains the convention.
   paged patches and a hex view of binary files.
 - [Fleet Console inspector text](changes/fleet-console-task-preview/README.md)
   covers compact task previews, formatted expansion and ship summaries.
+- [Desktop interaction fixes](changes/desktop-interaction-fixes/README.md)
+  covers Channels selection, PR tiles, Starbase refresh, issue editing,
+  updater actions and Fleet Console hover text.
 - [Workspace shell review findings](changes/workspace-shell-review-findings/intent.md):
   the follow-up that takes every open review finding of the workspace shell,
   starting with Decisions dropping what it read when the account changes.

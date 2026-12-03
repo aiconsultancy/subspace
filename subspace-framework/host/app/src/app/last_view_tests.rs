@@ -5,7 +5,9 @@ use gpui_kit::{
     App, Context, EventEmitter, FocusHandle, Focusable, Global, IntoElement, Render, SharedString,
     TestAppContext, Window, WindowHandle, div,
 };
-use subspace_dashboard::{Dashboard, DashboardEvent, ReturnLocation, ReturnPoint, prefs};
+use subspace_dashboard::{
+    ContinueSpaceChange, Dashboard, DashboardEvent, ReturnLocation, ReturnPoint, prefs,
+};
 
 use super::SubspaceApp;
 
@@ -19,6 +21,8 @@ struct Seen {
     returned_to: Vec<String>,
     /// What the issue-like board was told it was reached from.
     arrivals: Vec<Option<ReturnPoint>>,
+    defer_issue_leave: bool,
+    resume_issue_leave: Option<ContinueSpaceChange>,
 }
 impl Global for Seen {}
 
@@ -79,6 +83,20 @@ impl Dashboard for Tracker {
     fn arrived_from(&mut self, from: Option<ReturnPoint>, cx: &mut Context<Self>) {
         cx.global_mut::<Seen>().arrivals.push(from);
     }
+
+    fn prepare_to_leave(
+        &mut self,
+        resume: ContinueSpaceChange,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let seen = cx.global_mut::<Seen>();
+        if !seen.defer_issue_leave {
+            return true;
+        }
+        seen.resume_issue_leave = Some(resume);
+        false
+    }
 }
 
 impl Dashboard for Other {
@@ -137,6 +155,34 @@ fn toasts(app: &SubspaceApp) -> Vec<String> {
         .iter()
         .map(|shown| shown.toast.text.to_string())
         .collect()
+}
+
+#[gpui_kit::test]
+fn switching_spaces_waits_for_the_current_space_to_resume(cx: &mut TestAppContext) {
+    let (window, _root) = open(cx);
+    window
+        .update(cx, |app, window, cx| {
+            app.switch_to(ISSUES, window, cx);
+            cx.global_mut::<Seen>().defer_issue_leave = true;
+
+            app.switch_to(OTHER, window, cx);
+            assert!(app.shows_current(ISSUES));
+
+            let seen = cx.global_mut::<Seen>();
+            seen.defer_issue_leave = false;
+            let resume = seen
+                .resume_issue_leave
+                .take()
+                .expect("pending Space change");
+            resume(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        window
+            .read_with(cx, |app, _| app.shows_current(OTHER))
+            .unwrap()
+    );
 }
 
 #[gpui_kit::test]

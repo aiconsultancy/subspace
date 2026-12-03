@@ -8,6 +8,7 @@ mod drafts;
 mod footer;
 mod steps;
 
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
@@ -93,6 +94,7 @@ fn content(
     conversation: &Entity<crate::conversation::Conversation>,
     cx: &App,
 ) -> AnyElement {
+    let scope = board.threads.selection_scope(buffer).unwrap_or_default();
     let mut context = conversation.read(cx).row_context(cx);
     context.focus = None;
     context.card = None;
@@ -134,6 +136,7 @@ fn content(
                 .map(|timeline| steps::section(timeline, (board, buffer, thread), cx)),
         )
         .child(replies(thread, (board, buffer), &context, cx))
+        .text_selection_scope(scope)
         .into_any_element()
 }
 

@@ -13,6 +13,7 @@ mod keys;
 mod owners;
 mod panel;
 pub(crate) mod reacting;
+mod selection;
 
 pub(crate) use keys::{KEYS, bind_keys, hover};
 #[cfg(test)]
@@ -364,6 +365,7 @@ impl Conversation {
     pub(crate) fn row_context(&self, cx: &App) -> RowContext {
         RowContext {
             conversation: self.me.clone(),
+            virtual_row: None,
             mentions: mentions(self, cx),
             today: Local::now().date_naive(),
             claim: claim(self, cx),
@@ -394,7 +396,8 @@ impl Conversation {
         let Some(row) = self.scroll.row(index) else {
             return (div().into_any_element(), Vec::new());
         };
-        let context = self.row_context(cx);
+        let mut context = self.row_context(cx);
+        context.virtual_row = Some((self.scroll.selection, self.scroll.selection_order(index)));
         let state = &self.hub.read(cx).state;
         let Some(held) = state.buffer(&self.buffer) else {
             return (div().into_any_element(), Vec::new());
@@ -456,7 +459,12 @@ impl Conversation {
             .min_w_0()
             .min_h_0()
             .child(div().flex_1().min_h_0().child(transcript::scroller(
-                self.scroll.state.clone(),
+                &self.scroll,
+                selection::viewport(
+                    self.scroll.selection,
+                    self.me.clone(),
+                    self.keyboard.handle.clone(),
+                ),
                 &tokens,
                 move |index, _, cx| {
                     let (row, issues) = me

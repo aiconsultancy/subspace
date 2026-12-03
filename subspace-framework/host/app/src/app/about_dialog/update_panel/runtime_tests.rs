@@ -22,7 +22,9 @@ pub(crate) fn set_available_for_test(version: Option<&str>, cx: &mut gpui_kit::A
     });
 }
 
-fn mount(cx: &mut TestAppContext) -> (gpui_kit::Entity<UpdatePanel>, &mut VisualTestContext) {
+pub(super) fn mount(
+    cx: &mut TestAppContext,
+) -> (gpui_kit::Entity<UpdatePanel>, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
@@ -42,7 +44,7 @@ fn mount(cx: &mut TestAppContext) -> (gpui_kit::Entity<UpdatePanel>, &mut Visual
     (panel, cx)
 }
 
-fn settle(cx: &mut VisualTestContext) {
+pub(super) fn settle(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.run_until_parked();
 }

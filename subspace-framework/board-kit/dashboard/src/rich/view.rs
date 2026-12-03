@@ -13,7 +13,7 @@ use gpui_kit::{
 use crate::row_menu::MenuChat;
 use gpui_kit::base::StyledExt as _;
 
-use super::menu;
+use super::{menu, native_state};
 
 pub(super) type Claim = Arc<dyn Fn(&str, &mut Window, &mut App) -> bool + Send + Sync>;
 type Configure = Box<dyn FnOnce(TextView, RichTextContext) -> TextView>;
@@ -155,6 +155,7 @@ pub struct RichText {
     menu_host: Option<MenuHost>,
     menu: bool,
     fallback: Option<String>,
+    state_provider: Option<native_state::Provider>,
 }
 
 // qual:allow(dry, boilerplate) reason: "The controlled wrapper forwards native capabilities while preserving shared menu and find ownership."
@@ -170,7 +171,18 @@ impl RichText {
             menu_host: None,
             menu: true,
             fallback: None,
+            state_provider: None,
         }
+    }
+
+    /// Reuses native state retained by a virtualised view when its row remounts.
+    // qual:api — consumed by Channels through the Framework facade.
+    pub fn state_from(
+        mut self,
+        provider: impl FnOnce(&Window, &App) -> Option<Entity<TextViewState>> + 'static,
+    ) -> Self {
+        self.state_provider = Some(Box::new(provider));
+        self
     }
 
     /// Configure the real Kit view without hiding its remaining capabilities.
@@ -235,12 +247,8 @@ impl Styled for RichText {
 impl RenderOnce for RichText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scope = crate::find_in_page::current(cx);
-        let pooled = scope.as_ref().and_then(|scope| {
-            scope
-                .session
-                .read(cx)
-                .pooled(&self.id, scope.identity.as_ref())
-        });
+        let pooled =
+            native_state::existing_state(self.state_provider, &self.id, scope.as_ref(), window, cx);
         let owner = retained_owner(&self.id, &self.source, pooled, window, cx);
         let state = owner.read(cx).state.clone();
         if let Some(scope) = &scope {

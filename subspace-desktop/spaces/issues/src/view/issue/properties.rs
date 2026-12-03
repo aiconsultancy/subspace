@@ -54,6 +54,12 @@ fn facts(f: &IssueFields, projects: &[Project], names: &LinkedNames<'_>) -> Vec<
         Fact::new("Labels", labels),
         Fact::new("Due date", f.due_date.as_deref().unwrap_or("No due date")),
     ]);
+    if f.kind != "tracker" {
+        facts.extend(
+            f.ready_for_agents
+                .map(|ready| Fact::new("Ready for agents", if ready { "Yes" } else { "No" })),
+        );
+    }
     facts.extend(context(f, projects, names));
     // The projects contract exposes no estimate/cycle capability flags. Populated
     // issue values are the only positive signal; never invent empty controls.
@@ -176,7 +182,8 @@ fn property_row(
     let target = issues
         .can_edit_issue()
         .then(|| EditTarget::property(fact.label, detail.fields.kind == "tracker"))
-        .flatten();
+        .flatten()
+        .filter(|_| fact.label != "Ready for agents" || can_mark_ready(&detail.fields));
     let disabled = issues.inline_field_active();
     let value = value(&fact, &detail.fields, detail.parent.is_some(), tokens, cx);
     panel::fact_row(fact.label, fact.value, "property", tokens)
@@ -190,6 +197,10 @@ fn property_row(
         .child(value)
         .children(target.map(|target| edit_action(fact.label, target, disabled, cx)))
         .into_any_element()
+}
+
+fn can_mark_ready(fields: &IssueFields) -> bool {
+    fields.assignee.is_none() && !crate::model::StateKind::parse(&fields.state.kind).is_terminal()
 }
 
 fn milestone_label(issues: &Issues) -> Option<&str> {

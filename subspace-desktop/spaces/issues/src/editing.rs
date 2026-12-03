@@ -3,6 +3,7 @@
 mod confirmation;
 mod draft;
 mod entry;
+mod leave;
 mod properties;
 mod saving;
 mod state_change;
@@ -50,6 +51,8 @@ pub(crate) struct IssueEditor {
     /// A newer version of the edited issue, read after a change elsewhere.
     elsewhere: Option<Box<IssueDetail>>,
     discard: bool,
+    leave_prompt_open: bool,
+    after_save: Option<subspace_framework::dashboard::ContinueSpaceChange>,
     previous_focus: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
 }
@@ -248,6 +251,7 @@ impl Issues {
                 move_children: true,
             },
             TrackerConfirmation::State { .. } => {
+                editor.after_save = None;
                 cx.notify();
                 return;
             }
@@ -263,6 +267,7 @@ impl Issues {
             return;
         }
         if matches!(editor.phase, Phase::ConfirmingChildren(_)) {
+            editor.after_save = None;
             editor.phase = Phase::Editing;
             cx.notify();
             return;

@@ -24,7 +24,7 @@ pub(crate) const NOT_LISTED: (&str, &str) = (
 /// failed read.
 pub(crate) const KEPT: (&str, &str) = (
     "Not current",
-    "The fleet's Fleet API could not read the fleet just now and sent what it last read. Ships show again once it reads the fleet.",
+    "The fleet's Fleet API could not read the fleet just now and sent what it last read. Live figures show once it reads the fleet.",
 );
 /// A live fleet whose first overview has not arrived.
 pub(crate) const FIRST: (&str, &str) = ("Waiting", WAITING);

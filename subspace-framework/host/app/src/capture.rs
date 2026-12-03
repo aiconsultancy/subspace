@@ -101,6 +101,7 @@ enum Step {
     Type(String),
     Key(String),
     Installed(String),
+    UpdateFixture(String),
     Account(String),
     Resize(f32, f32),
     Shot(String),
@@ -135,6 +136,7 @@ fn parse_step(step: &str) -> Option<Step> {
         ("type", _) => Some(Step::Type(value.to_owned())),
         ("key", _) => Some(Step::Key(value.to_owned())),
         ("installed", _) => Some(Step::Installed(value.to_owned())),
+        ("update-fixture", _) => Some(Step::UpdateFixture(value.to_owned())),
         ("account", _) => Some(Step::Account(value.to_owned())),
         ("drop", _) => {
             let mut parts = value.splitn(DROP_FIELDS, ',');
@@ -225,6 +227,7 @@ async fn run_step(step: &Step, dir: &Path, cx: &mut AsyncApp) -> Result<(), Stri
         Step::Type(text) => cx.update(|cx| press(text.chars().map(String::from), cx)),
         Step::Key(keys) => cx.update(|cx| press_space(keys, cx)),
         Step::Installed(version) => cx.update(|cx| installed(version, cx)),
+        Step::UpdateFixture(stage) => cx.update(|cx| update_fixture(stage, cx)),
         Step::Account(state) => cx.update(|cx| crate::account::fixture(state, cx)),
         Step::Resize(width, height) => cx.update(|cx| resize(size(px(*width), px(*height)), cx)),
         Step::Shot(name) => capture_shot(name, dir, cx).await,
@@ -249,6 +252,16 @@ fn ticks(duration: Duration) -> impl Iterator<Item = Duration> {
     let whole = duration.as_millis() / FRAME.as_millis();
     let rest = duration.saturating_sub(FRAME * whole as u32);
     std::iter::repeat_n(FRAME, whole as usize).chain((!rest.is_zero()).then_some(rest))
+}
+
+#[cfg(feature = "capture")]
+fn update_fixture(stage: &str, cx: &mut App) -> Result<(), String> {
+    crate::app::seed_update(stage, cx)
+}
+
+#[cfg(not(feature = "capture"))]
+fn update_fixture(_: &str, _: &mut App) -> Result<(), String> {
+    Err("Update fixtures require the capture feature".into())
 }
 
 #[cfg(feature = "capture")]

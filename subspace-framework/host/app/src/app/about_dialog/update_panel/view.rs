@@ -75,7 +75,9 @@ fn content(
                 .flex_wrap()
                 .gap_3()
                 .child(details(panel, tokens))
-                .child(update_button(panel, entity, restart)),
+                .when(!matches!(panel.state, UpdateState::Installing(_)), |row| {
+                    row.child(update_button(panel, entity, restart))
+                }),
         )
         .children(
             panel
@@ -160,6 +162,12 @@ fn status_element(status: String, busy: bool, tokens: &Tokens) -> AnyElement {
                 .flex_shrink_0()
                 .child(Spinner::new().small())
         }))
-        .child(div().min_w_0().child(status))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .when(busy, |text| text.truncate())
+                .child(status),
+        )
         .into_any_element()
 }

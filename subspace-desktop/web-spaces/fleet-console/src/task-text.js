@@ -3,6 +3,8 @@
 import { esc } from "./html.js";
 
 const PREVIEW_LENGTH = 140;
+const HOVER_LENGTH = 360;
+const HOVER_LINES = 8;
 const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|(?<![\p{L}\p{M}\p{N}_])__([^_\n]+)__(?![\p{L}\p{M}\p{N}_])|\*([^*\n]+)\*/gu;
 const FENCE = /^ {0,3}(`{3,}|~{3,})[^\n]*\n/gm;
 const LIST_ITEM = /^([ \t]*)(?:(\d{1,9})[.)]|[-+*])\s+(.+)$/;
@@ -79,8 +81,22 @@ function formatted(text) {
   return html + prose(text.slice(offset));
 }
 
+const normalise = (text) => text.replace(/\r\n?/g, "\n").trim();
+
+export function taskTooltip(value) {
+  const text = normalise(value ?? "");
+  if (!text) return "";
+  const lines = text.split("\n", HOVER_LINES + 1);
+  const excerpt = lines.slice(0, HOVER_LINES).join("\n");
+  const shortened = lines.length > HOVER_LINES || excerpt.length > HOVER_LENGTH;
+  const body = excerpt.length > HOVER_LENGTH
+    ? excerpt.slice(0, HOVER_LENGTH).replace(/[\uD800-\uDBFF]$/, "").trimEnd()
+    : excerpt;
+  return `<div class="task-prose">${formatted(body)}</div>${shortened ? '<small class="tip-more">Full task in crew details</small>' : ""}`;
+}
+
 export function taskText(value, key) {
-  const text = value.replace(/\r\n?/g, "\n").trim();
+  const text = normalise(value);
   const taskKey = esc(key);
   if (!text) return `<span hidden data-task-text="${taskKey}"></span>`;
   if (text.length <= PREVIEW_LENGTH && !text.includes("\n")) return `<div class="task-prose" data-task-text="${taskKey}">${prose(text)}</div>`;

@@ -1,14 +1,16 @@
+// Modified by the Subspace contributors. See SUBSPACE-PATCH.md and subspace.patch.
+
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
-    ops::Range,
+    collections::{HashMap, HashSet},
+    ops::{Range, RangeInclusive},
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Element, ElementId, Entity, EntityId, EventEmitter,
-    Global, GlobalElementId, Half, Hitbox, HitboxBehavior, Hsla, InputEvent as _,
+    FocusHandle, Global, GlobalElementId, Half, Hitbox, HitboxBehavior, Hsla, InputEvent as _,
     InspectorElementId, IntoElement, LayoutId, LongPressEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent,
     SharedString, Style, Subscription, TextLayout, TouchDragEvent, TouchPhase, WeakEntity, Window,
@@ -23,7 +25,7 @@ use crate::{AutoScroll, GlobalState};
 
 /// An opaque selection layer identifier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct TextSelectionScopeId(u64);
+pub struct TextSelectionScopeId(u64, bool);
 
 impl TextSelectionScopeId {
     /// Allocates a process-unique scope identifier.
@@ -37,12 +39,17 @@ impl TextSelectionScopeId {
                 value.checked_add(1)
             })
             .expect("text selection scope identifiers exhausted");
-        Self(value)
+        Self(value, false)
+    }
+
+    /// Allocates a scope that a pointer gesture can activate by hitting its text.
+    pub fn pane() -> Self {
+        Self(Self::new().0, true)
     }
 
     #[cfg(test)]
     const fn from_raw(value: u64) -> Self {
-        Self(value)
+        Self(value, false)
     }
 }
 
@@ -226,6 +233,7 @@ pub struct TextSelectionRegistration {
     self_scroll: bool,
     selection_edges: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
     rendered: Option<WeakEntity<RenderedMarker>>,
+    virtual_owner: Option<WeakEntity<crate::TextViewState>>,
 }
 
 impl TextSelectionRegistration {
@@ -242,6 +250,7 @@ impl TextSelectionRegistration {
             self_scroll: false,
             selection_edges: None,
             rendered: None,
+            virtual_owner: None,
         }
     }
 
@@ -311,6 +320,16 @@ impl TextSelectionRegistration {
     /// view keeps that order while only some of its siblings paint again.
     pub(crate) fn in_paint_order(mut self) -> Self {
         self.paint_order = true;
+        self
+    }
+
+    pub(crate) fn virtual_row(
+        mut self,
+        order: u64,
+        owner: WeakEntity<crate::TextViewState>,
+    ) -> Self {
+        self.document_order = order;
+        self.virtual_owner = Some(owner);
         self
     }
 
@@ -654,6 +673,7 @@ fn point_in_selection_band(
 type FocusCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 type ClearHandler = Rc<dyn Fn(&mut App)>;
 type CopyCallback = Rc<dyn Fn(&mut App) -> String>;
+type VirtualText = Rc<dyn Fn(RangeInclusive<u64>, &HashSet<u64>, &App) -> Vec<(u64, String)>>;
 type ContentKeyResolver = Rc<dyn Fn(Point<Pixels>, &App) -> Option<TextSelectionContentKey>>;
 
 /// Notifications emitted by a text-selection participant.
@@ -678,7 +698,28 @@ struct CopyItem {
     fallback: String,
 }
 
-fn resolve_copy_items(mut items: Vec<CopyItem>, cx: &mut App) -> String {
+struct SelectionCopy {
+    items: Vec<CopyItem>,
+    virtual_rows: Option<(VirtualText, RangeInclusive<u64>)>,
+}
+
+fn resolve_copy_items(copy: SelectionCopy, cx: &mut App) -> String {
+    let SelectionCopy {
+        mut items,
+        virtual_rows,
+    } = copy;
+    if let Some((text, range)) = virtual_rows {
+        let painted = items.iter().map(|item| item.document_order).collect();
+        items.extend(
+            text(range, &painted, cx)
+                .into_iter()
+                .map(|(order, fallback)| CopyItem {
+                    document_order: order,
+                    callback: None,
+                    fallback,
+                }),
+        );
+    }
     items.sort_by_key(|item| item.document_order);
     items
         .into_iter()
@@ -1216,6 +1257,7 @@ struct SelectionEndpoint {
     inside_text: bool,
     content_key: Option<TextSelectionContentKey>,
     content_key_resolver: Option<(ContentKeyResolver, Point<Pixels>)>,
+    virtual_owner: Option<Entity<crate::TextViewState>>,
 }
 
 impl SelectionEndpoint {
@@ -1348,6 +1390,21 @@ struct ParticipantPaintOrder {
     refresh_requested: bool,
 }
 
+/// The clipped bounds where a drag can start even between text rows.
+struct PointerPane {
+    bounds: Bounds<Pixels>,
+    rendered: WeakEntity<RenderedMarker>,
+}
+
+/// Copy source for rows not drawn by a virtual list. The frame marker also
+/// distinguishes a scrolled-out endpoint from an unmounted list.
+struct VirtualPane {
+    bounds: Bounds<Pixels>,
+    focus: FocusHandle,
+    rendered: WeakEntity<RenderedMarker>,
+    text: VirtualText,
+}
+
 /// Window-local generic text-selection state.
 #[derive(Default)]
 struct WindowSelectionState {
@@ -1355,7 +1412,11 @@ struct WindowSelectionState {
     /// reports it without changing the selection: see
     /// [`WindowSelectionState::register_quietly`].
     participants: RefCell<HashMap<EntityId, ParticipantRegistration>>,
+    root_scope: TextSelectionScopeId,
     active_scope: TextSelectionScopeId,
+    pointer_panes: RefCell<HashMap<TextSelectionScopeId, PointerPane>>,
+    virtual_panes: RefCell<HashMap<TextSelectionScopeId, VirtualPane>>,
+    virtual_drag_position: Option<Point<Pixels>>,
     /// A prepaint projection owned by this window and reset with its selection.
     table_cell_anchor: Cell<Option<(TextSelectionEndpoint, Bounds<Pixels>)>>,
     touch_select_all: bool,
@@ -1379,11 +1440,12 @@ struct WindowSelectionState {
     mouse_down_prepared: bool,
     mouse_lifecycle: Vec<Subscription>,
     auto_scroll: AutoScroll,
-    /// Where the anchor's text was when the last synthetic wheel went out,
-    /// and how many went out without moving it. A container at its end
+    /// Where the tracked text was at the last synthetic wheel event and
+    /// how many events went out without moving it. Tracks the cursor for a
+    /// virtual list because the anchor can be offscreen. A container at its end
     /// cannot scroll further; pushing it on would only make one that
     /// bounces stretch and snap back on every tick.
-    auto_scroll_stall: (Option<(Bounds<Pixels>, Point<Pixels>)>, u8),
+    auto_scroll_stall: (Option<(u64, Bounds<Pixels>, Point<Pixels>)>, u8),
     touch: TouchSelection,
     /// The hitboxes where a press keeps the selection, by element (see
     /// [`crate::ElementExt::keep_text_selection`]). One drawn from an earlier
@@ -1470,6 +1532,7 @@ impl WindowSelectionState {
             })
             .detach();
             Self {
+                root_scope: active_scope,
                 active_scope,
                 entity_id: Some(entity_id),
                 ..Self::default()
@@ -1547,19 +1610,47 @@ impl WindowSelectionState {
         handlers
     }
 
+    fn is_painted(&self, participant: &ParticipantRegistration) -> bool {
+        participant.generation == self.frame_generation.get()
+            || participant.registration.is_rendered()
+    }
+
+    fn virtual_pane(&self) -> Option<std::cell::Ref<'_, VirtualPane>> {
+        std::cell::Ref::filter_map(self.virtual_panes.borrow(), |panes| {
+            panes
+                .get(&self.active_scope)
+                .filter(|pane| pane.rendered.upgrade().is_some())
+        })
+        .ok()
+    }
+
+    fn retained_rows(&self) -> impl Iterator<Item = &SelectionEndpoint> {
+        [
+            self.anchor.as_ref(),
+            self.cursor.as_ref(),
+            self.pending_extension_anchor.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.unit.iter().flat_map(|unit| [&unit.start, &unit.end]))
+        .filter(|endpoint| endpoint.virtual_owner.is_some())
+    }
+
     fn stale_participants(
         &self,
         full_frame: bool,
     ) -> Vec<(EntityId, WeakEntity<SelectableTextState>)> {
-        let generation = self.frame_generation.get();
+        let pane = self.virtual_pane();
         self.participants
             .borrow()
             .iter()
             .filter_map(|(id, participant)| {
                 let registration = &participant.registration;
-                let missed_frame = participant.generation != generation
-                    && !registration.is_rendered()
-                    && (full_frame || registration.rendered.is_some());
+                let retained =
+                    pane.is_some() && self.retained_rows().any(|row| row.entity_id() == Some(*id));
+                let missed_frame = !self.is_painted(participant)
+                    && (full_frame || registration.rendered.is_some())
+                    && !retained;
                 (missed_frame || participant.participant.upgrade().is_none())
                     .then(|| (*id, participant.participant.clone()))
             })
@@ -1598,6 +1689,12 @@ impl WindowSelectionState {
     /// would invalidate every retained view that registered a participant.
     /// Returns whether one complete frame is needed to recover paint order.
     fn finish_registrations(&self) -> bool {
+        self.pointer_panes
+            .borrow_mut()
+            .retain(|_, pane| pane.rendered.upgrade().is_some());
+        self.virtual_panes
+            .borrow_mut()
+            .retain(|_, pane| pane.rendered.upgrade().is_some());
         let generation = self.frame_generation.get();
         let mut participants = self.participants.borrow_mut();
         let mut order = self.paint_order.borrow_mut();
@@ -1762,6 +1859,22 @@ impl WindowSelectionState {
         self.publish_snapshots(cx);
     }
 
+    fn end_in_window(&mut self, window: &mut Window, cx: &mut App) {
+        // Copy needs a mounted action path after the focused anchor row
+        // scrolls out. Keep keyboard focus in the transcript in that case.
+        let focus = self.virtual_pane().and_then(|pane| {
+            let anchor = self.anchor.as_ref()?.entity_id()?;
+            let participants = self.participants.borrow();
+            let anchor = participants.get(&anchor)?;
+            (self.is_selecting && self.did_hit_text && !self.is_painted(anchor))
+                .then(|| pane.focus.clone())
+        });
+        self.end(cx);
+        if let Some(focus) = focus {
+            focus.focus(window, cx);
+        }
+    }
+
     /// Clears both window selection and every participant's local selection.
     pub fn clear(&mut self, cx: &mut App) {
         let handlers = self.clear_state(cx);
@@ -1824,15 +1937,29 @@ impl WindowSelectionState {
         });
     }
 
-    fn copy_items(&self, cx: &App) -> Vec<CopyItem> {
-        self.participants
+    fn copy_items(&self, cx: &App) -> SelectionCopy {
+        let items = self
+            .participants
             .borrow()
             .values()
-            .filter_map(|registration| {
-                let participant = registration.participant.upgrade()?;
-                participant.read(cx).copy_item(registration.document_order)
+            .filter_map(|row| {
+                let participant = row.participant.upgrade()?;
+                participant.read(cx).copy_item(row.document_order)
             })
-            .collect()
+            .collect();
+        let virtual_rows = self.virtual_pane().and_then(|pane| {
+            let (anchor, cursor) = self.orders()?;
+            (anchor.abs_diff(cursor) > 1).then(|| {
+                (
+                    pane.text.clone(),
+                    anchor.min(cursor) + 1..=anchor.max(cursor) - 1,
+                )
+            })
+        });
+        SelectionCopy {
+            items,
+            virtual_rows,
+        }
     }
 
     #[cfg(test)]
@@ -1879,7 +2006,10 @@ impl WindowSelectionState {
         let cursor_endpoint = self.cursor.as_ref()?;
         let anchor = anchor_endpoint.resolve(&self.participants.borrow())?;
         let cursor = cursor_endpoint.resolve(&self.participants.borrow())?;
-        (anchor != cursor).then(|| {
+        (anchor != cursor
+            || (anchor_endpoint.entity_id() != cursor_endpoint.entity_id()
+                && anchor_endpoint.virtual_owner.is_some()))
+        .then(|| {
             TextSelectionSnapshot::new(anchor_endpoint.snapshot(), cursor_endpoint.snapshot())
                 .with_selecting(self.is_selecting)
                 .with_window_points(Some(TextSelectionWindowPoints { anchor, cursor }))
@@ -2125,6 +2255,10 @@ impl WindowSelectionState {
                 inside: true,
                 inside_text: true,
                 content_key: None,
+                virtual_owner: registration
+                    .virtual_owner
+                    .as_ref()
+                    .and_then(WeakEntity::upgrade),
                 content_key_resolver: content_key_resolver
                     .clone()
                     .map(|resolver| (resolver, content_point)),
@@ -2238,6 +2372,8 @@ impl WindowSelectionState {
         cx: &mut Context<Self>,
     ) {
         if !cx.has_active_drag() {
+            let virtual_pane = self.virtual_pane().is_some();
+            self.virtual_drag_position = virtual_pane.then_some(position);
             self.update_impl(position, Some(window), cx);
             self.update_auto_scroll(position, window, cx);
         }
@@ -2297,6 +2433,10 @@ impl WindowSelectionState {
                 inside: true,
                 inside_text: true,
                 content_key: None,
+                virtual_owner: registration
+                    .virtual_owner
+                    .as_ref()
+                    .and_then(WeakEntity::upgrade),
                 content_key_resolver: content_key_resolver
                     .clone()
                     .map(|resolver| (resolver, content_point)),
@@ -2410,6 +2550,44 @@ impl WindowSelectionState {
         }
     }
 
+    fn pointer_scope(&self, window: &Window) -> TextSelectionScopeId {
+        if self.root_scope != TextSelectionScopeId::default() {
+            return self.root_scope;
+        }
+        let hovered = self
+            .participants
+            .borrow()
+            .values()
+            .find(|participant| {
+                participant.registration.scope.1
+                    && self.is_painted(participant)
+                    && participant.registration.hitbox.is_hovered(window)
+            })
+            .map(|participant| participant.registration.scope);
+        hovered
+            .or_else(|| {
+                self.pointer_panes
+                    .borrow()
+                    .iter()
+                    .find_map(|(&scope, pane)| {
+                        (pane.bounds.contains(&window.mouse_position())
+                            && pane.rendered.upgrade().is_some())
+                        .then_some(scope)
+                    })
+            })
+            .or_else(|| {
+                self.virtual_panes
+                    .borrow()
+                    .iter()
+                    .find_map(|(&scope, pane)| {
+                        (pane.bounds.contains(&window.mouse_position())
+                            && pane.rendered.upgrade().is_some())
+                        .then_some(scope)
+                    })
+            })
+            .unwrap_or(self.root_scope)
+    }
+
     fn begin_impl(
         &mut self,
         position: Point<Pixels>,
@@ -2423,6 +2601,7 @@ impl WindowSelectionState {
             self.pending_extension_anchor = None;
             return;
         }
+        self.virtual_drag_position = None;
         let previous_anchor = extend
             .then(|| {
                 self.pending_extension_anchor
@@ -2464,7 +2643,12 @@ impl WindowSelectionState {
         match self.unit.clone() {
             Some(unit) => self.extend_unit(&unit, position, endpoint, cx),
             None => {
-                self.did_hit_text |= endpoint.inside_text;
+                let spans_pane_rows = self.active_scope.1
+                    && endpoint.entity_id().is_some()
+                    && self.anchor.as_ref().is_some_and(|anchor| {
+                        anchor.entity_id().is_some() && anchor.entity_id() != endpoint.entity_id()
+                    });
+                self.did_hit_text |= endpoint.inside_text || spans_pane_rows;
                 self.cursor = Some(endpoint);
             }
         }
@@ -2481,6 +2665,11 @@ impl WindowSelectionState {
         cx: &App,
     ) -> SelectionEndpoint {
         self.prune_dead_participants();
+        let clamped = self.active_scope.1 && self.is_selecting;
+        let use_row_bounds = clamped
+            || self
+                .virtual_pane()
+                .is_some_and(|pane| pane.bounds.contains(&position));
         let mut hit: Option<(ParticipantRegistration, f32)> = None;
         let mut predecessor: Option<ParticipantRegistration> = None;
         let mut first: Option<ParticipantRegistration> = None;
@@ -2492,11 +2681,21 @@ impl WindowSelectionState {
                 continue;
             }
             let participant_geometry = &registration.registration;
+            let visible = participant_geometry
+                .bounds
+                .intersect(&participant_geometry.hitbox.content_mask.bounds);
+            if self.active_scope.1
+                && (!self.is_painted(registration) || visible.size.height <= px(0.))
+            {
+                continue;
+            }
             let hovered = window.map_or_else(
                 || participant_geometry.bounds.contains(&position),
                 |window| participant_geometry.hitbox.is_hovered(window),
             );
-            if hovered {
+            if hovered
+                || (use_row_bounds && visible.top() <= position.y && position.y < visible.bottom())
+            {
                 let area = f32::from(participant_geometry.bounds.size.width)
                     * f32::from(participant_geometry.bounds.size.height);
                 if hit.as_ref().is_none_or(|(best, best_area)| {
@@ -2533,6 +2732,18 @@ impl WindowSelectionState {
             Some((participant, inside)) => {
                 let registration = participant.registration;
                 let participant = participant.participant;
+                let mut position = position;
+                if clamped && !inside {
+                    let bounds = registration.bounds;
+                    let top = bounds
+                        .top()
+                        .max(registration.hitbox.content_mask.bounds.top());
+                    position = if position.y < top {
+                        point(bounds.left(), bounds.top() - px(1.))
+                    } else {
+                        point(bounds.right(), bounds.bottom() + px(1.))
+                    };
+                }
                 let point = position - registration.bounds.origin - registration.scroll_offset;
                 let content_key_resolver = participant.upgrade().and_then(|participant| {
                     participant
@@ -2552,6 +2763,10 @@ impl WindowSelectionState {
                             .any(|bounds| bounds.contains(&position)),
                     content_key: None,
                     content_key_resolver,
+                    virtual_owner: registration
+                        .virtual_owner
+                        .as_ref()
+                        .and_then(WeakEntity::upgrade),
                 }
             }
             None => SelectionEndpoint {
@@ -2561,6 +2776,7 @@ impl WindowSelectionState {
                 inside_text: false,
                 content_key: None,
                 content_key_resolver: None,
+                virtual_owner: None,
             },
         }
     }
@@ -2586,6 +2802,26 @@ impl WindowSelectionState {
         .flatten()
         .map(|mut snapshot| {
             snapshot.coverage = self.coverage_for(id);
+            if registration.registration.virtual_owner.is_some()
+                && let Some((anchor_order, cursor_order)) = self.orders()
+                && let Some(points) = snapshot.window_points()
+            {
+                let bounds = registration.registration.bounds;
+                let order = registration.document_order;
+                let project = |endpoint_order, position| {
+                    if endpoint_order < order {
+                        point(bounds.left(), bounds.top() - px(1.))
+                    } else if endpoint_order > order {
+                        point(bounds.right(), bounds.bottom() + px(1.))
+                    } else {
+                        position
+                    }
+                };
+                snapshot = snapshot.with_window_points(Some(TextSelectionWindowPoints {
+                    anchor: project(anchor_order, points.anchor()),
+                    cursor: project(cursor_order, points.cursor()),
+                }));
+            }
             snapshot
         })
     }
@@ -2603,6 +2839,16 @@ impl WindowSelectionState {
                 (participant.read(cx).snapshot != snapshot).then_some((participant, snapshot))
             })
             .collect()
+    }
+
+    fn orders(&self) -> Option<(u64, u64)> {
+        let anchor = self.anchor.as_ref()?.entity_id()?;
+        let cursor = self.cursor.as_ref()?.entity_id()?;
+        let participants = self.participants.borrow();
+        Some((
+            participants.get(&anchor)?.document_order,
+            participants.get(&cursor)?.document_order,
+        ))
     }
 
     fn coverage_for(&self, id: EntityId) -> TextSelectionCoverage {
@@ -2679,17 +2925,27 @@ impl WindowSelectionState {
         const HIT_TEST_INSET: Pixels = px(1.);
         // No text is hidden in either direction, or the viewport leaves an
         // empty clamp range below — stop.
-        let Some(visible_bounds) = self.auto_scroll_viewport(&registration).filter(|bounds| {
-            bounds.size.width >= HIT_TEST_INSET * 2. && bounds.size.height >= HIT_TEST_INSET * 2.
-        }) else {
+        let viewport = self.virtual_pane().map(|pane| pane.bounds);
+        let Some(visible_bounds) = viewport
+            .or_else(|| self.auto_scroll_viewport(&registration))
+            .filter(|bounds| {
+                bounds.size.width >= HIT_TEST_INSET * 2.
+                    && bounds.size.height >= HIT_TEST_INSET * 2.
+            })
+        else {
             self.stop_anchor_auto_scroll(cx);
             return;
         };
         let delta = AutoScroll::compute_delta(position.y, visible_bounds);
         let event_position = point(
-            position.x.clamp(
-                visible_bounds.left() + HIT_TEST_INSET,
-                visible_bounds.right() - HIT_TEST_INSET,
+            viewport.map_or_else(
+                || {
+                    position.x.clamp(
+                        visible_bounds.left() + HIT_TEST_INSET,
+                        visible_bounds.right() - HIT_TEST_INSET,
+                    )
+                },
+                |bounds| bounds.left() + HIT_TEST_INSET,
             ),
             position.y.clamp(
                 visible_bounds.top() + HIT_TEST_INSET,
@@ -2707,9 +2963,23 @@ impl WindowSelectionState {
             // it has nowhere left to go; the next move of the finger asks
             // again.
             const STALLED_TICKS: u8 = 3;
-            let geometry = state
-                .anchor_registration()
-                .map(|(_, registration)| (registration.bounds, registration.scroll_offset));
+            let endpoint = if state.virtual_pane().is_some() {
+                &state.cursor
+            } else {
+                &state.anchor
+            };
+            let geometry = endpoint
+                .as_ref()
+                .and_then(SelectionEndpoint::entity_id)
+                .and_then(|id| {
+                    let participants = state.participants.borrow();
+                    let row = participants.get(&id)?;
+                    Some((
+                        row.document_order,
+                        row.registration.bounds,
+                        row.registration.scroll_offset,
+                    ))
+                });
             let (last, stalled) = &mut state.auto_scroll_stall;
             if *last == geometry {
                 *stalled = stalled.saturating_add(1);
@@ -3033,6 +3303,79 @@ impl TextSelection {
         }
     }
 
+    /// Returns the selected row's native state, even when its element was recycled.
+    pub fn retained_virtual_row(
+        scope: TextSelectionScopeId,
+        order: u64,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Entity<crate::TextViewState>> {
+        let state = WindowSelectionState::existing(window, cx)?;
+        let state = state.read(cx);
+        if state.active_scope != scope {
+            return None;
+        }
+        let participants = state.participants.borrow();
+        state.retained_rows().find_map(|endpoint| {
+            let row = participants.get(&endpoint.entity_id()?)?;
+            (row.document_order == order)
+                .then(|| endpoint.virtual_owner.clone())
+                .flatten()
+        })
+    }
+
+    fn register_pointer_pane(
+        scope: TextSelectionScopeId,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(state) = WindowSelectionState::existing(window, cx) else {
+            return;
+        };
+        let marker = window.use_keyed_state(
+            ElementId::NamedInteger("pointer-text-selection-pane".into(), scope.0),
+            cx,
+            |_, _| RenderedMarker,
+        );
+        let bounds = bounds.intersect(&window.content_mask().bounds);
+        state.read(cx).pointer_panes.borrow_mut().insert(
+            scope,
+            PointerPane {
+                bounds,
+                rendered: marker.downgrade(),
+            },
+        );
+    }
+
+    /// Registers the viewport and copy source of a virtual list from its paint callback.
+    pub fn register_virtual_pane(
+        scope: TextSelectionScopeId,
+        bounds: Bounds<Pixels>,
+        focus: FocusHandle,
+        text: impl Fn(RangeInclusive<u64>, &HashSet<u64>, &App) -> Vec<(u64, String)> + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(state) = WindowSelectionState::existing(window, cx) else {
+            return;
+        };
+        let marker = window.use_keyed_state(
+            ElementId::NamedInteger("virtual-text-selection-pane".into(), scope.0),
+            cx,
+            |_, _| RenderedMarker,
+        );
+        state.read(cx).virtual_panes.borrow_mut().insert(
+            scope,
+            VirtualPane {
+                bounds,
+                focus,
+                rendered: marker.downgrade(),
+                text: Rc::new(text),
+            },
+        );
+    }
+
     /// Activates the opaque selection scope for this window.
     pub fn activate_scope(scope: TextSelectionScopeId, window: &mut Window, cx: &mut App) {
         let Some(state) = WindowSelectionState::existing(window, cx) else {
@@ -3044,10 +3387,15 @@ impl TextSelection {
                 .insert(window.window_handle().window_id(), scope);
             return;
         };
-        if state.read(cx).active_scope == scope {
+        // The root reports its dialog/sheet scope on every render. Repeating
+        // the same root scope leaves a pane's active gesture in place.
+        if state.read(cx).root_scope == scope {
             return;
         }
-        let handlers = state.update(cx, |state, cx| state.set_active_scope_state(scope, cx));
+        let handlers = state.update(cx, |state, cx| {
+            state.root_scope = scope;
+            state.set_active_scope_state(scope, cx)
+        });
         dispatch_clear_handlers(handlers, cx);
     }
 }
@@ -3193,6 +3541,9 @@ impl<E: Element> Element for TextSelectionScopeMarker<E> {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if self.scope.1 {
+            TextSelection::register_pointer_pane(self.scope, bounds, window, cx);
+        }
         let window_id = window.window_handle().window_id();
         with_text_selection_scope(window_id, self.scope, cx, |cx| {
             self.element.paint(
@@ -3376,7 +3727,12 @@ fn schedule_selection_frame(
                         .touch
                         .drag
                         .map_or(position, |drag| drag.text_position(position));
-                    state.update_in_window(position, window, cx);
+                    if state.virtual_pane().is_some() {
+                        let position = state.virtual_drag_position.unwrap_or(position);
+                        state.update_impl(position, Some(window), cx);
+                    } else {
+                        state.update_in_window(position, window, cx);
+                    }
                 });
                 WindowSelectionState::resolve_content_keys(&state, cx);
             }
@@ -3418,7 +3774,11 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
                     return Vec::new();
                 }
                 state.mouse_down_prepared = true;
-                state.prepare_for_mouse_down(event.click_count == 1 && event.modifiers.shift, cx)
+                let scope = state.pointer_scope(window);
+                let extend =
+                    state.active_scope == scope && event.click_count == 1 && event.modifiers.shift;
+                state.active_scope = scope;
+                state.prepare_for_mouse_down(extend, cx)
             });
             dispatch_clear_handlers(handlers, cx);
 
@@ -3604,11 +3964,12 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
     });
 
     let mouse_up_state = state.downgrade();
-    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-        if phase.bubble()
-            && let Some(state) = mouse_up_state.upgrade()
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+        if let Some(state) = mouse_up_state.upgrade()
+            && (phase.bubble()
+                || (event.button == MouseButton::Left && state.read(cx).active_scope.1))
         {
-            state.update(cx, |state, cx| state.end(cx));
+            state.update(cx, |state, cx| state.end_in_window(window, cx));
         }
     });
 
@@ -3620,6 +3981,10 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
         // On capture, before a scroll container can stop the event: one
         // stretched past its end swallows the whole stream, the lift
         // included, and the menu would never come back.
+        if state.read(cx).virtual_pane().is_some() && state.read(cx).is_selecting {
+            state.read(cx).refresh_held_cursor.set(true);
+            return;
+        }
         if phase.capture() {
             if state.read(cx).touch.active {
                 state.update(cx, |state, cx| {

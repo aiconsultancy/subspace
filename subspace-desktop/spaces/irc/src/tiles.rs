@@ -1,6 +1,7 @@
 //! Tiles once: within one conversation, the first message to show a tile
-//! for an issue, pull request or document keeps it, and every later mention is only
-//! the inline reference chip in the text.
+//! for an issue or document keeps it. Every named pull request may show a
+//! tile once per message. The owners index still tracks unique pull requests
+//! for the conversation's In play inspector.
 //!
 //! "First" is decided once and is sticky. Whenever the conversation syncs
 //! with the hub, before any new row is laid out, the messages it has not
@@ -48,7 +49,7 @@ pub(crate) const HOVER_WIDTH_REM: f32 =
     400. / subspace_framework::dashboard::density::REFERENCE_REM;
 
 pub(crate) use frame::{Lead, Slot, loading, meter, slot, tile, unresolved};
-pub(crate) use row::row;
+pub(crate) use row::{pull_request_row, row};
 
 /// A reference a tile can show, by its stable identity.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

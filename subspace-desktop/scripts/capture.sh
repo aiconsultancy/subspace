@@ -53,6 +53,7 @@
 #   CAPTURE_FLEET_REFUSE_DIFF_PAGES=1  still fleet with busy file continuations (Retry-After: 30);
 #                              requires CAPTURE_FLEET_API=1
 #   CAPTURE_FLEET_TICK=<secs>  seconds between fictional crew changes (0 holds the fixture still)
+#   CAPTURE_FLEET_STALE=1      serve a retained fleet overview to exercise Starbase refresh
 #   CAPTURE_CREW_DETAIL_MODE=<full|old-200|not-found|over-cap|checkout-update>  the Fleet crew fixture mode
 #   CAPTURE_FLEET_IRC_PORT=<port>  with CAPTURE_FLEET=1, advertise the loopback Ergo fixture
 #   CAPTURE_FLEET_TOKEN=<saved|none|moved>  with CAPTURE_FLEET_API=1, the aurora fleet's Settings > Fleets
@@ -182,6 +183,7 @@ fleet_api=""
 if [ -n "${CAPTURE_FLEET_API:-}" ]; then
     fleet_args=(--port 0 --token fixture-fleet --log-requests)
     if [ -n "${CAPTURE_FLEET_TICK:-}" ]; then fleet_args+=(--tick "$CAPTURE_FLEET_TICK"); fi
+    if [ -n "${CAPTURE_FLEET_STALE:-}" ]; then fleet_args+=(--stale-overview); fi
     if [ -n "${CAPTURE_CREW_DETAIL_MODE:-}" ]; then fleet_args+=(--crew-detail-mode "$CAPTURE_CREW_DETAIL_MODE"); fi
     if [ -n "${CAPTURE_FLEET_REFUSE_DIFF_PAGES:-}" ]; then
         fleet_args+=(--tick 0 --refuse-diff-pages)

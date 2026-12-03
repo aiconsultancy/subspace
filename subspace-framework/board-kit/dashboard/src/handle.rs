@@ -10,8 +10,8 @@ use gpui_kit::{
 
 use crate::workspace::{SpaceDock, SpaceDocks};
 use crate::{
-    AgentContext, Dashboard, DashboardEvent, KeyHelp, Modal, PaletteCommand, ReturnLocation,
-    ReturnPoint, Row, Search,
+    AgentContext, ContinueSpaceChange, Dashboard, DashboardEvent, KeyHelp, Modal, PaletteCommand,
+    ReturnLocation, ReturnPoint, Row, Search,
 };
 
 use erased::AnyDashboard;
@@ -88,6 +88,16 @@ impl DashboardHandle {
 
     pub fn activate(&self, window: &mut Window, cx: &mut App) {
         self.inner.activate(window, cx);
+    }
+
+    /// See [`Dashboard::prepare_to_leave`].
+    pub fn prepare_to_leave(
+        &self,
+        resume: ContinueSpaceChange,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.inner.prepare_to_leave(resume, window, cx)
     }
 
     pub fn deactivate(&self, window: &mut Window, cx: &mut App) {

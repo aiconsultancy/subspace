@@ -143,7 +143,7 @@ fn nothing_shows_while_the_fleet_is_not_live() {
     ] {
         let fleet = aurora(state.clone());
         assert!(fleet.ship("aurora-lyra").is_none(), "{state:?}");
-        assert!(fleet.ships(|_| true).is_none(), "{state:?}");
+        assert!(!fleet.listed(), "{state:?}");
     }
     assert!(
         aurora(FleetState::Followed(Link::Polling))
@@ -159,7 +159,9 @@ fn nothing_shows_while_the_fleet_is_not_live() {
 
 #[test]
 fn the_ships_list_keeps_the_roster_s_captains_in_the_api_s_order() {
-    let ships = live().ships(|id| id.starts_with("aurora-")).unwrap();
+    let ships = live()
+        .starbase_ships(|id| id.starts_with("aurora-"))
+        .unwrap();
     let names: Vec<&str> = ships.iter().map(|ship| ship.name.as_str()).collect();
     assert_eq!(names, ["Lyra", "Orion"]);
 }
@@ -289,7 +291,8 @@ fn a_kept_or_unavailable_crew_detail_never_shows_as_live() {
     kept_overview.overview.as_mut().unwrap().overview_stale = true;
     let fleet = FleetLive::new(FleetState::Followed(Link::Live), Some(&kept_overview));
     assert!(fleet.ship("aurora-lyra").is_none());
-    assert!(fleet.ships(|_| true).is_none());
+    assert!(!fleet.listed());
+    assert!(fleet.starbase_ships(|_| true).is_some());
 }
 
 #[test]

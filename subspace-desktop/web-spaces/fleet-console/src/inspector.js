@@ -5,7 +5,7 @@ import { formatBytes, formatDuration, formatLoad, formatPercent, formatUptime, p
 import { allCrew, captainLine, crewView, featureRows, idleWatch, labelOf, lookup, shipCounts, shipState, taskTook } from "./model.js";
 import { avatar, BRANCH_ICON, chip, esc, goAttrs, issueTiles, since } from "./html.js";
 import { canViewDiff, diffsEnabled } from "./diff.js";
-import { taskText } from "./task-text.js";
+import { taskText, taskTooltip } from "./task-text.js";
 
 const section = (title, body, count) =>
   body ? `<section class="sec"><h3>${esc(title)}${count !== undefined ? ` <span class="n">${esc(count)}</span>` : ""}</h3>${body}</section>` : "";
@@ -269,18 +269,18 @@ export function tooltip(model, hit) {
     const { member } = lookup(model.fleet, model.ships, { ship: hit.ship, crew: hit.crew });
     if (!member) return "";
     const view = crewView(member);
-    return `<b>${esc(view.name)}</b><span>${esc(labelOf(view.state))} · ${esc(formatDuration(now - (view.since ?? now)))}${view.branch ? ` · ${esc(view.branch)}` : ""}</span>${view.task ? `<span>${esc(view.task.summary)}</span>` : ""}<em>Click to warp in</em>`;
+    return `<b>${esc(view.name)}</b><span>${esc(labelOf(view.state))} · ${esc(formatDuration(now - (view.since ?? now)))}${view.branch ? ` · ${esc(view.branch)}` : ""}</span>${view.task ? taskTooltip(view.task.summary) : ""}<em>Click to warp in</em>`;
   }
   if (hit.kind === "ctx") {
     const context = hit.ref;
-    return `<b>${esc(context.project ?? "default project")}</b><span class="mono">${esc(context.git?.branch ?? "no worktree yet")}</span><span>${esc(context.current?.summary ?? "No task")}</span>`;
+    return `<b>${esc(context.project ?? "default project")}</b><span class="mono">${esc(context.git?.branch ?? "no worktree yet")}</span>${taskTooltip(context.current?.summary ?? "No task")}`;
   }
   if (hit.kind === "sub") return `<b>Subagent</b><span>${esc(hit.name)}</span>`;
   if (hit.kind === "recent") {
     const task = hit.ref;
     const took = taskTook(task);
     const end = task.finishedAt ?? task.updatedAt;
-    return `<b>${esc(task.summary)}</b><span>${esc(labelOf(task.status))}${took !== null ? ` · took ${esc(formatDuration(took))}` : ""}${Number.isFinite(end) ? ` · ${esc(formatDuration(now - end))} ago` : ""}</span>`;
+    return `${taskTooltip(task.summary)}<span>${esc(labelOf(task.status))}${took !== null ? ` · took ${esc(formatDuration(took))}` : ""}${Number.isFinite(end) ? ` · ${esc(formatDuration(now - end))} ago` : ""}</span>`;
   }
   return "";
 }

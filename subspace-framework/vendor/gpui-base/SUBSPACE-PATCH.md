@@ -10,6 +10,9 @@ The SHA-256 of the original crate archive is
 - Formatted links and linked images report secondary clicks through
   `TextView::on_link_click` while a text selection is active, so the text
   menu can offer **Copy link**.
+- Pointer selection can start in a pane-local scope. Virtualised lists
+  can retain the native selection endpoints, scroll against the list's
+  viewport, return focus to the list and supply the text of rows outside it.
 - Adjust a test fixture to read the README from the packaged crate.
 
 GPUI Kit 0.11.0 ships the other changes that the 0.9.1 patch backported:
@@ -30,6 +33,10 @@ The complete source changes are in [subspace.patch](subspace.patch).
   reach the existing callback with a selection.
 - `src/text/link_click_tests.rs` is a local test file for formatted links
   and both linked-image layouts.
+- `src/text_selection.rs` selects within the starting pane and resolves
+  selections across recycled rows. `src/text/selection_adapter.rs` and
+  `src/text/text_view.rs` register the virtual row's position and native state.
+  `src/text/state.rs` supplies native plain copy text for unmounted Markdown rows.
 - `src/text/text_view.rs` uses the packaged README fixture and registers the
   link click tests.
 
@@ -46,10 +53,12 @@ own lockfiles.
 | [#4053 Share linked-image click handling](https://github.com/longbridge/gpui-kit/pull/4053) | Released in 0.11.0 |
 | [#4054 Clear the selection press latch after mouse-down dispatch](https://github.com/longbridge/gpui-kit/pull/4054) | Released in 0.11.0 |
 | Auxiliary link clicks with an active selection | Local only |
+| Pane-local drag selection and virtual list rows | Local only |
 
 To retire the vendor, bump the GPUI Kit pin in the Framework, desktop and
 two terminal manifests to a release that delivers auxiliary link clicks
-with an active selection, remove their `gpui-base` overrides and refresh
+with an active selection and pane-local virtual list selection, remove
+their `gpui-base` overrides and refresh
 the lockfiles. Run the dashboard regressions against it first.
 
 ## Verify
