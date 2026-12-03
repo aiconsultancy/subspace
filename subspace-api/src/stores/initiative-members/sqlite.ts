@@ -86,19 +86,26 @@ export function rosterEditsSqlite(
         .where(query.initiativeScope(organisationId, id))
         .pipe(Effect.asVoid),
     audit: (actor, fields) => recordAuditSqlite(tx, actor, fields).pipe(Effect.asVoid),
-    people: (organisationId, withoutAccess) =>
+    people: (organisationId, withoutAccess, after, take) =>
       tx
         .select(query.peopleFields)
         .from(users)
         .leftJoin(memberActivity, query.peopleActivityJoin)
         .where(query.people(organisationId, withoutAccess))
         .pipe(
-          Effect.map((rows) =>
-            rows.map((row) => ({
-              ...row,
-              key: `${sqliteComparisonKey(row.displayName)}:${row.id}`,
-            })),
-          ),
+          Effect.map((rows) => {
+            // PostgreSQL's C collation compares UTF-8 bytes, not JavaScript's UTF-16 units.
+            const anchor = after === undefined ? undefined : Buffer.from(after);
+            return rows
+              .map((row) => {
+                const key = `${sqliteComparisonKey(row.displayName)}:${row.id}`;
+                return { row: { ...row, key }, bytes: Buffer.from(key) };
+              })
+              .filter(({ bytes }) => anchor === undefined || bytes.compare(anchor) > 0)
+              .sort((a, b) => a.bytes.compare(b.bytes))
+              .slice(0, take)
+              .map(({ row }) => row);
+          }),
         ),
     personMemberships: (organisationId, userIds) =>
       tx
