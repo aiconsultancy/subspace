@@ -1,7 +1,14 @@
 """Plan additive checkouts from the Subspace API without changing the configured default."""
 
+from contextlib import contextmanager
 import hashlib
+import json
+import os
 import re
+import secrets
+import subprocess
+import sys
+import time
 
 from github_policy import github_repository
 from toolchains import Invalid
@@ -25,12 +32,17 @@ def settings(value, local, enrolled, fleet_api):
     return value
 
 
+def canonical(url):
+    name = github_repository(url)
+    return name.lower() if name else None
+
+
 def saved_registry(local, rows):
     """Keep local repositories authoritative and reject conflicting uses of a checkout ID."""
     installed = dict(local)
-    names = {github_repository(repo["url"]): key for key, repo in local.items()}
+    names = {canonical(repo["url"]): key for key, repo in local.items()}
     for key, repo in rows.items():
-        name = github_repository(repo["url"])
+        name = canonical(repo["url"])
         if name in names:
             if names[name] != key or installed[key] != repo:
                 raise Invalid(f"Saved fleet checkout {name} conflicts with its local repository definition.")
@@ -42,13 +54,18 @@ def saved_registry(local, rows):
     return installed
 
 
-def additions(current, desired):
+def additions(current, desired, reservations=None):
     if not isinstance(desired, list) or not all(isinstance(item, str) and REPOSITORY.fullmatch(item)
                                                and item.split("/")[1] not in {".", ".."} for item in desired):
         raise Invalid("The Subspace API returned an invalid fleet checkout list.")
-    known = {github_repository(repo["url"]) for repo in current.values()}
-    used = set(current) | {"default"}
+    known = {canonical(repo["url"]) for repo in current.values()}
+    reservations = reservations or {}
+    by_name = {canonical(repo["url"]): (key, repo["url"]) for key, repo in reservations.items()}
+    used = set(current) | set(reservations) | {"default"}
     for name in sorted(set(desired) - known):
+        if name in by_name:
+            yield by_name[name]
+            continue
         short = re.sub(r"[^a-z0-9_-]+", "-", name.split("/")[1]).strip("-_")[:40]
         if not short or not short[0].isalpha() or short in used:
             suffix = hashlib.sha256(name.encode()).hexdigest()[:12]
@@ -76,3 +93,60 @@ def idle(overview, detail, ships):
                for member in current["crewMembers"] for context in member["contexts"]):
             return False
     return True
+
+
+def wait_for(predicate, seconds):
+    deadline = time.monotonic() + seconds
+    while True:
+        if predicate():
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(2)
+
+
+_DRAIN = """
+const [source, action] = Bun.argv.slice(1);
+const { claimMaintenanceDrain, writeMaintenanceDrain } = await import(source);
+const record = JSON.parse(await Bun.stdin.text());
+await (action === "claim" ? claimMaintenanceDrain : writeMaintenanceDrain)(record);
+"""
+
+
+@contextmanager
+def hold_admission(bun, stargate, users):
+    """Use Stargate's own admission barrier in the gateway and each officer's home."""
+    paths = ("src/automation/maintenance/maintenance-drain.ts", "src/maintenance/maintenance-drain.ts")
+    source = next((stargate / path for path in paths if (stargate / path).is_file()), None)
+    if source is None:
+        raise Invalid("The installed Stargate does not support a fleet checkout maintenance drain.")
+    now = int(time.time() * 1000)
+    record = {
+        "schema": "stargate.maintenance.drain.v1",
+        "runID": f"fleet-checkout-{secrets.token_hex(8)}",
+        "pid": os.getpid(),
+        "job": "operator-update",
+        "services": ["gateway", "opencode"],
+        "startedAt": now,
+        "deadlineAt": now + 300_000,
+        "phase": "draining",
+    }
+
+    def update(user, action, phase):
+        subprocess.run(["runuser", "-u", user, "--", bun, "-e", _DRAIN, str(source), action],
+                       input=json.dumps({**record, "phase": phase}), text=True, timeout=15, check=True)
+
+    owners = []
+    phase = "aborted"
+    try:
+        for user in users:
+            update(user, "claim", "draining")
+            owners.append(user)
+        yield
+        phase = "completed"
+    finally:
+        for user in reversed(owners):
+            try:
+                update(user, "write", phase)
+            except (OSError, subprocess.SubprocessError):
+                print(f"Could not release the fleet checkout drain for {user}.", file=sys.stderr)

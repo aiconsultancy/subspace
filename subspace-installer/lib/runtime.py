@@ -3569,6 +3569,8 @@ def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True):
 
 def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     from http.client import HTTPException
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
 
     import crew_mapping
 
@@ -3580,66 +3582,120 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         print("Fleet checkout waits for the current installer changes to be applied.")
         return
     rear, *captains = cfg["members"]
-    plan = []
-    if not receipt.exists():
+    user = f"ss-{rear['id']}"
+    ships = [person["id"] for person in captains]
+    registry = ETC / "fleet-checkouts.json"
+    saved = read_json(registry, private=True) if registry.exists() else []
+    previous = read_json(receipt, private=True) if receipt.exists() else saved
+    sources = ETC / "repository-sources.json"
+    reservations = read_json(sources, private=True) if sources.exists() else {}
+
+    def desired():
         response = subprocess.run(
-            ["runuser", "-u", f"ss-{rear['id']}", "--", *subspace_request(cfg, rear["id"]),
-             "/api/v1/fleet-checkouts"],
+            ["runuser", "-u", user, "--", *subspace_request(cfg, rear["id"]), "/api/v1/fleet-checkouts"],
             capture_output=True, text=True, timeout=30, check=False,
         )
         require(response.returncode == 0, "The Subspace API fleet checkout list could not be read.")
-        plan = list(fleet_checkout.additions(cfg["repositories"], json.loads(response.stdout)["repositories"]))
-        if not plan:
-            return
+        return json.loads(response.stdout)["repositories"]
+
+    def private(repo):
+        from workspaces import private_credentials
+
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "Subspace-Fleet"}
+        if rear.get("githubApp"):
+            credentials = private_credentials(APP / "lib/github_app.py", repo, user, timeout=18)
+            headers["Authorization"] = f"Bearer {credentials['SUBSPACE_GIT_TOKEN']}"
+        request = Request(f"https://api.github.com/repos/{fleet_checkout.canonical(repo)}", headers=headers)
+        try:
+            with urlopen(request, timeout=10) as response:
+                record = json.load(response)
+            require(type(record.get("private")) is bool, "GitHub did not return repository visibility.")
+            return record["private"]
+        except (HTTPError, URLError) as error:
+            raise Invalid("GitHub repository visibility is unavailable.") from error
+
+    plan = list(fleet_checkout.additions(cfg["repositories"], desired(), reservations))
+    if not plan and not receipt.exists():
+        return
 
     port = cfg["stargate"]["api"]["port"]
     token = (STATE / "gateway/data/api-token").read_text().strip()
 
+    def observe():
+        overview = crew_mapping.read(port, token, "fleet")
+        return overview, {
+            ship: crew_mapping.read(port, token, f"ships/{ship}") for ship in ships
+        }
+
     def idle():
         try:
-            overview = crew_mapping.read(port, token, "fleet")
-            return fleet_checkout.idle(
-                overview, lambda ship: crew_mapping.read(port, token, f"ships/{ship}"),
-                [person["id"] for person in captains],
-            )
+            overview, details = observe()
+            return fleet_checkout.idle(overview, details.__getitem__, ships)
         except (OSError, HTTPException, ValueError, KeyError, TypeError):
             return False
 
-    if not idle():
-        print("Fleet checkout waits for idle officers and crew.")
-        return
-
-    registry = ETC / "fleet-checkouts.json"
-    saved = read_json(registry, private=True) if registry.exists() else []
     for repo_id, url in plan:
-        row = {"id": repo_id, "url": url, "private": not readable_without_credentials(url)}
-        next_rows = [*saved, row]
+        name = fleet_checkout.canonical(url)
         try:
+            if name not in desired():
+                continue
+            visibility = reservations[repo_id]["private"] if repo_id in reservations else private(url)
+            next_rows = [*saved, {"id": repo_id, "url": url, "private": visibility}]
             candidate = validate(config, secrets_snapshot, check_files=False, checkout_rows=next_rows)
             reconcile_workspaces({**candidate, "repositories": {repo_id: candidate["repositories"][repo_id]}},
                                  homes, pending=False)
-        except (Invalid, ValueError, subprocess.CalledProcessError) as error:
+            if name not in desired():
+                continue
+        except (Invalid, ValueError, KeyError, subprocess.SubprocessError) as error:
             print(f"Fleet checkout {repo_id} could not be provisioned: {error}", file=sys.stderr)
             continue
-        receipt.touch()
+        if not receipt.exists():
+            write(receipt, json_text(previous))
         write(registry, json_text(next_rows))
         saved = next_rows
 
-    if not receipt.exists() or not idle():
+    if not receipt.exists():
         return
-    cfg = validate(config, secrets_snapshot, check_files=False, checkout_rows=saved)
-    render(cfg, read_json(ETC / "extra-secrets.json", private=True))
-    run(APP / "lib/runtime.py", "check")
-    if not idle():
-        print("Fleet checkout was prepared and waits for idle officers and crew.")
-        return
-    units = [officer_unit(cfg, person) for person in cfg["members"]]
-    if has_repository_refresh(cfg, rear):
-        units.append(f"{PREFIX}repo-refresh.socket")
-    run("systemctl", "daemon-reload")
-    run("systemctl", "restart", *units, f"{PREFIX}gateway.service")
-    dirty.unlink(missing_ok=True)
-    receipt.unlink()
+
+    def activate(rows):
+        candidate = validate(config, secrets_snapshot, check_files=False, checkout_rows=rows)
+        render(candidate, read_json(ETC / "extra-secrets.json", private=True))
+        run(APP / "lib/runtime.py", "check")
+        units = [officer_unit(candidate, person) for person in candidate["members"]]
+        if has_repository_refresh(candidate, rear):
+            units.append(f"{PREFIX}repo-refresh.socket")
+        run("systemctl", "daemon-reload")
+        run("systemctl", "restart", *units, f"{PREFIX}gateway.service")
+
+        def healthy():
+            try:
+                overview, details = observe()
+                expected = {None, *list(candidate["repositories"])[1:]}
+                return (bool(overview.get("admiral")) and set(details) == set(ships)
+                        and all(details[person["id"]].get("available")
+                                and len(details[person["id"]]["crewMembers"]) == len(person["crew"])
+                                and all({item["project"] for item in member["contexts"]} == expected
+                                        for member in details[person["id"]]["crewMembers"])
+                                for person in captains))
+            except (OSError, HTTPException, ValueError, KeyError, TypeError):
+                return False
+
+        require(fleet_checkout.wait_for(healthy, 90), "The fleet did not report the expected crew checkouts.")
+
+    stargate = APP / "src" / f"stargate-{cfg['stargate']['ref']}"
+    users = [GATEWAY, *(f"ss-{person['id']}" for person in cfg["members"])]
+    with fleet_checkout.hold_admission(str(APP / "bin/bun"), stargate, users):
+        require(fleet_checkout.wait_for(idle, 90), "Fleet checkout waits for idle officers and crew.")
+        try:
+            activate(saved)
+        except (OSError, Invalid, ValueError, subprocess.SubprocessError):
+            write(registry, json_text(previous))
+            activate(previous)
+            dirty.unlink(missing_ok=True)
+            receipt.unlink()
+            raise
+        dirty.unlink(missing_ok=True)
+        receipt.unlink()
 
 
 def maintain(action):

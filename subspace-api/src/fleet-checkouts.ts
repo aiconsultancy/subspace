@@ -15,28 +15,33 @@ export const listFleetCheckouts = (member: Member) =>
         problem(403, "Fleet checkout lists require the fleet's rear admiral."),
       );
     const db = yield* Database;
-    const initiatives = yield* activeFleetInitiatives(db, member);
-    if (initiatives.length === 0) return { repositories: [] };
-    const rows = yield* db
-      .selectDistinct({ repository: projectRepositories.repository })
-      .from(projectRepositories)
-      .innerJoin(
-        projects,
-        and(
-          eq(projects.id, projectRepositories.projectId),
-          eq(projects.organisationId, member.organisationId),
-        ),
-      )
-      .where(
-        and(
-          eq(projectRepositories.organisationId, member.organisationId),
-          eq(projectRepositories.fleetCheckoutEnabled, true),
-          inArray(projects.initiativeId, initiatives),
-          isNull(projects.archivedAt),
-        ),
-      )
-      .orderBy(projectRepositories.repository);
-    return { repositories: rows.map(({ repository }) => repository) };
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        yield* tx.execute(sql`set transaction isolation level repeatable read read only`);
+        const initiatives = yield* activeFleetInitiatives(tx, member);
+        if (initiatives.length === 0) return { repositories: [] };
+        const rows = yield* tx
+          .selectDistinct({ repository: projectRepositories.repository })
+          .from(projectRepositories)
+          .innerJoin(
+            projects,
+            and(
+              eq(projects.id, projectRepositories.projectId),
+              eq(projects.organisationId, member.organisationId),
+            ),
+          )
+          .where(
+            and(
+              eq(projectRepositories.organisationId, member.organisationId),
+              eq(projectRepositories.fleetCheckoutEnabled, true),
+              inArray(projects.initiativeId, initiatives),
+              isNull(projects.archivedAt),
+            ),
+          )
+          .orderBy(projectRepositories.repository);
+        return { repositories: rows.map(({ repository }) => repository) };
+      }),
+    );
   });
 
 export const setFleetCheckout = (
@@ -77,6 +82,18 @@ export const setFleetCheckout = (
           (row) => row.fleetCheckoutEnabled !== enabled.has(row.repository),
         );
         if (changed.length === 0) return { version: project.version };
+        const [saved] = yield* tx
+          .update(projects)
+          .set({ version: project.version + 1, updatedAt: sql`now()` })
+          .where(
+            and(
+              eq(projects.id, project.id),
+              eq(projects.organisationId, project.organisationId),
+              eq(projects.version, project.version),
+            ),
+          )
+          .returning({ version: projects.version });
+        if (!saved) return yield* Effect.fail(problem(409, "The project version is stale."));
         for (const activate of [true, false]) {
           const names = changed
             .filter((row) => enabled.has(row.repository) === activate)
@@ -87,14 +104,7 @@ export const setFleetCheckout = (
               .set({ fleetCheckoutEnabled: activate })
               .where(and(links, inArray(projectRepositories.repository, names)));
         }
-        const version = project.version + 1;
-        yield* tx
-          .update(projects)
-          .set({ version, updatedAt: sql`now()` })
-          .where(
-            and(eq(projects.id, project.id), eq(projects.organisationId, project.organisationId)),
-          );
-        return { version };
+        return saved;
       }),
     );
   });

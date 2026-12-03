@@ -1,6 +1,10 @@
+import json
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
@@ -20,10 +24,15 @@ class FleetCheckoutTests(unittest.TestCase):
         self.assertIn("docs", current)
 
     def test_duplicate_names_have_stable_distinct_project_ids(self):
-        current = {"project": {"private": False, "url": "https://github.com/example/project.git"}}
-        (repo_id, url), = fleet_checkout.additions(current, ["other/project", "other/project"])
+        current = {"project": {"private": False, "url": "https://github.com/Example/Project.git"}}
+        retired = {"docs": {"private": True, "url": "https://github.com/example/docs.git"}}
+        (repo_id, url), = fleet_checkout.additions(current, ["example/project", "other/project", "other/project"])
         self.assertRegex(repo_id, r"repo-[a-f0-9]{12}")
         self.assertEqual(url, "https://github.com/other/project.git")
+        (other_id, _), = fleet_checkout.additions(current, ["other/docs"], retired)
+        self.assertNotEqual(other_id, "docs")
+        self.assertEqual(list(fleet_checkout.additions(current, ["example/docs"], retired)),
+                         [("docs", retired["docs"]["url"])])
         for invalid in ("https://example.com/anything", "example/.."):
             with self.assertRaises(Invalid):
                 list(fleet_checkout.additions(current, [invalid]))
@@ -42,6 +51,31 @@ class FleetCheckoutTests(unittest.TestCase):
         self.assertFalse(fleet_checkout.idle(overview, lambda _: crew, ["test-ship", "missing"]))
         crew["crew"] = {"partial": True}
         self.assertFalse(fleet_checkout.idle(overview, lambda _: crew, ["test-ship"]))
+
+    def test_partial_drain_claim_releases_users_that_were_already_held(self):
+        events = []
+
+        def run(args, *, input, **_):
+            user = args[2]
+            phase = json.loads(input)["phase"]
+            events.append((user, args[-1], phase))
+            if user == "ss-second" and args[-1] == "claim":
+                raise subprocess.CalledProcessError(1, args)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "src/maintenance/maintenance-drain.ts"
+            source.parent.mkdir(parents=True)
+            source.touch()
+            with patch.object(fleet_checkout.subprocess, "run", run):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    with fleet_checkout.hold_admission("bun", root, ["ss-first", "ss-second"]):
+                        self.fail("Cannot restart without a drain for every user")
+        self.assertEqual(events, [
+            ("ss-first", "claim", "draining"),
+            ("ss-second", "claim", "draining"),
+            ("ss-first", "write", "aborted"),
+        ])
 
 
 if __name__ == "__main__":
