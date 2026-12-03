@@ -31,6 +31,13 @@ pub(crate) enum RequestStatus {
 }
 
 impl RequestStatus {
+    pub(crate) fn agents(&self) -> &[Shown] {
+        match self {
+            Self::Single(shown) => std::slice::from_ref(shown),
+            Self::Group(agents) => agents,
+        }
+    }
+
     pub(crate) fn ticking(&self) -> bool {
         matches!(self, Self::Single(shown) if shown.ticking())
     }

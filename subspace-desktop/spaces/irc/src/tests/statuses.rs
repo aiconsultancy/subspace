@@ -1,5 +1,4 @@
-//! Agents' nick-wide status lines on the board: above the composer, beside
-//! who is typing, and with the member in the inspector.
+//! Nick-wide statuses in the People inspector and typing in Channels.
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{TestAppContext, VisualTestContext};
@@ -67,20 +66,15 @@ fn drawn(id: &'static str, cx: &mut VisualTestContext) -> String {
 }
 
 #[gpui_kit::test]
-fn an_agent_s_status_shows_above_the_composer_beside_a_person_typing(cx: &mut TestAppContext) {
+fn channel_composer_shows_typing_without_nick_wide_activity(cx: &mut TestAppContext) {
     let cx = open(cx);
     cx.update(|window, _| {
         assert_eq!(
             window.find("irc-activity").label(),
-            Some("Status of Galactica: Galactica is thinking… about the plan; alice is typing…"),
-            "galactica, also typing, shows its status only; discovery is not here"
+            Some("alice and galactica are typing…"),
         );
     });
-    assert_eq!(
-        drawn("irc-activity", cx),
-        "Galactica is thinking… about the plan · alice is typing…",
-        "one line, the status as the agent sent it"
-    );
+    assert_eq!(drawn("irc-activity", cx), "alice and galactica are typing…",);
 }
 
 #[gpui_kit::test]
@@ -115,7 +109,7 @@ fn the_member_row_shows_the_status_and_says_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_dropped_connection_takes_the_statuses_with_it(cx: &mut TestAppContext) {
+fn a_dropped_connection_clears_member_statuses(cx: &mut TestAppContext) {
     let (board, hub, cx) = mount(cx, settings());
     let room = channel("#subspace");
     let mut events = channel_events();
@@ -124,7 +118,12 @@ fn a_dropped_connection_takes_the_statuses_with_it(cx: &mut TestAppContext) {
     board.update(cx, |board, cx| view::reveal(board, &room, cx));
     cx.run_until_parked();
     cx.update(|window, cx| window.render_frame(cx));
-    assert_eq!(drawn("irc-activity", cx), "Alice is thinking…");
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find("irc-member:alice").label(),
+            Some("Open private messages with alice, Alice is thinking…")
+        );
+    });
     let dropped = ConnectionStatus::Reconnecting {
         attempt: 1,
         delay_secs: 2,

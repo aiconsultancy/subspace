@@ -19,7 +19,33 @@ the drop. The native Component Gallery has an interactive sample under
 
 A reply with files sends its text and attachment references in one logical IRC
 message tagged with the original thread's message ID. The thread's Commands
-button opens the channel command list.
+button opens the channel command list. Thread shows the file sharing notice
+when the draft contains attachments. If the original message leaves loaded
+history, the user can copy the draft text and save each prepared attachment
+locally under **Unsent replies**.
+
+If delivery is uncertain, the tray keeps the draft and watches for the
+server's echo. **Recover draft** makes the text and files available for
+an explicit retry. A provisional local echo does not clear the tray.
+
+## Activity near the composer
+
+The channel caption shows agents working on requests from the current channel.
+The caption above **Reply in thread** uses the same component and shows work
+from the selected thread, including requests in its replies. Both captions
+derive their text from trusted request progress and reserve their height while
+empty. The channel caption also shows who is typing.
+
+- [Before](evidence/activity-before.png) shows an active request with its
+  progress visible only in the conversation.
+- [After](evidence/activity-after.png) shows local activity above both editors.
+
+## Thread reactions
+
+Thread replies keep their reaction strip and controls in place through
+connection changes. Choosing an emoji uses the existing IRC reaction send
+checks. A refusal is shown after the choice. Regression tests toggle
+reaction support, check the reply and control bounds, and exercise a refusal.
 
 ## macOS fixture evidence
 

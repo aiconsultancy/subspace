@@ -1,7 +1,8 @@
-//! The line above the composer: the status lines of agents in the
-//! conversation, then who else is typing. A status is the agent's own text
-//! for its whole nick, such as `Galactica is thinking…`, so the line shows
-//! it as one plain line and never as being about a message.
+//! The line above a composer: trusted progress on requests in that
+//! conversation, then who else is typing. IRC typing is scoped to the
+//! conversation, so it only appears above the main composer.
+
+use std::collections::BTreeMap;
 
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -12,7 +13,9 @@ use gpui_kit::{
 use subspace_client_irc::{BufferKey, Target};
 use subspace_framework::dashboard::{Tokens, truncated};
 
-use crate::state::{Buffer, IrcState, Statuses};
+use crate::state::{IrcState, Statuses};
+use crate::thread::Thread;
+use crate::thread_status::{RequestStatus, Statuses as RequestStatuses};
 
 /// Between the parts of the line.
 const SEPARATOR: &str = " · ";
@@ -29,32 +32,85 @@ pub(crate) struct Activity {
 /// The line above the composer of conversation `key`, which keeps its
 /// height while empty so the transcript does not jump. `None` when the hub
 /// holds no such buffer.
-pub(crate) fn line(state: &IrcState, key: &BufferKey, tokens: &Tokens) -> Option<AnyElement> {
+pub(crate) fn line(
+    state: &IrcState,
+    key: &BufferKey,
+    requests: &RequestStatuses,
+    tokens: &Tokens,
+) -> Option<AnyElement> {
     let held = state.buffer(key)?;
-    Some(render(of(state, key, held), tokens))
-}
-
-/// What the line says in conversation `key`, whose buffer is `held`.
-pub(crate) fn of(state: &IrcState, key: &BufferKey, held: &Buffer) -> Option<Activity> {
-    let network = state.network(&key.network)?;
-    let present = present(held, &key.target);
-    let statuses = shown(&network.statuses, &present, &network.nick);
     let typing: Vec<&str> = held.typing.keys().map(String::as_str).collect();
-    compose(&statuses, &typing)
+    let activity = match &key.target {
+        Target::Channel(_) => {
+            request_activity(requests.iter().map(|(&seq, status)| (seq, status)), &typing)
+        }
+        Target::Query(peer) => {
+            let network = state.network(&key.network)?;
+            compose(
+                &shown(&network.statuses, &[peer.as_str()], &network.nick),
+                &typing,
+            )
+        }
+        Target::Server => compose(&[], &typing),
+    };
+    Some(render("irc-activity", activity, tokens))
 }
 
-/// Who is in the conversation: a channel's members, or a private
-/// conversation's peer. Nobody for the server buffer.
-fn present<'a>(held: &'a Buffer, target: &'a Target) -> Vec<&'a str> {
-    match target {
-        Target::Channel(_) => held
-            .members
+pub(crate) fn thread_line(
+    thread: &Thread,
+    parent: Option<i64>,
+    requests: &RequestStatuses,
+    tokens: &Tokens,
+) -> AnyElement {
+    let statuses = thread
+        .replies
+        .iter()
+        .rev()
+        .map(|reply| reply.seq)
+        .chain([thread.root.seq])
+        .chain(parent)
+        .filter_map(|seq| requests.get(&seq).map(|status| (seq, status)));
+    render(
+        "irc-thread-activity",
+        request_activity(statuses, &[]),
+        tokens,
+    )
+}
+
+/// One line per agent, using its most recent active request in the scope.
+fn request_activity<'a>(
+    statuses: impl Iterator<Item = (i64, &'a RequestStatus)>,
+    typing: &[&str],
+) -> Option<Activity> {
+    let mut latest = BTreeMap::new();
+    for (seq, status) in statuses {
+        for agent in status
+            .agents()
             .iter()
-            .map(|member| member.nick.as_str())
-            .collect(),
-        Target::Query(peer) => vec![peer.as_str()],
-        Target::Server => Vec::new(),
+            .filter(|agent| agent.active && agent.ticking() && !agent.agent.is_empty())
+        {
+            let current = latest
+                .entry(agent.agent.to_ascii_lowercase())
+                .or_insert((seq, agent));
+            if seq > current.0 {
+                *current = (seq, agent);
+            }
+        }
     }
+    let lines: Vec<_> = latest
+        .values()
+        .map(|(_, agent)| {
+            (
+                agent.agent.as_str(),
+                format!("{} is {}…", agent.agent, agent.label.to_ascii_lowercase()),
+            )
+        })
+        .collect();
+    let statuses: Vec<_> = lines
+        .iter()
+        .map(|(nick, text)| (*nick, text.as_str()))
+        .collect();
+    compose(&statuses, typing)
 }
 
 /// The held statuses of nicks in `present`, as nick and text, never our
@@ -126,12 +182,12 @@ pub(crate) fn typing_text(nicks: &[&str]) -> Option<String> {
 
 /// One quiet caption line, cut with an ellipsis and the whole text in a
 /// tooltip when it does not fit.
-fn render(activity: Option<Activity>, tokens: &Tokens) -> AnyElement {
+fn render(id: &'static str, activity: Option<Activity>, tokens: &Tokens) -> AnyElement {
     let (text, label) = activity
         .map(|activity| (activity.text, activity.label))
         .unzip();
     div()
-        .id("irc-activity")
+        .id(id)
         .when_some(label, |line, label| {
             line.role(Role::Label).aria_label(label)
         })

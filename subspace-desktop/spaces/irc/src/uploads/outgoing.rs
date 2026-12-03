@@ -88,8 +88,15 @@ pub(crate) enum Phase {
         keys: Vec<String>,
         window: AnyWindowHandle,
         id: u64,
-        accepted: bool,
+        delivery: Delivery,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    Pending,
+    Written,
+    Unknown,
 }
 
 impl Pending {
@@ -113,8 +120,24 @@ impl Tray {
     }
 
     /// The runtime wrote the entire message; only its own echo is pending.
-    fn awaiting_echo(&self) -> bool {
-        matches!(self.phase, Phase::Queued { accepted: true, .. })
+    pub(crate) fn awaiting_echo(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Queued {
+                delivery: Delivery::Written,
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn delivery_unknown(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Queued {
+                delivery: Delivery::Unknown,
+                ..
+            }
+        )
     }
 
     /// Bytes the admitted files hold.
@@ -260,6 +283,7 @@ pub(crate) fn remove<O: Owner>(this: &mut O, id: usize, window: &mut Window, cx:
     };
     let item = this.tray_mut().items.remove(at);
     this.tray_mut().notice = None;
+    this.tray_mut().admit();
     if let Some(origin) = item.origin
         && this.input().read(cx).text(cx).trim().is_empty()
     {

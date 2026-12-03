@@ -37,6 +37,7 @@ mod tools;
 mod typing;
 
 pub(crate) use agents::{AgentNotice, listed_channel};
+pub(crate) use destination::retention;
 use limits::validate_draft;
 pub(crate) use limits::{batches_lines, revalidate};
 pub(crate) use recall::Recall;

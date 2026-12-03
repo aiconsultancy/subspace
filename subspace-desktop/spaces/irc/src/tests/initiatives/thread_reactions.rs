@@ -5,7 +5,7 @@
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, Role, SharedString, TestAppContext, VisualTestContext};
-use subspace_client_irc::{Command, Event, Update};
+use subspace_client_irc::{Command, Event, ReactionError, Update};
 
 use super::super::{inject, remove::settle};
 use super::fleet::ship;
@@ -217,4 +217,69 @@ fn a_settled_request_and_its_reply_keep_stop_disabled(cx: &mut TestAppContext) {
         before,
         "the settled reply still shows Stop but cannot send it"
     );
+}
+
+#[gpui_kit::test]
+fn reaction_support_changes_keep_thread_reply_rows_in_place(cx: &mut TestAppContext) {
+    let (_, hub, cx) = finished(cx, &[MESSAGE_TAGS]);
+    cx.update(|window, cx| window.click("irc-status:ask1", cx));
+    receive(&hub, vec![reaction("r1", "👀", "mira")], cx);
+    let replies = ["r1", "r2"].map(|id| seq(&hub, id, cx));
+    let bounds = |window: &gpui_kit::Window| {
+        replies.map(|seq| {
+            let frame = window.find(format!("irc-thread-line:{seq}:reactions"));
+            let add = window.find(format!("irc-line:{seq}:add-reaction"));
+            (frame.bounds(), add.bounds())
+        })
+    };
+    let expected = cx.update(|window, _| bounds(window));
+
+    for supported in [true, false, true] {
+        receive(
+            &hub,
+            vec![Update::ReactionSupport {
+                network: network_id(),
+                supported,
+            }],
+            cx,
+        );
+        cx.update(|window, _| {
+            assert_eq!(bounds(window), expected);
+            assert!(window.try_find("irc-reaction-notice").is_none());
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn a_thread_reaction_reports_a_failed_send_after_the_choice(cx: &mut TestAppContext) {
+    let (_, hub, cx) = finished(cx, &[MESSAGE_TAGS]);
+    cx.update(|window, cx| window.click("irc-status:ask1", cx));
+    settle(cx);
+    let reply = seq(&hub, "r2", cx);
+    cx.update(|window, cx| {
+        window.click(format!("irc-line:{reply}:add-reaction"), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    settle(cx);
+    assert!(matches!(
+        hub.read_with(cx, |hub, _| hub.sent().last().cloned()),
+        Some(Command::React { msgid, .. }) if msgid == "r2"
+    ));
+
+    receive(
+        &hub,
+        vec![Update::ReactionRefused {
+            buffer: channel(SHIP),
+            msgid: "r2".into(),
+            error: ReactionError::NotConnected,
+        }],
+        cx,
+    );
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find("irc-reaction-notice").label(),
+            Some("Reaction not sent: not connected.")
+        );
+    });
 }

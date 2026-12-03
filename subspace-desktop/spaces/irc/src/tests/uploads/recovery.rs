@@ -32,15 +32,21 @@ fn enter_while_queued_sends_plain_text_and_dismiss_clears_without_resending(
         };
         (view.hub.clone(), view.buffer.clone(), id)
     });
+    let mut local_echo = crate::fixtures::message(&buffer, "subspace", &lines[0], 4);
+    local_echo.sent_here = true;
     crate::tests::inject(
         &hub,
-        vec![subspace_client_irc::Event::Sent {
-            buffer,
-            id,
-            result: subspace_client_irc::SendResult::Written,
-        }],
+        vec![
+            subspace_client_irc::Event::Line(local_echo),
+            subspace_client_irc::Event::Sent {
+                buffer,
+                id,
+                result: subspace_client_irc::SendResult::Written,
+            },
+        ],
         cx,
     );
+    assert!(view.read_with(cx, |view, _| !view.tray.is_empty()));
     cx.update(|window, cx| {
         window.render_frame(cx);
         window.click("irc-dismiss-attachments", cx);
@@ -48,6 +54,36 @@ fn enter_while_queued_sends_plain_text_and_dismiss_clears_without_resending(
     cx.run_until_parked();
     assert!(view.read_with(cx, |view, _| view.tray.is_empty() && view.tray.idle()));
     assert_eq!(sent(&view, cx).len(), 2, "dismiss sends nothing");
+}
+
+#[gpui_kit::test]
+fn an_uncertain_send_keeps_uploads_for_explicit_draft_recovery(cx: &mut TestAppContext) {
+    let (view, input, cx) = composer(cx);
+    let (lines, _api) = send(&view, &input, (&["a.txt"], "look"), cx);
+    let (hub, buffer, id) = view.read_with(cx, |view, _| {
+        let Phase::Queued { id, .. } = view.tray.phase else {
+            panic!("send should be queued");
+        };
+        (view.hub.clone(), view.buffer.clone(), id)
+    });
+    crate::tests::inject(
+        &hub,
+        vec![subspace_client_irc::Event::Sent {
+            buffer,
+            id,
+            result: subspace_client_irc::SendResult::Uncertain("The connection dropped.".into()),
+        }],
+        cx,
+    );
+    submit(&view, "", cx);
+    assert_eq!(sent(&view, cx), lines);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("irc-recover-attachments", cx);
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| !view.tray.is_empty() && view.tray.idle()));
+    assert_eq!(sent(&view, cx), lines, "recovering sends nothing");
 }
 
 #[gpui_kit::test]

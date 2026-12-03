@@ -373,16 +373,12 @@ the top of the transcript asks for the 100 lines before the oldest one shown.
 The control disappears when the server has no more.
 
 Above the message input, a line names who is typing, such as
-`alice is typing…`. While an agent in the conversation is working, the
-same line shows its status first, such as
-`Galactica is thinking… · alice is typing…`: the agent's own words, shown
-as plain text, in place of its typing notice. A status is about the agent's
-nick as a whole, not about any message, and never appears in the
-transcript. Only the channel's members, or the person in a private
-conversation, show their status there. The agent clears its status when it
-finishes; it also goes when the agent leaves your last shared channel or
-disconnects, and when your own connection drops. The empty input reads
-`Message #channel` or `Message nick`.
+`alice is typing…`. In a channel it also shows agents working on requests
+from that channel, such as `galactica is using a tool…`. Above **Reply in
+thread**, the same line shows work on the original message or its replies.
+Each request keeps its detailed status beneath the message. Nick-wide status
+is available in **People** and in a private conversation with that person.
+The empty input reads `Message #channel` or `Message nick`.
 
 ## Actions
 
@@ -466,8 +462,9 @@ for another try. If you lose the connection after the uploads finish,
 reconnect and press **Enter** again; the files aren't uploaded twice. While a
 connection is still being set up, sending says "Not connected yet. Your
 message is kept." If the connection drops while your message is being sent,
-your text and attachments stay and the composer says some lines may have
-gone: check the channel before you press **Enter** again.
+your text and attachments stay while Subspace looks for confirmation. If
+delivery is still unknown, check the conversation and choose **Recover
+draft** to edit it or retry.
 
 The end of the hint row under the composer says “Subspace users see it for
 30 days. No credentials.”: what you send is visible to signed-in Subspace
@@ -765,7 +762,7 @@ switch channels or hide the inspector. Choose **Thread draft** in the
 channel composer to return to the last open thread with a draft.
 
 Use **Reply** or **Enter** to send. The inspector follows your reply when it appears.
-Commands and attachments use the channel input. If the connection is down or the server lacks
+If the connection is down or the server lacks
 `message-tags`, the tab explains why sending is unavailable. When the
 original message drops out of loaded history, the inspector keeps the text
 under **Unsent replies**. Choose **Copy draft** to reuse it.

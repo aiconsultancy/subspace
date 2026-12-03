@@ -2,7 +2,7 @@
 //! and every reference go to IRC in as few lines as fit, and the tray
 //! waits for their echo.
 use super::Owner;
-use super::{ItemState, Phase, error};
+use super::{Delivery, ItemState, Phase, error};
 use gpui_kit::{Context, Window};
 use subspace_api_client::chat_uploads::{self, UploadError};
 use subspace_client_irc::Command;
@@ -94,7 +94,7 @@ pub(super) fn queue<O: Owner>(this: &mut O, window: &mut Window, cx: &mut Contex
         keys,
         window: window.window_handle(),
         id,
-        accepted: false,
+        delivery: Delivery::Pending,
     };
     cx.notify();
 }

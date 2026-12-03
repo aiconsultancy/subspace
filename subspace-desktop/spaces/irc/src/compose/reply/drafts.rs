@@ -93,6 +93,16 @@ impl Drafts {
         self.remember(root, recall);
     }
 
+    pub(super) fn retire_inactive(&mut self, root: String, cx: &mut App) {
+        if self
+            .selected
+            .as_ref()
+            .is_none_or(|selected| selected.root != root)
+        {
+            self.retire(root, cx);
+        }
+    }
+
     fn remember(&mut self, root: String, recall: Recall) {
         if !recall.is_empty() {
             self.recent.push_back((root, recall));

@@ -23,14 +23,36 @@ pub(crate) fn footer(board: &Irc, cx: &App) -> Option<AnyElement> {
     let conversation = board.dock.open.get(buffer)?.entity.read(cx);
     let draft = conversation.reply_drafts.get(root)?;
     let tokens = Tokens::current(cx);
+    let parent = thread
+        .nested
+        .then(|| {
+            state
+                .buffer(buffer)?
+                .entries
+                .iter()
+                .find(|entry| entry.line.id.as_deref() == Some(thread.root_id.as_str()))
+                .map(|entry| entry.seq)
+        })
+        .flatten();
+    let activity = crate::transcript::activity::thread_line(
+        &thread,
+        parent,
+        &conversation.row_context(cx).statuses,
+        &tokens,
+    );
     let show_editor = refusal.is_none() || draft.read(cx).has_draft(cx);
+    let has_files = !draft.read(cx).tray.is_empty();
     Some(
         v_flex()
+            .id("irc-thread-footer")
+            .test_support()
             .w_full()
             .min_w_0()
             .gap_2()
+            .child(activity)
             .children(show_editor.then(|| destination(channel, &tokens)))
             .children(refusal.map(|reason| refusal_line(reason, &tokens)))
+            .children(has_files.then(|| h_flex().child(crate::compose::retention(&tokens))))
             .children(show_editor.then_some(draft))
             .into_any_element(),
     )

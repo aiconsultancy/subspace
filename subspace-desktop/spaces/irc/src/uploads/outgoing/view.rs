@@ -32,7 +32,7 @@ pub(crate) fn editor<O: Owner>(
     let owner = cx.weak_entity();
     let drop = subspace_framework::dashboard::chat_input::file_drop::target(
         input.clone(),
-        enabled && tray.idle(),
+        enabled,
         move |paths, _, cx| {
             _ = owner.update(cx, |owner, cx| super::paths(owner, paths.0.to_vec(), cx));
         },
@@ -96,11 +96,21 @@ fn status_line<O: Owner>(
         )
         .on_click(cx.listener(|this, _, _, cx| super::dismiss(this, cx)))
     });
+    let recover = tray.delivery_unknown().then(|| {
+        action_button(
+            "irc-recover-attachments",
+            Intent::Quiet,
+            None,
+            "Recover draft",
+        )
+        .on_click(cx.listener(|this, _, _, cx| super::follow::recover(this, cx)))
+    });
     status(tray).map(|text| {
         h_flex()
             .gap_2()
             .child(div().text_sm().text_color(tokens.muted).child(text))
             .children(dismiss)
+            .children(recover)
     })
 }
 
@@ -130,11 +140,17 @@ fn status(tray: &Tray) -> Option<String> {
             Some(format!("Uploading {} of {}…", done + 1, tray.items.len()))
         }
         Phase::Queued {
-            accepted: false, ..
+            delivery: super::Delivery::Pending,
+            ..
         } => Some("Sending message…".to_owned()),
-        Phase::Queued { accepted: true, .. } => {
-            Some("Sent. Check the conversation, or dismiss these attachments.".to_owned())
-        }
+        Phase::Queued {
+            delivery: super::Delivery::Written,
+            ..
+        } => Some("Waiting for delivery confirmation.".to_owned()),
+        Phase::Queued {
+            delivery: super::Delivery::Unknown,
+            ..
+        } => Some("Delivery unknown. Check the conversation before retrying.".to_owned()),
     }
 }
 

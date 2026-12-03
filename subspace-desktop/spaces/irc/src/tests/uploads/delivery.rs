@@ -18,9 +18,11 @@ fn kept_after(how: Rehearsed<'_>, cx: &mut TestAppContext) -> (Vec<String>, Stri
     cx.update(|window, cx| input.update(cx, |input, cx| input.set_text("look", window, cx)));
     submit(&view, "look", cx);
     assert_eq!(sent(&view, cx).len(), 1, "one line went to the runtime");
+    let delivery_unknown = matches!(how, Rehearsed::LostWhileWriting(_));
     let wire = rehearse(&view, how, cx);
     view.read_with(cx, |view, _| {
-        assert!(view.tray.idle(), "ready for an explicit send");
+        assert_eq!(view.tray.delivery_unknown(), delivery_unknown);
+        assert_eq!(view.tray.idle(), !delivery_unknown);
         assert_eq!(view.tray.items.len(), 1, "the tray stays");
     });
     assert_eq!(text(&input, cx), "look", "the draft stays");

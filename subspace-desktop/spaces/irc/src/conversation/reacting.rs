@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Window};
-use subspace_client_irc::Command;
+use subspace_client_irc::{Command, ReactionError};
 use subspace_framework::dashboard::anchored::Anchor;
 
 use super::Conversation;
@@ -292,17 +292,16 @@ fn send(
     cx: &mut Context<Conversation>,
 ) {
     let buffer = this.buffer.clone();
-    this.reacting.notice = None;
-    if let Some(ship) = stop.filter(|_| add) {
+    let pending = stop.filter(|_| add).map(|ship| {
         let after = this.hub.read(cx).reactions.echo_serial();
-        this.reacting.pending.push(PendingStop {
+        PendingStop {
             msgid: msgid.clone(),
             reaction: reaction.clone(),
             ship,
             after,
             sent: Instant::now(),
-        });
-    }
+        }
+    });
     let command = if add {
         Command::React {
             buffer,
@@ -316,7 +315,12 @@ fn send(
             reaction,
         }
     };
-    this.send(command, cx);
+    if this.hub.update(cx, |hub, _| hub.send(command)) {
+        this.reacting.notice = None;
+        this.reacting.pending.extend(pending);
+    } else {
+        this.reacting.notice = Some(refusal_text(&ReactionError::NotConnected));
+    }
     cx.notify();
 }
 

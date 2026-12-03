@@ -1,8 +1,8 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ExternalPaths, FileDropEvent, InputEvent as _, TestAppContext};
-use subspace_client_irc::Command;
+use subspace_client_irc::{Command, Event};
 
-use super::{MESSAGE_TAGS, finished, front, settle};
+use super::{MESSAGE_TAGS, finished, front, inject, reply, settle};
 use crate::tests::uploads::{
     connect,
     rehearse::{Rehearsed, rehearse},
@@ -23,6 +23,15 @@ fn files_dropped_in_thread_stay_with_the_reply_and_send_with_its_tag(cx: &mut Te
     std::fs::write(&path, "Fixture notes").unwrap();
 
     drop_in_reply(path, cx);
+    cx.update(|window, _| {
+        assert_eq!(
+            window
+                .within("irc-thread-footer")
+                .find("irc-retention")
+                .label(),
+            Some(crate::uploads::outgoing::VISIBILITY)
+        );
+    });
     assert!(conversation.read_with(cx, |view, _| view.tray.is_empty()));
     assert!(draft.read_with(cx, |draft, cx| draft.has_draft(cx)
         && draft.text(cx).is_empty()));
@@ -40,6 +49,11 @@ fn files_dropped_in_thread_stay_with_the_reply_and_send_with_its_tag(cx: &mut Te
         wire[0].starts_with("@+draft/reply=ask1 PRIVMSG "),
         "{wire:?}"
     );
+    assert!(draft.read_with(cx, |draft, cx| draft.has_draft(cx)));
+    let mut echo = reply("subspace", "attachment-echo", "ask1", 49);
+    echo.text = wire[0].split_once(" :").unwrap().1.to_owned();
+    inject(&hub, vec![Event::Line(echo)], cx);
+    settle(cx);
     assert!(draft.read_with(cx, |draft, cx| !draft.has_draft(cx)));
 }
 
