@@ -7,6 +7,7 @@ use subspace_api_client::{
     hub::ReadError,
     model::{AgentRank, DecisionEvidenceKind, DecisionListItem, DecisionMakerType, DecisionStatus},
 };
+use subspace_framework::dashboard::avatar::{AgentRank as AvatarRank, FleetUniverse};
 use subspace_framework::dashboard::{
     Tokens,
     action::{Intent, action_button},
@@ -79,16 +80,16 @@ pub(crate) fn maker_short(item: &DecisionListItem) -> String {
     }
 }
 
-pub(crate) fn maker(item: &DecisionListItem) -> String {
+pub(crate) fn maker(item: &DecisionListItem, universe: FleetUniverse) -> String {
     match item.made_by_type {
         DecisionMakerType::Human => return human_names(item).unwrap_or_else(|| "A person".into()),
         DecisionMakerType::Agent => (),
         _ => return "Maker not recorded".into(),
     }
     let rank = match item.made_by_agent_rank {
-        Some(AgentRank::RearAdmiral) => Some("rear admiral"),
-        Some(AgentRank::Captain) => Some("captain"),
-        Some(AgentRank::Crew) => Some("crew"),
+        Some(AgentRank::RearAdmiral) => Some(AvatarRank::RearAdmiral.title_in(universe)),
+        Some(AgentRank::Captain) => Some(AvatarRank::Captain.title_in(universe)),
+        Some(AgentRank::Crew) => Some(AvatarRank::Crew.title_in(universe)),
         _ => None,
     };
     let name = item.made_by_agent_name.as_deref().unwrap_or("An agent");
@@ -177,7 +178,10 @@ mod tests {
             }
             let item: DecisionListItem = serde_json::from_value(decision.clone()).unwrap();
             let expected = name.filter(|name| !name.trim().is_empty());
-            assert_eq!(maker(&item), expected.unwrap_or("A person"));
+            assert_eq!(
+                maker(&item, Default::default()),
+                expected.unwrap_or("A person")
+            );
             assert_eq!(
                 maker_short(&item),
                 format!("Made by {}", expected.unwrap_or("a person"))
@@ -187,15 +191,18 @@ mod tests {
         let grace = json!({"userId":"maker-2","displayName":"Grace Fixture","available":true,"kind":"human"});
         decision["madeBy"] = json!([ada, grace]);
         let joint: DecisionListItem = serde_json::from_value(decision.clone()).unwrap();
-        assert_eq!(maker(&joint), "Ada Fixture, Grace Fixture");
+        assert_eq!(
+            maker(&joint, Default::default()),
+            "Ada Fixture, Grace Fixture"
+        );
         assert_eq!(maker_short(&joint), "Made by Ada Fixture, Grace Fixture");
         let mut without_summary = decision.clone();
         without_summary["madeBy"] = serde_json::Value::Null;
         let absent: DecisionListItem = serde_json::from_value(without_summary).unwrap();
-        assert_eq!(maker(&absent), "A person");
+        assert_eq!(maker(&absent, Default::default()), "A person");
         decision["madeBy"][1]["available"] = json!(false);
         let item: DecisionListItem = serde_json::from_value(decision).unwrap();
-        assert_eq!(maker(&item), "A person");
+        assert_eq!(maker(&item, Default::default()), "A person");
         assert_eq!(maker_short(&item), "Made by a person");
     }
 }

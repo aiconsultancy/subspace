@@ -337,20 +337,24 @@ gateway. The pinned revision has a Codex SDK adapter. The OpenAI Agents SDK
 
 ### Crew names
 
-Every crew member has a name of its own, chosen when its captain is
-installed. `subspace-setup` asks for them, or takes `--crew-names`, one list
-per captain in slot order, Claude-family crew first, then Codex-family:
+Every crew member has a name of its own. In Movies, `subspace-setup`
+automatically names new runner slots by model family, for example
+`Claude-Runner-1` and `Codex-Runner-1`. The numbers are unique within each
+family across the fleet. Business generates names such as `Claude-Engineer-1`
+and `Codex-Engineer-1` by the same rule. Choose with `--universe movies`,
+`--universe business` or the prompt during a new interactive install.
+
+In Space, `subspace-setup` asks for new crew names. Every universe accepts
+`--crew-names`, one list per captain in slot order, Claude-family crew first,
+then Codex-family:
 
 ```sh
 sudo subspace-setup --crew-names 'Orion=Rigel,Deneb,Mira,Sirius;Vega=Altair,Castor,Pollux,Spica'
 ```
 
-It refuses a new captain with crew whose crew are not all named, and keeps
-the names in `fleet.json` as each captain's `crewNames`, keyed by slot. A
-fleet with a theme (stars, birds, ships of a navy) is easy to tell apart.
-The fleet installer refuses the same for any `fleet.json` with plain
-officer names: a crew member of a captain the installed fleet does not have
-yet needs a name of its own.
+Setup keeps the names in `fleet.json` as each captain's `crewNames`, keyed by
+slot. The fleet installer requires a name for every slot of a new captain
+in a `fleet.json` with plain officer names.
 
 Later runs keep the names, and take the same `--crew-names` again.
 `--crew-names` that would give an installed crew member another ID is

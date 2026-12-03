@@ -52,6 +52,7 @@ pub use registry::reload_configured_boards;
 pub use registry::{BoardRegistration, ConfiguredBoards};
 pub use search_runtime::RerankerFactory;
 pub use settings::extensions::SettingsExtension;
+pub use settings::fleet_universe::enable_fleet_universe;
 pub use startup::{ProductBuild, launch, reads_configuration};
 pub use startup_failure::report_startup_failure;
 pub use theme::{ProductThemes, record_new_install_theme};
@@ -129,8 +130,7 @@ fn run_desktop(
             cx,
         );
         terminal::install(options.dock_panel, cx);
-        prefs::init_file(Some(files.state.clone()), cx);
-        cx.set_global(files);
+        install_preferences(files, cx);
         theme::install_product_themes(options.product_themes, cx);
         let notices = start_theme(notices, options.fonts, cx);
         install_services(environment, tools, options.github_oauth, cx);
@@ -147,6 +147,12 @@ fn run_desktop(
         open_product_window(notices, &name, cx);
     });
     Ok(())
+}
+
+fn install_preferences(files: product::ProductFiles, cx: &mut gpui_kit::App) {
+    prefs::init_file(Some(files.state.clone()), cx);
+    settings::fleet_universe::initialize_if_enabled(&files.config, cx);
+    cx.set_global(files);
 }
 
 /// Registers the app's fonts, then starts the theme, so the theme resolves

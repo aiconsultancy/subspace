@@ -62,6 +62,7 @@ struct AppearanceDraft {
     sizes: Vec<Option<f32>>,
     icon_button_size: Option<String>,
     agent_icons: Option<String>,
+    fleet_universe: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -149,6 +150,10 @@ impl Settings {
                 sizes: super::sizes::values(&self.font_sizes, cx),
                 icon_button_size: selection(&self.icon_buttons.choice, cx),
                 agent_icons: selection(&self.agent_icons.choice, cx),
+                fleet_universe: self
+                    .fleet_universe
+                    .as_ref()
+                    .and_then(|draft| selection(&draft.choice, cx)),
             },
             layout: LayoutDraft {
                 boards: self.boards.iter().map(|board| board.id).collect(),

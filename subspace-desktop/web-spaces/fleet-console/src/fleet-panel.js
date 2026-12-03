@@ -6,6 +6,7 @@ import { normalizeEndpoint } from "./api.js";
 import { cleanName } from "./fleet-store.js";
 import { CORS_HELP, connectionHelp, describeConnection, initialConnection, tokenProblem } from "./connection.js";
 import { fleetStatus } from "./scene/landscape.js";
+import { isSpace, wordsFor } from "./universe.js";
 import { esc } from "./html.js";
 
 const SETTINGS_PATH = "Settings › Spaces › Fleet Console";
@@ -74,8 +75,8 @@ const host = (endpoint) => {
   }
 };
 
-function fleetRow(fleet) {
-  const status = fleetStatus(fleet);
+function fleetRow(fleet, universe) {
+  const status = fleetStatus(fleet, universe);
   const dot = status.bad ? "unreachable" : status.busy ? "running" : fleet.state.fleet ? "idle" : "queued";
   const edit = fleet.entry.origin === "local" ? `<button class="mini" type="button" data-fleet-edit="${esc(fleet.id)}" aria-label="Edit ${esc(fleet.name)}">Edit</button>` : "";
   return `<li class="fleet-row"><button class="row" type="button" data-go="fleet" data-fleet="${esc(fleet.id)}"><span class="dot s-${dot}"></span><span class="grow"><b>${esc(fleet.name)}</b><span class="sub mono">${esc(host(fleet.entry.endpoint))}</span></span><span class="tl t-${status.bad ? "red" : "muted"}">${esc(status.text)}</span></button>${edit}</li>`;
@@ -89,12 +90,13 @@ export function sampleNote(blocker) {
 }
 
 /** The Fleets (L0) panel. */
-export function landscapePanel({ fleets, sample, blocker }) {
+export function landscapePanel({ fleets, sample, blocker, universe }) {
+  const words = wordsFor(universe);
   const answering = fleets.filter((fleet) => fleet.state.fleet && !fleetStatus(fleet).bad).length;
   return [
-    `<header class="ihead"><p class="eyebrow">Fleets · L0 · landscape</p><h2 tabindex="-1">Fleets</h2><p class="meta mono">${fleets.length} fleets · ${answering} answering</p></header>`,
-    `<section class="sec"><h3>Fleets <span class="n">${fleets.length}</span></h3><ul class="rows">${fleets.map(fleetRow).join("")}</ul></section>`,
-    `<section class="sec"><div class="actions"><button class="btn" type="button" data-fleet-add>Add fleet</button></div>${sample ? `<p class="prog">${esc(sampleNote(blocker))}</p>` : blocker ? `<p class="prog">${esc(blocker)}</p>` : '<p class="prog">Each fleet is one VM running Stargate. The fleet you are inside streams live; the others are read every 30 seconds while this view is open.</p>'}</section>`,
+    `<header class="ihead"><p class="eyebrow">${isSpace(universe) ? "Fleets · L0 · landscape" : ""}</p><h2 tabindex="-1">${words.fleets}</h2><p class="meta mono">${fleets.length} ${words.fleets.toLowerCase()} · ${answering} answering</p></header>`,
+    `<section class="sec"><h3>${words.fleets} <span class="n">${fleets.length}</span></h3><ul class="rows">${fleets.map((fleet) => fleetRow(fleet, universe)).join("")}</ul></section>`,
+    `<section class="sec"><div class="actions"><button class="btn" type="button" data-fleet-add>Add ${words.fleet.toLowerCase()}</button></div>${sample ? `<p class="prog">${esc(sampleNote(blocker))}</p>` : blocker ? `<p class="prog">${esc(blocker)}</p>` : '<p class="prog">Each fleet is one VM running Stargate. The fleet you are inside streams live; the others are read every 30 seconds while this view is open.</p>'}</section>`,
   ].join("");
 }
 
@@ -123,21 +125,24 @@ export function fleetSection({ fleet, total, sample, confirming, now }) {
 }
 
 /** With a single fleet, Add fleet sits under the heading, where it is seen. */
-export function addFleetBar(total) {
-  return total === 1 ? '<div class="actions add-bar"><button class="btn" type="button" data-fleet-add>Add fleet</button><span class="sub">Watch another Stargate VM beside this one.</span></div>' : "";
+export function addFleetBar(total, universe) {
+  return total === 1 ? `<div class="actions add-bar"><button class="btn" type="button" data-fleet-add>Add ${wordsFor(universe).fleet.toLowerCase()}</button><span class="sub">Watch another Stargate VM beside this one.</span></div>` : "";
 }
 
 /** A fleet that cannot be read, in place of its fleet panel. */
-export function unreadableFleetPanel({ fleet, total, sample, confirming, now }) {
-  return `<header class="ihead"><p class="eyebrow">Fleet · L1 · context</p><h2 tabindex="-1">${esc(fleet.name)}</h2><p class="meta mono">${esc(host(fleet.entry.endpoint))}</p></header>${addFleetBar(total)}${fleetSection({ fleet, total, sample, confirming, now })}`;
+export function unreadableFleetPanel({ fleet, total, sample, confirming, now, universe }) {
+  return `<header class="ihead"><p class="eyebrow">${isSpace(universe) ? "Fleet · L1 · context" : wordsFor(universe).fleet}</p><h2 tabindex="-1">${esc(fleet.name)}</h2><p class="meta mono">${esc(host(fleet.entry.endpoint))}</p></header>${addFleetBar(total, universe)}${fleetSection({ fleet, total, sample, confirming, now })}`;
 }
 
 /** The Add / Edit fleet form, or why it cannot be used. */
-export function fleetForm({ mode, entry, blocker }) {
-  const title = mode === "edit" ? `Edit ${entry.name}` : mode === "settings" ? "The first fleet" : "Add fleet";
-  const head = `<header class="ihead"><p class="eyebrow">Fleets</p><h2 tabindex="-1">${esc(title)}</h2></header>`;
+export function fleetForm({ mode, entry, blocker, universe }) {
+  const words = wordsFor(universe);
+  const object = words.fleet.toLowerCase();
+  const add = `Add ${object}`;
+  const title = mode === "edit" ? `Edit ${entry.name}` : mode === "settings" ? `The first ${object}` : add;
+  const head = `<header class="ihead"><p class="eyebrow">${words.fleets}</p><h2 tabindex="-1">${esc(title)}</h2></header>`;
   if (mode === "settings") {
-    return `${head}<section class="sec"><p class="prog">The first fleet's address and token are set in ${SETTINGS_PATH}, so the Settings page stays the one place to change them.</p><div class="actions"><button class="btn" type="button" data-fleet-cancel>Done</button></div></section>`;
+    return `${head}<section class="sec"><p class="prog">The first ${object}'s address and token are set in ${SETTINGS_PATH}, so the Settings page stays the one place to change them.</p><div class="actions"><button class="btn" type="button" data-fleet-cancel>Done</button></div></section>`;
   }
   if (blocker) {
     return `${head}<section class="sec"><p class="prog">${esc(blocker)}</p><div class="actions"><button class="btn" type="button" data-fleet-cancel>Close</button></div></section>`;
@@ -146,19 +151,19 @@ export function fleetForm({ mode, entry, blocker }) {
   const field = (id, label, input, hint) =>
     `<div class="field-row"><label for="fleet-${id}">${label}</label>${input}<p class="field-hint" id="fleet-${id}-hint">${hint}</p><p class="field-error" id="fleet-${id}-error" hidden></p></div>`;
   return `${head}<form class="fleet-form" id="fleet-form" novalidate>
-    ${field("name", "Name", `<input id="fleet-name" name="name" type="text" maxlength="60" autocomplete="off" spellcheck="false" value="${esc(editing ? entry.name : "")}" aria-describedby="fleet-name-hint fleet-name-error">`, "What you call this fleet, such as Production or Lab.")}
+    ${field("name", "Name", `<input id="fleet-name" name="name" type="text" maxlength="60" autocomplete="off" spellcheck="false" value="${esc(editing ? entry.name : "")}" aria-describedby="fleet-name-hint fleet-name-error">`, `What you call this ${object}, such as Production or Lab.`)}
     ${field("endpoint", "Stargate API address", `<input id="fleet-endpoint" name="endpoint" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://fleet.example.com" value="${esc(editing ? entry.endpoint : "")}" aria-describedby="fleet-endpoint-hint fleet-endpoint-error">`, "HTTPS on your private network (Tailscale Serve, a Cloudflare Tunnel), or http://localhost:&lt;port&gt; through an SSH tunnel.")}
     ${field("token", "API token", `<input id="fleet-token" name="token" type="password" autocomplete="off" spellcheck="false" ${editing && entry.token ? 'placeholder="Saved. Leave blank to keep it."' : ""} aria-describedby="fleet-token-hint fleet-token-error">`, editing ? (entry.token ? "Paste a new token to replace the saved one. A new address needs its token again." : "Paste the token for this address.") : "From stargate api token on the fleet VM. Subspace keeps it with this Space's secrets.")}
     <p class="form-status" id="fleet-status" role="status"></p>
-    <div class="actions"><button class="btn" type="button" data-fleet-test>Test connection</button><button class="btn primary" type="submit">${editing ? "Save" : "Add fleet"}</button><button class="btn" type="button" data-fleet-cancel>Cancel</button></div>
+    <div class="actions"><button class="btn" type="button" data-fleet-test>Test connection</button><button class="btn primary" type="submit">${editing ? "Save" : add}</button><button class="btn" type="button" data-fleet-cancel>Cancel</button></div>
   </form>`;
 }
 
-export function landscapeTooltip(hit, fleets) {
+export function landscapeTooltip(hit, fleets, universe) {
   if (hit.kind === "hub") return `<b>Subspace</b><span>This desktop, reading ${fleets.length} fleets</span>`;
   const fleet = fleets.find((entry) => entry.id === hit.fleet);
   if (!fleet) return "";
-  return `<b>${esc(fleet.name)}</b><span>${esc(fleetStatus(fleet).text)}</span><span class="mono">${esc(fleet.entry.endpoint)}</span><em>Click to warp in</em>`;
+  return `<b>${esc(fleet.name)}</b><span>${esc(fleetStatus(fleet, universe).text)}</span><span class="mono">${esc(fleet.entry.endpoint)}</span><em>${isSpace(universe) ? "Click to warp in" : "Click to open"}</em>`;
 }
 
 /** What the toolbar pill and banner say: the active fleet inside a fleet, all fleets on the Fleets tier. */

@@ -32,6 +32,7 @@
 // 1c19f413), so a Load or another part asked for after it sends it back to
 // its caption when there is no room.
 
+import { roleLabel } from "./universe.js";
 import { ACTIVITY_MESSAGES, isWellFormedItem } from "./activity.js";
 import { documentPieces, HIDDEN, isRecord, marker, measurePieces, partBlocks, restOf, shownJsonPieces, sliceOfPieces, sourcePieces, stepBlocks, WINDOW_BYTES, WINDOW_LINES } from "./document.js";
 import { formatBytes, formatClock, formatDuration } from "./format.js";
@@ -446,15 +447,13 @@ export function turnNotes(turn) {
   return [turn.reconnects > 0 ? h("p", { class: "act-warn" }, ACTIVITY_MESSAGES.reconnected) : null, turn.items.length ? null : h("p", { class: "act-note" }, "Nothing observed in this turn yet.")];
 }
 
-const ROLE_NAMES = { rear_admiral: "Rear admiral", captain: "Captain" };
-
 /**
  * The view's header and messages.
  * @param {object} view    createActivityWatcher's view
  * @param {{name: string, role: string, live: boolean}} officer
  */
 export function headerTree(view, officer) {
-  const role = ROLE_NAMES[view.agent?.role ?? officer.role] ?? "Officer";
+  const role = roleLabel(view.agent?.role ?? officer.role, officer.universe);
   const messages = [];
   if (view.status === "loading") messages.push(h("p", { class: "act-note" }, view.waiting ? "Waiting for the event stream before reading activity…" : "Reading activity…"));
   if (view.status === "unavailable") messages.push(h("p", { class: "act-warn" }, ACTIVITY_MESSAGES.unavailable));

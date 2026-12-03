@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 use subspace_client_fleet::{FleetApi, model::Activity};
 use subspace_framework::dashboard::action::{Intent, action_button};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::avatar::{self, AgentIcons, AgentRank};
 use subspace_framework::dashboard::badge::Pill;
 use subspace_framework::dashboard::{Tokens, Tone, dates, feedback, truncated, workspace};
@@ -111,6 +112,7 @@ fn fleet_part(
 /// figures.
 fn card(ship: &ShipLive, captain: &str, activity: Option<AnyElement>, cx: &App) -> AnyElement {
     let tokens = Tokens::current(cx);
+    let universe = FleetUniverse::current(cx);
     let avatar = avatar::agent(
         "irc-inspector-captain",
         AgentRank::Captain,
@@ -142,13 +144,13 @@ fn card(ship: &ShipLive, captain: &str, activity: Option<AnyElement>, cx: &App) 
                         .text_color(tokens.fg_strong),
                 )
                 .child(
-                    truncated::text("irc-inspector-ship-model", subtitle(ship))
+                    truncated::text("irc-inspector-ship-model", subtitle(ship, universe))
                         .text_size(tokens.secondary_size())
                         .text_color(tokens.muted),
                 ),
         )
         .children(pill);
-    let facts = figures(ship)
+    let facts = figures(ship, universe)
         .into_iter()
         .map(|(label, value)| workspace::fact(label, value, cx));
     let unavailable = ship
@@ -167,10 +169,11 @@ fn card(ship: &ShipLive, captain: &str, activity: Option<AnyElement>, cx: &App) 
 }
 
 /// `captain · claude-opus-5-5`, or `captain` when the API names no model.
-pub(crate) fn subtitle(ship: &ShipLive) -> String {
+pub(super) fn subtitle(ship: &ShipLive, universe: FleetUniverse) -> String {
+    let role = AgentRank::Captain.title_in(universe);
     match &ship.model {
-        Some(model) => format!("captain · {model}"),
-        None => "captain".to_owned(),
+        Some(model) => format!("{role} · {model}"),
+        None => role.to_owned(),
     }
 }
 
@@ -189,14 +192,17 @@ pub(super) fn state_tone(activity: Activity) -> Tone {
 }
 
 /// The facts the API gives the card about the captain and crew.
-pub(crate) fn figures(ship: &ShipLive) -> Vec<(&'static str, String)> {
+pub(super) fn figures(ship: &ShipLive, universe: FleetUniverse) -> Vec<(&'static str, String)> {
     let reasoning = ship
         .reasoning_effort
         .clone()
         .map(|effort| ("Reasoning", effort));
-    let busy = ship
-        .crew
-        .map(|(busy, people)| ("Crew busy", format!("{busy} of {people}")));
+    let busy = ship.crew.map(|(busy, people)| {
+        (
+            universe.word("Crew busy", "Runners busy", "Engineers busy"),
+            format!("{busy} of {people}"),
+        )
+    });
     let queued = ship.queued.map(|queued| ("Queued", queued.to_string()));
     let done = ship.done.map(|done| ("Done", done.to_string()));
     [reasoning, busy, queued, done]
@@ -214,14 +220,19 @@ fn crew_section(
     cx: &mut Context<Irc>,
 ) -> AnyElement {
     let tokens = Tokens::current(cx);
+    let universe = FleetUniverse::current(cx);
     let title = if ship.crew_partial {
-        "Crew · partial roster"
+        universe.word(
+            "Crew · partial roster",
+            "Runners · partial roster",
+            "Engineers · partial roster",
+        )
     } else {
-        "Crew"
+        universe.word("Crew", "Runners", "Engineers")
     };
     let section = workspace::section(title, cx);
     if ship.members.is_empty() {
-        let note = crew_note(ship);
+        let note = crew_note(ship, universe);
         return section
             .child(feedback::empty_line(
                 &tokens,
@@ -257,14 +268,28 @@ fn crew_section(
 
 /// Why a ship shows no crew lines: its crew's detail is kept, not
 /// current; it has not arrived; or the ship has no crew.
-pub(crate) fn crew_note(ship: &ShipLive) -> &'static str {
+pub(super) fn crew_note(ship: &ShipLive, universe: FleetUniverse) -> &'static str {
     match ship.crew {
-        _ if ship.unavailable.is_some() => "Crew status unavailable.",
-        Some((_, people)) if people > 0 && ship.crew_kept => {
-            "The crew's detail is kept from an earlier read and not current, so it is not shown."
-        }
-        Some((_, people)) if people > 0 => "The crew's detail has not arrived yet.",
-        _ => "This ship has no crew.",
+        _ if ship.unavailable.is_some() => universe.word(
+            "Crew status unavailable.",
+            "Runner status unavailable.",
+            "Engineer status unavailable.",
+        ),
+        Some((_, people)) if people > 0 && ship.crew_kept => universe.word(
+            "The crew's detail is kept from an earlier read and not current, so it is not shown.",
+            "The runner details are out of date.",
+            "The engineer details are out of date.",
+        ),
+        Some((_, people)) if people > 0 => universe.word(
+            "The crew's detail has not arrived yet.",
+            "Runner details have not arrived yet.",
+            "Engineer details have not arrived yet.",
+        ),
+        _ => universe.word(
+            "This ship has no crew.",
+            "This set has no runners.",
+            "This team has no engineers.",
+        ),
     }
 }
 

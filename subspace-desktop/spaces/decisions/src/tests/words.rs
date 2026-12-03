@@ -19,26 +19,41 @@ fn a_maker_is_a_person_s_name_or_an_agent_s_name_and_rank() {
     let people = fixtures::people();
     let agent = fixtures::item("d4");
     assert_eq!(
-        maker_short(&agent, &people),
+        maker_short(&agent, &people, Default::default()),
         "aurora-admiral · rear admiral"
     );
     assert_eq!(
-        maker_full(&agent, &people),
+        maker_full(&agent, &people, Default::default()),
         "aurora-admiral · rear admiral · fixture-model (agent)"
     );
     assert_eq!(maker_kind(&agent), "Agent");
     let person = fixtures::item("d3");
-    assert_eq!(maker_short(&person, &people), "local-operator");
-    assert_eq!(maker_full(&person, &people), "local-operator");
+    assert_eq!(
+        maker_short(&person, &people, Default::default()),
+        "local-operator"
+    );
+    assert_eq!(
+        maker_full(&person, &people, Default::default()),
+        "local-operator"
+    );
     assert_eq!(maker_kind(&person), "Person");
-    assert_eq!(maker_short(&person, &Default::default()), "A person");
+    assert_eq!(
+        maker_short(&person, &Default::default(), Default::default()),
+        "A person"
+    );
 }
 
 #[test]
 fn ranks_and_statuses_read_as_words() {
-    assert_eq!(rank(Some(AgentRank::RearAdmiral)), Some("rear admiral"));
-    assert_eq!(rank(Some(AgentRank::Crew)), Some("crew"));
-    assert_eq!(rank(None), None);
+    assert_eq!(
+        rank(Some(AgentRank::RearAdmiral), Default::default()),
+        Some("rear admiral")
+    );
+    assert_eq!(
+        rank(Some(AgentRank::Crew), Default::default()),
+        Some("crew")
+    );
+    assert_eq!(rank(None, Default::default()), None);
     assert_eq!(status(DecisionStatus::Superseded), "Superseded");
     assert_eq!(status(DecisionStatus::Other), "Unknown status");
 }
@@ -66,7 +81,11 @@ fn a_row_marks_both_directions_of_supersession() {
 #[test]
 fn a_row_is_named_with_every_fact_its_lanes_show() {
     assert_eq!(
-        row_label(&fixtures::item("d2"), &fixtures::people()),
+        row_label(
+            &fixtures::item("d2"),
+            &fixtures::people(),
+            Default::default()
+        ),
         "Read the relay position after the correction is applied, Accepted, D-00002-NAV, \
          made by aurora-lyra · captain, decided 19 November 2026, supersedes, \
          2 linked issues"

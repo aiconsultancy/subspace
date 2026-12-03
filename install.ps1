@@ -640,6 +640,9 @@ function Write-AgentsViewVisibility($Summary) {
 function Write-DesktopConfig([string]$IrcName) {
     $s = Read-Env (Join-Path $State 'summary.env')
     if (-not $s.SUBSPACE_FLEET_SLUG) { Die 'No fleet summary yet; run the install first.' }
+    $universe = $s['SUBSPACE_FLEET_UNIVERSE']
+    if ($universe -cnotin @('movies', 'business')) { $universe = 'space' }
+    Write-PrivateAtomically (Join-Path (Get-DesktopDir) 'fleet-universe') "$universe`n"
     Write-AgentsViewVisibility $s
     if (-not $IrcName -and (Test-Path (Join-Path $State 'irc-target'))) { $IrcName = (Get-Content (Join-Path $State 'irc-target') -Raw).Trim() }
     if ($IrcName) {

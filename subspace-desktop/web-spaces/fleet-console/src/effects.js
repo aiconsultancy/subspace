@@ -4,6 +4,7 @@
 
 import { formatDuration, plural } from "./format.js";
 import { crewView, labelOf, lookup, shipCounts } from "./model.js";
+import { isSpace, wordsFor } from "./universe.js";
 
 const MAX_LABEL = 100;
 const MAX_CONTENT_BYTES = 8192;
@@ -27,15 +28,16 @@ function clipBytes(text, maxBytes) {
  * setContext's value for a crew selection, or null for any other tier.
  * `fleetLabel` names the fleet when there is more than one.
  */
-export function crewContext(fleet, ships, selection, issueIds, now, fleetLabel = null) {
+export function crewContext(fleet, ships, selection, issueIds, now, fleetLabel = null, universe) {
   if (selection.level !== 2) return null;
   const { ship, member } = lookup(fleet, ships, selection);
   if (!ship || !member) return null;
   const view = crewView(member);
+  const words = wordsFor(universe);
   const lines = [
-    ...(fleetLabel ? [`Fleet: ${fleetLabel}`] : []),
-    `Ship: ${ship.name}, captain ${ship.captain.name}`,
-    `Crew member: ${view.name}${view.role ? `, ${view.role}` : ""}`,
+    ...(fleetLabel ? [`${words.fleet}: ${fleetLabel}`] : []),
+    `${words.ship}: ${ship.name}, ${words.captain.toLowerCase()} ${ship.captain.name}`,
+    `${words.runner}: ${view.name}${view.role && isSpace(universe) ? `, ${view.role}` : ""}`,
     `State: ${labelOf(view.state)}${Number.isFinite(view.since) ? ` for ${formatDuration(now - view.since)}` : ""}${view.task ? (view.observed ? " (observed live)" : " (live status not checked)") : ""}`,
   ];
   if (view.task) {
@@ -61,27 +63,30 @@ export function crewContext(fleet, ships, selection, issueIds, now, fleetLabel =
 }
 
 /** One sentence about the Fleets tier: `fleets` are [{name, answering, bad}]. */
-export function describeLandscape(fleets) {
+export function describeLandscape(fleets, universe) {
+  const words = wordsFor(universe);
   const answering = fleets.filter((fleet) => fleet.answering).length;
   const bad = fleets.filter((fleet) => fleet.bad).map((fleet) => fleet.name);
-  return `Fleets: ${plural(fleets.length, "fleet")}, ${answering} answering${bad.length ? `; ${bad.join(", ")} cannot be read` : ""}. Use the inspector to move between tiers.`;
+  return `${words.fleets}: ${plural(fleets.length, words.fleet.toLowerCase())}, ${answering} answering${bad.length ? `; ${bad.join(", ")} cannot be read` : ""}. Use the inspector to move between tiers.`;
 }
 
 /** One sentence about the tier now shown, for the live region and the canvas's accessible name. */
-export function describeTier(fleet, ships, selection) {
-  if (!fleet) return "Fleet map. Waiting for fleet data.";
+export function describeTier(fleet, ships, selection, universe) {
+  const words = wordsFor(universe);
+  const back = isSpace(universe) ? "Escape pulls out to" : "Escape goes back to";
+  if (!fleet) return isSpace(universe) ? "Fleet map. Waiting for fleet data." : `${words.fleet}. Waiting for data.`;
   if (selection.level === 0) {
     const online = fleet.ships.filter((ship) => ship.available).length;
-    return `Fleet ${fleet.name}: ${plural(fleet.ships.length, "ship")}, ${online} available. Use the inspector to move between tiers.`;
+    return `${words.fleet} ${fleet.name}: ${plural(fleet.ships.length, words.ship.toLowerCase())}, ${online} available. Use the inspector to move between tiers.`;
   }
   const { ship, detail, member } = lookup(fleet, ships, selection);
   if (selection.level === 1) {
-    if (!ship) return "Ship map.";
-    if (!ship.available) return `Ship ${ship.name}: unavailable.`;
+    if (!ship) return isSpace(universe) ? "Ship map." : `${words.ship}.`;
+    if (!ship.available) return `${words.ship} ${ship.name}: unavailable.`;
     const counts = shipCounts(ship, detail);
-    return `Ship ${ship.name}: ${plural(counts.people, "crew member")}, ${counts.busy} busy. Escape pulls out to the fleet.`;
+    return `${words.ship} ${ship.name}: ${plural(counts.people, words.runner.toLowerCase())}, ${counts.busy} busy. ${back} the ${words.fleet.toLowerCase()}.`;
   }
-  if (!member) return "Crew map.";
+  if (!member) return isSpace(universe) ? "Crew map." : `${words.runner}.`;
   const view = crewView(member);
-  return `Crew member ${view.name} on ${ship.name}: ${labelOf(view.state).toLowerCase()}${view.task ? `, ${view.task.summary}` : ""}. Escape pulls out to the ship.`;
+  return `${words.runner} ${view.name} on ${ship.name}: ${labelOf(view.state).toLowerCase()}${view.task ? `, ${view.task.summary}` : ""}. ${back} the ${words.ship.toLowerCase()}.`;
 }

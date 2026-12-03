@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 use subspace_client_fleet::{FleetState, Link};
 use subspace_client_irc::{BufferKey, Target};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::workspace::{self, InspectorTab as ShellTab};
 use subspace_framework::dashboard::{Tokens, feedback};
 
@@ -87,26 +88,30 @@ impl Subject {
     }
 
     /// The subject tab's label.
-    pub(crate) fn label(&self) -> &'static str {
+    pub(crate) fn label(&self, universe: FleetUniverse) -> &'static str {
         match self {
-            Self::Ship { .. } => "Ship",
-            Self::Starbase => "Starbase",
-            Self::Command => "Command",
-            Self::Audit => "Fleet audit",
+            Self::Ship { .. } => universe.word("Ship", "Set", "Team"),
+            Self::Starbase => universe.word("Starbase", "Studio", "Office"),
+            Self::Command => universe.word("Command", "Production", "Engineering"),
+            Self::Audit => universe.word("Fleet audit", "Production audit", "Engineering audit"),
         }
     }
 }
 
 /// The tabs of a fleet channel's inspector: its subject, its thread, then
 /// its people with their count when it is known.
-pub(crate) fn tabs(subject: &Subject, people: Option<usize>) -> Vec<ShellTab> {
+pub(crate) fn tabs(
+    subject: &Subject,
+    people: Option<usize>,
+    universe: FleetUniverse,
+) -> Vec<ShellTab> {
     let people_tab = ShellTab::new("People");
     let people_tab = match people {
         Some(count) => people_tab.count(count.to_string()),
         None => people_tab,
     };
     vec![
-        ShellTab::new(subject.label()),
+        ShellTab::new(subject.label(universe)),
         ShellTab::new("Thread"),
         people_tab,
     ]
@@ -258,7 +263,7 @@ fn tabbed(board: &Irc, cx: &mut Context<Irc>) -> Option<workspace::Inspector> {
     let title = format!("{} details", front.channel);
     let inspector = workspace::Inspector::new("irc-inspector", title)
         .tabs(
-            tabs(&front.subject, count),
+            tabs(&front.subject, count, FleetUniverse::current(cx)),
             board.inspector_tab.index(),
             move |index, _, _, cx| {
                 _ = board_entity.update(cx, |board, cx| {

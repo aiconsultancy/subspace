@@ -68,6 +68,15 @@ impl Settings {
                     .accessibility_label("Theme")
                     .search_placeholder("Find a theme…"),
             ))
+            .children(self.fleet_universe.as_ref().map(|universe| {
+                labelled(
+                    "Fleet universe",
+                    anchored::select(&universe.choice)
+                        .id("fleet-universe")
+                        .accessibility_label("Fleet universe"),
+                )
+                .child(note(tokens, "Changes fleet roles, icons and the Fleet Console."))
+            }))
             .child(self.fonts_group(tokens, cx))
             .child(labelled(
                 "Icon button size",
@@ -84,7 +93,7 @@ impl Settings {
             .child(note(tokens, help::APPEARANCE))
             .child(note(tokens, theme_directory_note(cx)));
         page_frame(
-            "Preview the theme and fonts. Save keeps appearance choices and applies the icon button size.",
+            "Preview the theme and fonts. Select Save to keep your appearance choices.",
             body,
             tokens,
             cx,

@@ -182,6 +182,9 @@ shared quick-start fragments live in `subspace/includes/`.
 
 ## Change records
 
+- [Fleet universe](changes/fleet-universe/README.md) records the Space,
+  Movies and Business presentations and the installer choice.
+
 - [Account-managed connection settings](changes/managed-connection-settings/README.md)
   records the build option for account-assigned IRC networks and fleets.
 

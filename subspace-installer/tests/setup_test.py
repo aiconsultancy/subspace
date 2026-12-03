@@ -121,6 +121,62 @@ def answers_for(argv):
 CREW = ["--crew-names", "Orion=Rigel,Deneb,Mira,Sirius"]
 
 
+class UniverseAnswersTests(unittest.TestCase):
+    def test_interactive_movies_prompts_for_officers_and_numbers_runners(self):
+        args = fleet_setup.parse_args(["--operator", "operator", "--name", "Example Film", "--repositories",
+                                       "https://github.com/example/project.git"])
+        with tempfile.TemporaryDirectory() as root, patch.object(fleet_setup, "INPUTS", Path(root)), \
+                patch.object(fleet_setup, "FLEET_ETC", Path(root)), \
+                patch.object(fleet_setup.sys.stdin, "isatty", return_value=True), \
+                patch.object(fleet_setup.pwd, "getpwnam"), \
+                patch("builtins.input", side_effect=lambda label: "movies" if label.startswith("Fleet universe") else "") as ask:
+            answers = fleet_setup.gather(args, {})
+            fleet_setup.check_answers(answers)
+        labels = [call.args[0] for call in ask.call_args_list]
+        self.assertTrue(any(label.startswith("Director's name [Marlowe-e57527]") for label in labels))
+        self.assertTrue(any(label.startswith("Actor names, comma-separated [Rowan-e57527,Vale-e57527,") for label in labels))
+        self.assertFalse(any(label.startswith("Names for ") for label in labels))
+        self.assertEqual(answers["crewNames"]["rowan-e57527"],
+                         {"claude-1": "Claude-Runner-1", "claude-2": "Claude-Runner-2",
+                          "codex-1": "Codex-Runner-1", "codex-2": "Codex-Runner-2"})
+        self.assertEqual(answers["crewNames"]["vale-e57527"]["codex-1"], "Codex-Runner-3")
+
+    def test_suggested_movie_officers_use_distinct_ids_for_different_fleets(self):
+        _, director, actors = answers_for(["--name", "Example Film", "--universe", "movies"])
+        _, next_director, next_actors = answers_for(["--name", "Example Sequel", "--universe", "movies"])
+        self.assertTrue({director, *actors}.isdisjoint({next_director, *next_actors}))
+
+    def test_business_suggests_leads_and_numbers_engineers(self):
+        answers, head, leads = answers_for(["--name", "Example Engineering", "--universe", "business",
+                                             "--repositories", "https://github.com/example/project.git"])
+        self.assertTrue(head.startswith("morgan-"))
+        self.assertEqual(len(leads), 4)
+        self.assertEqual(answers["crewNames"][leads[0]]["claude-1"], "Claude-Engineer-1")
+        self.assertEqual(answers["crewNames"][leads[1]]["codex-1"], "Codex-Engineer-3")
+
+    def test_replacement_does_not_inherit_the_removed_teams_crew_identity(self):
+        args = fleet_setup.parse_args(["--non-interactive", "--captains", "Casey", "--crew-claude", "1",
+                                       "--crew-codex", "0", "--repositories", "https://github.com/example/project.git"])
+        saved = {"slug": "example", "name": "Example", "universe": "business", "rearAdmiral": "Morgan",
+                 "captains": ["Avery"], "crewNames": {"avery": {"claude-1": "Claude-Engineer-1"}}}
+        installed = {"avery": {"claude-2": ("claude-engineer-2", "Legacy engineer")}}
+        with patch.object(fleet_setup, "installed_crew", side_effect=installed.get):
+            answers = fleet_setup.gather(args, saved)
+        self.assertEqual(answers["crewNames"], {"casey": {"claude-1": "Claude-Engineer-3"}})
+
+    def test_movies_skips_existing_names_and_preserves_installed_slots(self):
+        args = fleet_setup.parse_args(["--non-interactive", "--universe", "movies", "--crew-claude", "2",
+                                       "--crew-codex", "0", "--repositories", "https://github.com/example/project.git"])
+        saved = {"slug": "example", "name": "Example", "rearAdmiral": "Claude-Runner-1",
+                 "captains": ["Rowan", "Vale"], "crewNames": {"rowan": {"claude-1": "Claude-Runner-2"}}}
+        installed = {"rowan": {"claude-1": ("claude-runner-2", "Claude-Runner-2")},
+                     "vale": {"claude-1": ("claude-1", "Claude 1")}}
+        with patch.object(fleet_setup, "installed_crew", side_effect=installed.get):
+            answers = fleet_setup.gather(args, saved)
+        self.assertEqual(answers["crewNames"], {"rowan": {"claude-1": "Claude-Runner-2", "claude-2": "Claude-Runner-3"},
+                                               "vale": {"claude-2": "Claude-Runner-4"}})
+
+
 class UsageGuardAnswersTests(unittest.TestCase):
     def test_mockup_choices_persist_and_tunnel_restores_the_default_origin(self):
         selected = fleet_setup.parse_args([
@@ -4164,8 +4220,19 @@ class DesktopAgentsViewTests(unittest.TestCase):
             for command in commands:
                 with self.subTest(shell=command[0]):
                     config.unlink(missing_ok=True)
+                    universe = config.parent / "fleet-universe"
+                    universe.unlink(missing_ok=True)
                     provision("SUBSPACE_AGENTSVIEW=1\n")
                     self.assertFalse(config.exists())
+                    self.assertEqual(universe.read_text(), "space\n")
+                    provision("SUBSPACE_FLEET_UNIVERSE=movies\n")
+                    self.assertEqual(universe.read_text(), "movies\n")
+                    provision("SUBSPACE_FLEET_UNIVERSE=business\n")
+                    self.assertEqual(universe.read_text(), "business\n")
+                    provision("")
+                    self.assertEqual(universe.read_text(), "space\n")
+                    provision("SUBSPACE_FLEET_UNIVERSE=space\n")
+                    self.assertEqual(universe.read_text(), "space\n")
                     original = {"boards": {"irc": False}, "autoRefresh": False}
                     config.write_text(json.dumps(original))
                     provision("SUBSPACE_AGENTSVIEW=0\n")

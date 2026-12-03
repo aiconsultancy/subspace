@@ -256,10 +256,22 @@ fn ranks_have_their_marks_tones_and_avatars() {
     assert_eq!(Rank::Captain.tone(), Some(Tone::Blue));
     assert_eq!(Rank::RearAdmiral.tone(), Some(Tone::Accent));
     assert_eq!(Rank::Crew.tone(), None);
-    assert_eq!(Rank::Captain.avatar(), Some(AgentRank::Captain));
-    assert_eq!(Rank::Crew.avatar(), None);
-    assert_eq!(Rank::Crew.mark(), "CREW");
-    assert_eq!(Rank::RearAdmiral.note(), "rear admiral");
+    assert_eq!(
+        Rank::Captain.avatar(Default::default()),
+        Some(AgentRank::Captain)
+    );
+    assert_eq!(Rank::Crew.avatar(Default::default()), None);
+    assert_eq!(Rank::RearAdmiral.note(Default::default()), "rear admiral");
+    let movies = subspace_framework::dashboard::avatar::FleetUniverse::Movies;
+    assert_eq!(Rank::RearAdmiral.note(movies), "director");
+    assert_eq!(Rank::Captain.note(movies), "actor");
+    assert_eq!(Rank::Crew.note(movies), "runner");
+    assert_eq!(Rank::Crew.avatar(movies), Some(AgentRank::Crew));
+    let business = subspace_framework::dashboard::avatar::FleetUniverse::Business;
+    assert_eq!(Rank::RearAdmiral.note(business), "head of engineering");
+    assert_eq!(Rank::Captain.note(business), "tech lead");
+    assert_eq!(Rank::Crew.note(business), "engineer");
+    assert_eq!(Rank::Crew.avatar(business), Some(AgentRank::Crew));
 }
 
 #[test]

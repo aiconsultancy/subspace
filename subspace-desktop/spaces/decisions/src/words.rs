@@ -11,6 +11,7 @@ use subspace_api_client::model::{
     DecisionStatus, Project,
 };
 use subspace_framework::dashboard::Tone;
+use subspace_framework::dashboard::avatar::{AgentRank as AvatarRank, FleetUniverse};
 use subspace_framework::lucide::{IconName, SvgIcon};
 
 use crate::model::Choice;
@@ -61,11 +62,15 @@ const STATUS_TONES: [(DecisionStatus, Tone); 3] = [
 ];
 
 /// An agent's rank in words, such as "rear admiral".
-pub(crate) fn rank(rank: Option<AgentRank>) -> Option<&'static str> {
+pub(crate) fn rank(rank: Option<AgentRank>, universe: FleetUniverse) -> Option<&'static str> {
+    avatar_rank(rank).map(|rank| rank.title_in(universe))
+}
+
+fn avatar_rank(rank: Option<AgentRank>) -> Option<AvatarRank> {
     match rank? {
-        AgentRank::RearAdmiral => Some("rear admiral"),
-        AgentRank::Captain => Some("captain"),
-        AgentRank::Crew => Some("crew"),
+        AgentRank::RearAdmiral => Some(AvatarRank::RearAdmiral),
+        AgentRank::Captain => Some(AvatarRank::Captain),
+        AgentRank::Crew => Some(AvatarRank::Crew),
         _ => None,
     }
 }
@@ -113,29 +118,37 @@ pub(crate) fn recorder(member: &DecisionMember) -> String {
 
 /// Who made the decision, as a row shows it: a person's name, or an agent's
 /// name with its rank.
-pub(crate) fn maker_short(item: &DecisionListItem, people: &People) -> String {
+pub(crate) fn maker_short(
+    item: &DecisionListItem,
+    people: &People,
+    universe: FleetUniverse,
+) -> String {
     match item.made_by_type {
         DecisionMakerType::Human => person(item.made_by_user_id.as_deref(), people),
-        DecisionMakerType::Agent => agent(item, false),
+        DecisionMakerType::Agent => agent(item, false, universe),
         _ => "Not recorded".to_owned(),
     }
 }
 
 /// Who made the decision, as the inspector shows it: an agent's model too,
 /// and that it is an agent.
-pub(crate) fn maker_full(item: &DecisionListItem, people: &People) -> String {
+pub(crate) fn maker_full(
+    item: &DecisionListItem,
+    people: &People,
+    universe: FleetUniverse,
+) -> String {
     match item.made_by_type {
         DecisionMakerType::Human => person(item.made_by_user_id.as_deref(), people),
-        DecisionMakerType::Agent => format!("{} (agent)", agent(item, true)),
+        DecisionMakerType::Agent => format!("{} (agent)", agent(item, true, universe)),
         _ => "Not recorded".to_owned(),
     }
 }
 
 /// An agent's name and rank, then its model when `model` asks for it.
-fn agent(item: &DecisionListItem, model: bool) -> String {
+fn agent(item: &DecisionListItem, model: bool, universe: FleetUniverse) -> String {
     let name = item.made_by_agent_name.as_deref().unwrap_or("An agent");
     let model = item.made_by_agent_model.as_deref().filter(|_| model);
-    [Some(name), rank(item.made_by_agent_rank), model]
+    [Some(name), rank(item.made_by_agent_rank, universe), model]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -152,7 +165,13 @@ pub(crate) fn maker_kind(item: &DecisionListItem) -> &'static str {
     }
 }
 
-pub(crate) fn maker_icon(item: &DecisionListItem) -> SvgIcon {
+pub(crate) fn maker_icon(item: &DecisionListItem, universe: FleetUniverse) -> SvgIcon {
+    if universe != FleetUniverse::Space
+        && item.made_by_type == DecisionMakerType::Agent
+        && let Some(rank) = avatar_rank(item.made_by_agent_rank)
+    {
+        return rank.glyph_in(universe);
+    }
     match item.made_by_type {
         DecisionMakerType::Human => IconName::User,
         DecisionMakerType::Agent => IconName::Bot,
@@ -235,7 +254,11 @@ pub(crate) fn project_of(item: &DecisionListItem, projects: &[Project]) -> Strin
 }
 
 /// A row's spoken name: the title, then the facts its lanes show.
-pub(crate) fn row_label(item: &DecisionListItem, people: &People) -> String {
+pub(crate) fn row_label(
+    item: &DecisionListItem,
+    people: &People,
+    universe: FleetUniverse,
+) -> String {
     let mut parts = vec![
         item.title.clone(),
         status(item.status).to_owned(),
@@ -243,7 +266,7 @@ pub(crate) fn row_label(item: &DecisionListItem, people: &People) -> String {
             .as_ref()
             .unwrap_or(&item.project_key)
             .clone(),
-        format!("made by {}", maker_short(item, people)),
+        format!("made by {}", maker_short(item, people, universe)),
     ];
     parts.extend(
         item.decided_on()

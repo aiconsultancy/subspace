@@ -102,6 +102,7 @@ fn main() -> ExitCode {
     // so its theme is recorded before the built-in web Spaces write the
     // config file.
     if desktop {
+        subspace_framework::shell::enable_fleet_universe();
         new_install::record_theme(&descriptor, env!("CARGO_PKG_VERSION"));
         web_spaces::install(&descriptor, env!("CARGO_PKG_VERSION"));
     }

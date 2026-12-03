@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use subspace_client_irc::{BufferKey, Member};
 use subspace_framework::dashboard::action::row_button;
-use subspace_framework::dashboard::avatar::AgentIcons;
+use subspace_framework::dashboard::avatar::{AgentIcons, FleetUniverse};
 use subspace_framework::dashboard::{Tokens, avatar, truncated, workspace};
 
 use crate::fleet::{self, Roster};
@@ -72,10 +72,11 @@ pub(crate) fn groups(members: &[Member]) -> Vec<(Rank, Vec<&Member>)> {
 /// fleet `rank` the Space knows for it, then the prefix's role where it
 /// says more than the section heading does (an owner, admin or
 /// half-operator among the operators). `None` when there is nothing to add.
-pub(crate) fn note(
+fn note(
     member: &Member,
     own_nick: Option<&str>,
     rank: Option<fleet::Rank>,
+    universe: FleetUniverse,
 ) -> Option<String> {
     let you = own_nick.is_some_and(|nick| nick.eq_ignore_ascii_case(&member.nick));
     let role = match member.prefixes.chars().next() {
@@ -84,10 +85,14 @@ pub(crate) fn note(
         Some('%') => Some("half-operator"),
         _ => None,
     };
-    let parts: Vec<&str> = [you.then_some("you"), rank.map(fleet::Rank::note), role]
-        .into_iter()
-        .flatten()
-        .collect();
+    let parts: Vec<&str> = [
+        you.then_some("you"),
+        rank.map(|rank| rank.note(universe)),
+        role,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
@@ -154,6 +159,7 @@ impl Render for MemberList {
             roster: &roster,
             tokens: &tokens,
             icons: AgentIcons::current(cx),
+            universe: FleetUniverse::current(cx),
         };
         let sections: Vec<AnyElement> = groups(&members)
             .into_iter()
@@ -182,6 +188,7 @@ struct Ours<'a> {
     tokens: &'a Tokens,
     /// The app's Icons setting, for agents' avatars.
     icons: AgentIcons,
+    universe: FleetUniverse,
 }
 
 /// One rank's members under the inspector's section heading, such as
@@ -240,7 +247,7 @@ fn content(ours: &Ours<'_>, member: &Member, status: Option<&str>) -> Div {
     let rank = ours
         .roster
         .verified(&member.nick, member.account.as_deref());
-    let role = note(member, ours.nick, rank);
+    let role = note(member, ours.nick, rank, ours.universe);
     let name = h_flex()
         .w_full()
         .min_w_0()
@@ -287,7 +294,7 @@ fn content(ours: &Ours<'_>, member: &Member, status: Option<&str>) -> Div {
 /// the Icons setting asks (`avatar::agent_icon`; none while off, so the
 /// name closes up), or a person's (and a crew member's) square initials.
 fn face(member: &Member, rank: Option<fleet::Rank>, ours: &Ours<'_>) -> Option<AnyElement> {
-    let agent = rank.and_then(fleet::Rank::avatar);
+    let agent = rank.and_then(|rank| rank.avatar(ours.universe));
     let person = agent
         .is_none()
         .then(|| avatar::member(member.nick.clone(), ours.tokens).into_any_element());
@@ -311,9 +318,13 @@ const AWAY_OPACITY: f32 = 0.55;
 
 #[cfg(test)]
 mod tests {
+    fn note(member: &Member, own: Option<&str>, rank: Option<Rank>) -> Option<String> {
+        super::note(member, own, rank, Default::default())
+    }
+
     use subspace_client_irc::Member;
 
-    use super::{note, spoken};
+    use super::spoken;
     use crate::fleet::Rank;
 
     fn member(nick: &str, prefixes: &str) -> Member {

@@ -434,7 +434,14 @@ impl Conversation {
         };
         let members = held.map(|held| held.members.as_slice()).unwrap_or_default();
         let ship = self.ship_live(kind.as_ref(), cx);
-        let live = header::live(kind.as_ref(), &network.statuses, members, ship.as_ref());
+        let universe = subspace_framework::dashboard::avatar::FleetUniverse::current(cx);
+        let live = header::live(
+            kind.as_ref(),
+            &network.statuses,
+            members,
+            ship.as_ref(),
+            universe,
+        );
         Some(header::HeaderFacts {
             title,
             network: context,

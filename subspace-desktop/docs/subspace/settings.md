@@ -3,6 +3,18 @@
 Open **Settings** from the command palette or use Command+, on macOS and
 Control+, on Windows or Linux.
 
+Under **Application › Appearance › Fleet universe**, choose **Space**,
+**Movies** or **Business**, then select **Save**.
+
+- **Space** shows the rear admiral, captains and crew on the fleet map.
+- **Movies** shows a director, actors and runners, with a production slate
+  and film-strip transitions in Fleet Console.
+- **Business** shows a head of engineering, tech leads and engineers.
+  Fleet Console shows engineering teams and slides between panels.
+
+The installer can supply the starting universe. Your saved desktop choice
+takes precedence.
+
 To mute every notification sound, open **Application > Notifications**, turn
 off **Play notification sounds** and choose **Save**. Individual Space sound
 choices are kept. **Preview sound** still plays explicitly; **Test notification**

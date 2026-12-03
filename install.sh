@@ -76,6 +76,7 @@
 #
 # Every other option is passed to subspace-setup on the VM, for example
 #   --name "Example Fleet" --rear-admiral Atlas --captains Orion,Vega
+#   --universe space|movies|business (desktop presentation and setup names)
 #   --admin admiral --demo | --no-demo --crew-claude 2 --crew-codex 2
 #   --repositories https://github.com/example/project.git
 #   --agentsview | --no-agentsview (default on)
@@ -603,7 +604,7 @@ read_summary() {
     SUBSPACE_PORTS='' SUBSPACE_IRC_MODE='' SUBSPACE_STARGATE_API='' SUBSPACE_FLEET_NAME='' SUBSPACE_FLEET_SLUG=''
     SUBSPACE_ADMIN_ACCOUNT='' SUBSPACE_CHANNELS='' SUBSPACE_IRC_HOST='' SUBSPACE_IRC_PORT=''
     SUBSPACE_AGENTSVIEW='' SUBSPACE_AGENTSVIEW_PORT='' SUBSPACE_PREVIEW_URL=''
-    SUBSPACE_LOCKDOWN='' SUBSPACE_LOCKDOWN_ID=''
+    SUBSPACE_LOCKDOWN='' SUBSPACE_LOCKDOWN_ID='' SUBSPACE_FLEET_UNIVERSE=''
     local key value
     while IFS='=' read -r key value; do
         case $key in
@@ -653,6 +654,7 @@ network_entry() {
 
 write_desktop_config() {
     read_summary
+    write_fleet_universe
     write_agentsview_visibility
     IRC_TARGET=${IRC_TARGET:-}
     if [ "$SUBSPACE_IRC_MODE" = remote ] && [ -z "$IRC_TARGET" ]; then
@@ -706,6 +708,16 @@ PY
 
 have_python() {
     command -v python3 >/dev/null 2>&1 && python3 -c 'import json' >/dev/null 2>&1
+}
+
+write_fleet_universe() {
+    local dir temporary universe=space
+    case $SUBSPACE_FLEET_UNIVERSE in movies|business) universe=$SUBSPACE_FLEET_UNIVERSE ;; esac
+    dir=$(desktop_dir)
+    mkdir -p "$dir"
+    temporary=$(mktemp "$dir/.fleet-universe.XXXXXX")
+    printf '%s\n' "$universe" > "$temporary"
+    mv -f "$temporary" "$dir/fleet-universe"
 }
 
 write_agentsview_visibility() {
@@ -1187,6 +1199,7 @@ finish_local_demo() {
     local dir port address setup
     dir=$(desktop_dir)
     install -d -m 0700 "$dir"
+    write_fleet_universe
     if [ ! -f "$state/local-demo-port" ]; then
         python3 - "$state/local-demo-port" <<'PY'
 import socket

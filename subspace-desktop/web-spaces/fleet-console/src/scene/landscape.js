@@ -4,6 +4,7 @@
 // ships in orbit, small CPU and memory arcs, and its state. Fleets that cannot
 // be read are drawn as plainly as unavailable ships.
 
+import { wordsFor } from "../universe.js";
 import { landscapeLayout } from "../layout.js";
 import { shipCounts, shipState, toneOf } from "../model.js";
 import { da, drawFrame } from "./common.js";
@@ -12,7 +13,7 @@ import { tokenProblem } from "../connection.js";
 const BAD = new Set(["signed-out", "forbidden", "unreachable"]);
 
 /** What a fleet node shows: its tone, status line and whether it failed. */
-export function fleetStatus(fleet) {
+export function fleetStatus(fleet, universe) {
   const status = fleet.connection.status;
   if (fleet.connection.reason === "no-token") return { tone: "red", bad: true, text: tokenProblem(fleet.entry?.problem).short };
   if (BAD.has(status)) return { tone: "red", bad: true, text: { "signed-out": "Signed out · token refused", forbidden: "Forbidden network", unreachable: "Unreachable" }[status] };
@@ -22,7 +23,7 @@ export function fleetStatus(fleet) {
   const counts = data.ships.map((ship) => shipCounts(ship, fleet.state.ships[ship.id]));
   const busy = counts.reduce((sum, count) => sum + count.busy, 0);
   const people = counts.reduce((sum, count) => sum + count.people, 0);
-  const text = `${online}/${data.ships.length} ships · ${busy}/${people} busy`;
+  const text = `${online}/${data.ships.length} ${wordsFor(universe).ships.toLowerCase()} · ${busy}/${people} busy`;
   if (status === "reconnecting") return { tone: "yellow", bad: false, text: `Reconnecting · ${text}` };
   return { tone: busy > 0 ? "accent" : "muted", bad: false, text, busy, online };
 }

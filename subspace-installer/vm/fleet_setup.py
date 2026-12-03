@@ -222,13 +222,15 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(prog="subspace-setup", description="Set up a Subspace fleet on this VM.")
     parser.add_argument("--name", help="fleet display name, for example 'Example Fleet'")
     parser.add_argument("--slug", help="stable fleet ID; defaults to the name in lower case")
-    parser.add_argument("--rear-admiral", help="the rear admiral's name, for example Atlas")
-    parser.add_argument("--captains", help="comma-separated captain (ship) names (new fleets default to four). Each "
+    parser.add_argument("--universe", choices=("space", "movies", "business"),
+                        help="desktop fleet presentation (new fleets default to space)")
+    parser.add_argument("--rear-admiral", help="the rear admiral, director or head of engineering name, for example Atlas")
+    parser.add_argument("--captains", help="comma-separated captain, actor or tech lead names (new fleets default to four). Each "
                         "officer's name in lower case is its one name: IRC account and nick, Subspace API agent name "
                         "and Stargate ID, unique on the IRC server and in the API's organisation")
     parser.add_argument("--crew-names", help="names for each captain's crew, in slot order (Claude-family crew, then "
                         "Codex-family), as 'CAPTAIN=NAME,NAME,...;CAPTAIN=...', for example "
-                        "'Orion=Rigel,Deneb,Mira,Sirius'. Required for a new captain with crew; unique in the fleet "
+                        "'Orion=Rigel,Deneb,Mira,Sirius'. Movies and Business generate names; Space requires them. Unique in the fleet "
                         "ignoring case, and none an officer's name. Kept on later runs")
     parser.add_argument("--admin", help="your IRC account and nickname (default admiral)")
     parser.add_argument("--admin-email", help="development sign-in email (default developer@example.com)")
@@ -428,8 +430,27 @@ def gather(args, saved):
     require(answers.get("name"), "Choose a fleet name with --name.")
     default_slug = re.sub(r"[^a-z0-9]+", "-", answers["name"].lower()).strip("-")[:20].strip("-")
     pick("slug", args.slug, "Fleet ID (lower case, never changes)", default_slug)
-    pick("rearAdmiral", args.rear_admiral, "Rear admiral's name")
-    require(answers.get("rearAdmiral"), "Choose the rear admiral's name with --rear-admiral.")
+    universe = args.universe or saved.get("universe")
+    if universe is None:
+        universe = prompt("Fleet universe (space/movies/business)", "space", fresh and interactive).lower()
+    require(universe in ("space", "movies", "business"), "Choose space, movies or business for the fleet universe.")
+    answers["universe"] = universe
+    lead, officer, worker = {
+        "space": ("Rear admiral", "Captain", "Crew"),
+        "movies": ("Director", "Actor", "Runner"),
+        "business": ("Head of engineering", "Tech lead", "Engineer"),
+    }[universe]
+    suggestions = {
+        "movies": ("Marlowe", "Rowan", "Vale", "Ellis", "Quinn"),
+        "business": ("Morgan", "Avery", "Blair", "Casey", "Drew"),
+    }.get(universe)
+    if suggestions:
+        tag = hashlib.sha256(answers["slug"].encode()).hexdigest()[:6]
+        lead_default, *officer_defaults = (f"{name}-{tag}" for name in suggestions)
+    else:
+        lead_default, officer_defaults = None, []
+    pick("rearAdmiral", args.rear_admiral, f"{lead}'s name", lead_default)
+    require(answers.get("rearAdmiral"), f"Choose the {lead.lower()}'s name with --rear-admiral.")
     captains = args.captains if args.captains is not None else answers.get("captains")
     if captains is None:
         default = None
@@ -440,10 +461,10 @@ def gather(args, saved):
                 suffix = hashlib.sha256(stem.encode()).hexdigest()[:4]
                 stem = f"{stem[:7].rstrip('-')}-{suffix}"
             default = ",".join(f"c-{stem}-{number}" for number in range(1, 5))
-        captains = prompt("Captain (ship) names, comma-separated", default, interactive)
+        captains = prompt(f"{officer} names, comma-separated", ",".join(officer_defaults) or default, interactive)
     if isinstance(captains, str):
         captains = [name.strip() for name in captains.split(",") if name.strip()]
-    require(captains, "Name at least one captain with --captains.")
+    require(captains, f"Name at least one {officer.lower()} with --captains.")
     answers["captains"] = captains
     if "officerNames" not in answers:
         # A fleet set up before plain names keeps its fleet-prefixed accounts until 'rename-officers' changes them.
@@ -462,20 +483,24 @@ def gather(args, saved):
         if flag is not None:
             crew[family] = flag
         elif family not in crew:
-            crew[family] = int(prompt(f"{family.title()}-family crew per captain", "2", interactive) or 2)
+            workers = "crew" if universe == "space" else f"{worker.lower()}s"
+            crew[family] = int(prompt(f"{family.title()} {workers} per {officer.lower()}", "2", interactive) or 2)
+    check_crew_counts(crew)
     named = answers.setdefault("crewNames", {})
     # A captain taken out of the roster takes its crew's saved names and IDs along; one added again names its crew
     # anew, as a new captain does.
     captain_ids = {ident(name, "Captain") for name in answers["captains"]}
-    for key in ("crewNames", "crewIds"):
-        for captain_id in [captain_id for captain_id in answers.get(key) or {} if captain_id not in captain_ids]:
-            del answers[key][captain_id]
+    retired_ids = prune_crew(answers, captain_ids)
     if args.crew_names is not None:
         given = parse_crew_names(args.crew_names, answers)
         refuse_installed_crew_ids(given)
         named.update(given)
-    repositories = answers.get("repositories") or (read_json(INPUTS / "fleet.json", {}) or {}).get("repositories")
-    if interactive and repositories:
+    repositories = answers.get("repositories")
+    if repositories is None:
+        repositories = (read_json(INPUTS / "fleet.json", {}) or {}).get("repositories")
+    if universe != "space" and repositories:
+        name_new_crew(answers, officer, worker, saved.get("captains", []), retired_ids)
+    elif interactive and repositories:
         # Crew need a repository; ask for their names once a captain has any.
         for name in answers["captains"]:
             captain_id = ident(name, "Captain")
@@ -786,10 +811,54 @@ def gather(args, saved):
     return answers
 
 
+def check_crew_counts(crew):
+    for family, count in crew.items():
+        require(isinstance(count, int) and 0 <= count <= 10, f"{family} crew must be between 0 and 10 per captain.")
+
+
 def crew_slots(answers):
     """Each captain's crew slots in order, Claude-family first: claude-1, claude-2, codex-1, ..."""
     return [f"{family}-{slot}" for family in ("claude", "codex")
             for slot in range(1, int(answers.get("crew", {}).get(family, 0) or 0) + 1)]
+
+
+def prune_crew(answers, captains):
+    retired_ids = set()
+    for key in ("crewNames", "crewIds"):
+        entries = answers.get(key) or {}
+        for captain in entries.keys() - captains:
+            retired_ids.update(runtime.crew_id(value) for value in entries.pop(captain).values())
+    return retired_ids
+
+
+def name_new_crew(answers, officer, worker, previous_captains, retired_ids):
+    """Allocate fleet-unique names to new slots while keeping every existing identity."""
+    slots = crew_slots(answers)
+    captains = [ident(name, officer) for name in answers["captains"]]
+    previous = {ident(name, officer) for name in previous_captains}
+    installed = {captain: installed_crew(captain) or {} for captain in previous.union(captains)}
+    named = answers["crewNames"]
+    occupied = {runtime.crew_id(name) for name in [answers["rearAdmiral"], *answers["captains"]]}
+    occupied.update(retired_ids)
+    occupied.update(runtime.crew_id(name) for names in named.values() for name in names.values())
+    for crew in installed.values():
+        for agent_id, name in crew.values():
+            occupied.update((agent_id, runtime.crew_id(name)))
+    counters = {"claude": 0, "codex": 0}
+    for captain in captains:
+        names = named.setdefault(captain, {})
+        for slot in slots:
+            if slot in names or slot in installed[captain]:
+                continue
+            family = slot.split("-", 1)[0]
+            while True:
+                counters[family] += 1
+                name = f"{family.title()}-{worker}-{counters[family]}"
+                agent_id = runtime.crew_id(name)
+                if agent_id not in occupied:
+                    names[slot] = name
+                    occupied.add(agent_id)
+                    break
 
 
 def slot_label(slot):
@@ -941,8 +1010,7 @@ def check_answers(answers):
             require(Path(answers["ircCa"]).is_absolute() and Path(answers["ircCa"]).is_file(),
                     "--irc-ca must be an absolute path to a PEM file on this VM.")
     require(ORG.fullmatch(answers["organisation"]), "The organisation must be lower-case letters, digits or hyphens.")
-    for family, count in answers["crew"].items():
-        require(isinstance(count, int) and 0 <= count <= 10, f"{family} crew must be between 0 and 10 per captain.")
+    check_crew_counts(answers["crew"])
     check_repositories(answers.get("repositories", []))
     if answers.get("stargateRef"):
         require(SHA.fullmatch(answers["stargateRef"]), "--stargate-ref must be a full 40-character commit SHA.")
@@ -3636,6 +3704,7 @@ def summary(answers, members, stargate_api, lockdown_id=""):
     values = {
         "SUBSPACE_FLEET_SLUG": answers["slug"],
         "SUBSPACE_FLEET_NAME": answers["name"],
+        "SUBSPACE_FLEET_UNIVERSE": answers.get("universe", "space"),
         "SUBSPACE_ADMIN_ACCOUNT": answers["admin"],
         "SUBSPACE_ADMIN_EMAIL": answers["adminEmail"],
         "SUBSPACE_ORGANISATION": answers["organisation"],

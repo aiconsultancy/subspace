@@ -202,7 +202,12 @@ fn content(
                 .as_ref()
                 .map(|fields| prose(fields, tokens, cx)),
         )
-        .child(sections::provenance(detail, &panel.scroll, tokens))
+        .child(sections::provenance(
+            detail,
+            &panel.scroll,
+            tokens,
+            subspace_framework::dashboard::avatar::FleetUniverse::current(cx),
+        ))
         .children(sections::related(detail, &panel.scroll, tokens, cx))
 }
 

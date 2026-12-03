@@ -22,13 +22,15 @@ fn current(conversation: &Conversation, cx: &App) -> Option<Offer> {
 }
 
 fn facts(conversation: &Conversation, text: &str, cx: &App) -> Facts {
-    Facts::gather(&conversation.hub.read(cx).state, &conversation.buffer)
+    let mut facts = Facts::gather(&conversation.hub.read(cx).state, &conversation.buffer)
         .ranked(&conversation.roster)
         .asking(super::ask::agent(
             &conversation.roster,
             &conversation.buffer,
         ))
-        .tracking(tracker_facts(conversation, text, cx))
+        .tracking(tracker_facts(conversation, text, cx));
+    facts.universe = subspace_framework::dashboard::avatar::FleetUniverse::current(cx);
+    facts
 }
 
 /// Opens the command choices at the beginning of the draft, without editing it.

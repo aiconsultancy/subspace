@@ -254,7 +254,7 @@ function setup(gl, canvas) {
     gl.uniform3fv(u.u_stage, colors.stage);
     gl.uniform3fv(u.u_accent, colors.accent);
     gl.uniform2f(u.u_vp, frame.vp.x * pass.dpr, frame.vp.y * pass.dpr);
-    gl.uniform1f(u.u_vignette, palette.dark ? 0.06 : 0.035);
+    gl.uniform1f(u.u_vignette, frame.space === false ? 0 : palette.dark ? 0.06 : 0.035);
     gl.uniform1f(u.u_tunnel, (palette.dark ? 0.16 : 0.09) * frame.tunnel);
     gl.bindVertexArray(emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -331,7 +331,7 @@ function setup(gl, canvas) {
     }
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    if (!pass.emissive || (palette.dark && motion.streak > 0.004)) drawStars(frame, motion, pass);
+    if (frame.space !== false && (!pass.emissive || (palette.dark && motion.streak > 0.004))) drawStars(frame, motion, pass);
     drawBatches(frame, batches, pass);
     if (frame.gate && frame.gate.amp > 0.001) drawGate(frame.gate, t, pass, quality.horizon);
   }
@@ -426,9 +426,9 @@ function setup(gl, canvas) {
       if (!palette || !targets) return;
       const batches = build(frame.layers);
       for (const kind of ["shape", "line", "packet"]) upload(kind);
-      uploadStars(stars);
+      if (frame.space !== false) uploadStars(stars);
       drawScene(frame, batches, motion, t, canvasPass(), quality);
-      if (quality.bloom > 0) bloom(frame, batches, motion, t, quality, Boolean(options.reuseBloom));
+      if (frame.space !== false && quality.bloom > 0) bloom(frame, batches, motion, t, quality, Boolean(options.reuseBloom));
       else lightKey = "";
       gl.bindVertexArray(null);
     },

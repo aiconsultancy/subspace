@@ -225,11 +225,17 @@ answer it now.
    **If the user cannot answer, put Ergo on the fleet VM**: it creates no
    extra cloud resources and costs nothing more. Tell them that moving to a
    shared server later keeps the fleet but not its IRC history.
-3. **Names.** Ask for the fleet and rear admiral names and the names for
-   each ship and crew member. New fleets default to four captains with
-   names based on the fleet ID. The user can choose a different roster with
-   `--captains`. Suggest a theme for the names and let the user accept or
-   change each one.
+3. **Fleet universe and names.** Choose **Space** (the default), **Movies** or
+   **Business** with `--universe space|movies|business`. The desktop follows this choice on first
+   launch with the fleet, and you can override it under **Settings › Appearance
+   › Fleet universe**. In Space, ask for the fleet and rear admiral names and
+   the names for each ship and crew member. New fleets default to four
+   captains with names based on the fleet ID. In Movies, ask for a director
+   (`--rear-admiral`) and actors (`--captains`). The installer offers
+   suggested names and generates runner names such as `Claude-Runner-1`.
+   In Business, ask for a head of engineering (`--rear-admiral`) and tech
+   leads (`--captains`). Setup suggests those names and generates engineer
+   names such as `Codex-Engineer-1`.
    - **An officer's name is its one name everywhere.** In lower case it is
      the rear admiral's or captain's IRC account and nick, its agent name in
      the Subspace API, its Stargate ID and Linux user (`ss-orion`), and a
@@ -246,7 +252,7 @@ answer it now.
      Claude-family first, then Codex-family, for example
      `--crew-names 'Orion=Rigel,Deneb,Mira,Sirius;Vega=Altair,Castor,Pollux,Spica'`.
      Each is unique in the fleet, ignoring case, and none is an officer's
-     name. Setup refuses a new captain with crew without them. Each crew
+     name. In Space, setup requires them for a new captain with crew. Each crew
      member's model family and slot is shown beside its name, so the name
      need not say which model it runs.
    - The fleet's name (in lower case, or `--slug`) names its Starbase and

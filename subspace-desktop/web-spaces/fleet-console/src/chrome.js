@@ -5,19 +5,21 @@
 import { formatClock, formatDuration, formatUptime } from "./format.js";
 import { fleetStats, lookup } from "./model.js";
 import { esc, goAttrs, since } from "./html.js";
+import { isSpace, wordsFor } from "./universe.js";
 
 const $ = (id) => document.getElementById(id);
 
 /** The breadcrumb's HTML. Pure, for tests. */
-export function crumbsHtml(fleet, ships, selection, fleetName, landscape = false) {
+export function crumbsHtml(fleet, ships, selection, fleetName, landscape = false, universe) {
+  const words = wordsFor(universe);
   const { ship, member } = lookup(fleet, ships, selection);
   const sep = '<span class="sep" aria-hidden="true">›</span>';
   let html = "";
   if (landscape) {
-    html += selection.level === -1 ? '<span class="crumb cur" aria-current="page"><b>Fleets</b></span>' : '<button class="crumb" type="button" data-go="fleets"><b>Fleets</b></button>';
+    html += selection.level === -1 ? `<span class="crumb cur" aria-current="page"><b>${words.fleets}</b></span>` : `<button class="crumb" type="button" data-go="fleets"><b>${words.fleets}</b></button>`;
   }
   if (selection.level >= 0) {
-    const label = landscape ? `<b>${esc(fleetName)}</b>` : `Fleet <b>${esc(fleetName)}</b>`;
+    const label = landscape ? `<b>${esc(fleetName)}</b>` : `${words.fleet} <b>${esc(fleetName)}</b>`;
     if (landscape) html += sep;
     html += selection.level === 0 ? `<span class="crumb cur" aria-current="page">${label}</span>` : `<button class="crumb" type="button" ${goAttrs({ level: 0, fleet: selection.fleet })}>${label}</button>`;
   }
@@ -31,12 +33,13 @@ export function crumbsHtml(fleet, ships, selection, fleetName, landscape = false
 }
 
 /** The tier stack's HTML: L0 Fleets only when there are two or more fleets. Pure, for tests. */
-export function depthHtml(selection, landscape = false) {
+export function depthHtml(selection, landscape = false, universe) {
+  const words = wordsFor(universe);
   const tiers = [
-    ...(landscape ? [{ level: -1, name: "Fleets", c4: "landscape", ok: true }] : []),
-    { level: 0, name: "Fleet", c4: "context", ok: selection.level >= 0 || !landscape },
-    { level: 1, name: "Ship", c4: "containers", ok: Boolean(selection.ship) },
-    { level: 2, name: "Crew", c4: "components", ok: Boolean(selection.crew) },
+    ...(landscape ? [{ level: -1, name: words.fleets, c4: "landscape", ok: true }] : []),
+    { level: 0, name: words.fleet, c4: "context", ok: selection.level >= 0 || !landscape },
+    { level: 1, name: words.ship, c4: "containers", ok: Boolean(selection.ship) },
+    { level: 2, name: words.crew, c4: "components", ok: Boolean(selection.crew) },
   ];
   return tiers
     .map((tier) => {
@@ -44,12 +47,12 @@ export function depthHtml(selection, landscape = false) {
       const fleet = selection.fleet;
       const target = tier.level === -1 ? { level: -1 } : tier.level === 0 ? { level: 0, fleet } : tier.level === 1 ? { level: 1, fleet, ship: selection.ship } : { level: 2, fleet, ship: selection.ship, crew: selection.crew };
       const attrs = tier.ok && !current ? goAttrs(target) : "disabled";
-      return `<button type="button" class="tier${current ? " on" : ""}" ${attrs} ${current ? 'aria-current="true"' : ""} aria-label="${tier.name} tier, L${tier.level + 1} ${tier.c4}"><span class="pl"><i style="--d:${tier.level}"></i></span><span><b>${tier.name}</b><em>L${tier.level + 1} · ${tier.c4}</em></span></button>`;
+      return `<button type="button" class="tier${current ? " on" : ""}" ${attrs} ${current ? 'aria-current="true"' : ""} aria-label="${!isSpace(universe) ? tier.name : `${tier.name} tier, L${tier.level + 1} ${tier.c4}`}"><span class="pl"><i style="--d:${tier.level}"></i></span><span><b>${tier.name}</b>${!isSpace(universe) ? "" : `<em>L${tier.level + 1} · ${tier.c4}</em>`}</span></button>`;
     })
     .join("");
 }
 
-export function createChrome() {
+export function createChrome(universe = () => "space") {
   const el = {
     crumbs: $("crumbs"),
     stats: $("stats"),
@@ -82,7 +85,7 @@ export function createChrome() {
     el,
     /** `Fleets › <fleet> › <ship> › <crew>`, or `Fleet <name> › …` with one fleet. */
     crumbs(fleet, ships, selection, fleetName, landscape = false) {
-      const html = crumbsHtml(fleet, ships, selection, fleetName, landscape);
+      const html = crumbsHtml(fleet, ships, selection, fleetName, landscape, universe());
       if (html !== lastCrumbs) {
         el.crumbs.innerHTML = html;
         lastCrumbs = html;
@@ -90,16 +93,18 @@ export function createChrome() {
     },
     /** Totals across fleets, for the Fleets tier. */
     landscapeStats(totals) {
-      const html = `<span class="stat"><em>Fleets</em><b>${totals.answering}/${totals.fleets}</b></span><span class="stat"><em>Ships</em><b>${totals.shipsOnline}/${totals.shipsTotal}</b></span><span class="stat"><em>Crew busy</em><b>${totals.busy}/${totals.people}</b></span>`;
+      const words = wordsFor(universe());
+      const html = `<span class="stat"><em>${words.fleets}</em><b>${totals.answering}/${totals.fleets}</b></span><span class="stat"><em>${words.ships}</em><b>${totals.shipsOnline}/${totals.shipsTotal}</b></span><span class="stat"><em>${words.busy}</em><b>${totals.busy}/${totals.people}</b></span>`;
       if (html !== lastStats) {
         el.stats.innerHTML = html;
         lastStats = html;
       }
     },
     stats(fleet, ships, now) {
+      const words = wordsFor(universe());
       const stats = fleetStats(fleet, ships);
       const html = stats
-        ? `<span class="stat"><em>Ships</em><b>${stats.shipsOnline}/${stats.shipsTotal}</b></span><span class="stat"><em>Crew busy</em><b>${stats.busy}/${stats.people}</b></span><span class="stat optional"><em>Queued</em><b>${stats.queued}</b></span>${stats.uncertain ? `<span class="stat optional"><em>Uncertain</em><b>${stats.uncertain}</b></span>` : ""}${stats.longestIdle ? `<span class="stat optional"><em>Longest idle</em><b>${since(stats.longestIdle.since, now)}</b></span>` : ""}`
+        ? `<span class="stat"><em>${words.ships}</em><b>${stats.shipsOnline}/${stats.shipsTotal}</b></span><span class="stat"><em>${words.busy}</em><b>${stats.busy}/${stats.people}</b></span><span class="stat optional"><em>Queued</em><b>${stats.queued}</b></span>${stats.uncertain ? `<span class="stat optional"><em>Uncertain</em><b>${stats.uncertain}</b></span>` : ""}${stats.longestIdle ? `<span class="stat optional"><em>Longest idle</em><b>${since(stats.longestIdle.since, now)}</b></span>` : ""}`
         : "";
       const key = html.replace(/<span data-since[^>]*>[^<]*<\/span>/g, "");
       if (key !== lastStats) {
@@ -122,17 +127,19 @@ export function createChrome() {
       }
     },
     depth(selection, landscape = false) {
-      const html = depthHtml(selection, landscape);
+      const html = depthHtml(selection, landscape, universe());
       if (html !== lastDepth) {
         el.depth.innerHTML = html;
         lastDepth = html;
       }
-      el.hint.textContent = [
+      const words = wordsFor(universe());
+      const hints = !isSpace(universe()) ? [`Browse ${words.fleets.toLowerCase()}`, `Open a ${words.ship.toLowerCase()}`, "Open a roster entry · Esc goes back", "Esc goes back"] : [
         "Click a fleet to warp in",
         landscape ? "Click a ship to warp in · Esc pulls out" : "Click a ship to warp in",
         "Click a crew member to warp in · Esc pulls out",
         "Esc pulls out · hover the 24-hour ring",
-      ][selection.level + 1];
+      ];
+      el.hint.textContent = hints[selection.level + 1];
     },
     ticker(activity, fleet, fresh) {
       const key = activity.map((entry) => `${entry.at}:${entry.text}`).join("|");

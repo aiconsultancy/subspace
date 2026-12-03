@@ -6,6 +6,7 @@ use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, TestSupportExt as _, div,
 };
+use subspace_framework::dashboard::avatar::{AgentIcons, AgentRank, FleetUniverse};
 use subspace_framework::dashboard::{Tokens, action::row_button, avatar, reveal_focus, truncated};
 
 use crate::{
@@ -35,6 +36,12 @@ pub(in super::super) fn row(
     let (ship, fleet) = route;
     let tokens = Tokens::current(cx);
     let id = SharedString::from(format!("irc-inspector-crew:{}", member.id));
+    let universe = FleetUniverse::current(cx);
+    let runner = (universe != FleetUniverse::Space)
+        .then(|| {
+            avatar::agent(format!("{id}:runner"), AgentRank::Crew, member.name.clone()).small()
+        })
+        .and_then(|face| avatar::agent_icon(face, AgentIcons::current(cx)));
     let row = h_flex()
         .w_full()
         .min_w_0()
@@ -42,6 +49,7 @@ pub(in super::super) fn row(
         .items_center()
         .text_size(tokens.secondary_size())
         .child(avatar::activity_dot(member.working, &tokens))
+        .children(runner)
         .child(
             div()
                 .flex_shrink_0()
@@ -72,7 +80,8 @@ pub(in super::super) fn row(
     };
     let target = (fleet.to_owned(), ship.id.clone(), member.id.clone());
     let focus = &board.inspector_crew_focus;
-    let button = row_button(id.clone(), format!("Open crew member {}", member.name), row)
+    let role = universe.word("crew member", "runner", "engineer");
+    let button = row_button(id.clone(), format!("Open {role} {}", member.name), row)
         .min_w_0()
         .when(focus.returned.as_deref() == Some(&member.id), |button| {
             button.track_focus(&focus.row)

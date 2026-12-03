@@ -9,7 +9,7 @@ use gpui_kit::{Context, Subscription};
 use subspace_api_client::initiatives::Catalog;
 use subspace_client_fleet::FleetApi;
 use subspace_framework::contracts::issues::Changed;
-use subspace_framework::dashboard::{ThemeId, contracts};
+use subspace_framework::dashboard::{ThemeId, avatar::FleetUniverse, contracts};
 
 use crate::bridge::runtime::{self, Incoming};
 use crate::{WebBoard, manifest::Permission};
@@ -22,7 +22,7 @@ pub(crate) struct Follow {
     /// with the fleet list's revision last pushed.
     fleets: Option<(Subscription, u64)>,
     initiative: Option<Subscription>,
-    _theme: [Subscription; 2],
+    _theme: [Subscription; 3],
 }
 
 impl Follow {
@@ -36,6 +36,7 @@ impl Follow {
             _theme: [
                 cx.observe_global::<Theme>(theme_changed),
                 cx.observe_global::<ThemeId>(theme_changed),
+                cx.observe_global::<FleetUniverse>(theme_changed),
             ],
         }
     }
