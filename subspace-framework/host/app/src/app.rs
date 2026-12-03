@@ -228,6 +228,7 @@ impl SubspaceApp {
     pub fn new(notices: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         #[cfg(any(test, all(debug_assertions, feature = "capture")))]
         crate::capture::register(window, cx);
+        quit_dialog::register(cx);
         let mut app = Self::build(window, cx);
         app.sync_board_order(cx);
         let subscriptions = app.shell_subscriptions(window, cx);

@@ -37,6 +37,12 @@ pub(in crate::app) fn seed_update(stage: &str, cx: &mut gpui_kit::App) -> Result
     use super::updates::{Found, ReleaseInfo, UpdateEvent, UpdateState};
     use subspace_update::{Installed, UpdateProgress};
 
+    const KIB: u64 = 1024;
+    const MIB: u64 = KIB * KIB;
+    const TENTHS_PER_MIB: u64 = 10;
+    const RECEIVED_MIB_TENTHS: u64 = 677;
+    const TOTAL_MIB_TENTHS: u64 = 1024;
+
     let panel = super::panel(cx).ok_or("This build has no updater")?;
     let release = ReleaseInfo {
         version: "1.2.0".into(),
@@ -52,8 +58,8 @@ pub(in crate::app) fn seed_update(stage: &str, cx: &mut gpui_kit::App) -> Result
                 panel.state = UpdateState::Installing(release);
                 panel.apply_progress(
                     UpdateProgress::Downloading {
-                        received: 70_988_595,
-                        total: Some(107_374_182),
+                        received: RECEIVED_MIB_TENTHS * MIB / TENTHS_PER_MIB,
+                        total: Some(TOTAL_MIB_TENTHS * MIB / TENTHS_PER_MIB),
                     },
                     cx,
                 );

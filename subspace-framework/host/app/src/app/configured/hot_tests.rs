@@ -231,6 +231,26 @@ fn a_retained_board_hides_while_disabled_and_shows_the_same_view_again(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn restart_warns_about_work_in_other_windows_even_without_quit_confirmation(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let peer = open(directory.path(), cx);
+    let requester = cx.add_window(|window, cx| SubspaceApp::new(Vec::new(), window, cx));
+    requester
+        .update(cx, |app, _, cx| {
+            app.dashboards.retain(|board| board.id != "kept");
+            prefs::set(cx, CONFIRM_QUIT_KEY, "false");
+            app.request_restart(cx);
+            let warnings = app.quit_warnings.as_ref().unwrap();
+            assert!(warnings.iter().any(|warning| warning == RUNNING_SHELL));
+        })
+        .unwrap();
+    peer.update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+}
+
+#[gpui_kit::test]
 fn settings_save_applies_board_choices_without_a_restart(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let window = open(directory.path(), cx);
