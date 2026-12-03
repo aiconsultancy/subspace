@@ -23,7 +23,7 @@ README and documentation index to find the pages relevant to your change.
 | [`subspace-framework/`](subspace-framework/README.md) | Reusable Rust crates exposed through `subspace-framework`, published on crates.io. | [AGENTS.md](subspace-framework/AGENTS.md) |
 | [`subspace-desktop/`](subspace-desktop/README.md) | Rust and GPUI desktop app with Spaces, service clients, a terminal and web Spaces. | [AGENTS.md](subspace-desktop/AGENTS.md) |
 | [`subspace-irc/`](subspace-irc/README.md) | Ergo IRCd packaged as a container. | |
-| [`subspace-api/`](subspace-api/README.md) | TypeScript HTTP API for the issue tracker, initiatives and fleets. | |
+| [`subspace-api/`](subspace-api/README.md) | TypeScript HTTP API for the issue tracker, initiatives and fleets. | [AGENTS.md](subspace-api/AGENTS.md) |
 | [`subspace-installer/`](subspace-installer/README.md) | Installer for fleet VMs. | |
 
 ## Toolchains
@@ -36,9 +36,10 @@ README and documentation index to find the pages relevant to your change.
   [desktop mise config](subspace-desktop/mise.toml) and
   [terminal mise config](subspace-desktop/mise.terminal.toml).
 - **API.** Bun and strict TypeScript, with Effect HttpApi and Schema at the
-  HTTP boundary and Drizzle ORM on PostgreSQL. WorkOS is the default identity
-  provider, with optional Entra and an explicitly enabled local development
-  provider. Use oxlint and `bun test`.
+  HTTP boundary. PostgreSQL is the default; persistent, single-instance
+  SQLite is opt-in. WorkOS is the default identity provider, with optional
+  Entra and an explicitly enabled local development provider. Use oxlint and
+  `bun test`.
 - **IRC.** Ergo IRCd runs under Docker Compose.
 - **Installer.** Bash for Ubuntu LTS VMs. It sets up stargate, OpenCode (the
   default agent harness), CLIProxyAPI and agentsview.
