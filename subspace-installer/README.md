@@ -2147,8 +2147,11 @@ its IRC account, and any other name must be the IRC account itself.
 
 With a Stargate version that supports assignment requests, agent dispatch
 asks captains in their ship channels to take Backlog or Todo issues assigned
-to them when they have eligible idle crew. Requests repeat after four hours
-if the work is still waiting and crew are available. Use
+to them when they have eligible idle crew. Requests repeat after 24 hours
+if the work is still waiting and crew are available. Stargate versions with
+assignment escalation send at most three requests per assignment. A captain
+can reply `Blocked ISSUE: reason` to pause requests and alert the rear admiral.
+Use `Resume ISSUE` when the work can proceed. Use
 `subspace-setup --no-assignment-requests` or set
 `agentDispatch.assignmentRequests` to `false` in `fleet.json` to turn those
 requests off while keeping Ready for agents offers enabled.

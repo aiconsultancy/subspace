@@ -1645,7 +1645,7 @@ class AgentDispatchTests(unittest.TestCase):
         with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
             block, _ = runtime.agent_dispatch_settings(cfg)
             self.assertEqual(block["assignmentRequests"], {
-                "reminderSeconds": 14400,
+                "reminderSeconds": 86400,
                 "shipChannels": {captain["account"]: captain["channel"]},
             })
             self.enable(assignmentRequests=False, assignmentReminderSeconds=7200)
