@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 from agent_files import collect_cloud, private_directory, private_file, provision_cloud, write_private
 import crew_mapping
 import fleet_records
+import fleet_checkout
 import irc_accounts
 from github_policy import github_repository, officer_github_repositories
 import memory
@@ -1395,8 +1396,8 @@ def usage_guard_settings(cfg, home):
     }
 
 
-def validate(config, credentials, check_files=True, installed=None):
-    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages repositories stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
+def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
+    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages repositories fleetCheckout stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
     slug = pattern(cfg["slug"], r"[a-z0-9][a-z0-9-]{0,34}", "fleet slug")
     # Fleets written before plain names leave it out, and keep their fleet-prefixed accounts and ship channels.
     naming = pattern(cfg.get("officerNames", "prefixed"), "|".join(standard_channels.NAMING),
@@ -1446,7 +1447,11 @@ def validate(config, credentials, check_files=True, installed=None):
              for role, key in ROLE_HARNESS.items()}
     crew = crew_config(cfg.get("crew", {}), {family: {"count": 2, "model": model} for family, model in FAMILIES.items()})
     captain_tools = pattern(cfg.get("captainTools", "standard"), r"standard|delegate", "captain tool policy")
-    repositories = repository_config(cfg.get("repositories", []))
+    local_repositories = repository_config(cfg.get("repositories", []))
+    if checkout_rows is None:
+        registry = ETC / "fleet-checkouts.json"
+        checkout_rows = read_json(registry, private=True) if os.access(registry, os.R_OK) else []
+    repositories = fleet_checkout.saved_registry(local_repositories, repository_config(checkout_rows))
     agents = []
     for index, (person, room) in enumerate(zip(officers, officer_rooms, strict=True)):
         role = "captain" if index else "rear_admiral"
@@ -1548,6 +1553,11 @@ def validate(config, credentials, check_files=True, installed=None):
     require(len(set(listeners)) == len(listeners), "Fleet listeners need distinct ports.")
     require(not (api or {}).get("fleetApiUrl") or stargate_api,
             "api.fleetApiUrl is the address of Stargate's Fleet API, which is off: set stargate.api, or remove it.")
+    checkout = fleet_checkout.settings(cfg.get("fleetCheckout"), local_repositories,
+                                       (api or {}).get("enrolment"), stargate_api)
+    if checkout:
+        require(all(person["harness"]["type"] == "opencode" for person in agents),
+                "fleetCheckout needs all officers on the same OpenCode fleet gateway.")
     peer_messages = boolean(cfg.get("captainPeerMessages", False))
     dispatch = agent_dispatch_config(cfg.get("agentDispatch", {}), api, agents)
     monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
@@ -1668,6 +1678,7 @@ def validate(config, credentials, check_files=True, installed=None):
         "medical": medical,
         "agentEgress": agent_egress(cfg.get("agentEgress", [])),
         "repositories": repositories,
+        "fleetCheckout": checkout,
         "repositoryNotes": repository_notes(cfg.get("repositories", [])),
         "repositoryChecks": repository_checks(cfg.get("repositories", [])),
         "integrations": integrations, "operators": operators, "protectedBranches": protected,
@@ -1699,13 +1710,14 @@ def json_text(data):
     return json.dumps(data, indent=2, ensure_ascii=True) + "\n"
 
 
-def write(path, content, mode=0o600, group="root"):
+def write(path, content, mode=0o600, group="root", *, pending=True):
     gid = group if isinstance(group, int) else grp.getgrnam(group).gr_gid
     if path.exists() and not path.is_symlink():
         info = path.stat()
         if info.st_uid == 0 and info.st_gid == gid and stat.S_IMODE(info.st_mode) == mode and path.read_text() == content:
             return
-    (STATE / "pending").touch()
+    if pending:
+        (STATE / "pending").touch()
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as stream:
         temp = Path(stream.name)
         try:
@@ -3345,6 +3357,9 @@ def maintenance_units(cfg):
         "tools": ("toolsCalendar", "Update configured fleet development tools"),
         "prune": ("pruneCalendar", "Prune fleet logs and stale Git worktree records"),
     }
+    if checkout := cfg.get("fleetCheckout"):
+        settings = {**settings, "fleetCheckoutCalendar": checkout["calendar"]}
+        actions["checkouts"] = ("fleetCheckoutCalendar", "Provision repositories for this fleet")
     timers = []
     for action, (key, description) in actions.items():
         if key not in settings or action == "mirrors" and not cfg["repositories"] or action == "tools" and not cfg["toolchains"]:
@@ -3355,12 +3370,14 @@ def maintenance_units(cfg):
         write(SYSTEMD / f"{unit}.service", "\n".join([
             "[Unit]", f"Description={description}", "After=network-online.target", "Wants=network-online.target",
             "", "[Service]", "Type=oneshot", "Nice=10", "UMask=0077",
+            *(("TimeoutStartSec=30min",) if action == "checkouts" else ()),
             f"ExecStart={APP}/lib/runtime.py maintenance {action}", "",
         ]), 0o644)
         timer = f"{unit}.timer"
         write(SYSTEMD / timer, "\n".join([
             "[Unit]", f"Description={description}", "", "[Timer]", f"OnCalendar={calendar}",
-            "Persistent=true", "RandomizedDelaySec=5min", "", "[Install]", "WantedBy=timers.target", "",
+            "Persistent=false" if action == "checkouts" else "Persistent=true",
+            "RandomizedDelaySec=5min", "", "[Install]", "WantedBy=timers.target", "",
         ]), 0o644)
         timers.extend((f"{unit}.service", timer))
     return timers
@@ -3529,7 +3546,7 @@ def unserved_message(unserved, accounts):
             "--captain-model and --rear-admiral-model, or harness in fleet.json; installer README, 'Officer models').")
 
 
-def reconcile_workspaces(cfg, homes, refresh_only=False):
+def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True):
     if not cfg["repositories"]:
         return None
     cache = account(REPOS, STATE / "repositories", 0o711)
@@ -3544,17 +3561,93 @@ def reconcile_workspaces(cfg, homes, refresh_only=False):
             require(not (cache / f"{name}.git").exists(), "Previously shared repositories need a new ID for private access.")
         require(name not in previous or previous[name] == repo, "Repository URL and visibility are immutable for an installed ID.")
     # Reserve the ID/visibility before any clones are written, including partial runs.
-    write(path, json_text({**previous, **cfg["repositories"]}))
+    write(path, json_text({**previous, **cfg["repositories"]}), pending=pending)
     prepare_workspaces(cfg["repositories"], cfg["members"], homes, cache, REPOS, references,
                        APP / "lib/github_app.py", refresh_only=refresh_only)
     return references
 
 
+def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
+    from http.client import HTTPException
+
+    import crew_mapping
+
+    if not cfg["fleetCheckout"]:
+        return
+    dirty = STATE / "pending"
+    receipt = STATE / "pending-fleet-checkouts"
+    if dirty.exists() and not receipt.exists():
+        print("Fleet checkout waits for the current installer changes to be applied.")
+        return
+    rear, *captains = cfg["members"]
+    plan = []
+    if not receipt.exists():
+        response = subprocess.run(
+            ["runuser", "-u", f"ss-{rear['id']}", "--", *subspace_request(cfg, rear["id"]),
+             "/api/v1/fleet-checkouts"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        require(response.returncode == 0, "The Subspace API fleet checkout list could not be read.")
+        plan = list(fleet_checkout.additions(cfg["repositories"], json.loads(response.stdout)["repositories"]))
+        if not plan:
+            return
+
+    port = cfg["stargate"]["api"]["port"]
+    token = (STATE / "gateway/data/api-token").read_text().strip()
+
+    def idle():
+        try:
+            overview = crew_mapping.read(port, token, "fleet")
+            return fleet_checkout.idle(
+                overview, lambda ship: crew_mapping.read(port, token, f"ships/{ship}"),
+                [person["id"] for person in captains],
+            )
+        except (OSError, HTTPException, ValueError, KeyError, TypeError):
+            return False
+
+    if not idle():
+        print("Fleet checkout waits for idle officers and crew.")
+        return
+
+    registry = ETC / "fleet-checkouts.json"
+    saved = read_json(registry, private=True) if registry.exists() else []
+    for repo_id, url in plan:
+        row = {"id": repo_id, "url": url, "private": not readable_without_credentials(url)}
+        next_rows = [*saved, row]
+        try:
+            candidate = validate(config, secrets_snapshot, check_files=False, checkout_rows=next_rows)
+            reconcile_workspaces({**candidate, "repositories": {repo_id: candidate["repositories"][repo_id]}},
+                                 homes, pending=False)
+        except (Invalid, ValueError, subprocess.CalledProcessError) as error:
+            print(f"Fleet checkout {repo_id} could not be provisioned: {error}", file=sys.stderr)
+            continue
+        receipt.touch()
+        write(registry, json_text(next_rows))
+        saved = next_rows
+
+    if not receipt.exists() or not idle():
+        return
+    cfg = validate(config, secrets_snapshot, check_files=False, checkout_rows=saved)
+    render(cfg, read_json(ETC / "extra-secrets.json", private=True))
+    run(APP / "lib/runtime.py", "check")
+    if not idle():
+        print("Fleet checkout was prepared and waits for idle officers and crew.")
+        return
+    units = [officer_unit(cfg, person) for person in cfg["members"]]
+    if has_repository_refresh(cfg, rear):
+        units.append(f"{PREFIX}repo-refresh.socket")
+    run("systemctl", "daemon-reload")
+    run("systemctl", "restart", *units, f"{PREFIX}gateway.service")
+    dirty.unlink(missing_ok=True)
+    receipt.unlink()
+
+
 def maintain(action):
     with open("/run/lock/subspace-fleet.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),
-                       check_files=False)
+        config = read_json(ETC / "fleet.json", private=True)
+        secret_config = read_json(ETC / "secrets.json", private=True)
+        cfg = validate(config, secret_config, check_files=False)
         homes = {person["id"]: STATE / "agents" / person["id"] for person in cfg["members"]}
         settings = cfg["maintenance"]
         if action == "mirrors":
@@ -3564,6 +3657,8 @@ def maintain(action):
         elif action == "prune":
             run("journalctl", "--namespace=subspace-fleet", "--rotate", f"--vacuum-time={settings['logDays']}d")
             prune_worktrees(cfg["repositories"], cfg["members"], homes, settings["worktreeDays"])
+        elif action == "checkouts":
+            provision_fleet_checkouts(config, secret_config, cfg, homes)
         else:
             raise Invalid("Unknown maintenance task.")
 
@@ -4511,6 +4606,9 @@ def main(args):
             if repos := cfg["workflowRepositories"]:
                 print(f"Workflow file pushes enabled for {', '.join(repos)}. Each GitHub App installation that "
                       "pushes there needs the Workflows permission approved.")
+            if checkout := cfg.get("fleetCheckout"):
+                print(f"Initiative repository checkouts use {checkout['defaultRepository']} as the explicit default "
+                      f"and apply additions during {checkout['calendar']} when the fleet reports idle.")
             for line in policy_lines(cfg):
                 print(line)
             for line in toolchain_plan(cfg):

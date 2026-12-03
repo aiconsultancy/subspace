@@ -3265,6 +3265,37 @@ is opened. A newer Stargate release than `holding`, or the day after
 hold is renewed in another reviewed change. A hold that no longer describes
 the pin is reported and ignored. Remove the file when the pin moves.
 
+## Initiative repository checkouts
+
+On an enrolled OpenCode fleet with the Stargate Fleet API enabled, an operator
+can add a `fleetCheckout` block to its fleet definition:
+
+```json
+{
+  "fleetCheckout": {
+    "defaultRepository": "existing-default",
+    "calendar": "*-*-* 03:00:00"
+  }
+}
+```
+
+Set `defaultRepository` to the first repository in the operator's
+`repositories` list. Choose a maintenance time when the fleet is normally
+idle. An organisation administrator can then enable checkout for existing
+repository links in Projects settings. The fleet reads its own links through
+the rear admiral's signing proxy, and uses the installed GitHub Apps for
+private clones and existing GitHub operations. An operator must grant any
+missing GitHub App access.
+
+The maintenance timer adds checkouts and worktrees. It reconfigures the
+gateway and engines once the Fleet API reports idle officers and crew. Busy
+fleets retry at the next configured time. Enabling another repository cannot
+select it as the default. Turning off checkout in admin stops future
+provisioning. To take a repository out of a fleet that already received it,
+also remove its entry from `/etc/subspace-fleet/fleet-checkouts.json`, with
+the timer stopped, and rerun the installer. Existing Git checkouts and
+worktrees need separate manual removal.
+
 ## Verification
 
 On a fleet with the Stargate Fleet API enabled, an OpenCode rear admiral can
