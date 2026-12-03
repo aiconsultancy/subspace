@@ -6,7 +6,7 @@ import { lockOrganisation } from "../../organisation-lock";
 import { fleets, ships } from "../../schema";
 import { findFleetPostgres } from "../fleet-lookup/postgres";
 import { fleetIdScope } from "../fleet-lookup/query";
-import { loadFleetReadsPostgres } from "../fleet-reads/postgres";
+import { loadFleetReads, postgresRows } from "../fleet-reads/queries";
 import type { FleetWriteStore, FleetWriteTransaction } from "./contract";
 
 /** The PostgreSQL fleet and ship statements. The caller's transaction supplies the locks. */
@@ -41,7 +41,7 @@ export function fleetWritesPostgres(tx: EffectPgDatabase): FleetWriteStore {
             () => Effect.succeed(null),
           ),
         ),
-    loadFleets: (organisationId, rows) => loadFleetReadsPostgres(tx, organisationId, rows),
+    loadFleets: (organisationId, rows) => loadFleetReads(postgresRows(tx), organisationId, rows),
     lockShip: (organisationId, shipId) =>
       tx
         .select()

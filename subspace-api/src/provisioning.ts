@@ -14,7 +14,7 @@ import { auditLogs } from "./schema";
 import { checkProjectsWith, reconcileInitiativeWith } from "./stores/provisioning-placement/policy";
 import { provisioningPlacementPostgres } from "./stores/provisioning-placement/postgres";
 import { agentEditsPostgres } from "./stores/agent-catalogue/postgres";
-import { listFleetShipsPostgres } from "./stores/fleet-reads/postgres";
+import { postgresRows, readFleetShips } from "./stores/fleet-reads/queries";
 import { fleetWritesPostgres, runFleetWritesPostgres } from "./stores/fleet-writes/postgres";
 import type { FleetProvisioningEdits } from "./stores/fleet-provisioning/contract";
 import { provisionFleetWith, validateRoster } from "./stores/fleet-provisioning/policy";
@@ -89,7 +89,7 @@ function fleetProvisioningEditsPostgres(tx: Db): FleetProvisioningEdits {
     owner: (organisationId, request) => ensureOwner(tx, organisationId, request),
     findFleet: (organisationId, slug) => fleets.findFleet(organisationId, slug, true),
     fleetWrites: runFleetWritesPostgres(tx),
-    ships: (organisationId, fleetId) => listFleetShipsPostgres(tx, organisationId, fleetId),
+    ships: (organisationId, fleetId) => readFleetShips(postgresRows(tx), organisationId, fleetId),
     agents: agentEditsPostgres(tx),
     initiative: (owner, fleet, spec) => reconcileInitiative(tx, owner, fleet, spec),
     projects: (organisationId, repositories) => checkProjects(tx, organisationId, repositories),

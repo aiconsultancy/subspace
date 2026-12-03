@@ -4,8 +4,8 @@ import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import type { InitiativeQuery } from "../../initiative-contract";
+import { loadFleetReads, sqliteRows } from "../fleet-reads/queries";
 import { fleetReadDtos } from "../fleet-reads/reads";
-import { loadFleetReadsSqlite } from "../fleet-reads/sqlite";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { projectLeadJoin } from "../project-lookup/query";
 import { decodeSqliteProject } from "../project-lookup/sqlite";
@@ -44,7 +44,7 @@ export function loadInitiativeRowsSqlite(db: SqliteReader, organisationId: strin
       .where(reads.contacts(organisationId))
       .orderBy(byName(sqlite.initiativeStakeholders.name), asc(sqlite.initiativeStakeholders.id));
     const fleetDtos = fleetReadDtos(
-      yield* loadFleetReadsSqlite(db, organisationId, distinctFleets(rows)),
+      yield* loadFleetReads(sqliteRows(db), organisationId, distinctFleets(rows)),
     );
     return joinInitiativeRows(rows, contacts, fleetDtos);
   });
