@@ -3802,8 +3802,8 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         except CheckoutBusy as error:
             activate(previous, restart=False)
             run("systemctl", "daemon-reload")
-            write(receipt, json_text(progress), pending=False, durable=True)
             dirty.unlink(missing_ok=True)
+            write(receipt, json_text(progress), pending=False, durable=True)
             print(error)
             return
         except (OSError, Invalid, ValueError, subprocess.SubprocessError):
