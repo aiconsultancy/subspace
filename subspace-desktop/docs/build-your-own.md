@@ -25,6 +25,7 @@ local development stack.
 | Field | What it does |
 | --- | --- |
 | `api_backend` | `subspace` (empty is the same), `nett`, or `none` for an app with no API: no account, no Issues or Decisions, Channels configured by hand |
+| `account_connections_only` | `true` for a Subspace API build whose IRC and fleet connections already use account sign-in or private network access. The default is `false`. |
 | `api_url` | The Subspace API: HTTPS, or HTTP to this computer only, optionally ending in `/api`. Not with `nett` or `none` |
 | `nett_api_url` | A NETT build's API, required with `api_backend` `nett` and refused otherwise |
 | `identity_provider` | `dev`, `workos`, `entra`, or empty for no sign-in. `dev` signs in by itself to an API on this computer; `workos` and `entra` ask the person to sign in when the app opens. A NETT build needs `workos`; a `none` build takes none |
@@ -41,9 +42,15 @@ local development stack.
 
 The same-named `SUBSPACE_*` environment variables, and the
 [connection file](subspace/connection-file.md), override the API and sign-in
-fields when the app starts. They cannot change `api_backend`, the branding
-or the update source. See
+fields when the app starts. `api_backend`, `account_connections_only`, the
+branding and the update source are set at build time. See
 [Identity providers and the API URL](../README.md#identity-providers-and-the-api-url).
+
+With `account_connections_only` enabled, Channels shows the account's IRC
+networks first. Open **Manual network settings** to manage saved networks
+or switch a saved connection with **Use account sign-in**. Fleets shows
+the status of API-assigned fleets and puts token controls under
+**Manage Fleet token**.
 
 ### A WorkOS build
 

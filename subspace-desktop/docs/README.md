@@ -182,6 +182,9 @@ shared quick-start fragments live in `subspace/includes/`.
 
 ## Change records
 
+- [Account-managed connection settings](changes/managed-connection-settings/README.md)
+  records the build option for account-assigned IRC networks and fleets.
+
 - [Hidden sub-issue recovery](changes/hidden-sub-issue-recovery/README.md):
   show matching sub-issues from an empty Issues view.
 

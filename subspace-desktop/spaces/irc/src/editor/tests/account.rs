@@ -68,6 +68,25 @@ fn the_account_s_networks_show_read_only_with_where_they_come_from(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn account_settings_compact_the_network_list_and_keep_its_actions(cx: &mut TestAppContext) {
+    let (editor, cx) = mount(cx, saved());
+    editor.update(cx, |editor, _| editor.account_settings = true);
+    show(&editor, account("irc.example.net"), cx);
+    cx.update(|window, cx| {
+        assert!(window.try_find("irc-account-networks").is_some());
+        assert!(window.try_find(("irc-edit-network", 0u64)).is_none());
+        let values = editor.read(cx).values(cx).unwrap_or_default();
+        assert_eq!(values["networks"].as_array().map(Vec::len), Some(2));
+    });
+    cx.update(|window, cx| window.click("irc-show-saved", cx));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("irc-edit-network", 0u64)).is_some());
+        assert!(window.try_find(("irc-switch-network", 0u64)).is_some());
+    });
+}
+
+#[gpui_kit::test]
 fn signed_out_or_without_irc_sign_ins_the_page_is_as_before(cx: &mut TestAppContext) {
     let (editor, cx) = mount(cx, saved());
     show(&editor, AccountNetworks::default(), cx);

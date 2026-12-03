@@ -18,6 +18,7 @@ use crate::settings::{ApiBackend, valid_api_url, valid_workos_client_id};
 #[serde(default, deny_unknown_fields)]
 struct Branding {
     api_backend: String,
+    account_connections_only: bool,
     nett_api_url: String,
     identity_provider: String,
     api_url: String,
@@ -64,6 +65,10 @@ impl Branding {
             .unwrap_or_default();
         let values = vec![
             ("API_BACKEND", self.api_backend.trim().to_owned()),
+            (
+                "ACCOUNT_CONNECTIONS_ONLY",
+                self.account_connections_only.to_string(),
+            ),
             ("NETT_API_URL", self.nett_api_url.trim().to_owned()),
             (
                 "IDENTITY_PROVIDER",
@@ -105,6 +110,11 @@ fn value<'a>(values: &'a [(&str, String)], name: &str) -> &'a str {
 }
 
 fn validate(values: &[(&str, String)]) -> Result<(), &'static str> {
+    let backend = ApiBackend::parse(value(values, "API_BACKEND"));
+    if value(values, "ACCOUNT_CONNECTIONS_ONLY") == "true" && backend != Some(ApiBackend::Subspace)
+    {
+        return Err("account_connections_only requires api_backend subspace");
+    }
     let provider = value(values, "IDENTITY_PROVIDER");
     if !PROVIDERS.contains(&provider) {
         return Err("identity_provider must be dev, workos, entra, pairing or empty");
@@ -115,7 +125,7 @@ fn validate(values: &[(&str, String)]) -> Result<(), &'static str> {
             "api_url must be HTTPS, or HTTP on a loopback address, optionally ending in /api",
         );
     }
-    match ApiBackend::parse(value(values, "API_BACKEND")) {
+    match backend {
         None => Err("api_backend must be subspace, nett, none or empty"),
         Some(ApiBackend::Nett) => validate_nett(values),
         Some(ApiBackend::None) => validate_without_backend(values),
@@ -249,6 +259,24 @@ mod tests {
 
     fn branding(json: &str) -> Result<Vec<(&'static str, String)>, &'static str> {
         serde_json::from_str::<Branding>(json).unwrap().values()
+    }
+
+    #[test]
+    fn account_only_connections_require_the_subspace_backend() {
+        assert_eq!(
+            super::value(&branding("{}").unwrap(), "ACCOUNT_CONNECTIONS_ONLY"),
+            "false"
+        );
+        let enabled = branding(r#"{"account_connections_only":true}"#).unwrap();
+        assert_eq!(super::value(&enabled, "ACCOUNT_CONNECTIONS_ONLY"), "true");
+        for backend in ["none", "nett"] {
+            let config =
+                format!(r#"{{"api_backend":"{backend}","account_connections_only":true}}"#);
+            assert_eq!(
+                branding(&config).unwrap_err(),
+                "account_connections_only requires api_backend subspace"
+            );
+        }
     }
 
     #[test]
