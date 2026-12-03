@@ -303,6 +303,7 @@ function fixture() {
 type Fixture = ReturnType<typeof fixture>;
 
 type Harness = {
+  readonly moveToUnmappedProject: (data: Fixture, scoped: boolean) => Promise<void>;
   readonly seed: () => Promise<Fixture>;
   readonly observe: (organisationId: string, pull: GithubPull) => Promise<void>;
   readonly deploy: (
@@ -323,7 +324,7 @@ type Harness = {
   ) => Promise<{ kind: string; active: boolean; completion: string } | undefined>;
   readonly activity: (organisationId: string, issueId: string) => Promise<string[]>;
   readonly deployments: (organisationId: string) => Promise<string[]>;
-  readonly published: () => string[];
+  readonly published?: () => string[];
   readonly failPullLinkActivity: () => Promise<() => Promise<void>>;
 };
 
@@ -347,6 +348,19 @@ function postgresHarness(database: PostgresDatabase): Harness {
       return data;
     });
   return {
+    moveToUnmappedProject: (data, scoped) =>
+      withDb((db) =>
+        Effect.gen(function* () {
+          yield* db
+            .update(postgres.organisations)
+            .set({ initiativeAccessMode: scoped ? "scoped" : "organisation" })
+            .where(eq(postgres.organisations.id, data.org));
+          yield* db
+            .update(postgres.issues)
+            .set({ projectId: data.projects.api, stateId: data.states.apiTodo })
+            .where(eq(postgres.issues.id, data.issues.child));
+        }),
+      ),
     seed: () => withDb(seed),
     observe: (organisationId, pull) => run(recordPullRequestEvent(webhookOf(pull), organisationId)),
     deploy: (organisationId, repository, deploymentId, statusId) =>
@@ -432,7 +446,6 @@ function postgresHarness(database: PostgresDatabase): Harness {
             ),
           ),
       ),
-    published: () => [],
     failPullLinkActivity: async () => {
       await run(
         Effect.flatMap(Database, (db) =>
@@ -489,6 +502,19 @@ function sqliteHarness(path: string): Harness {
       return data;
     });
   return {
+    moveToUnmappedProject: (data, scoped) =>
+      withDb((db) =>
+        Effect.gen(function* () {
+          yield* db
+            .update(sqlite.organisations)
+            .set({ initiativeAccessMode: scoped ? "scoped" : "organisation" })
+            .where(eq(sqlite.organisations.id, data.org));
+          yield* db
+            .update(sqlite.issues)
+            .set({ projectId: data.projects.api, stateId: data.states.apiTodo })
+            .where(eq(sqlite.issues.id, data.issues.child));
+        }),
+      ),
     seed: () => withDb(seed),
     observe: (organisationId, pull) =>
       withDb((db) =>
@@ -603,6 +629,47 @@ function sqliteHarness(path: string): Harness {
 }
 
 function engineTests(current: () => Harness) {
+  for (const scoped of [true, false]) {
+    test(`${scoped ? "preserves" : "unlinks"} dropped references outside current project mappings in ${scoped ? "scoped" : "organisation"} mode`, async () => {
+      const harness = current();
+      const data = await harness.seed();
+      const start = base();
+      const pull = {
+        number: 11,
+        repository: "example/app",
+        title: "Mention WEB-1 and WEB-2",
+        updated: start,
+      };
+      await harness.observe(data.org, observed(pull));
+      await harness.moveToUnmappedProject(data, scoped);
+      const beforeIssue = await harness.issue(data.issues.child);
+      const beforePublished = harness.published?.().length;
+      await harness.observe(
+        data.org,
+        observed({ ...pull, title: "Unrelated", updated: start + minute }),
+      );
+      expect(await harness.link(data.org, "example/app", 11, data.issues.child)).toEqual({
+        kind: "mentions",
+        active: scoped,
+        completion: "none",
+      });
+      expect(await harness.activity(data.org, data.issues.child)).toEqual(
+        scoped ? ["pull-request.linked"] : ["pull-request.linked", "pull-request.unlinked"],
+      );
+      expect(await harness.issue(data.issues.child)).toEqual(beforeIssue);
+      expect(await harness.link(data.org, "example/app", 11, data.issues.two)).toMatchObject({
+        active: false,
+      });
+      expect(await harness.activity(data.org, data.issues.two)).toEqual([
+        "pull-request.linked",
+        "pull-request.unlinked",
+      ]);
+      if (beforePublished !== undefined && harness.published) {
+        expect(harness.published().length - beforePublished).toBe(scoped ? 1 : 2);
+      }
+    });
+  }
+
   test("records a merged pull request, completes its closing issue and derives the tracker", async () => {
     const harness = current();
     const data = await harness.seed();
@@ -808,7 +875,7 @@ function engineTests(current: () => Harness) {
   test("rolls back the pull request, its links and any completion when activity fails", async () => {
     const harness = current();
     const data = await harness.seed();
-    const before = harness.published();
+    const before = harness.published?.();
     const restore = await harness.failPullLinkActivity();
     try {
       const merged = base() + minute;
@@ -835,7 +902,7 @@ function engineTests(current: () => Harness) {
       version: 1,
     });
     expect(await harness.activity(data.org, data.issues.two)).toEqual([]);
-    expect(harness.published()).toEqual(before);
+    expect(harness.published?.()).toEqual(before);
   });
 }
 

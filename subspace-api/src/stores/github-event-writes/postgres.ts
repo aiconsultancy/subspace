@@ -1,10 +1,11 @@
-import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import {
   githubDeploymentStatuses,
   issueAliases,
   issues,
+  organisations,
   projectRepositories,
   projects,
   pullRequestLinks,
@@ -63,6 +64,21 @@ export function postgresGithubEventStore(db: Db, organisationId: string): Github
           and(
             eq(pullRequestLinks.organisationId, organisationId),
             eq(pullRequestLinks.pullRequestId, pullRequestId),
+          ),
+        ),
+    unlinkableIssues: (projectIds, issueIds) =>
+      db
+        .select({ id: issues.id })
+        .from(issues)
+        .innerJoin(organisations, eq(organisations.id, issues.organisationId))
+        .where(
+          and(
+            eq(issues.organisationId, organisationId),
+            inArray(issues.id, [...issueIds]),
+            or(
+              ne(organisations.initiativeAccessMode, "scoped"),
+              inArray(issues.projectId, [...projectIds]),
+            ),
           ),
         ),
     targets: (projectIds, identifiers) =>

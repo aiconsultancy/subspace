@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -77,6 +77,21 @@ export function sqliteGithubEventStore(
           and(
             eq(sqlite.pullRequestLinks.organisationId, org),
             eq(sqlite.pullRequestLinks.pullRequestId, canonical(pullRequestId)),
+          ),
+        ),
+    unlinkableIssues: (projectIds, issueIds) =>
+      tx
+        .select({ id: sqlite.issues.id })
+        .from(sqlite.issues)
+        .innerJoin(sqlite.organisations, eq(sqlite.organisations.id, sqlite.issues.organisationId))
+        .where(
+          and(
+            eq(sqlite.issues.organisationId, org),
+            sql`${sqlite.issues.id} in (select value from json_each(${JSON.stringify(issueIds)}))`,
+            or(
+              ne(sqlite.organisations.initiativeAccessMode, "scoped"),
+              sql`${sqlite.issues.projectId} in (select value from json_each(${JSON.stringify(projectIds)}))`,
+            ),
           ),
         ),
     targets: (projectIds, identifiers) =>
