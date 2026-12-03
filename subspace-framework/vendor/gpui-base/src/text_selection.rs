@@ -2644,8 +2644,9 @@ impl WindowSelectionState {
             Some(unit) => self.extend_unit(&unit, position, endpoint, cx),
             None => {
                 let spans_pane_rows = self.active_scope.1
+                    && endpoint.entity_id().is_some()
                     && self.anchor.as_ref().is_some_and(|anchor| {
-                        anchor.inside && anchor.entity_id() != endpoint.entity_id()
+                        anchor.entity_id().is_some() && anchor.entity_id() != endpoint.entity_id()
                     });
                 self.did_hit_text |= endpoint.inside_text || spans_pane_rows;
                 self.cursor = Some(endpoint);
