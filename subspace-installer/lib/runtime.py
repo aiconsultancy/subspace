@@ -628,7 +628,7 @@ def agent_dispatch_config(value, api, agents):
             "agentDispatch.retryLadderSeconds must be an array of at most 10 waits ([] means a single round).")
     settings["assignmentRequests"] = boolean(value.get("assignmentRequests", True))
     settings["readyOffers"] = boolean(value.get("readyOffers", True))
-    settings["assignmentReminderSeconds"] = dispatch_seconds(value.get("assignmentReminderSeconds", 14400),
+    settings["assignmentReminderSeconds"] = dispatch_seconds(value.get("assignmentReminderSeconds", 86400),
                                                              "agentDispatch.assignmentReminderSeconds", 3600, 604800)
     settings["retryLadderSeconds"] = [dispatch_seconds(wait, "Each agentDispatch.retryLadderSeconds entry", 60, 604800)
                                       for wait in ladder]
