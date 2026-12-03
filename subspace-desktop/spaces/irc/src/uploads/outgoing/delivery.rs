@@ -34,7 +34,9 @@ pub(crate) fn submit<O: Owner>(
     if this.tray().is_empty() {
         return false;
     }
-    if let Phase::Queued { text: queued, .. } = &this.tray().phase {
+    if let Phase::Queued { text: queued, .. } | Phase::Recovery { text: queued } =
+        &this.tray().phase
+    {
         // A queued send never locks the conversation: new text goes as a
         // plain line. Enter again with the queued text, or nothing, sends
         // nothing: the queued tray and its text are never sent again.
@@ -149,6 +151,15 @@ fn uploaded<O: Owner>(
 
 /// Ends the send without reaching IRC; the tray and draft stay for a retry.
 pub(super) fn stop<O: Owner>(this: &mut O, failure: UploadError, cx: &mut Context<O>) {
-    this.tray_mut().phase = Phase::Idle;
-    error(this, &failure.to_string(), cx);
+    if let Phase::Uploading { text } = std::mem::take(&mut this.tray_mut().phase) {
+        failed(this, text, &failure.to_string(), cx);
+    }
+}
+
+pub(super) fn failed<O: Owner>(this: &mut O, text: String, reason: &str, cx: &mut Context<O>) {
+    if this.input().read(cx).text(cx).trim() != text.trim() {
+        this.tray_mut().phase = Phase::Recovery { text };
+    }
+    error(this, reason, cx);
+    super::changed(this, cx);
 }

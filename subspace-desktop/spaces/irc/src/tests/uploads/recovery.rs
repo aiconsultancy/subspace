@@ -1,6 +1,6 @@
 //! Recovering a send: a queued tray, the tray-order total, a retry, a
 //! dropped connection and a new session. Nothing uploads or sends twice.
-use super::super::completion::composer;
+use super::super::completion::{composer, text};
 use super::connect;
 use super::tray::{attach, network, posts, renew_and_resend, send, sent, server, status, submit};
 use crate::uploads::outgoing::{self, LIMIT_NOTICE, Phase};
@@ -84,6 +84,43 @@ fn an_uncertain_send_keeps_uploads_for_explicit_draft_recovery(cx: &mut TestAppC
     cx.run_until_parked();
     assert!(view.read_with(cx, |view, _| !view.tray.is_empty() && view.tray.idle()));
     assert_eq!(sent(&view, cx), lines, "recovering sends nothing");
+}
+
+#[gpui_kit::test]
+fn a_refused_send_keeps_its_text_with_the_attachments_beside_a_new_draft(cx: &mut TestAppContext) {
+    let (view, input, cx) = composer(cx);
+    let (_, (mock, _folder)) = send(&view, &input, (&["first.txt"], "First"), cx);
+
+    cx.update(|window, cx| input.update(cx, |input, cx| input.set_text("Second", window, cx)));
+    let (hub, buffer, id) = view.read_with(cx, |view, _| {
+        let Phase::Queued { id, .. } = view.tray.phase else {
+            panic!("send should be queued");
+        };
+        (view.hub.clone(), view.buffer.clone(), id)
+    });
+    crate::tests::inject(
+        &hub,
+        vec![subspace_client_irc::Event::Sent {
+            buffer,
+            id,
+            result: subspace_client_irc::SendResult::Refused("Channel refused the send.".into()),
+        }],
+        cx,
+    );
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("irc-recover-attachments", cx);
+    });
+    assert_eq!(text(&input, cx), "Second");
+    submit(&view, "Second", cx);
+    assert_eq!(sent(&view, cx).last().unwrap(), "Second");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("irc-recover-attachments", cx);
+    });
+    assert_eq!(text(&input, cx), "First");
+    assert!(view.read_with(cx, |view, _| view.tray.idle() && view.tray.items.len() == 1));
+    assert_eq!(posts(&mock, "first.txt"), 1);
 }
 
 #[gpui_kit::test]

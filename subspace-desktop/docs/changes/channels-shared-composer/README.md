@@ -27,6 +27,9 @@ locally under **Unsent replies**.
 If delivery is uncertain, the tray keeps the draft and watches for the
 server's echo. **Recover draft** makes the text and files available for
 an explicit retry. A provisional local echo does not clear the tray.
+If a failed send arrives after you start a new message, the tray keeps
+the earlier text with its attachments. Send or clear the current text
+before choosing **Recover draft**.
 
 ## Activity near the composer
 

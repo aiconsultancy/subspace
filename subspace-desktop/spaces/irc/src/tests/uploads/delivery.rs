@@ -2,9 +2,8 @@
 //! writing, or one made before the server welcomed us, keeps the draft and
 //! tray and says why; nothing is sent again by itself.
 use super::super::completion::{composer, text};
-use super::connect;
 use super::rehearse::{Rehearsed, rehearse};
-use super::tray::{BATCHING, attach, sent, server, status, submit};
+use super::tray::{BATCHING, send, sent, status};
 use gpui_kit::TestAppContext;
 
 /// Sends "look" and one attachment, answered by a client connected as
@@ -12,12 +11,9 @@ use gpui_kit::TestAppContext;
 /// returns what reached the server and the explanation.
 fn kept_after(how: Rehearsed<'_>, cx: &mut TestAppContext) -> (Vec<String>, String) {
     let (view, input, cx) = composer(cx);
-    let mock = server();
-    connect(&view, &mock, cx);
-    let _folder = attach(&view, &["a.txt"], cx);
-    cx.update(|window, cx| input.update(cx, |input, cx| input.set_text("look", window, cx)));
-    submit(&view, "look", cx);
-    assert_eq!(sent(&view, cx).len(), 1, "one line went to the runtime");
+    let (lines, _api) = send(&view, &input, (&["a.txt"], "look"), cx);
+    assert_eq!(lines.len(), 1, "one line went to the runtime");
+
     let delivery_unknown = matches!(how, Rehearsed::LostWhileWriting(_));
     let wire = rehearse(&view, how, cx);
     view.read_with(cx, |view, _| {

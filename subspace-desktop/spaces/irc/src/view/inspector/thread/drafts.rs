@@ -123,6 +123,12 @@ fn recoverable_text(draft: &ReplyDraft, cx: &App) -> String {
         .items
         .iter()
         .filter_map(|item| item.origin.as_deref())
+        .chain(
+            draft
+                .tray
+                .retained_text()
+                .filter(|held| !held.is_empty() && *held != text),
+        )
         .chain((!text.is_empty()).then_some(text.as_str()))
         .collect::<Vec<_>>()
         .join("\n\n")

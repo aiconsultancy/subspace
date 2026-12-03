@@ -114,12 +114,18 @@ pub(super) fn reply(
 }
 
 fn tag_reply(message: Message, msgid: &str) -> Message {
+    if logical_start(&message) {
+        message.with_tag(REPLY, msgid)
+    } else {
+        message
+    }
+}
+
+/// One standalone message or the first frame of a multiline message.
+pub(super) fn logical_start(message: &Message) -> bool {
     let opening = message.command == "BATCH" && message.param(0).starts_with('+');
     let single = message.command == "PRIVMSG" && message.tag("batch").is_none();
-    match opening || single {
-        true => message.with_tag(REPLY, msgid),
-        false => message,
-    }
+    opening || single
 }
 
 /// Text for the buffer's own target.

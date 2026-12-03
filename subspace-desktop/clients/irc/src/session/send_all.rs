@@ -123,10 +123,7 @@ fn prepare_together(
     let logical_messages = prepared
         .send
         .iter()
-        .filter(|message| {
-            (message.command == "PRIVMSG" && message.tag("batch").is_none())
-                || (message.command == "BATCH" && message.param(0).starts_with('+'))
-        })
+        .filter(|message| send::logical_start(message))
         .count();
     if logical_messages == 1 {
         if let Some(Event::Line(echo)) = prepared.events.first_mut() {

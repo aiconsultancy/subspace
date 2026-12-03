@@ -4,11 +4,9 @@
 //! connection lost while writing, keeps the tray and the draft and says
 //! why. A queued send is never retried automatically.
 use super::Owner;
-use super::{Delivery, Phase, changed, error};
-use gpui_kit::Context;
+use super::{Delivery, Echo, Phase, changed, error};
+use gpui_kit::{Context, Window};
 use subspace_client_irc::SendResult;
-
-const ECHO_LOOKBACK: usize = 50;
 
 pub(crate) fn follow<O: Owner>(this: &mut O, cx: &mut Context<O>) {
     let Phase::Queued { id, delivery, .. } = &this.tray().phase else {
@@ -35,7 +33,7 @@ pub(crate) fn follow<O: Owner>(this: &mut O, cx: &mut Context<O>) {
 
 fn settle_echo<O: Owner>(this: &mut O, cx: &mut Context<O>) {
     let Phase::Queued {
-        keys,
+        echo,
         delivery: Delivery::Written | Delivery::Unknown,
         ..
     } = &this.tray().phase
@@ -48,16 +46,10 @@ fn settle_echo<O: Owner>(this: &mut O, cx: &mut Context<O>) {
         .state
         .buffer(this.buffer())
         .is_some_and(|b| {
-            let own: Vec<&str> = b
-                .entries
+            b.entries
                 .iter()
                 .rev()
-                .filter(|e| confirms_send(&e.line, this.reply_root()))
-                .take(ECHO_LOOKBACK)
-                .map(|e| e.line.text.as_str())
-                .collect();
-            keys.iter()
-                .all(|key| own.iter().any(|text| text.contains(key.as_str())))
+                .any(|entry| confirms_send(entry, echo, this.reply_root()))
         });
     if !seen {
         return;
@@ -72,9 +64,14 @@ fn settle_echo<O: Owner>(this: &mut O, cx: &mut Context<O>) {
 }
 
 /// A provisional local echo has no server identity or message ID.
-fn confirms_send(line: &subspace_client_irc::Line, root: Option<&str>) -> bool {
+fn confirms_send(entry: &crate::state::Entry, echo: &Echo, root: Option<&str>) -> bool {
+    let line = &entry.line;
     let wire = !line.sent_here || line.id.is_some() || line.account.is_some();
-    line.own && wire && line.reply_to.as_deref() == root
+    entry.seq > echo.after
+        && line.own
+        && wire
+        && line.reply_to.as_deref() == root
+        && line.text.lines().eq(echo.body.lines())
 }
 
 /// The runtime wrote every line: the text joins the recall history.
@@ -90,9 +87,9 @@ fn accept<O: Owner>(this: &mut O) {
 
 /// The runtime sent nothing. The draft stays ready for an explicit retry.
 fn refuse<O: Owner>(this: &mut O, problem: &str, cx: &mut Context<O>) {
-    this.tray_mut().phase = Phase::Idle;
-    error(this, problem, cx);
-    changed(this, cx);
+    if let Phase::Queued { text, .. } = std::mem::take(&mut this.tray_mut().phase) {
+        super::delivery::failed(this, text, problem, cx);
+    }
 }
 
 fn unknown<O: Owner>(this: &mut O, problem: Option<&str>, cx: &mut Context<O>) {
@@ -105,13 +102,32 @@ fn unknown<O: Owner>(this: &mut O, problem: Option<&str>, cx: &mut Context<O>) {
     }
 }
 
-/// Lets the user edit or retry a draft whose delivery could not be confirmed.
-pub(crate) fn recover<O: Owner>(this: &mut O, cx: &mut Context<O>) {
-    if this.tray().delivery_unknown() {
-        this.tray_mut().phase = Phase::Idle;
-        this.tray_mut().notice = None;
-        changed(this, cx);
+/// Restore the earlier draft once its editor has room for it.
+pub(crate) fn recover<O: Owner>(this: &mut O, window: &mut Window, cx: &mut Context<O>) {
+    let Some(text) = this
+        .tray()
+        .retained_text()
+        .filter(|_| this.tray().can_recover())
+    else {
+        return;
+    };
+    let current = this.input().read(cx).text(cx);
+    if !current.trim().is_empty() && current.trim() != text.trim() {
+        error(
+            this,
+            "Send or clear the current message before restoring the attachment draft.",
+            cx,
+        );
+        return;
     }
+    let text = text.to_owned();
+    this.tray_mut().phase = Phase::Idle;
+    this.tray_mut().notice = None;
+    if current.trim().is_empty() {
+        this.input()
+            .update(cx, |input, cx| input.set_text(&text, window, cx));
+    }
+    changed(this, cx);
 }
 
 /// Clears the composer only while it still holds exactly the sent text, so

@@ -96,14 +96,14 @@ fn status_line<O: Owner>(
         )
         .on_click(cx.listener(|this, _, _, cx| super::dismiss(this, cx)))
     });
-    let recover = tray.delivery_unknown().then(|| {
+    let recover = tray.can_recover().then(|| {
         action_button(
             "irc-recover-attachments",
             Intent::Quiet,
             None,
             "Recover draft",
         )
-        .on_click(cx.listener(|this, _, _, cx| super::follow::recover(this, cx)))
+        .on_click(cx.listener(|this, _, window, cx| super::follow::recover(this, window, cx)))
     });
     status(tray).map(|text| {
         h_flex()
@@ -131,6 +131,7 @@ fn attach_draft<O: Owner>(idle: bool, cx: &mut Context<O>) -> IconButton {
 fn status(tray: &Tray) -> Option<String> {
     match &tray.phase {
         Phase::Idle => None,
+        Phase::Recovery { .. } => Some("Earlier attachment draft kept.".to_owned()),
         Phase::Uploading { .. } => {
             let done = tray
                 .items
