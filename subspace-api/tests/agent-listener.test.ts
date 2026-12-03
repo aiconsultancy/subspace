@@ -14,14 +14,11 @@ import {
 import { agentApi, agentRoutes, documentedApi } from "../src/api";
 import { config } from "../src/config";
 import { Database } from "../src/db";
-import { GithubIntegration } from "../src/github";
-import { GithubPollState, githubPollState } from "../src/github-poll";
 import { type Member } from "../src/identity";
-import { fleetAgentOf } from "../src/initiatives";
+import { fleetAgentOf } from "../src/stores/initiative-reads/reads";
 import { mcpInstructions, mcpTools } from "../src/mcp-tools";
 import { organisations } from "../src/schema";
-import { Storage } from "../src/storage";
-import { UpdateHub } from "../src/updates";
+import { stubResources } from "./stub-resources";
 
 const org = "00000000-0000-4000-8000-000000000001";
 const fleet = "00000000-0000-4000-8000-0000000000a1";
@@ -149,15 +146,7 @@ const listener = config({
   ENABLE_DEV_AUTH: "true",
   AGENT_PORT: "3001",
 }).agent!;
-const dbLayer = Layer.succeed(Database, stub);
-const resources = Layer.mergeAll(
-  dbLayer,
-  Layer.succeed(UpdateHub, {} as (typeof UpdateHub)["Service"]),
-  Layer.succeed(Storage, {} as (typeof Storage)["Service"]),
-  Layer.succeed(GithubIntegration, {} as (typeof GithubIntegration)["Service"]),
-  Layer.succeed(GithubPollState, githubPollState({ app: null, organisationId: null } as never)),
-);
-const app = agentRoutes(listener, { dbLayer, resources } as never, directory).pipe(
+const app = agentRoutes(listener, stubResources(stub), directory).pipe(
   Layer.provide(BunHttpServer.layerHttpServices),
 );
 const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true });
@@ -622,6 +611,72 @@ describe.skipIf(!origin || !agentOrigin || !agentOrganisation)(
         },
       );
       expect(comment.status).toBe(201);
+    });
+
+    test("both listeners receive committed changes made through either listener", async () => {
+      const { id: projectId } = await main<{ id: string }>(200, `/projects/${projectKey}`);
+      const updatePath = `/api/v1/updates?project=${projectKey}`;
+      const signal = AbortSignal.timeout(5000);
+
+      function frames(response: Response) {
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-type")).toContain("text/event-stream");
+        const reader = response.body!.getReader();
+        const decoder = new TextDecoder();
+        let pending = "";
+        async function next() {
+          let end = pending.indexOf("\n\n");
+          while (end < 0) {
+            const chunk = await reader.read();
+            if (chunk.done) throw new Error("The issue update stream ended before the next event.");
+            pending += decoder.decode(chunk.value, { stream: true });
+            end = pending.indexOf("\n\n");
+          }
+          const frame = pending.slice(0, end);
+          pending = pending.slice(end + 2);
+          return frame;
+        }
+        return { next, cancel: () => reader.cancel() };
+      }
+
+      const mainEvents = frames(
+        await fetch(`${origin}${updatePath}`, {
+          headers: { Authorization: `Bearer ${admin}` },
+          signal,
+        }),
+      );
+      const agentEvents = frames(
+        await fetch(`${agentOrigin}${updatePath}`, {
+          headers: { "X-Subspace-Agent": captainName },
+          signal,
+        }),
+      );
+      try {
+        for (const stream of [mainEvents, agentEvents]) {
+          expect(await stream.next()).toBe("event: ready\ndata: null");
+        }
+        const first = await main<{ id: string }>(201, "/issues", "POST", {
+          projectId,
+          title: "Written through the main listener",
+          summary: "Shared update hub fixture",
+        });
+        const response = await agent("/api/v1/issues", captainName, "POST", {
+          projectId,
+          title: "Written through the agent listener",
+          summary: "Shared update hub fixture",
+        });
+        expect(response.status).toBe(201);
+        const second = (await response.json()) as { id: string };
+        for (const stream of [mainEvents, agentEvents]) {
+          for (const issue of [first, second]) {
+            const update = await stream.next();
+            expect(update).toStartWith("event: issueChanged\n");
+            expect(update).toContain(issue.id);
+          }
+        }
+      } finally {
+        await Promise.allSettled([mainEvents.cancel(), agentEvents.cancel()]);
+      }
     });
 
     test("an agent keeps its fleet limits", async () => {

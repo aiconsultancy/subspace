@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { Redacted } from "effect";
-import { databaseUrl } from "./db";
+import { databaseSettings } from "./db/settings";
 import { canonicalName } from "./usernames";
 import { githubConfig } from "./github-app";
 import { slackDecisionRelayConfig } from "./slack-decision-relay";
@@ -464,8 +464,7 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
   }
 
   return {
-    databaseUrl: databaseUrl(env),
-    databasePoolSize: integerSetting(env, "DATABASE_POOL_SIZE", 10, 2, 1000),
+    database: databaseSettings(env),
     updates: {
       perUser: integerSetting(env, "SSE_MAX_STREAMS_PER_USER", 16, 1, 1000),
       total: integerSetting(env, "SSE_MAX_STREAMS", 256, 1, 10_000),

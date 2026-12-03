@@ -1,5 +1,4 @@
 import { Effect, Schema } from "effect";
-import { Database } from "./db";
 import { documentRevision, readDocument } from "./documents";
 import { type Member } from "./identity";
 import { Version } from "./initiative-contract";
@@ -41,12 +40,11 @@ export function readTextPage(member: Member, input: typeof TextPageInput.Type) {
         return yield* Effect.fail(
           problem(400, "Use the document revision returned on the first page."),
         );
-      const db = yield* Database;
-      const { doc, rev } = yield* readDocument(db, member, reference);
+      const { doc, rev } = yield* readDocument(member, reference);
       const content =
         revision === undefined || revision === rev.number
           ? rev.content
-          : (yield* documentRevision(db, member, doc.id, revision)).content;
+          : (yield* documentRevision(member, doc.id, revision)).content;
       const bytes = new TextEncoder().encode(content);
       if (offset > bytes.length)
         return yield* Effect.fail(problem(400, "The offset is beyond the end of the text."));

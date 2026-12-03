@@ -1,28 +1,30 @@
-import { and, asc, desc, eq, isNotNull, isNull } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
-import {
-  certificateProblemDetail,
-  CertificatePem,
-  CredentialScope,
-  CredentialScopes,
-  KeyAlgorithm,
-  parseCertificate,
-  type CredentialScope as Scope,
-  type ParsedCertificate,
-} from "./agent-keys";
-import { recordAudit } from "./audit";
-import { Database } from "./db";
-import { lockOrganisation } from "./organisation-lock";
-import { hasConstraint } from "./fleets";
-import { CurrentMember, isAdministrator, type Member } from "./identity";
+import { CertificatePem, CredentialScope, CredentialScopes, KeyAlgorithm } from "./agent-keys";
+import { type Database } from "./db";
+import { onBackend } from "./db/selected";
+import { CurrentMember, type Member } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { endpointErrors, problem, validationProblem } from "./problems";
-import { agentCredentials, users } from "./schema";
-import { dateTime, dateTimeOrNull, Line, NullableString, Timestamp, Uuid } from "./validation";
+import { endpointErrors } from "./problems";
+import {
+  credentialEditsPostgres,
+  credentialReadsPostgres,
+  credentialStorePostgres,
+} from "./stores/credential-management/postgres";
+import {
+  addCredentialWith,
+  type CertificateRegistration,
+  listCredentialsWith,
+  registerCertificate,
+  revokeCredentialWith,
+} from "./stores/credential-management/policy";
+import type { CredentialStore } from "./stores/credential-management/contract";
+import { credentialStoreSqlite } from "./stores/credential-management/sqlite";
+import { Line, NullableString, Timestamp, Uuid } from "./validation";
+
+export { readCertificate } from "./stores/credential-management/policy";
 
 type Db = (typeof Database)["Service"];
-type CredentialRow = typeof agentCredentials.$inferSelect;
 
 export const AgentCredential = Schema.Struct({
   id: Uuid,
@@ -46,222 +48,33 @@ const NewCredential = Schema.Struct({
   label: Schema.optional(Schema.NullOr(Line(120))),
 }).annotate({ identifier: "NewAgentCredential" });
 
-export const credentialDto = (row: CredentialRow) => ({
-  id: row.id,
-  agentId: row.userId,
-  fingerprint: row.fingerprint,
-  algorithm: row.algorithm,
-  scopes: row.scopes,
-  label: row.label,
-  certificate: row.certificate,
-  createdAt: dateTime(row.createdAt),
-  createdByUserId: row.createdById,
-  enrolmentTokenId: row.enrolmentTokenId,
-  lastUsedAt: dateTimeOrNull(row.lastUsedAt),
-  revokedAt: dateTimeOrNull(row.revokedAt),
-  revokedByUserId: row.revokedById,
-});
-
-/** A certificate read strictly, or a 400 naming the field. */
-export const readCertificate = (pem: string, field = "certificate") =>
-  Effect.flatMap(
-    Effect.promise(() => parseCertificate(pem)),
-    (check) =>
-      check.ok
-        ? Effect.succeed(check.certificate)
-        : Effect.fail(validationProblem(field, certificateProblemDetail[check.reason])),
-  );
-
 /** The active credential with a fingerprint, in any organisation, if there is one. */
 export const activeCredential = (db: Db, fingerprint: string) =>
-  Effect.map(
-    db
-      .select()
-      .from(agentCredentials)
-      .where(
-        and(eq(agentCredentials.fingerprint, fingerprint), isNull(agentCredentials.revokedAt)),
-      ),
-    (rows) => rows[0],
-  );
+  credentialReadsPostgres(db).activeCredential(fingerprint);
 
 /**
- * Registers a certificate as a credential of an agent, or of a person's device. Call it in a
- * transaction that holds the organisation's lock, after checking that the member belongs to it. A
- * certificate that is active anywhere, or was revoked in this organisation, is refused (409): a
- * fingerprint names one active credential, because a token names no organisation, and a revoked
- * key stays revoked.
+ * Registers a certificate as a credential of an agent, or of a person's device, in the caller's
+ * PostgreSQL transaction. See `registerCertificate` for the refusals.
  */
-export const insertCredential = (
-  db: Db,
-  values: {
-    organisationId: string;
-    userId: string;
-    certificate: ParsedCertificate;
-    scopes: readonly Scope[];
-    label?: string | null;
-    createdById?: string | null;
-    enrolmentTokenId?: string | null;
-    pairingInviteId?: string | null;
-  },
-) =>
-  Effect.gen(function* () {
-    const { certificate } = values;
-    if (yield* activeCredential(db, certificate.fingerprint))
-      return yield* Effect.fail(problem(409, "This certificate is already registered."));
-    const [revoked] = yield* db
-      .select({ id: agentCredentials.id })
-      .from(agentCredentials)
-      .where(
-        and(
-          eq(agentCredentials.organisationId, values.organisationId),
-          eq(agentCredentials.fingerprint, certificate.fingerprint),
-          isNotNull(agentCredentials.revokedAt),
-        ),
-      )
-      .limit(1);
-    if (revoked)
-      return yield* Effect.fail(
-        problem(409, "This certificate was revoked. Generate a new key and certificate."),
-      );
-    const [row] = yield* db
-      .insert(agentCredentials)
-      .values({
-        organisationId: values.organisationId,
-        userId: values.userId,
-        fingerprint: certificate.fingerprint,
-        algorithm: certificate.algorithm,
-        certificate: certificate.pem,
-        publicKey: certificate.publicKey,
-        scopes: [...new Set(values.scopes)].sort(),
-        label: values.label ?? null,
-        createdById: values.createdById ?? null,
-        enrolmentTokenId: values.enrolmentTokenId ?? null,
-        pairingInviteId: values.pairingInviteId ?? null,
-      })
-      .returning()
-      .pipe(
-        Effect.catchIf(
-          (error) => hasConstraint(error, "agent_credentials_active_fingerprint"),
-          () => Effect.fail(problem(409, "This certificate is already registered.")),
-        ),
-      );
-    return row!;
-  });
-
-const adminOnly = (member: Member) =>
-  !isAdministrator(member)
-    ? Effect.fail(problem(403, "Agent credentials are managed by an organisation administrator."))
-    : Effect.void;
-
-const notFound = () =>
-  problem(404, "Agent was not found. Use the userId returned by the agents list.");
-
-/** The agent record with this ID in the member's organisation. */
-const findAgent = (db: Db, member: Member, agentId: string) =>
-  Effect.map(
-    db
-      .select({ id: users.id })
-      .from(users)
-      .where(
-        and(
-          eq(users.organisationId, member.organisationId),
-          eq(users.id, agentId),
-          isNotNull(users.agentRank),
-        ),
-      ),
-    (rows) => rows[0],
-  );
-
-const listCredentials = (member: Member, agentId: string) =>
-  Effect.gen(function* () {
-    yield* adminOnly(member);
-    const db = yield* Database;
-    if (!(yield* findAgent(db, member, agentId))) return yield* Effect.fail(notFound());
-    const rows = yield* db
-      .select()
-      .from(agentCredentials)
-      .where(
-        and(
-          eq(agentCredentials.organisationId, member.organisationId),
-          eq(agentCredentials.userId, agentId),
-        ),
-      )
-      .orderBy(desc(agentCredentials.createdAt), asc(agentCredentials.id));
-    return { items: rows.map(credentialDto) };
-  });
-
-const addCredential = (member: Member, agentId: string, payload: typeof NewCredential.Type) =>
-  Effect.gen(function* () {
-    yield* adminOnly(member);
-    const certificate = yield* readCertificate(payload.certificate);
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockOrganisation(tx, member.organisationId);
-        if (!(yield* findAgent(tx, member, agentId))) return yield* Effect.fail(notFound());
-        const row = yield* insertCredential(tx, {
-          organisationId: member.organisationId,
-          userId: agentId,
-          certificate,
-          scopes: payload.scopes,
-          label: payload.label,
-          createdById: member.id,
-        });
-        yield* recordAudit(tx, member, {
-          action: "agentCredentialAdded",
-          entityType: "AgentCredential",
-          entityId: row.id,
-          summary: "Added a key credential to an agent.",
-          changes: { agentId, fingerprint: row.fingerprint, scopes: row.scopes },
-        });
-        return credentialDto(row);
-      }),
-    );
-  });
-
-const revokeCredential = (member: Member, agentId: string, credentialId: string) =>
-  Effect.gen(function* () {
-    yield* adminOnly(member);
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockOrganisation(tx, member.organisationId);
-        // A person's device credentials are not an agent's, whatever the path names.
-        if (!(yield* findAgent(tx, member, agentId))) return yield* Effect.fail(notFound());
-        const [old] = yield* tx
-          .select()
-          .from(agentCredentials)
-          .where(
-            and(
-              eq(agentCredentials.organisationId, member.organisationId),
-              eq(agentCredentials.userId, agentId),
-              eq(agentCredentials.id, credentialId),
-            ),
-          )
-          .for("update");
-        if (!old)
-          return yield* Effect.fail(
-            problem(404, "Credential was not found. Use an ID from the agent's credentials."),
-          );
-        if (old.revokedAt) return credentialDto(old);
-        const [row] = yield* tx
-          .update(agentCredentials)
-          .set({ revokedAt: new Date(), revokedById: member.id })
-          .where(eq(agentCredentials.id, old.id))
-          .returning();
-        yield* recordAudit(tx, member, {
-          action: "agentCredentialRevoked",
-          entityType: "AgentCredential",
-          entityId: row!.id,
-          summary: "Revoked an agent's key credential.",
-          changes: { agentId, fingerprint: row!.fingerprint },
-        });
-        return credentialDto(row!);
-      }),
-    );
-  });
+export const insertCredential = (db: Db, values: CertificateRegistration) =>
+  registerCertificate(credentialEditsPostgres(db), values);
 
 const params = { agentId: Uuid };
+
+const withStore = <A, E, R>(run: (store: CredentialStore) => Effect.Effect<A, E, R>) =>
+  onBackend({
+    postgres: (db) => run(credentialStorePostgres(db)),
+    sqlite: (db) => run(credentialStoreSqlite(db)),
+  });
+
+const listCredentials = (member: Member, agentId: string) =>
+  withStore((store) => listCredentialsWith(store, member, agentId));
+
+const addCredential = (member: Member, agentId: string, payload: typeof NewCredential.Type) =>
+  withStore((store) => addCredentialWith(store, member, agentId, payload));
+
+const revokeCredential = (member: Member, agentId: string, credentialId: string) =>
+  withStore((store) => revokeCredentialWith(store, member, agentId, credentialId));
 
 /**
  * The administrator's management of agents' key credentials, on the main listener only: the

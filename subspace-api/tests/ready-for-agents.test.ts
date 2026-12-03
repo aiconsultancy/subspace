@@ -3,7 +3,8 @@ import { BunHttpServer } from "@effect/platform-bun";
 import { Effect, Exit, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
-import { Database } from "../src/db";
+import type { Database } from "../src/db";
+import { SelectedDatabase } from "../src/db/selected";
 import { CurrentMember, type Member } from "../src/identity";
 import { issueGroup, issuesHandlers } from "../src/issues-http";
 import { clearReadyForAgents, isTerminalState, readyForAgentsAfter } from "../src/issues";
@@ -191,7 +192,12 @@ const api = HttpApi.make("ready-for-agents-test").add(issueGroup);
 const app = HttpApiBuilder.layer(api).pipe(
   Layer.provide(HttpApiBuilder.group(api, "issues", issuesHandlers)),
   Layer.provide(Layer.mergeAll(auth, validationErrors)),
-  HttpRouter.provideRequest(Layer.succeed(Database, database as (typeof Database)["Service"])),
+  HttpRouter.provideRequest(
+    Layer.succeed(SelectedDatabase, {
+      backend: "postgres",
+      db: database as (typeof Database)["Service"],
+    }),
+  ),
   Layer.provide(BunHttpServer.layerHttpServices),
 );
 const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true });

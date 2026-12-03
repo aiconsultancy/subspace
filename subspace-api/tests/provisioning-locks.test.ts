@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 import pg from "pg";
 import { Database, databaseLayer } from "../src/db";
+import type { SelectedDatabase } from "../src/db/selected";
 import { createFleet, createShip } from "../src/fleets";
 import { FleetProvisionSpec, provisionFleet } from "../src/provisioning";
 import { users } from "../src/schema";
@@ -68,7 +69,7 @@ describe.skipIf(!testDatabase)(
       await database?.drop();
     });
 
-    const run = <A, E>(effect: Effect.Effect<A, E, Database>) =>
+    const run = <A, E>(effect: Effect.Effect<A, E, Database | SelectedDatabase>) =>
       Effect.runPromise(effect.pipe(Effect.provide(databaseLayer(database.url))));
     const provision = (input: typeof FleetProvisionSpec.Type) =>
       run(provisionFleet(input, reserved));

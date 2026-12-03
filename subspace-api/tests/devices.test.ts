@@ -5,6 +5,7 @@ import { OpenApi } from "effect/http-api";
 import { documentedApi } from "../src/api";
 import { type RemoteFetch } from "../src/auth";
 import { Database, databaseLayer } from "../src/db";
+import { SelectedDatabase } from "../src/db/selected";
 import { provisionMember } from "../src/registration";
 import { confirmCaller } from "../src/people";
 import { pairingInvitePrefix } from "../src/pairing-invites";
@@ -831,7 +832,7 @@ describe.skipIf(!testDatabase)("devices, invites, IRC and linked accounts", () =
     const signInAcross = (tenantId: string, subject: string, land: () => Promise<unknown>) => {
       let landed = false;
       const racing = Layer.effect(
-        Database,
+        SelectedDatabase,
         Effect.gen(function* () {
           const db = yield* Database;
           const transaction: typeof db.transaction = (...args) =>
@@ -842,9 +843,12 @@ describe.skipIf(!testDatabase)("devices, invites, IRC and linked accounts", () =
               }),
               db.transaction(...args),
             );
-          return new Proxy(db, {
-            get: (target, property, receiver) =>
-              property === "transaction" ? transaction : Reflect.get(target, property, receiver),
+          return SelectedDatabase.of({
+            backend: "postgres",
+            db: new Proxy(db, {
+              get: (target, property, receiver) =>
+                property === "transaction" ? transaction : Reflect.get(target, property, receiver),
+            }),
           });
         }),
       ).pipe(Layer.provide(databaseLayer(database.url, 2)));

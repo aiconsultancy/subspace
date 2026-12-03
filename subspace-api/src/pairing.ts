@@ -1,4 +1,3 @@
-import { and, eq, sql } from "drizzle-orm";
 import { Effect, Layer, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
@@ -10,8 +9,6 @@ import {
   HttpApiSchema,
   OpenApi,
 } from "effect/http-api";
-import { insertCredential, readCertificate } from "./agent-credentials";
-import { lockOrganisation } from "./organisation-lock";
 import {
   agentTokenMaxLifetime,
   CertificatePem,
@@ -19,28 +16,25 @@ import {
   deviceTokenType,
   KeyAlgorithm,
 } from "./agent-keys";
-import { recordAudit } from "./audit";
 import { deviceTokenIssuer, externalClockTolerance } from "./auth";
 import { type Provider } from "./config";
-import { Database } from "./db";
-import { hasConstraint } from "./fleets";
-import { effectiveRole, type Member, otherSignInRoleSource } from "./identity";
+import { onBackend } from "./db/selected";
+import type { Coordinator } from "./headscale";
 import { handleDb, versionedApi } from "./middleware";
-import { sameHash } from "./one-time-tokens";
-import { issuerRefusal, pairingInvitePrefix, readPairingInvite, signsIn } from "./pairing-invites";
+import { pairingInvitePrefix } from "./pairing-invites";
 import {
   BadRequest,
   endpointErrors,
   InternalError,
-  isProblem,
   pairingUnavailable,
   problem,
   problemTypes,
   typedProblem,
   Unauthorised,
 } from "./problems";
-import { organisations, pairingInvites, users } from "./schema";
-import { networkInviteUsed, type Coordinator } from "./headscale";
+import { redemptionStorePostgres } from "./stores/pairing-redemption/postgres";
+import { deviceScopes, redeemWith } from "./stores/pairing-redemption/policy";
+import { redemptionStoreSqlite } from "./stores/pairing-redemption/sqlite";
 import { Line, Uuid } from "./validation";
 
 /**
@@ -52,11 +46,6 @@ import { Line, Uuid } from "./validation";
  */
 export const pairingPath = `${versionedApi}/pairing`;
 export const redeemPath = `${pairingPath}/redeem`;
-/**
- * A paired device signs API requests and may ask for an IRC password, which is bound to it: see
- * `irc.ts`. It never signs in to IRC with its certificate, which only an agent's key may.
- */
-const deviceScopes = ["api", "irc"] as const;
 
 /** What paired devices sign their tokens for: the audience, and whether pairing is on at all. */
 export interface PairingPolicy {
@@ -115,166 +104,19 @@ const DevicePaired = Schema.Struct({
   deviceToken: DeviceTokenProfile,
 }).annotate({ identifier: "DevicePaired" });
 
-const unusableDetail = "This pairing invite cannot be used. Ask for a new invite.";
-
-/**
- * The one refusal of an invite, whatever the reason, so that its answer tells nothing about
- * which invites exist. The reason goes to a debug log line; the invite never does.
- */
-const unusable = (reason: string) =>
-  Effect.logDebug("Pairing invite refused", { reason }).pipe(
-    Effect.andThen(
-      Effect.fail(typedProblem(401, problemTypes.pairingInviteUnusable, unusableDetail)),
-    ),
-  );
-
-/**
- * Why a stored invite no longer pairs anything, if it does not. Whether it has expired is the
- * database's answer, not this process's clock: see `redeem`.
- */
-function spent(row: typeof pairingInvites.$inferSelect, expired: boolean) {
-  if (row.revokedAt) return "revoked";
-  if (row.redeemedAt) return "used";
-  if (expired) return "expired";
-  return undefined;
-}
-
 /**
  * Registers the certificate as a device credential of the invite's member and spends the invite,
- * in one transaction under the organisation's lock and the invite's row lock, so that however
- * many requests race, an invite registers one credential. The member must be an active person of
- * an organisation this deployment serves. An invite whose secret does not match is refused on an
- * unlocked read, before any transaction or lock: a caller who knows only an invite's row ID can
- * neither learn from a lock wait that the row exists nor contend with real writes.
+ * in the shared redemption (see `stores/pairing-redemption`) on the selected database.
  */
 const redeem = (policy: PairingPolicy, payload: typeof Redemption.Type) =>
   Effect.gen(function* () {
     const { audience } = policy;
     if (!audience) return yield* Effect.fail(pairingUnavailable());
-    const read = readPairingInvite(payload.invite);
-    if (!read) return yield* unusable("shape");
-    const certificate = yield* readCertificate(payload.certificate).pipe(
-      Effect.mapError((refusal) => ({ ...refusal, type: problemTypes.invalidRequest })),
-    );
-    const db = yield* Database;
-    const [found] = yield* db
-      .select({
-        organisationId: pairingInvites.organisationId,
-        tokenHash: pairingInvites.tokenHash,
-      })
-      .from(pairingInvites)
-      .where(eq(pairingInvites.id, read.id));
-    if (!found || !sameHash(read.hash, found.tokenHash)) return yield* unusable("unknown");
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        // Read again under the locks: the invite may have been spent or revoked since. Expiry is
-        // judged by the database's clock once the organisation is locked, never by this process's,
-        // so replicas whose clocks differ agree: once one refuses an invite as expired, no
-        // redemption that takes the lock later can pair with it.
-        yield* lockOrganisation(tx, found.organisationId);
-        const [locked] = yield* tx
-          .select({
-            invite: pairingInvites,
-            expired: sql<boolean>`${pairingInvites.expiresAt} <= clock_timestamp()`,
-          })
-          .from(pairingInvites)
-          .where(
-            and(
-              eq(pairingInvites.organisationId, found.organisationId),
-              eq(pairingInvites.id, read.id),
-            ),
-          )
-          .for("update");
-        if (!locked || !sameHash(read.hash, locked.invite.tokenHash))
-          return yield* unusable("unknown");
-        const { invite } = locked;
-        const reason = spent(invite, locked.expired);
-        if (reason) return yield* unusable(reason);
-        const [row] = yield* tx
-          .select({ member: users, provider: organisations.provider })
-          .from(users)
-          .innerJoin(organisations, eq(organisations.id, users.organisationId))
-          .where(and(eq(users.organisationId, invite.organisationId), eq(users.id, invite.userId)))
-          .for("share", { of: users });
-        if (!row || row.member.agentRank || !row.member.active) return yield* unusable("member");
-        if (!policy.providers.has(row.provider)) return yield* unusable("organisation");
-        if (
-          invite.headscaleOperator &&
-          effectiveRole(row.member, otherSignInRoleSource(policy)) !== "admin"
-        ) {
-          return yield* unusable("operator role withdrawn");
-        }
-        if (
-          invite.headscaleKeyId &&
-          invite.headscaleCoordinator &&
-          !(yield* networkInviteUsed(
-            policy.headscale ?? null,
-            invite.headscaleCoordinator,
-            invite.headscaleKeyId,
-          ))
-        )
-          return yield* unusable("network not enrolled");
-        const withdrawn = yield* issuerRefusal(tx, invite, policy.entraAdminRole);
-        if (withdrawn) return yield* unusable(withdrawn);
-        if (
-          invite.createdById &&
-          invite.createdById !== invite.userId &&
-          (yield* signsIn(tx, row.member, policy.workosSignInDisabled))
-        ) {
-          return yield* unusable("member has a sign-in");
-        }
-        const member: Member = row.member;
-
-        const credential = yield* insertCredential(tx, {
-          organisationId: invite.organisationId,
-          userId: member.id,
-          certificate,
-          scopes: deviceScopes,
-          label: payload.label ?? null,
-          pairingInviteId: invite.id,
-        }).pipe(
-          // Its only problem: the certificate is already registered, or was revoked (409).
-          Effect.mapError((error) =>
-            isProblem(error) ? { ...error, type: problemTypes.credentialConflict } : error,
-          ),
-          Effect.catchIf(
-            (error) => hasConstraint(error, "agent_credentials_pairing_invite"),
-            () => unusable("used"),
-          ),
-        );
-        yield* tx
-          .update(pairingInvites)
-          .set({ redeemedAt: new Date() })
-          .where(eq(pairingInvites.id, invite.id));
-        yield* recordAudit(tx, member, {
-          action: "deviceCredentialAdded",
-          entityType: "DeviceCredential",
-          entityId: credential.id,
-          summary: "Paired a device with a pairing invite.",
-          changes: {
-            memberId: member.id,
-            fingerprint: credential.fingerprint,
-            scopes: credential.scopes,
-            pairingInviteId: invite.id,
-          },
-        });
-        yield* recordAudit(tx, member, {
-          action: "pairingInviteRedeemed",
-          entityType: "PairingInvite",
-          entityId: invite.id,
-          summary: "Redeemed a pairing invite.",
-          changes: { memberId: member.id, credentialId: credential.id },
-        });
-        return {
-          memberId: member.id,
-          organisationId: member.organisationId,
-          credentialId: credential.id,
-          fingerprint: credential.fingerprint,
-          scopes: deviceScopes,
-          deviceToken: deviceTokenProfile(audience),
-        };
-      }),
-    );
+    const paired = yield* onBackend({
+      postgres: (db) => redeemWith(redemptionStorePostgres(db), policy, payload),
+      sqlite: (db) => redeemWith(redemptionStoreSqlite(db), policy, payload),
+    });
+    return { ...paired, scopes: deviceScopes, deviceToken: deviceTokenProfile(audience) };
   });
 
 class PairingProblems extends HttpApiMiddleware.Service<PairingProblems>()(

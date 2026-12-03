@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { Database, databaseLayer } from "../src/db";
+import type { SelectedDatabase } from "../src/db/selected";
 import { bootstrapOwner } from "../src/pairing-owner";
 import { assignProject, createProject } from "../src/projects";
 import { FleetProvisionSpec, provisionFleet, provisioningConfiguration } from "../src/provisioning";
@@ -58,7 +59,10 @@ test("the command's configuration errors name the setting, never its value", () 
     AGENT_TOKEN_AUDIENCE: "https://api.example.com",
     DATABASE_URL: "postgresql://user:not-printed@db.example.com/subspace",
   };
-  expect(provisioningConfiguration(env).url).toBe(env.DATABASE_URL);
+  expect(provisioningConfiguration(env).database).toEqual({
+    backend: "postgres",
+    url: env.DATABASE_URL,
+  });
   for (const [change, setting] of [
     [{ AUTH_PROVIDERS: "workos" }, "AUTH_PROVIDERS"],
     [{ AGENT_TOKEN_AUDIENCE: "" }, "AGENT_TOKEN_AUDIENCE"],
@@ -112,7 +116,7 @@ describe.skipIf(!testDatabase)("fleet provisioning on PostgreSQL", () => {
     await database?.drop();
   });
 
-  const run = <A, E>(effect: Effect.Effect<A, E, Database>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, Database | SelectedDatabase>) =>
     Effect.runPromise(effect.pipe(Effect.provide(databaseLayer(database.url))));
   const provision = (input: typeof FleetProvisionSpec.Type) => run(provisionFleet(input, reserved));
   function enrol(token: string, name: string, key: AgentKey, ship?: string) {

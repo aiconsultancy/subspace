@@ -9,17 +9,18 @@ import { isUuid } from "./validation";
 
 type Db = (typeof Database)["Service"];
 type Row = typeof uploads.$inferSelect;
-const path = "/api/v1/issues/";
-const routes = { image: "media/", file: "attachments/" };
+export const issueMediaPath = "/api/v1/issues/";
+export const issueMediaRoutes = { image: "media/", file: "attachments/" };
 
 type IssueText = { id: string; organisationId: string; description: string | null };
+export type IssueForMediaRemoval = IssueText & { archivedAt: Date | null };
 
 function references(body: SQLWrapper) {
   // Find both API and Markdown-editor references, including in link labels
   // or quoted text. A false positive is safer than deleting linked bytes.
-  const route = sql`case when ${uploads.kind} = 'image' then ${routes.image} else ${routes.file} end`;
+  const route = sql`case when ${uploads.kind} = 'image' then ${issueMediaRoutes.image} else ${issueMediaRoutes.file} end`;
   return sql`(
-    position(${path} || (${route}) || ${uploads.id}::text in lower(${body})) > 0
+    position(${issueMediaPath} || (${route}) || ${uploads.id}::text in lower(${body})) > 0
     or position('nett-media:' || ${uploads.id}::text in lower(${body})) > 0
   )`;
 }
@@ -27,7 +28,6 @@ function references(body: SQLWrapper) {
 /** One bounded lookup for an attachment page or the file locked for deletion. */
 function linkedMedia(db: Db, issue: IssueText, ids: readonly string[]) {
   return Effect.gen(function* () {
-    if (!ids.length) return new Set<string>();
     const rows = yield* db
       .select({ id: uploads.id })
       .from(uploads)
@@ -51,24 +51,29 @@ function linkedMedia(db: Db, issue: IssueText, ids: readonly string[]) {
         )`,
         ),
       );
-    return new Set(rows.map(({ id }) => id));
+    return rows;
   });
 }
 
-export function mediaRemoval(
-  db: Db,
-  issue: IssueText & { archivedAt: Date | null },
+export function mediaRemoval(db: Db, issue: IssueForMediaRemoval, ids: readonly string[]) {
+  return mediaRemovalWith(issue, ids, (ids) => linkedMedia(db, issue, ids));
+}
+
+export function mediaRemovalWith<E>(
+  issue: IssueForMediaRemoval,
   ids: readonly string[],
+  linkedMedia: (ids: readonly string[]) => Effect.Effect<readonly { id: string }[], E>,
 ) {
   return Effect.gen(function* () {
     if (issue.archivedAt) return (_id: string): "archived" => "archived";
-    const linked = yield* linkedMedia(db, issue, ids);
+    const rows = ids.length ? yield* linkedMedia(ids) : [];
+    const linked = new Set(rows.map(({ id }) => id));
     return (id: string): "linked" | "available" => (linked.has(id) ? "linked" : "available");
   });
 }
 
 export const mediaUrl = (row: Row) =>
-  `${path}${routes[row.kind === "image" ? "image" : "file"]}${row.id}`;
+  `${issueMediaPath}${issueMediaRoutes[row.kind === "image" ? "image" : "file"]}${row.id}`;
 
 export function mediaDescriptor(row: Row) {
   return {
@@ -91,6 +96,32 @@ export function localMedia(
   issueId: string,
   body?: string | null,
   lock = false,
+) {
+  return localMediaWith(
+    (ids) => {
+      const select = db
+        .select()
+        .from(uploads)
+        .where(
+          and(
+            eq(uploads.organisationId, member.organisationId),
+            eq(uploads.issueId, issueId),
+            eq(uploads.state, "ready"),
+            inArray(uploads.id, ids),
+          ),
+        )
+        .orderBy(uploads.id);
+      return lock ? select.for("share") : select;
+    },
+    body,
+    lock,
+  );
+}
+
+export function localMediaWith<E>(
+  readReadyUploads: (ids: readonly string[]) => Effect.Effect<readonly Row[], E>,
+  body?: string | null,
+  strict = false,
 ) {
   return Effect.gen(function* () {
     if (!body) return [];
@@ -118,26 +149,14 @@ export function localMedia(
     const ids = [...new Set(found.map(({ id }) => id))];
     if (ids.length > 100)
       return yield* Effect.fail(problem(400, "Use at most 100 managed files per message."));
-    const select = db
-      .select()
-      .from(uploads)
-      .where(
-        and(
-          eq(uploads.organisationId, member.organisationId),
-          eq(uploads.issueId, issueId),
-          eq(uploads.state, "ready"),
-          inArray(uploads.id, ids),
-        ),
-      )
-      .orderBy(uploads.id);
-    const rows = lock ? yield* select.for("share") : yield* select;
+    const rows = yield* readReadyUploads(ids);
     const byId = new Map(rows.map((row) => [row.id, row]));
     const descriptors = found.flatMap((match) => {
       const row = byId.get(match.id);
       if (!row || (match.kind && row.kind !== match.kind)) return [];
       return [mediaDescriptor(row)];
     });
-    if (lock && descriptors.length !== found.length) {
+    if (strict && descriptors.length !== found.length) {
       return yield* Effect.fail(
         problem(400, "A referenced file does not belong to this issue or is unavailable."),
       );

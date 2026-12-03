@@ -1,16 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { AgentDirectory, adminRoutes } from "../src/agent-listener";
-import { agentApi, agentHandlerLayers, server, type Resources } from "../src/api";
+import { agentApi, agentHandlerLayers, server } from "../src/api";
 import { BearerAuth, validationErrors } from "../src/middleware";
 import { config } from "../src/config";
 import { Database } from "../src/db";
-import { GithubIntegration } from "../src/github";
-import { GithubPollState, githubPollState } from "../src/github-poll";
 import { type Member } from "../src/identity";
 import { organisations } from "../src/schema";
-import { Storage } from "../src/storage";
-import { UpdateHub } from "../src/updates";
+import { stubResources } from "./stub-resources";
 
 // Builds the process's real two-listener composition, `server()`, on ephemeral loopback ports
 // with a stub database, and checks that each port serves only its own routes.
@@ -66,18 +63,7 @@ const stub = new Proxy(
     },
   },
 ) as unknown as (typeof Database)["Service"];
-const dbLayer = Layer.succeed(Database, stub);
-const shared = {
-  dbLayer,
-  github: null,
-  resources: Layer.mergeAll(
-    dbLayer,
-    Layer.succeed(UpdateHub, {} as (typeof UpdateHub)["Service"]),
-    Layer.succeed(Storage, {} as (typeof Storage)["Service"]),
-    Layer.succeed(GithubIntegration, {} as (typeof GithubIntegration)["Service"]),
-    Layer.succeed(GithubPollState, githubPollState({ app: null, organisationId: null } as never)),
-  ),
-} as unknown as Resources;
+const shared = stubResources(stub);
 const directory = Layer.succeed(
   AgentDirectory,
   AgentDirectory.of({
@@ -107,7 +93,6 @@ beforeAll(async () => {
   await Effect.runPromise(
     Layer.buildWithScope(
       server(options, crypto.getRandomValues(new Uint8Array(32)), {
-        store: {} as (typeof Storage)["Service"],
         shared,
         directory,
       }),

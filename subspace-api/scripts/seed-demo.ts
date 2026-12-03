@@ -536,4 +536,12 @@ async function main() {
   }
 }
 
+// The root demo writes history directly to PostgreSQL; the standalone demo only calls the API.
+if (
+  (process.env.DATABASE_BACKEND ?? "postgres") !== "postgres" ||
+  process.env.SQLITE_DATABASE_PATH !== undefined
+)
+  throw new Error(
+    "seed:demo runs on PostgreSQL only: leave DATABASE_BACKEND unset or set it to postgres.",
+  );
 await main();

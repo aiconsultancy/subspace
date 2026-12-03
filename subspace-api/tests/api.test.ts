@@ -90,7 +90,7 @@ type Comment = Item & {
   parentCommentId: string | null;
 };
 
-describe.skipIf(!baseUrl)("desktop API against Compose PostgreSQL", () => {
+describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
   beforeAll(async () => {
     const organisation = `verify-${runId}`;
     admin = await signIn("admin@example.com", organisation);
@@ -250,6 +250,8 @@ describe.skipIf(!baseUrl)("desktop API against Compose PostgreSQL", () => {
       });
     const documents: string[] = [];
     for (let i = 0; i < 12; i++) {
+      // This fixture tests distinct revision times. The store tests cover UUID ties separately.
+      await Bun.sleep(2);
       const document = await add(sourcePath, source.version + i, `Runbook ${20 - i}`);
       documents.unshift(document.id);
     }

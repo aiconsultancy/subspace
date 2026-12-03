@@ -1,30 +1,64 @@
-import { and, asc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
-import { Database } from "./db";
+import { onBackend } from "./db/selected";
 import { chatTypes, fileTypes, imageTypes, validContent } from "./file-validation";
-import { isAdministrator, type Member } from "./identity";
-import { initiativeMode } from "./initiative-policy";
-import { lockIssues, readIssue } from "./issues";
-import { mediaDescriptor, mediaRemoval, mediaUrl } from "./issue-media";
+import { type Member } from "./identity";
+import { mediaDescriptor, mediaUrl } from "./issue-media";
 import { type ChatUploadInput } from "./media-contract";
 import { byKey, page } from "./paging";
 import { problem } from "./problems";
-import { person, readProjectForWrite } from "./projects";
-import { uploads, users } from "./schema";
-import { Storage, storageOperation } from "./storage";
+import { person } from "./projects";
+import type { uploads } from "./schema";
+import { Storage, storageOperation, uploadObjectKey as objectKey } from "./storage";
+import type { ChatUploadStore } from "./stores/chat-uploads/contract";
+import { chatUploadStorePostgres } from "./stores/chat-uploads/postgres";
+import { chatUploadStoreSqlite } from "./stores/chat-uploads/sqlite";
+import type {
+  IssueMediaScope,
+  MediaFilter,
+  MediaReadStore,
+  MediaRow,
+} from "./stores/media-reads/contract";
+import { mediaReadStorePostgres } from "./stores/media-reads/postgres";
+import { mediaReadStoreSqlite } from "./stores/media-reads/sqlite";
+import type { MediaWriteStore } from "./stores/media-writes/contract";
+import { mediaWriteStorePostgres } from "./stores/media-writes/postgres";
+import { mediaWriteStoreSqlite } from "./stores/media-writes/sqlite";
+import { purgeUploadsPostgres } from "./stores/upload-cleanup/postgres";
+import { purgeUploadsSqlite } from "./stores/upload-cleanup/sqlite";
 import { dateTime, isUuid } from "./validation";
 
 type Row = typeof uploads.$inferSelect;
-type Db = (typeof Database)["Service"];
 type Kind = "image" | "file";
+type Stores = {
+  readonly chats: ChatUploadStore;
+  readonly reads: MediaReadStore;
+  readonly writes: MediaWriteStore;
+};
+
+/** Runs one operation on the selected engine's stores. The API must provide SelectedDatabase. */
+const withStores = <A, E, R>(use: (stores: Stores) => Effect.Effect<A, E, R>) =>
+  onBackend({
+    postgres: (db) =>
+      use({
+        chats: chatUploadStorePostgres(db),
+        reads: mediaReadStorePostgres(db),
+        writes: mediaWriteStorePostgres(db),
+      }),
+    sqlite: (db) =>
+      use({
+        chats: chatUploadStoreSqlite(db),
+        reads: mediaReadStoreSqlite(db),
+        writes: mediaWriteStoreSqlite(db),
+      }),
+  });
+
 const maxChatBytes = 25_000_000;
 const maxIssueBytes = 10_000_000;
 const issueFileTypes: readonly string[] = [...fileTypes, ...imageTypes];
 const chatExpiration = 30 * 86_400_000;
 const chatUploadChunkBytes = 32_768;
 
-const scope = (member: Member) => eq(uploads.organisationId, member.organisationId);
 export const digest = (data: Uint8Array) =>
   new Bun.CryptoHasher("sha256").update(data).digest("hex");
 
@@ -37,7 +71,6 @@ function uuidFromReference(value: string) {
   const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   return isUuid(id) && reference(id) === value ? id : null;
 }
-const objectKey = (row: Row) => `${row.organisationId}-${row.id}`;
 const url = (row: Row) =>
   row.kind === "chat" ? `/api/v1/chat/uploads/${reference(row.clientId!)}/content` : mediaUrl(row);
 
@@ -64,27 +97,31 @@ const imageDto = (row: Row, member: Member) => ({
   createdAt: dateTime(row.createdAt),
   relayedCrew: null,
 });
-function requireChatSource(db: Db, member: Member, row: Row) {
+
+/** The issue the member can read, or the 404 the read path reports for an unreadable one. */
+const requireReadableIssue = (media: MediaReadStore, member: Member, reference: string) =>
+  Effect.flatMap(media.readableIssue(member, reference), (issue) =>
+    issue ? Effect.succeed(issue) : Effect.fail(problem(404, "Issue not found.")),
+  );
+
+/**
+ * A chat upload not verified from its chat source is hidden from anyone whose initiative scope limits
+ * them. A shared attachment also needs its source issue to remain readable.
+ */
+function requireChatSource(media: MediaReadStore, member: Member, row: Row) {
   return Effect.gen(function* () {
-    if (
-      !row.chatSourceVerified &&
-      !isAdministrator(member) &&
-      (yield* initiativeMode(db, member)) === "scoped"
-    )
+    if (!row.chatSourceVerified && (yield* media.scopedAccess(member)))
       return yield* Effect.fail(problem(404, "Upload not found."));
-    if (row.sourceIssueId) yield* readIssue(db, member, row.sourceIssueId);
+    if (row.sourceIssueId) yield* requireReadableIssue(media, member, row.sourceIssueId);
   });
 }
 
-function readChat(db: Db, member: Member, key: string) {
+function readChat(media: MediaReadStore, chats: ChatUploadStore, member: Member, key: string) {
   return Effect.gen(function* () {
     const id = uuidFromReference(key);
     if (!id) return yield* Effect.fail(problem(404, "Upload not found."));
-    const [row] = yield* db
-      .select()
-      .from(uploads)
-      .where(and(scope(member), eq(uploads.clientId, id), eq(uploads.kind, "chat")));
-    if (row) yield* requireChatSource(db, member, row);
+    const row = yield* chats.findByClientId(member.organisationId, id, "chat");
+    if (row) yield* requireChatSource(media, member, row);
     if (row?.expiresAt && row.expiresAt.valueOf() <= Date.now() && row.state !== "pending") {
       return yield* Effect.fail(problem(410, "This upload has expired."));
     }
@@ -93,56 +130,69 @@ function readChat(db: Db, member: Member, key: string) {
   });
 }
 
-function commitBlob(
-  db: Db,
+/**
+ * If the row was deleted while its bytes were in flight, the cleanup may have claimed it and removed
+ * the blob before this write landed. Only a verified deleted row loses its blob; a ready or pending
+ * row keeps its bytes, and a failure here is logged without changing the request's outcome.
+ */
+function releaseDeletedBlob(
+  stateOf: ChatUploadStore["stateOf"],
+  store: (typeof Storage)["Service"],
+  row: Row,
+) {
+  return stateOf(row).pipe(
+    Effect.flatMap((state) =>
+      state === "deleted" ? storageOperation(() => store.delete(objectKey(row))) : Effect.void,
+    ),
+    Effect.catch(() => Effect.logWarning("A blob of a deleted upload could not be removed.")),
+  );
+}
+
+/**
+ * Writes the bytes, then finalises the row in its own transaction. Storage never runs inside that
+ * transaction. A failure that leaves the row unpublished releases the blob only if the row is
+ * verified deleted; pending and ready rows keep their bytes.
+ */
+function commitBlob<E>(
+  finalise: (row: Row) => Effect.Effect<Row | undefined, E>,
+  stateOf: ChatUploadStore["stateOf"],
   store: (typeof Storage)["Service"],
   row: Row,
   bytes: Uint8Array,
-  member: Member,
 ) {
-  const finalise = (tx: Db) =>
-    Effect.gen(function* () {
-      if (row.issueId) {
-        yield* lockIssues(tx, member);
-        const issue = yield* readIssue(tx, member, row.issueId);
-        const { project } = yield* readProjectForWrite(tx, member, issue.projectId);
-        if (issue.archivedAt || project.archivedAt)
-          return yield* Effect.fail(
-            problem(409, "Unarchive the issue and project before uploading files."),
-          );
-      }
-      const [ready] = yield* tx
-        .update(uploads)
-        .set({ state: "ready" })
-        .where(
-          and(
-            eq(uploads.id, row.id),
-            eq(uploads.organisationId, row.organisationId),
-            eq(uploads.state, "pending"),
-          ),
-        )
-        .returning();
-      if (!ready)
-        return yield* Effect.fail(
-          problem(409, "The pending upload changed before it could be saved."),
-        );
-      return ready;
-    });
+  const release = releaseDeletedBlob(stateOf, store, row);
   return Effect.gen(function* () {
-    yield* storageOperation(() => store.put(objectKey(row), bytes));
-    return yield* row.issueId ? db.transaction(finalise) : finalise(db);
+    yield* storageOperation(() => store.put(objectKey(row), bytes)).pipe(
+      Effect.catch((error) => release.pipe(Effect.andThen(Effect.fail(error)))),
+    );
+    const ready = yield* finalise(row).pipe(
+      Effect.catch((error) => release.pipe(Effect.andThen(Effect.fail(error)))),
+    );
+    if (ready) return ready;
+    yield* release;
+    return yield* Effect.fail(problem(409, "The pending upload changed before it could be saved."));
   });
 }
 
-export const createChatUpload = (member: Member, input: typeof ChatUploadInput.Type) =>
+export const createChatUploadWith = (
+  media: MediaReadStore,
+  chats: ChatUploadStore,
+  member: Member,
+  input: typeof ChatUploadInput.Type,
+) =>
   Effect.gen(function* () {
     const bytes = Buffer.from(input.base64, "base64");
     if (bytes.toString("base64") !== input.base64)
       return yield* Effect.fail(problem(400, "Supply canonical base64 file bytes."));
-    return yield* storeChatUpload(member, input, bytes);
+    return yield* storeChatUpload(media, chats, member, input, bytes);
   });
 
+export const createChatUpload = (member: Member, input: typeof ChatUploadInput.Type) =>
+  withStores(({ chats, reads }) => createChatUploadWith(reads, chats, member, input));
+
 function storeChatUpload(
+  media: MediaReadStore,
+  chats: ChatUploadStore,
   member: Member,
   input: Omit<typeof ChatUploadInput.Type, "base64">,
   bytes: Buffer,
@@ -160,31 +210,22 @@ function storeChatUpload(
         ),
       );
     }
-    const db = yield* Database;
     const store = yield* Storage;
     const sha256 = digest(bytes);
-    const [newRow] = yield* db
-      .insert(uploads)
-      .values({
-        organisationId: member.organisationId,
-        uploadedById: member.id,
-        kind: "chat",
-        clientId: input.uploadId,
-        sourceIssueId,
-        chatSourceVerified: true,
-        fileName: input.fileName,
-        contentType: input.contentType,
-        sizeBytes: bytes.length,
-        sha256,
-        expiresAt: new Date(Date.now() + chatExpiration),
-      })
-      .onConflictDoNothing({ target: [uploads.organisationId, uploads.clientId] })
-      .returning();
+    const newRow = yield* chats.reserve({
+      organisationId: member.organisationId,
+      uploadedById: member.id,
+      clientId: input.uploadId,
+      sourceIssueId,
+      chatSourceVerified: true,
+      fileName: input.fileName,
+      contentType: input.contentType,
+      sizeBytes: bytes.length,
+      sha256,
+      expiresAt: new Date(Date.now() + chatExpiration),
+    });
     if (!newRow) {
-      const [current] = yield* db
-        .select()
-        .from(uploads)
-        .where(and(scope(member), eq(uploads.clientId, input.uploadId)));
+      const current = yield* chats.findByClientId(member.organisationId, input.uploadId);
       if (
         current?.uploadedById !== member.id ||
         current.sourceIssueId !== sourceIssueId ||
@@ -194,7 +235,7 @@ function storeChatUpload(
       ) {
         return yield* Effect.fail(problem(409, "An upload with that ID already exists."));
       }
-      yield* requireChatSource(db, member, current);
+      yield* requireChatSource(media, member, current);
       if (current.expiresAt && current.expiresAt.valueOf() <= Date.now()) {
         return yield* Effect.fail(problem(410, "This upload has expired."));
       }
@@ -207,14 +248,19 @@ function storeChatUpload(
         );
       return chatDto(current);
     }
-    return chatDto(yield* commitBlob(db, store, newRow, bytes, member));
+    return chatDto(yield* commitBlob(chats.markReady, chats.stateOf, store, newRow, bytes));
   });
 }
 
+export const chatUploadWith = (
+  media: MediaReadStore,
+  chats: ChatUploadStore,
+  member: Member,
+  ref: string,
+) => Effect.map(readChat(media, chats, member, isUuid(ref) ? reference(ref) : ref), chatDto);
+
 export const chatUpload = (member: Member, ref: string) =>
-  Effect.flatMap(Database, (db) =>
-    Effect.map(readChat(db, member, isUuid(ref) ? reference(ref) : ref), chatDto),
-  );
+  withStores(({ chats, reads }) => chatUploadWith(reads, chats, member, ref));
 
 function verifiedBytes(row: Row) {
   return Effect.gen(function* () {
@@ -254,11 +300,17 @@ function readRange(row: Row, offset: number, length: number) {
 }
 
 export const chatBytes = (member: Member, ref: string) =>
-  Effect.flatMap(Database, (db) => Effect.flatMap(readChat(db, member, ref), readBytes));
+  withStores(({ chats, reads }) => Effect.flatMap(readChat(reads, chats, member, ref), readBytes));
 
-export const readChatUpload = (member: Member, ref: string, offset: number) =>
+export const readChatUploadWith = (
+  media: MediaReadStore,
+  chats: ChatUploadStore,
+  member: Member,
+  ref: string,
+  offset: number,
+) =>
   Effect.gen(function* () {
-    const row = yield* readChat(yield* Database, member, ref);
+    const row = yield* readChat(media, chats, member, ref);
     if (offset > row.sizeBytes)
       return yield* Effect.fail(problem(400, "The byte offset exceeds the file size."));
     const length = Math.min(chatUploadChunkBytes, row.sizeBytes - offset);
@@ -276,11 +328,18 @@ export const readChatUpload = (member: Member, ref: string, offset: number) =>
     };
   });
 
-export const resolveUploads = (member: Member, refs: readonly string[]) =>
+export const readChatUpload = (member: Member, ref: string, offset: number) =>
+  withStores(({ chats, reads }) => readChatUploadWith(reads, chats, member, ref, offset));
+
+export const resolveUploadsWith = (
+  media: MediaReadStore,
+  chats: ChatUploadStore,
+  member: Member,
+  refs: readonly string[],
+) =>
   Effect.gen(function* () {
-    const db = yield* Database;
     const items = yield* Effect.forEach(refs, (reference) =>
-      readChat(db, member, reference).pipe(
+      readChat(media, chats, member, reference).pipe(
         Effect.map((row) => ({
           reference,
           kind: "chatUpload" as const,
@@ -302,53 +361,50 @@ export const resolveUploads = (member: Member, refs: readonly string[]) =>
     return { items };
   });
 
-export const deleteChat = (member: Member, ref: string) =>
+export const resolveUploads = (member: Member, refs: readonly string[]) =>
+  withStores(({ chats, reads }) => resolveUploadsWith(reads, chats, member, refs));
+
+export const deleteChatWith = (
+  media: MediaReadStore,
+  chats: ChatUploadStore,
+  member: Member,
+  ref: string,
+) =>
   Effect.gen(function* () {
-    const db = yield* Database;
-    const row = yield* readChat(db, member, isUuid(ref) ? reference(ref) : ref);
+    const row = yield* readChat(media, chats, member, isUuid(ref) ? reference(ref) : ref);
     if (row.uploadedById !== member.id) {
       return yield* Effect.fail(problem(403, "Only the uploader may delete this upload."));
     }
-    yield* db
-      .update(uploads)
-      .set({ state: "deleted" })
-      .where(and(scope(member), eq(uploads.id, row.id)));
+    yield* chats.markDeleted(row);
     return true;
   });
 
-export const issueMedia = (
+export const deleteChat = (member: Member, ref: string) =>
+  withStores(({ chats, reads }) => deleteChatWith(reads, chats, member, ref));
+
+type MediaQuery = { limit?: number; cursor?: string };
+const images: MediaFilter = { kind: "image", state: "ready" };
+const files: MediaFilter = { kind: "file", state: "ready" };
+const attachments: MediaFilter = { kind: "all", state: "ready" };
+const removedFiles: MediaFilter = { kind: "file", state: "removed" };
+
+function issueMediaPage(
+  mediaScope: IssueMediaScope,
   member: Member,
-  ref: string,
-  kind: Kind | "all",
-  query: { limit?: number; cursor?: string },
-  state: "ready" | "removed" = "ready",
-) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    const issue = yield* readIssue(db, member, ref);
-    const rows = yield* db
-      .select({ upload: uploads, uploader: users })
-      .from(uploads)
-      .innerJoin(
-        users,
-        and(eq(users.organisationId, member.organisationId), eq(users.id, uploads.uploadedById)),
-      )
-      .where(
-        and(
-          scope(member),
-          eq(uploads.issueId, issue.id),
-          kind === "all" ? undefined : eq(uploads.kind, kind),
-          eq(uploads.state, state),
-        ),
-      );
-    const key = ({ upload }: (typeof rows)[number]) => `${dateTime(upload.createdAt)}:${upload.id}`;
+  filter: MediaFilter,
+  query: MediaQuery,
+) {
+  return Effect.gen(function* () {
+    const { issue } = mediaScope;
+    if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
+    const key = ({ upload }: MediaRow) => `${dateTime(upload.createdAt)}:${upload.id}`;
     const result = yield* page(
-      rows.sort(byKey(key)),
+      [...mediaScope.rows].sort(byKey(key)),
       {
         org: member.organisationId,
         media: issue.id,
-        kind,
-        ...(state === "removed" ? { state } : {}),
+        kind: filter.kind,
+        ...(filter.state === "removed" ? { state: filter.state } : {}),
       },
       key,
       query.limit,
@@ -356,67 +412,95 @@ export const issueMedia = (
     );
     return { ...result, issue };
   });
+}
 
-export const listImages = (
+export const listImagesWith = (
+  media: MediaReadStore,
   member: Member,
   ref: string,
-  query: { limit?: number; cursor?: string },
+  query: MediaQuery,
 ) =>
-  Effect.map(issueMedia(member, ref, "image", query), ({ items, nextCursor }) => ({
-    items: items.map(({ upload, uploader }) => imageDto(upload, uploader)),
-    nextCursor,
-  }));
-
-export const listFiles = (
-  member: Member,
-  ref: string,
-  query: { limit?: number; cursor?: string },
-) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    const { items, nextCursor, issue } = yield* issueMedia(member, ref, "file", query);
-    const removal = yield* mediaRemoval(
-      db,
-      issue,
-      items.map(({ upload }) => upload.id),
-    );
-    return {
-      items: items.map(({ upload }) => ({
-        ...mediaDescriptor(upload),
-        removal: removal(upload.id),
-      })),
+  media.issueMedia(member, ref, images, (mediaScope) =>
+    Effect.map(issueMediaPage(mediaScope, member, images, query), ({ items, nextCursor }) => ({
+      items: items.map(({ upload, uploader }) => imageDto(upload, uploader)),
       nextCursor,
-    };
-  });
+    })),
+  );
 
-export const listAttachments = (
+export const listImages = (member: Member, ref: string, query: MediaQuery) =>
+  withStores(({ reads }) => listImagesWith(reads, member, ref, query));
+
+export const listFilesWith = (
+  media: MediaReadStore,
+  member: Member,
+  ref: string,
+  query: MediaQuery,
+) =>
+  media.issueMedia(member, ref, files, (mediaScope) =>
+    Effect.gen(function* () {
+      const { items, nextCursor, issue } = yield* issueMediaPage(mediaScope, member, files, query);
+      const removal = yield* mediaScope.removal(
+        issue,
+        items.map(({ upload }) => upload.id),
+      );
+      return {
+        items: items.map(({ upload }) => ({
+          ...mediaDescriptor(upload),
+          removal: removal(upload.id),
+        })),
+        nextCursor,
+      };
+    }),
+  );
+
+export const listFiles = (member: Member, ref: string, query: MediaQuery) =>
+  withStores(({ reads }) => listFilesWith(reads, member, ref, query));
+
+export const listAttachmentsWith = (
+  media: MediaReadStore,
   member: Member,
   issue: string,
-  query: { limit?: number; cursor?: string },
+  query: MediaQuery,
 ) =>
-  Effect.map(issueMedia(member, issue, "all", query), ({ items, nextCursor }) => ({
-    items: items.map(({ upload }) => mediaDescriptor(upload)),
-    nextCursor,
-  }));
+  media.issueMedia(member, issue, attachments, (mediaScope) =>
+    Effect.map(issueMediaPage(mediaScope, member, attachments, query), ({ items, nextCursor }) => ({
+      items: items.map(({ upload }) => mediaDescriptor(upload)),
+      nextCursor,
+    })),
+  );
 
-export const listRemovedFiles = (
+export const listAttachments = (member: Member, issue: string, query: MediaQuery) =>
+  withStores(({ reads }) => listAttachmentsWith(reads, member, issue, query));
+
+export const listRemovedFilesWith = (
+  media: MediaReadStore,
   member: Member,
   issue: string,
-  query: { limit?: number; cursor?: string },
+  query: MediaQuery,
 ) =>
-  Effect.map(issueMedia(member, issue, "file", query, "removed"), ({ items, nextCursor }) => ({
-    items: items.map(({ upload }) => mediaDescriptor(upload)),
-    nextCursor,
-  }));
+  media.issueMedia(member, issue, removedFiles, (mediaScope) =>
+    Effect.map(
+      issueMediaPage(mediaScope, member, removedFiles, query),
+      ({ items, nextCursor }) => ({
+        items: items.map(({ upload }) => mediaDescriptor(upload)),
+        nextCursor,
+      }),
+    ),
+  );
 
-export const addIssueMedia = (
+export const listRemovedFiles = (member: Member, issue: string, query: MediaQuery) =>
+  withStores(({ reads }) => listRemovedFilesWith(reads, member, issue, query));
+
+type UploadedFile = { path: string; name: string; contentType: string };
+
+const addIssueMedia = (
+  writes: MediaWriteStore,
   member: Member,
   ref: string,
   kind: Kind,
-  file: { path: string; name: string; contentType: string },
+  file: UploadedFile,
 ) =>
   Effect.gen(function* () {
-    const db = yield* Database;
     const store = yield* Storage;
     const local = Bun.file(file.path);
     const image = kind === "image";
@@ -431,61 +515,54 @@ export const addIssueMedia = (
     if (!validContent(file.name, file.contentType, bytes)) {
       return yield* Effect.fail(problem(400, "The file does not match its name and media type."));
     }
-    const [row] = yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockIssues(tx, member);
-        const issue = yield* readIssue(tx, member, ref);
-        const { project } = yield* readProjectForWrite(tx, member, issue.projectId);
-        if (issue.archivedAt || project.archivedAt)
-          return yield* Effect.fail(
-            problem(409, "Unarchive the issue and project before uploading files."),
-          );
-        return yield* tx
-          .insert(uploads)
-          .values({
-            organisationId: member.organisationId,
-            kind,
-            uploadedById: member.id,
-            issueId: issue.id,
-            fileName: file.name,
-            contentType: file.contentType,
-            sizeBytes: bytes.length,
-            sha256: digest(bytes),
-          })
-          .returning();
-      }),
+    const pending = yield* writes.reserve(member, ref, kind, {
+      name: file.name,
+      contentType: file.contentType,
+      sizeBytes: bytes.length,
+      sha256: digest(bytes),
+    });
+    return yield* commitBlob(
+      (row) => writes.publish(member, row),
+      writes.stateOf,
+      store,
+      pending,
+      bytes,
     );
-    if (!row) return yield* Effect.fail(problem(500, "The file could not be registered."));
-    return yield* commitBlob(db, store, row, bytes, member);
   });
 
-export const addImage = (member: Member, ref: string, file: Parameters<typeof addIssueMedia>[3]) =>
-  Effect.map(addIssueMedia(member, ref, "image", file), (row) => imageDto(row, member));
+export const addImageWith = (
+  writes: MediaWriteStore,
+  member: Member,
+  ref: string,
+  file: UploadedFile,
+) => Effect.map(addIssueMedia(writes, member, ref, "image", file), (row) => imageDto(row, member));
 
-export const addFile = (member: Member, ref: string, file: Parameters<typeof addIssueMedia>[3]) =>
-  Effect.map(addIssueMedia(member, ref, "file", file), mediaDescriptor);
+export const addImage = (member: Member, ref: string, file: UploadedFile) =>
+  withStores(({ writes }) => addImageWith(writes, member, ref, file));
 
-const readIssueMedia = (member: Member, id: string, kind?: Kind) =>
+export const addFileWith = (
+  writes: MediaWriteStore,
+  member: Member,
+  ref: string,
+  file: UploadedFile,
+) => Effect.map(addIssueMedia(writes, member, ref, "file", file), mediaDescriptor);
+
+export const addFile = (member: Member, ref: string, file: UploadedFile) =>
+  withStores(({ writes }) => addFileWith(writes, member, ref, file));
+
+const readIssueMedia = (media: MediaReadStore, member: Member, id: string, kind?: Kind) =>
   Effect.gen(function* () {
-    const db = yield* Database;
-    const [row] = yield* db
-      .select()
-      .from(uploads)
-      .where(
-        and(
-          scope(member),
-          eq(uploads.id, id),
-          kind ? eq(uploads.kind, kind) : or(eq(uploads.kind, "image"), eq(uploads.kind, "file")),
-          eq(uploads.state, "ready"),
-        ),
-      );
+    const row = yield* media.readyMedia(member.organisationId, id, kind);
     if (!row?.issueId) return yield* Effect.fail(problem(404, "Issue file not found."));
-    yield* readIssue(db, member, row.issueId);
+    yield* requireReadableIssue(media, member, row.issueId);
     return row;
   });
 
+export const issueBytesWith = (media: MediaReadStore, member: Member, id: string, kind: Kind) =>
+  Effect.flatMap(readIssueMedia(media, member, id, kind), readBytes);
+
 export const issueBytes = (member: Member, id: string, kind: Kind) =>
-  Effect.flatMap(readIssueMedia(member, id, kind), readBytes);
+  withStores(({ reads }) => issueBytesWith(reads, member, id, kind));
 
 /** An MCP image result is carried as an image block, separate from JSON tool results. */
 export class MediaImage {
@@ -495,14 +572,20 @@ export class MediaImage {
   ) {}
 }
 
-export const viewImage = (member: Member, kind: "attachment" | "chatUpload", ref: string) =>
+export const viewImageWith = (
+  media: MediaReadStore,
+  chats: ChatUploadStore,
+  member: Member,
+  kind: "attachment" | "chatUpload",
+  ref: string,
+) =>
   Effect.gen(function* () {
     if (kind === "attachment" && !isUuid(ref))
       return yield* Effect.fail(problem(400, "Use an attachment media UUID."));
     const row =
       kind === "attachment"
-        ? yield* readIssueMedia(member, ref)
-        : yield* readChat(yield* Database, member, isUuid(ref) ? reference(ref) : ref);
+        ? yield* readIssueMedia(media, member, ref)
+        : yield* readChat(media, chats, member, isUuid(ref) ? reference(ref) : ref);
     if (!imageTypes.some((type) => type === row.contentType))
       return yield* Effect.fail(problem(400, "Choose a PNG, JPEG, GIF or WebP image."));
     if (row.sizeBytes > 3_750_000)
@@ -511,6 +594,9 @@ export const viewImage = (member: Member, kind: "attachment" | "chatUpload", ref
       );
     return yield* modelImage(row.contentType, yield* verifiedBytes(row));
   });
+
+export const viewImage = (member: Member, kind: "attachment" | "chatUpload", ref: string) =>
+  withStores(({ reads, chats }) => viewImageWith(reads, chats, member, kind, ref));
 
 export function modelImage(contentType: string, bytes: Uint8Array) {
   return Effect.gen(function* () {
@@ -530,13 +616,21 @@ export function modelImage(contentType: string, bytes: Uint8Array) {
   });
 }
 
-export const shareAttachment = (member: Member, mediaId: string, uploadId: string) =>
+export const shareAttachmentWith = (
+  media: MediaReadStore,
+  chats: ChatUploadStore,
+  member: Member,
+  mediaId: string,
+  uploadId: string,
+) =>
   Effect.gen(function* () {
-    const row = yield* readIssueMedia(member, mediaId);
+    const row = yield* readIssueMedia(media, member, mediaId);
     const contentType = chatTypes.find((type) => type === row.contentType);
     if (!contentType)
       return yield* Effect.fail(problem(400, "This file type cannot be shared in chat."));
     return yield* storeChatUpload(
+      media,
+      chats,
       member,
       { uploadId, fileName: row.fileName, contentType },
       Buffer.from(yield* verifiedBytes(row)),
@@ -544,7 +638,12 @@ export const shareAttachment = (member: Member, mediaId: string, uploadId: strin
     );
   });
 
-export const mediaTextRange = (
+export const shareAttachment = (member: Member, mediaId: string, uploadId: string) =>
+  withStores(({ reads, chats }) => shareAttachmentWith(reads, chats, member, mediaId, uploadId));
+
+export const mediaTextRangeWith = (
+  media: MediaReadStore,
+  chats: ChatUploadStore,
   member: Member,
   ref: string,
   kind: "attachment" | "chatUpload",
@@ -554,8 +653,8 @@ export const mediaTextRange = (
   Effect.gen(function* () {
     const row =
       kind === "attachment"
-        ? yield* readIssueMedia(member, ref, "file")
-        : yield* readChat(yield* Database, member, isUuid(ref) ? reference(ref) : ref);
+        ? yield* readIssueMedia(media, member, ref, "file")
+        : yield* readChat(media, chats, member, isUuid(ref) ? reference(ref) : ref);
     if (row.contentType !== "text/markdown" && row.contentType !== "text/plain")
       return yield* Effect.fail(problem(400, "Choose a UTF-8 plain-text or Markdown file."));
     const size = row.sizeBytes;
@@ -565,94 +664,24 @@ export const mediaTextRange = (
     return { bytes: yield* readRange(row, offset, length), size };
   });
 
+export const mediaTextRange = (
+  member: Member,
+  ref: string,
+  kind: "attachment" | "chatUpload",
+  offset: number,
+  limit: number,
+) =>
+  withStores(({ reads, chats }) =>
+    mediaTextRangeWith(reads, chats, member, ref, kind, offset, limit),
+  );
+
 export const deleteMedia = (member: Member, id: string, kind: Kind, recoverable = false) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockIssues(tx, member);
-        const filter = and(scope(member), eq(uploads.id, id), eq(uploads.kind, kind));
-        const [row] = yield* tx.select().from(uploads).where(filter).for("update");
-        if (!row || row.state === "pending")
-          return yield* Effect.fail(problem(404, "Issue file not found."));
-        const issue = yield* readIssue(tx, member, row.issueId!);
-        yield* readProjectForWrite(tx, member, issue.projectId);
-        if (row.state === "deleted" || (recoverable && row.state === "removed")) return false;
-        const removal = (yield* mediaRemoval(tx, issue, [row.id]))(row.id);
-        if (removal === "archived")
-          return yield* Effect.fail(problem(409, "Unarchive the issue before deleting its files."));
-        if (removal === "linked")
-          return yield* Effect.fail(
-            problem(409, "The file is referenced by an issue, comment or document."),
-          );
-        yield* tx
-          .update(uploads)
-          .set({ state: recoverable ? "removed" : "deleted" })
-          .where(filter);
-        return true;
-      }),
-    );
-  });
+  withStores(({ writes }) => writes.remove(member, id, kind, recoverable));
 
 export const restoreFile = (member: Member, reference: string, id: string) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockIssues(tx, member);
-        const issue = yield* readIssue(tx, member, reference);
-        yield* readProjectForWrite(tx, member, issue.projectId);
-        const filter = and(
-          scope(member),
-          eq(uploads.issueId, issue.id),
-          eq(uploads.id, id),
-          eq(uploads.kind, "file"),
-        );
-        const [row] = yield* tx.select().from(uploads).where(filter).for("update");
-        if (!row || (row.state !== "removed" && row.state !== "ready"))
-          return yield* Effect.fail(problem(404, "Issue attachment not found."));
-        if (row.state === "ready") return false;
-        if (issue.archivedAt)
-          return yield* Effect.fail(
-            problem(409, "Unarchive the issue before restoring attachments."),
-          );
-        yield* tx.update(uploads).set({ state: "ready" }).where(filter);
-        return true;
-      }),
-    );
-  });
+  withStores(({ writes }) => writes.restore(member, reference, id));
 
-export const purgeUploads = Effect.gen(function* () {
-  const db = yield* Database;
-  const store = yield* Storage;
-  const pendingCutoff = new Date(Date.now() - 3_600_000);
-  const expired = yield* db
-    .select()
-    .from(uploads)
-    .where(
-      and(
-        isNull(uploads.purgedAt),
-        or(
-          eq(uploads.state, "deleted"),
-          lt(uploads.expiresAt, new Date()),
-          and(eq(uploads.state, "pending"), lt(uploads.createdAt, pendingCutoff)),
-        ),
-      ),
-    )
-    .orderBy(asc(uploads.createdAt))
-    .limit(100);
-  yield* Effect.forEach(
-    expired,
-    (row) =>
-      storageOperation(() => store.delete(objectKey(row))).pipe(
-        Effect.flatMap(() =>
-          db
-            .update(uploads)
-            .set({ state: "deleted", purgedAt: sql`now()` })
-            .where(and(eq(uploads.organisationId, row.organisationId), eq(uploads.id, row.id))),
-        ),
-        Effect.catch(() => Effect.logWarning("An expired or deleted file could not be purged.")),
-      ),
-    { discard: true },
-  );
+export const purgeUploads = onBackend({
+  postgres: (db) => purgeUploadsPostgres(db),
+  sqlite: (db) => purgeUploadsSqlite(db),
 });

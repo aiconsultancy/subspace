@@ -1,15 +1,16 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
 import { ByteSize, Effect, Layer, Redacted, Schema } from "effect";
 import { HttpIncomingMessage, HttpRouter, HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
-import { fingerprintPattern, touchCredential } from "./agent-keys";
+import { fingerprintPattern } from "./agent-keys";
 import { canonicalHost, type Config } from "./config";
-import { Database } from "./db";
+import { onBackend } from "./db/selected";
 import { CurrentMember } from "./identity";
 import { BearerAuth, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem } from "./problems";
-import { agentCredentials, organisations, users } from "./schema";
+import type { IrcOrganisation, IrcSignInStore } from "./stores/irc-sign-in/contract";
+import { ircSignInStorePostgres } from "./stores/irc-sign-in/postgres";
+import { ircSignInStoreSqlite } from "./stores/irc-sign-in/sqlite";
 import { canonicalName } from "./usernames";
 import { Host, Port } from "./validation";
 
@@ -279,38 +280,11 @@ function readInput(text: string) {
  * case, must name an active key credential with scope `irc` of an active agent with an IRC nick,
  * in the hook's organisation. The answer is the agent's nick as registered.
  */
-const certificateSignIn = (hook: Hook, certfp: string) =>
+const certificateSignIn = (store: IrcSignInStore, org: IrcOrganisation, certfp: string) =>
   Effect.gen(function* () {
     const fingerprint = certfp.toLowerCase();
     if (!fingerprintPattern.test(fingerprint)) return refused("certificate");
-    const db = yield* Database;
-    const rows = yield* db
-      .select({
-        credentialId: agentCredentials.id,
-        scopes: agentCredentials.scopes,
-        userId: users.id,
-        agentRank: users.agentRank,
-        active: users.active,
-        username: users.username,
-      })
-      .from(agentCredentials)
-      .innerJoin(
-        users,
-        and(
-          eq(users.organisationId, agentCredentials.organisationId),
-          eq(users.id, agentCredentials.userId),
-        ),
-      )
-      .innerJoin(organisations, eq(organisations.id, agentCredentials.organisationId))
-      .where(
-        and(
-          eq(agentCredentials.fingerprint, fingerprint),
-          isNull(agentCredentials.revokedAt),
-          eq(organisations.provider, hook.provider),
-          eq(organisations.externalId, hook.externalOrganisation),
-        ),
-      )
-      .limit(2);
+    const rows = yield* store.certificates(org, fingerprint);
     if (rows.length !== 1) return refused("unknown certificate");
     const row = rows[0]!;
     const rejection = !row.scopes.includes("irc")
@@ -323,53 +297,44 @@ const certificateSignIn = (hook: Hook, certfp: string) =>
             ? "no username"
             : null;
     if (rejection) return { ...refused(rejection), userId: row.userId };
-    yield* touchCredential(row.credentialId);
+    yield* store.touch(row.credentialId);
     return { ok: true as const, accountName: row.username!, userId: row.userId };
   });
 
 /** The account a credential signs in to, or why it may not. */
-const decide = (hook: Hook, secret: Secret, hosts: readonly string[], text: string) =>
+export const decideIrcSignInWith = (
+  store: IrcSignInStore,
+  org: IrcOrganisation,
+  secret: Secret,
+  hosts: readonly string[],
+  text: string,
+) =>
   Effect.gen(function* () {
     const input = readInput(text);
     if (!input) return refused("body");
     if (input.passphrase === undefined || input.passphrase === "")
-      return input.certfp ? yield* certificateSignIn(hook, input.certfp) : refused("no credential");
+      return input.certfp
+        ? yield* certificateSignIn(store, org, input.certfp)
+        : refused("no credential");
     if (!prefixOf(input.passphrase)) return refused("no credential");
     const credential = readIrcCredential(secret, input.passphrase, hosts);
     if (!credential.ok) return credential;
-    const db = yield* Database;
-    const [user] = yield* db
-      .select({
-        organisationId: users.organisationId,
-        active: users.active,
-        username: users.username,
-        provider: organisations.provider,
-        externalId: organisations.externalId,
-      })
-      .from(users)
-      .innerJoin(organisations, eq(organisations.id, users.organisationId))
-      .where(eq(users.id, credential.userId));
+    const user = yield* store.account(credential.userId);
     if (!user) return { ...refused("unknown user"), userId: credential.userId };
     // A bound password works only while its key credential is an active one of the same user
     // with scope irc, checked at every sign-in; a connection already established may finish.
     if (credential.credentialId) {
-      const [key] = yield* db
-        .select({ scopes: agentCredentials.scopes })
-        .from(agentCredentials)
-        .where(
-          and(
-            eq(agentCredentials.organisationId, user.organisationId),
-            eq(agentCredentials.userId, credential.userId),
-            eq(agentCredentials.id, credential.credentialId),
-            isNull(agentCredentials.revokedAt),
-          ),
-        );
-      if (!key) return { ...refused("revoked credential"), userId: credential.userId };
-      if (!key.scopes.includes("irc")) return { ...refused("scope"), userId: credential.userId };
+      const scopes = yield* store.activeScopes(
+        user.organisationId,
+        credential.userId,
+        credential.credentialId,
+      );
+      if (!scopes) return { ...refused("revoked credential"), userId: credential.userId };
+      if (!scopes.includes("irc")) return { ...refused("scope"), userId: credential.userId };
     }
     const rejection = !user.active
       ? "inactive"
-      : user.provider !== hook.provider || user.externalId !== hook.externalOrganisation
+      : user.provider !== org.provider || user.externalId !== org.externalOrganisation
         ? "organisation"
         : !user.username
           ? "no username"
@@ -378,7 +343,7 @@ const decide = (hook: Hook, secret: Secret, hosts: readonly string[], text: stri
             ? "account"
             : null;
     if (rejection) return { ...refused(rejection), userId: credential.userId };
-    if (credential.credentialId) yield* touchCredential(credential.credentialId);
+    if (credential.credentialId) yield* store.touch(credential.credentialId);
     return { ok: true as const, accountName: user.username!, userId: credential.userId };
   });
 
@@ -407,7 +372,14 @@ export function ircAuthenticateRoute(hook: Hook, secret: Secret, hosts: readonly
         );
       const decision = yield* request.text.pipe(
         Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(256)),
-        Effect.flatMap((text) => decide(hook, secret, hosts, text)),
+        Effect.flatMap((text) =>
+          onBackend({
+            postgres: (db) =>
+              decideIrcSignInWith(ircSignInStorePostgres(db), hook, secret, hosts, text),
+            sqlite: (db) =>
+              decideIrcSignInWith(ircSignInStoreSqlite(db), hook, secret, hosts, text),
+          }),
+        ),
         // A failed read or query, or a defect, is a refusal: the answer stays 200.
         Effect.catchCause(() => Effect.succeed(refused("error"))),
       );

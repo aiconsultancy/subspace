@@ -1492,6 +1492,9 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
     const mcpList = await tool<Page<Decision>>("subspace_list_decisions", {
       filters: { project: "CNT", limit: 200 },
     });
+    expect(mcpList.structuredContent.items.find((item) => item.id === cache.id)).toMatchObject({
+      issues: { items: [{ id: issue.id, decisionId: cache.id }], count: 1 },
+    });
     expect(mcpList.structuredContent.items.find((item) => item.id === proposal.id)).toMatchObject({
       madeBy: byId.get(proposal.id)!.madeBy,
       recordedBy: byId.get(proposal.id)!.recordedBy,

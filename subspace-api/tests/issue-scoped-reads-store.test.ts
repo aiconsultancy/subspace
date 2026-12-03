@@ -1,0 +1,266 @@
+import { describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { Database, databaseLayer } from "../src/db";
+import { SelectedDatabase } from "../src/db/selected";
+import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
+import * as sqlite from "../src/db/sqlite-schema";
+import { getIssue, listIssues, listRelations } from "../src/issues";
+import { isProblem } from "../src/problems";
+import * as postgres from "../src/schema";
+import { getIssueSqlite, listRelationsSqlite } from "../src/stores/issue-detail/sqlite";
+import { listIssuesSqlite } from "../src/stores/issue-list/sqlite";
+import { isolatedDatabase, testDatabase } from "./entra-stack";
+import { withSqlite } from "./local-sqlite";
+
+const uuid = (n: number) =>
+  `00000000-0000-4000-8000-${(0xcccc0000 + n).toString(16).padStart(12, "0")}`;
+const ids = {
+  org: uuid(1),
+  ada: uuid(2),
+  grace: uuid(3),
+  visible: uuid(4),
+  hidden: uuid(5),
+  openProject: uuid(6),
+  closedProject: uuid(7),
+  openState: uuid(8),
+  closedState: uuid(9),
+  visibleIssue: uuid(10),
+  childOfHidden: uuid(11),
+  hiddenParent: uuid(12),
+  hiddenChild: uuid(13),
+};
+const at = (minutes: number) => new Date(Date.UTC(2026, 10, 1) + minutes * 60_000);
+
+const issue = (
+  id: string,
+  key: string,
+  number: number,
+  projectId: string,
+  stateId: string,
+  parentId: string | null,
+) => ({
+  id,
+  organisationId: ids.org,
+  projectId,
+  stateId,
+  number,
+  identifier: `${key}-${number}`,
+  title: `${key}-${number}`,
+  summary: `${key}-${number}`,
+  parentId,
+  createdById: ids.ada,
+  createdAt: at(number),
+  updatedAt: at(number),
+  lastActivityAt: at(number),
+});
+
+const project = (id: string, key: string, initiativeId: string, stateId: string) => ({
+  id,
+  organisationId: ids.org,
+  key,
+  name: `${key} project`,
+  leadId: ids.ada,
+  createdByUserId: ids.ada,
+  defaultStateId: stateId,
+  initiativeId,
+});
+
+const state = (id: string, projectId: string) => ({
+  id,
+  organisationId: ids.org,
+  projectId,
+  name: "Backlog",
+  type: "backlog" as const,
+  position: 0,
+  isDefault: true,
+});
+
+// Grace is a Contributor of the visible initiative only. OPEN-1 relates to and is the parent of
+// hidden work, and OPEN-2 is a child of the hidden CLOSED-3.
+function fixture() {
+  return {
+    organisations: [
+      {
+        id: ids.org,
+        externalId: ids.org,
+        provider: "dev" as const,
+        initiativeAccessMode: "scoped" as const,
+      },
+    ],
+    users: [
+      { id: ids.ada, organisationId: ids.org, subject: "ada", displayName: "Ada" },
+      { id: ids.grace, organisationId: ids.org, subject: "grace", displayName: "Grace" },
+    ],
+    initiatives: [
+      { id: ids.visible, organisationId: ids.org, name: "Visible", ownerId: ids.ada },
+      { id: ids.hidden, organisationId: ids.org, name: "Hidden", ownerId: ids.ada },
+    ],
+    memberships: [
+      {
+        organisationId: ids.org,
+        initiativeId: ids.visible,
+        userId: ids.grace,
+        role: "contributor" as const,
+      },
+    ],
+    projects: [
+      project(ids.openProject, "OPEN", ids.visible, ids.openState),
+      project(ids.closedProject, "CLOSED", ids.hidden, ids.closedState),
+    ],
+    states: [state(ids.openState, ids.openProject), state(ids.closedState, ids.closedProject)],
+    issues: [
+      issue(ids.visibleIssue, "OPEN", 1, ids.openProject, ids.openState, null),
+      issue(ids.childOfHidden, "OPEN", 2, ids.openProject, ids.openState, ids.hiddenParent),
+      issue(ids.hiddenParent, "CLOSED", 3, ids.closedProject, ids.closedState, null),
+      issue(ids.hiddenChild, "CLOSED", 4, ids.closedProject, ids.closedState, ids.visibleIssue),
+    ],
+    relation: {
+      organisationId: ids.org,
+      sourceId: ids.visibleIssue,
+      targetId: ids.hiddenParent,
+      kind: "relatedTo" as const,
+    },
+  };
+}
+
+type Detail = {
+  readonly identifier: string;
+  readonly parentId: string | null;
+  readonly parent: unknown;
+  readonly children: { readonly items: readonly unknown[] };
+};
+
+type Reads = {
+  readonly list: () => Effect.Effect<readonly string[], unknown>;
+  readonly detail: (reference: string) => Effect.Effect<Detail, unknown>;
+  readonly relations: (reference: string) => Effect.Effect<readonly string[], unknown>;
+  readonly setMode: (mode: "scoped" | "organisation") => Effect.Effect<void, unknown>;
+};
+
+const allIdentifiers = ["CLOSED-3", "CLOSED-4", "OPEN-1", "OPEN-2"];
+const visibleIdentifiers = ["OPEN-1", "OPEN-2"];
+
+function expectScopedReads(reads: Reads) {
+  return Effect.gen(function* () {
+    expect((yield* reads.list()).toSorted()).toEqual(visibleIdentifiers);
+    const child = yield* reads.detail(ids.childOfHidden);
+    expect(child.identifier).toBe("OPEN-2");
+    expect({ parentId: child.parentId, parent: child.parent }).toEqual({
+      parentId: null,
+      parent: null,
+    });
+    const parent = yield* reads.detail(ids.visibleIssue);
+    expect(parent.children.items).toEqual([]);
+    expect(yield* reads.relations(ids.visibleIssue)).toEqual([]);
+    const hidden = yield* Effect.flip(reads.detail(ids.hiddenParent));
+    expect(isProblem(hidden) && hidden.status).toBe(404);
+  });
+}
+
+function expectOrganisationReads(reads: Reads) {
+  return Effect.gen(function* () {
+    expect((yield* reads.list()).toSorted()).toEqual(allIdentifiers);
+    const child = yield* reads.detail(ids.childOfHidden);
+    expect({ parentId: child.parentId, parent: child.parent }).toMatchObject({
+      parentId: ids.hiddenParent,
+      parent: { identifier: "CLOSED-3" },
+    });
+    expect(yield* reads.relations(ids.visibleIssue)).toEqual(["CLOSED-3"]);
+  });
+}
+
+describe("scoped issue reads on SQLite", () => {
+  test("hide hidden projects, parents, children and relations, and lift the limits in organisation mode", () =>
+    withSqlite((db) =>
+      Effect.gen(function* () {
+        const data = fixture();
+        yield* db.insert(sqlite.organisations).values(data.organisations);
+        yield* db.insert(sqlite.users).values(data.users);
+        yield* db.insert(sqlite.initiatives).values(data.initiatives);
+        yield* db.insert(sqlite.initiativeMemberships).values(data.memberships);
+        yield* db.insert(sqlite.projects).values(data.projects);
+        yield* db
+          .insert(sqlite.states)
+          .values(data.states.map((row) => ({ ...row, ...workflowStateNameValues(row) })));
+        yield* db
+          .insert(sqlite.issues)
+          .values(data.issues.map((row) => ({ ...row, ...issueTextValues(row) })));
+        yield* db.insert(sqlite.issueRelations).values(data.relation);
+        const grace = (yield* db
+          .select()
+          .from(sqlite.users)
+          .where(eq(sqlite.users.id, ids.grace)))[0]!;
+        const reads: Reads = {
+          list: () =>
+            listIssuesSqlite(db, grace, {}).pipe(
+              Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
+            ),
+          detail: (reference) => getIssueSqlite(db, grace, reference),
+          relations: (reference) =>
+            listRelationsSqlite(db, grace, reference, {}).pipe(
+              Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
+            ),
+          setMode: (mode) =>
+            db
+              .update(sqlite.organisations)
+              .set({ initiativeAccessMode: mode })
+              .where(eq(sqlite.organisations.id, ids.org))
+              .pipe(Effect.asVoid),
+        };
+        yield* expectScopedReads(reads);
+        yield* reads.setMode("organisation");
+        yield* expectOrganisationReads(reads);
+      }),
+    ));
+});
+
+describe.skipIf(!testDatabase)("scoped issue reads on PostgreSQL", () => {
+  test("hide hidden projects, parents, children and relations, and lift the limits in organisation mode", async () => {
+    const database = await isolatedDatabase("scoped_issue_reads");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* Database;
+          const data = fixture();
+          yield* db.insert(postgres.organisations).values(data.organisations);
+          yield* db.insert(postgres.users).values(data.users);
+          yield* db.insert(postgres.initiatives).values(data.initiatives);
+          yield* db.insert(postgres.initiativeMemberships).values(data.memberships);
+          yield* db.insert(postgres.projects).values(data.projects);
+          yield* db.insert(postgres.states).values(data.states);
+          yield* db.insert(postgres.issues).values(data.issues);
+          yield* db.insert(postgres.issueRelations).values(data.relation);
+          const grace = (yield* db
+            .select()
+            .from(postgres.users)
+            .where(eq(postgres.users.id, ids.grace)))[0]!;
+          const onPostgres = <A, E>(effect: Effect.Effect<A, E, SelectedDatabase>) =>
+            effect.pipe(Effect.provideService(SelectedDatabase, { backend: "postgres", db }));
+          const reads: Reads = {
+            list: () =>
+              onPostgres(listIssues(grace, {})).pipe(
+                Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
+              ),
+            detail: (reference) => onPostgres(getIssue(grace, reference)),
+            relations: (reference) =>
+              onPostgres(listRelations(grace, reference, {})).pipe(
+                Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
+              ),
+            setMode: (mode) =>
+              db
+                .update(postgres.organisations)
+                .set({ initiativeAccessMode: mode })
+                .where(eq(postgres.organisations.id, ids.org))
+                .pipe(Effect.asVoid),
+          };
+          yield* expectScopedReads(reads);
+          yield* reads.setMode("organisation");
+          yield* expectOrganisationReads(reads);
+        }).pipe(Effect.provide(databaseLayer(database.url))),
+      );
+    } finally {
+      await database.drop();
+    }
+  });
+});

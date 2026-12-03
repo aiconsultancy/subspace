@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
-import { Effect, Schema } from "effect";
-import { databaseLayer } from "../src/db";
+import { Schema } from "effect";
+import { runCommand } from "../src/db/command";
 import { BootstrapRefused } from "../src/pairing-owner";
 import { isProblem } from "../src/problems";
 import { FleetProvisionSpec, provisionFleet, provisioningConfiguration } from "../src/provisioning";
@@ -65,10 +65,9 @@ const configuration = (() => {
 })();
 
 try {
-  const result = await Effect.runPromise(
-    provisionFleet(spec, configuration.reserved).pipe(
-      Effect.provide(databaseLayer(configuration.url)),
-    ),
+  const result = await runCommand(
+    provisionFleet(spec, configuration.reserved),
+    configuration.database,
   );
   // This is the only place the plaintext grant leaves the process.
   process.stdout.write(`${JSON.stringify(result)}\n`);

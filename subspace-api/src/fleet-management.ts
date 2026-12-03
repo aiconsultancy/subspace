@@ -1,13 +1,14 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
 import { Effect, Layer, Redacted, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
-import { Database } from "./db";
-import { CurrentMember, effectiveRole, isAdministrator, otherSignInRoleSource } from "./identity";
+import { onBackend } from "./db/selected";
+import { CurrentMember, isAdministrator } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem } from "./problems";
-import { agentCredentials, fleets, users } from "./schema";
+import { managementReadsPostgres } from "./stores/fleet-management/postgres";
+import { canManageFleet, type ManagementReads } from "./stores/fleet-management/reads";
+import { managementReadsSqlite } from "./stores/fleet-management/sqlite";
 import { isUuid, Uuid } from "./validation";
 
 const lifetimeSeconds = 300;
@@ -117,6 +118,13 @@ const enabled = (
 
 const time = () => Math.floor(Date.now() / 1000);
 
+/** Runs one management read against the selected backend's database. */
+const onManagementReads = <A, E, R>(read: (reads: ManagementReads) => Effect.Effect<A, E, R>) =>
+  onBackend({
+    postgres: (db) => read(managementReadsPostgres(db)),
+    sqlite: (db) => read(managementReadsSqlite(db)),
+  });
+
 export const managementHandlers =
   (config: ManagementConfig | null) =>
   (
@@ -132,12 +140,10 @@ export const managementHandlers =
             return yield* Effect.fail(
               problem(403, "Fleet management requires a paired administrator device."),
             );
-          const db = yield* Database;
-          const [fleet] = yield* db
-            .select({ id: fleets.id })
-            .from(fleets)
-            .where(and(eq(fleets.id, fleetId), eq(fleets.organisationId, member.organisationId)));
-          if (!fleet) return yield* Effect.fail(problem(404, "Fleet not found."));
+          const visible = yield* onManagementReads((reads) =>
+            reads.fleetExists(member.organisationId, fleetId),
+          );
+          if (!visible) return yield* Effect.fail(problem(404, "Fleet not found."));
           return issueManagementSession(
             config.secret,
             fleetId,
@@ -165,32 +171,10 @@ export function managementCheck(config: ManagementConfig | null) {
         const token = /^Bearer ([^\s]+)$/u.exec(request.headers.authorization ?? "")?.[1];
         const device = token && sessionDevice(config.secret, token, fleetId, time(), purpose);
         if (!device) return reply(401);
-        const db = yield* Database;
-        const [member] = yield* db
-          .select({ role: users.role, tokenRole: users.tokenRole, agentRank: users.agentRank })
-          .from(agentCredentials)
-          .innerJoin(
-            users,
-            and(
-              eq(users.id, agentCredentials.userId),
-              eq(users.organisationId, agentCredentials.organisationId),
-            ),
-          )
-          .innerJoin(
-            fleets,
-            and(eq(fleets.id, fleetId), eq(fleets.organisationId, users.organisationId)),
-          )
-          .where(
-            and(
-              eq(agentCredentials.id, device),
-              isNull(agentCredentials.revokedAt),
-              isNull(users.agentRank),
-              eq(users.active, true),
-            ),
-          );
-        if (!member || effectiveRole(member, otherSignInRoleSource(config)) !== "admin")
-          return reply(403);
-        return reply(204);
+        const allowed = yield* onManagementReads((reads) =>
+          canManageFleet(reads, config, fleetId, device),
+        );
+        return reply(allowed ? 204 : 403);
       }).pipe(Effect.catchCause(() => Effect.succeed(reply(503)))),
     );
   return Layer.merge(

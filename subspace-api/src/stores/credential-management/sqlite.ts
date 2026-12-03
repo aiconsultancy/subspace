@@ -1,0 +1,115 @@
+import { and, asc, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { Effect } from "effect";
+import type { SqliteDatabase } from "../../db/sqlite";
+import { agentCredentials, users } from "../../db/sqlite-schema";
+import { recordAuditSqlite } from "../audit/sqlite";
+import type { CredentialEdits, CredentialReads, CredentialStore } from "./contract";
+
+type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
+
+export function credentialReadsSqlite(db: Pick<SqliteDatabase, "select">): CredentialReads {
+  return {
+    activeCredential: (fingerprint) =>
+      db
+        .select()
+        .from(agentCredentials)
+        .where(
+          and(eq(agentCredentials.fingerprint, fingerprint), isNull(agentCredentials.revokedAt)),
+        )
+        .pipe(Effect.map(([row]) => row)),
+    revokedInOrganisation: (organisationId, fingerprint) =>
+      db
+        .select({ id: agentCredentials.id })
+        .from(agentCredentials)
+        .where(
+          and(
+            eq(agentCredentials.organisationId, organisationId.toLowerCase()),
+            eq(agentCredentials.fingerprint, fingerprint),
+            isNotNull(agentCredentials.revokedAt),
+          ),
+        )
+        .limit(1)
+        .pipe(Effect.map((rows) => rows.length > 0)),
+    agentExists: (organisationId, agentId) =>
+      db
+        .select({ id: users.id })
+        .from(users)
+        .where(
+          and(
+            eq(users.organisationId, organisationId.toLowerCase()),
+            eq(users.id, agentId.toLowerCase()),
+            isNotNull(users.agentRank),
+          ),
+        )
+        .pipe(Effect.map((rows) => rows.length > 0)),
+    listCredentials: (organisationId, agentId) =>
+      db
+        .select()
+        .from(agentCredentials)
+        .where(
+          and(
+            eq(agentCredentials.organisationId, organisationId.toLowerCase()),
+            eq(agentCredentials.userId, agentId.toLowerCase()),
+          ),
+        )
+        .orderBy(desc(agentCredentials.createdAt), asc(agentCredentials.id)),
+  };
+}
+
+/**
+ * The SQLite mutations, each in the transaction a caller opened. The write transaction is
+ * `BEGIN IMMEDIATE`, so it needs no lock of its own.
+ */
+export function credentialEditsSqlite(tx: SqliteTransaction): CredentialEdits {
+  return {
+    ...credentialReadsSqlite(tx),
+    // The conflict target is the active-fingerprint index alone, and its update never runs: a
+    // conflict returns no row, while any other violation fails the statement.
+    insert: (values) =>
+      tx
+        .insert(agentCredentials)
+        .values({
+          ...values,
+          organisationId: values.organisationId.toLowerCase(),
+          userId: values.userId.toLowerCase(),
+          createdById: values.createdById?.toLowerCase() ?? null,
+          enrolmentTokenId: values.enrolmentTokenId?.toLowerCase() ?? null,
+          pairingInviteId: values.pairingInviteId?.toLowerCase() ?? null,
+        })
+        .onConflictDoUpdate({
+          target: [agentCredentials.fingerprint],
+          targetWhere: isNull(agentCredentials.revokedAt),
+          set: { fingerprint: sql`excluded.fingerprint` },
+          setWhere: sql`false`,
+        })
+        .returning()
+        .pipe(Effect.map(([row]) => row)),
+    lockCredential: (organisationId, agentId, credentialId) =>
+      tx
+        .select()
+        .from(agentCredentials)
+        .where(
+          and(
+            eq(agentCredentials.organisationId, organisationId.toLowerCase()),
+            eq(agentCredentials.userId, agentId.toLowerCase()),
+            eq(agentCredentials.id, credentialId.toLowerCase()),
+          ),
+        )
+        .pipe(Effect.map(([row]) => row)),
+    revoke: (credentialId, revokedById) =>
+      tx
+        .update(agentCredentials)
+        .set({ revokedAt: new Date(), revokedById: revokedById.toLowerCase() })
+        .where(eq(agentCredentials.id, credentialId.toLowerCase()))
+        .returning()
+        .pipe(Effect.map(([row]) => row!)),
+    audit: (actor, fields) => Effect.asVoid(recordAuditSqlite(tx, actor, fields)),
+  };
+}
+
+export function credentialStoreSqlite(db: SqliteDatabase): CredentialStore {
+  return {
+    reads: credentialReadsSqlite(db),
+    transaction: (work) => db.transaction((tx) => work(credentialEditsSqlite(tx))),
+  };
+}

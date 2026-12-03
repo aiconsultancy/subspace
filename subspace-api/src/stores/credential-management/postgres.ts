@@ -1,0 +1,117 @@
+import { and, asc, desc, eq, isNotNull, isNull } from "drizzle-orm";
+import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
+import { Effect } from "effect";
+import { hasConstraint } from "../../fleets";
+import { lockOrganisation } from "../../organisation-lock";
+import { agentCredentials, users } from "../../schema";
+import { recordAuditPostgres } from "../audit/postgres";
+import type { CredentialEdits, CredentialReads, CredentialStore } from "./contract";
+
+export function credentialReadsPostgres(db: EffectPgDatabase): CredentialReads {
+  return {
+    activeCredential: (fingerprint) =>
+      Effect.map(
+        db
+          .select()
+          .from(agentCredentials)
+          .where(
+            and(eq(agentCredentials.fingerprint, fingerprint), isNull(agentCredentials.revokedAt)),
+          ),
+        (rows) => rows[0],
+      ),
+    revokedInOrganisation: (organisationId, fingerprint) =>
+      Effect.map(
+        db
+          .select({ id: agentCredentials.id })
+          .from(agentCredentials)
+          .where(
+            and(
+              eq(agentCredentials.organisationId, organisationId),
+              eq(agentCredentials.fingerprint, fingerprint),
+              isNotNull(agentCredentials.revokedAt),
+            ),
+          )
+          .limit(1),
+        (rows) => rows.length > 0,
+      ),
+    agentExists: (organisationId, agentId) =>
+      Effect.map(
+        db
+          .select({ id: users.id })
+          .from(users)
+          .where(
+            and(
+              eq(users.organisationId, organisationId),
+              eq(users.id, agentId),
+              isNotNull(users.agentRank),
+            ),
+          ),
+        (rows) => rows.length > 0,
+      ),
+    listCredentials: (organisationId, agentId) =>
+      db
+        .select()
+        .from(agentCredentials)
+        .where(
+          and(
+            eq(agentCredentials.organisationId, organisationId),
+            eq(agentCredentials.userId, agentId),
+          ),
+        )
+        .orderBy(desc(agentCredentials.createdAt), asc(agentCredentials.id)),
+  };
+}
+
+/** The PostgreSQL mutations, in the transaction a caller opened and, when it needs one, its lock. */
+export function credentialEditsPostgres(tx: EffectPgDatabase): CredentialEdits {
+  return {
+    ...credentialReadsPostgres(tx),
+    insert: (values) =>
+      tx
+        .insert(agentCredentials)
+        .values(values)
+        .returning()
+        .pipe(
+          Effect.map(([row]) => row),
+          Effect.catchIf(
+            (error) => hasConstraint(error, "agent_credentials_active_fingerprint"),
+            () => Effect.succeed(undefined),
+          ),
+        ),
+    lockCredential: (organisationId, agentId, credentialId) =>
+      Effect.map(
+        tx
+          .select()
+          .from(agentCredentials)
+          .where(
+            and(
+              eq(agentCredentials.organisationId, organisationId),
+              eq(agentCredentials.userId, agentId),
+              eq(agentCredentials.id, credentialId),
+            ),
+          )
+          .for("update"),
+        ([row]) => row,
+      ),
+    revoke: (credentialId, revokedById) =>
+      Effect.map(
+        tx
+          .update(agentCredentials)
+          .set({ revokedAt: new Date(), revokedById })
+          .where(eq(agentCredentials.id, credentialId))
+          .returning(),
+        ([row]) => row!,
+      ),
+    audit: (actor, fields) => Effect.asVoid(recordAuditPostgres(tx, actor, fields)),
+  };
+}
+
+export function credentialStorePostgres(db: EffectPgDatabase): CredentialStore {
+  return {
+    reads: credentialReadsPostgres(db),
+    transaction: (work, organisationId) =>
+      db.transaction((tx) =>
+        Effect.andThen(lockOrganisation(tx, organisationId), work(credentialEditsPostgres(tx))),
+      ),
+  };
+}

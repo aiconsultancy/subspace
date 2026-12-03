@@ -24,6 +24,7 @@
   "dependencies": {
     "@effect/platform-bun": "4.1.4",
     "@effect/sql-pg": "4.1.4",
+    "@effect/sql-sqlite-bun": "4.1.4",
     "drizzle-orm": "1.0.0-rc.5",
     "effect": "4.1.4",
     "jose": "6.2.18",

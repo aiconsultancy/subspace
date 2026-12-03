@@ -1,0 +1,348 @@
+import { type SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
+import { and, eq, inArray } from "drizzle-orm";
+import { Effect, Option } from "effect";
+import { type SqliteDatabase } from "../../db/sqlite";
+import {
+  auditLogs,
+  issueActivity,
+  issueNotifications,
+  issueSubscriptions,
+  issues,
+  projects,
+  users,
+} from "../../db/sqlite-schema";
+import {
+  activityActorType,
+  activityData,
+  auditAction,
+  eventAction,
+  hasField,
+  type IssueActivity,
+} from "./activity";
+
+type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
+
+/** The transaction a caller shares with its other typed issue work and the activity append. */
+export type SqliteIssueTransaction = SqliteTransaction;
+
+export type IssueActivityPublisher = (payload: string) => Effect.Effect<void>;
+
+export type SqliteIssueActivityAppend = {
+  readonly activityId: string;
+  readonly payloads: readonly string[];
+};
+
+type AppendActivity = (activity: IssueActivity) => ReturnType<typeof appendSqliteIssueActivity>;
+
+const inboxKinds = new Set([
+  "issue.created",
+  "issue.changed",
+  "issue.state-derived",
+  "comment.created",
+  "comment.edited",
+]);
+
+// SQLite's older variable limit is 999. Reads bind one value per id; writes bind every column.
+const readBatch = 400;
+const writeBatch = 80;
+
+function* batches<T>(values: readonly T[], size: number) {
+  for (let start = 0; start < values.length; start += size) yield values.slice(start, start + size);
+}
+
+const commentIdOf = (data: Record<string, unknown>) =>
+  typeof data.commentId === "string" ? data.commentId.toLowerCase() : null;
+
+const mentionedIdsOf = (data: Record<string, unknown>) =>
+  Array.isArray(data.mentionUserIds)
+    ? data.mentionUserIds.filter((value): value is string => typeof value === "string")
+    : [];
+
+const notificationTypeOf = (activity: IssueActivity) =>
+  activity.kind === "comment.created"
+    ? ("issueCommentAdded" as const)
+    : activity.kind === "issue.state-derived" ||
+        Object.hasOwn(activity.data, "previousStateId") ||
+        activity.source === "github"
+      ? ("issueStateChanged" as const)
+      : null;
+
+/**
+ * Runs the caller's issue work and activity append on one SQLite transaction. The append callback
+ * and the commit hook are built here, from this database's own connection, so a caller cannot pair
+ * one connection's transaction with another connection's `afterCommit`.
+ */
+export function withSqliteIssueActivity<A, E, R>(
+  db: SqliteDatabase,
+  publish: IssueActivityPublisher,
+  work: (transaction: SqliteIssueTransaction, append: AppendActivity) => Effect.Effect<A, E, R>,
+) {
+  const scope = db.$client.transactionService;
+  return db.transaction((transaction) =>
+    Effect.gen(function* () {
+      const owner = Option.getOrUndefined(yield* Effect.serviceOption(scope));
+      if (!owner) return yield* Effect.die("The SQLite issue transaction was not opened.");
+      return yield* work(transaction, (activity) =>
+        Effect.gen(function* () {
+          const active = Option.getOrUndefined(yield* Effect.serviceOption(scope));
+          if (active !== owner)
+            return yield* Effect.die("Issue activity must be appended in its own transaction.");
+          return yield* appendSqliteIssueActivity(db.$client, transaction, activity, publish);
+        }),
+      );
+    }),
+  );
+}
+
+/**
+ * Publishes that an organisation's initiative access changed, as the PostgreSQL access triggers do.
+ * Call it inside the transaction that writes the change, with the publisher from SelectedDatabase:
+ * the payload goes out after that transaction commits and is dropped if it rolls back. Outside a
+ * transaction it goes out at once.
+ */
+export function publishAccessChangedSqlite(
+  db: Pick<SqliteDatabase, "$client">,
+  publish: IssueActivityPublisher,
+  organisationId: string,
+) {
+  return db.$client.afterCommit(publish(JSON.stringify({ organisationId, accessChanged: true })));
+}
+
+/**
+ * Appends activity inside the caller's SQLite transaction, derives the audit, inbox and live
+ * payload rows that PostgreSQL's triggers produce, and publishes only after that transaction
+ * commits.
+ */
+function appendSqliteIssueActivity(
+  client: SqliteClient,
+  tx: SqliteTransaction,
+  activity: IssueActivity,
+  publish: IssueActivityPublisher,
+) {
+  return Effect.gen(function* () {
+    const [stored] = yield* tx
+      .insert(issueActivity)
+      .values({
+        organisationId: activity.organisationId,
+        issueId: activity.issueId,
+        actorId: activity.actorId,
+        source: activity.source,
+        kind: activity.kind,
+        data: activityData(activity),
+      })
+      .returning({
+        id: issueActivity.id,
+        createdAt: issueActivity.createdAt,
+        data: issueActivity.data,
+      });
+    if (!stored) return yield* Effect.die("The activity row was not returned.");
+    // Derive from the JSON SQLite stored, not the raw input: JSON serialization omits undefined
+    // properties, and the PostgreSQL triggers only ever see the serialized value.
+    const data = stored.data;
+    const storedActivity = { ...activity, data };
+
+    const [issue] = yield* tx
+      .select({
+        id: issues.id,
+        organisationId: issues.organisationId,
+        projectId: issues.projectId,
+        identifier: issues.identifier,
+        title: issues.title,
+        assigneeId: issues.assigneeId,
+        parentId: issues.parentId,
+        version: issues.version,
+      })
+      .from(issues)
+      .where(
+        and(eq(issues.organisationId, activity.organisationId), eq(issues.id, activity.issueId)),
+      );
+    // The composite foreign key keeps this row, but the PostgreSQL trigger also stays silent
+    // when the issue is outside the organisation.
+    if (!issue) return { activityId: stored.id, payloads: [] };
+
+    const [actor] = activity.actorId
+      ? yield* tx
+          .select({ displayName: users.displayName, agentRank: users.agentRank })
+          .from(users)
+          .where(
+            and(eq(users.organisationId, activity.organisationId), eq(users.id, activity.actorId)),
+          )
+      : [];
+    const actorType = activityActorType(activity.actorId, actor?.agentRank ?? null);
+
+    yield* tx.insert(auditLogs).values({
+      id: stored.id,
+      organisationId: activity.organisationId,
+      occurredAt: stored.createdAt,
+      action: auditAction(storedActivity),
+      actorType,
+      actorId: activity.actorId,
+      actorDisplayName: actor?.displayName ?? "GitHub",
+      actorRank: actor?.agentRank ?? null,
+      source: activity.source,
+      entityType: "Issue",
+      entityId: activity.issueId,
+      projectId: issue.projectId,
+      summary: activity.kind,
+      changes: data,
+    });
+
+    const inbox = inboxKinds.has(activity.kind);
+    if (inbox) {
+      const subscribers = new Set<string>();
+      if (
+        (activity.kind === "issue.created" || activity.kind === "comment.created") &&
+        activity.actorId
+      )
+        subscribers.add(activity.actorId);
+      if (
+        issue.assigneeId &&
+        (activity.kind === "issue.created" ||
+          (activity.kind === "issue.changed" && hasField(data.fields, "assigneeId")))
+      )
+        subscribers.add(issue.assigneeId);
+      const active = subscribers.size
+        ? yield* tx
+            .select({ id: users.id })
+            .from(users)
+            .where(
+              and(
+                eq(users.organisationId, activity.organisationId),
+                eq(users.active, true),
+                inArray(users.id, [...subscribers]),
+              ),
+            )
+        : [];
+      if (active.length)
+        yield* tx
+          .insert(issueSubscriptions)
+          .values(
+            active.map(({ id }) => ({
+              organisationId: activity.organisationId,
+              issueId: activity.issueId,
+              userId: id,
+            })),
+          )
+          .onConflictDoNothing();
+    }
+
+    if (inbox) {
+      const noticeType = notificationTypeOf(storedActivity);
+      const candidates = new Map<string, boolean>();
+      for (const userId of mentionedIdsOf(data)) candidates.set(userId, true);
+      if (noticeType) {
+        const subscriptions = yield* tx
+          .select({ userId: issueSubscriptions.userId })
+          .from(issueSubscriptions)
+          .where(
+            and(
+              eq(issueSubscriptions.organisationId, activity.organisationId),
+              eq(issueSubscriptions.issueId, activity.issueId),
+              eq(issueSubscriptions.subscribed, true),
+            ),
+          );
+        for (const { userId } of subscriptions)
+          if (!candidates.has(userId)) candidates.set(userId, false);
+      }
+      const wanted = [...candidates.keys()].filter((userId) => userId !== activity.actorId);
+      const recipients: { id: string }[] = [];
+      for (const batch of batches(wanted, readBatch))
+        recipients.push(
+          ...(yield* tx
+            .select({ id: users.id })
+            .from(users)
+            .where(
+              and(
+                eq(users.organisationId, activity.organisationId),
+                eq(users.active, true),
+                inArray(users.id, batch),
+              ),
+            )),
+        );
+      const actorName = actor?.displayName ?? "GitHub";
+      const notificationRows = recipients.flatMap(({ id }) => {
+        const mentioned = candidates.get(id) === true;
+        if (!mentioned && noticeType === null) return [];
+        const type = mentioned ? ("mentioned" as const) : noticeType;
+        if (type === null) return [];
+        return [
+          {
+            organisationId: activity.organisationId,
+            userId: id,
+            issueId: activity.issueId,
+            projectId: issue.projectId,
+            commentId: commentIdOf(data),
+            actorUserId: activity.actorId,
+            changeId: stored.id,
+            type,
+            title: issue.title,
+            body:
+              actorName +
+              (mentioned
+                ? " mentioned you."
+                : type === "issueCommentAdded"
+                  ? " commented on an issue you follow."
+                  : " changed the state of an issue you follow."),
+          },
+        ];
+      });
+      for (const batch of batches(notificationRows, writeBatch))
+        yield* tx.insert(issueNotifications).values(batch).onConflictDoNothing();
+    }
+
+    const [project] = yield* tx
+      .select({ id: projects.id, key: projects.key })
+      .from(projects)
+      .where(
+        and(eq(projects.organisationId, activity.organisationId), eq(projects.id, issue.projectId)),
+      );
+    const [parent] = issue.parentId
+      ? yield* tx
+          .select({ identifier: issues.identifier })
+          .from(issues)
+          .where(
+            and(eq(issues.organisationId, activity.organisationId), eq(issues.id, issue.parentId)),
+          )
+      : [];
+    const payloads: string[] = [];
+    if (project) {
+      const change = {
+        organisationId: activity.organisationId,
+        projectId: project.id,
+        projectKey: project.key,
+        issueId: issue.id,
+        identifier: issue.identifier,
+        parentIdentifier: parent?.identifier ?? null,
+        version: issue.version,
+        auditId: stored.id,
+        action: eventAction(activity.kind),
+        actorType,
+        occurredAt: stored.createdAt.toISOString(),
+      };
+      payloads.push(JSON.stringify(change));
+      const sourceProjectId = data.sourceProjectId;
+      if (activity.kind === "issue.moved" && typeof sourceProjectId === "string") {
+        const [source] = yield* tx
+          .select({ id: projects.id, key: projects.key })
+          .from(projects)
+          .where(
+            and(
+              eq(projects.organisationId, activity.organisationId),
+              eq(projects.id, sourceProjectId),
+            ),
+          );
+        if (source)
+          payloads.push(
+            JSON.stringify({ ...change, projectId: source.id, projectKey: source.key }),
+          );
+      }
+    }
+    if (payloads.length)
+      yield* client.afterCommit(
+        Effect.gen(function* () {
+          for (const payload of payloads) yield* publish(payload);
+        }),
+      );
+    return { activityId: stored.id, payloads };
+  });
+}

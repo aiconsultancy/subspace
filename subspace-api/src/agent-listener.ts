@@ -2,11 +2,14 @@ import { and, asc, desc, eq, isNotNull, or, sql } from "drizzle-orm";
 import { Context, Effect, Layer, type Types } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { type Config } from "./config";
-import { Database } from "./db";
+import type { Database } from "./db";
+import { onBackend, SelectedDatabase } from "./db/selected";
 import { CurrentMember, type Member, signedInAs } from "./identity";
 import { BearerAuth } from "./middleware";
 import { problem } from "./problems";
 import { fleets, organisations, ships, users } from "./schema";
+import { findAgentsSqlite } from "./stores/agent-directory/sqlite";
+import { withAgentPlacement } from "./stores/member-lookup/lookup";
 import { canonicalName, usernameKey } from "./usernames";
 
 /**
@@ -128,13 +131,10 @@ export const agentLookup = (
 
 /** The agent records a header value names, active ones first. */
 export const findAgents = (listener: AgentListener, reference: string) =>
-  Effect.gen(function* () {
-    const rows = yield* agentLookup(yield* Database, listener, reference);
-    return rows.map((row): Member => ({
-      ...row.member,
-      agentFleet: row.fleet ?? row.member.agentFleet,
-      agentShip: row.ship ?? row.member.agentShip,
-    }));
+  onBackend({
+    postgres: (db) =>
+      agentLookup(db, listener, reference).pipe(Effect.map((rows) => rows.map(withAgentPlacement))),
+    sqlite: (db) => findAgentsSqlite(db, listener, reference),
   });
 
 /** Looks up the candidate agents for a header value. Tests replace it. */
@@ -146,10 +146,10 @@ export class AgentDirectory extends Context.Service<
 export const agentDirectory = (listener: AgentListener) =>
   Layer.effect(
     AgentDirectory,
-    Effect.map(Database, (db) =>
+    Effect.map(SelectedDatabase, (selected) =>
       AgentDirectory.of({
         find: (reference) =>
-          findAgents(listener, reference).pipe(Effect.provideService(Database, db)),
+          findAgents(listener, reference).pipe(Effect.provideService(SelectedDatabase, selected)),
       }),
     ),
   );
