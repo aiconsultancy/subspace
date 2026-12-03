@@ -113,13 +113,17 @@ await (action === "claim" ? claimMaintenanceDrain : writeMaintenanceDrain)(recor
 """
 
 
-@contextmanager
-def hold_admission(bun, stargate, users):
-    """Use Stargate's own admission barrier in the gateway and each officer's home."""
+def drain_source(stargate):
     paths = ("src/automation/maintenance/maintenance-drain.ts", "src/maintenance/maintenance-drain.ts")
     source = next((stargate / path for path in paths if (stargate / path).is_file()), None)
     if source is None:
         raise Invalid("The installed Stargate does not support a fleet checkout maintenance drain.")
+    return source
+
+
+@contextmanager
+def hold_admission(bun, source, users):
+    """Use Stargate's own admission barrier in the gateway and each officer's home."""
     now = int(time.time() * 1000)
     record = {
         "schema": "stargate.maintenance.drain.v1",
@@ -128,7 +132,7 @@ def hold_admission(bun, stargate, users):
         "job": "operator-update",
         "services": ["gateway", "opencode"],
         "startedAt": now,
-        "deadlineAt": now + 300_000,
+        "deadlineAt": now + 1_800_000,
         "phase": "draining",
     }
 

@@ -3291,8 +3291,9 @@ The maintenance timer adds checkouts and worktrees. Stargate holds new work
 while the existing work drains. The installer reloads the gateway and engines,
 then verifies their crew mappings before releasing the drain. If the new
 configuration fails to start, it attempts to restore the previous registry
-and configuration. Busy fleets retry at the next configured time. Enabling
-another repository cannot select it as the default. Turning off checkout in admin stops future
+and configuration. A rolled-back checkout list waits for a list or Stargate
+revision change before retrying. Busy fleets retry at the next configured time.
+Enabling another repository cannot select it as the default. Turning off checkout in admin stops future
 provisioning. To take a repository out of a fleet that already received it,
 also remove its entry from `/etc/subspace-fleet/fleet-checkouts.json`, with
 the timer stopped, and rerun the installer. Existing Git checkouts and

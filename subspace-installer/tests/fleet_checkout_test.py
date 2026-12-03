@@ -69,7 +69,8 @@ class FleetCheckoutTests(unittest.TestCase):
             source.touch()
             with patch.object(fleet_checkout.subprocess, "run", run):
                 with self.assertRaises(subprocess.CalledProcessError):
-                    with fleet_checkout.hold_admission("bun", root, ["ss-first", "ss-second"]):
+                    with fleet_checkout.hold_admission("bun", fleet_checkout.drain_source(root),
+                                                       ["ss-first", "ss-second"]):
                         self.fail("Cannot restart without a drain for every user")
         self.assertEqual(events, [
             ("ss-first", "claim", "draining"),

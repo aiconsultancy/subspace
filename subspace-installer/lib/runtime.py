@@ -3578,6 +3578,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         return
     dirty = STATE / "pending"
     receipt = STATE / "pending-fleet-checkouts"
+    rejected = ETC / "fleet-checkouts-rejected.json"
     if dirty.exists() and not receipt.exists():
         print("Fleet checkout waits for the current installer changes to be applied.")
         return
@@ -3614,14 +3615,21 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         except (HTTPError, URLError) as error:
             raise Invalid("GitHub repository visibility is unavailable.") from error
 
-    plan = list(fleet_checkout.additions(cfg["repositories"], desired(), reservations))
+    wanted = desired()
+    plan = list(fleet_checkout.additions(cfg["repositories"], wanted, reservations))
+    signature = {"repositories": sorted(set(wanted)), "stargateRef": cfg["stargate"]["ref"]}
+    if not receipt.exists() and rejected.exists() and read_json(rejected, private=True) == signature:
+        print("Fleet checkout waits for the repository list or Stargate revision to change after rollback.")
+        return
     if not plan and not receipt.exists():
         return
 
+    stargate = APP / "src" / f"stargate-{cfg['stargate']['ref']}"
+    drain = fleet_checkout.drain_source(stargate)
     port = cfg["stargate"]["api"]["port"]
-    token = (STATE / "gateway/data/api-token").read_text().strip()
 
     def observe():
+        token = (STATE / "gateway/data/api-token").read_text().strip()
         overview = crew_mapping.read(port, token, "fleet")
         return overview, {
             ship: crew_mapping.read(port, token, f"ships/{ship}") for ship in ships
@@ -3646,7 +3654,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
                                  homes, pending=False)
             if name not in desired():
                 continue
-        except (Invalid, ValueError, KeyError, subprocess.SubprocessError) as error:
+        except (OSError, Invalid, ValueError, KeyError, subprocess.SubprocessError) as error:
             print(f"Fleet checkout {repo_id} could not be provisioned: {error}", file=sys.stderr)
             continue
         if not receipt.exists():
@@ -3654,25 +3662,34 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         write(registry, json_text(next_rows))
         saved = next_rows
 
-    if not receipt.exists():
+    if not receipt.exists() or not idle():
         return
 
-    def activate(rows):
+    restart_attempted = False
+
+    def activate(rows, restart=True):
+        nonlocal restart_attempted
         candidate = validate(config, secrets_snapshot, check_files=False, checkout_rows=rows)
         render(candidate, read_json(ETC / "extra-secrets.json", private=True))
         run(APP / "lib/runtime.py", "check")
+        if not restart:
+            return
         units = [officer_unit(candidate, person) for person in candidate["members"]]
         if has_repository_refresh(candidate, rear):
             units.append(f"{PREFIX}repo-refresh.socket")
         run("systemctl", "daemon-reload")
+        restart_attempted = True
         run("systemctl", "restart", *units, f"{PREFIX}gateway.service")
 
         def healthy():
             try:
                 overview, details = observe()
                 expected = {None, *list(candidate["repositories"])[1:]}
-                return (bool(overview.get("admiral")) and set(details) == set(ships)
+                return (bool(overview.get("admiral")) and not overview.get("overviewStale")
+                        and {ship["id"] for ship in overview["ships"]} == set(ships)
                         and all(details[person["id"]].get("available")
+                                and not details[person["id"]].get("detailStale")
+                                and not (details[person["id"]].get("crew") or {}).get("partial")
                                 and len(details[person["id"]]["crewMembers"]) == len(person["crew"])
                                 and all({item["project"] for item in member["contexts"]} == expected
                                         for member in details[person["id"]]["crewMembers"])
@@ -3682,18 +3699,27 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
 
         require(fleet_checkout.wait_for(healthy, 90), "The fleet did not report the expected crew checkouts.")
 
-    stargate = APP / "src" / f"stargate-{cfg['stargate']['ref']}"
     users = [GATEWAY, *(f"ss-{person['id']}" for person in cfg["members"])]
-    with fleet_checkout.hold_admission(str(APP / "bin/bun"), stargate, users):
+    with fleet_checkout.hold_admission(str(APP / "bin/bun"), drain, users):
         require(fleet_checkout.wait_for(idle, 90), "Fleet checkout waits for idle officers and crew.")
+        authorized = set(desired())
+        ready = [row for row in saved if row in previous or fleet_checkout.canonical(row["url"]) in authorized]
+        if ready != saved:
+            write(registry, json_text(ready))
+        if ready == previous:
+            dirty.unlink(missing_ok=True)
+            receipt.unlink()
+            return
         try:
-            activate(saved)
+            activate(ready)
         except (OSError, Invalid, ValueError, subprocess.SubprocessError):
             write(registry, json_text(previous))
-            activate(previous)
+            activate(previous, restart=restart_attempted)
+            write(rejected, json_text(signature), pending=False)
             dirty.unlink(missing_ok=True)
             receipt.unlink()
             raise
+        rejected.unlink(missing_ok=True)
         dirty.unlink(missing_ok=True)
         receipt.unlink()
 
