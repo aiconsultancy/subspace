@@ -24,6 +24,9 @@ registered rear admiral. The installer uses a maintenance timer to provision
 checkouts from that feed. The settings editor uses the shared toggle, feedback
 and action controls. No board, new component or additional connection is needed.
 
+The [native fixture capture](evidence/fleet-checkout.png) shows an
+administrator's repository switches before enabling a checkout.
+
 ## Tasks
 
 - Validate administrator writes, signed fleet reads and version conflicts against PostgreSQL.
