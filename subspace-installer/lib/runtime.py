@@ -1710,7 +1710,7 @@ def json_text(data):
     return json.dumps(data, indent=2, ensure_ascii=True) + "\n"
 
 
-def write(path, content, mode=0o600, group="root", *, pending=True):
+def write(path, content, mode=0o600, group="root", *, pending=True, durable=False):
     gid = group if isinstance(group, int) else grp.getgrnam(group).gr_gid
     if path.exists() and not path.is_symlink():
         info = path.stat()
@@ -1724,8 +1724,17 @@ def write(path, content, mode=0o600, group="root", *, pending=True):
             os.fchmod(stream.fileno(), mode)
             os.fchown(stream.fileno(), 0, gid)
             stream.write(content)
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
             stream.close()
             os.replace(temp, path)
+            if durable:
+                descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(descriptor)
+                finally:
+                    os.close(descriptor)
         finally:
             temp.unlink(missing_ok=True)
 
@@ -3569,6 +3578,7 @@ def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True):
 
 def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     from http.client import HTTPException
+    import sqlite3
     from urllib.error import HTTPError, URLError
     from urllib.request import Request, urlopen
 
@@ -3587,7 +3597,8 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     ships = [person["id"] for person in captains]
     registry = ETC / "fleet-checkouts.json"
     saved = read_json(registry, private=True) if registry.exists() else []
-    previous = read_json(receipt, private=True) if receipt.exists() else saved
+    progress = read_json(receipt, private=True) if receipt.exists() else {"previous": saved, "phase": "staging"}
+    previous = progress["previous"]
     sources = ETC / "repository-sources.json"
     reservations = read_json(sources, private=True) if sources.exists() else {}
 
@@ -3603,26 +3614,25 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         from workspaces import private_credentials
 
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "Subspace-Fleet"}
-        if rear.get("githubApp"):
-            credentials = private_credentials(APP / "lib/github_app.py", repo, user, timeout=18)
-            headers["Authorization"] = f"Bearer {credentials['SUBSPACE_GIT_TOKEN']}"
-        request = Request(f"https://api.github.com/repos/{fleet_checkout.canonical(repo)}", headers=headers)
+        endpoint = f"https://api.github.com/repos/{fleet_checkout.canonical(repo)}"
+
+        def metadata():
+            with urlopen(Request(endpoint, headers=headers), timeout=10) as response:
+                return json.load(response)
+
         try:
-            with urlopen(request, timeout=10) as response:
-                record = json.load(response)
+            try:
+                record = metadata()
+            except HTTPError as error:
+                if error.code not in {403, 404} or not rear.get("githubApp"):
+                    raise
+                credentials = private_credentials(APP / "lib/github_app.py", repo, user, timeout=18)
+                headers["Authorization"] = f"Bearer {credentials['SUBSPACE_GIT_TOKEN']}"
+                record = metadata()
             require(type(record.get("private")) is bool, "GitHub did not return repository visibility.")
             return record["private"]
         except (HTTPError, URLError) as error:
             raise Invalid("GitHub repository visibility is unavailable.") from error
-
-    wanted = desired()
-    plan = list(fleet_checkout.additions(cfg["repositories"], wanted, reservations))
-    signature = {"repositories": sorted(set(wanted)), "stargateRef": cfg["stargate"]["ref"]}
-    if not receipt.exists() and rejected.exists() and read_json(rejected, private=True) == signature:
-        print("Fleet checkout waits for the repository list or Stargate revision to change after rollback.")
-        return
-    if not plan and not receipt.exists():
-        return
 
     stargate = APP / "src" / f"stargate-{cfg['stargate']['ref']}"
     drain = fleet_checkout.drain_source(stargate)
@@ -3635,35 +3645,26 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
             ship: crew_mapping.read(port, token, f"ships/{ship}") for ship in ships
         }
 
+    def services_idle(recovering=False):
+        def active(unit):
+            return subprocess.run(["systemctl", "is-active", "--quiet", unit], check=False).returncode == 0
+
+        try:
+            database = STATE / "gateway/data/stargate.sqlite"
+            if recovering and not active(f"{PREFIX}gateway.service"):
+                database = None
+            engines = [read_json(ETC / f"engine-{person['id']}.json") for person in cfg["members"]
+                       if not recovering or active(officer_unit(cfg, person))]
+            return fleet_checkout.local_work_idle(database, engines)
+        except (OSError, sqlite3.Error, HTTPException, ValueError, KeyError, TypeError):
+            return False
+
     def idle():
         try:
             overview, details = observe()
-            return fleet_checkout.idle(overview, details.__getitem__, ships)
+            return fleet_checkout.idle(overview, details.__getitem__, ships) and services_idle()
         except (OSError, HTTPException, ValueError, KeyError, TypeError):
             return False
-
-    for repo_id, url in plan:
-        name = fleet_checkout.canonical(url)
-        try:
-            if name not in desired():
-                continue
-            visibility = reservations[repo_id]["private"] if repo_id in reservations else private(url)
-            next_rows = [*saved, {"id": repo_id, "url": url, "private": visibility}]
-            candidate = validate(config, secrets_snapshot, check_files=False, checkout_rows=next_rows)
-            reconcile_workspaces({**candidate, "repositories": {repo_id: candidate["repositories"][repo_id]}},
-                                 homes, pending=False)
-            if name not in desired():
-                continue
-        except (OSError, Invalid, ValueError, KeyError, subprocess.SubprocessError) as error:
-            print(f"Fleet checkout {repo_id} could not be provisioned: {error}", file=sys.stderr)
-            continue
-        if not receipt.exists():
-            write(receipt, json_text(previous))
-        write(registry, json_text(next_rows))
-        saved = next_rows
-
-    if not receipt.exists() or not idle():
-        return
 
     restart_attempted = False
 
@@ -3690,7 +3691,8 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
                         and all(details[person["id"]].get("available")
                                 and not details[person["id"]].get("detailStale")
                                 and not (details[person["id"]].get("crew") or {}).get("partial")
-                                and len(details[person["id"]]["crewMembers"]) == len(person["crew"])
+                                and {member["id"] for member in details[person["id"]]["crewMembers"]}
+                                == {worker["id"] for worker in person["crew"]}
                                 and all({item["project"] for item in member["contexts"]} == expected
                                         for member in details[person["id"]]["crewMembers"])
                                 for person in captains))
@@ -3700,6 +3702,45 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         require(fleet_checkout.wait_for(healthy, 90), "The fleet did not report the expected crew checkouts.")
 
     users = [GATEWAY, *(f"ss-{person['id']}" for person in cfg["members"])]
+    if progress["phase"] == "activating":
+        with fleet_checkout.hold_admission(str(APP / "bin/bun"), drain, users):
+            require(fleet_checkout.wait_for(lambda: services_idle(recovering=True), 90),
+                    "Fleet checkout recovery is waiting for running work to finish.")
+            write(registry, json_text(previous))
+            activate(previous)
+            write(rejected, json_text(progress["signature"]), pending=False, durable=True)
+            dirty.unlink(missing_ok=True)
+            receipt.unlink()
+        return
+
+    wanted = desired()
+    plan = list(fleet_checkout.additions(cfg["repositories"], wanted, reservations))
+    signature = {"repositories": sorted(set(wanted)), "stargateRef": cfg["stargate"]["ref"]}
+    if not receipt.exists() and rejected.exists() and read_json(rejected, private=True) == signature:
+        print("Fleet checkout waits for the repository list or Stargate revision to change after rollback.")
+        return
+    for repo_id, url in plan:
+        name = fleet_checkout.canonical(url)
+        try:
+            if name not in desired():
+                continue
+            visibility = reservations[repo_id]["private"] if repo_id in reservations else private(url)
+            next_rows = [*saved, {"id": repo_id, "url": url, "private": visibility}]
+            candidate = validate(config, secrets_snapshot, check_files=False, checkout_rows=next_rows)
+            reconcile_workspaces({**candidate, "repositories": {repo_id: candidate["repositories"][repo_id]}},
+                                 homes, pending=False)
+            if name not in desired():
+                continue
+        except (OSError, Invalid, ValueError, KeyError, subprocess.SubprocessError) as error:
+            print(f"Fleet checkout {repo_id} could not be provisioned: {error}", file=sys.stderr)
+            continue
+        if not receipt.exists():
+            write(receipt, json_text(progress), pending=False, durable=True)
+        write(registry, json_text(next_rows), durable=True)
+        saved = next_rows
+    if not receipt.exists() or not idle():
+        return
+
     with fleet_checkout.hold_admission(str(APP / "bin/bun"), drain, users):
         require(fleet_checkout.wait_for(idle, 90), "Fleet checkout waits for idle officers and crew.")
         authorized = set(desired())
@@ -3710,12 +3751,14 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
             dirty.unlink(missing_ok=True)
             receipt.unlink()
             return
+        write(receipt, json_text({**progress, "phase": "activating", "signature": signature}),
+              pending=False, durable=True)
         try:
             activate(ready)
         except (OSError, Invalid, ValueError, subprocess.SubprocessError):
             write(registry, json_text(previous))
             activate(previous, restart=restart_attempted)
-            write(rejected, json_text(signature), pending=False)
+            write(rejected, json_text(signature), pending=False, durable=True)
             dirty.unlink(missing_ok=True)
             receipt.unlink()
             raise

@@ -1,16 +1,19 @@
 """Plan additive checkouts from the Subspace API without changing the configured default."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
 import re
 import secrets
+import sqlite3
 import subprocess
 import sys
 import time
+from urllib.parse import urlencode
 
 from github_policy import github_repository
+from sessions import OpenCode
 from toolchains import Invalid
 
 
@@ -82,16 +85,37 @@ def idle(overview, detail, ships):
     if overview.get("overviewStale") or set(reported) != set(ships):
         return False
     officers = [overview.get("admiral"), *(ship["captain"] for ship in reported.values())]
-    if any(not officer or officer.get("activity") != "idle" for officer in officers):
+    if any(not officer or officer.get("activity") not in {"idle", "queued"}
+           or any(officer.get("queue", {}).get(state, 0) for state in ("running", "responding"))
+           for officer in officers):
         return False
     for ship in ships:
         current = detail(ship)
         if (not current.get("available") or current.get("detailStale")
                 or (current.get("crew") or {}).get("partial")):
             return False
-        if any(context["activity"] not in {"idle", "unprovisioned"}
+        if any(context["activity"] not in {"idle", "queued", "unprovisioned"}
                for member in current["crewMembers"] for context in member["contexts"]):
             return False
+    return True
+
+
+def local_work_idle(database, engines):
+    """Include in-flight delivery and direct OpenCode activity that the fleet map can omit."""
+    if database:
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True, timeout=3)) as db:
+            if db.execute("SELECT 1 FROM jobs WHERE status IN ('running','responding') LIMIT 1").fetchone():
+                return False
+    for engine in engines:
+        client = OpenCode(f"http://127.0.0.1:{engine['port']}", engine["environment"]["OPENCODE_PASSWORD"])
+        if client.request("GET", "/api/session/active"):
+            return False
+        locations = client.request("GET", "/api/debug/location", data_type=list, wrapped=False)
+        paths = {location["directory"] for location in locations}
+        for location in {"", *(f"?{urlencode({'directory': directory})}" for directory in paths)}:
+            if any(client.request("GET", endpoint + location, data_type=list)
+                   for endpoint in ("/api/form", "/api/permission/request")):
+                return False
     return True
 
 

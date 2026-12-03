@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -51,6 +52,21 @@ class FleetCheckoutTests(unittest.TestCase):
         self.assertFalse(fleet_checkout.idle(overview, lambda _: crew, ["test-ship", "missing"]))
         crew["crew"] = {"partial": True}
         self.assertFalse(fleet_checkout.idle(overview, lambda _: crew, ["test-ship"]))
+
+    def test_running_deliveries_block_a_restart_even_when_gateway_reports_idle(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "stargate.sqlite"
+            db = sqlite3.connect(path)
+            try:
+                db.execute("create table jobs (status text)")
+                db.execute("insert into jobs values ('queued'), ('responding')")
+                db.commit()
+                self.assertFalse(fleet_checkout.local_work_idle(path, []))
+                db.execute("delete from jobs where status = 'responding'")
+                db.commit()
+                self.assertTrue(fleet_checkout.local_work_idle(path, []))
+            finally:
+                db.close()
 
     def test_partial_drain_claim_releases_users_that_were_already_held(self):
         events = []
