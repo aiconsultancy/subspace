@@ -48,3 +48,22 @@ fn service_decode_limits_allow_larger_rasters_without_changing_default_budgets()
     );
     assert!(decode_with_limits(&png(4097, 1), "image/png", limits).is_err());
 }
+
+#[test]
+fn thumbnails_keep_aspect_ratio_and_do_not_upscale() {
+    use super::{DecodeLimits, decode_thumbnail};
+    let read = |width, height| {
+        decode_thumbnail(
+            &png(width, height),
+            "image/png",
+            DecodeLimits::default(),
+            512,
+        )
+        .unwrap()
+        .size(0)
+    };
+    let wide = read(2048, 1024);
+    assert_eq!((wide.width.0, wide.height.0), (512, 256));
+    let small = read(120, 240);
+    assert_eq!((small.width.0, small.height.0), (120, 240));
+}

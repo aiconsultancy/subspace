@@ -38,6 +38,23 @@ pub fn decode_with_limits(
     Ok(render_image(raster(bytes, mime, limits)?))
 }
 
+/// Decode within the source budget, then downsize before creating a GPU image.
+pub fn decode_thumbnail(
+    bytes: &[u8],
+    mime: &str,
+    limits: DecodeLimits,
+    longest_edge: u32,
+) -> Result<Arc<RenderImage>, String> {
+    let full = raster(bytes, mime, limits)?;
+    let edge = longest_edge.max(1);
+    let scaled = if full.width().max(full.height()) > edge {
+        full.thumbnail(edge, edge)
+    } else {
+        full
+    };
+    Ok(render_image(scaled))
+}
+
 fn raster(bytes: &[u8], mime: &str, budget: DecodeLimits) -> Result<DynamicImage, String> {
     if bytes.len() > budget.encoded_bytes {
         return Err("Image exceeds encoded byte limit".into());
