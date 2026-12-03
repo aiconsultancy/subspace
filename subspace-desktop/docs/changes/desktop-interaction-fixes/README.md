@@ -11,7 +11,7 @@ People need to copy long channel conversations, see the pull requests a message 
 - Channel and Thread text selections stay in the pane where the drag starts. A held drag scrolls through loaded channel history, and Copy includes selected rows outside the viewport.
 - Starbase keeps its last known ship rows in place during a reconnect or while the current feed supplies a retained overview.
 - Each message shows one tile per distinct pull request with available details. In play groups references across the conversation.
-- Properties exposes **Ready for agents** for unassigned, open issues when the API supplies the field. Leaving Issues with a dirty issue editor offers **Keep editing**, **Save and leave**, and **Discard and leave**. A failed save keeps the issue and the draft available.
+- Properties shows **Ready for agents** when the API supplies it and allows edits for eligible open, unassigned issues. Leaving Issues with a dirty issue editor offers **Keep editing**, **Save and leave**, and **Discard and leave**. A failed save keeps the issue and the draft available.
 - About shows download progress on a stable line. The update notification starts installation, and successful installation offers a restart. **Later** keeps the restart action available.
 - Fleet Console task hover cards use the inspector's formatting for paragraphs, lists, emphasis and code. Long previews point to the crew details.
 
@@ -38,7 +38,7 @@ The Channels, Issues, updater and Fleet Console tests cover selection boundaries
 | Starbase | [Ship list hidden while the overview is stale](evidence/starbase-before.png) | [Ship list remains visible with Last known](evidence/starbase-after.png) |
 | Issue Properties | [Inspector without the readiness field](evidence/issue-before.png) | [Ready for agents is visible](evidence/issue-after.png) |
 | Update available | [Update status in the footer](evidence/update-available-before.png) | [Install update notification](evidence/update-available-after.png) |
-| Updater download | [Progress wraps in About](evidence/updater-download-before.png) | [Progress stays on one line](evidence/updater-download-after.png) |
+| Updater download | [Download progress beside the disabled check button](evidence/updater-download-before.png) | [Progress stays on one line](evidence/updater-download-after.png) |
 | Update installed | | [Restart notification](evidence/update-installed.png) |
 | Fleet Console hover | [Task summary is plain text](evidence/fleet-hover-before.png) | [Formatted task preview](evidence/fleet-hover-after.png) |
 
