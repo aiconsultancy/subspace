@@ -227,20 +227,20 @@ diff --git a/src/text/state.rs b/src/text/state.rs
  use futures::Stream as _;
  #[cfg(not(target_family = "wasm"))]
  use std::time::Instant;
-@@ -191,6 +193,13 @@
-     /// Create a Markdown TextViewState.
-     pub fn markdown(text: &str, cx: &mut Context<Self>) -> Self {
+@@ -193,6 +195,13 @@
          Self::new(TextViewFormat::Markdown, text, cx)
-+    }
-+
+     }
+
 +    /// Produces the plain copy text of Markdown without mounting a text view.
 +    pub fn markdown_copy_text(source: &str) -> Option<String> {
 +        format::markdown::parse(source, &mut NodeContext::default())
 +            .ok()
 +            .map(|document| document.text())
-     }
-
++    }
++
      /// Create a HTML TextViewState.
+     pub fn html(text: &str, cx: &mut Context<Self>) -> Self {
+         Self::new(TextViewFormat::Html, text, cx)
 diff --git a/src/text/text_view.rs b/src/text/text_view.rs
 --- a/src/text/text_view.rs
 +++ b/src/text/text_view.rs
@@ -282,19 +282,19 @@ diff --git a/src/text/text_view.rs b/src/text/text_view.rs
              selection_format: SelectionFormat::default(),
              scrollable: false,
              max_lines: None,
-@@ -446,6 +452,12 @@
-     /// the I-beam still shows while a drag selection is in progress.
-     pub fn selectable(mut self, selectable: bool) -> Self {
-         self.selectable = selectable;
-+        self
-+    }
-+
-+    /// Uses an explicit document order for this virtualised row's selection.
-+    pub fn virtual_selection_row(mut self, order: u64) -> Self {
-+        self.virtual_selection_order = Some(order);
+@@ -449,6 +455,12 @@
          self
      }
 
++    /// Uses an explicit document order for this virtualised row's selection.
++    pub fn virtual_selection_row(mut self, order: u64) -> Self {
++        self.virtual_selection_order = Some(order);
++        self
++    }
++
+     /// Set the [`SelectionFormat`], default is [`SelectionFormat::Plain`].
+     ///
+     /// With [`SelectionFormat::Source`], selecting inside `**bold**` yields
 @@ -1175,6 +1187,8 @@
                  content_bounds,
                  scroll_offset,
@@ -702,7 +702,15 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
      fn begin_impl(
          &mut self,
          position: Point<Pixels>,
-@@ -2464,7 +2622,11 @@
+@@ -2423,6 +2581,7 @@
+             self.pending_extension_anchor = None;
+             return;
+         }
++        self.virtual_drag_position = None;
+         let previous_anchor = extend
+             .then(|| {
+                 self.pending_extension_anchor
+@@ -2464,7 +2623,11 @@
          match self.unit.clone() {
              Some(unit) => self.extend_unit(&unit, position, endpoint, cx),
              None => {
@@ -715,7 +723,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
                  self.cursor = Some(endpoint);
              }
          }
-@@ -2481,6 +2643,11 @@
+@@ -2481,6 +2644,11 @@
          cx: &App,
      ) -> SelectionEndpoint {
          self.prune_dead_participants();
@@ -727,7 +735,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
          let mut hit: Option<(ParticipantRegistration, f32)> = None;
          let mut predecessor: Option<ParticipantRegistration> = None;
          let mut first: Option<ParticipantRegistration> = None;
-@@ -2492,11 +2659,21 @@
+@@ -2492,11 +2660,21 @@
                  continue;
              }
              let participant_geometry = &registration.registration;
@@ -750,14 +758,15 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
                  let area = f32::from(participant_geometry.bounds.size.width)
                      * f32::from(participant_geometry.bounds.size.height);
                  if hit.as_ref().is_none_or(|(best, best_area)| {
-@@ -2533,6 +2710,15 @@
+@@ -2533,6 +2711,16 @@
              Some((participant, inside)) => {
                  let registration = participant.registration;
                  let participant = participant.participant;
 +                let mut position = position;
 +                if clamped && !inside {
 +                    let bounds = registration.bounds;
-+                    position = if position.y < bounds.top() {
++                    let top = bounds.top().max(registration.hitbox.content_mask.bounds.top());
++                    position = if position.y < top {
 +                        point(bounds.left(), bounds.top() - px(1.))
 +                    } else {
 +                        point(bounds.right(), bounds.bottom() + px(1.))
@@ -766,7 +775,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
                  let point = position - registration.bounds.origin - registration.scroll_offset;
                  let content_key_resolver = participant.upgrade().and_then(|participant| {
                      participant
-@@ -2552,6 +2738,10 @@
+@@ -2552,6 +2740,10 @@
                              .any(|bounds| bounds.contains(&position)),
                      content_key: None,
                      content_key_resolver,
@@ -777,7 +786,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
                  }
              }
              None => SelectionEndpoint {
-@@ -2561,6 +2751,7 @@
+@@ -2561,6 +2753,7 @@
                  inside_text: false,
                  content_key: None,
                  content_key_resolver: None,
@@ -785,7 +794,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
              },
          }
      }
-@@ -2586,6 +2777,26 @@
+@@ -2586,6 +2779,26 @@
          .flatten()
          .map(|mut snapshot| {
              snapshot.coverage = self.coverage_for(id);
@@ -812,12 +821,10 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
              snapshot
          })
      }
-@@ -2603,6 +2814,16 @@
-                 (participant.read(cx).snapshot != snapshot).then_some((participant, snapshot))
-             })
+@@ -2605,6 +2818,16 @@
              .collect()
-+    }
-+
+     }
+
 +    fn orders(&self) -> Option<(u64, u64)> {
 +        let anchor = self.anchor.as_ref()?.entity_id()?;
 +        let cursor = self.cursor.as_ref()?.entity_id()?;
@@ -826,10 +833,12 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
 +            participants.get(&anchor)?.document_order,
 +            participants.get(&cursor)?.document_order,
 +        ))
-     }
-
++    }
++
      fn coverage_for(&self, id: EntityId) -> TextSelectionCoverage {
-@@ -2679,17 +2900,27 @@
+         let Some(anchor) = self.anchor.as_ref().and_then(SelectionEndpoint::entity_id) else {
+             return TextSelectionCoverage::Bounded;
+@@ -2679,17 +2902,27 @@
          const HIT_TEST_INSET: Pixels = px(1.);
          // No text is hidden in either direction, or the viewport leaves an
          // empty clamp range below — stop.
@@ -863,7 +872,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
              ),
              position.y.clamp(
                  visible_bounds.top() + HIT_TEST_INSET,
-@@ -2707,9 +2938,23 @@
+@@ -2707,9 +2940,23 @@
              // it has nowhere left to go; the next move of the finger asks
              // again.
              const STALLED_TICKS: u8 = 3;
@@ -890,7 +899,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
              let (last, stalled) = &mut state.auto_scroll_stall;
              if *last == geometry {
                  *stalled = stalled.saturating_add(1);
-@@ -3033,6 +3278,55 @@
+@@ -3033,6 +3280,55 @@
          }
      }
 
@@ -946,7 +955,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
      /// Activates the opaque selection scope for this window.
      pub fn activate_scope(scope: TextSelectionScopeId, window: &mut Window, cx: &mut App) {
          let Some(state) = WindowSelectionState::existing(window, cx) else {
-@@ -3044,10 +3338,15 @@
+@@ -3044,10 +3340,15 @@
                  .insert(window.window_handle().window_id(), scope);
              return;
          };
@@ -964,7 +973,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
          dispatch_clear_handlers(handlers, cx);
      }
  }
-@@ -3376,7 +3675,12 @@
+@@ -3376,7 +3677,12 @@
                          .touch
                          .drag
                          .map_or(position, |drag| drag.text_position(position));
@@ -978,7 +987,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
                  });
                  WindowSelectionState::resolve_content_keys(&state, cx);
              }
-@@ -3418,7 +3722,11 @@
+@@ -3418,7 +3724,11 @@
                      return Vec::new();
                  }
                  state.mouse_down_prepared = true;
@@ -991,7 +1000,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
              });
              dispatch_clear_handlers(handlers, cx);
 
-@@ -3604,11 +3912,12 @@
+@@ -3604,11 +3914,12 @@
      });
 
      let mouse_up_state = state.downgrade();
@@ -1008,7 +1017,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
          }
      });
 
-@@ -3620,6 +3929,10 @@
+@@ -3620,6 +3931,10 @@
          // On capture, before a scroll container can stop the event: one
          // stretched past its end swallows the whole stream, the lift
          // included, and the menu would never come back.

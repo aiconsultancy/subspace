@@ -397,7 +397,7 @@ impl Conversation {
             return (div().into_any_element(), Vec::new());
         };
         let mut context = self.row_context(cx);
-        context.virtual_row = Some((self.scroll.selection, index as u64));
+        context.virtual_row = Some((self.scroll.selection, self.scroll.selection_order(index)));
         let state = &self.hub.read(cx).state;
         let Some(held) = state.buffer(&self.buffer) else {
             return (div().into_any_element(), Vec::new());

@@ -2581,6 +2581,7 @@ impl WindowSelectionState {
             self.pending_extension_anchor = None;
             return;
         }
+        self.virtual_drag_position = None;
         let previous_anchor = extend
             .then(|| {
                 self.pending_extension_anchor
@@ -2713,7 +2714,8 @@ impl WindowSelectionState {
                 let mut position = position;
                 if clamped && !inside {
                     let bounds = registration.bounds;
-                    position = if position.y < bounds.top() {
+                    let top = bounds.top().max(registration.hitbox.content_mask.bounds.top());
+                    position = if position.y < top {
                         point(bounds.left(), bounds.top() - px(1.))
                     } else {
                         point(bounds.right(), bounds.bottom() + px(1.))

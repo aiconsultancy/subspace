@@ -39,9 +39,10 @@ fn copy_offscreen_rows(
     cx: &App,
 ) -> Vec<(u64, String)> {
     view.read_with(cx, |view, cx| {
-        let rows: Vec<_> = range
-            .filter(|order| !painted.contains(order))
-            .filter_map(|order| view.scroll.row(order as usize).map(|row| (order, row)))
+        let rows: Vec<_> = view
+            .scroll
+            .selection_rows(range)
+            .filter(|(order, _)| !painted.contains(order))
             .collect();
         transcript::copy_rows(view, &rows, cx)
     })
