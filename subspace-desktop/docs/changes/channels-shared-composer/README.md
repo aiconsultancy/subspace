@@ -39,7 +39,7 @@ button opens the channel command list.
   macOS with fixture data.
 - [x] Update [Channels Help](../../../spaces/irc/help.md#send-files-as-attachments),
   the [IRC developer guide](../../irc.md), and the
-  [component catalogue](../../../../subspace-framework/docs/ui-components.md#messaging).
+  [component catalogue](../../../../subspace-framework/docs/ui-components.md#shared-messaging-controls).
 
 | Board integration | Channels and Component Gallery |
 | --- | --- |
