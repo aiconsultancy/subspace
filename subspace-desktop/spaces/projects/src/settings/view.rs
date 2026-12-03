@@ -34,8 +34,11 @@ impl Render for ProjectsSettings {
                 usize::from(self.document_types)
             }),
             &tokens,
-            move |index, _, _, cx| {
+            move |index, _, window, cx| {
                 _ = owner.update(cx, |this, cx| {
+                    if index == 2 && !this.fleet_checkout.tab && !this.project_pending(cx) {
+                        this.load_checkouts(window, cx);
+                    }
                     this.document_types = index == 1;
                     this.fleet_checkout.tab = index == 2;
                     cx.notify();

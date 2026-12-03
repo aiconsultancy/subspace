@@ -21,8 +21,35 @@ pub(super) struct FleetCheckout {
     supported: bool,
     project: Option<String>,
     task: Option<Task<()>>,
+    refresh_failed: bool,
     result: Option<ProjectRepositories>,
     draft: Vec<bool>,
+}
+
+impl FleetCheckout {
+    fn apply(&mut self, result: ProjectRepositories) {
+        let edits: BTreeMap<_, _> = self
+            .result
+            .iter()
+            .flat_map(|previous| &previous.items)
+            .zip(&self.draft)
+            .filter(|(row, checked)| row.fleet_checkout_enabled != **checked)
+            .map(|(row, checked)| (row.repository.as_str(), *checked))
+            .collect();
+        self.draft = result
+            .items
+            .iter()
+            .map(|row| {
+                edits
+                    .get(row.repository.as_str())
+                    .copied()
+                    .unwrap_or(row.fleet_checkout_enabled)
+            })
+            .collect();
+        self.supported = true;
+        self.refresh_failed = false;
+        self.result = Some(result);
+    }
 }
 
 impl ProjectsSettings {
@@ -60,30 +87,10 @@ impl ProjectsSettings {
                 this.fleet_checkout.task = None;
                 match result {
                     Ok(result) if result.supports_fleet_checkout => {
-                        let edits: BTreeMap<_, _> = this
-                            .fleet_checkout
-                            .result
-                            .iter()
-                            .flat_map(|previous| &previous.items)
-                            .zip(&this.fleet_checkout.draft)
-                            .filter(|(row, checked)| row.fleet_checkout_enabled != **checked)
-                            .map(|(row, checked)| (row.repository.as_str(), *checked))
-                            .collect();
-                        this.fleet_checkout.supported = true;
-                        this.fleet_checkout.draft = result
-                            .items
-                            .iter()
-                            .map(|row| {
-                                edits
-                                    .get(row.repository.as_str())
-                                    .copied()
-                                    .unwrap_or(row.fleet_checkout_enabled)
-                            })
-                            .collect();
-                        this.fleet_checkout.result = Some(result);
+                        this.fleet_checkout.apply(result);
                     }
                     Ok(_) | Err(Error::NotFound) => this.fleet_checkout = FleetCheckout::default(),
-                    Err(_) => {}
+                    Err(_) => this.fleet_checkout.refresh_failed = true,
                 }
                 cx.notify();
             });
@@ -91,7 +98,10 @@ impl ProjectsSettings {
     }
 
     fn save_checkouts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project_pending(cx) {
+        if self.project_pending(cx)
+            || self.fleet_checkout.task.is_some()
+            || self.fleet_checkout.refresh_failed
+        {
             return;
         }
         let Some(id) = self.selected.clone() else {
@@ -101,6 +111,15 @@ impl ProjectsSettings {
             return;
         };
         let previous = result.version;
+        if self
+            .form
+            .as_ref()
+            .is_some_and(|form| form.version(cx) > previous)
+        {
+            self.load_checkouts(window, cx);
+            cx.notify();
+            return;
+        }
         let draft = self.fleet_checkout.draft.clone();
         let repositories: Vec<_> = result
             .items
@@ -118,6 +137,9 @@ impl ProjectsSettings {
             client.set_fleet_checkouts(&id, previous, &repositories)
         });
         self.error = None;
+        if let Some(form) = &self.form {
+            form.set_busy(true, cx);
+        }
         self.task = Some(cx.spawn_in(window, async move |owner, cx| {
             let result = task.await;
             _ = owner.update_in(cx, |this, window, cx| {
@@ -125,6 +147,12 @@ impl ProjectsSettings {
                     return;
                 }
                 this.task = None;
+                if let Some(form) = &this.form {
+                    form.set_busy(
+                        !this.can_edit() || this.current().is_some_and(|row| row.archived),
+                        cx,
+                    );
+                }
                 match result {
                     Ok(version) => {
                         if let Some(state) = &mut this.fleet_checkout.result {
@@ -171,7 +199,12 @@ impl ProjectsSettings {
                 "Select a project to see its linked repositories.",
             ));
         };
-        let Some(result) = &self.fleet_checkout.result else {
+        let Some(result) = self
+            .fleet_checkout
+            .result
+            .as_ref()
+            .filter(|_| !self.fleet_checkout.refresh_failed)
+        else {
             return if self.fleet_checkout.task.is_some() {
                 settings.child(feedback::loading_line(
                     tokens,
@@ -237,5 +270,52 @@ impl ProjectsSettings {
             )
             .disabled(disabled || !dirty)
             .on_click(cx.listener(|this, _, window, cx| this.save_checkouts(window, cx))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use subspace_api_client::projects::ProjectRepository;
+
+    use super::*;
+
+    #[test]
+    fn refresh_preserves_only_unsaved_edits_to_still_linked_repositories() {
+        let repositories = |version, items: &[(&str, bool)]| ProjectRepositories {
+            version,
+            supports_fleet_checkout: true,
+            items: items
+                .iter()
+                .map(|(repository, enabled)| ProjectRepository {
+                    repository: (*repository).to_owned(),
+                    fleet_checkout_enabled: *enabled,
+                })
+                .collect(),
+        };
+        let mut checkout = FleetCheckout::default();
+        checkout.apply(repositories(
+            1,
+            &[
+                ("example/first", false),
+                ("example/removed", false),
+                ("example/remote", false),
+            ],
+        ));
+        checkout.draft[0] = true;
+        checkout.draft[1] = true;
+        checkout.refresh_failed = true;
+
+        checkout.apply(repositories(
+            2,
+            &[
+                ("example/remote", true),
+                ("example/new", false),
+                ("example/first", false),
+            ],
+        ));
+
+        assert_eq!(checkout.draft, [true, false, true]);
+        assert_eq!(checkout.result.as_ref().unwrap().version, 2);
+        assert!(!checkout.refresh_failed);
     }
 }
