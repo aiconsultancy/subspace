@@ -546,6 +546,14 @@ such as a symbolic link, it leaves both files unchanged and says so.
 
 ### Instructions, permissions and toolchains
 
+The installer gives captains, their crew and the rear admiral document-file
+guidance and access to the Subspace tools by default. They can read Word
+(DOCX), Excel (XLSX) and PDFs with a text layer through
+`subspace_read_text_page`. They can attach an existing Subspace chat upload
+to an issue they can edit through `subspace_attach_chat_upload`. This copies
+the original bytes. The local API image includes the PDF reader. A hosted
+API must advertise the corresponding tools. See the [API guide](../subspace-api/README.md#reading-long-text-through-mcp).
+
 When a person attaches a file and addresses an officer in the same IRC
 message, the desktop shows a `UPL-…` reference. With the hosted Subspace
 bridge, Stargate reads supported attachments as that officer. If the

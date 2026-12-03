@@ -2,7 +2,16 @@ import { and, asc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { Database } from "./db";
-import { chatTypes, fileTypes, imageTypes, validContent } from "./file-validation";
+import { DocumentTextUnavailable, documentText } from "./document-text";
+import {
+  chatTypes,
+  excel,
+  fileTypes,
+  imageTypes,
+  pdf,
+  validContent,
+  word,
+} from "./file-validation";
 import { isAdministrator, type Member } from "./identity";
 import { initiativeMode } from "./initiative-policy";
 import { lockIssues, readIssue } from "./issues";
@@ -416,8 +425,6 @@ export const addIssueMedia = (
   file: { path: string; name: string; contentType: string },
 ) =>
   Effect.gen(function* () {
-    const db = yield* Database;
-    const store = yield* Storage;
     const local = Bun.file(file.path);
     const image = kind === "image";
     const allowed: readonly string[] = image ? imageTypes : issueFileTypes;
@@ -428,9 +435,24 @@ export const addIssueMedia = (
       return yield* Effect.fail(problem(400, "This file type or size is not supported."));
     }
     const bytes = Buffer.from(yield* storageOperation(() => local.arrayBuffer()));
+    return yield* storeIssueMedia(member, ref, kind, file, bytes);
+  });
+
+function storeIssueMedia(
+  member: Member,
+  ref: string,
+  kind: Kind,
+  file: { name: string; contentType: string },
+  bytes: Buffer,
+  reuseOriginal = false,
+) {
+  const save = Effect.gen(function* () {
+    const db = yield* Database;
+    const store = yield* Storage;
     if (!validContent(file.name, file.contentType, bytes)) {
       return yield* Effect.fail(problem(400, "The file does not match its name and media type."));
     }
+    const sha256 = digest(bytes);
     const [row] = yield* db.transaction((tx) =>
       Effect.gen(function* () {
         yield* lockIssues(tx, member);
@@ -440,6 +462,28 @@ export const addIssueMedia = (
           return yield* Effect.fail(
             problem(409, "Unarchive the issue and project before uploading files."),
           );
+        if (reuseOriginal) {
+          const existing = yield* tx
+            .select()
+            .from(uploads)
+            .where(
+              and(
+                scope(member),
+                eq(uploads.issueId, issue.id),
+                eq(uploads.kind, kind),
+                eq(uploads.uploadedById, member.id),
+                eq(uploads.fileName, file.name),
+                eq(uploads.contentType, file.contentType),
+                eq(uploads.sha256, sha256),
+                or(eq(uploads.state, "ready"), eq(uploads.state, "pending")),
+              ),
+            )
+            .orderBy(sql`(${uploads.state} = 'ready') desc`, asc(uploads.createdAt))
+            .limit(1);
+          if (existing[0]?.state === "pending")
+            return yield* Effect.fail(problem(409, "This attachment is already being saved."));
+          if (existing.length) return existing;
+        }
         return yield* tx
           .insert(uploads)
           .values({
@@ -450,14 +494,28 @@ export const addIssueMedia = (
             fileName: file.name,
             contentType: file.contentType,
             sizeBytes: bytes.length,
-            sha256: digest(bytes),
+            sha256,
           })
           .returning();
       }),
     );
     if (!row) return yield* Effect.fail(problem(500, "The file could not be registered."));
-    return yield* commitBlob(db, store, row, bytes, member);
+    if (row.state === "ready") return row;
+    const commit = commitBlob(db, store, row, bytes, member);
+    if (!reuseOriginal) return yield* commit;
+    return yield* commit.pipe(
+      Effect.tapError(() =>
+        db
+          .update(uploads)
+          .set({ state: "deleted" })
+          .where(and(scope(member), eq(uploads.id, row.id), eq(uploads.state, "pending")))
+          .pipe(Effect.ignore),
+      ),
+    );
   });
+  // Finish or release the reservation if the MCP caller disconnects during the blob write.
+  return reuseOriginal ? Effect.uninterruptible(save) : save;
+}
 
 export const addImage = (member: Member, ref: string, file: Parameters<typeof addIssueMedia>[3]) =>
   Effect.map(addIssueMedia(member, ref, "image", file), (row) => imageDto(row, member));
@@ -544,6 +602,18 @@ export const shareAttachment = (member: Member, mediaId: string, uploadId: strin
     );
   });
 
+export const attachChatUpload = (member: Member, issue: string, ref: string) =>
+  Effect.gen(function* () {
+    const row = yield* readChat(yield* Database, member, isUuid(ref) ? reference(ref) : ref);
+    if (row.sizeBytes > maxIssueBytes || !issueFileTypes.includes(row.contentType))
+      return yield* Effect.fail(
+        problem(400, "This file type or size cannot be attached to an issue."),
+      );
+    const bytes = Buffer.from(yield* verifiedBytes(row));
+    const file = { name: row.fileName, contentType: row.contentType };
+    return mediaDescriptor(yield* storeIssueMedia(member, issue, "file", file, bytes, true));
+  });
+
 export const mediaTextRange = (
   member: Member,
   ref: string,
@@ -556,8 +626,42 @@ export const mediaTextRange = (
       kind === "attachment"
         ? yield* readIssueMedia(member, ref, "file")
         : yield* readChat(yield* Database, member, isUuid(ref) ? reference(ref) : ref);
+    if (row.contentType === word || row.contentType === excel || row.contentType === pdf) {
+      const key = `${row.contentType}:${row.sha256}`;
+      const store = yield* Storage;
+      const load = verifiedBytes(row).pipe(
+        Effect.provideService(Storage, store),
+        Effect.mapError(({ detail }) => new DocumentTextUnavailable(detail)),
+      );
+      const projection = yield* Effect.tryPromise({
+        try: () => documentText(key, row.contentType, () => Effect.runPromise(load)),
+        catch: (error) =>
+          error instanceof DocumentTextUnavailable
+            ? problem(503, error.message)
+            : problem(400, "The file could not be read within the document extraction limits."),
+      });
+      const size = projection.bytes.length;
+      if (!size)
+        return yield* Effect.fail(
+          problem(
+            400,
+            row.contentType === pdf
+              ? "This PDF has no extractable text. A scanned PDF needs OCR."
+              : "This document has no extractable text.",
+          ),
+        );
+      if (offset > size)
+        return yield* Effect.fail(problem(400, "The offset is beyond the end of the text."));
+      return {
+        bytes: projection.bytes.subarray(offset, offset + limit),
+        size,
+        truncated: projection.truncated,
+      };
+    }
     if (row.contentType !== "text/markdown" && row.contentType !== "text/plain")
-      return yield* Effect.fail(problem(400, "Choose a UTF-8 plain-text or Markdown file."));
+      return yield* Effect.fail(
+        problem(400, "Choose a plain-text, Markdown, DOCX, XLSX or PDF file."),
+      );
     const size = row.sizeBytes;
     if (offset > size)
       return yield* Effect.fail(problem(400, "The offset is beyond the end of the text."));
