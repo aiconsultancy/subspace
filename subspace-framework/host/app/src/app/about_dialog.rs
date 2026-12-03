@@ -35,6 +35,9 @@ impl SubspaceApp {
         update_panel::install(cx);
         self._subscriptions
             .extend(update_panel::observe(window, cx));
+        if let Some(notice) = update_panel::outstanding_notice(cx) {
+            self.push_update_notice(notice, cx);
+        }
     }
 
     pub(super) fn open_about(

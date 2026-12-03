@@ -268,6 +268,20 @@ pub(super) fn observe(window: &mut Window, cx: &mut Context<SubspaceApp>) -> Vec
     ]
 }
 
+/// Outstanding actions also belong to a window opened after the event.
+pub(super) fn outstanding_notice(cx: &App) -> Option<UpdateNotice> {
+    let panel = panel(cx)?;
+    match &panel.read(cx).state {
+        UpdateState::Available(release) => {
+            Some(UpdateNotice::Available(release.version.clone().into()))
+        }
+        UpdateState::Installed(installed) => {
+            Some(UpdateNotice::Installed(installed.version.clone().into()))
+        }
+        _ => None,
+    }
+}
+
 fn check_at_startup(panel: &Entity<UpdatePanel>, cx: &mut Context<SubspaceApp>) {
     let enabled = crate::settings::check_updates_enabled(
         prefs::get(cx, crate::settings::CHECK_UPDATES_KEY).as_deref(),

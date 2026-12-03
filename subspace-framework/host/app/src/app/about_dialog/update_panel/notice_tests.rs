@@ -119,6 +119,23 @@ fn an_installed_update_prompts_and_later_keeps_a_restart_action(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn a_new_window_keeps_the_restart_action_without_repeating_the_prompt(cx: &mut TestAppContext) {
+    let (_root, _window, _app) = open(cx);
+    complete(cx);
+    cx.simulate_prompt_answer("Later");
+    cx.run_until_parked();
+    let another = cx.add_window(|window, cx| SubspaceApp::new(Vec::new(), window, cx));
+    another
+        .update(cx, |app, _, _| {
+            assert!(app.toasts.iter().any(|shown| {
+                shown.toast.text.as_ref() == "Version 1.2.0 installed. Restart to finish updating."
+            }));
+        })
+        .unwrap();
+    assert!(cx.pending_prompt().is_none());
+}
+
+#[gpui_kit::test]
 fn restart_now_uses_the_platform_restart(cx: &mut TestAppContext) {
     let (_root, _window, _app) = open(cx);
     let mut restarted = cx.expect_restart();
