@@ -25,8 +25,7 @@ pub(super) fn render(
             this.focus.focus(window, cx);
         }),
     );
-    let record = this.record.as_ref().and_then(|result| result.as_ref().ok());
-    let Some(record) = record.filter(|record| this.in_scope(&record.project)) else {
+    let Some(record) = this.visible_record() else {
         return inspector.child(feedback::empty_line(
             tokens,
             "projects-inspector-empty",
@@ -52,7 +51,9 @@ pub(super) fn render(
 }
 
 fn empty_message(this: &Projects) -> &'static str {
-    if this.record_task.is_some() || this.directory_task.is_some() {
+    if (this.selected.is_some() && this.record_task.is_some())
+        || (this.projects.is_none() && this.directory_task.is_some())
+    {
         "Loading project…"
     } else if this.selected.is_some() {
         "Project unavailable."

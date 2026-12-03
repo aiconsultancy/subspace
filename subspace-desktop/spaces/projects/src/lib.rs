@@ -9,6 +9,8 @@ mod requests;
 mod search;
 mod settings;
 mod state;
+#[cfg(test)]
+mod test_workspace;
 mod view;
 
 use std::time::Duration;
@@ -19,7 +21,8 @@ use gpui_kit::{
 };
 use subspace_api_client::initiatives::Catalog;
 use subspace_api_client::projects::{
-    Milestone, MilestoneChange, MilestoneFields, PlanningProject, ProjectFields, ProjectUpdate,
+    Milestone, MilestoneChange, MilestoneFields, PlanningProject, PlanningRecord as Record,
+    ProjectCacheUpdate, ProjectFields,
 };
 use subspace_api_client::search_cache::Restored;
 use subspace_api_client::{Error, signed_in_generation};
@@ -46,12 +49,6 @@ enum Tab {
     Documents,
 }
 
-struct Record {
-    project: PlanningProject,
-    milestones: Result<Vec<Milestone>, Error>,
-    update: Result<Option<ProjectUpdate>, Error>,
-}
-
 enum Write {
     Project(ProjectFields),
     Add(MilestoneFields),
@@ -71,12 +68,13 @@ pub struct Projects {
     leading: Option<Entity<OverflowToolbar>>,
     /// The toolbar's trailing actions, which overflow into a menu too.
     trailing: Option<Entity<OverflowToolbar>>,
-    projects: Result<Vec<PlanningProject>, Error>,
+    projects: Option<Result<Vec<PlanningProject>, Error>>,
     retained_directory: Vec<Restored<PlanningProject>>,
     selected: Option<String>,
     inspector_open: bool,
     record: Option<Result<Record, Error>>,
     retained: Option<Restored<Record>>,
+    milestones_stale: bool,
     search_destination: Option<search::Destination>,
     tab: Tab,
     milestone_pages: milestone_page::Pages,
@@ -87,6 +85,8 @@ pub struct Projects {
     directory_task: Option<Task<()>>,
     record_task: Option<Task<()>>,
     write_task: Option<Task<()>>,
+    pending_directory_cache: ProjectCacheUpdate,
+    pending_record_cache: ProjectCacheUpdate,
     _account_task: Task<()>,
     _initiative_changes: Subscription,
 }
@@ -160,12 +160,13 @@ impl Dashboard for Projects {
             menu_anchors: MenuAnchors::default(),
             leading: None,
             trailing: None,
-            projects: Ok(Vec::new()),
+            projects: None,
             retained_directory: Vec::new(),
             selected: None,
             inspector_open: prefs::get(cx, INSPECTOR_KEY).as_deref() != Some("hidden"),
             record: None,
             retained: None,
+            milestones_stale: false,
             search_destination: None,
             tab: Tab::Overview,
             milestone_pages: milestone_page::Pages::default(),
@@ -176,6 +177,8 @@ impl Dashboard for Projects {
             directory_task: None,
             record_task: None,
             write_task: None,
+            pending_directory_cache: ProjectCacheUpdate::default(),
+            pending_record_cache: ProjectCacheUpdate::default(),
             _account_task: cx.spawn(async |this, cx| {
                 loop {
                     cx.background_executor().timer(ACCOUNT_WATCH).await;
@@ -238,10 +241,12 @@ impl Dashboard for Projects {
     fn status(&self, _: &App) -> Option<SharedString> {
         let service = subspace_api_client::service_name();
         let status = match &self.projects {
-            Err(Error::SignInNeeded) => format!("{service} · Sign in required"),
-            Err(_) => format!("{service} · Projects unavailable"),
-            Ok(_) if self.directory_task.is_some() => format!("{service} · Loading projects"),
-            Ok(_) => match self.visible_projects().count() {
+            Some(Err(Error::SignInNeeded)) => format!("{service} · Sign in required"),
+            Some(Err(_)) => format!("{service} · Projects unavailable"),
+            None if self.directory_task.is_some() && self.visible_projects().next().is_none() => {
+                format!("{service} · Loading projects")
+            }
+            _ => match self.visible_projects().count() {
                 1 => format!("{service} · 1 project"),
                 count => format!("{service} · {count} projects"),
             },

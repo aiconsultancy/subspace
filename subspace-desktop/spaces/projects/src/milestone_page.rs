@@ -65,11 +65,7 @@ impl Pages {
 // qual:allow(coupling, oi) reason: "Milestone navigation and reads share the selected project, scroll positions and account lease."
 impl Projects {
     pub(crate) fn milestone(&self, id: &str) -> Option<&Milestone> {
-        let record = self.record.as_ref()?.as_ref().ok()?;
-        if !self.in_scope(&record.project) {
-            return None;
-        }
-        record
+        self.visible_record()?
             .milestones
             .as_ref()
             .ok()?

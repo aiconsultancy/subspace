@@ -1,21 +1,14 @@
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, WindowOptions, px};
+use gpui_kit::{TestAppContext, px};
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 use subspace_framework::dashboard::{Dashboard as _, prefs, workspace::SpaceDock};
 
 use super::{Page, narrow, settle, writable_record};
-use crate::{INSPECTOR_KEY, Projects, Record};
+use crate::{INSPECTOR_KEY, Record};
 
 #[gpui_kit::test]
 fn the_toolbar_lines_up_with_both_dock_headers(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let (window, _board) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Projects::new(window, cx))
-        })
-        .unwrap()
-    });
-    let view = VisualTestContext::from_window(window, cx).into_mut();
+    let (_board, view) = crate::test_workspace::mount(cx);
     view.update(|window, cx| {
         window.render_frame(cx);
         let header = window.find("workspace-navigator-header").bounds();
