@@ -84,7 +84,7 @@ function formatted(text) {
 const normalise = (text) => text.replace(/\r\n?/g, "\n").trim();
 
 export function taskTooltip(value) {
-  const text = normalise(value);
+  const text = normalise(value ?? "");
   if (!text) return "";
   const lines = text.split("\n", HOVER_LINES + 1);
   const excerpt = lines.slice(0, HOVER_LINES).join("\n");
