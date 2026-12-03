@@ -4,6 +4,7 @@ import { marked, type Token } from "marked";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import type { Database } from "./db";
 import { onBackend } from "./db/selected";
+import { listFleetCheckouts } from "./fleet-checkouts";
 import { type createGitHubClient } from "./github-app";
 import { repositoryProjects } from "./github-projects";
 import { githubStatus } from "./github-poll";
@@ -23,6 +24,7 @@ import {
   listDeploymentStatusesWith,
   listPullRequestsWith,
   repoListWith,
+  setFleetCheckoutWith,
   setRepositoriesWith,
 } from "./stores/github-read-settings/policy";
 import { githubReadSettingsSqlite } from "./stores/github-read-settings/sqlite";
@@ -42,12 +44,14 @@ const Repo = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0
 const RepoList = Schema.Struct({
   project: Ref,
   version: Version,
+  supportsFleetCheckout: Schema.Literal(true),
   items: Schema.Array(
     Schema.Struct({
       repository: Repo,
       githubRepositoryId: Schema.Null,
       url: Schema.String,
       archived: Schema.Null,
+      fleetCheckoutEnabled: Schema.Boolean,
     }),
   ),
 });
@@ -328,6 +332,16 @@ export const githubGroup = HttpApiGroup.make("github")
       success: RepoList,
       error: endpointErrors,
     }),
+    HttpApiEndpoint.get("fleetCheckouts", "/fleet-checkouts", {
+      success: Schema.Struct({ repositories: Schema.Array(Repo) }),
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.put("setFleetCheckout", "/projects/:reference/repositories/fleet-checkout", {
+      params,
+      payload: SetRepos,
+      success: Schema.Struct({ version: Version }),
+      error: endpointErrors,
+    }),
     HttpApiEndpoint.get("repositoryProjects", "/repositories/projects", {
       query: RepositoryQuery,
       success: pageOf(Project),
@@ -388,6 +402,14 @@ export const githubHandlers = (
     )
     .handle("repositories", ({ params }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => repoList(member, params.reference))),
+    )
+    .handle("fleetCheckouts", () => handleDb(Effect.flatMap(CurrentMember, listFleetCheckouts)))
+    .handle("setFleetCheckout", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          readSettings((store) => setFleetCheckoutWith(store, member, params.reference, payload)),
+        ),
+      ),
     )
     .handle("repositoryProjects", ({ query }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => repositoryProjects(member, query))),

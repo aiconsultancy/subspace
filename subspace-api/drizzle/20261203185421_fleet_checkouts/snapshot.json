@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "397fe75f-3fae-49a3-8ed3-d2f9b545fea3",
+  "prevIds": [
+    "1954c7b4-1de2-4c63-98d8-197c8f9d3de8"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_repositories",
+        "fleet_checkout_enabled"
+      ],
+      "writes": [
+        "s|col|public.project_repositories.fleet_checkout_enabled",
+        "n|col|public.project_repositories.fleet_checkout_enabled",
+        "e|col|public.project_repositories.fleet_checkout_enabled"
+      ],
+      "reads": [
+        "n|tbl|public.project_repositories",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_repositories",
+        "name": "fleet_checkout_enabled",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

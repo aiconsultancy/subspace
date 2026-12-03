@@ -1348,10 +1348,12 @@ export const projectRepositories = sqliteTable(
     organisationId: organisationId(),
     projectId: uuid("project_id").notNull(),
     repository: text().notNull(),
+    fleetCheckoutEnabled: bool("fleet_checkout_enabled").notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
     ...canonicalUuids("project_repositories", t.organisationId, t.projectId),
+    boolCheck("project_repositories", t.fleetCheckoutEnabled),
     primaryKey({ columns: [t.organisationId, t.projectId, t.repository] }),
     index("project_repositories_repository_index").on(t.repository),
     foreignKey({

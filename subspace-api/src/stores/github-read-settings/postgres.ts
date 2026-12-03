@@ -1,4 +1,4 @@
-import { and, eq, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import {
@@ -50,7 +50,10 @@ function readsPostgres(db: EffectPgDatabase): GithubReadReads {
         .pipe(Effect.map((rows) => rows.map(({ status }) => status))),
     repositories: (organisationId, projectId) =>
       db
-        .select()
+        .select({
+          repository: projectRepositories.repository,
+          fleetCheckoutEnabled: projectRepositories.fleetCheckoutEnabled,
+        })
         .from(projectRepositories)
         .where(
           and(
@@ -58,8 +61,7 @@ function readsPostgres(db: EffectPgDatabase): GithubReadReads {
             eq(projectRepositories.projectId, projectId),
           ),
         )
-        .orderBy(projectRepositories.repository)
-        .pipe(Effect.map((rows) => rows.map(({ repository }) => repository))),
+        .orderBy(projectRepositories.repository),
     repositoryProjects: (organisationId, repository, includeArchived, policy) =>
       db
         .select({ project: projects, lead: users })
@@ -121,6 +123,18 @@ function editsPostgres(tx: EffectPgDatabase): GithubEdits {
         .insert(projectRepositories)
         .values(repositories.map((repository) => ({ organisationId, projectId, repository })))
         .onConflictDoNothing()
+        .pipe(Effect.asVoid),
+    setCheckoutEnabled: (organisationId, projectId, repositories, enabled) =>
+      tx
+        .update(projectRepositories)
+        .set({ fleetCheckoutEnabled: enabled })
+        .where(
+          and(
+            eq(projectRepositories.organisationId, organisationId),
+            eq(projectRepositories.projectId, projectId),
+            inArray(projectRepositories.repository, repositories),
+          ),
+        )
         .pipe(Effect.asVoid),
   };
 }

@@ -21,6 +21,7 @@ import type {
   ProjectRow,
   PullRequestLinkRow,
   PullRequestRow,
+  RepositoryMapping,
   RepositoryProjectReference,
 } from "./contract";
 
@@ -78,15 +79,21 @@ function readVisibleProject(
   });
 }
 
-function repositoryList(project: string, version: number, repositories: readonly string[]) {
+function repositoryList(
+  project: string,
+  version: number,
+  repositories: readonly RepositoryMapping[],
+) {
   return {
     project,
     version,
-    items: repositories.map((repository) => ({
+    supportsFleetCheckout: true as const,
+    items: repositories.map(({ repository, fleetCheckoutEnabled }) => ({
       repository,
       githubRepositoryId: null,
       url: fullUrl(repository),
       archived: null,
+      fleetCheckoutEnabled,
     })),
   };
 }
@@ -172,10 +179,57 @@ export function setRepositoriesWith(
         yield* tx.removeRepositoriesExcept(member.organisationId, visible.id, repositories);
         if (repositories.length)
           yield* tx.addRepositories(member.organisationId, visible.id, repositories);
-        return repositoryList(visible.key, version, repositories);
+        return repositoryList(
+          visible.key,
+          version,
+          yield* tx.repositories(member.organisationId, visible.id),
+        );
       }),
     );
   });
+}
+
+export function setFleetCheckoutWith(
+  store: GithubReadStore,
+  member: InitiativeCaller,
+  reference: string,
+  payload: { repositories: ReadonlyArray<string>; version: number },
+) {
+  const forbidden = problem(403, "Fleet checkout configuration requires an administrator.");
+  if (!isAdministrator(member)) return Effect.fail(forbidden);
+  return store.transaction((tx) =>
+    Effect.gen(function* () {
+      const { organisationId } = member;
+      yield* tx.lockIssues(organisationId);
+      const { project } = yield* readVisibleProject(tx, member, reference);
+      if (!isAdministrator(yield* requireProjectWrite(tx, member, project)))
+        return yield* Effect.fail(forbidden);
+      yield* requireEditableRepositoryProject(project, payload.version);
+
+      const mappings = yield* tx.repositories(organisationId, project.id);
+      const enabled = new Set(payload.repositories.map((repo) => repo.toLowerCase()));
+      if ([...enabled].some((repo) => repo.endsWith("/.") || repo.endsWith("/..")))
+        return yield* Effect.fail(problem(400, "Invalid repository name for fleet checkout."));
+      const linked = new Set(mappings.map(({ repository }) => repository));
+      if ([...enabled].some((repo) => !linked.has(repo)))
+        return yield* Effect.fail(problem(404, "Repository is not linked to this project."));
+      const changed = mappings.filter(
+        (row) => row.fleetCheckoutEnabled !== enabled.has(row.repository),
+      );
+      if (!changed.length) return { version: project.version };
+
+      const version = yield* tx.bumpProject(organisationId, project.id, project.version);
+      if (version === undefined)
+        return yield* Effect.fail(problem(409, "The project version is stale."));
+      for (const activate of [true, false]) {
+        const names = changed
+          .filter((row) => enabled.has(row.repository) === activate)
+          .map(({ repository }) => repository);
+        if (names.length) yield* tx.setCheckoutEnabled(organisationId, project.id, names, activate);
+      }
+      return { version };
+    }),
+  );
 }
 
 function prDto(row: PullRequestRow, link: PullRequestLinkRow) {

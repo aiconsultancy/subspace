@@ -1,4 +1,5 @@
 //! Settings navigation for projects and the organisation's document catalogue.
+mod fleet_checkout;
 mod requests;
 mod view;
 
@@ -11,6 +12,7 @@ use subspace_framework::dashboard::settings::{BoardSettingsEditor, SettingsEdito
 use crate::documents;
 
 use crate::project_editor::{Form, FormOwner};
+use fleet_checkout::FleetCheckout;
 use requests::{Change, Listing};
 
 pub(super) fn factory(
@@ -29,6 +31,7 @@ pub(super) fn factory(
             enabled,
             account: signed_in_generation(),
             document_types: false,
+            fleet_checkout: FleetCheckout::default(),
             archived: false,
             listing: None,
             selected: None,
@@ -47,6 +50,7 @@ struct ProjectsSettings {
     enabled: bool,
     account: Option<u64>,
     document_types: bool,
+    fleet_checkout: FleetCheckout,
     archived: bool,
     listing: Option<Listing>,
     selected: Option<String>,
@@ -79,6 +83,7 @@ impl ProjectsSettings {
         }
         self.archive_confirmation = false;
         self.selected = id;
+        self.load_checkouts(window, cx);
         self.form = self.current().and_then(|row| {
             row.version
                 .map(|version| Box::new(Form::new(row, version, window, cx)))

@@ -1,4 +1,4 @@
-import { and, asc, eq, notInArray } from "drizzle-orm";
+import { and, asc, eq, inArray, notInArray } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -40,7 +40,10 @@ export function readsSqlite(tx: SqliteTransaction): GithubReadReads {
     },
     repositories: (organisationId, projectId) =>
       tx
-        .select()
+        .select({
+          repository: sqlite.projectRepositories.repository,
+          fleetCheckoutEnabled: sqlite.projectRepositories.fleetCheckoutEnabled,
+        })
         .from(sqlite.projectRepositories)
         .where(
           and(
@@ -48,8 +51,7 @@ export function readsSqlite(tx: SqliteTransaction): GithubReadReads {
             eq(sqlite.projectRepositories.projectId, canonical(projectId)),
           ),
         )
-        .orderBy(asc(sqlite.projectRepositories.repository))
-        .pipe(Effect.map((rows) => rows.map(({ repository }) => repository))),
+        .orderBy(asc(sqlite.projectRepositories.repository)),
     repositoryProjects: (organisationId, repository, includeArchived, policy) => {
       const organisation = canonical(organisationId);
       return tx
@@ -135,6 +137,18 @@ function editsSqlite(tx: SqliteTransaction): GithubEdits {
           })),
         )
         .onConflictDoNothing()
+        .pipe(Effect.asVoid),
+    setCheckoutEnabled: (organisationId, projectId, repositories, enabled) =>
+      tx
+        .update(sqlite.projectRepositories)
+        .set({ fleetCheckoutEnabled: enabled })
+        .where(
+          and(
+            eq(sqlite.projectRepositories.organisationId, canonical(organisationId)),
+            eq(sqlite.projectRepositories.projectId, canonical(projectId)),
+            inArray(sqlite.projectRepositories.repository, repositories),
+          ),
+        )
         .pipe(Effect.asVoid),
   };
 }
