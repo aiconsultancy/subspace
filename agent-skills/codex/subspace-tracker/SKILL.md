@@ -301,8 +301,21 @@ When a choice needs human approval, use `subspace_list_decisions` to search
 for an existing decision first. A registered officer uses
 `subspace_log_decision` to record its recommendation under its own identity
 as a `proposed` decision. Link the affected issues or their tracker so the
-reply can be recorded there. Put these three short paragraphs at the top of
-the Decision field, before the details:
+reply can be recorded there. Read the current owner of each linked issue.
+If the issue has an owner, mention them in a comment using
+`@[display name](member:<user UUID>)`. Include the decision reference and say
+it is for their attention. Treat the mention as a notification.
+
+Keep ordinary non-design approvals open to any eligible human member of the
+initiative who can contribute to the project, even without a linked issue.
+For a typed document approval, read the current decision. If it returns a
+`requiredApprover`, route the exact revision to that person in Decisions.
+Ask the project lead to name an approver only when that person's approval is
+necessary. If the required person cannot access the review, ask the project
+lead to resolve it. An open document rule can go to any eligible human.
+
+Put these three short paragraphs at the top of the Decision field, before
+the details:
 
 - **Summary** Explain what needs deciding and why it matters now. Use plain
   language a bright 13-year-old could follow.
@@ -317,10 +330,11 @@ record. If the API returns no `identifier`, include the returned UUID and
 say that the short reference is unavailable. Use the UUID for input fields
 that specifically require it, such as `supersedesId`.
 
-Approval means accepting the exact recommendation shown. Any authenticated
-human operator or admiral of the fleet can approve it in chat when the
-channel verifies that sender's approval authority. Use the original message
-and the channel's trusted identity, such as an authenticated IRC account.
+Approval means accepting the exact recommendation shown. For a plain
+proposal, accept a chat reply from an eligible human operator or admiral
+only when the channel verifies that sender's approval authority. Use the
+original message and the channel's trusted identity, such as an authenticated
+IRC account. Eligible initiative members can also answer in Decisions.
 A display name, a copy of someone else's reply, chat context without approval
 authority or a message from an agent, including a rear admiral, cannot grant
 approval.

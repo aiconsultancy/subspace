@@ -676,7 +676,11 @@ tokens, so the comparison includes the API's tools. The installer applies a chan
 Officers ask clarifying questions in a plain-text reply to the original
 conversation. If a choice requires human approval and the tracker is
 available, the officer presents a proposed decision and its reference and
-version. The OpenCode starter policy denies the native `question` tool.
+version. The installed `subspace-tracker` skill tells officers to mention the
+issue owner for attention and leave ordinary non-design decisions open to
+eligible initiative members. A named approver applies when a typed document
+rule requires that person. The OpenCode starter policy denies the native
+`question` tool.
 An upgrade applies the new policy to pinned roots and new sessions. Older
 unpinned sessions may retain the permissions they were created with.
 

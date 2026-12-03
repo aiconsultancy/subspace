@@ -11,7 +11,11 @@ The shared Subspace tracker skill tells officers to record proposals in
 Subspace and lead with a short summary, recommendation and action that
 approval permits. Each chat question includes its decision reference.
 Authenticated human fleet operators and admirals can approve the proposal
-shown. Officers retain the original chat evidence and the approved version.
+shown if they are eligible to answer and the channel verifies their authority.
+Officers retain the original chat evidence and the approved version. For an
+issue-linked request, they mention the issue owner for attention. Ordinary
+non-design approvals are open to eligible initiative members. Officers route a
+typed document approval to a named person when the project rule requires them.
 
 ## Delivery
 
