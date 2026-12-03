@@ -41,6 +41,7 @@ impl EditTarget {
                 Self::Property(Field::Owner)
             }
             "Assignee" => Self::Property(Field::Assignee),
+            "Ready for agents" if !tracker => Self::Property(Field::ReadyForAgents),
             "Labels" => Self::Property(Field::Labels),
             "Due date" => Self::DueDate,
             "Milestone" => Self::Property(Field::Milestone),

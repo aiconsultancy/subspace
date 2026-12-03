@@ -8,6 +8,7 @@ import {
   type ProjectUpdate,
 } from "../../projects";
 import { stateTypes } from "../../schema";
+import { issueActivityInput } from "../issue-activity/activity";
 import type {
   InitiativeRow,
   ProjectChanges,
@@ -112,6 +113,27 @@ export function createProjectWith(
     if (reviewRequirements)
       yield* store.writeReviewRequirements(member, project.id, project.version, reviewRequirements);
     yield* store.insertStates(defaultStates(member.organisationId, project.id, defaultStateId));
+    const [counter] = yield* store.takeIssueNumber(member.organisationId, project.id);
+    if (!counter)
+      return yield* Effect.fail(problem(500, "The project could not allocate its first issue."));
+    const number = counter.nextIssueNumber - 1;
+    const tracker = yield* store.insertTracker({
+      organisationId: member.organisationId,
+      projectId: project.id,
+      number,
+      identifier: `${project.key}-${number}`,
+      type: "tracker",
+      title: "General updates",
+      summary: "One-off requests without a dedicated tracker need a place to be recorded.",
+      description: "File one-off requests here when they do not have a dedicated tracker.",
+      stateId: defaultStateId,
+      createdById: member.id,
+    });
+    if (!tracker)
+      return yield* Effect.fail(problem(500, "The General updates tracker could not be created."));
+    yield* store.recordActivity(
+      issueActivityInput(member, tracker.id, "issue.created", { mentionUserIds: [] }),
+    );
     return projectDto(project, lead);
   });
 }

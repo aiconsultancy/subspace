@@ -197,6 +197,8 @@ const NewIssueInProject = Schema.Struct({
 export const onBehalfMarker = "**On behalf of <Name> (<Model and version>):**";
 const asPerson = `As a person's local agent (subspace_whoami kind "human"), start`;
 const fullRules = "Full rules: the subspace-tracker skill.";
+const generalUpdatesGuidance =
+  "For new one-off issues without a dedicated tracker, use the project's General updates tracker. Find that title in the same project and create a top-level tracker if missing.";
 
 /**
  * The server instructions `initialize` returns: the tracker skill's rules for filing work, for an
@@ -208,7 +210,7 @@ export const mcpInstructions = `This is the Subspace tracker. The subspace-track
 2. Search before you create: subspace_list_issues with filters.q and includeArchived true, adding type "tracker" for trackers. With no stateType filter the search covers every state, open and closed, and includeArchived adds archived issues; filters combine, so use stateType only to narrow a search on purpose. Extend an issue or tracker that covers the work rather than filing a duplicate.
 3. Size an issue to one working session. Do not file one issue per small finding, review note or follow-up: add it as a comment (subspace_create_comment) or a to-do (subspace_add_todos) on the issue it belongs to, or batch small related items into one issue per area.
 4. Give every issue and tracker a one-line summary (required on create, at most 300 characters) that says in plain words what it is for, so a list of issues can be read without opening them; a tracker's summary says what it groups. Keep it current with subspace_update_issue when the scope changes, especially after folding or regrouping issues.
-5. Group related issues under a tracker (type "tracker", children by parentId). Reuse a tracker that fits before creating one, keep trees shallow, and do not park unrelated issues under a tracker: its state follows its direct children.`;
+5. Group related issues under a tracker (type "tracker", children by parentId). Reuse a suitable tracker. ${generalUpdatesGuidance} Keep trees shallow: state follows direct children.`;
 
 const { projectId: _projectId, ...decisionFields } = NewDecision.fields;
 const decision = { decisionId: DecisionRef };
@@ -490,19 +492,19 @@ export const mcpTools = {
     listProjectDocumentTypes,
   ),
   subspace_update_document: tool(
-    "Save a new revision of a document.",
+    "Save a new revision using the current baseRevision. With rear-admiral document writes enabled, captains ask their rear admiral and include the document reference, proposed change and original request reference. Rear admirals use their signed connection.",
     false,
     Schema.Struct({ ...document, ...EditDocument.fields }),
     (member, { document, ...input }) => changeDocument(member, document, input),
   ),
   subspace_archive_document: tool(
-    "Archive a document.",
+    "Archive a document. When signed officer document writes are enabled, captains ask the rear admiral. A person archives a document that requires human approval.",
     false,
     Schema.Struct(document),
     (member, { document }) => changeDocument(member, document, true),
   ),
   subspace_unarchive_document: tool(
-    "Restore a document.",
+    "Restore a document. When signed officer document writes are enabled, captains ask the rear admiral to use their signed connection.",
     false,
     Schema.Struct(document),
     (member, { document }) => changeDocument(member, document, false),
@@ -767,7 +769,7 @@ export const mcpTools = {
     (member, args) => getIssue(member, args.issue),
   ),
   subspace_create_issue: tool(
-    `Create an issue in a project identified by its key or UUID. Search first with subspace_list_issues (filters.q and includeArchived true, with no stateType, so open, closed and archived issues all match) and extend an issue or tracker that covers the work. Size an issue to one working session: put a small finding, review note or follow-up in a comment or to-do on the issue it belongs to, or batch small related items into one issue per area. Write a one-line summary (at most 300 characters) that says in plain words what the issue is for, so a list reads without opening it; a tracker's summary says what it groups. Keep it current with subspace_update_issue when the scope changes. Group related issues under a tracker (type "tracker", children by parentId): reuse a tracker that fits, keep trees shallow, and keep unrelated issues out, as a tracker's state follows its direct children. ${asPerson} the description with ${onBehalfMarker} and keep the title clean; a fleet agent (kind "agent") uses no marker. ${fullRules} A fleet agent that sets a non-null assigneeId or sends readyForAgents receives 403 when the project belongs to another fleet.`,
+    `Create an issue in a project identified by its key or UUID. Search first with subspace_list_issues (filters.q and includeArchived true, with no stateType, so open, closed and archived issues all match) and extend an issue or tracker that covers the work. Size an issue to one working session: put a small finding, review note or follow-up in a comment or to-do on the issue it belongs to, or batch small related items into one issue per area. Write a one-line summary (at most 300 characters) that says in plain words what the issue is for, so a list reads without opening it; a tracker's summary says what it groups. Keep it current with subspace_update_issue when the scope changes. Group related issues under a tracker (type "tracker", children by parentId): reuse a tracker that fits. ${generalUpdatesGuidance} Keep trees shallow: state follows direct children. ${asPerson} the description with ${onBehalfMarker} and keep the title clean; a fleet agent (kind "agent") uses no marker. ${fullRules} A fleet agent that sets a non-null assigneeId or sends readyForAgents receives 403 when the project belongs to another fleet.`,
     false,
     NewIssueInProject,
     (member, { project, projectId, ...payload }) =>
@@ -779,7 +781,7 @@ export const mcpTools = {
       }),
   ),
   subspace_update_issue: tool(
-    `Patch an issue using its current version. Extend an existing issue (description, to-dos, comments) rather than filing a new one for a small follow-up. Keep the one-line summary current when the scope changes, especially after folding or regrouping issues; a tracker's summary says what it groups. Set parentId to group an issue under a tracker of related work; a tracker's state follows its direct children, so keep unrelated issues out. On a tracker, assigneeId only changes the tracker unless assignUnassignedChildren is true. Ask for confirmation before setting that flag. A tracker state change needs moveOpenChildren: true and a Backlog or Todo stateId; ask for confirmation before moving the open direct issue children. ${asPerson} any description you write with ${onBehalfMarker}, and add a one-line comment with that marker for a change with no text of its own; a fleet agent (kind "agent") uses no marker. ${fullRules} A fleet agent that sets a non-null assigneeId or sends readyForAgents receives 403 when the issue's project belongs to another fleet.`,
+    `Patch an issue using its current version. Extend an existing issue (description, to-dos, comments) rather than filing a new one for a small follow-up. Keep the one-line summary current when the scope changes, especially after folding or regrouping issues; a tracker's summary says what it groups. Use parentId to group an issue under its dedicated tracker or the project's General updates tracker for one-off work. On a tracker, assigneeId only changes the tracker unless assignUnassignedChildren is true. Ask for confirmation before setting that flag. A tracker state change needs moveOpenChildren: true and a Backlog or Todo stateId; ask for confirmation before moving the open direct issue children. ${asPerson} any description you write with ${onBehalfMarker}, and add a one-line comment with that marker for a change with no text of its own; a fleet agent (kind "agent") uses no marker. ${fullRules} A fleet agent that sets a non-null assigneeId or sends readyForAgents receives 403 when the issue's project belongs to another fleet.`,
     false,
     Schema.Struct({ ...issue, changes: EditIssue }),
     (member, args) => editIssue(member, args.issue, args.changes),

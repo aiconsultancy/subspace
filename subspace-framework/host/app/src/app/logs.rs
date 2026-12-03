@@ -19,6 +19,11 @@ impl SubspaceApp {
             view.focus_handle(cx).focus(window, cx);
             return;
         }
+        if self.defer_space_change(window, cx, |app, window, cx| {
+            app.open_log_view(&OpenLogView, window, cx);
+        }) {
+            return;
+        }
         if !self.close_jig(window, cx) {
             return;
         }

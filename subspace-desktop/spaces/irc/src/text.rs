@@ -5,7 +5,8 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use gpui_kit::{AnyElement, AnyView, App, Hsla, IntoElement as _, SharedString, Window};
+use gpui_kit::base::{TextSelection, TextSelectionScopeId};
+use gpui_kit::{AnyView, App, Hsla, SharedString, Window};
 use subspace_framework::dashboard::{Tokens, Tone, rich};
 
 use crate::markup::{self, Ref, Rendered};
@@ -74,18 +75,17 @@ fn css_hex(color: Hsla) -> String {
     format!("#{:08x}", u32::from(color.to_rgb()))
 }
 
-/// One selectable view and the shared Copy menu. Literal references keep
-/// their native styling and hover cards through Kit's inline plugin API.
-pub(crate) fn selectable(
-    id: SharedString,
-    text: Rendered,
-    tone: Tone,
-    refs: Option<RefHandlers>,
-    cx: &App,
-) -> AnyElement {
-    prepared(id, text, tone, refs, cx).into_any_element()
+/// Retain a selected endpoint's native text state across row recycling.
+pub(crate) fn virtual_row(
+    text: rich::RichText,
+    (scope, order): (TextSelectionScopeId, u64),
+) -> rich::RichText {
+    text.state_from(move |window, cx| TextSelection::retained_virtual_row(scope, order, window, cx))
+        .native(move |view, _| view.virtual_selection_row(order))
 }
 
+/// One selectable view and the shared Copy menu. Literal references keep
+/// their native styling and hover cards through Kit's inline plugin API.
 pub(crate) fn prepared(
     id: SharedString,
     text: Rendered,

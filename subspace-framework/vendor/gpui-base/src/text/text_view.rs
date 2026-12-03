@@ -267,6 +267,7 @@ pub struct TextView {
     blockquote_style: Option<StyleRefinement>,
     style: StyleRefinement,
     selectable: bool,
+    virtual_selection_order: Option<u64>,
     selection_format: SelectionFormat,
     scrollable: bool,
     max_lines: Option<usize>,
@@ -320,6 +321,7 @@ impl TextView {
             blockquote_style: None,
             style: StyleRefinement::default(),
             selectable: true,
+            virtual_selection_order: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
             max_lines: None,
@@ -350,6 +352,7 @@ impl TextView {
             style: StyleRefinement::default(),
             state: None,
             selectable: true,
+            virtual_selection_order: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
             max_lines: None,
@@ -380,6 +383,7 @@ impl TextView {
             style: StyleRefinement::default(),
             state: None,
             selectable: true,
+            virtual_selection_order: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
             max_lines: None,
@@ -448,6 +452,12 @@ impl TextView {
     /// the I-beam still shows while a drag selection is in progress.
     pub fn selectable(mut self, selectable: bool) -> Self {
         self.selectable = selectable;
+        self
+    }
+
+    /// Uses an explicit document order for this virtualised row's selection.
+    pub fn virtual_selection_row(mut self, order: u64) -> Self {
+        self.virtual_selection_order = Some(order);
         self
     }
 
@@ -1177,6 +1187,8 @@ impl Element for TextView {
                 content_bounds,
                 scroll_offset,
                 self_scroll,
+                self.virtual_selection_order
+                    .map(|order| (order, state.downgrade())),
                 window,
                 cx,
             );

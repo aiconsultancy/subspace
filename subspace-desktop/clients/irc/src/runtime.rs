@@ -103,8 +103,8 @@ fn route(networks: &mut BTreeMap<NetworkId, Handle>, command: Command, events: &
     }
 }
 
-/// Hands `command` to its network. A reaction that no network takes, as
-/// for a network not configured or stopping, is answered as not connected.
+/// Hands `command` to its network. Sends and reactions that no network takes
+/// get a refusal so the caller can recover.
 fn forward(networks: &BTreeMap<NetworkId, Handle>, command: Command, events: &EventSink) {
     let handle = command.network().and_then(|network| networks.get(network));
     let command = match command {
@@ -116,7 +116,7 @@ fn forward(networks: &BTreeMap<NetworkId, Handle>, command: Command, events: &Ev
         None => Some(command),
     };
     if let Some(NetCommand::Session(command)) = unsent {
-        events.extend_updates(network::refuse_reaction(&command));
+        events.extend_updates(network::refuse_unrouted(&command));
     }
 }
 
@@ -172,7 +172,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::forward;
-    use crate::model::{BufferKey, Command, NetworkId, ReactionError, Target, Update};
+    use crate::model::{
+        BufferKey, Command, Event, NetworkId, ReactionError, SendResult, Target, Update,
+    };
     use crate::network::EventSink;
 
     #[test]
@@ -200,6 +202,33 @@ mod tests {
                 buffer,
                 msgid: "m1".into(),
                 error: ReactionError::NotConnected,
+            }]
+        );
+    }
+
+    #[test]
+    fn an_attachment_send_no_network_takes_is_refused() {
+        let events = EventSink::default();
+        let buffer = BufferKey {
+            network: NetworkId("gone".into()),
+            target: Target::Channel("#c".into()),
+        };
+        forward(
+            &BTreeMap::new(),
+            Command::SendAllTogether {
+                buffer: buffer.clone(),
+                id: 1,
+                lines: vec!["Attachment reference".into()],
+                reply_to: Some("m1".into()),
+            },
+            &events,
+        );
+        assert_eq!(
+            events.events(),
+            [Event::Sent {
+                buffer,
+                id: 1,
+                result: SendResult::Refused("This IRC network is no longer available.".into()),
             }]
         );
     }

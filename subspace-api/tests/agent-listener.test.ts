@@ -146,11 +146,35 @@ const listener = config({
   ENABLE_DEV_AUTH: "true",
   AGENT_PORT: "3001",
 }).agent!;
-const app = agentRoutes(listener, stubResources(stub), directory).pipe(
+const resources = stubResources(stub);
+const app = agentRoutes(listener, resources, false, directory).pipe(
   Layer.provide(BunHttpServer.layerHttpServices),
 );
 const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true });
 afterAll(() => dispose());
+
+test("the legacy listener cannot revise documents when signed officer writes are required", async () => {
+  const signedWrites = agentRoutes(listener, resources, true, directory).pipe(
+    Layer.provide(BunHttpServer.layerHttpServices),
+  );
+  const web = HttpRouter.toWebHandler(signedWrites, { disableLogger: true });
+  try {
+    for (const agent of ["Orion", "Admiral"]) {
+      const request = new Request("http://127.0.0.1:3001/api/v1/documents/EXA-DOC-1", {
+        method: "PUT",
+        headers: {
+          Host: "127.0.0.1:3001",
+          "X-Subspace-Agent": agent,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ baseRevision: 1, title: "Test change" }),
+      });
+      await refused(await web.handler(request), 403, "signed Subspace connection");
+    }
+  } finally {
+    await web.dispose();
+  }
+});
 
 function send(
   path: string,

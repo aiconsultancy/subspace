@@ -435,10 +435,11 @@ none.
 
 ### Send files as attachments
 
-Choose the paperclip (**Attach files…**) to browse for one or more files.
-You can also drop several files at once onto the message box or paste them into the
-conversation. The draft stays in the message box. When you want to send the
-draft itself as a Markdown file, choose **Attach draft as Markdown**.
+In either the channel composer or a thread reply, choose the paperclip
+(**Attach files…**) to browse for one or more files. You can also paste files
+into the editor or drag them onto it. Release them when the editor shows
+**Drop files to attach**. Each editor keeps its own draft and files. To send
+the draft itself as a Markdown file, choose **Attach draft as Markdown**.
 
 Each file waits above the composer as a small thumbnail. Hover it for the name
 and size, or choose **×** to remove it. Removing a converted draft puts its
@@ -485,10 +486,14 @@ expired upload shows **Attachment unavailable** with its key. Sign in under
 
 If an upload result is unclear, or you signed in again after uploading, use
 **Check upload**: it asks Subspace about the same upload instead of uploading
-again. Sent references are never resent automatically. After sending, the
-attachments stay until the message comes back from the server; you can keep
-typing and press **Enter** to send ordinary messages, or choose **Dismiss** to
-clear them without sending anything again. Text typed in the meantime is kept.
+again. Sent references are never resent automatically. Attachments stay until
+the message comes back from the server. While waiting, you can keep typing
+and press **Enter** to send ordinary messages. Once the message has been
+written to the connection, **Dismiss** clears the attachments without sending
+them again. Text typed in the meantime is kept.
+
+If the original thread message drops out of loaded history, **Copy draft**
+under **Unsent replies** also recovers text converted to a Markdown attachment.
 
 ### Format messages
 

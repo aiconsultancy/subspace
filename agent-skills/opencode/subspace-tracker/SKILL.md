@@ -113,9 +113,9 @@ rules in brief.
   create, one line of at most 300 characters. Keep it current with
   `subspace_update_issue` when the scope changes, especially after folding or
   regrouping issues.
-- **Group related issues under a tracker.** Reuse a tracker that fits before
-  creating one, keep trees shallow, and do not park unrelated issues under a
-  tracker: its state follows its direct children.
+- **Group related issues under a tracker.** Reuse a dedicated tracker when one
+  fits. Put new one-off issues without one under the project's **General updates**
+  tracker. Keep dedicated trackers focused. A tracker's state follows its direct children.
 
 ## Issues, trackers and sub-issues
 
@@ -137,8 +137,11 @@ have an assignee. They cannot take an estimate or be marked Ready for agents.
    scope and children. Extend a suitable open tracker or reuse a completed
    one, which reopens when it gains an open child. If it is archived, get
    authorisation to unarchive it before adding children.
-2. Only when none fits, create one with `subspace_create_issue` and
-   `"type": "tracker"`. Required: `project` (key or UUID), `title`, `summary`.
+2. For one-off work without a dedicated tracker, find **General updates** in
+   the same project and check the exact title and top-level tracker type. New
+   projects have this tracker. If it is missing in an older project, create it
+   with `subspace_create_issue` and `"type": "tracker"`. Required: `project` (key
+   or UUID), `title`, `summary`. Use a dedicated tracker for a larger work stream.
 3. Add children with `parentId` set to the parent's key (`NAV-12`) or UUID, on
    create or with `subspace_update_issue`. Read them with
    `subspace_list_issues` and `filters: {"parent": "NAV-12"}`; issue detail also
@@ -364,6 +367,12 @@ there. Also acknowledge receipt when the outcome needs no follow-up work.
   `subspace_get_document`, `subspace_create_document`, `subspace_update_document`
   (with `baseRevision`), `subspace_archive_document`,
   `subspace_unarchive_document` and `subspace_list_document_revisions`.
+  If a document change returns 403 asking for your rear admiral, ask them
+  in Fleet command. Include the original request reference, document reference
+  and proposed change. The rear admiral checks the original instruction and
+  its scope, reads the current revision and uses their signed Subspace
+  connection. Include the original request reference in the revision note.
+  Ask a person to archive a document that requires human approval.
 - **Reviews**: `subspace_get_review_requirements`, `subspace_record_review`,
   `subspace_list_reviews` and `subspace_get_review_status`.
 - **Chat files**: use `subspace_read_chat_upload` when advertised with the

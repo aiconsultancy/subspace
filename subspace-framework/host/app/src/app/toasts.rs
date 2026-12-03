@@ -2,14 +2,14 @@
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    Context, Div, InteractiveElement as _, IntoElement, ParentElement, Stateful,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement, Stateful,
     StatefulInteractiveElement as _, Styled, div, px,
 };
-use subspace_dashboard::action::{Intent, icon_button};
+use subspace_dashboard::action::{Intent, action_button, icon_button};
 use subspace_dashboard::{Toast, ToastTone, Tokens, links};
 use subspace_lucide::IconName;
 
-use super::SubspaceApp;
+use super::{SubspaceApp, about_dialog::update_panel::UpdateNotice};
 
 /// How many toasts the stack shows at once.
 pub const MAX_TOASTS: usize = 4;
@@ -27,18 +27,12 @@ const DISMISS_LABEL: &str = "Dismiss notification";
 pub struct ShownToast {
     pub id: u64,
     pub toast: Toast,
-    /// When set, the toast's link opens the About dialog instead of a URL.
-    opens_about: bool,
+    update: Option<UpdateNotice>,
 }
 
 /// Only an HTTPS link is offered, so a toast cannot open a local handler.
 fn link_is_safe(href: &str) -> bool {
     href.starts_with("https://")
-}
-
-/// The toast text for a newer release found at startup (REQ-07).
-fn update_available_text(version: &str) -> String {
-    format!("Version {version} is available")
 }
 
 fn toast_border_color(tone: ToastTone, tokens: &Tokens) -> gpui_kit::Hsla {
@@ -55,7 +49,7 @@ impl SubspaceApp {
             ShownToast {
                 id: 0,
                 toast,
-                opens_about: false,
+                update: None,
             },
             cx,
         );
@@ -74,34 +68,44 @@ impl SubspaceApp {
         }
     }
 
-    /// A toast naming the version found at startup, whose link opens the
-    /// About dialog (REQ-07) instead of a URL.
-    pub(super) fn push_update_toast(&mut self, version: &str, cx: &mut Context<Self>) {
-        let toast = Toast::info(update_available_text(version)).link("", "View");
+    pub(super) fn push_update_notice(&mut self, update: UpdateNotice, cx: &mut Context<Self>) {
+        self.toasts.retain(|shown| shown.update.is_none());
         self.push_shown_toast(
             ShownToast {
                 id: 0,
-                toast,
-                opens_about: true,
+                toast: update.toast(),
+                update: Some(update),
             },
             cx,
         );
+    }
+
+    pub(super) fn clear_old_update_notices(&mut self, cx: &Context<Self>) {
+        self.toasts.retain(|shown| {
+            shown
+                .update
+                .as_ref()
+                .is_none_or(|notice| notice.is_current(cx))
+        });
     }
 
     fn push_shown_toast(&mut self, mut shown: ShownToast, cx: &mut Context<Self>) {
         self.next_toast += 1;
         shown.id = self.next_toast;
         let id = shown.id;
-        let duration = shown.toast.duration();
+        let duration = shown.update.is_none().then(|| shown.toast.duration());
         if self.toasts.len() >= MAX_TOASTS {
-            self.toasts.remove(0);
+            let oldest_timed = self.toasts.iter().position(|shown| shown.update.is_none());
+            self.toasts.remove(oldest_timed.unwrap_or(0));
         }
         self.toasts.push(shown);
-        cx.spawn(async move |app, cx| {
-            cx.background_executor().timer(duration).await;
-            _ = app.update(cx, |app, cx| app.dismiss_toast(id, cx));
-        })
-        .detach();
+        if let Some(duration) = duration {
+            cx.spawn(async move |app, cx| {
+                cx.background_executor().timer(duration).await;
+                _ = app.update(cx, |app, cx| app.dismiss_toast(id, cx));
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -114,23 +118,19 @@ impl SubspaceApp {
         shown: &ShownToast,
         tokens: &Tokens,
         cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
+    ) -> Option<AnyElement> {
         let id = shown.id;
-        let link = shown.toast.link.as_ref()?;
-        if shown.opens_about {
-            let label = link.label.clone();
+        if let Some(notice) = shown.update.clone() {
             return Some(
-                div()
-                    .id(("toast-link", id))
-                    .text_color(tokens.accent)
-                    .cursor_pointer()
-                    .child(label)
+                action_button(("toast-link", id), Intent::Quiet, None, notice.label())
+                    .compact()
                     .on_click(cx.listener(move |app, _, window, cx| {
-                        app.dismiss_toast(id, cx);
-                        app.open_about(&super::OpenAbout, window, cx);
-                    })),
+                        notice.activate(app, window, cx);
+                    }))
+                    .into_any_element(),
             );
         }
+        let link = shown.toast.link.as_ref()?;
         if !link_is_safe(&link.href) {
             return None;
         }
@@ -143,7 +143,8 @@ impl SubspaceApp {
                 .child(link.label.clone())
                 .on_click(move |_, _, cx| {
                     links::open(&href, cx);
-                }),
+                })
+                .into_any_element(),
         )
     }
 
@@ -210,17 +211,12 @@ impl SubspaceApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{link_is_safe, update_available_text};
+    use super::link_is_safe;
 
     #[test]
     pub(super) fn only_https_toast_links_are_offered() {
         assert!(link_is_safe("https://dev.azure.com/item/1"));
         assert!(!link_is_safe("http://internal/item/1"));
         assert!(!link_is_safe("file:///etc/passwd"));
-    }
-
-    #[test]
-    pub(super) fn the_update_toast_names_the_version() {
-        assert_eq!(update_available_text("1.2.0"), "Version 1.2.0 is available");
     }
 }

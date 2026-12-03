@@ -82,6 +82,22 @@ describe("certificates", () => {
 });
 
 describe("AGENT_TOKEN_AUDIENCE", () => {
+  test("the document policy defaults on with signed agent auth and validates its override", () => {
+    const base = {
+      DATABASE_URL: "postgresql://subspace@127.0.0.1/subspace",
+      WORKOS_CLIENT_ID: "client_example",
+    };
+    expect(config(base).rearAdmiralDocumentWrites).toBe(false);
+    const signed = { ...base, AGENT_TOKEN_AUDIENCE: audience };
+    expect(config(signed).rearAdmiralDocumentWrites).toBe(true);
+    expect(
+      config({ ...signed, REAR_ADMIRAL_DOCUMENT_WRITES: "false" }).rearAdmiralDocumentWrites,
+    ).toBe(false);
+    expect(() => config({ ...signed, REAR_ADMIRAL_DOCUMENT_WRITES: "anything" })).toThrow(
+      "REAR_ADMIRAL_DOCUMENT_WRITES must be true or false",
+    );
+  });
+
   test("it is the API's public origin, or unset", () => {
     expect(agentTokenAudience({})).toBeNull();
     expect(agentTokenAudience({ AGENT_TOKEN_AUDIENCE: " " })).toBeNull();

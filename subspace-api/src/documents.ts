@@ -6,7 +6,7 @@ import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { lockInitiativeWrites } from "./organisation-lock";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { endpointErrors } from "./problems";
+import { endpointErrors, problem } from "./problems";
 import { Person } from "./projects";
 import { reviewKinds } from "./schema";
 import type { DocumentReadStore } from "./stores/document-reads/contract";
@@ -149,6 +149,19 @@ export function changeDocument(
   reference: string,
   change: typeof EditDocument.Type | boolean,
 ) {
+  if (
+    member.rearAdmiralDocumentWrites &&
+    member.agentRank &&
+    (member.agentRank !== "rearAdmiral" || !member.keyCredential)
+  ) {
+    return Effect.fail(
+      problem(
+        403,
+        "Ask your rear admiral to make this change through their signed Subspace connection.",
+      ),
+    );
+  }
+
   return onBackend({
     postgres: (db) =>
       db.transaction((tx) =>

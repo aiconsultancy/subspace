@@ -13,6 +13,7 @@ mod keys;
 mod owners;
 mod panel;
 pub(crate) mod reacting;
+mod selection;
 
 pub(crate) use keys::{KEYS, bind_keys, hover};
 #[cfg(test)]
@@ -22,11 +23,10 @@ use std::{rc::Rc, sync::Arc};
 
 use chrono::Local;
 use gpui_kit::component::v_flex;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, PlatformInput, Render, Styled as _,
-    Subscription, TestSupportExt as _, WeakEntity, Window, div,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, TestSupportExt as _,
+    WeakEntity, Window, div,
 };
 use subspace_client_irc::{BufferKey, Command, Target};
 use subspace_framework::contracts::github::recognition::PullRequestLink;
@@ -364,6 +364,7 @@ impl Conversation {
     pub(crate) fn row_context(&self, cx: &App) -> RowContext {
         RowContext {
             conversation: self.me.clone(),
+            virtual_row: None,
             mentions: mentions(self, cx),
             today: Local::now().date_naive(),
             claim: claim(self, cx),
@@ -394,7 +395,8 @@ impl Conversation {
         let Some(row) = self.scroll.row(index) else {
             return (div().into_any_element(), Vec::new());
         };
-        let context = self.row_context(cx);
+        let mut context = self.row_context(cx);
+        context.virtual_row = Some((self.scroll.selection, self.scroll.selection_order(index)));
         let state = &self.hub.read(cx).state;
         let Some(held) = state.buffer(&self.buffer) else {
             return (div().into_any_element(), Vec::new());
@@ -456,7 +458,12 @@ impl Conversation {
             .min_w_0()
             .min_h_0()
             .child(div().flex_1().min_h_0().child(transcript::scroller(
-                self.scroll.state.clone(),
+                &self.scroll,
+                selection::viewport(
+                    self.scroll.selection,
+                    self.me.clone(),
+                    self.keyboard.handle.clone(),
+                ),
                 &tokens,
                 move |index, _, cx| {
                     let (row, issues) = me
@@ -562,13 +569,6 @@ impl Render for Conversation {
             .id("irc-conversation")
             .track_focus(&self.focus)
             .key_context(keys::CONVERSATION)
-            .when(uploads, |target| {
-                target.on_drag_move(file_drag_pointer).on_drop(cx.listener(
-                    |this, paths: &ExternalPaths, _, cx| {
-                        crate::uploads::outgoing::paths(this, paths.0.to_vec(), cx);
-                    },
-                ))
-            })
             .on_action(cx.listener(|this, _: &keys::FocusTranscript, window, cx| {
                 keys::enter(this, window, cx);
             }))
@@ -594,19 +594,4 @@ impl Render for Conversation {
             .into_any_element();
         find::scope(self, content, cx)
     }
-}
-
-/// External file moves arrive as drag events while GPUI can still be in
-/// keyboard mode. Restore pointer hit-testing before its drop handler runs.
-fn file_drag_pointer(drag: &DragMoveEvent<ExternalPaths>, window: &mut Window, cx: &mut App) {
-    if !window.last_input_was_keyboard() || !drag.bounds.contains(&drag.event.position) {
-        return;
-    }
-    let motion = drag.event.clone();
-    // Wait until GPUI has restored the current frame's mouse listeners.
-    window.defer(cx, move |window, cx| {
-        if window.last_input_was_keyboard() && cx.has_active_drag() {
-            window.dispatch_event(PlatformInput::MouseMove(motion), cx);
-        }
-    });
 }

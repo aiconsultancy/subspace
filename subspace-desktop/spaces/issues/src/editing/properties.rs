@@ -2,96 +2,15 @@
 use crate::model::IssuePriority;
 use std::collections::HashMap;
 use subspace_api_client::{
-    issue_writes::{ChoiceSource, IssueChanges, IssueChoice},
+    issue_writes::{IssueChanges, IssueChoice},
     model::{IssueDetail, Project},
 };
-use subspace_framework::lucide::{IconName, SvgIcon};
+mod field;
 mod labels;
 mod write;
+pub(crate) use field::Field;
 use labels::{keep_edits, same_ids, toggle};
 use write::property;
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum Field {
-    Project,
-    State,
-    Priority,
-    Assignee,
-    Labels,
-    Estimate,
-    Type,
-    Milestone,
-    Cycle,
-    Owner,
-}
-impl Field {
-    pub(super) const ALL: [Self; 10] = [
-        Self::Project,
-        Self::Type,
-        Self::State,
-        Self::Priority,
-        Self::Owner,
-        Self::Assignee,
-        Self::Labels,
-        Self::Estimate,
-        Self::Milestone,
-        Self::Cycle,
-    ];
-    pub(super) fn facts(self) -> (&'static str, &'static str, SvgIcon) {
-        const FACTS: [(&str, &str, SvgIcon); 10] = [
-            ("issue-edit-project", "Project", IconName::Folder),
-            ("issue-edit-state", "State", IconName::CircleDot),
-            ("issue-edit-priority", "Priority", IconName::SignalHigh),
-            ("issue-edit-assignee", "Assignee", IconName::UserRound),
-            ("issue-edit-labels", "Labels", IconName::Tags),
-            ("issue-edit-estimate", "Estimate", IconName::Gauge),
-            ("issue-edit-type", "Type", IconName::Layers),
-            ("issue-edit-milestone", "Milestone", IconName::Flag),
-            ("issue-edit-cycle", "Cycle", IconName::Calendar),
-            ("issue-edit-owner", "Owner", IconName::Shield),
-        ];
-        FACTS[self as usize]
-    }
-
-    pub(super) fn empty_name(self) -> &'static str {
-        const NAMES: [&str; 10] = [
-            "Choose project",
-            "Project default",
-            "None",
-            "Unassigned",
-            "No labels",
-            "No estimate",
-            "Issue",
-            "No milestone",
-            "No cycle",
-            "No owner",
-        ];
-        NAMES[self as usize]
-    }
-
-    pub(super) fn source(self, values: &Properties, projects: &[Project]) -> Option<ChoiceSource> {
-        let key = projects
-            .iter()
-            .find(|p| Some(p.id.as_str()) == values.id(Self::Project))
-            .map(|p| p.key.clone());
-        match self {
-            Self::State if values.tracker() => key.map(ChoiceSource::TrackerStates),
-            Self::State => key.map(ChoiceSource::States),
-            Self::Assignee | Self::Owner => Some(ChoiceSource::Assignees),
-            Self::Labels => Some(ChoiceSource::Labels),
-            Self::Estimate => key.map(ChoiceSource::Estimates),
-            Self::Milestone => key.map(ChoiceSource::Milestones),
-            Self::Cycle => key.map(ChoiceSource::Cycles),
-            _ => None,
-        }
-    }
-    pub(super) fn can_clear(self) -> bool {
-        matches!(
-            self,
-            Self::Assignee | Self::Estimate | Self::Milestone | Self::Cycle
-        )
-    }
-}
 
 #[derive(Default)]
 pub(super) struct Properties {
@@ -144,6 +63,10 @@ impl Properties {
     fn issue_baseline(&mut self, issue: &IssueDetail) {
         let f = &issue.fields;
         self.planning_baseline(issue);
+        self.basis.extend(
+            f.ready_for_agents
+                .map(|ready| (Field::ReadyForAgents, vec![ready_for_agents_choice(ready)])),
+        );
         self.basis.extend([
             (
                 Field::State,
@@ -296,6 +219,10 @@ impl Properties {
         !self.edits.is_empty()
     }
 }
+pub(super) fn ready_for_agents_choice(ready: bool) -> IssueChoice {
+    IssueChoice::new(ready.to_string(), if ready { "Yes" } else { "No" })
+}
+
 pub(super) fn project_choice(project: &Project) -> IssueChoice {
     IssueChoice::new(&project.id, format!("{} · {}", project.key, project.name))
 }

@@ -866,11 +866,12 @@ export const agentHandlerLayers = () =>
 export function agentRoutes(
   listener: AgentListener,
   resources: Resources,
+  rearAdmiralDocumentWrites: boolean,
   directory: Layer.Layer<AgentDirectory, unknown> = agentDirectory(listener).pipe(
     Layer.provide(resources),
   ),
 ) {
-  const auth = agentAuth.pipe(Layer.provide(directory));
+  const auth = agentAuth(rearAdmiralDocumentWrites).pipe(Layer.provide(directory));
   return Layer.mergeAll(
     HttpApiBuilder.layer(agentApi).pipe(
       Layer.provide(agentHandlerLayers()),
@@ -912,9 +913,12 @@ export function server(
     ),
   );
   if (!options.agent) return main.pipe(Layer.provide(resources));
-  const agent = HttpRouter.serve(agentRoutes(options.agent, resources, overrides.directory), {
-    disableLogger: true,
-  }).pipe(
+  const agent = HttpRouter.serve(
+    agentRoutes(options.agent, resources, options.rearAdmiralDocumentWrites, overrides.directory),
+    {
+      disableLogger: true,
+    },
+  ).pipe(
     Layer.provide(
       BunHttpServer.layer({
         hostname: options.agent.hostname,

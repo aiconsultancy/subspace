@@ -358,6 +358,9 @@ pub enum DashboardEvent {
     ConfigChanged,
 }
 
+/// Resumes a Space change after the current board resolves an edit.
+pub type ContinueSpaceChange = Box<dyn FnOnce(&mut Window, &mut App)>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardNavigation {
     pub responder: contracts::MessageKey,
@@ -646,6 +649,17 @@ pub trait Dashboard: Render + Focusable + EventEmitter<DashboardEvent> {
 
     /// Called each time the dashboard becomes the visible one.
     fn activate(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    /// Returns true to leave now. A board that defers the change returns
+    /// false and calls `resume` only if the change should proceed later.
+    fn prepare_to_leave(
+        &mut self,
+        _resume: ContinueSpaceChange,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> bool {
+        true
+    }
 
     /// Called when another dashboard becomes the visible one, such as to
     /// stop a timer or close a menu.

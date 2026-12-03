@@ -14,5 +14,6 @@ pub(super) fn property(field: Field, values: &[IssueChoice]) -> Option<IssueProp
         Field::Type => IssueProperty::Type(id?),
         Field::Milestone => IssueProperty::Milestone(id),
         Field::Cycle => IssueProperty::Cycle(id),
+        Field::ReadyForAgents => IssueProperty::ReadyForAgents(id?.parse().ok()?),
     })
 }

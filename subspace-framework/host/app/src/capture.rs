@@ -5,7 +5,8 @@
 //! `SUBSPACE_CAPTURE_DIR` enables it. `SUBSPACE_CAPTURE_STEPS` is a `;` list of
 //! `wait:<ms>`, `sleep:<ms>`, `action:<name>`, `link:<space-id>,<url>`, `click:<x>,<y>`, `right-click:<x>,<y>`,
 //! `move:<x>,<y>`, `drag:<x1>,<y1>,<x2>,<y2>`, `scroll:<x>,<y>,<dy>`,
-//! `type:<text>`, `key:<keystrokes>`, `drop:<x>,<y>,<fixture-path>`, `installed:<version>`,
+//! `type:<text>`, `key:<keystrokes>`, `drop:<x>,<y>,<fixture-path>`,
+//! `file-drag:<x>,<y>,<fixture-path>`, `installed:<version>`,
 //! `resize:<width>,<height>` and `shot:<name>` steps, run in order
 //! before the app quits. Points are window pixels; `move` puts the pointer
 //! there without a click, for hover states; `drag` presses the left button
@@ -13,7 +14,7 @@
 //! as a text selection does; `type` sends each character as a key press and `key` sends
 //! space-separated keystrokes such as `down tab`; `installed` puts the updater
 //! in the state after an update to `<version>` installed, without installing
-//! anything; `resize` sets the window's content size, for a start with no
+//! anything; `file-drag` shows the hover before a file is dropped; `resize` sets the window's content size, for a start with no
 //! saved window bounds. `wait` draws every window each 100 ms; `sleep` waits
 //! without drawing, so the app's own frames are all that run, as when
 //! measuring idle CPU. Actions dispatch at the app root independently of focus.
@@ -97,10 +98,12 @@ enum Step {
     Move(f32, f32),
     Drag([f32; 4]),
     Drop(f32, f32, String),
+    FileDrag(f32, f32, String),
     Scroll(f32, f32, f32),
     Type(String),
     Key(String),
     Installed(String),
+    UpdateFixture(String),
     Account(String),
     Resize(f32, f32),
     Shot(String),
@@ -135,10 +138,16 @@ fn parse_step(step: &str) -> Option<Step> {
         ("type", _) => Some(Step::Type(value.to_owned())),
         ("key", _) => Some(Step::Key(value.to_owned())),
         ("installed", _) => Some(Step::Installed(value.to_owned())),
+        ("update-fixture", _) => Some(Step::UpdateFixture(value.to_owned())),
         ("account", _) => Some(Step::Account(value.to_owned())),
-        ("drop", _) => {
+        ("drop" | "file-drag", _) => {
             let mut parts = value.splitn(DROP_FIELDS, ',');
-            Some(Step::Drop(
+            let step = if kind == "drop" {
+                Step::Drop
+            } else {
+                Step::FileDrag
+            };
+            Some(step(
                 parts.next()?.trim().parse().ok()?,
                 parts.next()?.trim().parse().ok()?,
                 parts.next()?.to_owned(),
@@ -221,10 +230,15 @@ async fn run_step(step: &Step, dir: &Path, cx: &mut AsyncApp) -> Result<(), Stri
         Step::Drop(x, y, path) => {
             cx.update(|cx| send(drop_events(point(px(*x), px(*y)), PathBuf::from(path)), cx))
         }
+        Step::FileDrag(x, y, path) => cx.update(|cx| {
+            let position = point(px(*x), px(*y));
+            send(vec![file_drag(position, PathBuf::from(path))], cx)
+        }),
         Step::Scroll(x, y, dy) => cx.update(|cx| scroll(point(px(*x), px(*y)), *dy, cx)),
         Step::Type(text) => cx.update(|cx| press(text.chars().map(String::from), cx)),
         Step::Key(keys) => cx.update(|cx| press_space(keys, cx)),
         Step::Installed(version) => cx.update(|cx| installed(version, cx)),
+        Step::UpdateFixture(stage) => cx.update(|cx| update_fixture(stage, cx)),
         Step::Account(state) => cx.update(|cx| crate::account::fixture(state, cx)),
         Step::Resize(width, height) => cx.update(|cx| resize(size(px(*width), px(*height)), cx)),
         Step::Shot(name) => capture_shot(name, dir, cx).await,
@@ -233,13 +247,17 @@ async fn run_step(step: &Step, dir: &Path, cx: &mut AsyncApp) -> Result<(), Stri
 
 fn drop_events(position: Point<gpui_kit::Pixels>, path: PathBuf) -> Vec<PlatformInput> {
     vec![
-        FileDropEvent::Entered {
-            position,
-            paths: ExternalPaths([path].into_iter().collect()),
-        }
-        .to_platform_input(),
+        file_drag(position, path),
         FileDropEvent::Submit { position }.to_platform_input(),
     ]
+}
+
+fn file_drag(position: Point<gpui_kit::Pixels>, path: PathBuf) -> PlatformInput {
+    FileDropEvent::Entered {
+        position,
+        paths: ExternalPaths([path].into_iter().collect()),
+    }
+    .to_platform_input()
 }
 
 /// `duration` in frame-sized steps. macOS stops drawing a background window
@@ -249,6 +267,16 @@ fn ticks(duration: Duration) -> impl Iterator<Item = Duration> {
     let whole = duration.as_millis() / FRAME.as_millis();
     let rest = duration.saturating_sub(FRAME * whole as u32);
     std::iter::repeat_n(FRAME, whole as usize).chain((!rest.is_zero()).then_some(rest))
+}
+
+#[cfg(feature = "capture")]
+fn update_fixture(stage: &str, cx: &mut App) -> Result<(), String> {
+    crate::app::seed_update(stage, cx)
+}
+
+#[cfg(not(feature = "capture"))]
+fn update_fixture(_: &str, _: &mut App) -> Result<(), String> {
+    Err("Update fixtures require the capture feature".into())
 }
 
 #[cfg(feature = "capture")]
@@ -507,7 +535,7 @@ mod tests {
     fn steps_parse_in_order_and_reject_unknown_kinds() {
         assert_eq!(
             parse_steps(
-                "wait:10;sleep:20; action:app::Quit;link:sample,example://item?tags=a,b;click:4,5;right-click:6,7;move:8,9;drag:1,2,3,4;drop:5,6,/tmp/fixture.zip;scroll:1,2,-30;type:@gal;key:down tab;installed:1.2.0;resize:1440,900;shot:main;"
+                "wait:10;sleep:20; action:app::Quit;link:sample,example://item?tags=a,b;click:4,5;right-click:6,7;move:8,9;drag:1,2,3,4;file-drag:5,6,/tmp/fixture.zip;drop:5,6,/tmp/fixture.zip;scroll:1,2,-30;type:@gal;key:down tab;installed:1.2.0;resize:1440,900;shot:main;"
             )
             .unwrap(),
             vec![
@@ -519,6 +547,7 @@ mod tests {
                 Step::RightClick(6., 7.),
                 Step::Move(8., 9.),
                 Step::Drag([1., 2., 3., 4.]),
+                Step::FileDrag(5., 6., "/tmp/fixture.zip".into()),
                 Step::Drop(5., 6., "/tmp/fixture.zip".into()),
                 Step::Scroll(1., 2., -30.),
                 Step::Type("@gal".into()),

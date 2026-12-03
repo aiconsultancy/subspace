@@ -193,6 +193,8 @@ shared quick-start fragments live in `subspace/includes/`.
 
 - [Channels composers and replies](changes/irc-thread-composer/README.md)
   records the separate thread editor and the compact channel composer.
+- [Shared Channels composer](changes/channels-shared-composer/README.md)
+  records shared attachments and the file-drop cue.
 
 - [Selectable find results and link menus](changes/gpui-text-patch/README.md):
   before-and-after evidence from the Component gallery fixture.
@@ -316,6 +318,9 @@ record. [Change records](changes/README.md) explains the convention.
   paged patches and a hex view of binary files.
 - [Fleet Console inspector text](changes/fleet-console-task-preview/README.md)
   covers compact task previews, formatted expansion and ship summaries.
+- [Desktop interaction fixes](changes/desktop-interaction-fixes/README.md)
+  covers Channels selection, PR tiles, Starbase refresh, issue editing,
+  updater actions and Fleet Console hover text.
 - [Workspace shell review findings](changes/workspace-shell-review-findings/intent.md):
   the follow-up that takes every open review finding of the workspace shell,
   starting with Decisions dropping what it read when the account changes.

@@ -316,6 +316,14 @@ function ircSignIn(env: NodeJS.ProcessEnv, providers: ReadonlySet<string>) {
 export const agentTokenAudience = (env: NodeJS.ProcessEnv) =>
   publicOrigin(env, "AGENT_TOKEN_AUDIENCE");
 
+function rearAdmiralDocumentWrites(env: NodeJS.ProcessEnv, agentAudience: string | null) {
+  const value = env.REAR_ADMIRAL_DOCUMENT_WRITES?.trim() || "true";
+  if (value !== "true" && value !== "false") {
+    throw new Error("REAR_ADMIRAL_DOCUMENT_WRITES must be true or false");
+  }
+  return value === "true" && agentAudience !== null;
+}
+
 /**
  * DEVICE_TOKEN_AUDIENCE: the origin every device token names in `aud`, in the same form, when
  * people's workstations reach the API by another name than the officers, such as a private DNS
@@ -463,6 +471,7 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     throw new Error("DEV_IRC_PORT must be a valid TCP port");
   }
 
+  const officerAudience = agentTokenAudience(env);
   return {
     database: databaseSettings(env),
     updates: {
@@ -479,7 +488,8 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     agent,
     /** The providers in AUTH_PROVIDERS: the organisations this deployment serves sign in with them. */
     providers,
-    agentTokenAudience: agentTokenAudience(env),
+    agentTokenAudience: officerAudience,
+    rearAdmiralDocumentWrites: rearAdmiralDocumentWrites(env, officerAudience),
     /** The device token audience while AUTH_PROVIDERS has pairing, which turns pairing on. */
     deviceTokenAudience: deviceAudience,
     autoRegister: autoRegister(env, providers),

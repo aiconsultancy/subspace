@@ -114,6 +114,13 @@ the theme, so screenshots in Twilight Two use those fonts on both platforms
 whether or not the machine has them installed, and start without a font
 notice. Themes that name no font still use the machine's own fonts. See
 [Embedded fonts](../../subspace-framework/docs/appearance.md#embedded-fonts).
+Use `file-drag:x,y,path` to capture a fixture file hovering over a drop
+target. Follow it with `drop:x,y,path` to capture the attached file.
+
+For update evidence, use `update-fixture:available`, `update-fixture:download`
+or `update-fixture:finished`. These steps show a fictional release and do not
+install it.
+
 
 ## Fleet fixture
 
@@ -149,7 +156,8 @@ work, so the stream stays live. On macOS, capture writes its address and the
 fictional token `fixture-fleet` into `webBoards.fleet-console`, and the app
 adds its built-in Fleet Console to that entry at start, with its permissions
 allowed, so Fleet Console shows the fleet live, not in sample mode. Set
-`CAPTURE_FLEET_TICK=0` to hold the fixture still. For crew detail, use
+`CAPTURE_FLEET_TICK=0` to hold the fixture still or `CAPTURE_FLEET_STALE=1`
+to show Starbase with a retained fleet overview. For crew detail, use
 `CAPTURE_CREW_DETAIL_MODE=old-200` to omit the full-text marker, or
 `not-found` to omit the route. The default is `full`. Use `over-cap` for
 Lyra's 20-member partial roster and Quill's oversized reply, or

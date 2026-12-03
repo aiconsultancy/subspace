@@ -1,4 +1,4 @@
-//! A pull request's tile under the message that keeps it. The temporary
+//! A pull request's tile under a message that mentions it. The temporary
 //! loading slot becomes a tile when details arrive. An unavailable tile
 //! leaves the inline reference and its tooltip in place.
 

@@ -20,6 +20,7 @@ mod kit;
 mod links;
 mod partial;
 mod unread;
+mod virtual_scroll;
 
 /// The channel joined, with alice and bob as members and no lines yet.
 fn joined(room: &BufferKey) -> Vec<Event> {

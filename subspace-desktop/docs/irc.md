@@ -444,9 +444,11 @@ in `live.rs` and `live/`.
   last complete captain and crew details during a refresh. It marks
   those details as last known after five seconds and updates them when
   the next complete read arrives. A new stream keeps earlier samples
-  stale until their replacements arrive. The Starbase tab still says
-  **Not current** for a kept overview and **Waiting** before the first
-  one. **Not listed** means the current overview lacks the ship.
+  stale until their replacements arrive. Starbase keeps the same ship rows
+  visible during a reconnect or while the feed has a kept overview. It
+  labels them **Last known** until the next current read, shows **Waiting**
+  before the first overview, and clears the rows if access is lost.
+  **Not listed** means the current overview lacks the ship.
 - **A ship's dot** follows its crew: a crew member is working while one of
   its contexts has a current task, as Stargate counts `busy`. From the
   ship's detail once it arrives, else the overview's `crew.busy`. A ship
@@ -1134,10 +1136,13 @@ It shows one thread at a time: a request, or any message with replies.
   inspector and focuses it. **Jump to message** reveals the selected origin
   in the transcript. The editor uses `Command::Reply` with
   `+draft/reply=<root msgid>`. The destination line says the channel can see
-  the reply. A leading `//` sends one literal slash. Commands and attachments
-  are available from the channel editor. The footer shows the capability
-  refusal if the connection is down or the server did not agree
-  `message-tags`, and keeps any typed draft.
+  the reply. A leading `//` sends one literal slash. Both composers share
+  the file picker, drop target, clipboard attachments and **Attach draft as
+  Markdown**. Replies with attachments keep their original message ID and
+  send the text and all references together. The thread’s Commands button
+  opens the command list in the channel editor. If the connection is down
+  or the server did not agree to `message-tags`, the footer explains why
+  sending is unavailable and keeps the draft and its attachments.
 - **Left out**: the mock-up's `Wren closed NAV-6` on the settled line and
   the *delegated* and *pull request* steps, which Stargate's progress tag
   does not carry; a reply count from the server rather than the loaded
@@ -1465,19 +1470,18 @@ without markers.
 
 ## Selecting and copying
 
-A drag from any point in the transcript to any other selects the text of
-every row between, and Copy puts the selected text on the clipboard in
-reading order. Each row's text is one selectable GPUI Kit `TextView`
-(`text.rs`): formatted messages as the safe Markdown above, and plain
-messages, mIRC-coded messages, server lines and membership lines as literal
-Markdown (`markup/markdown/literal.rs`). Kit numbers `TextView`s in the order
-they paint, which is reading order, and copies participants by that number,
-so the rows copy in order. The other selectable texts Kit offers do not mix
-with them: `InteractiveText` takes no part in a selection, and
-`SelectableText` defaults to order 0, which copies before every text view.
-`tests/selection/kit.rs` records this, and
-`docs/changes/irc-transcript-drag-selection/findings.md` explains it with
-Kit's source.
+A drag selects message text within the pane where it starts. The channel
+transcript and the Thread tab each have their own selection scope. Hold the
+pointer near the transcript's top or bottom edge to extend a selection through
+loaded messages as they scroll into view. Copy puts the selected text on the
+clipboard in reading order, including selected rows that have scrolled away.
+
+Each row's text is one selectable GPUI Kit `TextView` (`text.rs`). Formatted
+messages use safe Markdown, and plain messages, mIRC-coded messages, server
+lines and membership lines use literal Markdown (`markup/markdown/literal.rs`).
+The virtual transcript gives each body its position in the loaded rows, retains
+the native state of the endpoints, and supplies copy text for offscreen rows
+between them.
 
 Literal Markdown shows the text exactly as sent: every ASCII punctuation
 character is escaped with a backslash (`<` as `&lt;`), spaces and tabs at a
@@ -1496,9 +1500,7 @@ app leaves Kit's `inherit_text_color` off.
 Kit separates rows in the copied text with a blank line, as each `TextView`
 ends its paragraph with a line break. Not copied: message sender headers,
 times and day dividers, which are labels, not text views. Sender names within
-compact server and topic lines are copied with their text. The `MessageScroller` keeps only
-rows near the viewport, so a drag that auto-scrolls far past them can lose
-its start; a fix needs a Kit selection adapter for virtual lists. Right-click
+compact server and topic lines are copied with their text. Right-click
 **Copy** on a row copies the selection, or the row's whole text.
 
 The unread divider, **NEW SINCE YOU LEFT · N** with the number of messages
@@ -1616,8 +1618,9 @@ IRC shows issue references through the `issues` contract
   children or focus. Pending, Unavailable, SignedOut and Failed keep plain
   Kit tooltip notes. The keyboard card floats through `anchored::floating`.
 - **Tiles once** (`tiles.rs`): within one conversation, the first message
-  to name an issue or a pull request keeps its tile under it; every later
-  mention is only the inline reference. On every sync with the hub, before
+  to name an issue keeps its tile under it. A pull request gets one tile in
+  every message that names it. In play lists each reference once per
+  conversation. On every sync with the hub, before
   any new row is laid out, `conversation/owners.rs` reads the messages not
   read yet, in transcript order, and `TileOwners::claim` gives each
   reference nobody owns to the earliest of them. Only messages not read yet
@@ -1722,8 +1725,8 @@ GitHub client or the PRs board.
   with the owner only beside another owner's same-named repository in the
   message (`PrRef::label_among`). The node text stays as written, so Copy
   keeps it; Copy link gives `PrRef::url`.
-- **Tile** (`pull_requests/slot.rs`, `pull_requests/compact.rs`), under the
-  message that keeps it (see *Tiles once* above): the status glyph in its
+- **Tile** (`pull_requests/slot.rs`, `pull_requests/compact.rs`), under each
+  message that mentions it in the transcript or Thread: the status glyph in its
   tone and `#n`, the title, then the status in words when not open, the
   repository and the lines added and removed, and the checks as a small bar
   with **4/5** (`check_counts`; red once a check failed, green when all
@@ -1731,15 +1734,13 @@ GitHub client or the PRs board.
   holds only from a list at once, without counts, and reads it once for its
   check runs; the bar appears when that read lands, inside the tile's fixed
   box (`spaces/github/src/references.rs`). A missing fact leaves no gap. It shares the
-  issue tile's fixed box, loading skeleton and unresolved line; a click
+  issue tile's fixed box and loading skeleton; a click
   opens the pull request as the chip does, and hovering shows the chip's
   card.
 - **Answers** (`pull_requests.rs`, `pull_requests/follow.rs`): the hub asks
-  for the distinct keys a frame shows in one request of at most 50, keeps the
-  answers in memory and forgets them, and the wanted keys, on every `changed`.
-  A refused request records `Unavailable`, so with the PRs Space off a
-  pull request's tile settles to its muted **Unavailable** line in its
-  reserved box rather than vanishing and moving the lines under it.
+  for the distinct keys in batches of at most 50, keeps the answers in
+  memory and forgets them, and the wanted keys, on every `changed`. A refused
+  request records `Unavailable` and leaves the inline reference available.
   Nothing reaches IRC's store,
   search, state file or logs.
 - **Hover tile** (`pull_requests/tooltip.rs`, `pull_requests/tile.rs`): a
@@ -1997,12 +1998,12 @@ messages after its anchor.
   notice ends that row in a shorter form that says who can see what is
   sent, “Subspace users see it for 30 days. No credentials.”, named in full
   and shown in full on hover; a narrow pane truncates it. With uploads on,
-  one quiet line above the input holds the paperclip
-  (`irc-attach-file`, **Attach files…**) and, when there is a draft,
-  **Attach draft as Markdown** (`irc-send-attachment`,
-  `uploads/outgoing/view.rs`). The paperclip opens the system file picker.
-  A file dropped on the text box enters the same attachment tray as a file
-  chosen in the picker. `ChatInput` draws its frame
+  the toolbar holds the paperclip (`irc-attach-file`, **Attach files…**).
+  The tray above the editor offers **Attach draft as Markdown**
+  (`irc-send-attachment`) when a draft is ready. Both editors show
+  **Drop files to attach** over the drop target while a file is dragged
+  over it. Dropped files and files from the system picker enter the tray
+  for that editor. `ChatInput` draws its frame
   edge to edge, so the field is not rounded. Up and Down recall sent lines while the draft is empty,
   one line or a recalled line not yet edited (`ChatInput::set_recalled`), so
   a multi-line message does not stop the walk; they move between the lines of

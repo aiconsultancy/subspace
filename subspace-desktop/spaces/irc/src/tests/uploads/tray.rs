@@ -15,7 +15,7 @@ use subspace_framework::client_test_support::Mock;
 /// file named `fail…` is refused; `flaky…` is refused on its first try;
 /// `gone…` is stored but never found again; `old…` has already expired on
 /// its first try.
-pub(super) fn server() -> Mock {
+pub(in crate::tests) fn server() -> Mock {
     let made = std::sync::Mutex::new(std::collections::HashMap::<String, String>::new());
     Mock::with_bytes(move |request| {
         let json = |body: String| {

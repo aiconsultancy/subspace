@@ -12,13 +12,18 @@ pub(super) const WRITE_FAILED: &str = "Connection lost while sending; some lines
 
 enum SendLines<'a> {
     Separate(&'a [String]),
-    Together(&'a [String]),
+    Together(&'a [String], Option<&'a str>),
 }
 
 pub(super) fn command(session: &mut Session, command: Command, out: &mut Output) {
     let (buffer, id, lines) = match &command {
         Command::SendAll { buffer, id, lines } => (buffer, *id, SendLines::Separate(lines)),
-        Command::SendAllTogether { buffer, id, lines } => (buffer, *id, SendLines::Together(lines)),
+        Command::SendAllTogether {
+            buffer,
+            id,
+            lines,
+            reply_to,
+        } => (buffer, *id, SendLines::Together(lines, reply_to.as_deref())),
         _ => return,
     };
     send_all(session, buffer, id, lines, out);
@@ -39,7 +44,9 @@ fn send_all(
     let mut prepared = Output::default();
     let result = registered(session).and_then(|()| match lines {
         SendLines::Separate(lines) => prepare_all(session, buffer, lines, &mut prepared),
-        SendLines::Together(lines) => prepare_together(session, buffer, lines, &mut prepared),
+        SendLines::Together(lines, reply) => {
+            prepare_together(session, buffer, lines, reply, &mut prepared)
+        }
     });
     let sent = |result| Event::Sent {
         buffer: buffer.clone(),
@@ -79,15 +86,19 @@ fn prepare_all(
     prepared: &mut Output,
 ) -> Result<(), String> {
     lines.iter().try_for_each(|line| {
-        let text = match parse_input(line)? {
-            Input::Say(text) => text,
-            _ => return Err("Send commands without attachments.".to_string()),
-        };
+        let text = literal(line)?;
         send::check_draft(&text, send::batches(session))?;
         let messages = send::say(session, &buffer.target, LineKind::Privmsg, &text, prepared)?;
         prepared.send.extend(messages);
         Ok(())
     })
+}
+
+fn literal(line: &str) -> Result<String, String> {
+    match parse_input(line)? {
+        Input::Say(text) => Ok(text),
+        _ => Err("Send commands without attachments.".into()),
+    }
 }
 
 /// The composer has already packed the upload references into whole lines.
@@ -97,9 +108,16 @@ fn prepare_together(
     session: &mut Session,
     buffer: &BufferKey,
     lines: &[String],
+    reply: Option<&str>,
     prepared: &mut Output,
 ) -> Result<(), String> {
-    prepare_all(session, buffer, &[lines.join("\n")], prepared)?;
+    let line = lines.join("\n");
+    if let Some(root) = reply {
+        let messages = send::reply(session, &buffer.target, root, &literal(&line)?, prepared)?;
+        prepared.send.extend(messages);
+    } else {
+        prepare_all(session, buffer, &[line], prepared)?;
+    }
     let logical_messages = prepared
         .send
         .iter()

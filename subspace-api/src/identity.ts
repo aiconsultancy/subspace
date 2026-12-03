@@ -28,6 +28,8 @@ export type Member = typeof users.$inferSelect &
   Partial<RequestRoleSource> & {
     source?: "rest" | "mcp";
     relayedCrew?: { name: string; model: string } | null;
+    keyCredential?: KeyCredentialUse;
+    rearAdmiralDocumentWrites?: boolean;
   };
 /**
  * The key credential an agent or device token was signed with, when the caller signed in that way.
@@ -151,7 +153,7 @@ export const signedInAs = <M extends Member>(
 
 export class CurrentMember extends Context.Service<
   CurrentMember,
-  Member & RequestRoleSource & { tokenExpiresAt: number; keyCredential?: KeyCredentialUse }
+  Member & RequestRoleSource & { tokenExpiresAt: number }
 >()("subspace/CurrentMember") {}
 
 /**

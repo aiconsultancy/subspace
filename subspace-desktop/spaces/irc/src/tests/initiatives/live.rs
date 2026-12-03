@@ -19,6 +19,7 @@ use crate::live::{FleetLive, tests};
 use crate::{Irc, rows, view};
 
 mod refresh;
+mod starbase;
 
 /// The hub told the aurora fleet is in `state`, with the fixture's ships.
 pub(super) fn set_fleet(hub: &Entity<Hub>, state: FleetState, cx: &mut VisualTestContext) {
@@ -194,48 +195,6 @@ fn the_header_pill_and_the_ship_s_dot_follow_the_live_crew(cx: &mut TestAppConte
             Some("aurora-lyra: 3 crew working")
         );
     });
-}
-
-#[gpui_kit::test]
-fn the_starbase_lists_the_roster_s_ships_with_their_crew(cx: &mut TestAppContext) {
-    let (board, hub, cx) = ship(cx);
-    let starbase = channel("#aurora-starbase");
-    inject(
-        &hub,
-        vec![
-            Event::Joined {
-                buffer: starbase.clone(),
-            },
-            Event::Line(message(&starbase, "mira", "Morning.", 5)),
-        ],
-        cx,
-    );
-    board.update(cx, |board, cx| view::reveal(board, &starbase, cx));
-    settle(cx);
-    set_fleet(&hub, live(), cx);
-    cx.update(|window, _| {
-        let tabs = window.within("workspace-inspector-tabs");
-        assert!(tabs.try_find_by_label("Starbase").is_some());
-        assert!(window.find("irc-inspector-ship-row:aurora-lyra").visible());
-        assert!(
-            window
-                .try_find("irc-inspector-ship-row:aurora-orion")
-                .is_none(),
-            "the roster names no Orion captain"
-        );
-        assert_eq!(
-            window.find("irc-inspector-ship-meter:aurora-lyra").label(),
-            Some("3 of 4 crew busy")
-        );
-    });
-    set_fleet(&hub, FleetState::NoToken, cx);
-    let said = cx.update(|window, _| {
-        window
-            .find("irc-inspector-reason")
-            .label()
-            .map(str::to_owned)
-    });
-    assert!(said.unwrap_or_default().starts_with("No token: "));
 }
 
 #[gpui_kit::test]

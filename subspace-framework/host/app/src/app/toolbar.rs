@@ -144,7 +144,7 @@ impl SubspaceApp {
         )
     }
 
-    fn switch_to_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn switch_to_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.dashboards.iter().position(|board| board.id == id) {
             self.switch_to(index, window, cx);
         }

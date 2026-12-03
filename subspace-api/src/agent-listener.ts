@@ -162,32 +162,34 @@ const identityLifetimeSeconds = 3600;
  * if any, is ignored. It provides the same CurrentMember as bearer sign-in, so every read and
  * write is attributed to the agent and keeps every rule that applies to agents.
  */
-export const agentAuth = Layer.effect(
-  BearerAuth,
-  Effect.map(AgentDirectory, (directory) =>
-    BearerAuth.of({
-      bearer: (next) =>
-        Effect.gen(function* () {
-          const request = yield* HttpServerRequest.HttpServerRequest;
-          const reference = request.headers[agentHeader];
-          const candidates =
-            reference && agentReference.test(reference)
-              ? yield* directory
-                  .find(reference)
-                  .pipe(Effect.mapError(() => problem(500, "The agent could not be resolved.")))
-              : [];
-          const agent = yield* chooseAgent(candidates, reference);
-          return yield* next.pipe(
-            Effect.provideService(CurrentMember, {
-              ...signedInAs(agent, "provisioned"),
-              tokenExpiresAt: Math.floor(Date.now() / 1000) + identityLifetimeSeconds,
-            }),
-            Effect.map(HttpServerResponse.setHeader("Cache-Control", "private, no-store")),
-          );
-        }),
-    }),
-  ),
-);
+export const agentAuth = (rearAdmiralDocumentWrites: boolean) =>
+  Layer.effect(
+    BearerAuth,
+    Effect.map(AgentDirectory, (directory) =>
+      BearerAuth.of({
+        bearer: (next) =>
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const reference = request.headers[agentHeader];
+            const candidates =
+              reference && agentReference.test(reference)
+                ? yield* directory
+                    .find(reference)
+                    .pipe(Effect.mapError(() => problem(500, "The agent could not be resolved.")))
+                : [];
+            const agent = yield* chooseAgent(candidates, reference);
+            return yield* next.pipe(
+              Effect.provideService(CurrentMember, {
+                ...signedInAs(agent, "provisioned"),
+                tokenExpiresAt: Math.floor(Date.now() / 1000) + identityLifetimeSeconds,
+                rearAdmiralDocumentWrites,
+              }),
+              Effect.map(HttpServerResponse.setHeader("Cache-Control", "private, no-store")),
+            );
+          }),
+      }),
+    ),
+  );
 
 type Endpoint = { readonly method: string; readonly path: string };
 type Groups = Record<

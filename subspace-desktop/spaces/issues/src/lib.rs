@@ -316,6 +316,15 @@ impl Dashboard for Issues {
         self.start_polling(cx);
     }
 
+    fn prepare_to_leave(
+        &mut self,
+        resume: subspace_framework::dashboard::ContinueSpaceChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.prepare_to_leave_issue(resume, window, cx)
+    }
+
     /// Hidden, the board stops checking the hub and keeps the open issue tab.
     fn deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_polling();

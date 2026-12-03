@@ -51,6 +51,7 @@ export function bearerAuthLayer(config: Config, verify: ReturnType<typeof jwtVer
                   ...signedInAs(signedIn.member, otherSignInRoleSource(signIn)),
                   tokenExpiresAt: signedIn.expiresAt,
                   keyCredential: signedIn.credential,
+                  rearAdmiralDocumentWrites: config.rearAdmiralDocumentWrites,
                 }),
                 Effect.tap((response) => recordActivity(signedIn.member, response.status)),
                 Effect.map(noStore),
@@ -83,6 +84,7 @@ export function bearerAuthLayer(config: Config, verify: ReturnType<typeof jwtVer
               Effect.provideService(CurrentMember, {
                 ...member,
                 tokenExpiresAt: identity.expiresAt,
+                rearAdmiralDocumentWrites: config.rearAdmiralDocumentWrites,
               }),
               Effect.tap((response) => recordActivity(member, response.status)),
               Effect.map(noStore),

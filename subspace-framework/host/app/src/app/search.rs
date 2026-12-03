@@ -58,6 +58,11 @@ impl SubspaceApp {
             );
             return;
         };
+        if self.defer_space_change(window, cx, |app, window, cx| {
+            app.open_full_text(&OpenSearchView, window, cx);
+        }) {
+            return;
+        }
         if !self.close_jig(window, cx) {
             return;
         }
@@ -161,6 +166,16 @@ impl SubspaceApp {
         else {
             return;
         };
+        let resume_hit = hit.clone();
+        let resume_permit = permit.clone();
+        let generation = self.search_navigation;
+        if self.defer_space_change(window, cx, move |app, window, cx| {
+            if app.search_navigation == generation {
+                app.reveal_indexed_hit(resume_hit, resume_permit, window, cx);
+            }
+        }) {
+            return;
+        }
         self.note_arrival(index, cx);
         if self.leave_main()
             && let Some(board) = self.dashboard()

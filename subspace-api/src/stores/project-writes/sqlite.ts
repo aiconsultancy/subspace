@@ -1,7 +1,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import { validateApprovalApproversSqlite } from "../../approval-approvers";
-import { workflowStateNameValues } from "../../db/sqlite-issue-text";
+import { issueTextValues, workflowStateNameValues } from "../../db/sqlite-issue-text";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import {
@@ -19,6 +19,7 @@ import {
   type SqliteIssueTransaction,
 } from "../issue-activity/sqlite";
 import { decodeSqliteProject } from "../project-lookup/sqlite";
+import { takeIssueNumberSqlite } from "../project-operations/sqlite";
 import {
   validateHumanApprovalTypesSqlite,
   writeReviewRequirementsSqlite,
@@ -137,6 +138,15 @@ export function projectWritesSqlite(
           })),
         )
         .pipe(Effect.asVoid),
+    takeIssueNumber: (organisationId, projectId) =>
+      takeIssueNumberSqlite(tx, organisationId, projectId),
+    insertTracker: (fields) =>
+      tx
+        .insert(sqlite.issues)
+        .values({ ...fields, ...issueTextValues(fields) })
+        .returning({ id: sqlite.issues.id })
+        .pipe(Effect.map(([row]) => row)),
+    recordActivity: (activity) => append(activity).pipe(Effect.asVoid),
     writeReviewRequirements: (member, projectId, version, input) =>
       writeReviewRequirementsSqlite(tx, member, projectId, version, input),
     updateProject,

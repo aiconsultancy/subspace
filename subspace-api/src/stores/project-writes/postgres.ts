@@ -7,10 +7,12 @@ import { requireScopedAdmin } from "../../initiative-policy";
 import { writeReviewRequirements } from "../../model-review-policy";
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { readProject, readProjectForWrite } from "../../projects";
-import { initiatives, projects, states, users } from "../../schema";
+import { initiatives, issues, projects, states, users } from "../../schema";
 import { humanApprovalStorePostgres } from "../human-approvals/postgres";
 import { reconcileHumanApprovalReadinessWith } from "../human-approvals/policy";
+import { appendPostgresIssueActivity } from "../issue-activity/postgres";
 import { projectScope } from "../project-lookup/query";
+import { takeIssueNumberPostgres } from "../project-operations/postgres";
 import type { ProjectWriteStore } from "./contract";
 
 /** The PostgreSQL project statements. The caller's transaction supplies the locks and snapshot. */
@@ -68,6 +70,15 @@ export function projectWritesPostgres(db: EffectPgDatabase): ProjectWriteStore {
         .insert(states)
         .values([...rows])
         .pipe(Effect.asVoid),
+    takeIssueNumber: (organisationId, projectId) =>
+      takeIssueNumberPostgres(db, organisationId, projectId),
+    insertTracker: (fields) =>
+      db
+        .insert(issues)
+        .values(fields)
+        .returning({ id: issues.id })
+        .pipe(Effect.map(([row]) => row)),
+    recordActivity: (activity) => appendPostgresIssueActivity(db, activity).pipe(Effect.asVoid),
     writeReviewRequirements: (member, projectId, version, input) =>
       writeReviewRequirements(db, member, projectId, version, input),
     updateProject: (organisationId, projectId, version, changes) =>

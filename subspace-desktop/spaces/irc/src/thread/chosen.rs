@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::ScrollHandle;
+use gpui_kit::base::TextSelectionScopeId;
 use subspace_client_irc::BufferKey;
 
 use super::model::{Thread, build};
@@ -30,6 +31,7 @@ struct Chosen {
     seen: Option<Fingerprint>,
     shown_limit: usize,
     scroll: ScrollHandle,
+    selection: TextSelectionScopeId,
 }
 
 /// What changes whenever a held line arrives, goes, folds or unfolds, or a
@@ -77,6 +79,7 @@ impl Threads {
                 seen: None,
                 shown_limit: super::MAX_REPLIES,
                 scroll: ScrollHandle::new(),
+                selection: TextSelectionScopeId::pane(),
             },
         );
     }
@@ -104,6 +107,10 @@ impl Threads {
 
     pub(crate) fn scroll(&self, buffer: &BufferKey) -> Option<&ScrollHandle> {
         self.chosen.get(buffer).map(|chosen| &chosen.scroll)
+    }
+
+    pub(crate) fn selection_scope(&self, buffer: &BufferKey) -> Option<TextSelectionScopeId> {
+        self.chosen.get(buffer).map(|chosen| chosen.selection)
     }
 
     pub(crate) fn visible_replies(&self, buffer: &BufferKey) -> usize {

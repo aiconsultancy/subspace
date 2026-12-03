@@ -71,6 +71,7 @@ export function createChrome() {
     scene: $("scene"),
   };
   let toastTimer = 0;
+  let lastTip = "";
   let lastTickerKey = "";
   let lastStats = "";
   let lastCrumbs = "";
@@ -170,7 +171,10 @@ export function createChrome() {
         el.tip.hidden = true;
         return;
       }
-      el.tip.innerHTML = html;
+      if (html !== lastTip) {
+        el.tip.innerHTML = html;
+        lastTip = html;
+      }
       el.tip.hidden = false;
       const tw = el.tip.offsetWidth;
       const th = el.tip.offsetHeight;

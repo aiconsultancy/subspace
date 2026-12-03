@@ -273,6 +273,55 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
     await json(404, `${sourcePath}/recent`, other);
   });
 
+  test("new projects get one General updates tracker and reserve its issue number", async () => {
+    const trackerAdmin = await signIn("tracker-admin@example.com", `default-tracker-${runId}`);
+    const input = { key: "GEN", name: "General project" };
+    const project = await json<Item & { defaultStateId: string }>(
+      201,
+      "/projects",
+      trackerAdmin,
+      "POST",
+      input,
+    );
+    await json(409, "/projects", trackerAdmin, "POST", input);
+
+    type Tracker = Issue & {
+      type: string;
+      parentId: string | null;
+      readyForAgents: boolean;
+    };
+    const { items } = await json<Page<Tracker>>(
+      200,
+      "/issues?project=GEN&type=tracker&q=General%20updates",
+      trackerAdmin,
+    );
+    expect(items).toHaveLength(1);
+    const tracker = items[0]!;
+    expect(tracker).toMatchObject({
+      identifier: "GEN-1",
+      title: "General updates",
+      type: "tracker",
+      parentId: null,
+      readyForAgents: false,
+      state: { id: project.defaultStateId, type: "backlog" },
+    });
+
+    const child = await json<Issue & { parentId: string }>(201, "/issues", trackerAdmin, "POST", {
+      projectId: project.id,
+      parentId: tracker.id,
+      title: "One-off update",
+      summary: "Record a project update.",
+    });
+    const activity = await json<Page<{ kind: string; data: { mentionUserIds: string[] } }>>(
+      200,
+      `/issues/${tracker.id}/activity`,
+      trackerAdmin,
+    );
+    expect(activity.items).toMatchObject([{ kind: "issue.created", data: { mentionUserIds: [] } }]);
+    expect(child.identifier).toBe("GEN-2");
+    expect(child.parentId).toBe(tracker.id);
+  });
+
   test("idempotent filing survives a lost response, concurrent retries, and a mode change", async () => {
     const pilotOrg = `monitor-${runId}`;
     const pilotAdmin = await signIn("admin@example.com", pilotOrg);
@@ -1061,9 +1110,9 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
       { ...args, token: fresh.token },
     );
     expect(result.issue.id).toBe(root.id);
-    expect(result.issue.identifier).toBe("NEXT-2");
-    expect(result.moved[1]?.newIdentifier).toBe("NEXT-3");
-    expect((await json<Issue>(200, `/issues/${root.identifier}`, admin)).identifier).toBe("NEXT-2");
+    expect(result.issue.identifier).toBe("NEXT-3");
+    expect(result.moved[1]?.newIdentifier).toBe("NEXT-4");
+    expect((await json<Issue>(200, `/issues/${root.identifier}`, admin)).identifier).toBe("NEXT-3");
   });
 
   test("decision detail and filtered list include linked issue and timeline references", async () => {

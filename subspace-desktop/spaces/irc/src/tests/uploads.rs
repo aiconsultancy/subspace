@@ -4,9 +4,9 @@ mod intake;
 mod multiline;
 pub(super) mod received;
 mod recovery;
-mod rehearse;
+pub(super) mod rehearse;
 mod saving;
-mod tray;
+pub(super) mod tray;
 // The composer keeps its text until every attachment uploaded and the lines went to IRC.
 use super::completion::{composer, text};
 use crate::uploads::outgoing;
@@ -14,7 +14,7 @@ use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 
 /// Signs the conversation's upload session in to `mock`'s API.
-fn connect(
+pub(super) fn connect(
     view: &gpui_kit::Entity<crate::conversation::Conversation>,
     mock: &subspace_framework::client_test_support::Mock,
     cx: &mut gpui_kit::VisualTestContext,

@@ -297,10 +297,12 @@ pub enum Command {
     },
     /// Like [`Command::SendAll`], but send the text and references as one
     /// logical message. Refuse the whole send if the server cannot carry it.
+    /// A reply target tags the same logical message and its local echo.
     SendAllTogether {
         buffer: BufferKey,
         id: u64,
         lines: Vec<String>,
+        reply_to: Option<String>,
     },
     /// Literal text replying to a server-provided `msgid`. Owners use
     /// [`Line::reply`] to resolve the root from their loaded history.

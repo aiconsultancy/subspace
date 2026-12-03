@@ -163,6 +163,15 @@ absolute database path and the original API settings. Check `/health`,
 then sign in and read an existing issue and attachment. Keep the original
 volume until those checks pass.
 
+## Default project tracker
+
+Creating a project also creates its **General updates** tracker in Backlog.
+It uses the first issue number in the project. Find it with
+`GET /api/v1/issues?project=KEY&type=tracker&q=General%20updates`. File new one-off
+issues without a dedicated tracker as children by setting their `parentId` to
+the tracker's ID or issue key. Keep its title so agents can find it. Its state follows
+its children, so completing all the children can close the tracker until new work is filed.
+
 ## Issue attachments and recent project documents
 
 Projects can set `requireFrontendDesignApproval` and
@@ -912,6 +921,8 @@ nick>`, matched without regard to case. The API resolves that to an active,
 registered agent record of the configured organisation and acts as it:
 `kind: "agent"`, its rank, fleet and ship, with every rule that applies to
 agents, including the fleet limits on assignments, Ready for agents and moves.
+With rear-admiral document writes enabled, use a signed agent key token on
+the main listener to revise, archive or restore as a rear admiral.
 It never resolves a person, so it never grants the administrator role, which
 the database already forbids an agent record. A missing header, an unknown
 name, a name that matches more than one active agent, or a person's name or
@@ -960,8 +971,8 @@ signs a short-lived token with its key for each request it forwards, and signs
 the agent in to IRC with the same certificate. With a one-time enrolment token,
 the gateway registers its fleet's agents and their certificates itself, so the
 fleet needs no administrator's login. This is the API's answer to agent identity
-on the main listener; the [agent listener](#the-agent-listener) stays as it is,
-for loopback development. This section is the contract: the gateway and any other
+on the main listener. The [agent listener](#the-agent-listener) keeps its
+header-based authentication for loopback development. This section is the contract: the gateway and any other
 implementation of this API must match it exactly.
 
 ### Credentials
@@ -1001,6 +1012,20 @@ implementation of this API must match it exactly.
   one.
 
 ### Agent tokens
+
+When `AGENT_TOKEN_AUDIENCE` is set, `REAR_ADMIRAL_DOCUMENT_WRITES` defaults to
+`true`. Only people and rear admirals using agent key tokens on the main
+listener may revise, archive or restore existing issue documents. To keep
+the existing agent edit rules during an upgrade, set
+`REAR_ADMIRAL_DOCUMENT_WRITES=false` before updating. People and active agents may still create
+documents, and the existing human approval rules apply.
+
+If a document change returns 403 asking for your rear admiral, ask them in
+Fleet command. Include the original request reference, the document reference
+and the proposed change. The rear admiral checks the original instruction
+and its scope, reads the current revision, and records the request reference
+in the revision note when saving over their signed connection. Ask a person
+to archive a document that requires human approval.
 
 An agent token is a JWT in compact form, sent as `Authorization: Bearer <token>`
 on the main listener to any route that takes a bearer token: every `/api/v1/`

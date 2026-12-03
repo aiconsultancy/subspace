@@ -1,7 +1,5 @@
-//! Tiles once, drawn (pull request tiles too, beside the issue tests they
-//! share helpers with): the first message to name an issue or a pull request
-//! keeps its tile, later mentions are only the inline chip, and no message
-//! changes height when others arrive, history loads above or answers land.
+//! Tiles in the transcript. Issue tiles appear with their first mention.
+//! Pull request tiles appear once per message that mentions them.
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Bounds, Pixels, SharedString, TestAppContext, VisualTestContext, px, size};
@@ -187,7 +185,7 @@ fn an_issue_tile_shows_its_tracker_facts_and_progress(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_pull_request_tile_loads_in_place_and_shows_once(cx: &mut TestAppContext) {
+fn a_pull_request_tile_loads_in_place_and_shows_once_per_message(cx: &mut TestAppContext) {
     use super::super::pull_requests::{KEY, Prs, answer, details, open_board};
     let (_, hub, board, cx) = open_board(cx, Prs::Running, "[PR:octo-org/api#421] is up");
     let board = board.expect("a PRs fixture");
@@ -211,10 +209,51 @@ fn a_pull_request_tile_loads_in_place_and_shows_once(cx: &mut TestAppContext) {
         }
     });
     assert_eq!(bounds(cx, "irc-line:2:row").size, loading.size);
-    inject(&hub, said(&["merged [PR:octo-org/api#421]"]), cx);
+    inject(
+        &hub,
+        said(&["merged [PR:octo-org/api#421], see https://github.com/octo-org/api/pull/421"]),
+        cx,
+    );
     settle(cx);
-    assert!(!present(cx, &format!("irc-line:3:pr-tile:{KEY}")));
     assert!(present(cx, &tile));
+    cx.update(|window, _| {
+        let tile = SharedString::from(format!("irc-line:3:pr-tile:{KEY}"));
+        assert_eq!(window.find_all(tile).len(), 1);
+    });
+}
+
+#[gpui_kit::test]
+fn the_thread_root_and_reply_each_show_the_pull_request(cx: &mut TestAppContext) {
+    use super::super::pull_requests::{KEY, Prs, answer, details, open_board};
+
+    let (channels, hub, prs, cx) =
+        open_board(cx, Prs::Running, "Earlier mention [PR:octo-org/api#421]");
+    let prs = prs.expect("a PRs fixture");
+    let room = channel("#subspace");
+    let mut root = message(&room, "amy", "Review [PR:octo-org/api#421]", 4);
+    root.id = Some("review".into());
+    let mut reply = message(
+        &room,
+        "bob",
+        "See https://github.com/octo-org/api/pull/421",
+        5,
+    );
+    reply.id = Some("reply".into());
+    reply.reply_to = root.id.clone();
+    inject(&hub, vec![Event::Line(root), Event::Line(reply)], cx);
+    answer(&prs, PrState::Available(details()), cx);
+    channels.update_in(cx, |channels, window, cx| {
+        crate::reveal::open_thread(channels, (&room.network, "#subspace"), "review", window, cx);
+    });
+    settle(cx);
+
+    cx.update(|window, _| {
+        let thread = window.within("irc-thread");
+        for seq in [3, 4] {
+            let tile = SharedString::from(format!("irc-line:{seq}:pr-tile:{KEY}"));
+            assert_eq!(thread.find_all(tile).len(), 1);
+        }
+    });
 }
 
 #[gpui_kit::test]

@@ -6,8 +6,8 @@ use gpui_kit::{AnyElement, AnyView, App, Entity, FocusHandle, SharedString, Subs
 use super::{EventSink, FindView};
 use crate::workspace::{SpaceDock, SpaceDocks};
 use crate::{
-    AgentContext, Dashboard, DashboardEvent, KeyHelp, Modal, PaletteCommand, ReturnLocation,
-    ReturnPoint, Row, Search,
+    AgentContext, ContinueSpaceChange, Dashboard, DashboardEvent, KeyHelp, Modal, PaletteCommand,
+    ReturnLocation, ReturnPoint, Row, Search,
 };
 
 /// The object-safe part of [`Dashboard`], for [`super::DashboardHandle`].
@@ -17,6 +17,12 @@ pub(super) trait AnyDashboard {
     fn find_view(&self, window: &mut Window, cx: &mut App) -> FindView;
     fn focus_handle(&self, cx: &App) -> FocusHandle;
     fn activate(&self, window: &mut Window, cx: &mut App);
+    fn prepare_to_leave(
+        &self,
+        resume: ContinueSpaceChange,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool;
     fn deactivate(&self, window: &mut Window, cx: &mut App);
     fn covered(&self, covered: bool, window: &mut Window, cx: &mut App);
     fn open_notification(&self, target: u64, window: &mut Window, cx: &mut App);
@@ -73,6 +79,17 @@ impl<D: Dashboard> AnyDashboard for Entity<D> {
 
     fn activate(&self, window: &mut Window, cx: &mut App) {
         self.update(cx, |dashboard, cx| dashboard.activate(window, cx));
+    }
+
+    fn prepare_to_leave(
+        &self,
+        resume: ContinueSpaceChange,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.update(cx, |dashboard, cx| {
+            dashboard.prepare_to_leave(resume, window, cx)
+        })
     }
 
     fn deactivate(&self, window: &mut Window, cx: &mut App) {

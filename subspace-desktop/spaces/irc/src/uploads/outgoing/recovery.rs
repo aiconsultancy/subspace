@@ -1,16 +1,16 @@
 //! "Check upload" for an upload that may have completed: asks the API with
 //! the same stable ID instead of uploading again.
+use super::Owner;
 use super::error;
-use crate::conversation::Conversation;
 use crate::uploads::session::Scope;
 use gpui_kit::{AppContext as _, Context};
 use subspace_api_client::chat_uploads::{Upload, UploadError};
 
-pub(crate) fn check(this: &mut Conversation, id: &str, cx: &mut Context<Conversation>) {
-    if !this.tray.idle() {
+pub(crate) fn check<O: Owner>(this: &mut O, id: &str, cx: &mut Context<O>) {
+    if !this.tray().idle() {
         return;
     }
-    let scope = this.hub.update(cx, |hub, _| {
+    let scope = this.hub().update(cx, |hub, _| {
         hub.uploads.demand.activate();
         hub.uploads.session.scope()
     });
@@ -18,7 +18,7 @@ pub(crate) fn check(this: &mut Conversation, id: &str, cx: &mut Context<Conversa
         error(this, &UploadError::Access.to_string(), cx);
         return;
     };
-    let Some(p) = this.tray.pending_mut(id) else {
+    let Some(p) = this.tray_mut().pending_mut(id) else {
         return;
     };
     if p.busy {
@@ -48,15 +48,15 @@ pub(crate) fn check(this: &mut Conversation, id: &str, cx: &mut Context<Conversa
 }
 
 /// Records what the API said about an unclear upload.
-fn checked(
-    this: &mut Conversation,
+fn checked<O: Owner>(
+    this: &mut O,
     id: &str,
     scope: Scope,
     result: Result<Upload, UploadError>,
-    cx: &mut Context<Conversation>,
+    cx: &mut Context<O>,
 ) {
-    let authorised = this.hub.read(cx).uploads.session.matches(&scope);
-    let Some(p) = this.tray.pending_mut(id) else {
+    let authorised = this.hub().read(cx).uploads.session.matches(&scope);
+    let Some(p) = this.tray_mut().pending_mut(id) else {
         return;
     };
     p.busy = false;

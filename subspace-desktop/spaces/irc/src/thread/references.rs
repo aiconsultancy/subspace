@@ -1,11 +1,14 @@
 //! Resolve records in the inspector, including replies hidden from the transcript.
 
-use std::rc::Rc;
+use std::{collections::HashSet, rc::Rc};
 
 use chrono::{DateTime, Utc};
 use gpui_kit::Context;
 use subspace_client_irc::BufferKey;
-use subspace_framework::contracts::{github::ResolvePullRequests, issues::Refresh};
+use subspace_framework::contracts::{
+    github::{MAX_RESOLVE, ResolvePullRequests},
+    issues::Refresh,
+};
 use subspace_framework::dashboard::contracts;
 
 use super::Thread;
@@ -111,13 +114,19 @@ struct Keys {
 impl Keys {
     fn collect<'a>(entries: impl Iterator<Item = &'a Entry>, mentions: &Mentions) -> Self {
         let mut keys = Self::default();
+        let mut seen_prs = HashSet::new();
         for entry in entries {
             let text = &entry.line.text;
             let rendered = markup::rich(text, mentions);
             for reference in markup::references(text, mentions, rendered.as_ref()) {
                 let (items, key) = match reference {
                     Ref::Issue(id) => (&mut keys.issues, id),
-                    Ref::PullRequest(pr) => (&mut keys.pull_requests, pr.key),
+                    Ref::PullRequest(pr) => {
+                        if seen_prs.insert(pr.key.clone()) {
+                            keys.pull_requests.push(pr.key);
+                        }
+                        continue;
+                    }
                     Ref::Decision(id) => (&mut keys.decisions, id),
                     _ => continue,
                 };
@@ -141,16 +150,12 @@ fn refresh_visible(hub: &Hub, keys: &Keys, cx: &mut Context<Hub>) {
     if let Some(request) = issue_request {
         _ = contracts::request(ID, &request, cx);
     }
-    if let Some(request) = pull_request_refresh(&keys.pull_requests) {
-        _ = contracts::request(ID, &request, cx);
+    for batch in keys.pull_requests.chunks(MAX_RESOLVE) {
+        _ = contracts::request(ID, &ResolvePullRequests::new(batch).refresh(), cx);
     }
 }
 
 fn issue_refresh(hub: &Hub, keys: &[String]) -> Option<Refresh> {
     let scope = hub.issues.scope()?;
     (!keys.is_empty()).then(|| Refresh::new(&scope.profile_id, keys.iter().cloned()))
-}
-
-fn pull_request_refresh(keys: &[String]) -> Option<ResolvePullRequests> {
-    (!keys.is_empty()).then(|| ResolvePullRequests::new(keys).refresh())
 }

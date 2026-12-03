@@ -174,7 +174,10 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
     const projects = await api.call("/api/v1/projects", viewer.token);
     expect(await projects.json()).toMatchObject({ items: [{ key: "EXA" }] });
     const issues = await api.call("/api/v1/issues", viewer.token);
-    expect(await issues.json()).toMatchObject({ items: [{ identifier: visibleIssue }] });
+    const visibleIssues = (await issues.json()) as { items: { identifier: string }[] };
+    expect(visibleIssues.items.map(({ identifier }) => identifier).sort()).toEqual(
+      ["EXA-1", visibleIssue].sort(),
+    );
     const issue = await api.call(`/api/v1/issues/${visibleIssue}`, viewer.token);
     expect(issue.status).toBe(200);
   });

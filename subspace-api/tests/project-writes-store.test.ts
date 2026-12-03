@@ -11,6 +11,8 @@ import { editProject } from "../src/project-updates";
 import { assignProject, createProject } from "../src/projects";
 import * as postgres from "../src/schema";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
+import { takeIssueNumberPostgres } from "../src/stores/project-operations/postgres";
+import { takeIssueNumberSqlite } from "../src/stores/project-operations/sqlite";
 import { createProjectWith, editProjectWith } from "../src/stores/project-writes/policy";
 import { projectWritesPostgres } from "../src/stores/project-writes/postgres";
 import {
@@ -417,7 +419,9 @@ describe("SQLite project writes", () => {
             fields: { name: "Web", requiredHumanApprovalTypes: ["spec"] },
           }),
         );
-        expect(published).toEqual([]);
+        expect(published.map((payload) => JSON.parse(payload))).toMatchObject([
+          { identifier: "WEB-1", action: "issueCreated" },
+        ]);
         yield* backend.edit(ids.owner, "WEB", {
           version: 1,
           fields: { name: "Web", requiredHumanApprovalTypes: ["spec"] },
@@ -425,7 +429,8 @@ describe("SQLite project writes", () => {
       }),
     );
     expect(published.map((payload) => JSON.parse(payload))).toMatchObject([
-      { issueId: ids.issue, identifier: "WEB-1", action: "issueUpdated", version: 2 },
+      { identifier: "WEB-1", action: "issueCreated" },
+      { issueId: ids.issue, identifier: "WEB-2", action: "issueUpdated", version: 2 },
     ]);
   });
 
@@ -592,12 +597,14 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
     audits: () => db.select({ action: sqlite.auditLogs.action }).from(sqlite.auditLogs),
     seedReadyIssue: (projectId, stateId) =>
       Effect.gen(function* () {
+        const [counter] = yield* takeIssueNumberSqlite(db, ids.org, projectId);
+        const number = counter!.nextIssueNumber - 1;
         yield* db.insert(sqlite.issues).values({
           id: ids.issue,
           organisationId: ids.org,
           projectId,
-          number: 1,
-          identifier: "WEB-1",
+          number,
+          identifier: `WEB-${number}`,
           ...issueTextValues({ title: "Login", summary: "Login work" }),
           stateId,
           createdById: ids.owner,
@@ -769,12 +776,14 @@ function postgresBackend(db: PgDb): Backend {
     audits: () => db.select({ action: postgres.auditLogs.action }).from(postgres.auditLogs),
     seedReadyIssue: (projectId, stateId) =>
       Effect.gen(function* () {
+        const [counter] = yield* takeIssueNumberPostgres(db, ids.org, projectId);
+        const number = counter!.nextIssueNumber - 1;
         yield* db.insert(postgres.issues).values({
           id: ids.issue,
           organisationId: ids.org,
           projectId,
-          number: 1,
-          identifier: "WEB-1",
+          number,
+          identifier: `WEB-${number}`,
           title: "Login",
           summary: "Login work",
           stateId,

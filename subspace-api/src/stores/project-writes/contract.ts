@@ -1,10 +1,14 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
+import type { SchemaError } from "effect/Schema";
 import type { Member } from "../../identity";
 import type { ReviewRequirementsInput } from "../../model-review-policy";
 import type { problem } from "../../problems";
 import type { initiatives, projects, states, users } from "../../schema";
+import type { IssueActivity } from "../issue-activity/activity";
+import type { IssueInsert } from "../issue-create/contract";
 import type { ProjectLookup } from "../project-lookup/lookup";
+import type { IssueNumberRow } from "../project-operations/counter";
 
 export type ProjectRow = typeof projects.$inferSelect;
 export type ProjectInsert = typeof projects.$inferInsert;
@@ -48,6 +52,12 @@ export type ProjectWriteStore = {
   ) => Query<Record<string, string>, ProjectProblem>;
   readonly insertProject: (fields: ProjectInsert) => Query<ProjectRow | undefined>;
   readonly insertStates: (rows: readonly ProjectStateInsert[]) => Query<void>;
+  readonly takeIssueNumber: (
+    organisationId: string,
+    projectId: string,
+  ) => Query<readonly IssueNumberRow[], SchemaError>;
+  readonly insertTracker: (fields: IssueInsert) => Query<{ id: string } | undefined>;
+  readonly recordActivity: (activity: IssueActivity) => Query<void>;
   readonly writeReviewRequirements: (
     member: Member,
     projectId: string,

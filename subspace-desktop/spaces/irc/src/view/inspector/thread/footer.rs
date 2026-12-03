@@ -23,7 +23,7 @@ pub(crate) fn footer(board: &Irc, cx: &App) -> Option<AnyElement> {
     let conversation = board.dock.open.get(buffer)?.entity.read(cx);
     let draft = conversation.reply_drafts.get(root)?;
     let tokens = Tokens::current(cx);
-    let show_editor = refusal.is_none() || draft.read(cx).has_text(cx);
+    let show_editor = refusal.is_none() || draft.read(cx).has_draft(cx);
     Some(
         v_flex()
             .w_full()

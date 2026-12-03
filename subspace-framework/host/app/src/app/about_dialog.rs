@@ -31,9 +31,13 @@ const ABOUT_WIDTH: f32 = 560.;
 impl SubspaceApp {
     /// Builds the About dialog's update entity and starts the background
     /// startup check (REQ-07). Called once from `app.rs`.
-    pub(super) fn install_update_panel(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn install_update_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         update_panel::install(cx);
-        self._subscriptions.extend(update_panel::observe(cx));
+        self._subscriptions
+            .extend(update_panel::observe(window, cx));
+        if let Some(notice) = update_panel::outstanding_notice(cx) {
+            self.push_update_notice(notice, cx);
+        }
     }
 
     pub(super) fn open_about(

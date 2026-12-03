@@ -138,6 +138,7 @@ impl Issues {
         let mut task = match Save::from_editor(editor, cx) {
             Ok(task) => task,
             Err(error) => {
+                editor.after_save = None;
                 editor.phase = Phase::Failed(error);
                 cx.notify();
                 return;
@@ -172,6 +173,7 @@ impl Issues {
         let Some(editor) = self.current_editor(key) else {
             return;
         };
+        let after_save = editor.after_save.take();
         match result {
             Ok(IssueSave::Saved(issue)) => {
                 let edit = editor.editing_existing();
@@ -195,6 +197,9 @@ impl Issues {
                     self.reload_detail(cx);
                 } else {
                     self.open_detail(issue.fields.identifier.clone(), cx);
+                }
+                if let Some(resume) = after_save {
+                    resume(window, cx);
                 }
             }
             Err(IssueSaveError::Conflict) if editor.editing_existing() => {
