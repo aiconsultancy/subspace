@@ -1,6 +1,8 @@
 import { and, asc, desc, eq, exists, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import { scopeWorkReferences } from "./work-references";
+import { addActivity } from "./issue-activity";
+export { addActivity } from "./issue-activity";
 import { withCrew } from "./crew";
 import { Database } from "./db";
 import {
@@ -960,22 +962,6 @@ function writeLabels(db: Db, member: Member, issueId: string, values?: readonly 
         );
   });
 }
-
-export const addActivity = (
-  db: Db,
-  member: Pick<Member, "organisationId" | "source" | "relayedCrew"> & { id: string | null },
-  issueId: string,
-  kind: string,
-  data: Record<string, unknown> = {},
-) =>
-  db.insert(issueActivity).values({
-    organisationId: member.organisationId,
-    issueId,
-    actorId: member.id,
-    source: member.id ? (member.source ?? "rest") : "github",
-    kind,
-    data: member.relayedCrew ? { ...data, relayedCrew: member.relayedCrew } : data,
-  });
 
 export function datesForState(state: StateRow["type"], existing?: IssueRow) {
   const now = new Date();
