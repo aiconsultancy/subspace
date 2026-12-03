@@ -112,7 +112,7 @@ def local_work_idle(database, engines):
             return False
         locations = client.request("GET", "/api/debug/location", data_type=list, wrapped=False)
         paths = {location["directory"] for location in locations}
-        for location in {"", *(f"?{urlencode({'directory': directory})}" for directory in paths)}:
+        for location in {"", *(f"?{urlencode({'location[directory]': directory})}" for directory in paths)}:
             if any(client.request("GET", endpoint + location, data_type=list)
                    for endpoint in ("/api/form", "/api/permission/request")):
                 return False

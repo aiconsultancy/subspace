@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
@@ -67,6 +68,25 @@ class FleetCheckoutTests(unittest.TestCase):
                 self.assertTrue(fleet_checkout.local_work_idle(path, []))
             finally:
                 db.close()
+
+    def test_idle_probe_reads_requests_in_each_loaded_worktree(self):
+        worktree = "/example/worktrees/crew/site"
+
+        def request(_method, path, **_):
+            route = urlsplit(path)
+            if route.path == "/api/session/active":
+                return {}
+            if route.path == "/api/debug/location":
+                return [{"directory": worktree}]
+            if route.path == "/api/permission/request":
+                if parse_qs(route.query).get("location[directory]") == [worktree]:
+                    return [{"id": "request-in-loaded-worktree"}]
+            return []
+
+        engine = {"port": 8100, "environment": {"OPENCODE_PASSWORD": "fixture"}}
+        with patch.object(fleet_checkout, "OpenCode") as client:
+            client.return_value.request.side_effect = request
+            self.assertFalse(fleet_checkout.local_work_idle(None, [engine]))
 
     def test_partial_drain_claim_releases_users_that_were_already_held(self):
         events = []

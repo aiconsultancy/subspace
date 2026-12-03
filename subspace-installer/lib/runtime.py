@@ -3596,9 +3596,11 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     user = f"ss-{rear['id']}"
     ships = [person["id"] for person in captains]
     registry = ETC / "fleet-checkouts.json"
-    saved = read_json(registry, private=True) if registry.exists() else []
-    progress = read_json(receipt, private=True) if receipt.exists() else {"previous": saved, "phase": "staging"}
+    active = read_json(registry, private=True) if registry.exists() else []
+    progress = (read_json(receipt, private=True) if receipt.exists() else
+                {"previous": active, "phase": "staging", "staged": active})
     previous = progress["previous"]
+    saved = progress["staged"]
     sources = ETC / "repository-sources.json"
     reservations = read_json(sources, private=True) if sources.exists() else {}
 
@@ -3668,7 +3670,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
 
     restart_attempted = False
 
-    def activate(rows, restart=True):
+    def activate(rows, restart=True, recovering=False):
         nonlocal restart_attempted
         candidate = validate(config, secrets_snapshot, check_files=False, checkout_rows=rows)
         render(candidate, read_json(ETC / "extra-secrets.json", private=True))
@@ -3679,6 +3681,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         if has_repository_refresh(candidate, rear):
             units.append(f"{PREFIX}repo-refresh.socket")
         run("systemctl", "daemon-reload")
+        require(services_idle(recovering=recovering), "Fleet checkout waits for running work to finish.")
         restart_attempted = True
         run("systemctl", "restart", *units, f"{PREFIX}gateway.service")
 
@@ -3706,15 +3709,16 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         with fleet_checkout.hold_admission(str(APP / "bin/bun"), drain, users):
             require(fleet_checkout.wait_for(lambda: services_idle(recovering=True), 90),
                     "Fleet checkout recovery is waiting for running work to finish.")
-            write(registry, json_text(previous))
-            activate(previous)
+            activate(previous, recovering=True)
+            write(registry, json_text(previous), durable=True)
             write(rejected, json_text(progress["signature"]), pending=False, durable=True)
             dirty.unlink(missing_ok=True)
             receipt.unlink()
         return
 
     wanted = desired()
-    plan = list(fleet_checkout.additions(cfg["repositories"], wanted, reservations))
+    planned = validate(config, secrets_snapshot, check_files=False, checkout_rows=saved)
+    plan = list(fleet_checkout.additions(planned["repositories"], wanted, reservations))
     signature = {"repositories": sorted(set(wanted)), "stargateRef": cfg["stargate"]["ref"]}
     if not receipt.exists() and rejected.exists() and read_json(rejected, private=True) == signature:
         print("Fleet checkout waits for the repository list or Stargate revision to change after rollback.")
@@ -3734,10 +3738,9 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         except (OSError, Invalid, ValueError, KeyError, subprocess.SubprocessError) as error:
             print(f"Fleet checkout {repo_id} could not be provisioned: {error}", file=sys.stderr)
             continue
-        if not receipt.exists():
-            write(receipt, json_text(progress), pending=False, durable=True)
-        write(registry, json_text(next_rows), durable=True)
         saved = next_rows
+        progress["staged"] = saved
+        write(receipt, json_text(progress), pending=False, durable=True)
     if not receipt.exists() or not idle():
         return
 
@@ -3745,23 +3748,22 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         require(fleet_checkout.wait_for(idle, 90), "Fleet checkout waits for idle officers and crew.")
         authorized = set(desired())
         ready = [row for row in saved if row in previous or fleet_checkout.canonical(row["url"]) in authorized]
-        if ready != saved:
-            write(registry, json_text(ready))
         if ready == previous:
             dirty.unlink(missing_ok=True)
             receipt.unlink()
             return
-        write(receipt, json_text({**progress, "phase": "activating", "signature": signature}),
+        signature["repositories"] = sorted(authorized)
+        write(receipt, json_text({**progress, "staged": ready, "phase": "activating", "signature": signature}),
               pending=False, durable=True)
         try:
             activate(ready)
         except (OSError, Invalid, ValueError, subprocess.SubprocessError):
-            write(registry, json_text(previous))
-            activate(previous, restart=restart_attempted)
+            activate(previous, restart=restart_attempted, recovering=True)
             write(rejected, json_text(signature), pending=False, durable=True)
             dirty.unlink(missing_ok=True)
             receipt.unlink()
             raise
+        write(registry, json_text(ready), durable=True)
         rejected.unlink(missing_ok=True)
         dirty.unlink(missing_ok=True)
         receipt.unlink()
