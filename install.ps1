@@ -842,10 +842,10 @@ function Invoke-Install {
             $name, $file = $pair
             if (-not $file) { continue }
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { Die "Cannot read --$name-file $file." }
-            $remote = "$inputs/$name.$([guid]::NewGuid().ToString('N'))"
-            $urlScript = "umask 077 && mkdir -p $inputs && cat > $remote"
+            $stagedUrlPath = "$inputs/$name.$([guid]::NewGuid().ToString('N'))"
+            $urlScript = "umask 077 && mkdir -p $inputs && if cat > $stagedUrlPath; then :; else rm -f $stagedUrlPath; exit 1; fi"
             if ((Send-VmInput (Resolve-Path -LiteralPath $file).Path @('sudo', '-n', 'sh', '-c', (Quote-Posix $urlScript))) -ne 0) { Die "Could not copy the $name file to the VM." }
-            $Passthrough.AddRange([string[]]@("--$name-file", $remote))
+            $Passthrough.AddRange([string[]]@("--$name-file", $stagedUrlPath))
         }
         if ($DatabaseCaFile) {
             if (-not (Test-Path -LiteralPath $DatabaseCaFile -PathType Leaf)) { Die "Cannot read --database-ca-file $DatabaseCaFile." }

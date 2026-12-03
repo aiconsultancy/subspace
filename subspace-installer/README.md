@@ -1718,6 +1718,20 @@ ALTER DEFAULT PRIVILEGES FOR ROLE agentsview IN SCHEMA agentsview
   GRANT SELECT ON TABLES TO agentsview_reader;
 ```
 
+If you administer the built-in function grants, also revoke large-object
+creation from PUBLIC in this database and keep it available to the publisher:
+
+```sql
+REVOKE EXECUTE ON FUNCTION pg_catalog.lo_creat(integer), pg_catalog.lo_create(oid),
+  pg_catalog.lo_from_bytea(oid, bytea) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION pg_catalog.lo_creat(integer), pg_catalog.lo_create(oid),
+  pg_catalog.lo_from_bytea(oid, bytea) TO agentsview;
+```
+
+Some hosted services manage the built-in privileges. The officer listener
+still starts every PostgreSQL connection in read-only mode. It exposes
+history queries to officers and keeps its login within the service.
+
 Save one URL per private file, each targeting the `agentsview` database with
 `sslmode=verify-full`. For a private CA, install its certificate in the
 VM's system trust store so both services can verify the server. Supply the
@@ -1742,7 +1756,9 @@ For a rollout, confirm the publisher has backfilled the existing archive
 and search for a known session from each officer. Check the status of
 `subspace-fleet-view.service` and `subspace-fleet-view-reader.service`. An
 officer can ask `session_history` to find an issue key or phrase from another
-officer's recorded session. Repeating setup reuses the database and archive.
+officer's recorded session. Repeating setup reuses the database and archive. The officer listener retries
+while the publisher creates its first tables. The local archive and Claude
+transcript snapshots are retained when history tools are disabled.
 
 ### Semantic search
 

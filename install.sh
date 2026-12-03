@@ -199,7 +199,7 @@ while [ $# -gt 0 ]; do
         --agentsview-database-url-file)
             [ "$#" -ge 2 ] || die "--agentsview-database-url-file needs a file or an empty value."
             agentsview_database_url_file=$2
-            if [ -z "$2" ]; then passthrough+=(--agentsview-database-url-file ''); fi
+            if [ -z "$2" ]; then passthrough+=(--agentsview-database-url-file=); fi
             shift 2 ;;
         --agentsview-reader-url-file) agentsview_reader_url_file=${2:?}; shift 2 ;;
         --agentsview-url) agentsview_url=${2:?--agentsview-url needs an address}; shift 2 ;;
@@ -1039,7 +1039,7 @@ do_install() {
             view_perms=$(stat -c %a "$view_file")
         fi
         case $view_perms in [0-7]00) ;; *) die "Set the AgentsView URL file to mode 0600." ;; esac
-        view_remote=$(vm sudo -n sh -c "'umask 077; mkdir -p $inputs; f=\$(mktemp $inputs/$view_name.XXXXXXXX) && cat > \"\$f\" && printf \"%s\\n\" \"\$f\"'" < "$view_file") ||
+        view_remote=$(vm sudo -n sh -c "'umask 077; mkdir -p $inputs; f=\$(mktemp $inputs/$view_name.XXXXXXXX) && if cat > \"\$f\"; then printf \"%s\\n\" \"\$f\"; else rm -f \"\$f\"; exit 1; fi'" < "$view_file") ||
             die "Could not copy the AgentsView $view_option URL to the VM."
         passthrough+=("--$view_name-file" "$view_remote")
     done

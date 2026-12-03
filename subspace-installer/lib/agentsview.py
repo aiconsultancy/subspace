@@ -104,6 +104,8 @@ def mirror_transcript(source, target):
     info = source.stat()
     if target.is_file() and not target.is_symlink():
         previous = target.stat()
+        if previous.st_size > info.st_size:
+            return  # Keep the archived turns if a live file is truncated.
         if (previous.st_mtime_ns, previous.st_size) == (info.st_mtime_ns, info.st_size):
             return
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o750)
@@ -113,6 +115,9 @@ def mirror_transcript(source, target):
             os.fchmod(copy.fileno(), 0o640)
             with source.open("rb") as stream:
                 shutil.copyfileobj(stream, copy)
+                copied = os.fstat(stream.fileno())
+            if (copied.st_ino, copied.st_mtime_ns, copied.st_size) != (info.st_ino, info.st_mtime_ns, info.st_size):
+                return  # Retry a changing source on the next collection pass.
             copy.close()
             os.utime(staged, ns=(info.st_atime_ns, info.st_mtime_ns))
             os.replace(staged, target)
@@ -156,6 +161,20 @@ def check_reader(url, *, archive=False):
                 if rows == [["f", "t"]]:
                     raise Invalid("The AgentsView reader needs USAGE on the agentsview schema.")
                 raise Invalid("The AgentsView reader has PostgreSQL write or role privileges. Grant it only CONNECT, USAGE and SELECT.")
+            if connection.query("""
+                SELECT EXISTS (
+                    SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = 'agentsview' AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                      AND NOT has_table_privilege(c.oid, 'SELECT')
+                )
+            """) == [["t"]]:
+                raise Invalid("The AgentsView reader needs SELECT on every archive table.")
+            if managed_postgres(url) and connection.query("""
+                SELECT has_function_privilege('pg_catalog.lo_create(oid)', 'EXECUTE')
+                    OR has_function_privilege('pg_catalog.lo_creat(integer)', 'EXECUTE')
+                    OR has_function_privilege('pg_catalog.lo_from_bytea(oid, bytea)', 'EXECUTE')
+            """) == [["t"]]:
+                raise Invalid("Revoke large-object creation from the bundled AgentsView reader.")
             if archive:
                 try:
                     connection.query("SELECT 1 FROM agentsview.sessions LIMIT 0")
@@ -173,11 +192,17 @@ def check_writer(url):
     try:
         connection = Connection(url)
         try:
-            rows = connection.query("SELECT has_schema_privilege(oid, 'CREATE') AND has_schema_privilege(oid, 'USAGE') "
-                                    "FROM pg_namespace WHERE nspname = 'agentsview'")
+            rows = connection.query("""
+                SELECT has_schema_privilege(oid, 'CREATE') AND has_schema_privilege(oid, 'USAGE')
+                   AND NOT EXISTS (
+                     SELECT FROM pg_class c WHERE c.relnamespace = n.oid AND c.relkind IN ('r', 'p')
+                       AND NOT pg_has_role(c.relowner, 'USAGE')
+                   )
+                FROM pg_namespace n WHERE nspname = 'agentsview'
+            """)
         finally:
             connection.close()
     except (DatabaseError, OSError):
         raise Invalid("Cannot verify the AgentsView publisher's PostgreSQL connection. Check its URL and TLS trust.") from None
     if rows != [["t"]]:
-        raise Invalid("The AgentsView publisher needs USAGE and CREATE on the agentsview schema.")
+        raise Invalid("The AgentsView publisher needs USAGE, CREATE and ownership of existing archive tables.")

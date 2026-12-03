@@ -3170,6 +3170,7 @@ def render_view(cfg, session_roots, claude_roots, home):
             f"{APP}/lib/runtime.py history-read {view['historyPort']}",
             VIEW_READER, after=[units[0]], env={**env, "AGENTSVIEW_DATA_DIR": str(read_home)}, user_paths=[read_home],
             service_options=[f"EnvironmentFile={reader_environment}"],
+            unit_options=["StartLimitIntervalSec=0"],
         ))
     return units
 
@@ -4433,7 +4434,7 @@ def configure_view(destination, desired):
         after_header = updated[header.end():]
         next_table = re.search(r"(?m)^\[", after_header)
         section = after_header[:next_table.start()] if next_table else after_header
-        assignment = re.search(r"(?m)^[ \t]*dirs[ \t]*=", section)
+        assignment = re.search(r"""(?m)^[ \t]*(?:dirs|"dirs"|'dirs')[ \t]*=""", section)
         line = f"dirs = {json.dumps(dirs)}\n"
         if not assignment:
             updated = updated[:header.end()] + line + after_header
@@ -4451,7 +4452,9 @@ def configure_view(destination, desired):
         else:
             raise Invalid(f"Could not update [agents.{provider}] dirs.")
     if updated != previous_text:
-        tomllib.loads(updated)  # Check the updated document before replacing the old configuration.
+        managed = tomllib.loads(updated)["agents"]
+        require(all(managed[name]["dirs"] == values["dirs"] for name, values in expected.items()),
+                "Could not update the AgentsView source directories.")
         write_private(destination, updated.encode())
 
 

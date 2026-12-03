@@ -46,7 +46,7 @@ class AgentsViewTests(unittest.TestCase):
     def test_source_update_preserves_auth_and_embedding_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "config.toml"
-            config.write_text('auth_token = "fixture"\n[agents.opencode]\ndirs = [\n  "old",\n]\n'
+            config.write_text('auth_token = "fixture"\n[agents.opencode]\n"dirs" = [\n  "old",\n]\n'
                               '[vector]\nenabled = true\n[vector.embeddings]\nmodel = "fixture"\n')
             runtime.configure_view(config, agentsview.source_config("opencode", ["new"])
                                    + agentsview.source_config("claude", ["other"]))
@@ -72,7 +72,10 @@ class AgentsViewTests(unittest.TestCase):
                 self.assertEqual(copied.read_text(), "first turn\n")
                 source.write_text("first turn\nsecond turn\n")
                 agentsview.mirror_claude(root / "home", archive)
-            self.assertEqual(copied.read_text(), source.read_text())
+                self.assertEqual(copied.read_text(), source.read_text())
+                source.write_text("first turn\n")
+                agentsview.mirror_claude(root / "home", archive)
+            self.assertEqual(copied.read_text(), "first turn\nsecond turn\n")
             self.assertEqual(copied.stat().st_mode & 0o777, 0o640)
 
     def test_reader_checks_schema_access_and_trusts_no_writer_login(self):
