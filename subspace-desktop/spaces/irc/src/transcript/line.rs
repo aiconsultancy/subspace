@@ -44,6 +44,7 @@ pub(crate) type Claim = Arc<dyn Fn(&Ref, &mut Window, &mut App) + Send + Sync>;
 /// What every row of one transcript shares.
 pub(crate) struct RowContext {
     pub conversation: WeakEntity<crate::conversation::Conversation>,
+    pub virtual_row: Option<(gpui_kit::base::TextSelectionScopeId, u64)>,
     /// Who the channel's messages may mention.
     pub mentions: Mentions,
     /// The local date that day pills call `Today`.
@@ -216,6 +217,7 @@ fn body(
         )),
         cx,
     )
+    .when_some(context.virtual_row, text::virtual_row)
     .w_full()
     .min_w_0()
     .text_size(tokens.row_font)
@@ -288,20 +290,24 @@ fn compact(
 }
 
 /// A server, topic, mode or error line, as compact as before.
-pub(super) fn line(entry: &Entry, selected: bool, tokens: &Tokens, cx: &App) -> AnyElement {
+pub(super) fn line(entry: &Entry, context: &RowContext, tokens: &Tokens, cx: &App) -> AnyElement {
     let view = style::line_view(entry);
     let id: SharedString = format!("irc-line:{}", entry.seq).into();
     let spoken = subspace_client_irc::format::strip(&view.styled.text);
     let text = div()
         .when(view.italic, |text| text.italic())
-        .child(text::selectable(
-            SharedString::from(format!("{id}:text")),
-            text::literal(&view.styled, tokens),
-            view.base,
-            None,
-            cx,
-        ))
+        .child(
+            text::prepared(
+                SharedString::from(format!("{id}:text")),
+                text::literal(&view.styled, tokens),
+                view.base,
+                None,
+                cx,
+            )
+            .when_some(context.virtual_row, text::virtual_row),
+        )
         .into_any_element();
+    let selected = context.target == Some(entry.seq);
     compact(
         id,
         entry,
@@ -312,7 +318,12 @@ pub(super) fn line(entry: &Entry, selected: bool, tokens: &Tokens, cx: &App) -> 
 }
 
 /// A run of joins, parts, quits and nick changes as one muted line.
-pub(super) fn membership(run: &[&Entry], tokens: &Tokens, cx: &App) -> AnyElement {
+pub(super) fn membership(
+    run: &[&Entry],
+    context: &RowContext,
+    tokens: &Tokens,
+    cx: &App,
+) -> AnyElement {
     let Some(first) = run.first() else {
         return div().into_any_element();
     };
@@ -322,13 +333,15 @@ pub(super) fn membership(run: &[&Entry], tokens: &Tokens, cx: &App) -> AnyElemen
         text: summary.clone(),
         ..Styled::default()
     };
-    let text = text::selectable(
+    let text = text::prepared(
         SharedString::from(format!("{id}:text")),
         text::literal(&styled, tokens),
         Tone::Muted,
         None,
         cx,
-    );
+    )
+    .when_some(context.virtual_row, text::virtual_row)
+    .into_any_element();
     compact(
         id,
         first,

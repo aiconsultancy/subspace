@@ -1,5 +1,6 @@
 //! The native IRC transcript viewport and its top edge treatment.
 
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::v_flex;
 use gpui_kit::{
@@ -11,10 +12,12 @@ use subspace_framework::dashboard::Tokens;
 
 /// The native scroller over `state`, drawing row `index` with `row`.
 pub(crate) fn scroller(
-    state: Entity<MessageScrollerState>,
+    scroller: &super::Scroller,
+    selection: impl IntoElement,
     tokens: &Tokens,
     row: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> AnyElement {
+    let state = scroller.state.clone();
     let fade = top_fade(state.clone(), tokens.surface);
     v_flex()
         .size_full()
@@ -36,7 +39,9 @@ pub(crate) fn scroller(
                         .with_bottom_fade(tokens.surface)
                         .size_full(),
                 )
-                .child(fade),
+                .child(fade)
+                .child(selection)
+                .text_selection_scope(scroller.selection),
         )
         .into_any_element()
 }

@@ -17,7 +17,7 @@ mod targets;
 mod viewport;
 
 use chrono::{NaiveDate, TimeZone};
-use gpui_kit::base::TestTextExt as _;
+use gpui_kit::base::{TestTextExt as _, TextViewState};
 use gpui_kit::component::h_flex;
 use gpui_kit::{
     AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement as _,
@@ -107,9 +107,24 @@ fn with_unread_divider(
 pub(crate) fn find_document(
     row: Row,
     held: &Buffer,
-    (mentions, hub): (&Mentions, Option<&Hub>),
+    context: (&Mentions, Option<&Hub>),
     cx: &App,
 ) -> Option<subspace_framework::dashboard::find_in_page::Document> {
+    let (id, shown) = row_text(row, held, context, cx)?;
+    Some(
+        subspace_framework::dashboard::find_in_page::Document::markdown(
+            gpui_kit::SharedString::from(id),
+            shown.markdown,
+        ),
+    )
+}
+
+fn row_text(
+    row: Row,
+    held: &Buffer,
+    (mentions, hub): (&Mentions, Option<&Hub>),
+    cx: &App,
+) -> Option<(String, markup::Rendered)> {
     let tokens = Tokens::current(cx);
     let (id, shown) = match row {
         Row::Item(Item::Message { at, .. }) => {
@@ -147,12 +162,27 @@ pub(crate) fn find_document(
         }
         _ => return None,
     };
-    Some(
-        subspace_framework::dashboard::find_in_page::Document::markdown(
-            gpui_kit::SharedString::from(id),
-            shown.markdown,
-        ),
-    )
+    Some((id, shown))
+}
+
+/// Copy text for loaded rows skipped by the virtual list.
+pub(crate) fn copy_rows(
+    view: &crate::conversation::Conversation,
+    rows: &[(u64, Row)],
+    cx: &App,
+) -> Vec<(u64, String)> {
+    let hub = view.hub.read(cx);
+    let Some(held) = hub.state.buffer(&view.buffer) else {
+        return Vec::new();
+    };
+    let mentions = crate::conversation::mentions(view, cx);
+    rows.iter()
+        .filter_map(|(order, row)| {
+            let (_, shown) = row_text(*row, held, (&mentions, Some(hub)), cx)?;
+            let text = TextViewState::markdown_copy_text(&shown.markdown).unwrap_or(shown.plain);
+            Some((*order, text))
+        })
+        .collect()
 }
 
 /// Row `row` of `held`, the buffer `buffer` on `hub`.
@@ -176,11 +206,11 @@ pub(crate) fn row(
                 .unwrap_or_else(|| (div().into_any_element(), Vec::new()));
         }
         Row::Item(Item::Line(at)) => entry(at)
-            .map(|entry| line::line(entry, context.target == Some(entry.seq), &tokens, cx))
+            .map(|entry| line::line(entry, context, &tokens, cx))
             .unwrap_or_else(|| div().into_any_element()),
         Row::Item(Item::Membership { first, last }) => {
             let run: Vec<&Entry> = held.entries.range(first..=last).collect();
-            line::membership(&run, &tokens, cx)
+            line::membership(&run, context, &tokens, cx)
         }
     };
     (element, Vec::new())

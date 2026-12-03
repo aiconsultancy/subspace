@@ -1,5 +1,5 @@
-//! The tiles under a message: one for each reference this message owns
-//! (see the module's rule), in reading order, wrapping.
+//! The tiles under a message, in reading order and wrapping.
+//! Pull requests are deduplicated within the message.
 
 use gpui_kit::component::h_flex;
 use gpui_kit::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _};
@@ -17,17 +17,40 @@ pub(crate) fn row(
     cx: &App,
 ) -> Option<AnyElement> {
     let hub = context.hub.upgrade();
-    let mut owned = owned(entry.seq, refs, context);
-    owned.retain(|found| match found {
-        Ref::Issue(identifier) => !hub
-            .as_ref()
-            .is_some_and(|hub| hub.read(cx).issues.is_unavailable(identifier)),
-        _ => true,
+    let shown = refs.iter().filter(|found| match found {
+        Ref::PullRequest(_) => true,
+        Ref::Issue(identifier) => {
+            context.tiles.shows(entry.seq, found)
+                && !hub
+                    .as_ref()
+                    .is_some_and(|hub| hub.read(cx).issues.is_unavailable(identifier))
+        }
+        _ => context.tiles.shows(entry.seq, found),
     });
-    let tiles: Vec<_> = owned
+    render(
+        shown
+            .filter_map(|found| tile(entry, found, context, cx))
+            .collect(),
+    )
+}
+
+pub(crate) fn pull_request_row(
+    entry: &Entry,
+    refs: &[Ref],
+    context: &RowContext,
+    cx: &App,
+) -> Option<AnyElement> {
+    let tiles = refs
         .iter()
-        .filter_map(|found| tile(entry, found, context, cx))
+        .filter_map(|found| match found {
+            Ref::PullRequest(pr) => crate::pull_requests::slot(entry, pr, context, cx),
+            _ => None,
+        })
         .collect();
+    render(tiles)
+}
+
+fn render(tiles: Vec<AnyElement>) -> Option<AnyElement> {
     if tiles.is_empty() {
         return None;
     }
@@ -42,13 +65,6 @@ pub(crate) fn row(
             .children(tiles)
             .into_any_element(),
     )
-}
-
-/// The references of `refs` whose tile message `seq` keeps.
-fn owned<'a>(seq: i64, refs: &'a [Ref], context: &RowContext) -> Vec<&'a Ref> {
-    refs.iter()
-        .filter(|found| context.tiles.shows(seq, found))
-        .collect()
 }
 
 fn tile(entry: &Entry, found: &Ref, context: &RowContext, cx: &App) -> Option<AnyElement> {

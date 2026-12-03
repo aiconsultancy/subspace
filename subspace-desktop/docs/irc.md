@@ -1465,19 +1465,18 @@ without markers.
 
 ## Selecting and copying
 
-A drag from any point in the transcript to any other selects the text of
-every row between, and Copy puts the selected text on the clipboard in
-reading order. Each row's text is one selectable GPUI Kit `TextView`
-(`text.rs`): formatted messages as the safe Markdown above, and plain
-messages, mIRC-coded messages, server lines and membership lines as literal
-Markdown (`markup/markdown/literal.rs`). Kit numbers `TextView`s in the order
-they paint, which is reading order, and copies participants by that number,
-so the rows copy in order. The other selectable texts Kit offers do not mix
-with them: `InteractiveText` takes no part in a selection, and
-`SelectableText` defaults to order 0, which copies before every text view.
-`tests/selection/kit.rs` records this, and
-`docs/changes/irc-transcript-drag-selection/findings.md` explains it with
-Kit's source.
+A drag selects message text within the pane where it starts. The channel
+transcript and the Thread tab each have their own selection scope. Hold the
+pointer near the transcript's top or bottom edge to extend a selection through
+loaded messages as they scroll into view. Copy puts the selected text on the
+clipboard in reading order, including selected rows that have scrolled away.
+
+Each row's text is one selectable GPUI Kit `TextView` (`text.rs`). Formatted
+messages use safe Markdown, and plain messages, mIRC-coded messages, server
+lines and membership lines use literal Markdown (`markup/markdown/literal.rs`).
+The virtual transcript gives each body its position in the loaded rows, retains
+the native state of the endpoints, and supplies copy text for offscreen rows
+between them.
 
 Literal Markdown shows the text exactly as sent: every ASCII punctuation
 character is escaped with a backslash (`<` as `&lt;`), spaces and tabs at a
@@ -1496,9 +1495,7 @@ app leaves Kit's `inherit_text_color` off.
 Kit separates rows in the copied text with a blank line, as each `TextView`
 ends its paragraph with a line break. Not copied: message sender headers,
 times and day dividers, which are labels, not text views. Sender names within
-compact server and topic lines are copied with their text. The `MessageScroller` keeps only
-rows near the viewport, so a drag that auto-scrolls far past them can lose
-its start; a fix needs a Kit selection adapter for virtual lists. Right-click
+compact server and topic lines are copied with their text. Right-click
 **Copy** on a row copies the selection, or the row's whole text.
 
 The unread divider, **NEW SINCE YOU LEFT · N** with the number of messages
@@ -1616,8 +1613,9 @@ IRC shows issue references through the `issues` contract
   children or focus. Pending, Unavailable, SignedOut and Failed keep plain
   Kit tooltip notes. The keyboard card floats through `anchored::floating`.
 - **Tiles once** (`tiles.rs`): within one conversation, the first message
-  to name an issue or a pull request keeps its tile under it; every later
-  mention is only the inline reference. On every sync with the hub, before
+  to name an issue keeps its tile under it. A pull request gets one tile in
+  every message that names it. In play lists each reference once per
+  conversation. On every sync with the hub, before
   any new row is laid out, `conversation/owners.rs` reads the messages not
   read yet, in transcript order, and `TileOwners::claim` gives each
   reference nobody owns to the earliest of them. Only messages not read yet
@@ -1722,8 +1720,8 @@ GitHub client or the PRs board.
   with the owner only beside another owner's same-named repository in the
   message (`PrRef::label_among`). The node text stays as written, so Copy
   keeps it; Copy link gives `PrRef::url`.
-- **Tile** (`pull_requests/slot.rs`, `pull_requests/compact.rs`), under the
-  message that keeps it (see *Tiles once* above): the status glyph in its
+- **Tile** (`pull_requests/slot.rs`, `pull_requests/compact.rs`), under each
+  message that mentions it in the transcript or Thread: the status glyph in its
   tone and `#n`, the title, then the status in words when not open, the
   repository and the lines added and removed, and the checks as a small bar
   with **4/5** (`check_counts`; red once a check failed, green when all

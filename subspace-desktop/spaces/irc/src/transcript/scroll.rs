@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
+use gpui_kit::base::TextSelectionScopeId;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::{App, AppContext as _, Entity};
 use subspace_client_irc::BufferKey;
@@ -29,6 +30,7 @@ pub(crate) enum Row {
 /// virtual list's state, which keeps the reader's place.
 pub(crate) struct Scroller {
     pub state: Entity<MessageScrollerState>,
+    pub selection: TextSelectionScopeId,
     rows: Vec<Row>,
     ids: Vec<String>,
     last_echo: Option<i64>,
@@ -38,6 +40,7 @@ impl Scroller {
     pub fn new(cx: &mut App) -> Self {
         Self {
             state: cx.new(|cx| MessageScrollerState::new(0, cx)),
+            selection: TextSelectionScopeId::pane(),
             rows: Vec::new(),
             ids: Vec::new(),
             last_echo: None,
@@ -83,6 +86,7 @@ impl Scroller {
 
     /// Shows `rows` from the latest one.
     pub fn reset(&mut self, rows: Vec<Row>, ids: Vec<String>, cx: &mut App) {
+        self.selection = TextSelectionScopeId::pane();
         self.ids = ids;
         self.rows = rows;
         let count = self.rows.len();
@@ -95,6 +99,14 @@ impl Scroller {
     /// Applies new rows as one splice.
     pub fn replace(&mut self, rows: Vec<Row>, ids: Vec<String>, cx: &mut App) {
         let change = change(&self.ids, &ids);
+        // The row indices are valid selection positions as long as existing
+        // rows keep their position. Loading older history starts a new range.
+        if change
+            .as_ref()
+            .is_some_and(|(range, _)| range.start < self.ids.len())
+        {
+            self.selection = TextSelectionScopeId::pane();
+        }
         self.ids = ids;
         self.rows = rows;
         if let Some((range, count)) = change {

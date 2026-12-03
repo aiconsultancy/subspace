@@ -62,3 +62,54 @@ fn a_row_previews_its_thread_and_reply_from_the_gutter_pins_it(cx: &mut TestAppC
         assert_eq!(board.threads.chosen(&room), Some("another"))
     });
 }
+
+#[gpui_kit::test]
+fn each_pane_keeps_its_drag_when_the_pointer_crosses_into_the_other(cx: &mut TestAppContext) {
+    use gpui_kit::Modifiers;
+    use gpui_kit::base::TextSelection;
+
+    let (_, hub, cx) = finished(cx, &[MESSAGE_TAGS]);
+    let mut another = message(&channel(SHIP), "mira", "Transcript only text", 49);
+    another.id = Some("another".to_owned());
+    inject(&hub, vec![Event::Line(another)], cx);
+    settle(cx);
+    cx.update(|window, cx| window.click("irc-status:ask1", cx));
+    settle(cx);
+
+    let main = seq(&hub, "another", cx);
+    let root = seq(&hub, "ask1", cx);
+    let reply = seq(&hub, "r2", cx);
+    let body = |seq| format!("rich-menu-Name(\"irc-line:{seq}:text\")");
+    let (main, root, reply) = cx.update(|window, _| {
+        (
+            window.find(body(main)).bounds(),
+            window.within("irc-thread").find(body(root)).bounds(),
+            window.within("irc-thread").find(body(reply)).bounds(),
+        )
+    });
+    let drag = |from, to, cx: &mut gpui_kit::VisualTestContext| {
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        cx.update(TextSelection::selected_text)
+    };
+    let transcript = drag(
+        point(main.right() - px(20.), main.center().y),
+        point(root.center().x, root.top() + px(8.)),
+        cx,
+    );
+    assert!(
+        transcript.contains("Transcript only text"),
+        "{transcript:?}"
+    );
+    assert!(!transcript.contains("Reply r"), "{transcript:?}");
+
+    let thread = drag(
+        point(root.left() + px(1.), root.top() + px(8.)),
+        point(main.right() - px(2.), reply.bottom() + px(8.)),
+        cx,
+    );
+    assert!(thread.contains("Reply r1."), "{thread:?}");
+    assert!(thread.contains("Reply r2."), "{thread:?}");
+    assert!(!thread.contains("Transcript only text"), "{thread:?}");
+}

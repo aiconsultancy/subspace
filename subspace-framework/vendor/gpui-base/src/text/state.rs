@@ -1,3 +1,5 @@
+// Modified by the Subspace contributors. See SUBSPACE-PATCH.md and subspace.patch.
+
 use futures::Stream as _;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
@@ -191,6 +193,13 @@ impl TextViewState {
     /// Create a Markdown TextViewState.
     pub fn markdown(text: &str, cx: &mut Context<Self>) -> Self {
         Self::new(TextViewFormat::Markdown, text, cx)
+    }
+
+    /// Produces the plain copy text of Markdown without mounting a text view.
+    pub fn markdown_copy_text(source: &str) -> Option<String> {
+        format::markdown::parse(source, &mut NodeContext::default())
+            .ok()
+            .map(|document| document.text())
     }
 
     /// Create a HTML TextViewState.
