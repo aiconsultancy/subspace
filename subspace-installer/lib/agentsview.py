@@ -140,7 +140,8 @@ def check_reader(url, *, archive=False):
                     OR EXISTS (SELECT FROM pg_roles WHERE rolname <> current_user AND pg_has_role(oid, 'MEMBER'))
                     OR EXISTS (SELECT FROM pg_namespace WHERE has_schema_privilege(oid, 'CREATE'))
                     OR EXISTS (
-                        SELECT FROM pg_class WHERE relkind = 'S' AND has_sequence_privilege(oid, 'USAGE,UPDATE')
+                        SELECT FROM pg_class WHERE CASE WHEN relkind = 'S'
+                            THEN has_sequence_privilege(oid, 'USAGE,UPDATE') ELSE false END
                     )
                     OR EXISTS (
                         SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
