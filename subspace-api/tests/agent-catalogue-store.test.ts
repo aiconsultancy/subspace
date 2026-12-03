@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { and, eq, isNotNull } from "drizzle-orm";
 import { Effect, Exit, Result } from "effect";
 import { Database, databaseLayer } from "../src/db";
@@ -175,7 +176,8 @@ function sqliteEngine(db: SqliteDatabase): Engine {
         yield* db.insert(sqlite.retiredUsernames).values(data.retired);
       }),
     read: (org, work) => work(agentReadsSqlite(db, org)),
-    run: (work) => agentCatalogueSqlite(db, () => Effect.void).transaction(work),
+    run: (work) =>
+      agentCatalogueSqlite(sqliteIssueActivity(db, () => Effect.void)).transaction(work),
     agent: (organisationId, name) =>
       db
         .select()

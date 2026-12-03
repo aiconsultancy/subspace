@@ -1,10 +1,12 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { cursorTimeFromDate, encodeCursor, readCursor } from "../../paging";
 import { findFleetSqlite } from "../fleet-lookup/sqlite";
 import type { FleetReadPage, FleetRow } from "./reads";
+import { fleetIdScope } from "../fleet-lookup/query";
+import { fleetRosterQuery, fleetRosters } from "./queries";
 
 type SqliteReader = Pick<SqliteDatabase, "select">;
 
@@ -17,28 +19,10 @@ export function loadFleetReadsSqlite(
   return Effect.gen(function* () {
     const ids = rows.map(({ id }) => id);
     if (!ids.length) return [];
-    const shipRows = yield* db
-      .select()
-      .from(sqlite.ships)
-      .where(
-        and(eq(sqlite.ships.organisationId, organisationId), inArray(sqlite.ships.fleetId, ids)),
-      );
-    const agents = yield* db
-      .select()
-      .from(sqlite.users)
-      .where(
-        and(
-          eq(sqlite.users.organisationId, organisationId),
-          inArray(sqlite.users.agentFleetId, ids),
-        ),
-      );
-    const shipsByFleet = Map.groupBy(shipRows, ({ fleetId }) => fleetId);
-    const agentsByFleet = Map.groupBy(agents, ({ agentFleetId }) => agentFleetId);
-    return rows.map((fleet) => ({
-      fleet,
-      ships: shipsByFleet.get(fleet.id) ?? [],
-      agents: agentsByFleet.get(fleet.id) ?? [],
-    }));
+    const query = fleetRosterQuery(sqlite, organisationId, ids);
+    const shipRows = yield* db.select().from(sqlite.ships).where(query.ships);
+    const agents = yield* db.select().from(sqlite.users).where(query.agents);
+    return fleetRosters(rows, shipRows, agents);
   });
 }
 
@@ -98,7 +82,7 @@ export function readFleetShipsSqlite(db: SqliteReader, organisationId: string, f
     const [fleet] = yield* db
       .select({ id: sqlite.fleets.id })
       .from(sqlite.fleets)
-      .where(and(eq(sqlite.fleets.organisationId, organisationId), eq(sqlite.fleets.id, fleetKey)));
+      .where(fleetIdScope(sqlite.fleets, organisationId, fleetKey));
     if (!fleet) return null;
     const { ships } = sqlite;
     return yield* db

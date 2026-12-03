@@ -4,13 +4,13 @@ import { type Database } from "../../db";
 import type { Member } from "../../identity";
 import { localMedia } from "../../issue-media";
 import { mentionPeople } from "../../mentions";
-import { comments, decisions, issueActivity, issues, users } from "../../schema";
+import { comments, decisions, issueActivity, users } from "../../schema";
 import { scopeWorkReferences } from "../../work-references";
 import {
   lookupReadableIssuePostgres,
   postgresInitiativeAuthorisation,
 } from "../initiative-access/postgres";
-import { appendPostgresIssueActivity } from "../issue-activity/postgres";
+import { appendPostgresIssueActivity, touchIssuePostgres } from "../issue-activity/postgres";
 import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { IssueCommentStore } from "./contract";
@@ -114,12 +114,7 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
         )
         .returning()
         .pipe(Effect.map(([row]) => row)),
-    touchIssue: (issueId) =>
-      db
-        .update(issues)
-        .set({ lastActivityAt: sql`greatest(${issues.lastActivityAt}, now())` })
-        .where(and(eq(issues.organisationId, org), eq(issues.id, issueId)))
-        .pipe(Effect.asVoid),
+    touchIssue: (issueId) => touchIssuePostgres(db, org, issueId),
     recordActivity: (activity) => appendPostgresIssueActivity(db, activity).pipe(Effect.asVoid),
   };
 }

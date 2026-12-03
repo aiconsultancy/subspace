@@ -1,18 +1,19 @@
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { recordAuditSqlite } from "../audit/sqlite";
 import {
-  type IssueActivityPublisher,
   type SqliteIssueTransaction,
-  withSqliteIssueActivity,
+  type AppendSqliteIssueActivity,
+  type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import type { MilestoneReads, MilestoneStore } from "./contract";
+import { milestoneQueries } from "./query";
 import {
   changeMilestoneWith,
   createMilestoneWith,
@@ -22,19 +23,20 @@ import {
   type MilestoneWrite,
 } from "./policy";
 
-type AppendActivity = Parameters<Parameters<typeof withSqliteIssueActivity>[2]>[1];
-
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
 
+const queries = milestoneQueries({
+  milestones: sqlite.milestones,
+  issues: sqlite.issues,
+  states: sqlite.states,
+});
+
 const scope = (organisationId: string, projectId: string) =>
-  and(
-    eq(sqlite.milestones.organisationId, canonical(organisationId)),
-    eq(sqlite.milestones.projectId, canonical(projectId)),
-  );
+  queries.scope(canonical(organisationId), canonical(projectId));
 
 const milestone = (organisationId: string, projectId: string, id: string) =>
-  and(scope(organisationId, projectId), eq(sqlite.milestones.id, canonical(id)));
+  queries.milestone(canonical(organisationId), canonical(projectId), canonical(id));
 
 /** The reads a milestone list and every write's preconditions make, inside the caller's transaction. */
 export function milestoneReadsSqlite(tx: SqliteIssueTransaction): MilestoneReads {
@@ -47,9 +49,10 @@ export function milestoneReadsSqlite(tx: SqliteIssueTransaction): MilestoneReads
         .select()
         .from(sqlite.milestones)
         .where(
-          and(
-            scope(organisationId, projectId),
-            milestoneId ? eq(sqlite.milestones.id, canonical(milestoneId)) : undefined,
+          queries.listRows(
+            canonical(organisationId),
+            canonical(projectId),
+            milestoneId ? canonical(milestoneId) : undefined,
           ),
         ),
     orderedRows: (organisationId, projectId) =>
@@ -57,7 +60,7 @@ export function milestoneReadsSqlite(tx: SqliteIssueTransaction): MilestoneReads
         .select()
         .from(sqlite.milestones)
         .where(scope(organisationId, projectId))
-        .orderBy(sqlite.milestones.sortOrder, sqlite.milestones.id),
+        .orderBy(...queries.order),
     people: (organisationId) =>
       tx
         .select()
@@ -65,30 +68,17 @@ export function milestoneReadsSqlite(tx: SqliteIssueTransaction): MilestoneReads
         .where(eq(sqlite.users.organisationId, canonical(organisationId))),
     progress: (organisationId, projectId, ids) =>
       tx
-        .select({
-          milestoneId: sqlite.issues.milestoneId,
-          total: sql<number>`count(*) filter (where ${sqlite.states.type} not in ('canceled', 'duplicate'))`,
-          done: sql<number>`count(*) filter (where ${sqlite.states.type} = 'completed')`,
-        })
+        .select(queries.progress.select)
         .from(sqlite.issues)
-        .innerJoin(
-          sqlite.states,
-          and(
-            eq(sqlite.issues.organisationId, sqlite.states.organisationId),
-            eq(sqlite.issues.projectId, sqlite.states.projectId),
-            eq(sqlite.issues.stateId, sqlite.states.id),
-          ),
-        )
+        .innerJoin(sqlite.states, queries.progress.join)
         .where(
-          and(
-            eq(sqlite.issues.organisationId, canonical(organisationId)),
-            eq(sqlite.issues.projectId, canonical(projectId)),
-            isNotNull(sqlite.issues.milestoneId),
-            inArray(sqlite.issues.milestoneId, ids.map(canonical)),
-            isNull(sqlite.issues.archivedAt),
+          queries.progress.where(
+            canonical(organisationId),
+            canonical(projectId),
+            ids.map(canonical),
           ),
         )
-        .groupBy(sqlite.issues.milestoneId)
+        .groupBy(queries.progress.groupBy)
         .pipe(
           Effect.map(
             (rows) =>
@@ -106,7 +96,7 @@ export function milestoneReadsSqlite(tx: SqliteIssueTransaction): MilestoneReads
  */
 export function milestonesSqlite(
   tx: SqliteIssueTransaction,
-  append: AppendActivity,
+  append: AppendSqliteIssueActivity,
 ): MilestoneStore {
   return {
     ...milestoneReadsSqlite(tx),
@@ -187,26 +177,24 @@ export function listMilestonesSqlite(
 }
 
 export function createMilestoneSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   input: MilestoneCreate,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     createMilestoneWith(milestonesSqlite(tx, append), member, reference, input),
   );
 }
 
 export function changeMilestoneSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   id: string,
   input: MilestoneWrite,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     changeMilestoneWith(milestonesSqlite(tx, append), member, reference, id, input),
   );
 }

@@ -25,7 +25,7 @@ import {
   listCycleTrackersSqlite,
   reconcileCyclesSqlite,
 } from "../src/stores/cycles/sqlite";
-import { withSqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { today } from "../src/validation";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
@@ -1041,6 +1041,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
     Effect.sync(() => {
       published.push(payload);
     });
+  const activity = sqliteIssueActivity(db, publish);
   const member = (actor: string) =>
     db
       .select()
@@ -1174,12 +1175,12 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
         .pipe(Effect.asVoid),
     reconcile: (actor, reference, input) =>
       member(actor).pipe(
-        Effect.flatMap((row) => reconcileCyclesSqlite(db, publish, row, reference, input)),
+        Effect.flatMap((row) => reconcileCyclesSqlite(activity, row, reference, input)),
       ),
     reconcileThenFail: (actor, reference, input) =>
       member(actor).pipe(
         Effect.flatMap((row) =>
-          withSqliteIssueActivity(db, publish, (tx, append) =>
+          activity.withIssueActivity((tx, append) =>
             Effect.andThen(
               reconcileCyclesWith(cyclesSqlite(tx, row, append), reference, input),
               Effect.fail(rolledBack()),
@@ -1189,12 +1190,12 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
       ),
     add: (actor, cycleId, references) =>
       member(actor).pipe(
-        Effect.flatMap((row) => addCycleIssuesSqlite(db, publish, row, cycleId, references)),
+        Effect.flatMap((row) => addCycleIssuesSqlite(activity, row, cycleId, references)),
       ),
     addThenFail: (actor, cycleId, references) =>
       member(actor).pipe(
         Effect.flatMap((row) =>
-          withSqliteIssueActivity(db, publish, (tx, append) =>
+          activity.withIssueActivity((tx, append) =>
             Effect.andThen(
               addCycleIssuesWith(cyclesSqlite(tx, row, append), cycleId, references),
               Effect.fail(rolledBack()),

@@ -17,6 +17,7 @@ import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import { takeIssueNumberPostgres } from "../project-operations/postgres";
 import { postgresTrackerRefreshStore } from "../tracker-refresh/postgres";
+import { postgresScopes } from "../workflow/scopes";
 import type { IssueCreateStore } from "./contract";
 
 type Db = (typeof Database)["Service"];
@@ -58,13 +59,7 @@ export function issueCreatePostgres(db: Db, member: Member): IssueCreateStore {
       db
         .select()
         .from(states)
-        .where(
-          and(
-            eq(states.organisationId, org),
-            eq(states.projectId, projectId),
-            eq(states.id, stateId),
-          ),
-        )
+        .where(postgresScopes.stateRow(org, projectId, stateId))
         .pipe(Effect.map(([row]) => row)),
     milestoneExists: (projectId, milestoneId) =>
       db

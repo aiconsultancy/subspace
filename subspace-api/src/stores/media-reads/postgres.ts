@@ -1,4 +1,4 @@
-import { and, eq, or } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import type { Member } from "../../identity";
@@ -7,6 +7,7 @@ import { mediaRemoval } from "../../issue-media";
 import { projects, uploads, users } from "../../schema";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import type { MediaReadStore, MediaRow } from "./contract";
+import { issueMediaFilter, readyMediaFilter, uploaderJoin } from "./query";
 
 /** An issue is readable when no initiative scope applies, or its project is visible to the member. */
 export function readableIssuePostgres(db: EffectPgDatabase, member: Member, reference: string) {
@@ -38,21 +39,8 @@ export function mediaReadStorePostgres(db: EffectPgDatabase): MediaReadStore {
           ? yield* db
               .select({ upload: uploads, uploader: users })
               .from(uploads)
-              .innerJoin(
-                users,
-                and(
-                  eq(users.organisationId, member.organisationId),
-                  eq(users.id, uploads.uploadedById),
-                ),
-              )
-              .where(
-                and(
-                  eq(uploads.organisationId, member.organisationId),
-                  eq(uploads.issueId, issue.id),
-                  filter.kind === "all" ? undefined : eq(uploads.kind, filter.kind),
-                  eq(uploads.state, filter.state),
-                ),
-              )
+              .innerJoin(users, uploaderJoin(uploads, users))
+              .where(issueMediaFilter(uploads, member.organisationId, issue.id, filter))
           : [];
         return yield* read({
           issue,
@@ -64,14 +52,7 @@ export function mediaReadStorePostgres(db: EffectPgDatabase): MediaReadStore {
       db
         .select()
         .from(uploads)
-        .where(
-          and(
-            eq(uploads.organisationId, organisationId),
-            eq(uploads.id, id),
-            kind ? eq(uploads.kind, kind) : or(eq(uploads.kind, "image"), eq(uploads.kind, "file")),
-            eq(uploads.state, "ready"),
-          ),
-        )
+        .where(readyMediaFilter(uploads, organisationId, id, kind))
         .pipe(Effect.map(([row]) => row)),
     readableIssue: (member, reference) => readableIssuePostgres(db, member, reference),
     scopedAccess: (member) =>

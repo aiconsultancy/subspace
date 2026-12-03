@@ -91,7 +91,7 @@ export const slackDecisionGroup = HttpApiGroup.make("slackDecisionRelay")
 const withRelayStore = <A, E, R>(use: (store: SlackDecisionStore) => Effect.Effect<A, E, R>) =>
   onBackend({
     postgres: (db) => use(slackDecisionStorePostgres(db)),
-    sqlite: (db, publish) => use(slackDecisionStoreSqlite(db, publish)),
+    sqlite: (activity) => use(slackDecisionStoreSqlite(activity)),
   });
 
 export const slackDecisionHandlers = (

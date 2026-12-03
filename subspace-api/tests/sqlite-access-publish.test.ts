@@ -9,7 +9,10 @@ import { agentCatalogueSqlite, agentReadsSqlite } from "../src/stores/agent-cata
 import { agentAdministrationSqlite } from "../src/stores/agent-administration/sqlite";
 import { localMemberSqlite } from "../src/stores/dev-bootstrap/sqlite";
 import { memberRegistrationSqlite } from "../src/stores/member-registration/sqlite";
-import type { IssueActivityPublisher } from "../src/stores/issue-activity/sqlite";
+import {
+  type IssueActivityPublisher,
+  sqliteIssueActivity,
+} from "../src/stores/issue-activity/sqlite";
 import { bootstrapOwnerSqlite } from "../src/stores/owner-bootstrap/sqlite";
 import { withSqlite } from "./local-sqlite";
 
@@ -109,10 +112,11 @@ describe("member registration publishes token and membership role changes after 
     withSqlite((db) =>
       Effect.gen(function* () {
         const { publish, events } = recorder();
+        const activity = sqliteIssueActivity(db, publish);
         const organisationId = yield* seedOrganisation(db);
         const member = yield* seedUser(db, organisationId);
         const countedInside: number[] = [];
-        yield* memberRegistrationSqlite(db, publish).transaction((edits) =>
+        yield* memberRegistrationSqlite(activity).transaction((edits) =>
           Effect.gen(function* () {
             yield* edits.setTokenRole(member, "admin");
             countedInside.push(events().length);
@@ -127,9 +131,10 @@ describe("member registration publishes token and membership role changes after 
     withSqlite((db) =>
       Effect.gen(function* () {
         const { publish, events } = recorder();
+        const activity = sqliteIssueActivity(db, publish);
         const organisationId = yield* seedOrganisation(db);
         const member = yield* seedUser(db, organisationId, { tokenRole: "admin" });
-        yield* memberRegistrationSqlite(db, publish).transaction((edits) =>
+        yield* memberRegistrationSqlite(activity).transaction((edits) =>
           edits.setTokenRole(member, "admin"),
         );
         expect(events()).toEqual([]);
@@ -140,9 +145,10 @@ describe("member registration publishes token and membership role changes after 
     withSqlite((db) =>
       Effect.gen(function* () {
         const { publish, events } = recorder();
+        const activity = sqliteIssueActivity(db, publish);
         const organisationId = yield* seedOrganisation(db);
         const member = yield* seedUser(db, organisationId);
-        const store = memberRegistrationSqlite(db, publish);
+        const store = memberRegistrationSqlite(activity);
         const username = `ada-${member.slice(0, 8)}`;
         yield* store.transaction((edits) =>
           edits.updateMember(member, { displayName: "Renamed", active: true, username }),
@@ -163,10 +169,11 @@ describe("member registration publishes token and membership role changes after 
     withSqlite((db) =>
       Effect.gen(function* () {
         const { publish, events } = recorder();
+        const activity = sqliteIssueActivity(db, publish);
         const organisationId = yield* seedOrganisation(db);
         const member = yield* seedUser(db, organisationId);
         const exit = yield* Effect.exit(
-          memberRegistrationSqlite(db, publish).transaction((edits) =>
+          memberRegistrationSqlite(activity).transaction((edits) =>
             Effect.gen(function* () {
               yield* edits.setTokenRole(member, "admin");
               return yield* Effect.fail("rolled back");
@@ -184,11 +191,12 @@ describe("agent catalogue and administration publish agent access changes after 
     withSqlite((db) =>
       Effect.gen(function* () {
         const { publish, events } = recorder();
+        const activity = sqliteIssueActivity(db, publish);
         const organisationId = yield* seedOrganisation(db);
         const owner = yield* seedUser(db, organisationId, { role: "admin" });
         const fleet = yield* seedFleet(db, organisationId, "alpha");
         yield* seedAgent(db, organisationId, owner, fleet, "Bryony");
-        const store = agentCatalogueSqlite(db, publish);
+        const store = agentCatalogueSqlite(activity);
         yield* store.transaction((edits) =>
           Effect.gen(function* () {
             const held = yield* edits.agentNamed(organisationId, "Bryony");
@@ -210,12 +218,13 @@ describe("agent catalogue and administration publish agent access changes after 
     withSqlite((db) =>
       Effect.gen(function* () {
         const { publish, events } = recorder();
+        const activity = sqliteIssueActivity(db, publish);
         const organisationId = yield* seedOrganisation(db);
         const owner = yield* seedUser(db, organisationId, { role: "admin" });
         const alpha = yield* seedFleet(db, organisationId, "alpha");
         const beta = yield* seedFleet(db, organisationId, "beta");
         yield* seedAgent(db, organisationId, owner, alpha, "Bryony");
-        const store = agentCatalogueSqlite(db, publish);
+        const store = agentCatalogueSqlite(activity);
         const exit = yield* Effect.exit(
           store.transaction((edits) =>
             Effect.gen(function* () {
@@ -244,11 +253,12 @@ describe("agent catalogue and administration publish agent access changes after 
     withSqlite((db) =>
       Effect.gen(function* () {
         const { publish, events } = recorder();
+        const activity = sqliteIssueActivity(db, publish);
         const organisationId = yield* seedOrganisation(db);
         const owner = yield* seedUser(db, organisationId, { role: "admin" });
         const fleet = yield* seedFleet(db, organisationId, "alpha");
         const agent = yield* seedAgent(db, organisationId, owner, fleet, "Bryony");
-        yield* agentAdministrationSqlite(db, publish).transaction((edits) =>
+        yield* agentAdministrationSqlite(activity).transaction((edits) =>
           Effect.gen(function* () {
             const old = yield* edits.agentById(organisationId, agent);
             return yield* edits.updateAgent(old!, { active: false });
@@ -267,6 +277,7 @@ describe("owner bootstrap publishes an owner's reactivation after commit", () =>
     withSqlite((db) =>
       Effect.gen(function* () {
         const { publish, events } = recorder();
+        const activity = sqliteIssueActivity(db, publish);
         const externalOrganisation = `hub-${id()}`;
         const request = {
           externalOrganisation,
@@ -274,14 +285,14 @@ describe("owner bootstrap publishes an owner's reactivation after commit", () =>
           lifetime: 3600,
           reserved: new Set<string>(),
         };
-        const created = yield* bootstrapOwnerSqlite(db, publish, request);
+        const created = yield* bootstrapOwnerSqlite(activity, request);
         expect(created.ownerReactivated).toBe(false);
         expect(events()).toEqual([]);
         yield* db
           .update(sqlite.users)
           .set({ active: false })
           .where(eq(sqlite.users.id, created.owner.id));
-        const reactivated = yield* bootstrapOwnerSqlite(db, publish, {
+        const reactivated = yield* bootstrapOwnerSqlite(activity, {
           ...request,
           reactivate: true,
         });
@@ -294,13 +305,14 @@ describe("owner bootstrap publishes an owner's reactivation after commit", () =>
     withSqlite((db, path) =>
       Effect.gen(function* () {
         const { publish, events } = recorder();
+        const activity = sqliteIssueActivity(db, publish);
         const request = {
           externalOrganisation: `hub-${id()}`,
           displayName: "Ada Owner",
           lifetime: 3600,
           reserved: new Set<string>(),
         };
-        const created = yield* bootstrapOwnerSqlite(db, publish, request);
+        const created = yield* bootstrapOwnerSqlite(activity, request);
         yield* db
           .update(sqlite.users)
           .set({ active: false })
@@ -311,7 +323,7 @@ describe("owner bootstrap publishes an owner's reactivation after commit", () =>
         );
         raw.close();
         const exit = yield* Effect.exit(
-          bootstrapOwnerSqlite(db, publish, { ...request, reactivate: true }),
+          bootstrapOwnerSqlite(activity, { ...request, reactivate: true }),
         );
         expect(Exit.isFailure(exit)).toBe(true);
         expect(events()).toEqual([]);
@@ -327,6 +339,7 @@ describe("owner bootstrap publishes an owner's reactivation after commit", () =>
     withSqlite((db) =>
       Effect.gen(function* () {
         const { publish, events } = recorder();
+        const activity = sqliteIssueActivity(db, publish);
         const externalOrganisation = `hub-${id()}`;
         const request = {
           externalOrganisation,
@@ -334,12 +347,12 @@ describe("owner bootstrap publishes an owner's reactivation after commit", () =>
           lifetime: 3600,
           reserved: new Set<string>(),
         };
-        const created = yield* bootstrapOwnerSqlite(db, publish, request);
+        const created = yield* bootstrapOwnerSqlite(activity, request);
         yield* db
           .update(sqlite.users)
           .set({ active: false })
           .where(eq(sqlite.users.id, created.owner.id));
-        const exit = yield* Effect.exit(bootstrapOwnerSqlite(db, publish, request));
+        const exit = yield* Effect.exit(bootstrapOwnerSqlite(activity, request));
         expect(Exit.isFailure(exit)).toBe(true);
         expect(events()).toEqual([]);
         const [owner] = yield* db
@@ -356,15 +369,16 @@ describe("development sign-in publishes its first organisation's access after co
     withSqlite((db) =>
       Effect.gen(function* () {
         const { publish, events } = recorder();
+        const activity = sqliteIssueActivity(db, publish);
         const externalId = `dev-${id()}`;
         const sign = devSignIn(externalId, "dev@example.com");
-        yield* localMemberSqlite(db, publish, sign);
+        yield* localMemberSqlite(activity, sign);
         const [org] = yield* db
           .select({ id: sqlite.organisations.id })
           .from(sqlite.organisations)
           .where(eq(sqlite.organisations.externalId, externalId));
         expect(events()).toEqual([accessEvent(org!.id), accessEvent(org!.id)]);
-        yield* localMemberSqlite(db, publish, sign);
+        yield* localMemberSqlite(activity, sign);
         expect(events()).toHaveLength(2);
       }),
     ));
@@ -373,13 +387,14 @@ describe("development sign-in publishes its first organisation's access after co
     withSqlite((db, path) =>
       Effect.gen(function* () {
         const { publish, events } = recorder();
+        const activity = sqliteIssueActivity(db, publish);
         const raw = new SqliteFile(path);
         raw.run(
           "CREATE TRIGGER refuse_access_membership BEFORE INSERT ON initiative_memberships BEGIN SELECT RAISE(ABORT, 'membership refused'); END",
         );
         raw.close();
         const exit = yield* Effect.exit(
-          localMemberSqlite(db, publish, devSignIn(`dev-${id()}`, "dev@example.com")),
+          localMemberSqlite(activity, devSignIn(`dev-${id()}`, "dev@example.com")),
         );
         expect(Exit.isFailure(exit)).toBe(true);
         expect(events()).toEqual([]);

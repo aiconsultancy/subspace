@@ -83,6 +83,6 @@ function listApprovalCandidatesSqlite(db: SqliteDatabase, member: Member, refere
 export function listApprovalCandidates(member: Member, reference: string) {
   return onBackend({
     postgres: (db) => listApprovalCandidatesPostgres(db, member, reference),
-    sqlite: (db) => listApprovalCandidatesSqlite(db, member, reference),
+    sqlite: ({ db }) => listApprovalCandidatesSqlite(db, member, reference),
   }).pipe(Effect.map((items) => ({ items })));
 }

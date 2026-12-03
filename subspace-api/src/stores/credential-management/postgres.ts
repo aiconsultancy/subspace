@@ -1,10 +1,11 @@
-import { and, asc, desc, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { hasConstraint } from "../../fleets";
 import { lockOrganisation } from "../../organisation-lock";
 import { agentCredentials, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
+import { activeCredentialFingerprint } from "../sign-in-queries";
 import type { CredentialEdits, CredentialReads, CredentialStore } from "./contract";
 
 export function credentialReadsPostgres(db: EffectPgDatabase): CredentialReads {
@@ -14,9 +15,7 @@ export function credentialReadsPostgres(db: EffectPgDatabase): CredentialReads {
         db
           .select()
           .from(agentCredentials)
-          .where(
-            and(eq(agentCredentials.fingerprint, fingerprint), isNull(agentCredentials.revokedAt)),
-          ),
+          .where(activeCredentialFingerprint(agentCredentials, fingerprint)),
         (rows) => rows[0],
       ),
     revokedInOrganisation: (organisationId, fingerprint) =>

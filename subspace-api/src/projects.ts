@@ -30,7 +30,6 @@ import { postgresInitiativeAuthorisation } from "./stores/initiative-access/post
 import {
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
-  visibleProjectFilterSqlite,
 } from "./stores/initiative-access/sqlite";
 import { createLabelWith, listLabelsWith, type LabelQuery } from "./stores/labels/policy";
 import { labelInventoryPostgres } from "./stores/labels/postgres";
@@ -329,7 +328,7 @@ const readOnly = { isolationLevel: "repeatable read", accessMode: "read only" } 
 export const readSelectedProject = (member: Member, reference: string) =>
   onBackend({
     postgres: (db) => db.transaction((tx) => readProject(tx, member, reference), readOnly),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       sqliteReadSnapshot(db.transaction((tx) => readProjectSqlite(tx, member, reference))),
   });
 
@@ -382,7 +381,7 @@ export const listProjects = (member: Member, query: typeof ProjectQuery.Type) =>
           }),
         readOnly,
       ),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       sqliteReadSnapshot(
         db.transaction((tx) =>
           Effect.gen(function* () {
@@ -391,7 +390,7 @@ export const listProjects = (member: Member, query: typeof ProjectQuery.Type) =>
             const rows = yield* listProjectRowsSqlite(
               tx,
               member.organisationId,
-              visibleProjectFilterSqlite(policy, sqliteProjects.initiativeId),
+              visibleProjectFilter(policy, sqliteProjects.initiativeId),
             );
             return yield* projectList(rows, member, query, policy ? member.id : undefined);
           }),
@@ -408,7 +407,7 @@ export const createProject = (member: Member, payload: typeof ProjectInput.Type)
   onBackend({
     postgres: (db) =>
       db.transaction((tx) => createProjectWith(projectWritesPostgres(tx), member, payload)),
-    sqlite: (db, publish) => createProjectSqlite(db, publish, member, payload),
+    sqlite: (activity) => createProjectSqlite(activity, member, payload),
   });
 
 export const projectStates = (
@@ -431,7 +430,7 @@ export const projectStates = (
           }),
         readOnly,
       ),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       sqliteReadSnapshot(
         db.transaction((tx) =>
           Effect.gen(function* () {
@@ -463,7 +462,7 @@ export const listUsers = (
           ),
         readOnly,
       ),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       sqliteReadSnapshot(
         db.transaction((tx) =>
           listUsersInScopeWith(
@@ -488,7 +487,7 @@ export const listLabels = (member: Member, query: LabelQuery) =>
           }),
         readOnly,
       ),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       sqliteReadSnapshot(
         db.transaction((tx) =>
           Effect.gen(function* () {
@@ -510,7 +509,7 @@ export const createLabel = (member: Member, fields: typeof LabelInput.Type) =>
           return yield* createLabelWith(labelInventoryPostgres(tx), member, fields);
         }),
       ),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       db.transaction((tx) =>
         Effect.gen(function* () {
           yield* sqliteInitiativeAuthorisation(tx).requireAdmin(member);
@@ -557,7 +556,7 @@ export function milestoneDto(
 export const listMilestones = (member: Member, reference: string, query: MilestoneListQuery) =>
   onBackend({
     postgres: (db) => listMilestonesWith(milestonesPostgres(db), member, reference, query),
-    sqlite: (db) => listMilestonesSqlite(db, member, reference, query),
+    sqlite: ({ db }) => listMilestonesSqlite(db, member, reference, query),
   });
 
 export const createMilestone = (member: Member, reference: string, fields: MilestoneCreate) =>
@@ -569,7 +568,7 @@ export const createMilestone = (member: Member, reference: string, fields: Miles
           createMilestoneWith(milestonesPostgres(tx), member, reference, fields),
         ),
       ),
-    sqlite: (db, publish) => createMilestoneSqlite(db, publish, member, reference, fields),
+    sqlite: (activity) => createMilestoneSqlite(activity, member, reference, fields),
   });
 
 export const listCycles = (
@@ -588,7 +587,7 @@ export const listCycles = (
               projectInventoryPostgres(tx, {
                 policy,
                 cycle: policy
-                  ? inArray(cycles.projectId, readableProjectIds(tx, member, policy))
+                  ? inArray(cycles.projectId, readableProjectIds(member, policy))
                   : undefined,
               }),
               member.organisationId,
@@ -597,7 +596,7 @@ export const listCycles = (
           }),
         readOnly,
       ),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       sqliteReadSnapshot(
         db.transaction((tx) =>
           Effect.gen(function* () {
@@ -608,7 +607,7 @@ export const listCycles = (
               projectInventorySqlite(tx, {
                 policy,
                 cycle: policy
-                  ? inArray(sqliteCycles.projectId, readableProjectIdsSqlite(tx, member, policy))
+                  ? inArray(sqliteCycles.projectId, readableProjectIdsSqlite(member, policy))
                   : undefined,
               }),
               member.organisationId,
@@ -636,5 +635,5 @@ export const assignProject = (
       db.transaction((tx) =>
         assignProjectWith(projectWritesPostgres(tx), member, reference, payload),
       ),
-    sqlite: (db, publish) => assignProjectSqlite(db, publish, member, reference, payload),
+    sqlite: (activity) => assignProjectSqlite(activity, member, reference, payload),
   });

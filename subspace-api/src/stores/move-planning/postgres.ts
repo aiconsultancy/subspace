@@ -5,6 +5,7 @@ import { issues, projects, states } from "../../schema";
 import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
+import { postgresScopes } from "../workflow/scopes";
 import type { MoveIssueRow, MovePlanReads, MoveProjectRow } from "./contract";
 
 const issueRow = (row: typeof issues.$inferSelect): MoveIssueRow => ({
@@ -76,6 +77,6 @@ export function movePlanningPostgres(db: EffectPgDatabase): MovePlanReads {
         .where(
           and(eq(states.organisationId, organisationId), inArray(states.projectId, projectIds)),
         )
-        .orderBy(asc(states.position), asc(states.id)),
+        .orderBy(...postgresScopes.stateOrder),
   };
 }

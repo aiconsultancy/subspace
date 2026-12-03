@@ -14,6 +14,7 @@ import {
   existingDevTokenAllowedSqlite,
   localMemberSqlite,
 } from "../src/stores/dev-bootstrap/sqlite";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { setUsernameSqlite } from "../src/stores/usernames/sqlite";
 import { setUsername } from "../src/usernames";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
@@ -297,7 +298,10 @@ async function sqliteHarness(): Promise<SqliteHarness> {
   const signInOn = (input: SignIn) =>
     Effect.scoped(
       Effect.flatMap(openSqlite(path), (db) =>
-        localMemberSqlite(db, () => Effect.void, devSignIn(input)).pipe(Effect.map(memberOf)),
+        localMemberSqlite(
+          sqliteIssueActivity(db, () => Effect.void),
+          devSignIn(input),
+        ).pipe(Effect.map(memberOf)),
       ),
     );
   return {
@@ -370,16 +374,18 @@ const signInWorker = (modules: {
   readonly effect: string;
   readonly sqlite: string;
   readonly store: string;
+  readonly activity: string;
 }) => `
 const { Effect } = await import(${JSON.stringify(modules.effect)});
 const { openSqlite } = await import(${JSON.stringify(modules.sqlite)});
 const { localMemberSqlite } = await import(${JSON.stringify(modules.store)});
+const { sqliteIssueActivity } = await import(${JSON.stringify(modules.activity)});
 const { DB_PATH, EMAIL, EXTERNAL_ID, START_AT } = process.env;
 await Bun.sleep(Math.max(0, Number(START_AT) - Date.now()));
 const member = await Effect.runPromise(
   Effect.scoped(
     Effect.flatMap(openSqlite(DB_PATH), (db) =>
-      localMemberSqlite(db, () => Effect.void, {
+      localMemberSqlite(sqliteIssueActivity(db, () => Effect.void), {
         email: EMAIL,
         displayName: EMAIL.split("@")[0],
         externalId: EXTERNAL_ID,
@@ -613,6 +619,7 @@ describe("the first sign-in on one SQLite file", () => {
       effect: "effect",
       sqlite: new URL("../src/db/sqlite.ts", import.meta.url).href,
       store: new URL("../src/stores/dev-bootstrap/sqlite.ts", import.meta.url).href,
+      activity: new URL("../src/stores/issue-activity/sqlite.ts", import.meta.url).href,
     };
     const startAt = Date.now() + 4_000;
     const workers = names.map((name) =>

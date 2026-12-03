@@ -4,9 +4,10 @@ import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import {
-  type IssueActivityPublisher,
   type SqliteIssueTransaction,
-  withSqliteIssueActivity,
+  type AppendSqliteIssueActivity,
+  type SqliteIssueActivity,
+  touchIssueSqlite,
 } from "../issue-activity/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { projectAccessSqlite } from "../project-access/sqlite";
@@ -14,25 +15,17 @@ import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import type { TodoReadStore, TodoStore } from "./contract";
 import { addTodos, editTodo, listTodos, reorderTodos, type TodoAdd, type TodoEdit } from "./policy";
 
-type AppendActivity = Parameters<Parameters<typeof withSqliteIssueActivity>[2]>[1];
-
-// SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
-const canonical = (id: string) => id.toLowerCase();
-
 const scope = (organisationId: string, issueId: string) =>
-  and(
-    eq(sqlite.todos.organisationId, canonical(organisationId)),
-    eq(sqlite.todos.issueId, canonical(issueId)),
-  );
+  and(eq(sqlite.todos.organisationId, organisationId), eq(sqlite.todos.issueId, issueId));
 
 /** The reads a todo list and every write's preconditions make, inside the caller's transaction. */
 export function sqliteTodoReadStore(tx: SqliteIssueTransaction): TodoReadStore {
   return {
     ...projectAccessSqlite(tx),
     projectLookup: (organisationId, reference, policy) =>
-      lookupProjectSqlite(tx, canonical(organisationId), reference, policy),
+      lookupProjectSqlite(tx, organisationId, reference, policy),
     issueByReference: (organisationId, reference) =>
-      lookupIssueSqlite(tx, canonical(organisationId), reference),
+      lookupIssueSqlite(tx, organisationId, reference),
     rows: (organisationId, issueId) =>
       tx
         .select()
@@ -45,8 +38,8 @@ export function sqliteTodoReadStore(tx: SqliteIssueTransaction): TodoReadStore {
         .from(sqlite.users)
         .where(
           and(
-            eq(sqlite.users.organisationId, canonical(organisationId)),
-            inArray(sqlite.users.id, userIds.map(canonical)),
+            eq(sqlite.users.organisationId, organisationId),
+            inArray(sqlite.users.id, [...userIds]),
           ),
         ),
   };
@@ -57,7 +50,10 @@ export function sqliteTodoReadStore(tx: SqliteIssueTransaction): TodoReadStore {
  * `append`, which records the audit, inbox and live rows in that transaction and publishes after
  * it commits.
  */
-export function sqliteTodoStore(tx: SqliteIssueTransaction, append: AppendActivity): TodoStore {
+export function sqliteTodoStore(
+  tx: SqliteIssueTransaction,
+  append: AppendSqliteIssueActivity,
+): TodoStore {
   return {
     ...sqliteTodoReadStore(tx),
     // BEGIN IMMEDIATE holds the write lock for the whole transaction, so the issue needs no row lock.
@@ -66,27 +62,22 @@ export function sqliteTodoStore(tx: SqliteIssueTransaction, append: AppendActivi
       tx
         .select()
         .from(sqlite.issues)
-        .where(
-          and(
-            eq(sqlite.issues.organisationId, canonical(organisationId)),
-            eq(sqlite.issues.id, canonical(issueId)),
-          ),
-        )
+        .where(and(eq(sqlite.issues.organisationId, organisationId), eq(sqlite.issues.id, issueId)))
         .pipe(Effect.map(([row]) => row)),
     row: (organisationId, issueId, todoId) =>
       tx
         .select()
         .from(sqlite.todos)
-        .where(and(scope(organisationId, issueId), eq(sqlite.todos.id, canonical(todoId))))
+        .where(and(scope(organisationId, issueId), eq(sqlite.todos.id, todoId)))
         .pipe(Effect.map(([row]) => row)),
     insert: (organisationId, issueId, createdById, entries) =>
       tx
         .insert(sqlite.todos)
         .values(
           entries.map(({ text, position }) => ({
-            organisationId: canonical(organisationId),
-            issueId: canonical(issueId),
-            createdById: canonical(createdById),
+            organisationId,
+            issueId,
+            createdById,
             text,
             position,
           })),
@@ -104,13 +95,13 @@ export function sqliteTodoStore(tx: SqliteIssueTransaction, append: AppendActivi
           updatedById: change.updatedById,
           updatedAt: sqlite.epochMilliseconds,
         })
-        .where(and(scope(organisationId, issueId), eq(sqlite.todos.id, canonical(todoId))))
+        .where(and(scope(organisationId, issueId), eq(sqlite.todos.id, todoId)))
         .returning()
         .pipe(Effect.map(([row]) => row)),
     remove: (organisationId, issueId, todoId) =>
       tx
         .delete(sqlite.todos)
-        .where(and(scope(organisationId, issueId), eq(sqlite.todos.id, canonical(todoId))))
+        .where(and(scope(organisationId, issueId), eq(sqlite.todos.id, todoId)))
         .pipe(Effect.asVoid),
     shiftPositions: (organisationId, issueId) =>
       tx
@@ -131,23 +122,9 @@ export function sqliteTodoStore(tx: SqliteIssueTransaction, append: AppendActivi
               }
             : {}),
         })
-        .where(
-          and(scope(organisationId, issueId), eq(sqlite.todos.id, canonical(placement.todoId))),
-        )
+        .where(and(scope(organisationId, issueId), eq(sqlite.todos.id, placement.todoId)))
         .pipe(Effect.asVoid),
-    touchIssue: (organisationId, issueId) =>
-      tx
-        .update(sqlite.issues)
-        .set({
-          lastActivityAt: sql`max(${sqlite.issues.lastActivityAt}, ${sqlite.epochMilliseconds})`,
-        })
-        .where(
-          and(
-            eq(sqlite.issues.organisationId, canonical(organisationId)),
-            eq(sqlite.issues.id, canonical(issueId)),
-          ),
-        )
-        .pipe(Effect.asVoid),
+    touchIssue: (organisationId, issueId) => touchIssueSqlite(tx, organisationId, issueId),
     recordActivity: (activity) => append(activity).pipe(Effect.asVoid),
   };
 }
@@ -159,39 +136,36 @@ export function listTodosSqlite(db: SqliteDatabase, member: Member, reference: s
 }
 
 export function addTodosSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   input: TodoAdd,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     addTodos(sqliteTodoStore(tx, append), member, reference, input),
   );
 }
 
 export function editTodoSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   todoId: string,
   input: TodoEdit,
   remove = false,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     editTodo(sqliteTodoStore(tx, append), member, reference, todoId, input, remove),
   );
 }
 
 export function reorderTodosSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   todoIds: readonly string[],
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     reorderTodos(sqliteTodoStore(tx, append), member, reference, todoIds),
   );
 }

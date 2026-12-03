@@ -10,7 +10,7 @@ import { refreshTrackers } from "../src/issues";
 import * as postgres from "../src/schema";
 import {
   type IssueActivityPublisher,
-  withSqliteIssueActivity,
+  sqliteIssueActivity,
 } from "../src/stores/issue-activity/sqlite";
 import { refreshTrackerStates } from "../src/stores/tracker-refresh/policy";
 import { sqliteTrackerRefreshStore } from "../src/stores/tracker-refresh/sqlite";
@@ -210,6 +210,7 @@ function sqliteHarness(
     Effect.sync(() => {
       events.push(JSON.parse(payload));
     });
+  const activity = sqliteIssueActivity(db, publish);
   let sequence = 0;
   return {
     fixture,
@@ -233,7 +234,7 @@ function sqliteHarness(
         return issue;
       }),
     refresh: (member, candidates, after = Effect.void) =>
-      withSqliteIssueActivity(db, publish, (tx, append) =>
+      activity.withIssueActivity((tx, append) =>
         refreshTrackerStates(sqliteTrackerRefreshStore(tx, member, append), candidates).pipe(
           Effect.andThen(after),
         ),

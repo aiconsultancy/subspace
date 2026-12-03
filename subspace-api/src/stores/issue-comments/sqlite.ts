@@ -12,9 +12,10 @@ import {
 import { localMediaSqlite } from "../issue-media/sqlite";
 import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import {
-  type IssueActivityPublisher,
   type SqliteIssueTransaction,
-  withSqliteIssueActivity,
+  type AppendSqliteIssueActivity,
+  type SqliteIssueActivity,
+  touchIssueSqlite,
 } from "../issue-activity/sqlite";
 import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
@@ -31,19 +32,12 @@ import {
   locateCommentWith,
 } from "./policy";
 
-type AppendActivity = Parameters<Parameters<typeof withSqliteIssueActivity>[2]>[1];
-
-// SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
-const canonical = (id: string) => id.toLowerCase();
-const optionalCanonical = (id: string | null | undefined) =>
-  id === null || id === undefined ? id : canonical(id);
-
 /** The SQLite comment reads, inside the caller's transaction. */
 export function sqliteIssueCommentReadStore(
   tx: SqliteIssueTransaction,
   member: Member,
 ): IssueCommentReadStore {
-  const org = canonical(member.organisationId);
+  const org = member.organisationId;
   const { scoped } = sqliteInitiativeAuthorisation(tx);
   return {
     issueByReference: (reference) =>
@@ -61,8 +55,8 @@ export function sqliteIssueCommentReadStore(
         .where(
           and(
             eq(sqlite.comments.organisationId, org),
-            issueId ? eq(sqlite.comments.issueId, canonical(issueId)) : undefined,
-            commentId ? eq(sqlite.comments.id, canonical(commentId)) : undefined,
+            issueId ? eq(sqlite.comments.issueId, issueId) : undefined,
+            commentId ? eq(sqlite.comments.id, commentId) : undefined,
           ),
         ),
     rootComment: (issueId, commentId) =>
@@ -72,8 +66,8 @@ export function sqliteIssueCommentReadStore(
         .where(
           and(
             eq(sqlite.comments.organisationId, org),
-            eq(sqlite.comments.issueId, canonical(issueId)),
-            eq(sqlite.comments.id, canonical(commentId)),
+            eq(sqlite.comments.issueId, issueId),
+            eq(sqlite.comments.id, commentId),
             isNull(sqlite.comments.parentCommentId),
             isNull(sqlite.comments.deletedAt),
           ),
@@ -86,8 +80,8 @@ export function sqliteIssueCommentReadStore(
         .where(
           and(
             eq(sqlite.comments.organisationId, org),
-            eq(sqlite.comments.issueId, canonical(issueId)),
-            eq(sqlite.comments.parentCommentId, canonical(rootId)),
+            eq(sqlite.comments.issueId, issueId),
+            eq(sqlite.comments.parentCommentId, rootId),
           ),
         )
         .pipe(Effect.map(([row]) => row?.count ?? 0)),
@@ -107,7 +101,7 @@ export function sqliteIssueCommentReadStore(
         .where(
           and(
             eq(sqlite.issueActivity.organisationId, org),
-            eq(sqlite.issueActivity.issueId, canonical(issueId)),
+            eq(sqlite.issueActivity.issueId, issueId),
           ),
         ),
     visibleTimelineData: (projectId, entries) =>
@@ -128,10 +122,7 @@ export function sqliteIssueCommentReadStore(
         })
         .from(sqlite.decisions)
         .where(
-          and(
-            eq(sqlite.decisions.organisationId, org),
-            inArray(sqlite.decisions.id, ids.map(canonical)),
-          ),
+          and(eq(sqlite.decisions.organisationId, org), inArray(sqlite.decisions.id, [...ids])),
         ),
   };
 }
@@ -144,47 +135,34 @@ export function sqliteIssueCommentReadStore(
 export function sqliteIssueCommentStore(
   tx: SqliteIssueTransaction,
   member: Member,
-  append: AppendActivity,
+  append: AppendSqliteIssueActivity,
 ): IssueCommentStore {
-  const org = canonical(member.organisationId);
+  const org = member.organisationId;
   return {
     ...sqliteIssueCommentReadStore(tx, member),
     ...projectAccessSqlite(tx),
     projectLookup: (organisationId, reference, policy) =>
-      lookupProjectSqlite(tx, canonical(organisationId), reference, policy),
+      lookupProjectSqlite(tx, organisationId, reference, policy),
     insertComment: (values) =>
       tx
         .insert(sqlite.comments)
-        .values({
-          ...values,
-          organisationId: org,
-          issueId: canonical(values.issueId),
-          authorId: canonical(values.authorId),
-          parentCommentId: optionalCanonical(values.parentCommentId),
-        })
+        .values({ ...values, organisationId: org })
         .returning()
         .pipe(Effect.map(([row]) => row)),
     updateComment: (issueId, commentId, change) =>
       tx
         .update(sqlite.comments)
-        .set({ ...change, resolvedById: optionalCanonical(change.resolvedById) })
+        .set(change)
         .where(
           and(
             eq(sqlite.comments.organisationId, org),
-            eq(sqlite.comments.issueId, canonical(issueId)),
-            eq(sqlite.comments.id, canonical(commentId)),
+            eq(sqlite.comments.issueId, issueId),
+            eq(sqlite.comments.id, commentId),
           ),
         )
         .returning()
         .pipe(Effect.map(([row]) => row)),
-    touchIssue: (issueId) =>
-      tx
-        .update(sqlite.issues)
-        .set({
-          lastActivityAt: sql`max(${sqlite.issues.lastActivityAt}, ${sqlite.epochMilliseconds})`,
-        })
-        .where(and(eq(sqlite.issues.organisationId, org), eq(sqlite.issues.id, canonical(issueId))))
-        .pipe(Effect.asVoid),
+    touchIssue: (issueId) => touchIssueSqlite(tx, org, issueId),
     recordActivity: (activity) => append(activity).pipe(Effect.asVoid),
   };
 }
@@ -234,26 +212,24 @@ export function issueTimelineSqlite(
 }
 
 export function createCommentSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   payload: typeof CommentInput.Type,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     createCommentWith(sqliteIssueCommentStore(tx, member, append), member, reference, payload),
   );
 }
 
 export function changeCommentSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   id: string,
   change: CommentChange,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     changeCommentWith(sqliteIssueCommentStore(tx, member, append), member, reference, id, change),
   );
 }

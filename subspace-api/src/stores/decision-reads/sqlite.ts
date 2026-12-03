@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, exists, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
@@ -11,15 +11,16 @@ import {
   users,
 } from "../../db/sqlite-schema";
 import { cursorTimeFromDate, encodeCursor, readCursor } from "../../paging";
-import { isUuid } from "../../validation";
+import * as schema from "../../db/sqlite-schema";
+import { decisionQueries } from "./queries";
 import { decisionMissingWith } from "../decision-access/policy";
 import { decisionApprovalReadsSqlite } from "../decision-access/sqlite";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import {
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
-  visibleProjectFilterSqlite,
 } from "../initiative-access/sqlite";
+import { visibleProjectFilter } from "../initiative-access/query";
 import {
   type DecisionAccess,
   type DecisionFilterPlan,
@@ -47,17 +48,8 @@ import {
 type Reader = Pick<SqliteDatabase, "all" | "select">;
 
 const maker = alias(users, "decision_maker");
-const decisionSummary = {
-  id: decisions.id,
-  identifier: decisions.identifier,
-  title: decisions.title,
-  status: decisions.status,
-};
-
-const projectJoin = (organisationId: string) =>
-  and(eq(projects.organisationId, organisationId), eq(projects.id, decisions.projectId));
-const actorJoin = (organisationId: string) =>
-  and(eq(users.organisationId, organisationId), eq(users.id, decisions.recordedById));
+const projectJoin = (organisationId: string) => decisionQueries(schema, organisationId).projectJoin;
+const actorJoin = (organisationId: string) => decisionQueries(schema, organisationId).actorJoin;
 
 function joinedDecisionsSqlite(db: Reader, organisationId: string) {
   return db
@@ -78,35 +70,24 @@ function withCursorTimes<T extends { readonly decision: { readonly createdAt: Da
   return rows.map((row) => ({ ...row, cursorTime: cursorTimeFromDate(row.decision.createdAt) }));
 }
 
-function linkedIssuesSqlite(
+export function linkedIssuesSqlite(
   db: Reader,
   member: DecisionScope,
   ids: readonly string[],
-  policy: InitiativePolicy | null,
+  policy: InitiativePolicy | null = null,
 ) {
   if (!ids.length) return Effect.succeed(new Map<string, DecisionIssueLink[]>());
   return Effect.gen(function* () {
-    const organisationId = member.organisationId;
+    const query = decisionQueries(schema, member.organisationId);
     // The pinned PostgreSQL image orders identifiers bytewise.
     const rows = yield* db
-      .select({
-        decisionId: decisionIssues.decisionId,
-        id: issues.id,
-        identifier: issues.identifier,
-        title: issues.title,
-      })
+      .select(query.links)
       .from(decisionIssues)
-      .innerJoin(
-        issues,
-        and(eq(issues.organisationId, organisationId), eq(issues.id, decisionIssues.issueId)),
-      )
+      .innerJoin(issues, query.issueJoin)
       .where(
-        and(
-          eq(decisionIssues.organisationId, organisationId),
-          inArray(decisionIssues.decisionId, [...ids]),
-          policy
-            ? inArray(issues.projectId, readableProjectIdsSqlite(db, member, policy))
-            : undefined,
+        query.linkedIssues(
+          ids,
+          policy ? inArray(issues.projectId, readableProjectIdsSqlite(member, policy)) : undefined,
         ),
       )
       .orderBy(sql`${issues.identifier} collate binary`, asc(issues.id));
@@ -124,14 +105,14 @@ function relatedSummariesSqlite(
   return ids.length
     ? Effect.map(
         db
-          .select(decisionSummary)
+          .select(decisionQueries(schema, member.organisationId).summary)
           .from(decisions)
           .where(
             and(
               eq(decisions.organisationId, member.organisationId),
               inArray(decisions.id, ids),
               policy
-                ? inArray(decisions.projectId, readableProjectIdsSqlite(db, member, policy))
+                ? inArray(decisions.projectId, readableProjectIdsSqlite(member, policy))
                 : undefined,
             ),
           ),
@@ -163,47 +144,19 @@ function searchConditionSqlite(search: SearchPlan) {
 }
 
 function decisionConditionsSqlite(
-  db: Reader,
   member: DecisionScope,
   plan: DecisionFilterPlan,
   policy: InitiativePolicy | null,
 ) {
-  const { project, issue, madeByType, tag, search } = plan;
-  const organisationId = member.organisationId;
+  const { tag, search } = plan;
   return and(
-    eq(decisions.organisationId, organisationId),
-    visibleProjectFilterSqlite(policy, projects.initiativeId),
-    project
-      ? "id" in project
-        ? eq(decisions.projectId, project.id.toLowerCase())
-        : eq(projects.key, project.key)
-      : undefined,
-    madeByType ? eq(decisions.madeByType, madeByType) : undefined,
+    decisionQueries(schema, member.organisationId).filter(
+      plan,
+      visibleProjectFilter(policy, projects.initiativeId),
+      policy ? inArray(issues.projectId, readableProjectIdsSqlite(member, policy)) : undefined,
+    ),
     tag !== undefined
       ? sql`exists (select 1 from json_each(${decisions.tags}) as element where element.value = ${tag})`
-      : undefined,
-    issue
-      ? exists(
-          db
-            .select({ id: decisionIssues.issueId })
-            .from(decisionIssues)
-            .innerJoin(
-              issues,
-              and(eq(issues.organisationId, organisationId), eq(issues.id, decisionIssues.issueId)),
-            )
-            .where(
-              and(
-                eq(decisionIssues.organisationId, organisationId),
-                eq(decisionIssues.decisionId, decisions.id),
-                policy
-                  ? inArray(issues.projectId, readableProjectIdsSqlite(db, member, policy))
-                  : undefined,
-                "id" in issue
-                  ? eq(issues.id, issue.id.toLowerCase())
-                  : eq(issues.identifier, issue.identifier),
-              ),
-            ),
-        )
       : undefined,
     search ? searchConditionSqlite(search) : undefined,
   );
@@ -217,6 +170,22 @@ function loadAccessSqlite(db: Reader, member: DecisionScope) {
   );
 }
 
+export function rowDataSqlite(
+  db: Reader,
+  member: DecisionScope,
+  reference: string,
+  project?: string,
+  policy: InitiativePolicy | null = null,
+) {
+  return joinedDecisionsSqlite(db, member.organisationId).where(
+    decisionQueries(schema, member.organisationId).reference(
+      reference,
+      project,
+      visibleProjectFilter(policy, projects.initiativeId),
+    ),
+  );
+}
+
 function decisionProjectionSqlite(
   db: Reader,
   member: DecisionScope,
@@ -224,16 +193,7 @@ function decisionProjectionSqlite(
   policy: InitiativePolicy | null,
 ) {
   return Effect.gen(function* () {
-    const organisationId = member.organisationId;
-    const found = yield* joinedDecisionsSqlite(db, organisationId).where(
-      and(
-        eq(decisions.organisationId, organisationId),
-        visibleProjectFilterSqlite(policy, projects.initiativeId),
-        isUuid(reference)
-          ? eq(decisions.id, reference.toLowerCase())
-          : eq(decisions.identifier, reference.toUpperCase()),
-      ),
-    );
+    const found = yield* rowDataSqlite(db, member, reference, undefined, policy);
     const [row] = withCursorTimes(found);
     if (!row) return;
     const { id } = row.decision;
@@ -293,7 +253,7 @@ export function listDecisionsSqlite(
         const found = yield* joinedDecisionsSqlite(tx, organisationId)
           .where(
             and(
-              decisionConditionsSqlite(tx, member, plan, access.policy),
+              decisionConditionsSqlite(member, plan, access.policy),
               status?.length ? inArray(decisions.status, [...status]) : undefined,
               anchor
                 ? sql`(${decisions.createdAt}, ${decisions.id}) < (${anchor.timeMs}, ${anchor.id.toLowerCase()})`
@@ -341,7 +301,7 @@ export function countDecisionsSqlite(
           .from(decisions)
           .innerJoin(projects, projectJoin(organisationId))
           .innerJoin(users, actorJoin(organisationId))
-          .where(decisionConditionsSqlite(tx, member, plan, access.policy))
+          .where(decisionConditionsSqlite(member, plan, access.policy))
           .groupBy(decisions.status);
         return decisionCounts(rows);
       }),
@@ -405,9 +365,7 @@ function visibleIssueIdsSqlite(
           issues.id,
           ids.map((id) => id.toLowerCase()),
         ),
-        policy
-          ? inArray(issues.projectId, readableProjectIdsSqlite(db, member, policy))
-          : undefined,
+        policy ? inArray(issues.projectId, readableProjectIdsSqlite(member, policy)) : undefined,
       ),
     )
     .pipe(Effect.map((rows) => new Set(rows.map(({ id }) => id))));

@@ -13,6 +13,7 @@ import { cycles, issueViews, labels, milestones, projects, states, users } from 
 import { recordAuditPostgres } from "../audit/postgres";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import type { IssueViewEdits, IssueViewReads, IssueViewStore, ReferenceFilter } from "./contract";
+import { entriesWhere, ownerJoin, referenceScope } from "./query";
 
 const scope = (organisationId: string, id: string) =>
   and(eq(issueViews.organisationId, organisationId), eq(issueViews.id, id));
@@ -26,20 +27,17 @@ function references(
   projectId?: string,
 ) {
   const organisationId = member.organisationId;
-  const visible = policy ? readableProjectIds(db, member, policy) : undefined;
+  const referenceWindow = {
+    organisationId,
+    ids,
+    visible: policy ? readableProjectIds(member, policy) : undefined,
+  };
   switch (filter) {
     case "stateIds":
       return db
         .select({ id: states.id, label: states.name })
         .from(states)
-        .where(
-          and(
-            eq(states.organisationId, organisationId),
-            inArray(states.id, ids),
-            visible ? inArray(states.projectId, visible) : undefined,
-            projectId ? eq(states.projectId, projectId) : undefined,
-          ),
-        );
+        .where(referenceScope(states, referenceWindow, states.projectId, projectId));
     case "creators":
     case "assignees":
       return Effect.gen(function* () {
@@ -72,7 +70,7 @@ function references(
           hidden: sql<boolean>`${labels.state} = 'archived'`,
         })
         .from(labels)
-        .where(and(eq(labels.organisationId, organisationId), inArray(labels.id, ids)));
+        .where(referenceScope(labels, referenceWindow));
     case "projects":
       return db
         .select({
@@ -81,35 +79,17 @@ function references(
           hidden: sql<boolean>`${projects.archivedAt} is not null`,
         })
         .from(projects)
-        .where(
-          and(
-            eq(projects.organisationId, organisationId),
-            inArray(projects.id, ids),
-            visible ? inArray(projects.id, visible) : undefined,
-          ),
-        );
+        .where(referenceScope(projects, referenceWindow, projects.id));
     case "milestones":
       return db
         .select({ id: milestones.id, label: milestones.name })
         .from(milestones)
-        .where(
-          and(
-            eq(milestones.organisationId, organisationId),
-            inArray(milestones.id, ids),
-            visible ? inArray(milestones.projectId, visible) : undefined,
-          ),
-        );
+        .where(referenceScope(milestones, referenceWindow, milestones.projectId));
     case "cycles":
       return db
         .select({ id: cycles.id, label: sql<string>`'Cycle ' || ${cycles.number}` })
         .from(cycles)
-        .where(
-          and(
-            eq(cycles.organisationId, organisationId),
-            inArray(cycles.id, ids),
-            visible ? inArray(cycles.projectId, visible) : undefined,
-          ),
-        );
+        .where(referenceScope(cycles, referenceWindow, cycles.projectId));
   }
 }
 
@@ -120,19 +100,16 @@ export function issueViewReadsPostgres(db: EffectPgDatabase): IssueViewReads {
       db
         .select({ row: issueViews, owner: users })
         .from(issueViews)
-        .innerJoin(
-          users,
-          and(eq(users.organisationId, member.organisationId), eq(users.id, issueViews.ownerId)),
-        )
+        .innerJoin(users, ownerJoin(issueViews, users, member.organisationId))
         .where(
-          and(
-            eq(issueViews.organisationId, member.organisationId),
-            or(eq(issueViews.ownerId, member.id), eq(issueViews.visibility, "shared")),
-            id ? eq(issueViews.id, id) : undefined,
+          entriesWhere(
+            issueViews,
+            member,
+            id,
             policy
               ? or(
                   sql`${issueViews.definition}->>'projectId' is null`,
-                  sql`${issueViews.definition}->>'projectId' in (select id::text from (${readableProjectIds(db, member, policy)}) visible)`,
+                  sql`${issueViews.definition}->>'projectId' in (select id::text from ${readableProjectIds(member, policy)} visible)`,
                 )
               : undefined,
           ),

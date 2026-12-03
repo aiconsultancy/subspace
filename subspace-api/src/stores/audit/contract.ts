@@ -1,5 +1,5 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
-import type { Effect } from "effect";
+import { Context, type Effect } from "effect";
 import { memberKind, type Member } from "../../identity";
 import type {
   InitiativeCaller,
@@ -80,6 +80,10 @@ export type AuditStore = {
   readonly select: (filter: AuditFilter) => Query<readonly AuditRow[]>;
   readonly workReferences: WorkReferenceStore;
 };
+
+export class AuditReader extends Context.Service<AuditReader, AuditStore>()(
+  "subspace/AuditReader",
+) {}
 
 /** Resolves the actor attribution exactly once for either backend. */
 export function auditInput(actor: AuditActor, fields: AuditFields): AuditInput {

@@ -1,4 +1,5 @@
 import { agentNameValues } from "../src/db/sqlite-agent-name";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { describe, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { Effect, type Scope } from "effect";
@@ -285,7 +286,10 @@ const seedPostgres = (db: PgDb) =>
   });
 
 function sqliteBackend(db: SqliteDatabase): Backend {
-  const selected = { backend: "sqlite" as const, db, publish: () => Effect.void };
+  const selected = {
+    backend: "sqlite" as const,
+    ...sqliteIssueActivity(db, () => Effect.void),
+  };
   return {
     member: (userId) =>
       Effect.gen(function* () {

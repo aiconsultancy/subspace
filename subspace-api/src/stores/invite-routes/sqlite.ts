@@ -1,23 +1,17 @@
-import { and, desc, eq, gt, isNull } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
+import * as schema from "../../db/sqlite-schema";
 import { agentCredentials, epochMilliseconds, pairingInvites, users } from "../../db/sqlite-schema";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { pairingInviteEditsSqlite } from "../pairing-invite-ops/sqlite";
 import { callerRecheckSqlite, peopleLookupSqlite } from "../people/sqlite";
 import type { InviteRouteEdits, InviteRouteStore } from "./contract";
+import { inviteRouteQueries } from "./query";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
-// SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
-const canonical = (id: string) => id.toLowerCase();
-
-/** Whether a stored invite still pairs a device, by the database's clock. */
-const pending = and(
-  isNull(pairingInvites.redeemedAt),
-  isNull(pairingInvites.revokedAt),
-  gt(pairingInvites.expiresAt, epochMilliseconds),
-);
+const query = inviteRouteQueries(schema, epochMilliseconds);
 
 /**
  * The SQLite operations of an invite route's transaction, in the caller's BEGIN IMMEDIATE
@@ -33,36 +27,21 @@ export function inviteRouteEditsSqlite(tx: SqliteTransaction): InviteRouteEdits 
       tx
         .select({ memberId: pairingInvites.userId })
         .from(pairingInvites)
-        .where(
-          and(
-            eq(pairingInvites.organisationId, canonical(organisationId)),
-            eq(pairingInvites.id, canonical(requestId)),
-          ),
-        )
+        .where(query.byId(organisationId, requestId))
         .pipe(Effect.map(([row]) => row)),
     inviteRow: (organisationId, inviteId) =>
       tx
         .select()
         .from(pairingInvites)
-        .where(
-          and(
-            eq(pairingInvites.organisationId, canonical(organisationId)),
-            eq(pairingInvites.id, canonical(inviteId)),
-          ),
-        )
+        .where(query.byId(organisationId, inviteId))
         .pipe(Effect.map(([row]) => row)),
-    revokePendingInvite: (organisationId, inviteId, now) => {
-      const where = and(
-        eq(pairingInvites.organisationId, canonical(organisationId)),
-        eq(pairingInvites.id, canonical(inviteId)),
-      );
-      return tx
+    revokePendingInvite: (organisationId, inviteId, now) =>
+      tx
         .update(pairingInvites)
         .set({ revokedAt: now })
-        .where(and(where, pending))
+        .where(and(query.byId(organisationId, inviteId), query.pending))
         .returning()
-        .pipe(Effect.map(([row]) => row));
-    },
+        .pipe(Effect.map(([row]) => row)),
     recordNetwork: (inviteId, network) =>
       Effect.asVoid(
         tx
@@ -72,19 +51,13 @@ export function inviteRouteEditsSqlite(tx: SqliteTransaction): InviteRouteEdits 
             headscaleCoordinator: network.coordinator,
             headscaleOperator: network.operator,
           })
-          .where(eq(pairingInvites.id, canonical(inviteId))),
+          .where(eq(pairingInvites.id, inviteId)),
       ),
     networkInvite: (organisationId, coordinator, keyId) =>
       tx
         .select()
         .from(pairingInvites)
-        .where(
-          and(
-            eq(pairingInvites.organisationId, canonical(organisationId)),
-            eq(pairingInvites.headscaleCoordinator, coordinator),
-            eq(pairingInvites.headscaleKeyId, keyId),
-          ),
-        )
+        .where(query.network(organisationId, coordinator, keyId))
         .pipe(Effect.map(([row]) => row)),
   };
 }
@@ -93,34 +66,12 @@ export function inviteRouteStoreSqlite(db: SqliteDatabase): InviteRouteStore {
   return {
     pendingInvites: (organisationId) =>
       db
-        .select({
-          invite: pairingInvites,
-          device: { id: agentCredentials.id, revokedAt: agentCredentials.revokedAt },
-          issuer: {
-            id: users.id,
-            active: users.active,
-            agentRank: users.agentRank,
-            role: users.role,
-            tokenRole: users.tokenRole,
-          },
-        })
+        .select(query.fields)
         .from(pairingInvites)
-        .leftJoin(
-          agentCredentials,
-          and(
-            eq(agentCredentials.organisationId, pairingInvites.organisationId),
-            eq(agentCredentials.id, pairingInvites.createdByCredentialId),
-          ),
-        )
-        .leftJoin(
-          users,
-          and(
-            eq(users.organisationId, pairingInvites.organisationId),
-            eq(users.id, pairingInvites.createdById),
-          ),
-        )
-        .where(and(eq(pairingInvites.organisationId, canonical(organisationId)), pending))
-        .orderBy(desc(pairingInvites.createdAt), desc(pairingInvites.id)),
+        .leftJoin(agentCredentials, query.deviceJoin)
+        .leftJoin(users, query.issuerJoin)
+        .where(query.list(organisationId))
+        .orderBy(...query.order),
     snapshot: (work) =>
       sqliteReadSnapshot(db.transaction((tx) => work(inviteRouteEditsSqlite(tx)))),
     transaction: (work) => db.transaction((tx) => work(inviteRouteEditsSqlite(tx))),

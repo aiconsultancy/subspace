@@ -10,7 +10,7 @@ import { readProject, readProjectForWrite } from "../../projects";
 import { initiatives, projects, states, users } from "../../schema";
 import { humanApprovalStorePostgres } from "../human-approvals/postgres";
 import { reconcileHumanApprovalReadinessWith } from "../human-approvals/policy";
-import { projectScope } from "../project-lookup/postgres";
+import { projectScope } from "../project-lookup/query";
 import type { ProjectWriteStore } from "./contract";
 
 /** The PostgreSQL project statements. The caller's transaction supplies the locks and snapshot. */
@@ -87,7 +87,9 @@ export function projectWritesPostgres(db: EffectPgDatabase): ProjectWriteStore {
       db
         .update(projects)
         .set({ initiativeId, updatedAt: sql`now()`, version: version + 1 })
-        .where(and(projectScope(organisationId, projectId), eq(projects.version, version)))
+        .where(
+          and(projectScope(projects, organisationId, projectId), eq(projects.version, version)),
+        )
         .returning()
         .pipe(Effect.map(([row]) => row)),
     reconcileReadiness: (member, project) =>

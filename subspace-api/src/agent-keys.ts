@@ -283,7 +283,7 @@ export const verifyKeyTokenWith = (store: KeyTokenStore, token: string, policy: 
 export const verifyKeyToken = (token: string, policy: KeyTokenPolicy) =>
   onBackend({
     postgres: (db) => verifyKeyTokenWith(keyTokenStorePostgres(db), token, policy),
-    sqlite: (db) => verifyKeyTokenWith(keyTokenStoreSqlite(db), token, policy),
+    sqlite: ({ db }) => verifyKeyTokenWith(keyTokenStoreSqlite(db), token, policy),
   });
 
 /**
@@ -293,5 +293,5 @@ export const verifyKeyToken = (token: string, policy: KeyTokenPolicy) =>
  */
 export const purgeAgentTokenIds = onBackend({
   postgres: (db) => keyTokenStorePostgres(db).prune(),
-  sqlite: (db) => keyTokenStoreSqlite(db).prune(),
+  sqlite: ({ db }) => keyTokenStoreSqlite(db).prune(),
 });

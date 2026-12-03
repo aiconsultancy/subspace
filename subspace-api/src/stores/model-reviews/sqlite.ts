@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -10,9 +10,10 @@ import {
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
 import {
-  type IssueActivityPublisher,
   type SqliteIssueTransaction,
-  withSqliteIssueActivity,
+  touchIssueSqlite,
+  type AppendSqliteIssueActivity,
+  type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
@@ -20,12 +21,8 @@ import {
   readReviewRequirementsSqlite,
   writeReviewRequirementsSqlite,
 } from "../review-settings/sqlite";
-import type {
-  IssueReviewStore,
-  ModelReviewReads,
-  ProjectReviewStore,
-  ReviewEvidence,
-} from "./contract";
+import type { IssueReviewStore, ModelReviewReads, ProjectReviewStore } from "./contract";
+import { reviewQueries } from "./queries";
 import {
   documentReviewStatusWith,
   getRequirementsWith,
@@ -38,22 +35,8 @@ import {
   setRequirementsWith,
 } from "./policy";
 
-type AppendActivity = Parameters<Parameters<typeof withSqliteIssueActivity>[2]>[1];
-
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
-
-const evidencePredicate = (evidence: ReviewEvidence) =>
-  evidence.target === "document"
-    ? and(
-        eq(sqlite.issueReviews.documentId, canonical(evidence.documentId)),
-        eq(sqlite.issueReviews.documentRevision, evidence.documentRevision),
-      )
-    : and(
-        isNull(sqlite.issueReviews.documentId),
-        eq(sqlite.issueReviews.subject, evidence.subject!),
-        eq(sqlite.issueReviews.revision, evidence.revision),
-      );
 
 /** The SQLite review reads for one member's organisation, inside the caller's transaction or snapshot. */
 export function modelReviewReadsSqlite(
@@ -61,11 +44,7 @@ export function modelReviewReadsSqlite(
   member: Member,
 ): ModelReviewReads {
   const org = canonical(member.organisationId);
-  const reviewScope = (issueId: string) =>
-    and(
-      eq(sqlite.issueReviews.organisationId, org),
-      eq(sqlite.issueReviews.issueId, canonical(issueId)),
-    );
+  const query = reviewQueries(sqlite, org);
   return {
     documents: documentReadStoreSqlite(tx, member),
     issue: (reference) =>
@@ -80,38 +59,13 @@ export function modelReviewReadsSqlite(
       tx
         .select({ row: sqlite.issueReviews, author: sqlite.users })
         .from(sqlite.issueReviews)
-        .innerJoin(
-          sqlite.users,
-          and(
-            eq(sqlite.users.organisationId, org),
-            eq(sqlite.users.id, sqlite.issueReviews.recordedById),
-          ),
-        )
-        .where(
-          and(
-            reviewScope(issueId),
-            filter.kind ? eq(sqlite.issueReviews.kind, filter.kind) : undefined,
-            filter.revision ? eq(sqlite.issueReviews.revision, filter.revision) : undefined,
-            filter.documentId
-              ? eq(sqlite.issueReviews.documentId, canonical(filter.documentId))
-              : undefined,
-            filter.documentRevision === undefined
-              ? undefined
-              : eq(sqlite.issueReviews.documentRevision, filter.documentRevision),
-          ),
-        ),
+        .innerJoin(sqlite.users, query.authorJoin)
+        .where(query.filter(issueId, filter)),
     approvedReviews: (issueId, kind, evidence) =>
       tx
         .select()
         .from(sqlite.issueReviews)
-        .where(
-          and(
-            reviewScope(issueId),
-            eq(sqlite.issueReviews.kind, kind),
-            eq(sqlite.issueReviews.verdict, "approved"),
-            evidencePredicate(evidence),
-          ),
-        )
+        .where(query.approved(issueId, kind, evidence))
         .orderBy(sqlite.issueReviews.createdAt, sqlite.issueReviews.id),
   };
 }
@@ -150,7 +104,7 @@ export function projectReviewStoreSqlite(
 export function issueReviewStoreSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
-  append: AppendActivity,
+  append: AppendSqliteIssueActivity,
 ): IssueReviewStore {
   const org = canonical(member.organisationId);
   return {
@@ -168,14 +122,7 @@ export function issueReviewStoreSqlite(
         })
         .returning()
         .pipe(Effect.map(([row]) => row)),
-    touchIssue: (issueId) =>
-      tx
-        .update(sqlite.issues)
-        .set({
-          lastActivityAt: sql`max(${sqlite.issues.lastActivityAt}, ${sqlite.epochMilliseconds})`,
-        })
-        .where(and(eq(sqlite.issues.organisationId, org), eq(sqlite.issues.id, canonical(issueId))))
-        .pipe(Effect.asVoid),
+    touchIssue: (issueId) => touchIssueSqlite(tx, org, issueId),
     recordActivity: (activity) => append(activity).pipe(Effect.asVoid),
   };
 }
@@ -213,13 +160,12 @@ export function listReviewsSqlite(
 }
 
 export function recordReviewSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   input: ReviewRecord,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     recordReviewWith(issueReviewStoreSqlite(tx, member, append), member, reference, input),
   );
 }

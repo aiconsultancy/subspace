@@ -1,19 +1,16 @@
-import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { lockOrganisation } from "../../organisation-lock";
+import * as schema from "../../schema";
 import { agentCredentials, pairingInvites, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { pairingInviteEditsPostgres } from "../pairing-invite-ops/postgres";
 import { callerRecheckPostgres, peopleLookupPostgres } from "../people/postgres";
 import type { InviteRouteEdits, InviteRouteStore } from "./contract";
+import { inviteRouteQueries } from "./query";
 
-/** Whether a stored invite still pairs a device, by the database's clock. */
-const pending = and(
-  isNull(pairingInvites.redeemedAt),
-  isNull(pairingInvites.revokedAt),
-  gt(pairingInvites.expiresAt, sql`clock_timestamp()`),
-);
+const query = inviteRouteQueries(schema, sql`clock_timestamp()`);
 
 /**
  * The PostgreSQL operations of an invite route's transaction. The caller's organisation lock
@@ -30,34 +27,23 @@ export function inviteRouteEditsPostgres(tx: EffectPgDatabase): InviteRouteEdits
         tx
           .select({ memberId: pairingInvites.userId })
           .from(pairingInvites)
-          .where(
-            and(
-              eq(pairingInvites.organisationId, organisationId),
-              eq(pairingInvites.id, requestId),
-            ),
-          ),
+          .where(query.byId(organisationId, requestId)),
         ([row]) => row,
       ),
     inviteRow: (organisationId, inviteId) =>
       Effect.map(
-        tx
-          .select()
-          .from(pairingInvites)
-          .where(
-            and(eq(pairingInvites.organisationId, organisationId), eq(pairingInvites.id, inviteId)),
-          ),
+        tx.select().from(pairingInvites).where(query.byId(organisationId, inviteId)),
         ([row]) => row,
       ),
-    revokePendingInvite: (organisationId, inviteId, now) => {
-      const where = and(
-        eq(pairingInvites.organisationId, organisationId),
-        eq(pairingInvites.id, inviteId),
-      );
-      return Effect.map(
-        tx.update(pairingInvites).set({ revokedAt: now }).where(and(where, pending)).returning(),
+    revokePendingInvite: (organisationId, inviteId, now) =>
+      Effect.map(
+        tx
+          .update(pairingInvites)
+          .set({ revokedAt: now })
+          .where(and(query.byId(organisationId, inviteId), query.pending))
+          .returning(),
         ([row]) => row,
-      );
-    },
+      ),
     recordNetwork: (inviteId, network) =>
       Effect.asVoid(
         tx
@@ -74,13 +60,7 @@ export function inviteRouteEditsPostgres(tx: EffectPgDatabase): InviteRouteEdits
         tx
           .select()
           .from(pairingInvites)
-          .where(
-            and(
-              eq(pairingInvites.organisationId, organisationId),
-              eq(pairingInvites.headscaleCoordinator, coordinator),
-              eq(pairingInvites.headscaleKeyId, keyId),
-            ),
-          ),
+          .where(query.network(organisationId, coordinator, keyId)),
         ([row]) => row,
       ),
   };
@@ -90,34 +70,12 @@ export function inviteRouteStorePostgres(db: EffectPgDatabase): InviteRouteStore
   return {
     pendingInvites: (organisationId) =>
       db
-        .select({
-          invite: pairingInvites,
-          device: { id: agentCredentials.id, revokedAt: agentCredentials.revokedAt },
-          issuer: {
-            id: users.id,
-            active: users.active,
-            agentRank: users.agentRank,
-            role: users.role,
-            tokenRole: users.tokenRole,
-          },
-        })
+        .select(query.fields)
         .from(pairingInvites)
-        .leftJoin(
-          agentCredentials,
-          and(
-            eq(agentCredentials.organisationId, pairingInvites.organisationId),
-            eq(agentCredentials.id, pairingInvites.createdByCredentialId),
-          ),
-        )
-        .leftJoin(
-          users,
-          and(
-            eq(users.organisationId, pairingInvites.organisationId),
-            eq(users.id, pairingInvites.createdById),
-          ),
-        )
-        .where(and(eq(pairingInvites.organisationId, organisationId), pending))
-        .orderBy(desc(pairingInvites.createdAt), desc(pairingInvites.id)),
+        .leftJoin(agentCredentials, query.deviceJoin)
+        .leftJoin(users, query.issuerJoin)
+        .where(query.list(organisationId))
+        .orderBy(...query.order),
     snapshot: (work) => db.transaction((tx) => work(inviteRouteEditsPostgres(tx))),
     transaction: (work, organisationId) =>
       db.transaction((tx) =>

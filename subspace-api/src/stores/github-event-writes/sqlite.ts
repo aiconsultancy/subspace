@@ -6,15 +6,14 @@ import { extractLinks, type recordDeployment } from "../../github";
 import type { GithubPullRecorder } from "../github-poll/contract";
 import { issueActivityInput } from "../issue-activity/activity";
 import {
-  type IssueActivityPublisher,
   type SqliteIssueTransaction,
-  withSqliteIssueActivity,
+  type AppendSqliteIssueActivity,
+  type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { sqliteTrackerRefreshStore } from "../tracker-refresh/sqlite";
 import type { GithubEventStore } from "./contract";
 import { observePullWith, recordDeploymentWith } from "./policy";
 
-type AppendActivity = Parameters<Parameters<typeof withSqliteIssueActivity>[2]>[1];
 type DeploymentEvent = Parameters<typeof recordDeployment>[1];
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
@@ -28,7 +27,7 @@ const canonical = (id: string) => id.toLowerCase();
 export function sqliteGithubEventStore(
   tx: SqliteIssueTransaction,
   organisationId: string,
-  append: AppendActivity,
+  append: AppendSqliteIssueActivity,
 ): GithubEventStore {
   const org = canonical(organisationId);
   const actor = { organisationId: org, id: null };
@@ -217,12 +216,11 @@ function sqliteDeploymentStore(db: SqliteDatabase, organisationId: string) {
  * a failure rolls all of them back and publishes nothing.
  */
 export function sqlitePullRecorder(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
 ): GithubPullRecorder<unknown, never> {
   return (organisationId, { repository, pull }) => {
     const org = canonical(organisationId);
-    return withSqliteIssueActivity(db, publish, (tx, append) =>
+    return activity.withIssueActivity((tx, append) =>
       observePullWith(sqliteGithubEventStore(tx, org, append), repository.toLowerCase(), pull, () =>
         extractLinks(pull),
       ),

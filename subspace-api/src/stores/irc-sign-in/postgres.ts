@@ -1,65 +1,34 @@
-import { and, eq, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
-import { agentCredentials, organisations, users } from "../../schema";
+import * as schema from "../../schema";
 import { keyTokenStorePostgres } from "../key-token/postgres";
 import type { IrcSignInStore } from "./contract";
+import { ircQueries } from "../sign-in-queries";
 
 export function ircSignInStorePostgres(db: (typeof Database)["Service"]): IrcSignInStore {
+  const { agentCredentials, organisations, users } = schema;
+  const query = ircQueries(schema);
   return {
     certificates: (org, fingerprint) =>
       db
-        .select({
-          credentialId: agentCredentials.id,
-          scopes: agentCredentials.scopes,
-          userId: users.id,
-          agentRank: users.agentRank,
-          active: users.active,
-          username: users.username,
-        })
+        .select(query.certificateFields)
         .from(agentCredentials)
-        .innerJoin(
-          users,
-          and(
-            eq(users.organisationId, agentCredentials.organisationId),
-            eq(users.id, agentCredentials.userId),
-          ),
-        )
-        .innerJoin(organisations, eq(organisations.id, agentCredentials.organisationId))
-        .where(
-          and(
-            eq(agentCredentials.fingerprint, fingerprint),
-            isNull(agentCredentials.revokedAt),
-            eq(organisations.provider, org.provider),
-            eq(organisations.externalId, org.externalOrganisation),
-          ),
-        )
+        .innerJoin(users, query.memberJoin)
+        .innerJoin(organisations, query.organisationJoin)
+        .where(query.certificates(org.provider, org.externalOrganisation, fingerprint))
         .limit(2),
     account: (userId) =>
       db
-        .select({
-          organisationId: users.organisationId,
-          active: users.active,
-          username: users.username,
-          provider: organisations.provider,
-          externalId: organisations.externalId,
-        })
+        .select(query.accountFields)
         .from(users)
-        .innerJoin(organisations, eq(organisations.id, users.organisationId))
-        .where(eq(users.id, userId))
+        .innerJoin(organisations, query.accountJoin)
+        .where(query.account(userId))
         .pipe(Effect.map(([row]) => row)),
     activeScopes: (organisationId, userId, credentialId) =>
       db
-        .select({ scopes: agentCredentials.scopes })
+        .select(query.scopeFields)
         .from(agentCredentials)
-        .where(
-          and(
-            eq(agentCredentials.organisationId, organisationId),
-            eq(agentCredentials.userId, userId),
-            eq(agentCredentials.id, credentialId),
-            isNull(agentCredentials.revokedAt),
-          ),
-        )
+        .where(query.activeScopes(organisationId, userId, credentialId))
         .pipe(Effect.map(([row]) => row?.scopes)),
     touch: keyTokenStorePostgres(db).touch,
   };

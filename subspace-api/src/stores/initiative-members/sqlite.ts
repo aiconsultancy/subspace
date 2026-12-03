@@ -10,7 +10,7 @@ import {
 } from "../../db/sqlite-schema";
 import { sqliteComparisonKey } from "../../db/sqlite-lowercase";
 import { recordAuditSqlite } from "../audit/sqlite";
-import { type IssueActivityPublisher, publishAccessChangedSqlite } from "../issue-activity/sqlite";
+import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import type { RosterEdits, RosterStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -226,16 +226,15 @@ export function rosterEditsSqlite(
  * transaction, which holds the write lock from its first read to commit, and it publishes the
  * access change only when that commit lands.
  */
-export function rosterStoreSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
-): RosterStore {
+export function rosterStoreSqlite(activity: SqliteIssueActivity): RosterStore {
   return {
     transaction: (work, organisationId, kind) => {
       if (kind === "read")
-        return sqliteReadSnapshot(db.transaction((tx) => work(rosterEditsSqlite(tx, Effect.void))));
-      return db.transaction((tx) =>
-        work(rosterEditsSqlite(tx, publishAccessChangedSqlite(db, publish, organisationId))),
+        return sqliteReadSnapshot(
+          activity.db.transaction((tx) => work(rosterEditsSqlite(tx, Effect.void))),
+        );
+      return activity.db.transaction((tx) =>
+        work(rosterEditsSqlite(tx, activity.publishAccessChanged(organisationId))),
       );
     },
   };

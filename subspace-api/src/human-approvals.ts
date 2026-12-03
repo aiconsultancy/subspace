@@ -85,7 +85,7 @@ export function humanApprovalStatus(member: Member, reference: string) {
           ),
         { isolationLevel: "repeatable read", accessMode: "read only" },
       ),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       sqliteReadSnapshot(
         db.transaction((tx) =>
           Effect.gen(function* () {

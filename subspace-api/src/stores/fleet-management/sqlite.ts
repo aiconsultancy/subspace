@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { agentCredentials, fleets, users } from "../../db/sqlite-schema";
 import type { ManagementReads } from "./reads";
+import { fleetIdScope } from "../fleet-lookup/query";
 
 export function managementReadsSqlite(db: Pick<SqliteDatabase, "select">): ManagementReads {
   return {
@@ -10,12 +11,7 @@ export function managementReadsSqlite(db: Pick<SqliteDatabase, "select">): Manag
       db
         .select({ id: fleets.id })
         .from(fleets)
-        .where(
-          and(
-            eq(fleets.id, fleetId.toLowerCase()),
-            eq(fleets.organisationId, organisationId.toLowerCase()),
-          ),
-        )
+        .where(fleetIdScope(fleets, organisationId.toLowerCase(), fleetId.toLowerCase()))
         .pipe(Effect.map(([row]) => row !== undefined)),
     pairedMember: (fleetId, deviceId) =>
       db

@@ -29,7 +29,7 @@ export type ReviewFilter = {
  */
 export type ReviewEvidence =
   | { readonly target: "document"; readonly documentId: string; readonly documentRevision: number }
-  | { readonly target: "external"; readonly subject: string | null; readonly revision: string };
+  | { readonly target: "external"; readonly subject: string; readonly revision: string };
 
 /** The reads a review operation makes, in the caller's transaction or read snapshot. */
 export type ModelReviewReads = ProjectReads & {

@@ -1,4 +1,3 @@
-import { and, eq } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { requireProjectWrite } from "../../initiative-policy";
@@ -8,21 +7,14 @@ import { uploads } from "../../schema";
 import { markUploadReadyPostgres, uploadStatePostgres } from "../chat-uploads/postgres";
 import { readableIssuePostgres } from "../media-reads/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
-import type { MediaWriteOps, MediaWriteStore, UploadScope } from "./contract";
+import { uploadRowFilter } from "../uploads/query";
+import type { MediaWriteOps, MediaWriteStore } from "./contract";
 import {
   publishIssueMedia,
   removeIssueMedia,
   reserveIssueMedia,
   restoreIssueMedia,
 } from "./policy";
-
-const uploadFilter = ({ organisationId, id, kind, issueId }: UploadScope) =>
-  and(
-    eq(uploads.organisationId, organisationId),
-    issueId ? eq(uploads.issueId, issueId) : undefined,
-    eq(uploads.id, id),
-    eq(uploads.kind, kind),
-  );
 
 function mediaWriteOpsPostgres(db: EffectPgDatabase): MediaWriteOps {
   return {
@@ -36,7 +28,7 @@ function mediaWriteOpsPostgres(db: EffectPgDatabase): MediaWriteOps {
       db
         .select()
         .from(uploads)
-        .where(uploadFilter(scope))
+        .where(uploadRowFilter(uploads, scope))
         .for("update")
         .pipe(Effect.map(([row]) => row)),
     insertPending: (upload) =>
@@ -47,7 +39,7 @@ function mediaWriteOpsPostgres(db: EffectPgDatabase): MediaWriteOps {
         .pipe(Effect.map(([row]) => row)),
     markReady: (row) => markUploadReadyPostgres(db, row),
     setState: (scope, state) =>
-      db.update(uploads).set({ state }).where(uploadFilter(scope)).pipe(Effect.asVoid),
+      db.update(uploads).set({ state }).where(uploadRowFilter(uploads, scope)).pipe(Effect.asVoid),
     removal: (issue, ids) => mediaRemoval(db, issue, ids),
   };
 }

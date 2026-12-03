@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, gt, inArray, isNull, notExists, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
@@ -23,6 +23,7 @@ import {
 } from "./contract";
 import { scopeWorkReferencesWith } from "../../work-references";
 import { sqliteWorkReferenceStore } from "../work-references/sqlite";
+import { snapshotQueries, type SnapshotQueries } from "./query";
 
 type SqliteReader = Pick<SqliteDatabase, "select" | "selectDistinct" | "all">;
 type ReadableProjects = ReturnType<typeof readableProjectIdsSqlite>;
@@ -44,41 +45,24 @@ function forBatches<T, E, R>(
   return Effect.map(Effect.forEach(batchesOf(ids), read), (parts) => parts.flat());
 }
 
-function labelRows(db: SqliteReader, organisationId: string, batch: readonly string[]) {
+function labelRows(db: SqliteReader, facts: SnapshotQueries, batch: readonly string[]) {
   return db
     .select({ issueId: sqlite.issueLabels.issueId, label: sqlite.labels })
     .from(sqlite.issueLabels)
-    .innerJoin(
-      sqlite.labels,
-      and(
-        eq(sqlite.labels.organisationId, organisationId),
-        eq(sqlite.labels.id, sqlite.issueLabels.labelId),
-      ),
-    )
-    .where(
-      and(
-        eq(sqlite.issueLabels.organisationId, organisationId),
-        inArray(sqlite.issueLabels.issueId, batch),
-      ),
-    )
+    .innerJoin(sqlite.labels, facts.labels.join)
+    .where(facts.labels.filter(batch))
     .orderBy(sql`${sqlite.labels.name} collate binary`, asc(sqlite.labels.id));
 }
 
-function commentRows(db: SqliteReader, organisationId: string, batch: readonly string[]) {
+function commentRows(db: SqliteReader, facts: SnapshotQueries, batch: readonly string[]) {
   return db
     .select({ issueId: sqlite.comments.issueId, count: sql<number>`count(*)` })
     .from(sqlite.comments)
-    .where(
-      and(
-        eq(sqlite.comments.organisationId, organisationId),
-        inArray(sqlite.comments.issueId, batch),
-        isNull(sqlite.comments.deletedAt),
-      ),
-    )
+    .where(facts.commentFilter(batch))
     .groupBy(sqlite.comments.issueId);
 }
 
-function todoRows(db: SqliteReader, organisationId: string, batch: readonly string[]) {
+function todoRows(db: SqliteReader, facts: SnapshotQueries, batch: readonly string[]) {
   return db
     .select({
       issueId: sqlite.todos.issueId,
@@ -86,22 +70,24 @@ function todoRows(db: SqliteReader, organisationId: string, batch: readonly stri
       done: sql<number>`count(${sqlite.todos.doneAt})`,
     })
     .from(sqlite.todos)
-    .where(
-      and(eq(sqlite.todos.organisationId, organisationId), inArray(sqlite.todos.issueId, batch)),
-    )
+    .where(facts.todoFilter(batch))
     .groupBy(sqlite.todos.issueId);
 }
 
 /** The newest activity per issue, by creation time and then ID, as PostgreSQL's DISTINCT ON picks it. */
-function headRows(db: SqliteReader, organisationId: string, batch: readonly string[]) {
+function headRows(
+  db: SqliteReader,
+  facts: SnapshotQueries,
+  organisationId: string,
+  batch: readonly string[],
+) {
   const later = alias(sqlite.issueActivity, "later");
   return db
     .select()
     .from(sqlite.issueActivity)
     .where(
       and(
-        eq(sqlite.issueActivity.organisationId, organisationId),
-        inArray(sqlite.issueActivity.issueId, batch),
+        facts.headFilter(batch),
         notExists(
           db
             .select({ id: later.id })
@@ -126,44 +112,21 @@ function headRows(db: SqliteReader, organisationId: string, batch: readonly stri
 
 function blockedRows(
   db: SqliteReader,
-  organisationId: string,
+  facts: SnapshotQueries,
   batch: readonly string[],
   visible: ReadableProjects | undefined,
 ) {
   return db
     .selectDistinct({ id: sqlite.issueRelations.targetId })
     .from(sqlite.issueRelations)
-    .innerJoin(
-      sqlite.issues,
-      and(
-        eq(sqlite.issues.organisationId, organisationId),
-        eq(sqlite.issues.id, sqlite.issueRelations.sourceId),
-      ),
-    )
-    .innerJoin(
-      sqlite.states,
-      and(
-        eq(sqlite.states.organisationId, organisationId),
-        eq(sqlite.states.id, sqlite.issues.stateId),
-        eq(sqlite.states.projectId, sqlite.issues.projectId),
-      ),
-    )
-    .where(
-      and(
-        eq(sqlite.issueRelations.organisationId, organisationId),
-        inArray(sqlite.issueRelations.targetId, batch),
-        eq(sqlite.issueRelations.kind, "blocks"),
-        visible ? inArray(sqlite.issues.projectId, visible) : undefined,
-        isNull(sqlite.issues.archivedAt),
-        sql`${sqlite.states.type} not in ('completed', 'canceled', 'duplicate')`,
-      ),
-    );
+    .innerJoin(sqlite.issues, facts.blocked.issueJoin)
+    .innerJoin(sqlite.states, facts.blocked.stateJoin)
+    .where(facts.blocked.filter(batch, visible));
 }
 
-/** A scoped reader sees a pull request only through a repository of a project that holds the issue. */
 function pullRows(
   db: SqliteReader,
-  organisationId: string,
+  facts: SnapshotQueries,
   batch: readonly string[],
   scoped: boolean,
 ) {
@@ -175,41 +138,8 @@ function pullRows(
       seen: sqlite.pullRequests.lastObservedAt,
     })
     .from(sqlite.pullRequestLinks)
-    .innerJoin(
-      sqlite.pullRequests,
-      and(
-        eq(sqlite.pullRequests.organisationId, organisationId),
-        eq(sqlite.pullRequests.id, sqlite.pullRequestLinks.pullRequestId),
-      ),
-    )
-    .where(
-      and(
-        eq(sqlite.pullRequestLinks.organisationId, organisationId),
-        inArray(sqlite.pullRequestLinks.issueId, batch),
-        eq(sqlite.pullRequestLinks.active, true),
-        scoped
-          ? exists(
-              db
-                .select({ id: sqlite.projectRepositories.projectId })
-                .from(sqlite.projectRepositories)
-                .innerJoin(
-                  sqlite.issues,
-                  and(
-                    eq(sqlite.issues.organisationId, organisationId),
-                    eq(sqlite.issues.id, sqlite.pullRequestLinks.issueId),
-                    eq(sqlite.issues.projectId, sqlite.projectRepositories.projectId),
-                  ),
-                )
-                .where(
-                  and(
-                    eq(sqlite.projectRepositories.organisationId, organisationId),
-                    eq(sqlite.projectRepositories.repository, sqlite.pullRequests.repository),
-                  ),
-                ),
-            )
-          : undefined,
-      ),
-    );
+    .innerJoin(sqlite.pullRequests, facts.pulls.join)
+    .where(facts.pulls.filter(batch, scoped));
 }
 
 function readSqliteIssueFacts(
@@ -222,22 +152,17 @@ function readSqliteIssueFacts(
   return Effect.gen(function* () {
     if (!ids.length) return emptySnapshotFacts;
     const organisationId = member.organisationId;
-    const visible = policy ? readableProjectIdsSqlite(db, member, policy) : undefined;
+    const visible = policy ? readableProjectIdsSqlite(member, policy) : undefined;
+    const facts = snapshotQueries(sqlite, organisationId);
     const parents = snapshotParentIds(rows);
     const visibleParents =
       visible && parents.length
         ? (yield* db
             .select({ id: sqlite.issues.id })
             .from(sqlite.issues)
-            .where(
-              and(
-                eq(sqlite.issues.organisationId, organisationId),
-                inArray(sqlite.issues.id, parents),
-                inArray(sqlite.issues.projectId, visible),
-              ),
-            )).map(({ id }) => id)
+            .where(facts.parents(parents, visible))).map(({ id }) => id)
         : parents;
-    const heads = yield* forBatches(ids, (batch) => headRows(db, organisationId, batch));
+    const heads = yield* forBatches(ids, (batch) => headRows(db, facts, organisationId, batch));
     const projectByIssue = new Map(rows.map(({ issue }) => [issue.id, issue.projectId]));
     const safeActivity = yield* scopeWorkReferencesWith(
       sqliteWorkReferenceStore(db),
@@ -246,16 +171,14 @@ function readSqliteIssueFacts(
       heads.map(({ data, issueId }) => ({ data, projectId: projectByIssue.get(issueId) ?? null })),
     );
     return {
-      labels: yield* forBatches(ids, (batch) => labelRows(db, organisationId, batch)),
-      comments: yield* forBatches(ids, (batch) => commentRows(db, organisationId, batch)),
-      todos: yield* forBatches(ids, (batch) => todoRows(db, organisationId, batch)),
+      labels: yield* forBatches(ids, (batch) => labelRows(db, facts, batch)),
+      comments: yield* forBatches(ids, (batch) => commentRows(db, facts, batch)),
+      todos: yield* forBatches(ids, (batch) => todoRows(db, facts, batch)),
       heads: heads.map((event, index) => ({ ...event, data: safeActivity[index]! })),
-      blocked: (yield* forBatches(ids, (batch) =>
-        blockedRows(db, organisationId, batch, visible),
-      )).map(({ id }) => id),
-      pulls: yield* forBatches(ids, (batch) =>
-        pullRows(db, organisationId, batch, policy !== null),
+      blocked: (yield* forBatches(ids, (batch) => blockedRows(db, facts, batch, visible))).map(
+        ({ id }) => id,
       ),
+      pulls: yield* forBatches(ids, (batch) => pullRows(db, facts, batch, policy !== null)),
       visibleParents,
     } satisfies IssueSnapshotFacts;
   });
@@ -359,7 +282,7 @@ export function issueSnapshotSqlite(
       organisationId,
       snapshotPeopleIds(rows, facts.heads, detail),
     );
-    const visible = policy ? readableProjectIdsSqlite(db, member, policy) : undefined;
+    const visible = policy ? readableProjectIdsSqlite(member, policy) : undefined;
     const progress = yield* readSqliteIssueProgress(db, organisationId, ids, visible);
     return assembleIssueSnapshot(facts, members, progress);
   });

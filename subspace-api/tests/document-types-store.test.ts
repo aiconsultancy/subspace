@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { eq } from "drizzle-orm";
 import { Effect, Result } from "effect";
 import { Database, databaseLayer } from "../src/db";
@@ -71,7 +72,10 @@ function sqliteBackend(db: SqliteDatabase) {
       .insert(sqlite.users)
       .values(rows.members)
       .returning();
-    const selected = { backend: "sqlite" as const, db, publish: () => Effect.void };
+    const selected = {
+      backend: "sqlite" as const,
+      ...sqliteIssueActivity(db, () => Effect.void),
+    };
     const selectedOn = <A, E>(effect: Effect.Effect<A, E, SelectedDatabase>) =>
       effect.pipe(Effect.provideService(SelectedDatabase, selected));
     return {

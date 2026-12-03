@@ -42,7 +42,6 @@ import {
   queueDocumentApprovalSqlite,
   supersedePendingApprovalsSqlite,
 } from "./stores/decision-writes/sqlite";
-import { withSqliteIssueActivity } from "./stores/issue-activity/sqlite";
 import {
   DateOnly,
   Line,
@@ -244,7 +243,7 @@ export function getDecision(member: Member, reference: string) {
   return onBackend({
     postgres: (db) =>
       db.transaction((tx) => getDecisionPostgres(tx, member, reference), postgresReadSnapshot),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       sqliteReadSnapshot(db.transaction((tx) => getDecisionSqlite(tx, member, reference))),
   });
 }
@@ -252,20 +251,20 @@ export function getDecision(member: Member, reference: string) {
 export const listDecisions = (member: Member, query: typeof Query.Type) =>
   onBackend({
     postgres: (db) => listDecisionsPostgres(db, member, query),
-    sqlite: (db) => listDecisionsSqlite(db, member, query),
+    sqlite: ({ db }) => listDecisionsSqlite(db, member, query),
   });
 
 export const countDecisions = (member: Member, query: typeof CountQuery.Type) =>
   onBackend({
     postgres: (db) => countDecisionsPostgres(db, member, query),
-    sqlite: (db) => countDecisionsSqlite(db, member, query),
+    sqlite: ({ db }) => countDecisionsSqlite(db, member, query),
   });
 
 export const createDecision = (member: Member, input: typeof NewDecision.Type) =>
   onBackend({
     postgres: (db) =>
       db.transaction((tx) => createDecisionWith(decisionWritesPostgres(tx, member), member, input)),
-    sqlite: (db, publish) => createDecisionSqlite(db, publish, member, input),
+    sqlite: (activity) => createDecisionSqlite(activity, member, input),
   });
 
 export function queueDocumentApproval(
@@ -284,8 +283,8 @@ export function queueDocumentApproval(
       db.transaction((tx) =>
         queueDocumentApprovalWith(decisionWritesPostgres(tx, member), member, projectId, document),
       ),
-    sqlite: (db, publish) =>
-      withSqliteIssueActivity(db, publish, (tx, append) =>
+    sqlite: (activity) =>
+      activity.withIssueActivity((tx, append) =>
         queueDocumentApprovalSqlite(tx, member, append, projectId, document),
       ),
   });
@@ -314,8 +313,8 @@ export function supersedePendingApprovals(
           );
         }),
       ),
-    sqlite: (db, publish) =>
-      withSqliteIssueActivity(db, publish, (tx, append) =>
+    sqlite: (activity) =>
+      activity.withIssueActivity((tx, append) =>
         supersedePendingApprovalsSqlite(
           tx,
           member,
@@ -346,8 +345,7 @@ export function changeDecision(
           trustedChat,
         ),
       ),
-    sqlite: (db, publish) =>
-      changeDecisionSqlite(db, publish, member, reference, input, trustedChat),
+    sqlite: (activity) => changeDecisionSqlite(activity, member, reference, input, trustedChat),
   });
 }
 
@@ -366,7 +364,7 @@ export function listRevisions(
     const result = yield* onBackend({
       postgres: (db) =>
         db.transaction((tx) => listRevisionsPostgres(tx, member, id, query), postgresReadSnapshot),
-      sqlite: (db) => listRevisionsSqlite(db, member, id, query),
+      sqlite: ({ db }) => listRevisionsSqlite(db, member, id, query),
     });
     return { ...result, items: yield* Effect.forEach(result.items, decodeRevision) };
   });
@@ -380,7 +378,7 @@ function getRevision(member: Member, id: string, revisionId: string) {
           (tx) => getRevisionPostgres(tx, member, id, revisionId),
           postgresReadSnapshot,
         ),
-      sqlite: (db) => getRevisionSqlite(db, member, id, revisionId),
+      sqlite: ({ db }) => getRevisionSqlite(db, member, id, revisionId),
     });
     return {
       ...result,

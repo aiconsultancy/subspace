@@ -1,10 +1,11 @@
-import { and, desc, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { enrolmentTokens } from "../../db/sqlite-schema";
 import { type EnrolmentGrantInput, issuedEnrolmentGrant, newEnrolmentGrant } from "../../enrolment";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { findFleetSqlite } from "../fleet-lookup/sqlite";
+import { tokenQueries } from "./queries";
 import type {
   EnrolmentTokenEdits,
   EnrolmentTokenReads,
@@ -14,6 +15,7 @@ import type {
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 type Reader = Pick<SqliteDatabase, "select">;
+const query = tokenQueries(enrolmentTokens);
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
@@ -53,13 +55,8 @@ export function enrolmentTokenReadsSqlite(db: Reader): EnrolmentTokenReads {
       db
         .select()
         .from(enrolmentTokens)
-        .where(
-          and(
-            eq(enrolmentTokens.organisationId, canonical(organisationId)),
-            eq(enrolmentTokens.fleetId, canonical(fleetId)),
-          ),
-        )
-        .orderBy(desc(enrolmentTokens.createdAt), desc(enrolmentTokens.id)),
+        .where(query.scope(canonical(organisationId), canonical(fleetId)))
+        .orderBy(...query.order),
   };
 }
 
@@ -77,13 +74,7 @@ export function enrolmentTokenEditsSqlite(tx: SqliteTransaction): EnrolmentToken
         tx
           .select()
           .from(enrolmentTokens)
-          .where(
-            and(
-              eq(enrolmentTokens.organisationId, canonical(organisationId)),
-              eq(enrolmentTokens.fleetId, canonical(fleetId)),
-              eq(enrolmentTokens.id, canonical(tokenId)),
-            ),
-          ),
+          .where(query.token(canonical(organisationId), canonical(fleetId), canonical(tokenId))),
         ([row]) => row,
       ),
     insert: (row) => insertTokenSqlite(tx, row),

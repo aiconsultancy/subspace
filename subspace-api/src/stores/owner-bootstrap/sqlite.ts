@@ -4,7 +4,7 @@ import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { pairedSubjectPrefix } from "../../identity";
 import { deviceCascadeSqlite } from "../devices/sqlite";
-import { type IssueActivityPublisher, publishAccessChangedSqlite } from "../issue-activity/sqlite";
+import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import { pairingInviteEditsSqlite } from "../pairing-invite-ops/sqlite";
 import type { OwnerBootstrap, OwnerBootstrapEdits, OwnerRequest } from "./contract";
 import { bootstrapOwnerWith, ensureOrganisationWith, ensureOwnerWith } from "./policy";
@@ -102,16 +102,11 @@ export const ensureOwnerSqlite = (
  * The owner bootstrap in its own SQLite write transaction, which commits or rolls back whole. Only
  * reactivating a deactivated owner changes an access column, so only that publishes, after commit.
  */
-export const bootstrapOwnerSqlite = (
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
-  request: OwnerBootstrap,
-) =>
-  db.transaction((tx) =>
+export const bootstrapOwnerSqlite = (activity: SqliteIssueActivity, request: OwnerBootstrap) =>
+  activity.db.transaction((tx) =>
     Effect.gen(function* () {
       const result = yield* bootstrapOwnerWith(ownerEditsSqlite(tx), request);
-      if (result.ownerReactivated)
-        yield* publishAccessChangedSqlite(db, publish, result.organisationId);
+      if (result.ownerReactivated) yield* activity.publishAccessChanged(result.organisationId);
       return result;
     }),
   );

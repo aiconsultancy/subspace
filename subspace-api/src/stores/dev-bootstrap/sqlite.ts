@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
-import { type IssueActivityPublisher, publishAccessChangedSqlite } from "../issue-activity/sqlite";
+import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import { usernameEditsSqlite } from "../usernames/sqlite";
 import type { DevBootstrapEdits, DevSignIn } from "./contract";
 import { existingDevTokenAllowedWith, localMemberWith } from "./policy";
@@ -81,18 +81,9 @@ export function devBootstrapEditsSqlite(
 }
 
 /** A development sign-in on SQLite, in its own write transaction. */
-export const localMemberSqlite = (
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
-  sign: DevSignIn,
-) =>
-  db.transaction((tx) =>
-    localMemberWith(
-      devBootstrapEditsSqlite(tx, (organisationId) =>
-        publishAccessChangedSqlite(db, publish, organisationId),
-      ),
-      sign,
-    ),
+export const localMemberSqlite = (activity: SqliteIssueActivity, sign: DevSignIn) =>
+  activity.db.transaction((tx) =>
+    localMemberWith(devBootstrapEditsSqlite(tx, activity.publishAccessChanged), sign),
   );
 
 export function existingDevTokenAllowedSqlite(db: SqliteDatabase, org: string, email: string) {

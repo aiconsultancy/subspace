@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { type Database } from "../../db";
 import { issues, todos, users } from "../../schema";
 import { lockOrganisation } from "../../organisation-lock";
-import { appendPostgresIssueActivity } from "../issue-activity/postgres";
+import { appendPostgresIssueActivity, touchIssuePostgres } from "../issue-activity/postgres";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
@@ -98,12 +98,7 @@ export function postgresTodoStore(db: Db): TodoStore {
         })
         .where(and(scope(organisationId, issueId), eq(todos.id, placement.todoId)))
         .pipe(Effect.asVoid),
-    touchIssue: (organisationId, issueId) =>
-      db
-        .update(issues)
-        .set({ lastActivityAt: sql`greatest(${issues.lastActivityAt}, now())` })
-        .where(and(eq(issues.organisationId, organisationId), eq(issues.id, issueId)))
-        .pipe(Effect.asVoid),
+    touchIssue: (organisationId, issueId) => touchIssuePostgres(db, organisationId, issueId),
     recordActivity: (activity) => appendPostgresIssueActivity(db, activity).pipe(Effect.asVoid),
   };
 }

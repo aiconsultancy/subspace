@@ -149,7 +149,7 @@ export const inviteGroup = HttpApiGroup.make("invites")
 const withStore = <A, E, R>(run: (store: InviteRouteStore) => Effect.Effect<A, E, R>) =>
   onBackend({
     postgres: (db) => run(inviteRouteStorePostgres(db)),
-    sqlite: (db) => run(inviteRouteStoreSqlite(db)),
+    sqlite: ({ db }) => run(inviteRouteStoreSqlite(db)),
   });
 
 const issuePairingInvite = (caller: Caller, payload: PairingInviteRequest, policy: InvitePolicy) =>

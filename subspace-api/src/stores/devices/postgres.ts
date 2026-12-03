@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, type SQL } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { lockOrganisation } from "../../organisation-lock";
@@ -6,6 +6,7 @@ import { databaseNow } from "../../pairing-invites";
 import { agentCredentials, pairingInvites } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { callerRecheckPostgres, peopleLookupPostgres } from "../people/postgres";
+import { deviceRecordQuery } from "./queries";
 import type {
   DeviceCascade,
   DeviceEdits,
@@ -15,34 +16,23 @@ import type {
 } from "./contract";
 
 type Reader = Pick<EffectPgDatabase, "select">;
+const recordQuery = deviceRecordQuery(agentCredentials, pairingInvites);
 
 /** Devices with who issued the invite that paired each one. */
 const deviceRecords = (db: Reader, where: SQL | undefined) =>
   db
-    .select({
-      device: agentCredentials,
-      invitedByUserId: pairingInvites.createdById,
-      invitedByDeviceId: pairingInvites.createdByCredentialId,
-      headscaleKeyId: pairingInvites.headscaleKeyId,
-      headscaleRemovedAt: pairingInvites.headscaleRemovedAt,
-    })
+    .select(recordQuery.fields)
     .from(agentCredentials)
-    .leftJoin(pairingInvites, eq(agentCredentials.pairingInviteId, pairingInvites.id))
+    .leftJoin(pairingInvites, recordQuery.inviteJoin)
     .where(where);
 
 export function devicesReadsPostgres(db: Reader): DeviceReads {
   return {
     devices: (organisationId, userId) =>
-      deviceRecords(
-        db,
-        and(
-          eq(agentCredentials.organisationId, organisationId),
-          eq(agentCredentials.userId, userId),
-        ),
-      ).orderBy(desc(agentCredentials.createdAt), asc(agentCredentials.id)),
+      deviceRecords(db, recordQuery.owner(organisationId, userId)).orderBy(...recordQuery.order),
     device: (credentialId) =>
       Effect.map(
-        deviceRecords(db, eq(agentCredentials.id, credentialId)),
+        deviceRecords(db, recordQuery.id(credentialId)),
         ([row]): DeviceRecord | undefined => row,
       ),
   };
@@ -123,13 +113,7 @@ export function deviceEditsPostgres(tx: EffectPgDatabase): DeviceEdits {
         tx
           .select()
           .from(agentCredentials)
-          .where(
-            and(
-              eq(agentCredentials.organisationId, organisationId),
-              eq(agentCredentials.userId, userId),
-              eq(agentCredentials.id, credentialId),
-            ),
-          )
+          .where(and(recordQuery.owner(organisationId, userId), recordQuery.id(credentialId)))
           .for("update"),
         ([row]) => row,
       ),

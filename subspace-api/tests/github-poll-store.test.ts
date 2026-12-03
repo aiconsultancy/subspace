@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { generateKeyPairSync } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { Deferred, Effect, Layer, Redacted } from "effect";
@@ -287,8 +288,7 @@ test("closing the poller's scope interrupts its in-flight GitHub request", () =>
         Effect.provideService(GithubPollState, githubPollState(settings)),
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
-          db,
-          publish: () => Effect.void,
+          ...sqliteIssueActivity(db, () => Effect.void),
         }),
       );
       expect(aborted).toBe(true);
@@ -344,7 +344,10 @@ function postgresHarness(database: PostgresDatabase): Harness {
 }
 
 function selectedSqlite(db: SqliteDatabase) {
-  return SelectedDatabase.of({ backend: "sqlite", db, publish: () => Effect.void });
+  return SelectedDatabase.of({
+    backend: "sqlite",
+    ...sqliteIssueActivity(db, () => Effect.void),
+  });
 }
 
 function sqliteHarness(path: string): Harness {

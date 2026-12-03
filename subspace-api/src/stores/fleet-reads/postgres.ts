@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { type Database } from "../../db";
@@ -6,6 +6,8 @@ import { cursorTime, encodeCursor, readCursor } from "../../paging";
 import { fleets, ships, users } from "../../schema";
 import { findFleetPostgres } from "../fleet-lookup/postgres";
 import type { FleetReadPage, FleetRow } from "./reads";
+import { fleetIdScope } from "../fleet-lookup/query";
+import { fleetRosterQuery, fleetRosters } from "./queries";
 
 type PgReader = Pick<(typeof Database)["Service"], "select">;
 
@@ -18,21 +20,10 @@ export function loadFleetReadsPostgres(
   return Effect.gen(function* () {
     const ids = rows.map(({ id }) => id);
     if (!ids.length) return [];
-    const shipRows = yield* db
-      .select()
-      .from(ships)
-      .where(and(eq(ships.organisationId, organisationId), inArray(ships.fleetId, ids)));
-    const agents = yield* db
-      .select()
-      .from(users)
-      .where(and(eq(users.organisationId, organisationId), inArray(users.agentFleetId, ids)));
-    const shipsByFleet = Map.groupBy(shipRows, ({ fleetId }) => fleetId);
-    const agentsByFleet = Map.groupBy(agents, ({ agentFleetId }) => agentFleetId);
-    return rows.map((fleet) => ({
-      fleet,
-      ships: shipsByFleet.get(fleet.id) ?? [],
-      agents: agentsByFleet.get(fleet.id) ?? [],
-    }));
+    const query = fleetRosterQuery({ ships, users }, organisationId, ids);
+    const shipRows = yield* db.select().from(ships).where(query.ships);
+    const agents = yield* db.select().from(users).where(query.agents);
+    return fleetRosters(rows, shipRows, agents);
   });
 }
 
@@ -104,7 +95,7 @@ export function listFleetShipsPostgres(db: PgReader, organisationId: string, fle
     const [fleet] = yield* db
       .select({ id: fleets.id })
       .from(fleets)
-      .where(and(eq(fleets.organisationId, organisationId), eq(fleets.id, fleetId)));
+      .where(fleetIdScope(fleets, organisationId, fleetId));
     if (!fleet) return null;
     return yield* db.select().from(ships).where(eq(ships.fleetId, fleetId));
   });

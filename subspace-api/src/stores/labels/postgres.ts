@@ -1,28 +1,19 @@
-import { and, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { requireScopedAdmin } from "../../initiative-policy";
 import { labels, projects } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import type { LabelChanges, LabelInventory } from "./policy";
+import { labelQueries } from "./query";
 
-const scope = (organisationId: string, id: string) =>
-  and(eq(labels.organisationId, organisationId), eq(labels.id, id));
+const queries = labelQueries({ labels, projects });
 
 export function labelInventoryPostgres(
   db: Pick<EffectPgDatabase, "select" | "insert">,
 ): LabelInventory {
   return {
     list: (organisationId, includeArchived) =>
-      db
-        .select()
-        .from(labels)
-        .where(
-          and(
-            eq(labels.organisationId, organisationId),
-            includeArchived ? undefined : eq(labels.state, "active"),
-          ),
-        ),
+      db.select().from(labels).where(queries.list(organisationId, includeArchived)),
     create: (organisationId, fields) =>
       db
         .insert(labels)
@@ -40,37 +31,26 @@ export function labelChangesPostgres(tx: EffectPgDatabase): LabelChanges {
       tx
         .select()
         .from(labels)
-        .where(scope(organisationId, id))
+        .where(queries.scope(organisationId, id))
         .pipe(Effect.map(([row]) => row)),
     hasFrontendPolicy: (organisationId) =>
       tx
         .select({ id: projects.id })
         .from(projects)
-        .where(
-          and(
-            eq(projects.organisationId, organisationId),
-            eq(projects.requireFrontendDesignApproval, true),
-          ),
-        )
+        .where(queries.requiresFrontendApproval(organisationId))
         .limit(1)
         .pipe(Effect.map((rows) => rows.length > 0)),
     nameTaken: (organisationId, id, name) =>
       tx
         .select({ id: labels.id })
         .from(labels)
-        .where(
-          and(
-            eq(labels.organisationId, organisationId),
-            eq(labels.name, name),
-            sql`${labels.id} <> ${id}`,
-          ),
-        )
+        .where(queries.nameTaken(organisationId, id, name))
         .pipe(Effect.map((rows) => rows.length > 0)),
     save: (organisationId, id, input) =>
       tx
         .update(labels)
         .set(input)
-        .where(scope(organisationId, id))
+        .where(queries.scope(organisationId, id))
         .returning()
         .pipe(Effect.map(([row]) => row)),
     audit: (member, fields) => recordAuditPostgres(tx, member, fields),

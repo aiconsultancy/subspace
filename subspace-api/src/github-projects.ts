@@ -16,7 +16,7 @@ export function repositoryProjects(
 ) {
   return onBackend({
     postgres: (db) => repositoryProjectsWith(githubReadSettingsPostgres(db), member, input),
-    sqlite: (db) => repositoryProjectsWith(githubReadSettingsSqlite(db), member, input),
+    sqlite: ({ db }) => repositoryProjectsWith(githubReadSettingsSqlite(db), member, input),
   });
 }
 

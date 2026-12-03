@@ -1,5 +1,6 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
+import type { SchemaError } from "effect/Schema";
 import type { Member } from "../../identity";
 import type { problem } from "../../problems";
 import type { cycles, issues, stateTypes } from "../../schema";
@@ -10,7 +11,7 @@ import type { ProjectReads } from "../project-access/contract";
 import type { IssueNumberRow } from "../project-operations/counter";
 import type { TrackerRefreshStore } from "../tracker-refresh/contract";
 
-type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
+type Query<A, E = never> = Effect.Effect<A, EffectDrizzleQueryError | E>;
 
 /** The columns a creation inserts. Each backend adds its own canonical IDs and comparison keys. */
 export type IssueInsert = typeof issues.$inferInsert;
@@ -60,7 +61,7 @@ export type IssueCreateStore = ProjectReads & {
   readonly activeLabels: (ids: readonly string[]) => Query<readonly string[]>;
   /** Replaces the labels an issue carries with `ids`, which the caller has validated. */
   readonly replaceLabels: (issueId: string, ids: readonly string[]) => Query<void>;
-  readonly takeIssueNumber: (projectId: string) => Query<readonly IssueNumberRow[]>;
+  readonly takeIssueNumber: (projectId: string) => Query<readonly IssueNumberRow[], SchemaError>;
   readonly insert: (values: IssueInsert) => Query<CreatedIssue | undefined>;
   /** Checks the managed files a new body references, as this issue's own ready uploads. */
   readonly media: (

@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import { Context, type Effect } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 import type { issueNotifications, issues, users } from "../../schema";
 import type { AuditActor, AuditFields } from "../audit/contract";
@@ -65,3 +65,7 @@ export type NotificationStore = NotificationReads & {
     work: (writes: NotificationWrites) => Effect.Effect<A, E>,
   ) => Effect.Effect<A, E | NotificationStoreError | SqlError>;
 };
+
+export class Notifications extends Context.Service<Notifications, NotificationStore>()(
+  "subspace/Notifications",
+) {}

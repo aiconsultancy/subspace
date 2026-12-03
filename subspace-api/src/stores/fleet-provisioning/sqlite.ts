@@ -5,7 +5,7 @@ import { agentEditsSqlite } from "../agent-catalogue/sqlite";
 import { insertEnrolmentTokenSqlite } from "../enrolment-tokens/sqlite";
 import { readFleetShipsSqlite } from "../fleet-reads/sqlite";
 import { fleetWritesSqlite } from "../fleet-writes/sqlite";
-import { publishAccessChangedSqlite, type IssueActivityPublisher } from "../issue-activity/sqlite";
+import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import { ensureOrganisationSqlite, ensureOwnerSqlite } from "../owner-bootstrap/sqlite";
 import { checkProjectsWith, reconcileInitiativeWith } from "../provisioning-placement/policy";
 import { provisioningPlacementSqlite } from "../provisioning-placement/sqlite";
@@ -57,16 +57,15 @@ export function fleetProvisioningEditsSqlite(
 
 /** Provisions a fleet on a migrated SQLite database, in one BEGIN IMMEDIATE transaction. */
 export function provisionFleetSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   spec: FleetProvisionInput,
   reserved: ReadonlySet<string>,
 ) {
   return Effect.gen(function* () {
     yield* validateRoster(spec);
-    return yield* db.transaction((tx) =>
+    return yield* activity.db.transaction((tx) =>
       provisionFleetWith(
-        fleetProvisioningEditsSqlite(tx, (org) => publishAccessChangedSqlite(db, publish, org)),
+        fleetProvisioningEditsSqlite(tx, (org) => activity.publishAccessChanged(org)),
         spec,
         reserved,
       ),

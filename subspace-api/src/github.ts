@@ -125,7 +125,7 @@ export type RepositoryChange =
 const readSettings = <A, E, R>(use: (store: GithubReadStore) => Effect.Effect<A, E, R>) =>
   onBackend({
     postgres: (db) => use(githubReadSettingsPostgres(db)),
-    sqlite: (db) => use(githubReadSettingsSqlite(db)),
+    sqlite: ({ db }) => use(githubReadSettingsSqlite(db)),
   });
 
 export const repoList = (member: Member, ref: string) =>
@@ -260,8 +260,8 @@ export function recordDeployment(
 export function recordPullRequestEvent(event: typeof Webhook.Type, organisationId: string) {
   return onBackend({
     postgres: (db) => recordPullRequest(db, event, organisationId),
-    sqlite: (db, publish) =>
-      sqlitePullRecorder(db, publish)(organisationId, {
+    sqlite: (activity) =>
+      sqlitePullRecorder(activity)(organisationId, {
         repository: event.repository.full_name,
         pull: event.pull_request,
       }),
@@ -274,7 +274,7 @@ export function recordDeploymentEvent(
 ) {
   return onBackend({
     postgres: (db) => recordDeployment(db, event, organisationId),
-    sqlite: (db) => recordDeploymentSqlite(db, event, organisationId),
+    sqlite: ({ db }) => recordDeploymentSqlite(db, event, organisationId),
   });
 }
 

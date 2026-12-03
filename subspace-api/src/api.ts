@@ -29,6 +29,10 @@ import { inviteGroup, inviteHandlers } from "./invites";
 import { linkedIdentityGroup, linkedIdentityHandlers } from "./linked-identities";
 import { pairingGroup, pairingHandlers, pairingProblems } from "./pairing";
 import { auditGroup, auditHandlers } from "./audit";
+import type { AuditReader } from "./stores/audit/contract";
+import { auditReaderLayer } from "./stores/audit/layer";
+import type { Notifications } from "./stores/notifications/contract";
+import { notificationsLayer } from "./stores/notifications/layer";
 import { devTokenLifetime, jwtVerifiers, mintDevToken, type RemoteFetch } from "./auth";
 import { commentGroup, commentHandlers } from "./comment-mutations";
 import { type Config } from "./config";
@@ -454,7 +458,7 @@ const healthLive = HttpApiBuilder.group(api, "health", (handlers) =>
   handlers.handle("health", () =>
     onBackend({
       postgres: (db) => db.execute(sql`SELECT 1`),
-      sqlite: (db) => db.$client`SELECT 1`,
+      sqlite: ({ db }) => db.$client`SELECT 1`,
     }).pipe(
       Effect.as({ status: "ok" as const }),
       Effect.mapError(() => problem(503, "The database is unavailable.")),
@@ -675,6 +679,8 @@ const sharedProblems = (unauthorised: string) =>
 
 type ResourceServices =
   | SelectedDatabase
+  | AuditReader
+  | Notifications
   | UpdateHub
   | Storage
   | GithubIntegration
@@ -702,7 +708,9 @@ function resourceLayer(options: Config, store: (typeof Storage)["Service"]): Res
     Layer.succeed(GithubPollState, githubPollState(options.github)),
     Layer.succeed(SlackDecisionRelay, options.slackDecisionRelay),
     Layer.succeed(ReservedUsernames, options.reservedUsernames),
-    updateHubLayer(options.updates).pipe(Layer.provideMerge(runtime)),
+    Layer.mergeAll(updateHubLayer(options.updates), auditReaderLayer, notificationsLayer).pipe(
+      Layer.provideMerge(runtime),
+    ),
   );
 }
 

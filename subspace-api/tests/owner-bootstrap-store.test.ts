@@ -15,6 +15,7 @@ import {
 import { pairingInvitePrefix, readPairingInvite } from "../src/pairing-invites";
 import * as postgres from "../src/schema";
 import type { OwnerBootstrap, OwnerRequest } from "../src/stores/owner-bootstrap/contract";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import {
   bootstrapOwnerSqlite,
   ensureOrganisationSqlite,
@@ -178,7 +179,11 @@ async function sqliteBackend(): Promise<Backend> {
     openSqlite(file.path).pipe(Effect.provideService(Scope.Scope, scope)),
   );
   return {
-    bootstrap: (request) => bootstrapOwnerSqlite(db, () => Effect.void, request),
+    bootstrap: (request) =>
+      bootstrapOwnerSqlite(
+        sqliteIssueActivity(db, () => Effect.void),
+        request,
+      ),
     ensure: (work) =>
       db.transaction((tx) =>
         work({

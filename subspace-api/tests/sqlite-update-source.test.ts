@@ -6,11 +6,7 @@ import type { SqliteDatabase } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import { issueActivityInput } from "../src/stores/issue-activity/activity";
-import {
-  type IssueActivityPublisher,
-  publishAccessChangedSqlite,
-  withSqliteIssueActivity,
-} from "../src/stores/issue-activity/sqlite";
+import { type SqliteIssueActivity, sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import {
   IssueChangeSource,
   UpdateHub,
@@ -101,13 +97,8 @@ const actorActivity = (fixture: Fixture) =>
     "issue.changed",
   );
 
-function reviseIssue(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
-  fixture: Fixture,
-  version: number,
-) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+function reviseIssue(activity: SqliteIssueActivity, fixture: Fixture, version: number) {
+  return activity.withIssueActivity((tx, append) =>
     Effect.gen(function* () {
       yield* tx
         .update(sqlite.issues)
@@ -179,6 +170,7 @@ describe("the SQLite issue update source", () => {
       Effect.gen(function* () {
         const fixture = yield* seed(db);
         const { source, publish } = yield* sqliteIssueChanges();
+        const activity = sqliteIssueActivity(db, publish);
         const home = yield* subscriber("home", fixture.org, [fixture.home.id]);
         const other = yield* subscriber("other", fixture.org, [fixture.other.id]);
         const foreign = yield* subscriber("foreign", fixture.otherOrg, [fixture.home.id]);
@@ -188,7 +180,7 @@ describe("the SQLite issue update source", () => {
             expect(yield* admit(hub, other)).toBe("accepted");
             expect(yield* admit(hub, foreign)).toBe("accepted");
 
-            yield* reviseIssue(db, publish, fixture, 2);
+            yield* reviseIssue(activity, fixture, 2);
             expect(yield* next(home.queue)).toMatchObject({
               identifier: "HOM-1",
               projectKey: "HOM",
@@ -197,7 +189,7 @@ describe("the SQLite issue update source", () => {
             });
 
             // Changes are delivered in order, so the second one reaching home means the first has finished at every other queue.
-            yield* reviseIssue(db, publish, fixture, 3);
+            yield* reviseIssue(activity, fixture, 3);
             expect(yield* next(home.queue)).toMatchObject({ version: 3 });
             expect(yield* Queue.size(other.queue)).toBe(0);
             expect(yield* Queue.size(foreign.queue)).toBe(0);
@@ -212,13 +204,14 @@ describe("the SQLite issue update source", () => {
       Effect.gen(function* () {
         const fixture = yield* seed(db);
         const { source, publish } = yield* sqliteIssueChanges();
+        const activity = sqliteIssueActivity(db, publish);
         const home = yield* subscriber("home", fixture.org, [fixture.home.id]);
         yield* withHub(source, (hub) =>
           Effect.gen(function* () {
             expect(yield* admit(hub, home)).toBe("accepted");
 
             const rolledBack = yield* Effect.exit(
-              withSqliteIssueActivity(db, publish, (tx, append) =>
+              activity.withIssueActivity((tx, append) =>
                 Effect.gen(function* () {
                   yield* tx
                     .update(sqlite.issues)
@@ -241,7 +234,7 @@ describe("the SQLite issue update source", () => {
             ).toEqual([]);
 
             // The rolled back change would have been delivered first, so this sentinel proves it never was.
-            yield* reviseIssue(db, publish, fixture, 3);
+            yield* reviseIssue(activity, fixture, 3);
             expect(yield* next(home.queue)).toMatchObject({ version: 3 });
           }),
         );
@@ -254,7 +247,8 @@ describe("the SQLite issue update source", () => {
       Effect.gen(function* () {
         const fixture = yield* seed(db);
         const { source, publish } = yield* sqliteIssueChanges();
-        const committed = yield* reviseIssue(db, publish, fixture, 2).pipe(
+        const activity = sqliteIssueActivity(db, publish);
+        const committed = yield* reviseIssue(activity, fixture, 2).pipe(
           Effect.timeoutOption("2 seconds"),
         );
         expect(Option.isSome(committed)).toBe(true);
@@ -263,7 +257,7 @@ describe("the SQLite issue update source", () => {
         yield* withHub(source, (hub) =>
           Effect.gen(function* () {
             expect(yield* admit(hub, home)).toBe("accepted");
-            yield* reviseIssue(db, publish, fixture, 3);
+            yield* reviseIssue(activity, fixture, 3);
             expect(yield* next(home.queue)).toMatchObject({ version: 3 });
           }),
         );
@@ -299,6 +293,7 @@ describe("the SQLite issue update source", () => {
       Effect.gen(function* () {
         const fixture = yield* seed(db);
         const { source, publish } = yield* sqliteIssueChanges();
+        const activity = sqliteIssueActivity(db, publish);
         const home = yield* subscriber("home", fixture.org, [fixture.home.id]);
         const foreign = yield* subscriber("foreign", fixture.otherOrg, [fixture.home.id]);
         yield* withHub(source, (hub) =>
@@ -312,7 +307,7 @@ describe("the SQLite issue update source", () => {
                   .update(sqlite.projects)
                   .set({ name: "Renamed" })
                   .where(eq(sqlite.projects.id, fixture.home.id));
-                yield* publishAccessChangedSqlite(db, publish, fixture.org);
+                yield* activity.publishAccessChanged(fixture.org);
               }),
             );
             expect(yield* next(home.queue)).toBe("accessChanged");
@@ -330,6 +325,7 @@ describe("the SQLite issue update source", () => {
       Effect.gen(function* () {
         const fixture = yield* seed(db);
         const { source, publish } = yield* sqliteIssueChanges();
+        const activity = sqliteIssueActivity(db, publish);
         const home = yield* subscriber("home", fixture.org, [fixture.home.id]);
         yield* withHub(source, (hub) =>
           Effect.gen(function* () {
@@ -342,7 +338,7 @@ describe("the SQLite issue update source", () => {
                     .update(sqlite.projects)
                     .set({ name: "Renamed" })
                     .where(eq(sqlite.projects.id, fixture.home.id));
-                  yield* publishAccessChangedSqlite(db, publish, fixture.org);
+                  yield* activity.publishAccessChanged(fixture.org);
                   return yield* Effect.fail("roll back");
                 }),
               ),
@@ -350,7 +346,7 @@ describe("the SQLite issue update source", () => {
             expect(Exit.isFailure(rolledBack)).toBe(true);
 
             // The rolled back change would have arrived first, so this sentinel proves it never was.
-            yield* reviseIssue(db, publish, fixture, 2);
+            yield* reviseIssue(activity, fixture, 2);
             expect(yield* next(home.queue)).toMatchObject({ version: 2 });
             expect(home.accessRevision).toBe(0);
           }),

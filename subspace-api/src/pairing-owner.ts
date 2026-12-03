@@ -78,5 +78,5 @@ export const ensureOwner = (tx: Db, organisationId: string, request: OwnerReques
 export const bootstrapOwner = (request: OwnerBootstrap) =>
   onBackend({
     postgres: (db) => db.transaction((tx) => bootstrapOwnerWith(ownerEditsPostgres(tx), request)),
-    sqlite: (db, publish) => bootstrapOwnerSqlite(db, publish, request),
+    sqlite: (activity) => bootstrapOwnerSqlite(activity, request),
   });

@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { mentionPeople } from "../../mentions";
@@ -8,12 +8,9 @@ import { appendPostgresIssueActivity } from "../issue-activity/postgres";
 import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { MilestoneStore } from "./contract";
+import { milestoneQueries } from "./query";
 
-const scope = (organisationId: string, projectId: string) =>
-  and(eq(milestones.organisationId, organisationId), eq(milestones.projectId, projectId));
-
-const milestone = (organisationId: string, projectId: string, id: string) =>
-  and(scope(organisationId, projectId), eq(milestones.id, id));
+const queries = milestoneQueries({ milestones, issues, states });
 
 export function milestonesPostgres(db: EffectPgDatabase): MilestoneStore {
   return {
@@ -24,47 +21,26 @@ export function milestonesPostgres(db: EffectPgDatabase): MilestoneStore {
       db
         .select()
         .from(milestones)
-        .where(
-          and(
-            eq(milestones.organisationId, organisationId),
-            eq(milestones.projectId, projectId),
-            milestoneId ? eq(milestones.id, milestoneId) : undefined,
-          ),
-        ),
+        .where(queries.listRows(organisationId, projectId, milestoneId)),
     orderedRows: (organisationId, projectId) =>
       db
         .select()
         .from(milestones)
-        .where(scope(organisationId, projectId))
-        .orderBy(milestones.sortOrder, milestones.id),
+        .where(queries.scope(organisationId, projectId))
+        .orderBy(...queries.order),
     people: (organisationId) =>
       db.select().from(users).where(eq(users.organisationId, organisationId)),
     progress: (organisationId, projectId, ids) =>
       db
         .select({
-          milestoneId: issues.milestoneId,
-          total: sql<number>`count(*) filter (where ${states.type} not in ('canceled', 'duplicate'))::int`,
-          done: sql<number>`count(*) filter (where ${states.type} = 'completed')::int`,
+          milestoneId: queries.progress.select.milestoneId,
+          total: sql<number>`${queries.progress.select.total}::int`,
+          done: sql<number>`${queries.progress.select.done}::int`,
         })
         .from(issues)
-        .innerJoin(
-          states,
-          and(
-            eq(issues.organisationId, states.organisationId),
-            eq(issues.projectId, states.projectId),
-            eq(issues.stateId, states.id),
-          ),
-        )
-        .where(
-          and(
-            eq(issues.organisationId, organisationId),
-            eq(issues.projectId, projectId),
-            isNotNull(issues.milestoneId),
-            inArray(issues.milestoneId, [...ids]),
-            isNull(issues.archivedAt),
-          ),
-        )
-        .groupBy(issues.milestoneId)
+        .innerJoin(states, queries.progress.join)
+        .where(queries.progress.where(organisationId, projectId, ids))
+        .groupBy(queries.progress.groupBy)
         .pipe(
           Effect.map(
             (rows) =>
@@ -86,20 +62,20 @@ export function milestonesPostgres(db: EffectPgDatabase): MilestoneStore {
           version: sql`${milestones.version} + 1`,
           updatedAt: sql`now()`,
         })
-        .where(milestone(organisationId, projectId, id))
+        .where(queries.milestone(organisationId, projectId, id))
         .pipe(Effect.asVoid),
     update: (organisationId, projectId, id, change) =>
       db
         .update(milestones)
         .set({ ...change, updatedAt: sql`now()` })
-        .where(milestone(organisationId, projectId, id))
+        .where(queries.milestone(organisationId, projectId, id))
         .returning()
         .pipe(Effect.map(([row]) => row)),
     swapSortOrder: (organisationId, projectId, id, sortOrder, version) =>
       db
         .update(milestones)
         .set({ sortOrder, version, updatedAt: sql`now()` })
-        .where(milestone(organisationId, projectId, id))
+        .where(queries.milestone(organisationId, projectId, id))
         .pipe(Effect.asVoid),
     clearIssues: (organisationId, projectId, milestoneId) =>
       db
@@ -121,7 +97,7 @@ export function milestonesPostgres(db: EffectPgDatabase): MilestoneStore {
     remove: (organisationId, projectId, id) =>
       db
         .delete(milestones)
-        .where(milestone(organisationId, projectId, id))
+        .where(queries.milestone(organisationId, projectId, id))
         .pipe(Effect.asVoid),
     recordActivity: (activity) => appendPostgresIssueActivity(db, activity).pipe(Effect.asVoid),
     audit: (member, fields) => recordAuditPostgres(db, member, fields),

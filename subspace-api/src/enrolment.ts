@@ -254,7 +254,7 @@ export const issueTokenWith = (
 const issueToken = (member: Member, reference: string, payload: typeof NewEnrolmentToken.Type) =>
   onBackend({
     postgres: (db) => issueTokenWith(enrolmentTokenStorePostgres(db), member, reference, payload),
-    sqlite: (db) => issueTokenWith(enrolmentTokenStoreSqlite(db), member, reference, payload),
+    sqlite: ({ db }) => issueTokenWith(enrolmentTokenStoreSqlite(db), member, reference, payload),
   });
 
 /** Lists a fleet's tokens, newest first, without their secrets. */
@@ -270,7 +270,7 @@ export const listTokensWith = (store: EnrolmentTokenStore, member: Member, refer
 const listTokens = (member: Member, reference: string) =>
   onBackend({
     postgres: (db) => listTokensWith(enrolmentTokenStorePostgres(db), member, reference),
-    sqlite: (db) => listTokensWith(enrolmentTokenStoreSqlite(db), member, reference),
+    sqlite: ({ db }) => listTokensWith(enrolmentTokenStoreSqlite(db), member, reference),
   });
 
 /** Revokes a fleet's token under the organisation's lock, keeping its record. A repeat is unchanged. */
@@ -306,7 +306,7 @@ export const revokeTokenWith = (
 const revokeToken = (member: Member, reference: string, tokenId: string) =>
   onBackend({
     postgres: (db) => revokeTokenWith(enrolmentTokenStorePostgres(db), member, reference, tokenId),
-    sqlite: (db) => revokeTokenWith(enrolmentTokenStoreSqlite(db), member, reference, tokenId),
+    sqlite: ({ db }) => revokeTokenWith(enrolmentTokenStoreSqlite(db), member, reference, tokenId),
   });
 
 const Enrolment = Schema.Struct({
@@ -333,7 +333,7 @@ const Enrolled = Schema.Struct({
 const enrol = (grant: (typeof EnrolmentGrant)["Service"], payload: typeof Enrolment.Type) =>
   onBackend({
     postgres: (db) => enrolWith(enrolmentRedemptionStorePostgres(db), grant, payload),
-    sqlite: (db) => enrolWith(enrolmentRedemptionStoreSqlite(db), grant, payload),
+    sqlite: ({ db }) => enrolWith(enrolmentRedemptionStoreSqlite(db), grant, payload),
   }).pipe(
     Effect.map(({ created, enrolled }) =>
       created ? enrolled : HttpServerResponse.jsonUnsafe(enrolled, { status: 200 }),
@@ -374,7 +374,7 @@ const checkEnrolment = (
 ) =>
   onBackend({
     postgres: (db) => checkEnrolmentWith(enrolmentRedemptionStorePostgres(db), grant, payload),
-    sqlite: (db) => checkEnrolmentWith(enrolmentRedemptionStoreSqlite(db), grant, payload),
+    sqlite: ({ db }) => checkEnrolmentWith(enrolmentRedemptionStoreSqlite(db), grant, payload),
   });
 
 const fleetParams = { reference: FleetRef };

@@ -90,14 +90,14 @@ export function reconcileCycles(
   return onBackend({
     postgres: (db) =>
       db.transaction((tx) => reconcileCyclesWith(cyclesPostgres(tx, member), reference, input)),
-    sqlite: (db, publish) => reconcileCyclesSqlite(db, publish, member, reference, input),
+    sqlite: (activity) => reconcileCyclesSqlite(activity, member, reference, input),
   });
 }
 
 export function cycleDetail(member: Member, id: string) {
   return onBackend({
     postgres: (db) => cycleDetailWith(cyclesPostgres(db, member), id),
-    sqlite: (db) => cycleDetailSqlite(db, member, id),
+    sqlite: ({ db }) => cycleDetailSqlite(db, member, id),
   });
 }
 
@@ -105,7 +105,7 @@ export function addCycleIssues(member: Member, id: string, references: readonly 
   return onBackend({
     postgres: (db) =>
       db.transaction((tx) => addCycleIssuesWith(cyclesPostgres(tx, member), id, references)),
-    sqlite: (db, publish) => addCycleIssuesSqlite(db, publish, member, id, references),
+    sqlite: (activity) => addCycleIssuesSqlite(activity, member, id, references),
   });
 }
 
@@ -116,7 +116,7 @@ export function listCycleResults(
 ) {
   return onBackend({
     postgres: (db) => listCycleResultsWith(cyclesPostgres(db, member), member, id, query),
-    sqlite: (db) => listCycleResultsSqlite(db, member, id, query),
+    sqlite: ({ db }) => listCycleResultsSqlite(db, member, id, query),
   });
 }
 
@@ -127,7 +127,7 @@ export function listCycleTrackers(
 ) {
   return onBackend({
     postgres: (db) => listCycleTrackersWith(cyclesPostgres(db, member), member, id, query),
-    sqlite: (db) => listCycleTrackersSqlite(db, member, id, query),
+    sqlite: ({ db }) => listCycleTrackersSqlite(db, member, id, query),
   });
 }
 

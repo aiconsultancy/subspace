@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { SelectedDatabase } from "../src/db/selected";
@@ -146,7 +147,10 @@ const readAccess = (
   update?: Update,
 ) =>
   streamAccess(member, requested, update).pipe(
-    Effect.provideService(SelectedDatabase, { backend: "sqlite", db, publish: () => Effect.void }),
+    Effect.provideService(SelectedDatabase, {
+      backend: "sqlite",
+      ...sqliteIssueActivity(db, () => Effect.void),
+    }),
   );
 
 describe("the SQLite stream access", () => {

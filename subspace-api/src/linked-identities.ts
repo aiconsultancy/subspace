@@ -60,7 +60,7 @@ const IdentityLink = Schema.Struct({
 const withStore = <A, E, R>(run: (store: LinkedIdentityStore) => Effect.Effect<A, E, R>) =>
   onBackend({
     postgres: (db) => run(postgresLinkedIdentityStore(db)),
-    sqlite: (db) => run(sqliteLinkedIdentityStore(db)),
+    sqlite: ({ db }) => run(sqliteLinkedIdentityStore(db)),
   });
 
 const linkIdentity = (signedIn: Caller, token: string, verify: Verify) =>

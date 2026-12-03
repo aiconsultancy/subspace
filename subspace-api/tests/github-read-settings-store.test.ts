@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { eq, sql } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect, Redacted, Result } from "effect";
@@ -372,7 +373,10 @@ function sqliteBackend(db: SqliteDatabase) {
     yield* db.insert(sqlite.githubDeploymentStatuses).values(data.deployments);
     return {
       store: githubReadSettingsSqlite(db),
-      selected: SelectedDatabase.of({ backend: "sqlite", db, publish: () => Effect.void }),
+      selected: SelectedDatabase.of({
+        backend: "sqlite",
+        ...sqliteIssueActivity(db, () => Effect.void),
+      }),
       ids: data.ids,
       members: membersById(rows, data.ids.members),
       version: (name: ProjectName) =>

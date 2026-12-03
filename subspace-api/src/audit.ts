@@ -2,7 +2,6 @@ import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { RelayedCrew } from "./crew";
 import { Database } from "./db";
-import { onBackend } from "./db/selected";
 import { AgentRank, CurrentMember, isAdministrator } from "./identity";
 import {
   type InitiativePolicy,
@@ -16,11 +15,11 @@ import {
   type AuditActor,
   type AuditFields,
   type AuditFilter,
+  AuditReader,
   type AuditRow,
   type AuditStore,
 } from "./stores/audit/contract";
-import { postgresAuditStore, recordAuditPostgres } from "./stores/audit/postgres";
-import { sqliteAuditStore } from "./stores/audit/sqlite";
+import { recordAuditPostgres } from "./stores/audit/postgres";
 import { scopeWorkReferencesWith } from "./work-references";
 import {
   dateTime,
@@ -172,10 +171,7 @@ function auditPage(
 }
 
 export function listAudit(member: AuditActor, input: typeof AuditQuery.Type) {
-  return onBackend({
-    postgres: (db) => listAuditWith(postgresAuditStore(db), member, input),
-    sqlite: (db) => listAuditWith(sqliteAuditStore(db), member, input),
-  });
+  return Effect.flatMap(AuditReader, (store) => listAuditWith(store, member, input));
 }
 
 export const auditGroup = HttpApiGroup.make("audit")

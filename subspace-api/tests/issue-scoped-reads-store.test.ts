@@ -77,7 +77,8 @@ const state = (id: string, projectId: string) => ({
 });
 
 // Grace is a Contributor of the visible initiative only. OPEN-1 relates to and is the parent of
-// hidden work, and OPEN-2 is a child of the hidden CLOSED-3.
+// hidden work, and OPEN-2 is a child of the hidden CLOSED-3. OPEN-1 also links to a pull
+// request in each project's repository.
 function fixture() {
   return {
     organisations: [
@@ -121,14 +122,40 @@ function fixture() {
       targetId: ids.hiddenParent,
       kind: "relatedTo" as const,
     },
+    repositories: [
+      { organisationId: ids.org, projectId: ids.openProject, repository: "example/open" },
+      { organisationId: ids.org, projectId: ids.closedProject, repository: "example/closed" },
+    ],
+    pulls: ["example/open", "example/closed"].map((repository, i) => ({
+      id: uuid(20 + i),
+      organisationId: ids.org,
+      repository,
+      number: 1,
+      title: `Pull request for ${repository}`,
+      state: "open" as const,
+      isDraft: false,
+      headBranch: "change",
+      baseBranch: "main",
+      githubUpdatedAt: at(0),
+    })),
   };
 }
+
+const pullLink = ({ id }: { readonly id: string }) => ({
+  organisationId: ids.org,
+  issueId: ids.visibleIssue,
+  pullRequestId: id,
+  kind: "mentions" as const,
+  sources: ["title"],
+  active: true,
+});
 
 type Detail = {
   readonly identifier: string;
   readonly parentId: string | null;
   readonly parent: unknown;
   readonly children: { readonly items: readonly unknown[] };
+  readonly pullRequestSummary: { readonly total: number } | null;
 };
 
 type Reads = {
@@ -152,6 +179,7 @@ function expectScopedReads(reads: Reads) {
     });
     const parent = yield* reads.detail(ids.visibleIssue);
     expect(parent.children.items).toEqual([]);
+    expect(parent.pullRequestSummary?.total).toBe(1);
     expect(yield* reads.relations(ids.visibleIssue)).toEqual([]);
     const hidden = yield* Effect.flip(reads.detail(ids.hiddenParent));
     expect(isProblem(hidden) && hidden.status).toBe(404);
@@ -167,11 +195,12 @@ function expectOrganisationReads(reads: Reads) {
       parent: { identifier: "CLOSED-3" },
     });
     expect(yield* reads.relations(ids.visibleIssue)).toEqual(["CLOSED-3"]);
+    expect((yield* reads.detail(ids.visibleIssue)).pullRequestSummary?.total).toBe(2);
   });
 }
 
 describe("scoped issue reads on SQLite", () => {
-  test("hide hidden projects, parents, children and relations, and lift the limits in organisation mode", () =>
+  test("scope issue details, relations and pull-request summaries by initiative", () =>
     withSqlite((db) =>
       Effect.gen(function* () {
         const data = fixture();
@@ -187,6 +216,9 @@ describe("scoped issue reads on SQLite", () => {
           .insert(sqlite.issues)
           .values(data.issues.map((row) => ({ ...row, ...issueTextValues(row) })));
         yield* db.insert(sqlite.issueRelations).values(data.relation);
+        yield* db.insert(sqlite.projectRepositories).values(data.repositories);
+        yield* db.insert(sqlite.pullRequests).values(data.pulls);
+        yield* db.insert(sqlite.pullRequestLinks).values(data.pulls.map(pullLink));
         const grace = (yield* db
           .select()
           .from(sqlite.users)
@@ -216,7 +248,7 @@ describe("scoped issue reads on SQLite", () => {
 });
 
 describe.skipIf(!testDatabase)("scoped issue reads on PostgreSQL", () => {
-  test("hide hidden projects, parents, children and relations, and lift the limits in organisation mode", async () => {
+  test("scope issue details, relations and pull-request summaries by initiative", async () => {
     const database = await isolatedDatabase("scoped_issue_reads");
     try {
       await Effect.runPromise(
@@ -231,6 +263,9 @@ describe.skipIf(!testDatabase)("scoped issue reads on PostgreSQL", () => {
           yield* db.insert(postgres.states).values(data.states);
           yield* db.insert(postgres.issues).values(data.issues);
           yield* db.insert(postgres.issueRelations).values(data.relation);
+          yield* db.insert(postgres.projectRepositories).values(data.repositories);
+          yield* db.insert(postgres.pullRequests).values(data.pulls);
+          yield* db.insert(postgres.pullRequestLinks).values(data.pulls.map(pullLink));
           const grace = (yield* db
             .select()
             .from(postgres.users)

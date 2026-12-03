@@ -13,5 +13,5 @@ export const editProject = (
   onBackend({
     postgres: (db) =>
       db.transaction((tx) => editProjectWith(projectWritesPostgres(tx), member, reference, data)),
-    sqlite: (db, publish) => editProjectSqlite(db, publish, member, reference, data),
+    sqlite: (activity) => editProjectSqlite(activity, member, reference, data),
   });

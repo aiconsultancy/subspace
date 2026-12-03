@@ -153,15 +153,18 @@ import {
 } from "./planning";
 
 type ToolProblem = (typeof endpointErrors)[number]["Type"];
+type ToolServices =
+  | SelectedDatabase
+  | GithubIntegration
+  | Storage
+  | import("./stores/audit/contract").AuditReader
+  | import("./stores/notifications/contract").Notifications;
 
 function tool<S extends Schema.Decoder<unknown>, A, E>(
   description: string,
   readOnly: boolean,
   schema: S,
-  run: (
-    member: Member,
-    args: S["Type"],
-  ) => Effect.Effect<A, E, SelectedDatabase | GithubIntegration | Storage>,
+  run: (member: Member, args: S["Type"]) => Effect.Effect<A, E, ToolServices>,
   advertisedSchema: Schema.Decoder<unknown> = schema,
 ) {
   const document = Schema.toJsonSchemaDocument(advertisedSchema, { onExcessProperty: "error" });
@@ -169,10 +172,7 @@ function tool<S extends Schema.Decoder<unknown>, A, E>(
     description,
     inputSchema: { ...document.schema, type: "object", $defs: document.definitions },
     annotations: { readOnlyHint: readOnly, openWorldHint: false },
-    call: (
-      member: Member,
-      input: unknown,
-    ): Effect.Effect<unknown, ToolProblem, SelectedDatabase | GithubIntegration | Storage> =>
+    call: (member: Member, input: unknown): Effect.Effect<unknown, ToolProblem, ToolServices> =>
       Effect.flatMap(
         Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" })(input).pipe(
           Effect.mapError(() => problem(400, "Check the tool argument fields and types.")),

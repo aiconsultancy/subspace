@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { eq } from "drizzle-orm";
 import { Effect, type Scope } from "effect";
 import { listAudit } from "../src/audit";
+import { auditReaderLayer } from "../src/stores/audit/layer";
+import { notificationsLayer } from "../src/stores/notifications/layer";
 import {
   countDecisions,
   createDecision,
@@ -109,7 +112,10 @@ function seedPostgres(db: PgDb) {
 }
 
 function sqliteBackend(db: SqliteDatabase): Backend {
-  const selected = { backend: "sqlite" as const, db, publish: () => Effect.void };
+  const selected = {
+    backend: "sqlite" as const,
+    ...sqliteIssueActivity(db, () => Effect.void),
+  };
   return {
     owner: db
       .select()
@@ -190,9 +196,17 @@ function contract(
     harness((b) =>
       Effect.gen(function* () {
         const owner = yield* b.owner;
-        expect(yield* b.run(listAudit(owner, {}))).toMatchObject({ items: [] });
-        expect(yield* b.run(listNotifications(owner, {}))).toEqual({ items: [], nextCursor: null });
-        expect(yield* b.run(markAllNotifications(owner))).toEqual({ count: 0 });
+        expect(
+          yield* b.run(listAudit(owner, {}).pipe(Effect.provide(auditReaderLayer))),
+        ).toMatchObject({
+          items: [],
+        });
+        expect(
+          yield* b.run(listNotifications(owner, {}).pipe(Effect.provide(notificationsLayer))),
+        ).toEqual({ items: [], nextCursor: null });
+        expect(
+          yield* b.run(markAllNotifications(owner).pipe(Effect.provide(notificationsLayer))),
+        ).toEqual({ count: 0 });
         expect(yield* b.run(listTypes(owner, {}))).toMatchObject({ items: [], canManage: true });
       }),
     ));

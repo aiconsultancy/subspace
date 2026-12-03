@@ -37,8 +37,8 @@ export function listInitiativeMembers(member: Member, initiativeId: string, quer
   return onBackend({
     postgres: (db) =>
       listInitiativeMembersWith(rosterStorePostgres(db), member, initiativeId, query),
-    sqlite: (db, publish) =>
-      listInitiativeMembersWith(rosterStoreSqlite(db, publish), member, initiativeId, query),
+    sqlite: (activity) =>
+      listInitiativeMembersWith(rosterStoreSqlite(activity), member, initiativeId, query),
   });
 }
 
@@ -59,9 +59,9 @@ export function changeInitiativeMember(
         version,
         role,
       ),
-    sqlite: (db, publish) =>
+    sqlite: (activity) =>
       changeInitiativeMemberWith(
-        rosterStoreSqlite(db, publish),
+        rosterStoreSqlite(activity),
         member,
         initiativeId,
         userId,

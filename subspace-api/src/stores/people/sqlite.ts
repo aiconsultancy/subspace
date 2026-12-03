@@ -14,7 +14,7 @@ export function peopleLookupSqlite(db: Pick<SqliteDatabase, "select">): PeopleLo
       .where(
         and(
           eq(users.organisationId, organisationId),
-          eq(users.id, memberId.toLowerCase()),
+          eq(users.id, memberId),
           isNull(users.agentRank),
         ),
       )

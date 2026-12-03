@@ -6,13 +6,11 @@ import type { Member } from "../../identity";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
+import { canonicalId, sqliteScopes } from "../workflow/scopes";
 import type { MoveIssueRow, MovePlanReads, MoveProjectRow } from "./contract";
 import { type MoveQuery, planMoveWith } from "./policy";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
-
-// SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
-const canonical = (id: string) => id.toLowerCase();
 
 // The lookup returns the PostgreSQL row type, so the mapper names only the fields the plan reads.
 type IssueRecord = Pick<
@@ -68,19 +66,19 @@ export function movePlanningSqlite(tx: SqliteTransaction): MovePlanReads {
   return {
     ...projectAccessSqlite(tx),
     issue: (organisationId, reference) =>
-      Effect.map(lookupIssueSqlite(tx, canonical(organisationId), reference), (row) =>
+      Effect.map(lookupIssueSqlite(tx, canonicalId(organisationId), reference), (row) =>
         row ? issueRow(row) : undefined,
       ),
     lockProjects: () => Effect.void,
     project: (organisationId, reference, policy) =>
-      Effect.map(lookupProjectSqlite(tx, canonical(organisationId), reference, policy), (found) =>
+      Effect.map(lookupProjectSqlite(tx, canonicalId(organisationId), reference, policy), (found) =>
         found ? projectRow(found.project) : undefined,
       ),
     issues: (organisationId) =>
       tx
         .select()
         .from(sqlite.issues)
-        .where(eq(sqlite.issues.organisationId, canonical(organisationId)))
+        .where(eq(sqlite.issues.organisationId, canonicalId(organisationId)))
         .orderBy(asc(sqlite.issues.identifier), asc(sqlite.issues.id))
         .pipe(Effect.map((rows) => rows.map(issueRow))),
     states: (organisationId, projectIds) =>
@@ -94,11 +92,11 @@ export function movePlanningSqlite(tx: SqliteTransaction): MovePlanReads {
         .from(sqlite.states)
         .where(
           and(
-            eq(sqlite.states.organisationId, canonical(organisationId)),
-            inArray(sqlite.states.projectId, projectIds.map(canonical)),
+            eq(sqlite.states.organisationId, canonicalId(organisationId)),
+            inArray(sqlite.states.projectId, projectIds.map(canonicalId)),
           ),
         )
-        .orderBy(asc(sqlite.states.position), asc(sqlite.states.id)),
+        .orderBy(...sqliteScopes.stateOrder),
   };
 }
 

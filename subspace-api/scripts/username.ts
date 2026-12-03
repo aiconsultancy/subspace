@@ -58,11 +58,11 @@ const options = { reuseRetired: values.retired === true };
 const work = values.release
   ? onBackend({
       postgres: (db) => releaseUsername(db, organisationRef, rest[0]!),
-      sqlite: (db) => releaseUsernameSqlite(db, organisationRef, rest[0]!),
+      sqlite: ({ db }) => releaseUsernameSqlite(db, organisationRef, rest[0]!),
     }).pipe(Effect.map((result) => `Released ${result.name}; it may be allocated or given again.`))
   : onBackend({
       postgres: (db) => setUsername(db, identityOf(), rest[1]!, options),
-      sqlite: (db) => setUsernameSqlite(db, identityOf(), rest[1]!, options),
+      sqlite: ({ db }) => setUsernameSqlite(db, identityOf(), rest[1]!, options),
     }).pipe(
       Effect.map((result) =>
         result.previous

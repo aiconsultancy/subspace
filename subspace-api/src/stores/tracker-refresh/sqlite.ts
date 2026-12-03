@@ -1,16 +1,12 @@
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { Effect } from "effect";
-import * as sqlite from "../../db/sqlite-schema";
 import { type Member } from "../../identity";
+import * as sqlite from "../../db/sqlite-schema";
 import { issueActivityInput } from "../issue-activity/activity";
-import { type SqliteIssueTransaction, withSqliteIssueActivity } from "../issue-activity/sqlite";
+import type { AppendSqliteIssueActivity, SqliteIssueTransaction } from "../issue-activity/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
+import { canonicalId, sqliteScopes } from "../workflow/scopes";
 import type { TrackerRefreshStore } from "./contract";
-
-type AppendActivity = Parameters<Parameters<typeof withSqliteIssueActivity>[2]>[1];
-
-// SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
-const canonical = (id: string) => id.toLowerCase();
 
 /**
  * The SQLite tracker statements, inside the caller's write transaction. The write lock is already
@@ -19,9 +15,9 @@ const canonical = (id: string) => id.toLowerCase();
 export function sqliteTrackerRefreshStore(
   tx: SqliteIssueTransaction,
   member: Pick<Member, "organisationId" | "source" | "relayedCrew"> & { id: string | null },
-  append: AppendActivity,
+  append: AppendSqliteIssueActivity,
 ): TrackerRefreshStore {
-  const org = canonical(member.organisationId);
+  const org = canonicalId(member.organisationId);
   return {
     issue: (issueId) => lookupIssueSqlite(tx, org, issueId),
     activeChildStates: (issueId) =>
@@ -39,7 +35,7 @@ export function sqliteTrackerRefreshStore(
         .where(
           and(
             eq(sqlite.issues.organisationId, org),
-            eq(sqlite.issues.parentId, canonical(issueId)),
+            eq(sqlite.issues.parentId, canonicalId(issueId)),
             isNull(sqlite.issues.archivedAt),
           ),
         )
@@ -48,14 +44,8 @@ export function sqliteTrackerRefreshStore(
       tx
         .select()
         .from(sqlite.states)
-        .where(
-          and(
-            eq(sqlite.states.organisationId, org),
-            eq(sqlite.states.projectId, canonical(projectId)),
-            eq(sqlite.states.type, type),
-          ),
-        )
-        .orderBy(asc(sqlite.states.position), asc(sqlite.states.id))
+        .where(sqliteScopes.stateOfType(org, projectId, type))
+        .orderBy(...sqliteScopes.stateOrder)
         .limit(1)
         .pipe(Effect.map(([row]) => row)),
     changeState: (issueId, change) =>
@@ -66,7 +56,9 @@ export function sqliteTrackerRefreshStore(
           updatedAt: sqlite.epochMilliseconds,
           lastActivityAt: sqlite.epochMilliseconds,
         })
-        .where(and(eq(sqlite.issues.organisationId, org), eq(sqlite.issues.id, canonical(issueId))))
+        .where(
+          and(eq(sqlite.issues.organisationId, org), eq(sqlite.issues.id, canonicalId(issueId))),
+        )
         .pipe(Effect.asVoid),
     recordActivity: (issueId, kind, data) =>
       append(issueActivityInput(member, issueId, kind, data)).pipe(Effect.asVoid),

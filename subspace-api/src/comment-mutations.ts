@@ -29,7 +29,7 @@ import { Ref, Uuid } from "./validation";
 export function getComment(member: Member, reference: string, id: string) {
   return onBackend({
     postgres: (db) => getCommentWith(postgresIssueCommentStore(db, member), reference, id),
-    sqlite: (db) => getCommentSqlite(db, member, reference, id),
+    sqlite: ({ db }) => getCommentSqlite(db, member, reference, id),
   });
 }
 
@@ -40,7 +40,7 @@ export function locateComment(member: Member, id: string) {
         isolationLevel: "repeatable read",
         accessMode: "read only",
       }),
-    sqlite: (db) => locateCommentSqlite(db, member, id),
+    sqlite: ({ db }) => locateCommentSqlite(db, member, id),
   });
 }
 
@@ -64,7 +64,7 @@ export function changeComment(
           );
         }),
       ),
-    sqlite: (db, publish) => changeCommentSqlite(db, publish, member, reference, id, change),
+    sqlite: (activity) => changeCommentSqlite(activity, member, reference, id, change),
   });
 }
 

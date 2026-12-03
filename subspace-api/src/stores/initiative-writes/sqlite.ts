@@ -9,7 +9,7 @@ import { requireInitiativeAdministrator } from "../initiative-members/policy";
 import { rosterEditsSqlite } from "../initiative-members/sqlite";
 import { initiativeRowsOf } from "../initiative-reads/reads";
 import { loadInitiativeRowsSqlite, readInitiativeInSqlite } from "../initiative-reads/sqlite";
-import { type IssueActivityPublisher, publishAccessChangedSqlite } from "../issue-activity/sqlite";
+import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import type { InitiativeChanges, InitiativeEdits, InitiativeWriteStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -148,14 +148,11 @@ export function initiativeEditsSqlite(
 }
 
 /** The SQLite initiative writes. Each transaction is a BEGIN IMMEDIATE write lock on the database. */
-export function initiativeWritesSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
-): InitiativeWriteStore {
+export function initiativeWritesSqlite(activity: SqliteIssueActivity): InitiativeWriteStore {
   return {
     transaction: (work, organisationId) =>
-      db.transaction((tx) =>
-        work(initiativeEditsSqlite(tx, publishAccessChangedSqlite(db, publish, organisationId))),
+      activity.db.transaction((tx) =>
+        work(initiativeEditsSqlite(tx, activity.publishAccessChanged(organisationId))),
       ),
   };
 }

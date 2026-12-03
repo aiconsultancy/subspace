@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { agentCredentials, users } from "../../db/sqlite-schema";
 import { recordAuditSqlite } from "../audit/sqlite";
+import { activeCredentialFingerprint } from "../sign-in-queries";
 import type { CredentialEdits, CredentialReads, CredentialStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -13,9 +14,7 @@ export function credentialReadsSqlite(db: Pick<SqliteDatabase, "select">): Crede
       db
         .select()
         .from(agentCredentials)
-        .where(
-          and(eq(agentCredentials.fingerprint, fingerprint), isNull(agentCredentials.revokedAt)),
-        )
+        .where(activeCredentialFingerprint(agentCredentials, fingerprint))
         .pipe(Effect.map(([row]) => row)),
     revokedInOrganisation: (organisationId, fingerprint) =>
       db
@@ -23,7 +22,7 @@ export function credentialReadsSqlite(db: Pick<SqliteDatabase, "select">): Crede
         .from(agentCredentials)
         .where(
           and(
-            eq(agentCredentials.organisationId, organisationId.toLowerCase()),
+            eq(agentCredentials.organisationId, organisationId),
             eq(agentCredentials.fingerprint, fingerprint),
             isNotNull(agentCredentials.revokedAt),
           ),
@@ -36,8 +35,8 @@ export function credentialReadsSqlite(db: Pick<SqliteDatabase, "select">): Crede
         .from(users)
         .where(
           and(
-            eq(users.organisationId, organisationId.toLowerCase()),
-            eq(users.id, agentId.toLowerCase()),
+            eq(users.organisationId, organisationId),
+            eq(users.id, agentId),
             isNotNull(users.agentRank),
           ),
         )
@@ -48,8 +47,8 @@ export function credentialReadsSqlite(db: Pick<SqliteDatabase, "select">): Crede
         .from(agentCredentials)
         .where(
           and(
-            eq(agentCredentials.organisationId, organisationId.toLowerCase()),
-            eq(agentCredentials.userId, agentId.toLowerCase()),
+            eq(agentCredentials.organisationId, organisationId),
+            eq(agentCredentials.userId, agentId),
           ),
         )
         .orderBy(desc(agentCredentials.createdAt), asc(agentCredentials.id)),
@@ -68,14 +67,7 @@ export function credentialEditsSqlite(tx: SqliteTransaction): CredentialEdits {
     insert: (values) =>
       tx
         .insert(agentCredentials)
-        .values({
-          ...values,
-          organisationId: values.organisationId.toLowerCase(),
-          userId: values.userId.toLowerCase(),
-          createdById: values.createdById?.toLowerCase() ?? null,
-          enrolmentTokenId: values.enrolmentTokenId?.toLowerCase() ?? null,
-          pairingInviteId: values.pairingInviteId?.toLowerCase() ?? null,
-        })
+        .values(values)
         .onConflictDoUpdate({
           target: [agentCredentials.fingerprint],
           targetWhere: isNull(agentCredentials.revokedAt),
@@ -90,17 +82,17 @@ export function credentialEditsSqlite(tx: SqliteTransaction): CredentialEdits {
         .from(agentCredentials)
         .where(
           and(
-            eq(agentCredentials.organisationId, organisationId.toLowerCase()),
-            eq(agentCredentials.userId, agentId.toLowerCase()),
-            eq(agentCredentials.id, credentialId.toLowerCase()),
+            eq(agentCredentials.organisationId, organisationId),
+            eq(agentCredentials.userId, agentId),
+            eq(agentCredentials.id, credentialId),
           ),
         )
         .pipe(Effect.map(([row]) => row)),
     revoke: (credentialId, revokedById) =>
       tx
         .update(agentCredentials)
-        .set({ revokedAt: new Date(), revokedById: revokedById.toLowerCase() })
-        .where(eq(agentCredentials.id, credentialId.toLowerCase()))
+        .set({ revokedAt: new Date(), revokedById })
+        .where(eq(agentCredentials.id, credentialId))
         .returning()
         .pipe(Effect.map(([row]) => row!)),
     audit: (actor, fields) => Effect.asVoid(recordAuditSqlite(tx, actor, fields)),

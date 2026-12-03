@@ -1,19 +1,11 @@
-import { and, eq } from "drizzle-orm";
+import { and } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { visibleProjectFilter } from "../../initiative-policy";
 import { projects, users } from "../../schema";
 import type { InitiativePolicy } from "../initiative-access/policy";
-import { type ProjectLookup, projectReference } from "./lookup";
-
-/** The organisation boundary and the project reference, shared by every PostgreSQL read or write that scopes a project. */
-export const projectScope = (organisationId: string, reference: string) => {
-  const named = projectReference(reference);
-  return and(
-    eq(projects.organisationId, organisationId),
-    named.kind === "id" ? eq(projects.id, named.id) : eq(projects.key, named.key),
-  );
-};
+import type { ProjectLookup } from "./lookup";
+import { projectLeadJoin, projectScope } from "./query";
 
 /** The project a reference names in the organisation, with its lead in that organisation; `null` when there is none. */
 export function lookupProjectPostgres(
@@ -26,13 +18,10 @@ export function lookupProjectPostgres(
     const [row] = yield* db
       .select({ project: projects, lead: users })
       .from(projects)
-      .innerJoin(
-        users,
-        and(eq(projects.leadId, users.id), eq(projects.organisationId, users.organisationId)),
-      )
+      .innerJoin(users, projectLeadJoin(projects, users))
       .where(
         and(
-          projectScope(organisationId, reference),
+          projectScope(projects, organisationId, reference),
           visibleProjectFilter(policy, projects.initiativeId),
         ),
       );

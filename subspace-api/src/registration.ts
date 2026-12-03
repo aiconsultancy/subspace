@@ -18,7 +18,7 @@ export {
 const withStore = <A, E>(decide: (store: MemberRegistrationStore) => Effect.Effect<A, E>) =>
   onBackend({
     postgres: (db) => decide(memberRegistrationPostgres(db)),
-    sqlite: (db, publish) => decide(memberRegistrationSqlite(db, publish)),
+    sqlite: (activity) => decide(memberRegistrationSqlite(activity)),
   });
 
 /**

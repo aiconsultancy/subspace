@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { and, eq, isNotNull } from "drizzle-orm";
 import { Effect, Exit, Result } from "effect";
 import { Database, databaseLayer } from "../src/db";
@@ -152,7 +153,7 @@ interface Engine {
 type Open = <A>(use: (engine: Engine) => Effect.Effect<A, unknown>) => Promise<A>;
 
 function sqliteEngine(db: SqliteDatabase): Engine {
-  const store = agentAdministrationSqlite(db, () => Effect.void);
+  const store = agentAdministrationSqlite(sqliteIssueActivity(db, () => Effect.void));
   return {
     seed: (data) =>
       Effect.gen(function* () {

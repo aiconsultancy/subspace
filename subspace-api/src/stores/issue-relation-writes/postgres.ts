@@ -1,10 +1,11 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { issueRelations, issues, states } from "../../schema";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
+import { postgresScopes } from "../workflow/scopes";
 import type { IssueRelationWriteStore, RelationEdge } from "./contract";
 
 type Db = (typeof Database)["Service"];
@@ -30,26 +31,14 @@ export function issueRelationWritesPostgres(
       db
         .select()
         .from(states)
-        .where(
-          and(
-            eq(states.organisationId, organisationId),
-            eq(states.projectId, projectId),
-            eq(states.id, stateId),
-          ),
-        )
+        .where(postgresScopes.stateRow(organisationId, projectId, stateId))
         .pipe(Effect.map(([row]) => row)),
     duplicateState: (projectId) =>
       db
         .select()
         .from(states)
-        .where(
-          and(
-            eq(states.organisationId, organisationId),
-            eq(states.projectId, projectId),
-            eq(states.type, "duplicate"),
-          ),
-        )
-        .orderBy(asc(states.position), asc(states.id))
+        .where(postgresScopes.stateOfType(organisationId, projectId, "duplicate"))
+        .orderBy(...postgresScopes.stateOrder)
         .limit(1)
         .pipe(Effect.map(([row]) => row)),
     duplicateEdges: () =>

@@ -156,7 +156,7 @@ export const listFleets = (member: Member, query: { limit?: number; cursor?: str
     onBackend({
       postgres: (db) =>
         findFleetPagePostgres(db, member.organisationId, query.limit ?? 50, query.cursor),
-      sqlite: (db) =>
+      sqlite: ({ db }) =>
         findFleetPageSqlite(db, member.organisationId, query.limit ?? 50, query.cursor),
     }),
     (page) => ({ items: [...fleetReadDtos(page.reads).values()], nextCursor: page.nextCursor }),
@@ -166,7 +166,7 @@ export const getFleet = (member: Member, reference: string) =>
   Effect.flatMap(
     onBackend({
       postgres: (db) => findFleetReadPostgres(db, member.organisationId, reference),
-      sqlite: (db) => findFleetReadSqlite(db, member.organisationId, reference),
+      sqlite: ({ db }) => findFleetReadSqlite(db, member.organisationId, reference),
     }),
     (read) =>
       read ? Effect.succeed(fleetReadDto(read)) : Effect.fail(problem(404, "Fleet not found.")),
@@ -176,7 +176,7 @@ export const getFleet = (member: Member, reference: string) =>
 const fleetWrite = <A, E, R>(write: (transact: FleetWriteTransaction) => Effect.Effect<A, E, R>) =>
   onBackend({
     postgres: (db) => write(runFleetWritesPostgres(db)),
-    sqlite: (db) => write(runFleetWritesSqlite(db)),
+    sqlite: ({ db }) => write(runFleetWritesSqlite(db)),
   });
 
 export const createFleet = (member: Member, payload: typeof CreateFleet.Type) =>
@@ -203,7 +203,7 @@ export const listShips = (member: Member, id: string) =>
   Effect.gen(function* () {
     const rows = yield* onBackend({
       postgres: (db) => listFleetShipsPostgres(db, member.organisationId, id),
-      sqlite: (db) => listFleetShipsSqlite(db, member.organisationId, id),
+      sqlite: ({ db }) => listFleetShipsSqlite(db, member.organisationId, id),
     });
     if (rows === null) return yield* Effect.fail(problem(404, "Fleet not found."));
     return shipDtos(rows);

@@ -5,6 +5,7 @@ import { hasConstraint } from "../../fleets";
 import { lockOrganisation } from "../../organisation-lock";
 import { fleets, ships } from "../../schema";
 import { findFleetPostgres } from "../fleet-lookup/postgres";
+import { fleetIdScope } from "../fleet-lookup/query";
 import { loadFleetReadsPostgres } from "../fleet-reads/postgres";
 import type { FleetWriteStore, FleetWriteTransaction } from "./contract";
 
@@ -18,7 +19,7 @@ export function fleetWritesPostgres(tx: EffectPgDatabase): FleetWriteStore {
       tx
         .select({ id: fleets.id })
         .from(fleets)
-        .where(and(eq(fleets.organisationId, organisationId), eq(fleets.id, fleetId)))
+        .where(fleetIdScope(fleets, organisationId, fleetId))
         .pipe(Effect.map(([row]) => Boolean(row))),
     insertFleet: (fields) =>
       tx

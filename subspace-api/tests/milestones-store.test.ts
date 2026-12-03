@@ -15,7 +15,7 @@ import { changeMilestone } from "../src/planning";
 import { createMilestone, listMilestones } from "../src/projects";
 import * as postgres from "../src/schema";
 import {
-  withSqliteIssueActivity,
+  sqliteIssueActivity,
   type IssueActivityPublisher,
 } from "../src/stores/issue-activity/sqlite";
 import type { MilestoneStore } from "../src/stores/milestones/contract";
@@ -283,6 +283,7 @@ function sqliteBackend(db: SqliteDatabase, path: string) {
           reader.close();
         }
       });
+    const activity = sqliteIssueActivity(db, publish);
     return {
       org: data.org,
       members,
@@ -327,11 +328,11 @@ function sqliteBackend(db: SqliteDatabase, path: string) {
       },
       list: (member, reference, query = {}) => listMilestonesSqlite(db, member, reference, query),
       create: (member, reference, input) =>
-        createMilestoneSqlite(db, publish, member, reference, input),
+        createMilestoneSqlite(activity, member, reference, input),
       change: (member, reference, milestoneId, input) =>
-        changeMilestoneSqlite(db, publish, member, reference, milestoneId, input),
+        changeMilestoneSqlite(activity, member, reference, milestoneId, input),
       failingChange: (member, reference, milestoneId, input) =>
-        withSqliteIssueActivity(db, publish, (tx, append) =>
+        activity.withIssueActivity((tx, append) =>
           changeMilestoneWith(
             auditFailure(milestonesSqlite(tx, append)),
             member,

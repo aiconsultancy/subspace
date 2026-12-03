@@ -12,8 +12,8 @@ import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
 import * as postgres from "../src/schema";
 import {
+  sqliteIssueActivity,
   type IssueActivityPublisher,
-  withSqliteIssueActivity,
 } from "../src/stores/issue-activity/sqlite";
 import type { EstimateScale, StateType, WorkflowStore } from "../src/stores/workflow/contract";
 import {
@@ -306,6 +306,7 @@ function sqliteBackend(db: SqliteDatabase, path: string) {
           reader.close();
         }
       });
+    const activity = sqliteIssueActivity(db, publish);
     return {
       members,
       states: data.states,
@@ -358,19 +359,19 @@ function sqliteBackend(db: SqliteDatabase, path: string) {
           .set({ requiredHumanApprovalTypes: [...types] })
           .where(eq(sqlite.projects.id, web))
           .pipe(Effect.asVoid),
-      replace: (member, input) => replaceWorkflowSqlite(db, publish, member, "WEB", input),
+      replace: (member, input) => replaceWorkflowSqlite(activity, member, "WEB", input),
       failingReplace: (member, input) =>
-        withSqliteIssueActivity(db, publish, (tx, append) =>
+        activity.withIssueActivity((tx, append) =>
           replaceWorkflowWith(auditFailure(workflowSqlite(tx, append)), member, "WEB", input),
         ),
       remove: (member, stateId, input) =>
-        deleteStateSqlite(db, publish, member, "WEB", stateId, input),
+        deleteStateSqlite(activity, member, "WEB", stateId, input),
       failingRemove: (member, stateId, input) =>
-        withSqliteIssueActivity(db, publish, (tx, append) =>
+        activity.withIssueActivity((tx, append) =>
           deleteStateWith(auditFailure(workflowSqlite(tx, append)), member, "WEB", stateId, input),
         ),
       preview: (member, scale) => previewEstimatesSqlite(db, member, "WEB", scale),
-      changeScale: (member, input) => changeEstimateScaleSqlite(db, publish, member, "WEB", input),
+      changeScale: (member, input) => changeEstimateScaleSqlite(activity, member, "WEB", input),
       stateRows: () =>
         db
           .select({

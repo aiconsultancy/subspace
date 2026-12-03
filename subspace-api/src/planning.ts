@@ -37,7 +37,7 @@ export function changeLabel(member: Member, id: string, input: typeof LabelInput
           changeLabelWith(labelChangesPostgres(tx), member, id, input),
         ),
       ),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       db.transaction((tx) => changeLabelWith(labelChangesSqlite(tx), member, id, input)),
   });
 }
@@ -65,7 +65,7 @@ export function changeMilestone(
           changeMilestoneWith(milestonesPostgres(tx), member, reference, id, input),
         ),
       ),
-    sqlite: (db, publish) => changeMilestoneSqlite(db, publish, member, reference, id, input),
+    sqlite: (activity) => changeMilestoneSqlite(activity, member, reference, id, input),
   });
 }
 
@@ -107,7 +107,7 @@ export function listProjectUpdates(
 ) {
   return onBackend({
     postgres: (db) => listProjectUpdatesWith(projectUpdatesPostgres(db), member, reference, query),
-    sqlite: (db) => listProjectUpdatesSqlite(db, member, reference, query),
+    sqlite: ({ db }) => listProjectUpdatesSqlite(db, member, reference, query),
   });
 }
 
@@ -120,7 +120,7 @@ export function changeProjectUpdate(member: Member, reference: string, input: Pr
           changeProjectUpdateWith(projectUpdatesPostgres(tx), member, reference, input),
         ),
       ),
-    sqlite: (db) => changeProjectUpdateSqlite(db, member, reference, input),
+    sqlite: ({ db }) => changeProjectUpdateSqlite(db, member, reference, input),
   });
 }
 

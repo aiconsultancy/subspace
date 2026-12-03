@@ -3,15 +3,13 @@ import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { uploads } from "../../schema";
 import type { ChatUploadStore, UploadIdentity } from "./contract";
-
-const scope = ({ id, organisationId }: UploadIdentity) =>
-  and(eq(uploads.organisationId, organisationId), eq(uploads.id, id));
+import { uploadRowFilter } from "../uploads/query";
 
 export function markUploadReadyPostgres(db: Pick<EffectPgDatabase, "update">, row: UploadIdentity) {
   return db
     .update(uploads)
     .set({ state: "ready" })
-    .where(and(scope(row), eq(uploads.state, "pending")))
+    .where(and(uploadRowFilter(uploads, row), eq(uploads.state, "pending")))
     .returning()
     .pipe(Effect.map(([ready]) => ready));
 }
@@ -20,7 +18,7 @@ export function uploadStatePostgres(db: Pick<EffectPgDatabase, "select">, row: U
   return db
     .select({ state: uploads.state })
     .from(uploads)
-    .where(scope(row))
+    .where(uploadRowFilter(uploads, row))
     .pipe(Effect.map(([found]) => found?.state));
 }
 
@@ -47,7 +45,11 @@ export function chatUploadStorePostgres(db: EffectPgDatabase): ChatUploadStore {
         .pipe(Effect.map(([row]) => row)),
     markReady: (row) => markUploadReadyPostgres(db, row),
     markDeleted: (row) =>
-      db.update(uploads).set({ state: "deleted" }).where(scope(row)).pipe(Effect.asVoid),
+      db
+        .update(uploads)
+        .set({ state: "deleted" })
+        .where(uploadRowFilter(uploads, row))
+        .pipe(Effect.asVoid),
     stateOf: (row) => uploadStatePostgres(db, row),
   };
 }

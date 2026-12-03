@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import type { Member } from "../../identity";
@@ -12,8 +12,10 @@ import {
 } from "../../schema";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { initiativeAuthorisation, type InitiativePolicy } from "./policy";
+import { initiativeGrantQueries, readableIds } from "./query";
 
 type Reader = Pick<(typeof Database)["Service"], "select">;
+const grants = initiativeGrantQueries({ initiatives, initiativeMemberships });
 
 export function postgresInitiativeAuthorisation(db: Reader) {
   return initiativeAuthorisation({
@@ -25,39 +27,15 @@ export function postgresInitiativeAuthorisation(db: Reader) {
         .pipe(Effect.map(([row]) => row?.mode)),
     nodes: (member, narrow) =>
       db
-        .select({
-          id: initiatives.id,
-          ownerId: initiatives.ownerId,
-          parentId: initiatives.parentId,
-          fleetId: initiatives.fleetId,
-          archived: initiatives.archived,
-          role: initiativeMemberships.role,
-        })
+        .select(grants.nodes)
         .from(initiatives)
-        .leftJoin(
-          initiativeMemberships,
-          and(
-            eq(initiativeMemberships.organisationId, initiatives.organisationId),
-            eq(initiativeMemberships.initiativeId, initiatives.id),
-            eq(initiativeMemberships.userId, member.id),
-            narrow ? undefined : sql`false`,
-          ),
-        )
-        .where(eq(initiatives.organisationId, member.organisationId)),
+        .leftJoin(initiativeMemberships, grants.grantJoin(member.id, narrow))
+        .where(grants.nodeScope(member.organisationId)),
     memberships: (organisationId, userIds) =>
       db
-        .select({
-          userId: initiativeMemberships.userId,
-          initiativeId: initiativeMemberships.initiativeId,
-          role: initiativeMemberships.role,
-        })
+        .select(grants.memberships)
         .from(initiativeMemberships)
-        .where(
-          and(
-            eq(initiativeMemberships.organisationId, organisationId),
-            inArray(initiativeMemberships.userId, userIds),
-          ),
-        ),
+        .where(grants.membershipScope(organisationId, userIds)),
     actor: (member) =>
       db
         .select()
@@ -67,46 +45,8 @@ export function postgresInitiativeAuthorisation(db: Reader) {
   });
 }
 
-export function visibleProjectFilter(
-  policy: InitiativePolicy | null,
-  initiativeId: typeof projects.initiativeId,
-) {
-  if (!policy) return undefined;
-  const ids = [...policy.grants.keys()];
-  return ids.length ? inArray(initiativeId, ids) : sql`false`;
-}
-
-export function readableProjectIds(
-  db: Reader,
-  member: Pick<Member, "organisationId">,
-  policy: InitiativePolicy | null,
-) {
-  return db
-    .select({ id: projects.id })
-    .from(projects)
-    .where(
-      and(
-        eq(projects.organisationId, member.organisationId),
-        visibleProjectFilter(policy, projects.initiativeId),
-      ),
-    );
-}
-
-export function readableIssueIds(
-  db: Reader,
-  member: Pick<Member, "organisationId">,
-  policy: InitiativePolicy | null,
-) {
-  return db
-    .select({ id: issues.id })
-    .from(issues)
-    .where(
-      and(
-        eq(issues.organisationId, member.organisationId),
-        policy ? inArray(issues.projectId, readableProjectIds(db, member, policy)) : undefined,
-      ),
-    );
-}
+export const { readableProjects: readableProjectIds, readableIssues: readableIssueIds } =
+  readableIds(projects, issues);
 
 export function lookupReadableIssuePostgres(
   db: Reader,
@@ -118,6 +58,6 @@ export function lookupReadableIssuePostgres(
     db,
     member.organisationId,
     reference,
-    policy ? inArray(issues.projectId, readableProjectIds(db, member, policy)) : undefined,
+    policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
   );
 }

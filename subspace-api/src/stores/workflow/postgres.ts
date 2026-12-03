@@ -1,7 +1,8 @@
 import { and, eq, isNotNull, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
-import { issues, organisations, projects, states } from "../../schema";
+import { lockInitiativeWrites } from "../../organisation-lock";
+import { issues, projects, states } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { requireHumanApprovalsWith } from "../human-approvals/policy";
 import { humanApprovalStorePostgres } from "../human-approvals/postgres";
@@ -11,21 +12,9 @@ import { lookupProjectPostgres } from "../project-lookup/postgres";
 import { refreshTrackerStates } from "../tracker-refresh/policy";
 import { postgresTrackerRefreshStore } from "../tracker-refresh/postgres";
 import type { WorkflowStore } from "./contract";
+import { postgresScopes } from "./scopes";
 
-const stateScope = (organisationId: string, projectId: string) =>
-  and(eq(states.organisationId, organisationId), eq(states.projectId, projectId));
-
-const stateRow = (organisationId: string, projectId: string, id: string) =>
-  and(stateScope(organisationId, projectId), eq(states.id, id));
-
-const projectRow = (organisationId: string, projectId: string) =>
-  and(eq(projects.organisationId, organisationId), eq(projects.id, projectId));
-
-const issueScope = (organisationId: string, projectId: string) =>
-  and(eq(issues.organisationId, organisationId), eq(issues.projectId, projectId));
-
-const issueRow = (organisationId: string, projectId: string, issueId: string) =>
-  and(issueScope(organisationId, projectId), eq(issues.id, issueId));
+const { stateScope, stateRow, projectRow, issueScope, issueRow } = postgresScopes;
 
 /** The PostgreSQL workflow statements. The caller's transaction supplies the locks and snapshot. */
 export function workflowPostgres(db: EffectPgDatabase): WorkflowStore {
@@ -53,13 +42,7 @@ export function workflowPostgres(db: EffectPgDatabase): WorkflowStore {
         .select({ id: issues.id, estimate: issues.estimate })
         .from(issues)
         .where(and(issueScope(organisationId, projectId), isNotNull(issues.estimate))),
-    lockIssues: (organisationId) =>
-      db
-        .select({ id: organisations.id })
-        .from(organisations)
-        .where(eq(organisations.id, organisationId))
-        .for("update")
-        .pipe(Effect.asVoid),
+    lockIssues: (organisationId) => lockInitiativeWrites(db, organisationId).pipe(Effect.asVoid),
     insertState: (organisationId, projectId, row) =>
       db
         .insert(states)

@@ -1,15 +1,14 @@
-import { and, eq, or } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import { projects, uploads, users } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
-import {
-  sqliteInitiativeAuthorisation,
-  visibleProjectFilterSqlite,
-} from "../initiative-access/sqlite";
+import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
+import { visibleProjectFilter } from "../initiative-access/query";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { mediaRemovalSqlite } from "../issue-media/sqlite";
 import type { MediaReadStore, MediaRow } from "./contract";
+import { issueMediaFilter, readyMediaFilter, uploaderJoin } from "./query";
 
 /** An issue is readable when no initiative scope applies, or its project is visible to the member. */
 export function readableIssueSqlite(
@@ -29,7 +28,7 @@ export function readableIssueSqlite(
         and(
           eq(projects.organisationId, member.organisationId),
           eq(projects.id, issue.projectId),
-          visibleProjectFilterSqlite(policy, projects.initiativeId),
+          visibleProjectFilter(policy, projects.initiativeId),
         ),
       );
     return visible ? issue : undefined;
@@ -47,21 +46,8 @@ export function mediaReadStoreSqlite(db: SqliteDatabase): MediaReadStore {
               ? yield* tx
                   .select({ upload: uploads, uploader: users })
                   .from(uploads)
-                  .innerJoin(
-                    users,
-                    and(
-                      eq(users.organisationId, member.organisationId),
-                      eq(users.id, uploads.uploadedById),
-                    ),
-                  )
-                  .where(
-                    and(
-                      eq(uploads.organisationId, member.organisationId),
-                      eq(uploads.issueId, issue.id),
-                      filter.kind === "all" ? undefined : eq(uploads.kind, filter.kind),
-                      eq(uploads.state, filter.state),
-                    ),
-                  )
+                  .innerJoin(users, uploaderJoin(uploads, users))
+                  .where(issueMediaFilter(uploads, member.organisationId, issue.id, filter))
               : [];
             return yield* read({
               issue,
@@ -75,14 +61,7 @@ export function mediaReadStoreSqlite(db: SqliteDatabase): MediaReadStore {
       db
         .select()
         .from(uploads)
-        .where(
-          and(
-            eq(uploads.organisationId, organisationId),
-            eq(uploads.id, id.toLowerCase()),
-            kind ? eq(uploads.kind, kind) : or(eq(uploads.kind, "image"), eq(uploads.kind, "file")),
-            eq(uploads.state, "ready"),
-          ),
-        )
+        .where(readyMediaFilter(uploads, organisationId, id, kind))
         .pipe(Effect.map(([row]) => row)),
     readableIssue: (member, reference) =>
       sqliteReadSnapshot(db.transaction((tx) => readableIssueSqlite(tx, member, reference))),

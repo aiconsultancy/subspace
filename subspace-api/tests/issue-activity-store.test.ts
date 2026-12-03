@@ -17,7 +17,7 @@ import {
 } from "../src/stores/issue-activity/activity";
 import {
   type IssueActivityPublisher,
-  withSqliteIssueActivity,
+  sqliteIssueActivity,
 } from "../src/stores/issue-activity/sqlite";
 import {
   IssueChangeSource,
@@ -424,7 +424,8 @@ describe("the SQLite issue activity store", () => {
             }
           });
 
-        const result = yield* withSqliteIssueActivity(db, publish, (tx, append) =>
+        const issueActivity = sqliteIssueActivity(db, publish);
+        const result = yield* issueActivity.withIssueActivity((tx, append) =>
           Effect.gen(function* () {
             yield* tx
               .update(sqlite.issues)
@@ -558,14 +559,15 @@ describe("the SQLite issue activity store", () => {
           Effect.sync(() => {
             events.push(payload);
           });
-        yield* withSqliteIssueActivity(db, publish, (_transaction, append) =>
+        const issueActivity = sqliteIssueActivity(db, publish);
+        yield* issueActivity.withIssueActivity((_transaction, append) =>
           append(
             issueActivityInput(actorOf(fixture), fixture.issue, "issue.created", {
               mentionUserIds: [],
             }),
           ),
         );
-        yield* withSqliteIssueActivity(db, publish, (_transaction, append) =>
+        yield* issueActivity.withIssueActivity((_transaction, append) =>
           append(
             issueActivityInput(actorOf(fixture), fixture.issue, "comment.created", {
               commentId: id(),
@@ -573,7 +575,7 @@ describe("the SQLite issue activity store", () => {
             }),
           ),
         );
-        yield* withSqliteIssueActivity(db, publish, (_transaction, append) =>
+        yield* issueActivity.withIssueActivity((_transaction, append) =>
           append(issueActivityInput(actorOf(fixture), fixture.issue, "issue.state-derived")),
         );
         yield* db
@@ -586,7 +588,7 @@ describe("the SQLite issue activity store", () => {
               eq(sqlite.issueSubscriptions.userId, fixture.assignee),
             ),
           );
-        yield* withSqliteIssueActivity(db, publish, (_transaction, append) =>
+        yield* issueActivity.withIssueActivity((_transaction, append) =>
           append(issueActivityInput(actorOf(fixture), fixture.issue, "issue.state-derived")),
         );
 
@@ -643,8 +645,8 @@ describe("the SQLite issue activity store", () => {
     await withSqlite((db) =>
       Effect.gen(function* () {
         const fixture = yield* seedSqlite(db);
-        const publish: IssueActivityPublisher = () => Effect.void;
-        yield* withSqliteIssueActivity(db, publish, (_transaction, append) =>
+        const issueActivity = sqliteIssueActivity(db, () => Effect.void);
+        yield* issueActivity.withIssueActivity((_transaction, append) =>
           append(
             issueActivityInput(
               { organisationId: fixture.org, id: null, source: "mcp" },
@@ -688,16 +690,14 @@ describe("the SQLite issue activity store", () => {
     await withSqlite((db) =>
       Effect.gen(function* () {
         const fixture = yield* seedSqlite(db);
-        yield* withSqliteIssueActivity(
-          db,
-          () => Effect.void,
-          (_transaction, append) =>
-            append(
-              issueActivityInput(actorOf(fixture), fixture.issue, "issue.changed", {
-                fields: ["assigneeId"],
-                previousStateId: undefined,
-              }),
-            ),
+        const issueActivity = sqliteIssueActivity(db, () => Effect.void);
+        yield* issueActivity.withIssueActivity((_transaction, append) =>
+          append(
+            issueActivityInput(actorOf(fixture), fixture.issue, "issue.changed", {
+              fields: ["assigneeId"],
+              previousStateId: undefined,
+            }),
+          ),
         );
         const subscriptions = yield* db
           .select({ userId: sqlite.issueSubscriptions.userId })
@@ -742,11 +742,9 @@ describe("the SQLite issue activity store", () => {
             })),
           );
         }
-        yield* withSqliteIssueActivity(
-          db,
-          () => Effect.void,
-          (_transaction, append) =>
-            append(issueActivityInput(actorOf(fixture), fixture.issue, "issue.state-derived")),
+        const issueActivity = sqliteIssueActivity(db, () => Effect.void);
+        yield* issueActivity.withIssueActivity((_transaction, append) =>
+          append(issueActivityInput(actorOf(fixture), fixture.issue, "issue.state-derived")),
         );
         const notifications = yield* db
           .select({ userId: sqlite.issueNotifications.userId })
@@ -786,37 +784,37 @@ describe("the SQLite issue activity store", () => {
           expect(yield* Effect.promise(() => admit(hub, unrelated))).toBe("accepted");
           expect(yield* Effect.promise(() => admit(hub, foreign))).toBe("accepted");
 
-          const result = yield* withSqliteIssueActivity(
-            db,
-            (payload) => Queue.offer(queue, payload).pipe(Effect.asVoid),
-            (tx, append) =>
-              Effect.gen(function* () {
-                yield* tx
-                  .update(sqlite.issues)
-                  .set({
-                    projectId: fixture.other.id,
-                    stateId: fixture.other.stateId,
-                    identifier: "OTH-1",
-                    number: 1,
-                    version: 2,
-                    updatedAt: new Date(),
-                  })
-                  .where(
-                    and(
-                      eq(sqlite.issues.organisationId, fixture.org),
-                      eq(sqlite.issues.id, fixture.issue),
-                    ),
-                  );
-                return yield* append(
-                  issueActivityInput(actorOf(fixture), fixture.issue, "issue.moved", {
-                    oldIdentifier: "HOM-1",
-                    newIdentifier: "OTH-1",
-                    sourceProjectId: fixture.home.id,
-                    previousStateId: fixture.home.stateId,
-                    mentionUserIds: [fixture.assignee],
-                  }),
+          const issueActivity = sqliteIssueActivity(db, (payload) =>
+            Queue.offer(queue, payload).pipe(Effect.asVoid),
+          );
+          const result = yield* issueActivity.withIssueActivity((tx, append) =>
+            Effect.gen(function* () {
+              yield* tx
+                .update(sqlite.issues)
+                .set({
+                  projectId: fixture.other.id,
+                  stateId: fixture.other.stateId,
+                  identifier: "OTH-1",
+                  number: 1,
+                  version: 2,
+                  updatedAt: new Date(),
+                })
+                .where(
+                  and(
+                    eq(sqlite.issues.organisationId, fixture.org),
+                    eq(sqlite.issues.id, fixture.issue),
+                  ),
                 );
-              }),
+              return yield* append(
+                issueActivityInput(actorOf(fixture), fixture.issue, "issue.moved", {
+                  oldIdentifier: "HOM-1",
+                  newIdentifier: "OTH-1",
+                  sourceProjectId: fixture.home.id,
+                  previousStateId: fixture.home.stateId,
+                  mentionUserIds: [fixture.assignee],
+                }),
+              );
+            }),
           );
           expect(result.payloads.map(parseChange)).toMatchObject([
             { projectId: fixture.other.id, projectKey: "OTH", action: "issueMoved" },
@@ -867,26 +865,25 @@ describe("the SQLite issue activity store", () => {
       Effect.gen(function* () {
         const fixture = yield* seedSqlite(db);
         const published: string[] = [];
+        const issueActivity = sqliteIssueActivity(db, (payload) =>
+          Effect.sync(() => {
+            published.push(payload);
+          }),
+        );
         const outcome = yield* Effect.exit(
-          withSqliteIssueActivity(
-            db,
-            (payload) =>
-              Effect.sync(() => {
-                published.push(payload);
-              }),
-            (tx, append) =>
-              Effect.gen(function* () {
-                yield* tx
-                  .update(sqlite.issues)
-                  .set({ version: 2 })
-                  .where(eq(sqlite.issues.id, fixture.issue));
-                yield* append(
-                  issueActivityInput(actorOf(fixture), fixture.issue, "issue.created", {
-                    mentionUserIds: [fixture.mentioned],
-                  }),
-                );
-                return yield* Effect.fail("roll back");
-              }),
+          issueActivity.withIssueActivity((tx, append) =>
+            Effect.gen(function* () {
+              yield* tx
+                .update(sqlite.issues)
+                .set({ version: 2 })
+                .where(eq(sqlite.issues.id, fixture.issue));
+              yield* append(
+                issueActivityInput(actorOf(fixture), fixture.issue, "issue.created", {
+                  mentionUserIds: [fixture.mentioned],
+                }),
+              );
+              return yield* Effect.fail("roll back");
+            }),
           ),
         );
         expect(Exit.isFailure(outcome)).toBe(true);
@@ -929,13 +926,13 @@ describe("the SQLite issue activity store", () => {
       Effect.gen(function* () {
         const fixture = yield* seedSqlite(db);
         const published: string[] = [];
-        const append = yield* withSqliteIssueActivity(
-          db,
-          (payload) =>
-            Effect.sync(() => {
-              published.push(payload);
-            }),
-          (_, append) => Effect.succeed(append),
+        const issueActivity = sqliteIssueActivity(db, (payload) =>
+          Effect.sync(() => {
+            published.push(payload);
+          }),
+        );
+        const append = yield* issueActivity.withIssueActivity((_, append) =>
+          Effect.succeed(append),
         );
         const escaped = yield* Effect.exit(
           append(issueActivityInput(actorOf(fixture), fixture.issue, "issue.created")),
@@ -958,16 +955,16 @@ describe("the SQLite issue activity store", () => {
         const fixture = yield* seedSqlite(db);
         const committed = yield* Deferred.make<void>();
         const published: string[] = [];
-        const fiber = yield* withSqliteIssueActivity(
-          db,
-          (payload) => Effect.sync(() => void published.push(payload)),
-          (_, append) =>
-            Effect.forkDetach(
-              Effect.andThen(
-                Deferred.await(committed),
-                append(issueActivityInput(actorOf(fixture), fixture.issue, "issue.created")),
-              ),
+        const issueActivity = sqliteIssueActivity(db, (payload) =>
+          Effect.sync(() => void published.push(payload)),
+        );
+        const fiber = yield* issueActivity.withIssueActivity((_, append) =>
+          Effect.forkDetach(
+            Effect.andThen(
+              Deferred.await(committed),
+              append(issueActivityInput(actorOf(fixture), fixture.issue, "issue.created")),
             ),
+          ),
         );
         yield* Deferred.succeed(committed, undefined);
         expect(Exit.isFailure(yield* Fiber.await(fiber))).toBe(true);
@@ -1006,22 +1003,20 @@ describe("the SQLite issue activity store", () => {
           ),
         );
         yield* Deferred.await(reading);
-        yield* withSqliteIssueActivity(
-          db,
-          () => Effect.void,
-          (tx, append) =>
-            Effect.gen(function* () {
-              yield* tx
-                .update(sqlite.issues)
-                .set({ version: 2, updatedAt: new Date() })
-                .where(eq(sqlite.issues.id, fixture.issue));
-              yield* append(
-                issueActivityInput(actorOf(fixture), fixture.issue, "issue.changed", {
-                  previousStateId: fixture.home.stateId,
-                  stateId: fixture.other.stateId,
-                }),
-              );
-            }),
+        const issueActivity = sqliteIssueActivity(db, () => Effect.void);
+        yield* issueActivity.withIssueActivity((tx, append) =>
+          Effect.gen(function* () {
+            yield* tx
+              .update(sqlite.issues)
+              .set({ version: 2, updatedAt: new Date() })
+              .where(eq(sqlite.issues.id, fixture.issue));
+            yield* append(
+              issueActivityInput(actorOf(fixture), fixture.issue, "issue.changed", {
+                previousStateId: fixture.home.stateId,
+                stateId: fixture.other.stateId,
+              }),
+            );
+          }),
         );
         yield* Deferred.succeed(written, void 0);
         expect(yield* Fiber.join(readerFiber)).toEqual({ before: 1, after: 1 });

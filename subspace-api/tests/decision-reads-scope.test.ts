@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/effect-postgres/migrator";
 import { Effect, type Scope } from "effect";
@@ -379,7 +380,12 @@ type Harness = (mode: Mode, use: (api: Api) => Effect.Effect<void, unknown>) => 
 
 function sqliteApi(db: SqliteDatabase): Api {
   return {
-    create: (member, input) => createDecisionSqlite(db, () => Effect.void, member, input),
+    create: (member, input) =>
+      createDecisionSqlite(
+        sqliteIssueActivity(db, () => Effect.void),
+        member,
+        input,
+      ),
     setMode: (mode) =>
       db
         .update(sqlite.organisations)

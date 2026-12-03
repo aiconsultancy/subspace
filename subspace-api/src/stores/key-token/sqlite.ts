@@ -1,9 +1,10 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as schema from "../../db/sqlite-schema";
 import { claimTokenSqlite } from "../token-replay/sqlite";
 import type { KeyTokenStore } from "./store";
+import { credentialQuery } from "../sign-in-queries";
 
 /**
  * The same key token operations as the PostgreSQL store, with the same strict boundaries: a
@@ -11,39 +12,18 @@ import type { KeyTokenStore } from "./store";
  * expired over five minutes ago.
  */
 export function keyTokenStoreSqlite(db: SqliteDatabase): KeyTokenStore {
+  const query = credentialQuery(schema);
   return {
     findCredentials: (fingerprint) =>
-      Effect.gen(function* () {
-        return yield* db
-          .select({
-            credential: schema.agentCredentials,
-            member: schema.users,
-            provider: schema.organisations.provider,
-            fleet: schema.fleets.slug,
-            ship: schema.ships.name,
-          })
-          .from(schema.agentCredentials)
-          .innerJoin(
-            schema.users,
-            and(
-              eq(schema.users.organisationId, schema.agentCredentials.organisationId),
-              eq(schema.users.id, schema.agentCredentials.userId),
-            ),
-          )
-          .innerJoin(
-            schema.organisations,
-            eq(schema.organisations.id, schema.agentCredentials.organisationId),
-          )
-          .leftJoin(schema.fleets, eq(schema.fleets.id, schema.users.agentFleetId))
-          .leftJoin(schema.ships, eq(schema.ships.id, schema.users.agentShipId))
-          .where(
-            and(
-              eq(schema.agentCredentials.fingerprint, fingerprint),
-              isNull(schema.agentCredentials.revokedAt),
-            ),
-          )
-          .limit(2);
-      }),
+      db
+        .select(query.fields)
+        .from(schema.agentCredentials)
+        .innerJoin(schema.users, query.memberJoin)
+        .innerJoin(schema.organisations, query.organisationJoin)
+        .leftJoin(schema.fleets, query.fleetJoin)
+        .leftJoin(schema.ships, query.shipJoin)
+        .where(query.where(fingerprint))
+        .limit(2),
     claim: (claim) => claimTokenSqlite(db, claim),
     touch: (credentialId) =>
       Effect.gen(function* () {

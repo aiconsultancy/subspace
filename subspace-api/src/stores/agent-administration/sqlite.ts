@@ -5,13 +5,10 @@ import * as sqlite from "../../db/sqlite-schema";
 import { shipNameValues } from "../../db/sqlite-ship-name";
 import { agentReadsSqlite, publishingAgentEditsSqlite } from "../agent-catalogue/sqlite";
 import { recordAuditSqlite } from "../audit/sqlite";
-import { type IssueActivityPublisher, publishAccessChangedSqlite } from "../issue-activity/sqlite";
+import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
-
-// SQLite stores canonical lower-case UUIDs; PostgreSQL compares UUIDs without regard to case.
-const canonical = (id: string) => id.toLowerCase();
 
 /**
  * The SQLite administrator agent change, inside the caller's BEGIN IMMEDIATE transaction. That lock
@@ -23,13 +20,13 @@ export function agentAdministrationEditsSqlite(
 ): AgentAdministrationEdits {
   return {
     ...publishingAgentEditsSqlite(tx, accessChanged),
-    reads: (organisationId) => agentReadsSqlite(tx, canonical(organisationId)),
+    reads: (organisationId) => agentReadsSqlite(tx, organisationId),
     lockOrganisation: () => Effect.void,
     signupProvider: (organisationId) =>
       tx
         .select({ provider: sqlite.organisations.provider })
         .from(sqlite.organisations)
-        .where(eq(sqlite.organisations.id, canonical(organisationId)))
+        .where(eq(sqlite.organisations.id, organisationId))
         .pipe(Effect.map(([row]) => row?.provider)),
     lockFleet: (organisationId, reference) =>
       tx
@@ -37,9 +34,9 @@ export function agentAdministrationEditsSqlite(
         .from(sqlite.fleets)
         .where(
           and(
-            eq(sqlite.fleets.organisationId, canonical(organisationId)),
+            eq(sqlite.fleets.organisationId, organisationId),
             "id" in reference
-              ? eq(sqlite.fleets.id, canonical(reference.id))
+              ? eq(sqlite.fleets.id, reference.id)
               : eq(sqlite.fleets.slug, reference.slug),
           ),
         )
@@ -48,9 +45,7 @@ export function agentAdministrationEditsSqlite(
       tx
         .select()
         .from(sqlite.ships)
-        .where(
-          and(eq(sqlite.ships.fleetId, canonical(fleetId)), eq(sqlite.ships.id, canonical(shipId))),
-        )
+        .where(and(eq(sqlite.ships.fleetId, fleetId), eq(sqlite.ships.id, shipId)))
         .pipe(Effect.map(([row]) => row)),
     lockShipNamed: (fleetId, name) =>
       tx
@@ -58,7 +53,7 @@ export function agentAdministrationEditsSqlite(
         .from(sqlite.ships)
         .where(
           and(
-            eq(sqlite.ships.fleetId, canonical(fleetId)),
+            eq(sqlite.ships.fleetId, fleetId),
             eq(sqlite.ships.nameKey, shipNameValues({ name }).nameKey),
           ),
         )
@@ -67,11 +62,7 @@ export function agentAdministrationEditsSqlite(
       Effect.asVoid(
         tx
           .insert(sqlite.ships)
-          .values({
-            ...shipNameValues({ name }),
-            organisationId: canonical(organisationId),
-            fleetId: canonical(fleetId),
-          })
+          .values({ ...shipNameValues({ name }), organisationId, fleetId })
           .onConflictDoNothing({ target: [sqlite.ships.fleetId, sqlite.ships.nameKey] }),
       ),
     agentById: (organisationId, id) =>
@@ -80,20 +71,20 @@ export function agentAdministrationEditsSqlite(
         .from(sqlite.users)
         .where(
           and(
-            eq(sqlite.users.organisationId, canonical(organisationId)),
+            eq(sqlite.users.organisationId, organisationId),
             isNotNull(sqlite.users.agentRank),
-            eq(sqlite.users.id, canonical(id)),
+            eq(sqlite.users.id, id),
           ),
         )
         .pipe(Effect.map(([row]) => row)),
     revokeCredentials: (organisationId, agentId, revokedById) =>
       tx
         .update(sqlite.agentCredentials)
-        .set({ revokedAt: new Date(), revokedById: canonical(revokedById) })
+        .set({ revokedAt: new Date(), revokedById })
         .where(
           and(
-            eq(sqlite.agentCredentials.organisationId, canonical(organisationId)),
-            eq(sqlite.agentCredentials.userId, canonical(agentId)),
+            eq(sqlite.agentCredentials.organisationId, organisationId),
+            eq(sqlite.agentCredentials.userId, agentId),
             isNull(sqlite.agentCredentials.revokedAt),
           ),
         )
@@ -105,14 +96,10 @@ export function agentAdministrationEditsSqlite(
   };
 }
 
-export function agentAdministrationSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
-): AgentAdministrationStore {
-  const accessChanged = (organisationId: string) =>
-    publishAccessChangedSqlite(db, publish, organisationId);
+export function agentAdministrationSqlite(activity: SqliteIssueActivity): AgentAdministrationStore {
+  const accessChanged = activity.publishAccessChanged;
   return {
     transaction: (work) =>
-      db.transaction((tx) => work(agentAdministrationEditsSqlite(tx, accessChanged))),
+      activity.db.transaction((tx) => work(agentAdministrationEditsSqlite(tx, accessChanged))),
   };
 }

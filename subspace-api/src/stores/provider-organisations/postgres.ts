@@ -1,4 +1,4 @@
-import { and, asc, eq, ne, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import type { PrincipalIdentity } from "../../auth";
@@ -7,6 +7,7 @@ import { lockOrganisation } from "../../organisation-lock";
 import { auditLogs, memberIdentities, organisations, users } from "../../schema";
 import type { LinkProvider } from "../member-lookup/lookup";
 import { findSignedInMemberPostgres } from "../member-lookup/postgres";
+import { providerBindingQuery, providerClaimQueries } from "./queries";
 import {
   type BindingRow,
   providerBinding,
@@ -16,6 +17,12 @@ import {
 } from "./contract";
 
 type Db = EffectPgDatabase;
+
+const claim = providerClaimQueries({ organisations, memberIdentities, users });
+const bindings = providerBindingQuery(
+  { organisations, memberIdentities },
+  sql<number>`count(*)::int`,
+);
 
 /**
  * Serialises, across organisations, every change to which Subspace organisation a provider
@@ -45,29 +52,15 @@ export const providerOrganisationClaimPostgres = (tx: Db, identity: PrincipalIde
           const [own] = yield* tx
             .select({
               id: organisations.id,
-              hasMembers: sql<boolean>`exists (select 1 from ${users} where ${users.organisationId} = ${organisations.id})`,
+              hasMembers: claim.hasMembers<boolean>(),
             })
             .from(organisations)
-            .where(
-              and(
-                eq(organisations.provider, account.provider),
-                eq(organisations.externalId, account.externalOrganisation),
-              ),
-            );
+            .where(claim.organisation(account.provider, account.externalOrganisation));
           return own;
         }),
       link: (account) =>
         Effect.gen(function* () {
-          const [link] = yield* tx
-            .select()
-            .from(memberIdentities)
-            .where(
-              and(
-                eq(memberIdentities.provider, account.provider),
-                eq(memberIdentities.externalOrganisation, account.externalOrganisation),
-                eq(memberIdentities.subject, account.subject),
-              ),
-            );
+          const [link] = yield* tx.select().from(memberIdentities).where(claim.link(account));
           return link;
         }),
       boundTo: (account, ownId) =>
@@ -75,13 +68,7 @@ export const providerOrganisationClaimPostgres = (tx: Db, identity: PrincipalIde
           const [bound] = yield* tx
             .select({ organisationId: memberIdentities.organisationId })
             .from(memberIdentities)
-            .where(
-              and(
-                eq(memberIdentities.provider, account.provider),
-                eq(memberIdentities.externalOrganisation, account.externalOrganisation),
-                ownId ? ne(memberIdentities.organisationId, ownId) : undefined,
-              ),
-            )
+            .where(claim.tenant(account, ownId))
             .limit(1);
           return bound?.organisationId ?? null;
         }),
@@ -92,27 +79,11 @@ export const providerOrganisationClaimPostgres = (tx: Db, identity: PrincipalIde
 export const providerOrganisationBindingsPostgres = (db: Db) =>
   Effect.gen(function* () {
     const rows: BindingRow[] = yield* db
-      .select({
-        organisationProvider: organisations.provider,
-        organisationId: organisations.externalId,
-        provider: memberIdentities.provider,
-        externalOrganisation: memberIdentities.externalOrganisation,
-        accounts: sql<number>`count(*)::int`,
-      })
+      .select(bindings.fields)
       .from(memberIdentities)
-      .innerJoin(organisations, eq(organisations.id, memberIdentities.organisationId))
-      .groupBy(
-        organisations.provider,
-        organisations.externalId,
-        memberIdentities.provider,
-        memberIdentities.externalOrganisation,
-      )
-      .orderBy(
-        asc(organisations.provider),
-        asc(organisations.externalId),
-        asc(memberIdentities.provider),
-        asc(memberIdentities.externalOrganisation),
-      );
+      .innerJoin(organisations, bindings.join)
+      .groupBy(...bindings.groupBy)
+      .orderBy(...bindings.orderBy);
     return rows.map(providerBinding);
   });
 
@@ -132,23 +103,12 @@ export const releaseProviderOrganisationPostgres = (
       const [org] = yield* tx
         .select({ id: organisations.id })
         .from(organisations)
-        .where(
-          and(
-            eq(organisations.provider, organisation.provider),
-            eq(organisations.externalId, organisation.externalId),
-          ),
-        );
+        .where(claim.organisation(organisation.provider, organisation.externalId));
       if (!org) return yield* Effect.fail(organisationMissing(organisation));
       yield* lockOrganisation(tx, org.id);
       const unlinked = yield* tx
         .delete(memberIdentities)
-        .where(
-          and(
-            eq(memberIdentities.organisationId, org.id),
-            eq(memberIdentities.provider, account.provider),
-            eq(memberIdentities.externalOrganisation, account.externalOrganisation),
-          ),
-        )
+        .where(and(eq(memberIdentities.organisationId, org.id), claim.tenant(account)))
         .returning();
       if (unlinked.length)
         yield* tx.insert(auditLogs).values(unlinked.map((row) => unlinkedAudit(org.id, row)));

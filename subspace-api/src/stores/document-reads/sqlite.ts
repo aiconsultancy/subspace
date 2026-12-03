@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -10,7 +10,7 @@ import {
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
 import type { DocumentReadStore } from "./contract";
-import { documentReference } from "./policy";
+import { documentQueries } from "./queries";
 import { visibleIssueSqlite } from "./visible-issue";
 
 type Db = Pick<SqliteDatabase, "select">;
@@ -25,6 +25,7 @@ const canonical = (id: string) => id.toLowerCase();
  */
 export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadStore {
   const organisation = canonical(member.organisationId);
+  const query = documentQueries(sqlite, organisation);
   const scoped = <A, E>(use: (policy: InitiativePolicy | null) => Effect.Effect<A, E>) =>
     Effect.flatMap(sqliteInitiativeAuthorisation(db).scoped(member), use);
   const visible = (policy: InitiativePolicy | null) =>
@@ -32,84 +33,37 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
       ? and(
           inArray(
             sqlite.issueDocuments.originalProjectId,
-            readableProjectIdsSqlite(db, member, policy),
+            readableProjectIdsSqlite(member, policy),
           ),
-          inArray(sqlite.issueDocuments.issueId, readableIssueIdsSqlite(db, member, policy)),
+          inArray(sqlite.issueDocuments.issueId, readableIssueIdsSqlite(member, policy)),
         )
       : undefined;
   const documents = () =>
     db
       .select({ doc: sqlite.issueDocuments, rev: sqlite.documentRevisions, author: sqlite.users })
       .from(sqlite.issueDocuments)
-      .innerJoin(
-        sqlite.documentRevisions,
-        and(
-          eq(sqlite.documentRevisions.organisationId, organisation),
-          eq(sqlite.documentRevisions.documentId, sqlite.issueDocuments.id),
-          eq(sqlite.documentRevisions.number, sqlite.issueDocuments.currentRevision),
-        ),
-      )
-      .innerJoin(
-        sqlite.users,
-        and(
-          eq(sqlite.users.organisationId, organisation),
-          eq(sqlite.users.id, sqlite.issueDocuments.authorId),
-        ),
-      );
+      .innerJoin(sqlite.documentRevisions, query.currentRevisionJoin)
+      .innerJoin(sqlite.users, query.authorJoin);
   const revisions = (policy: InitiativePolicy | null, documentId: string, number?: number) =>
     db
       .select({ rev: sqlite.documentRevisions, author: sqlite.users })
       .from(sqlite.documentRevisions)
-      .innerJoin(
-        sqlite.users,
-        and(
-          eq(sqlite.users.id, sqlite.documentRevisions.authorId),
-          eq(sqlite.users.organisationId, organisation),
-        ),
-      )
-      .where(
-        and(
-          eq(sqlite.documentRevisions.organisationId, organisation),
-          eq(sqlite.documentRevisions.documentId, canonical(documentId)),
-          number === undefined ? undefined : eq(sqlite.documentRevisions.number, number),
-          inArray(
-            sqlite.documentRevisions.documentId,
-            db
-              .select({ id: sqlite.issueDocuments.id })
-              .from(sqlite.issueDocuments)
-              .where(and(eq(sqlite.issueDocuments.organisationId, organisation), visible(policy))),
-          ),
-        ),
-      );
+      .innerJoin(sqlite.users, query.revisionAuthorJoin)
+      .where(query.revisions(documentId, number, visible(policy)));
   return {
     document: (reference) =>
-      scoped((policy) => {
-        const key = documentReference(reference);
-        return documents()
-          .where(
-            and(
-              eq(sqlite.issueDocuments.organisationId, organisation),
-              key.kind === "id"
-                ? eq(sqlite.issueDocuments.id, canonical(key.value))
-                : eq(sqlite.issueDocuments.reference, key.value),
-              visible(policy),
-            ),
-          )
-          .pipe(Effect.map(([row]) => row));
-      }),
+      scoped((policy) =>
+        documents()
+          .where(query.document(reference, visible(policy)))
+          .pipe(Effect.map(([row]) => row)),
+      ),
     issueDocuments: (issueReference, filter) =>
       scoped((policy) =>
         Effect.gen(function* () {
           const issue = yield* visibleIssueSqlite(db, member, policy, issueReference);
           if (!issue) return undefined;
           const rows = yield* documents().where(
-            and(
-              eq(sqlite.issueDocuments.organisationId, organisation),
-              eq(sqlite.issueDocuments.issueId, issue.id),
-              filter.type ? eq(sqlite.issueDocuments.type, filter.type) : undefined,
-              filter.includeArchived ? undefined : isNull(sqlite.issueDocuments.archivedAt),
-              visible(policy),
-            ),
+            query.issueDocuments(issue.id, filter, visible(policy)),
           );
           return { issueId: issue.id, rows };
         }),

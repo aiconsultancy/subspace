@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { Database, databaseLayer } from "../src/db";
@@ -464,7 +465,8 @@ function postgresHarness(database: PostgresDatabase): Harness {
 function sqliteHarness(path: string): Harness {
   const published: string[] = [];
   const publish = (payload: string) => Effect.sync(() => void published.push(payload));
-  const selected = (db: SqliteDatabase) => SelectedDatabase.of({ backend: "sqlite", db, publish });
+  const selected = (db: SqliteDatabase) =>
+    SelectedDatabase.of({ backend: "sqlite", ...sqliteIssueActivity(db, publish) });
   const withDb = <A>(use: (db: SqliteDatabase) => Effect.Effect<A, unknown>) =>
     Effect.runPromise(Effect.scoped(Effect.flatMap(openSqlite(path), use)));
   const seed = (db: SqliteDatabase) =>

@@ -55,7 +55,7 @@ export function replaceWorkflow(
   return onBackend({
     postgres: (db) =>
       db.transaction((tx) => replaceWorkflowWith(workflowPostgres(tx), member, reference, input)),
-    sqlite: (db, publish) => replaceWorkflowSqlite(db, publish, member, reference, input),
+    sqlite: (activity) => replaceWorkflowSqlite(activity, member, reference, input),
   });
 }
 
@@ -70,7 +70,7 @@ export function deleteState(
       db.transaction((tx) =>
         deleteStateWith(workflowPostgres(tx), member, reference, stateId, input),
       ),
-    sqlite: (db, publish) => deleteStateSqlite(db, publish, member, reference, stateId, input),
+    sqlite: (activity) => deleteStateSqlite(activity, member, reference, stateId, input),
   });
 }
 
@@ -81,7 +81,7 @@ export function previewEstimates(
 ) {
   return onBackend({
     postgres: (db) => previewEstimatesWith(workflowPostgres(db), member, reference, scale),
-    sqlite: (db) => previewEstimatesSqlite(db, member, reference, scale),
+    sqlite: ({ db }) => previewEstimatesSqlite(db, member, reference, scale),
   });
 }
 
@@ -95,7 +95,7 @@ export function changeEstimateScale(
       db.transaction((tx) =>
         changeEstimateScaleWith(workflowPostgres(tx), member, reference, input),
       ),
-    sqlite: (db, publish) => changeEstimateScaleSqlite(db, publish, member, reference, input),
+    sqlite: (activity) => changeEstimateScaleSqlite(activity, member, reference, input),
   });
 }
 

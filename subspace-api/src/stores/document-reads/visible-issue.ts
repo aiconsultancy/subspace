@@ -44,7 +44,7 @@ export function visibleIssuePostgres(
           and(
             eq(issues.organisationId, organisationId),
             kind === "id" ? eq(issues.id, value) : eq(issues.identifier, value),
-            policy ? inArray(issues.projectId, readableProjectIds(db, member, policy)) : undefined,
+            policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
           ),
         )
         .pipe(Effect.map(([row]) => row)),
@@ -81,7 +81,7 @@ export function visibleIssueSqlite(
             eq(sqliteIssues.organisationId, organisationId),
             kind === "id" ? eq(sqliteIssues.id, value) : eq(sqliteIssues.identifier, value),
             policy
-              ? inArray(sqliteIssues.projectId, readableProjectIdsSqlite(db, member, policy))
+              ? inArray(sqliteIssues.projectId, readableProjectIdsSqlite(member, policy))
               : undefined,
           ),
         )

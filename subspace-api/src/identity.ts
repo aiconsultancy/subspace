@@ -171,7 +171,7 @@ export const pairedSubject = (userId: string) => `${pairedSubjectPrefix}${userId
 export const findSignedInMember = (identity: PrincipalIdentity) =>
   onBackend({
     postgres: (db) => findSignedInMemberPostgres(db, identity),
-    sqlite: (db) => findSignedInMemberSqlite(db, identity),
+    sqlite: ({ db }) => findSignedInMemberSqlite(db, identity),
   });
 
 /** The member a provider account signs in as, registered or through a linked account. */
@@ -226,7 +226,7 @@ export const localMember = (
   const sign = { email, displayName, externalId, dev, reserved, usernameFrom };
   return onBackend({
     postgres: (db) => localMemberPostgres(db, sign),
-    sqlite: (db, publish) => localMemberSqlite(db, publish, sign),
+    sqlite: (activity) => localMemberSqlite(activity, sign),
   });
 };
 

@@ -16,7 +16,7 @@ import {
 } from "../src/reviews";
 import * as postgres from "../src/schema";
 import {
-  withSqliteIssueActivity,
+  sqliteIssueActivity,
   type IssueActivityPublisher,
 } from "../src/stores/issue-activity/sqlite";
 import {
@@ -603,7 +603,8 @@ function sqliteEngine(
       .from(sqlite.users)
       .where(eq(sqlite.users.id, who === "owner" ? ids.owner : ids.editor))
       .pipe(Effect.map(([row]) => row!));
-  const selected = { backend: "sqlite" as const, db, publish };
+  const activity = sqliteIssueActivity(db, publish);
+  const selected = { backend: "sqlite" as const, ...activity };
   const onSelected = <A, E>(effect: Effect.Effect<A, E, SelectedDatabase>) =>
     effect.pipe(Effect.provideService(SelectedDatabase, selected));
   return {
@@ -624,7 +625,7 @@ function sqliteEngine(
     record: (reference, input, abort = false) =>
       Effect.flatMap(member("editor"), (m) =>
         abort
-          ? withSqliteIssueActivity(db, publish, (tx, append) =>
+          ? activity.withIssueActivity((tx, append) =>
               Effect.andThen(
                 recordReviewWith(issueReviewStoreSqlite(tx, m, append), m, reference, input),
                 Effect.fail(rolledBack),

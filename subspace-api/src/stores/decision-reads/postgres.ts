@@ -1,4 +1,4 @@
-import { and, desc, eq, exists, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { alias } from "drizzle-orm/pg-core";
 import { Effect } from "effect";
@@ -13,7 +13,8 @@ import {
   projects,
   users,
 } from "../../schema";
-import { isUuid } from "../../validation";
+import * as schema from "../../schema";
+import { decisionQueries } from "./queries";
 import { decisionMissingWith } from "../decision-access/policy";
 import { decisionApprovalReadsPostgres } from "../decision-access/postgres";
 import type { InitiativePolicy } from "../initiative-access/policy";
@@ -45,19 +46,12 @@ import {
 type Db = (typeof Database)["Service"];
 type Reader = Db;
 
-const orgScope = (member: DecisionScope) => eq(decisions.organisationId, member.organisationId);
-const projectJoin = (member: DecisionScope) =>
-  and(eq(projects.organisationId, member.organisationId), eq(projects.id, decisions.projectId));
-const actorJoin = (member: DecisionScope) =>
-  and(eq(users.organisationId, member.organisationId), eq(users.id, decisions.recordedById));
+const queries = (member: DecisionScope) => decisionQueries(schema, member.organisationId);
+const orgScope = (member: DecisionScope) => queries(member).scope;
+const projectJoin = (member: DecisionScope) => queries(member).projectJoin;
+const actorJoin = (member: DecisionScope) => queries(member).actorJoin;
 
 const maker = alias(users, "decision_maker");
-const decisionSummary = {
-  id: decisions.id,
-  identifier: decisions.identifier,
-  title: decisions.title,
-  status: decisions.status,
-};
 
 function joinedDecisions(db: Reader, member: DecisionScope) {
   return db
@@ -86,13 +80,10 @@ export function rowData(
   policy: InitiativePolicy | null = null,
 ) {
   return joinedDecisions(db, member).where(
-    and(
-      orgScope(member),
+    queries(member).reference(
+      reference,
+      project,
       visibleProjectFilter(policy, projects.initiativeId),
-      isUuid(reference)
-        ? eq(decisions.id, reference)
-        : eq(decisions.identifier, reference.toUpperCase()),
-      project ? eq(decisions.projectId, project) : undefined,
     ),
   );
 }
@@ -105,21 +96,15 @@ export function linkedIssues(
 ) {
   if (!ids.length) return Effect.succeed(new Map<string, DecisionIssueLink[]>());
   return Effect.gen(function* () {
-    const org = member.organisationId;
+    const query = queries(member);
     const rows = yield* db
-      .select({
-        decisionId: decisionIssues.decisionId,
-        id: issues.id,
-        identifier: issues.identifier,
-        title: issues.title,
-      })
+      .select(query.links)
       .from(decisionIssues)
-      .innerJoin(issues, and(eq(issues.organisationId, org), eq(issues.id, decisionIssues.issueId)))
+      .innerJoin(issues, query.issueJoin)
       .where(
-        and(
-          eq(decisionIssues.organisationId, org),
-          inArray(decisionIssues.decisionId, [...ids]),
-          policy ? inArray(issues.projectId, readableProjectIds(db, member, policy)) : undefined,
+        query.linkedIssues(
+          ids,
+          policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
         ),
       )
       .orderBy(issues.identifier, issues.id);
@@ -137,15 +122,13 @@ function relatedSummaries(
   return ids.length
     ? Effect.map(
         db
-          .select(decisionSummary)
+          .select(queries(member).summary)
           .from(decisions)
           .where(
             and(
               orgScope(member),
               inArray(decisions.id, ids),
-              policy
-                ? inArray(decisions.projectId, readableProjectIds(db, member, policy))
-                : undefined,
+              policy ? inArray(decisions.projectId, readableProjectIds(member, policy)) : undefined,
             ),
           ),
         (found) => new Map(found.map((row) => [row.id, row])),
@@ -174,46 +157,18 @@ function searchCondition(search: SearchPlan) {
 }
 
 function decisionConditions(
-  db: Reader,
   member: DecisionScope,
   plan: DecisionFilterPlan,
   policy: InitiativePolicy | null,
 ) {
-  const { project, issue, madeByType, tag, search } = plan;
+  const { tag, search } = plan;
   return and(
-    orgScope(member),
-    visibleProjectFilter(policy, projects.initiativeId),
-    project
-      ? "id" in project
-        ? eq(decisions.projectId, project.id)
-        : eq(projects.key, project.key)
-      : undefined,
-    madeByType ? eq(decisions.madeByType, madeByType) : undefined,
+    queries(member).filter(
+      plan,
+      visibleProjectFilter(policy, projects.initiativeId),
+      policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
+    ),
     tag !== undefined ? sql`${decisions.tags} @> ${JSON.stringify([tag])}::jsonb` : undefined,
-    issue
-      ? exists(
-          db
-            .select({ id: decisionIssues.issueId })
-            .from(decisionIssues)
-            .innerJoin(
-              issues,
-              and(
-                eq(issues.organisationId, member.organisationId),
-                eq(issues.id, decisionIssues.issueId),
-              ),
-            )
-            .where(
-              and(
-                eq(decisionIssues.organisationId, member.organisationId),
-                eq(decisionIssues.decisionId, decisions.id),
-                policy
-                  ? inArray(issues.projectId, readableProjectIds(db, member, policy))
-                  : undefined,
-                "id" in issue ? eq(issues.id, issue.id) : eq(issues.identifier, issue.identifier),
-              ),
-            ),
-        )
-      : undefined,
     search ? searchCondition(search) : undefined,
   );
 }
@@ -287,7 +242,7 @@ export function listDecisionsPostgres(db: Db, member: DecisionScope, query: Deci
         const rows = yield* joinedDecisions(tx, member)
           .where(
             and(
-              decisionConditions(tx, member, plan, access.policy),
+              decisionConditions(member, plan, access.policy),
               status?.length ? inArray(decisions.status, [...status]) : undefined,
               anchor
                 ? sql`(${decisions.createdAt}, ${decisions.id}) < (${anchor.time}::timestamptz, ${anchor.id}::uuid)`
@@ -329,7 +284,7 @@ export function countDecisionsPostgres(db: Db, member: DecisionScope, query: Dec
           .from(decisions)
           .innerJoin(projects, projectJoin(member))
           .innerJoin(users, actorJoin(member))
-          .where(decisionConditions(tx, member, plan, access.policy))
+          .where(decisionConditions(member, plan, access.policy))
           .groupBy(decisions.status);
         return decisionCounts(rows);
       }),
@@ -386,7 +341,7 @@ function visibleIssueIdsPostgres(
       and(
         eq(issues.organisationId, member.organisationId),
         inArray(issues.id, [...ids]),
-        policy ? inArray(issues.projectId, readableProjectIds(db, member, policy)) : undefined,
+        policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
       ),
     )
     .pipe(Effect.map((rows) => new Set(rows.map(({ id }) => id))));

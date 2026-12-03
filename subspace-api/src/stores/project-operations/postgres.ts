@@ -1,9 +1,9 @@
-import { and, eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, type SQL } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { projects, users } from "../../schema";
 import type { ProjectLookup } from "../project-lookup/lookup";
-import type { IssueNumberRow } from "./counter";
+import { takeIssueNumberWith } from "./counter";
 
 /** Every project of the organisation with its lead, as the PostgreSQL project list has always read them. */
 export function listProjectRowsPostgres(
@@ -24,18 +24,15 @@ export function listProjectRowsPostgres(
   });
 }
 
-/** Advances the project's counter in one UPDATE ... RETURNING, inside the caller's transaction. */
 export function takeIssueNumberPostgres(
-  db: EffectPgDatabase,
+  db: Pick<EffectPgDatabase, "execute">,
   organisationId: string,
   projectId: string,
 ) {
-  return Effect.gen(function* () {
-    const rows = yield* db
-      .update(projects)
-      .set({ nextIssueNumber: sql`${projects.nextIssueNumber} + 1` })
-      .where(and(eq(projects.organisationId, organisationId), eq(projects.id, projectId)))
-      .returning({ nextIssueNumber: projects.nextIssueNumber });
-    return rows satisfies IssueNumberRow[];
-  });
+  return takeIssueNumberWith(
+    (statement) => db.execute(statement, "objects"),
+    projects,
+    organisationId,
+    projectId,
+  );
 }

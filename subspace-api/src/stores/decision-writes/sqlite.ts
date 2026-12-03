@@ -1,23 +1,23 @@
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
-import type { SqliteDatabase } from "../../db/sqlite";
 import { decisionTextChanges, decisionTextValues } from "../../db/sqlite-decision-text";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
-import { isUuid } from "../../validation";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { decisionApprovalReadsSqlite } from "../decision-access/sqlite";
-import { decisionSnapshotSqlite, getDecisionSqlite } from "../decision-reads/sqlite";
 import {
-  readableProjectIdsSqlite,
-  sqliteInitiativeAuthorisation,
-  visibleProjectFilterSqlite,
-} from "../initiative-access/sqlite";
+  decisionSnapshotSqlite,
+  getDecisionSqlite,
+  linkedIssuesSqlite,
+  rowDataSqlite,
+} from "../decision-reads/sqlite";
+import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { issueActivityInput } from "../issue-activity/activity";
 import {
-  type IssueActivityPublisher,
   type SqliteIssueTransaction,
-  withSqliteIssueActivity,
+  touchIssueSqlite,
+  type AppendSqliteIssueActivity,
+  type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
@@ -36,8 +36,6 @@ import {
   queueDocumentApprovalWith,
   supersedePendingApprovalsWith,
 } from "./policy";
-
-type AppendActivity = Parameters<Parameters<typeof withSqliteIssueActivity>[2]>[1];
 
 // SQLite stores canonical lower-case UUID text, which its CHECK constraints enforce. Inputs keep
 // the case the client sent, as PostgreSQL's UUID type compares them.
@@ -87,7 +85,7 @@ function updateValues(values: DecisionUpdate) {
 export function decisionWritesSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
-  append: AppendActivity,
+  append: AppendSqliteIssueActivity,
 ): DecisionWriteStore {
   const org = canonical(member.organisationId);
   const orgScope = eq(sqlite.decisions.organisationId, org);
@@ -109,68 +107,37 @@ export function decisionWritesSqlite(
     decision: (reference, projectId) =>
       Effect.gen(function* () {
         const policy = yield* authorisation.scoped(member);
-        const [row] = yield* tx
-          .select({
-            decision: sqlite.decisions,
-            project: {
-              archivedAt: sqlite.projects.archivedAt,
-              initiativeId: sqlite.projects.initiativeId,
-              humanApprovalApprovers: sqlite.projects.humanApprovalApprovers,
-            },
-          })
-          .from(sqlite.decisions)
-          .innerJoin(
-            sqlite.projects,
-            and(
-              eq(sqlite.projects.organisationId, org),
-              eq(sqlite.projects.id, sqlite.decisions.projectId),
-            ),
-          )
-          .innerJoin(
-            sqlite.users,
-            and(
-              eq(sqlite.users.organisationId, org),
-              eq(sqlite.users.id, sqlite.decisions.recordedById),
-            ),
-          )
-          .where(
-            and(
-              orgScope,
-              visibleProjectFilterSqlite(policy, sqlite.projects.initiativeId),
-              isUuid(reference)
-                ? eq(sqlite.decisions.id, canonical(reference))
-                : eq(sqlite.decisions.identifier, reference.toUpperCase()),
-              projectId ? eq(sqlite.decisions.projectId, canonical(projectId)) : undefined,
-            ),
-          );
-        return row;
+        const [row] = yield* rowDataSqlite(
+          tx,
+          { ...member, organisationId: org },
+          reference,
+          projectId,
+          policy,
+        );
+        return row
+          ? {
+              decision: row.decision,
+              project: {
+                archivedAt: row.project.archivedAt,
+                initiativeId: row.project.initiativeId,
+                humanApprovalApprovers: row.project.humanApprovalApprovers,
+              },
+            }
+          : undefined;
       }),
     detail: (reference) => getDecisionSqlite(tx, member, reference),
     snapshot: (id) => decisionSnapshotSqlite(tx, member, id),
     linkedIssueIds: (decisionId) =>
       Effect.gen(function* () {
         const policy = yield* authorisation.scoped(member);
-        const rows = yield* tx
-          .select({ id: sqlite.issues.id })
-          .from(sqlite.decisionIssues)
-          .innerJoin(
-            sqlite.issues,
-            and(
-              eq(sqlite.issues.organisationId, org),
-              eq(sqlite.issues.id, sqlite.decisionIssues.issueId),
-            ),
-          )
-          .where(
-            and(
-              eq(sqlite.decisionIssues.organisationId, org),
-              eq(sqlite.decisionIssues.decisionId, canonical(decisionId)),
-              policy
-                ? inArray(sqlite.issues.projectId, readableProjectIdsSqlite(tx, member, policy))
-                : undefined,
-            ),
-          )
-          .orderBy(sql`${sqlite.issues.identifier} collate binary`, asc(sqlite.issues.id));
-        return rows.map(({ id }) => id);
+        const id = canonical(decisionId);
+        const links = yield* linkedIssuesSqlite(
+          tx,
+          { ...member, organisationId: org },
+          [id],
+          policy,
+        );
+        return (links.get(id) ?? []).map(({ id }) => id);
       }),
     issue: (reference) =>
       Effect.gen(function* () {
@@ -333,14 +300,7 @@ export function decisionWritesSqlite(
           ],
         })
         .pipe(Effect.asVoid),
-    touchIssue: (issueId) =>
-      tx
-        .update(sqlite.issues)
-        .set({
-          lastActivityAt: sql`max(${sqlite.issues.lastActivityAt}, ${sqlite.epochMilliseconds})`,
-        })
-        .where(and(eq(sqlite.issues.organisationId, org), eq(sqlite.issues.id, canonical(issueId))))
-        .pipe(Effect.asVoid),
+    touchIssue: (issueId) => touchIssueSqlite(tx, org, issueId),
     recordActivity: (issueId, kind, data) =>
       append(issueActivityInput(member, canonical(issueId), kind, data)).pipe(Effect.asVoid),
     audit: (fields) => recordAuditSqlite(tx, member, fields).pipe(Effect.asVoid),
@@ -348,25 +308,23 @@ export function decisionWritesSqlite(
 }
 
 export function createDecisionSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   input: NewDecisionInput,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     createDecisionWith(decisionWritesSqlite(tx, member, append), member, input),
   );
 }
 
 export function changeDecisionSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   input: DecisionChange,
   trustedChat?: "slack",
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     changeDecisionWith(
       decisionWritesSqlite(tx, member, append),
       member,
@@ -377,11 +335,11 @@ export function changeDecisionSqlite(
   );
 }
 
-/** Queues a document approval on the caller's `withSqliteIssueActivity` transaction, without opening another. */
+/** Queues a document approval on the caller's activity transaction, without opening another. */
 export function queueDocumentApprovalSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
-  append: AppendActivity,
+  append: AppendSqliteIssueActivity,
   projectId: string,
   document: {
     id: string;
@@ -399,11 +357,11 @@ export function queueDocumentApprovalSqlite(
   );
 }
 
-/** Supersedes pending approvals on the caller's `withSqliteIssueActivity` transaction, without opening another. */
+/** Supersedes pending approvals on the caller's activity transaction, without opening another. */
 export function supersedePendingApprovalsSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
-  append: AppendActivity,
+  append: AppendSqliteIssueActivity,
   projectId: string,
   issueIds: readonly string[],
   older?: EarlierApproval,

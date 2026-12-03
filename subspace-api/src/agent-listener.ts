@@ -134,7 +134,7 @@ export const findAgents = (listener: AgentListener, reference: string) =>
   onBackend({
     postgres: (db) =>
       agentLookup(db, listener, reference).pipe(Effect.map((rows) => rows.map(withAgentPlacement))),
-    sqlite: (db) => findAgentsSqlite(db, listener, reference),
+    sqlite: ({ db }) => findAgentsSqlite(db, listener, reference),
   });
 
 /** Looks up the candidate agents for a header value. Tests replace it. */

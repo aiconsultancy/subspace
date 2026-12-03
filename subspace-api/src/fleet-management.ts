@@ -122,7 +122,7 @@ const time = () => Math.floor(Date.now() / 1000);
 const onManagementReads = <A, E, R>(read: (reads: ManagementReads) => Effect.Effect<A, E, R>) =>
   onBackend({
     postgres: (db) => read(managementReadsPostgres(db)),
-    sqlite: (db) => read(managementReadsSqlite(db)),
+    sqlite: ({ db }) => read(managementReadsSqlite(db)),
   });
 
 export const managementHandlers =

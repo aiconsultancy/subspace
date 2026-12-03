@@ -14,7 +14,10 @@ import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
 import type { CommentInput } from "../src/issue-contract";
 import * as postgres from "../src/schema";
-import type { IssueActivityPublisher } from "../src/stores/issue-activity/sqlite";
+import {
+  type IssueActivityPublisher,
+  sqliteIssueActivity,
+} from "../src/stores/issue-activity/sqlite";
 import {
   changeCommentSqlite,
   createCommentSqlite,
@@ -388,6 +391,8 @@ function sqliteHarness(
     Effect.sync(() => {
       events.push(eventOf(payload));
     });
+  const activity = sqliteIssueActivity(db, publish);
+  const otherActivity = sqliteIssueActivity(other, publish);
   const memberOf = (who: Who) =>
     db
       .select()
@@ -428,23 +433,23 @@ function sqliteHarness(
     fx,
     create: (who, issue, payload) =>
       Effect.flatMap(memberOf(who), (member) =>
-        createCommentSqlite(db, publish, member, reference(issue), payload),
+        createCommentSqlite(activity, member, reference(issue), payload),
       ),
     change: (who, issue, commentId, change) =>
       Effect.flatMap(memberOf(who), (member) =>
-        changeCommentSqlite(db, publish, member, reference(issue), commentId, change),
+        changeCommentSqlite(activity, member, reference(issue), commentId, change),
       ),
     race: (who, issue, commentId, [first, second]) =>
       Effect.all(
         [
           settle(
             Effect.flatMap(memberOf(who), (member) =>
-              changeCommentSqlite(db, publish, member, reference(issue), commentId, first),
+              changeCommentSqlite(activity, member, reference(issue), commentId, first),
             ),
           ),
           settle(
             Effect.flatMap(memberOf(who), (member) =>
-              changeCommentSqlite(other, publish, member, reference(issue), commentId, second),
+              changeCommentSqlite(otherActivity, member, reference(issue), commentId, second),
             ),
           ),
         ],

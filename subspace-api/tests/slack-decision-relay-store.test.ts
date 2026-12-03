@@ -14,6 +14,7 @@ import { decisionNotFound } from "../src/stores/decision-reads/contract";
 import { decisionWritesPostgres } from "../src/stores/decision-writes/postgres";
 import { createDecisionWith, type NewDecisionInput } from "../src/stores/decision-writes/policy";
 import { createDecisionSqlite } from "../src/stores/decision-writes/sqlite";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import type {
   SlackActor,
   SlackAnswer,
@@ -237,7 +238,7 @@ function seedPostgres(db: EffectPgDatabase) {
 }
 
 function sqliteOps(db: SqliteDatabase): Ops {
-  const publish = () => Effect.void;
+  const activity = sqliteIssueActivity(db, () => Effect.void);
   const load = (userId: string) =>
     db
       .select()
@@ -245,9 +246,9 @@ function sqliteOps(db: SqliteDatabase): Ops {
       .where(eq(sqlite.users.id, userId))
       .pipe(Effect.map(([row]) => row!));
   return {
-    store: slackDecisionStoreSqlite(db, publish),
+    store: slackDecisionStoreSqlite(activity),
     create: (captainId, input) =>
-      Effect.flatMap(load(captainId), (member) => createDecisionSqlite(db, publish, member, input)),
+      Effect.flatMap(load(captainId), (member) => createDecisionSqlite(activity, member, input)),
     archive: (projectId) =>
       db
         .update(sqlite.projects)
@@ -268,7 +269,7 @@ function sqliteOps(db: SqliteDatabase): Ops {
         .pipe(Effect.map(([row]) => row!.n)),
     decision: (decisionId) =>
       Effect.flatMap(load(ids.owner), (member) =>
-        slackDecisionStoreSqlite(db, publish).decision(member, decisionId),
+        slackDecisionStoreSqlite(activity).decision(member, decisionId),
       ),
   };
 }

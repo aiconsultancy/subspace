@@ -14,7 +14,10 @@ import { createIssue } from "../src/issues";
 import * as postgres from "../src/schema";
 import { foreignFleetDetail } from "../src/stores/fleet-ownership/policy";
 import { frontendDesignApprovalRequired } from "../src/stores/human-approvals/policy";
-import type { IssueActivityPublisher } from "../src/stores/issue-activity/sqlite";
+import {
+  type IssueActivityPublisher,
+  sqliteIssueActivity,
+} from "../src/stores/issue-activity/sqlite";
 import { createIssueSqlite } from "../src/stores/issue-create/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { isIssueChange } from "./issue-channel";
@@ -515,7 +518,7 @@ function sqliteHarness(
       .pipe(Effect.map(([row]) => row as Member));
   const createOn = (conn: SqliteDatabase, who: Who, body: Payload, key?: string) =>
     Effect.flatMap(memberOf(who), (member) =>
-      createIssueSqlite(conn, publish, member, body, key),
+      createIssueSqlite(sqliteIssueActivity(conn, publish), member, body, key),
     ).pipe(Effect.map(summarise));
   const rowCount = (rows: readonly unknown[]) => rows.length;
   const countRows = (

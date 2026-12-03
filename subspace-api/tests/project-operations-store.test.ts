@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { fileURLToPath } from "node:url";
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
@@ -333,8 +334,7 @@ test("SQLite scope is applied before paging and rechecked on project writes", ()
     }).pipe(
       Effect.provideService(SelectedDatabase, {
         backend: "sqlite",
-        db,
-        publish: () => Effect.void,
+        ...sqliteIssueActivity(db, () => Effect.void),
       }),
     ),
   ));

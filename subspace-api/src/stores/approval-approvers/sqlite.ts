@@ -1,15 +1,16 @@
-import { and, asc, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import {
-  initiativeMemberships,
   initiatives,
+  initiativeMemberships,
   initiativeStakeholders,
   users,
 } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { initiativePlacementsSqlite } from "../initiative-placement/sqlite";
+import { approvalCandidateQueries } from "./query";
 import {
   type ApprovalCandidateReads,
   approvalCandidatesWith,
@@ -21,8 +22,12 @@ type Reader = Pick<SqliteDatabase, "all" | "select">;
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
 
-const activeHuman = (organisationId: string) =>
-  and(eq(users.organisationId, organisationId), eq(users.active, true), isNull(users.agentRank));
+const candidates = approvalCandidateQueries({
+  users,
+  initiatives,
+  initiativeMemberships,
+  initiativeStakeholders,
+});
 
 /** The SQLite approval reads, in the caller's transaction or read snapshot. */
 export function approvalCandidateReadsSqlite(db: Reader, member: Member) {
@@ -40,46 +45,9 @@ export function approvalCandidateReadsSqlite(db: Reader, member: Member) {
         .from(users)
         .where(
           and(
-            activeHuman(organisationId),
+            candidates.activeHuman(organisationId),
             onlyUserId ? eq(users.id, canonical(onlyUserId)) : undefined,
-            or(
-              exists(
-                db
-                  .select({ one: sql`1` })
-                  .from(initiatives)
-                  .where(
-                    and(
-                      eq(initiatives.organisationId, users.organisationId),
-                      inArray(initiatives.id, ancestorIds.map(canonical)),
-                      eq(initiatives.ownerId, users.id),
-                    ),
-                  ),
-              ),
-              exists(
-                db
-                  .select({ one: sql`1` })
-                  .from(initiativeMemberships)
-                  .where(
-                    and(
-                      eq(initiativeMemberships.organisationId, users.organisationId),
-                      inArray(initiativeMemberships.initiativeId, ancestorIds.map(canonical)),
-                      eq(initiativeMemberships.userId, users.id),
-                    ),
-                  ),
-              ),
-              exists(
-                db
-                  .select({ one: sql`1` })
-                  .from(initiativeStakeholders)
-                  .where(
-                    and(
-                      eq(initiativeStakeholders.organisationId, users.organisationId),
-                      eq(initiativeStakeholders.initiativeId, canonical(initiativeId)),
-                      eq(initiativeStakeholders.userId, users.id),
-                    ),
-                  ),
-              ),
-            ),
+            candidates.branchPeople(canonical(initiativeId), ancestorIds.map(canonical)),
           ),
         )
         .orderBy(sql`${users.displayName} collate binary`, asc(users.id)),
@@ -102,7 +70,9 @@ export function activeApprovalUserSqlite(db: Reader, member: Member, id: string)
   return db
     .select({ id: users.id })
     .from(users)
-    .where(and(activeHuman(canonical(member.organisationId)), eq(users.id, canonical(id))))
+    .where(
+      and(candidates.activeHuman(canonical(member.organisationId)), eq(users.id, canonical(id))),
+    )
     .pipe(Effect.map((rows) => rows.length > 0));
 }
 

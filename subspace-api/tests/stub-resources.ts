@@ -7,13 +7,17 @@ import { githubConfig } from "../src/github-app";
 import { GithubPollState, githubPollState } from "../src/github-poll";
 import { SlackDecisionRelay } from "../src/slack-decision-relay";
 import { Storage } from "../src/storage";
+import { auditReaderLayer } from "../src/stores/audit/layer";
+import { notificationsLayer } from "../src/stores/notifications/layer";
 import { UpdateHub } from "../src/updates";
 import { ReservedUsernames } from "../src/usernames";
 
 export function stubResources(db: (typeof Database)["Service"]): Resources {
   const unexpectedBlobAccess = () => Promise.reject(new Error("Unexpected blob storage access."));
   return Layer.mergeAll(
-    Layer.succeed(SelectedDatabase, { backend: "postgres", db }),
+    Layer.merge(auditReaderLayer, notificationsLayer).pipe(
+      Layer.provideMerge(Layer.succeed(SelectedDatabase, { backend: "postgres", db })),
+    ),
     Layer.succeed(UpdateHub, { subscribe: () => "offline", remove: () => {} }),
     Layer.succeed(Storage, {
       put: unexpectedBlobAccess,

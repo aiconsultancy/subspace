@@ -1,16 +1,21 @@
-import { and, asc, eq, exists, inArray, isNull, notInArray } from "drizzle-orm";
+import { and, asc, eq, exists, notInArray } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import {
   lookupReadableIssueSqlite,
   sqliteInitiativeAuthorisation,
-  visibleProjectFilterSqlite,
 } from "../initiative-access/sqlite";
 import { decodeSqliteProject, lookupProjectSqlite } from "../project-lookup/sqlite";
 import type { GithubEdits, GithubReadReads, GithubReadStore } from "./contract";
+import { githubProjectQueries } from "./query";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
+
+const query = githubProjectQueries({
+  projectRepositories: sqlite.projectRepositories,
+  projects: sqlite.projects,
+});
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
@@ -88,13 +93,7 @@ export function readsSqlite(tx: SqliteTransaction): GithubReadReads {
       return tx
         .select({ project: sqlite.projects, lead: sqlite.users })
         .from(sqlite.projectRepositories)
-        .innerJoin(
-          sqlite.projects,
-          and(
-            eq(sqlite.projects.organisationId, organisation),
-            eq(sqlite.projects.id, sqlite.projectRepositories.projectId),
-          ),
-        )
+        .innerJoin(sqlite.projects, query.projectJoin(organisation))
         .innerJoin(
           sqlite.users,
           and(
@@ -102,14 +101,7 @@ export function readsSqlite(tx: SqliteTransaction): GithubReadReads {
             eq(sqlite.users.id, sqlite.projects.leadId),
           ),
         )
-        .where(
-          and(
-            eq(sqlite.projectRepositories.organisationId, organisation),
-            eq(sqlite.projectRepositories.repository, repository),
-            visibleProjectFilterSqlite(policy, sqlite.projects.initiativeId),
-            includeArchived ? undefined : isNull(sqlite.projects.archivedAt),
-          ),
-        )
+        .where(query.projectsForRepository(organisation, repository, includeArchived, policy))
         .pipe(
           Effect.flatMap((rows) =>
             Effect.forEach(rows, ({ project, lead }) =>
@@ -129,20 +121,8 @@ export function readsSqlite(tx: SqliteTransaction): GithubReadReads {
           key: sqlite.projects.key,
         })
         .from(sqlite.projectRepositories)
-        .innerJoin(
-          sqlite.projects,
-          and(
-            eq(sqlite.projects.organisationId, organisation),
-            eq(sqlite.projects.id, sqlite.projectRepositories.projectId),
-          ),
-        )
-        .where(
-          and(
-            eq(sqlite.projectRepositories.organisationId, organisation),
-            inArray(sqlite.projectRepositories.repository, [...repositories]),
-            isNull(sqlite.projects.archivedAt),
-          ),
-        );
+        .innerJoin(sqlite.projects, query.projectJoin(organisation))
+        .where(query.referencesForRepositories(organisation, repositories));
     },
   };
 }

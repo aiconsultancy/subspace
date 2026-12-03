@@ -1,6 +1,5 @@
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
-import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { supersedePendingApprovalsSqlite } from "../decision-writes/sqlite";
@@ -8,9 +7,9 @@ import { fleetOwnershipSqlite } from "../fleet-ownership/sqlite";
 import { humanApprovalReadsSqlite } from "../human-approvals/sqlite";
 import { issueActivityInput } from "../issue-activity/activity";
 import {
-  type IssueActivityPublisher,
   type SqliteIssueTransaction,
-  withSqliteIssueActivity,
+  type AppendSqliteIssueActivity,
+  type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { issueDetailSqlite } from "../issue-detail/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
@@ -18,8 +17,6 @@ import { movePlanningSqlite } from "../move-planning/sqlite";
 import { sqliteTrackerRefreshStore } from "../tracker-refresh/sqlite";
 import type { MoveChange, MoveWriteStore } from "./contract";
 import { type MoveRequest, moveIssueWith } from "./policy";
-
-type AppendActivity = Parameters<Parameters<typeof withSqliteIssueActivity>[2]>[1];
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
@@ -32,7 +29,7 @@ const canonical = (id: string) => id.toLowerCase();
 export function moveWritesSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
-  append: AppendActivity,
+  append: AppendSqliteIssueActivity,
 ): MoveWriteStore {
   const org = canonical(member.organisationId);
   return {
@@ -99,13 +96,12 @@ function moveChangeValues(change: MoveChange) {
  * only after it commits; a failure rolls back every row and suppresses every event.
  */
 export function moveIssueSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   input: MoveRequest,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     Effect.gen(function* () {
       const moved = yield* moveIssueWith(
         moveWritesSqlite(tx, member, append),

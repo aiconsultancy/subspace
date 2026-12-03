@@ -1,4 +1,3 @@
-import { and, asc, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import { hasConstraint } from "../../fleets";
@@ -12,8 +11,11 @@ import {
   providerOrganisationClaimPostgres,
 } from "../provider-organisations/postgres";
 import type { LinkedIdentityStore, LinkEdits, LinkInsert, LinkReads } from "./contract";
+import { identityLinkQueries } from "./query";
 
 type Db = (typeof Database)["Service"];
+
+const query = identityLinkQueries(memberIdentities);
 
 export function linkReadsPostgres(db: Db): LinkReads {
   return {
@@ -22,13 +24,8 @@ export function linkReadsPostgres(db: Db): LinkReads {
       db
         .select()
         .from(memberIdentities)
-        .where(
-          and(
-            eq(memberIdentities.organisationId, organisationId),
-            eq(memberIdentities.userId, memberId),
-          ),
-        )
-        .orderBy(asc(memberIdentities.provider), asc(memberIdentities.id)),
+        .where(query.forMember(organisationId, memberId))
+        .orderBy(...query.order),
   };
 }
 
@@ -42,28 +39,14 @@ export function linkEditsPostgres(tx: Db): LinkEdits {
     confirm: (caller) => confirmCallerWith(callerRecheckPostgres(tx), caller),
     target: (organisationId, identityId) =>
       tx
-        .select({
-          provider: memberIdentities.provider,
-          externalOrganisation: memberIdentities.externalOrganisation,
-        })
+        .select(query.target)
         .from(memberIdentities)
-        .where(
-          and(
-            eq(memberIdentities.organisationId, organisationId),
-            eq(memberIdentities.id, identityId),
-          ),
-        )
+        .where(query.byId(organisationId, identityId))
         .pipe(Effect.map(([row]) => row)),
     remove: (organisationId, memberId, identityId) =>
       tx
         .delete(memberIdentities)
-        .where(
-          and(
-            eq(memberIdentities.organisationId, organisationId),
-            eq(memberIdentities.userId, memberId),
-            eq(memberIdentities.id, identityId),
-          ),
-        )
+        .where(query.owned(organisationId, memberId, identityId))
         .returning()
         .pipe(Effect.map(([row]) => row)),
     insert: (values) =>

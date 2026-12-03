@@ -462,7 +462,7 @@ export const listViews = (member: Member, query: { limit?: number; cursor?: stri
       listViewsWith(issueViewReadsPostgres(db), member, query, (scope, filters) =>
         listIssuesPostgres(db, scope, filters),
       ),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       listViewsWith(issueViewReadsSqlite(db), member, query, (scope, filters) =>
         listIssuesSqlite(db, scope, filters),
       ),
@@ -471,13 +471,13 @@ export const listViews = (member: Member, query: { limit?: number; cursor?: stri
 export const getView = (member: Member, id: string) =>
   onBackend({
     postgres: (db) => getViewWith(issueViewReadsPostgres(db), member, id),
-    sqlite: (db) => getViewWith(issueViewReadsSqlite(db), member, id),
+    sqlite: ({ db }) => getViewWith(issueViewReadsSqlite(db), member, id),
   });
 
 export const changeView = (member: Member, change: ViewChange) =>
   onBackend({
     postgres: (db) => changeViewWith(issueViewStorePostgres(db), member, change),
-    sqlite: (db) => changeViewWith(issueViewStoreSqlite(db), member, change),
+    sqlite: ({ db }) => changeViewWith(issueViewStoreSqlite(db), member, change),
   });
 
 const params = { id: Uuid };

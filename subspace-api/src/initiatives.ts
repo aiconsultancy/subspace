@@ -37,19 +37,19 @@ const maxAncestorDepth = 5;
 export const memberInitiatives = (member: Member) =>
   onBackend({
     postgres: (db) => memberInitiativesPostgres(db, member),
-    sqlite: (db) => memberInitiativesSqlite(db, member),
+    sqlite: ({ db }) => memberInitiativesSqlite(db, member),
   });
 
 export const listInitiatives = (member: Member, query: typeof InitiativeQuery.Type) =>
   onBackend({
     postgres: (db) => listInitiativesPostgres(db, member, query),
-    sqlite: (db) => listInitiativesSqlite(db, member, query),
+    sqlite: ({ db }) => listInitiativesSqlite(db, member, query),
   });
 
 export const getInitiative = (member: Member, id: string) =>
   onBackend({
     postgres: (db) => readInitiativePostgres(db, member, id),
-    sqlite: (db) => readInitiativeSqlite(db, member, id),
+    sqlite: ({ db }) => readInitiativeSqlite(db, member, id),
   });
 
 export const listInitiativeProjects = (
@@ -59,14 +59,13 @@ export const listInitiativeProjects = (
 ) =>
   onBackend({
     postgres: (db) => listInitiativeProjectsPostgres(db, member, id, query),
-    sqlite: (db) => listInitiativeProjectsSqlite(db, member, id, query),
+    sqlite: ({ db }) => listInitiativeProjectsSqlite(db, member, id, query),
   });
 
 export const createInitiative = (member: Member, payload: typeof CreateInitiative.Type) =>
   onBackend({
     postgres: (db) => createInitiativeWith(initiativeWritesPostgres(db), member, payload),
-    sqlite: (db, publish) =>
-      createInitiativeWith(initiativeWritesSqlite(db, publish), member, payload),
+    sqlite: (activity) => createInitiativeWith(initiativeWritesSqlite(activity), member, payload),
   });
 
 export const updateInitiative = (
@@ -76,22 +75,20 @@ export const updateInitiative = (
 ) =>
   onBackend({
     postgres: (db) => updateInitiativeWith(initiativeWritesPostgres(db), member, id, payload),
-    sqlite: (db, publish) =>
-      updateInitiativeWith(initiativeWritesSqlite(db, publish), member, id, payload),
+    sqlite: (activity) =>
+      updateInitiativeWith(initiativeWritesSqlite(activity), member, id, payload),
   });
 
 export const assignFleet = (member: Member, id: string, fleetId: string | null) =>
   onBackend({
     postgres: (db) => assignFleetWith(initiativeWritesPostgres(db), member, id, fleetId),
-    sqlite: (db, publish) =>
-      assignFleetWith(initiativeWritesSqlite(db, publish), member, id, fleetId),
+    sqlite: (activity) => assignFleetWith(initiativeWritesSqlite(activity), member, id, fleetId),
   });
 
 export const updateChannels = (member: Member, id: string, payload: typeof ChannelChanges.Type) =>
   onBackend({
     postgres: (db) => updateChannelsWith(initiativeWritesPostgres(db), member, id, payload),
-    sqlite: (db, publish) =>
-      updateChannelsWith(initiativeWritesSqlite(db, publish), member, id, payload),
+    sqlite: (activity) => updateChannelsWith(initiativeWritesSqlite(activity), member, id, payload),
   });
 
 /** Read placement facts inside a write transaction holding the organisation lock. */

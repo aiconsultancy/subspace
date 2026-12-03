@@ -72,7 +72,7 @@ export function postgresGithubPollStore(db: Db): GithubPollStore {
             policy
               ? inArray(
                   projectRepositories.projectId,
-                  readableProjectIds(db, { organisationId }, policy),
+                  readableProjectIds({ organisationId }, policy),
                 )
               : undefined,
           ),
@@ -99,7 +99,7 @@ export function postgresGithubPollStore(db: Db): GithubPollStore {
                         eq(pullRequestLinks.active, true),
                         inArray(
                           pullRequestLinks.issueId,
-                          readableIssueIds(db, { organisationId }, policy),
+                          readableIssueIds({ organisationId }, policy),
                         ),
                       ),
                     ),

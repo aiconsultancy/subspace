@@ -9,6 +9,7 @@ import { provisionFleet } from "../src/provisioning";
 import * as postgres from "../src/schema";
 import type { FleetProvisionInput } from "../src/stores/fleet-provisioning/contract";
 import { provisionFleetSqlite } from "../src/stores/fleet-provisioning/sqlite";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
 
@@ -156,7 +157,12 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
     });
   return {
     organisation: uniqueOrganisation,
-    provision: (spec) => provisionFleetSqlite(db, () => Effect.void, spec, reserved),
+    provision: (spec) =>
+      provisionFleetSqlite(
+        sqliteIssueActivity(db, () => Effect.void),
+        spec,
+        reserved,
+      ),
     deactivateOwner: (externalId) =>
       Effect.gen(function* () {
         const [organisation] = yield* db

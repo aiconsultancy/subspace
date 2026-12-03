@@ -10,7 +10,7 @@ import * as sqlite from "../src/db/sqlite-schema";
 import { editProject } from "../src/project-updates";
 import { assignProject, createProject } from "../src/projects";
 import * as postgres from "../src/schema";
-import { withSqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { createProjectWith, editProjectWith } from "../src/stores/project-writes/policy";
 import { projectWritesPostgres } from "../src/stores/project-writes/postgres";
 import {
@@ -466,6 +466,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
     Effect.sync(() => {
       if (isIssueChange(payload)) published.push(payload);
     });
+  const activity = sqliteIssueActivity(db, publish);
   const member = (id: string) =>
     db
       .select()
@@ -546,10 +547,10 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
         });
       }),
     create: (actor, payload) =>
-      Effect.flatMap(member(actor), (row) => createProjectSqlite(db, publish, row, payload)),
+      Effect.flatMap(member(actor), (row) => createProjectSqlite(activity, row, payload)),
     createThenFail: (actor, payload) =>
       Effect.flatMap(member(actor), (row) =>
-        withSqliteIssueActivity(db, publish, (tx, append) =>
+        activity.withIssueActivity((tx, append) =>
           Effect.andThen(
             createProjectWith(
               projectWritesSqlite(tx, append, () => Effect.void),
@@ -562,13 +563,13 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
       ),
     assign: (actor, reference, payload) =>
       Effect.flatMap(member(actor), (row) =>
-        assignProjectSqlite(db, publish, row, reference, payload),
+        assignProjectSqlite(activity, row, reference, payload),
       ),
     edit: (actor, reference, data) =>
-      Effect.flatMap(member(actor), (row) => editProjectSqlite(db, publish, row, reference, data)),
+      Effect.flatMap(member(actor), (row) => editProjectSqlite(activity, row, reference, data)),
     editThenFail: (actor, reference, data) =>
       Effect.flatMap(member(actor), (row) =>
-        withSqliteIssueActivity(db, publish, (tx, append) =>
+        activity.withIssueActivity((tx, append) =>
           Effect.andThen(
             editProjectWith(
               projectWritesSqlite(tx, append, () => Effect.void),

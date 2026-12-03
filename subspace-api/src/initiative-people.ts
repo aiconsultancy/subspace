@@ -78,6 +78,6 @@ export function listPeople(member: Member, query: typeof PeopleQuery.Type) {
     return Effect.fail(problem(400, "The initiative access view is for the whole organisation."));
   return onBackend({
     postgres: (db) => listPeopleWith(rosterStorePostgres(db), member, query),
-    sqlite: (db, publish) => listPeopleWith(rosterStoreSqlite(db, publish), member, query),
+    sqlite: (activity) => listPeopleWith(rosterStoreSqlite(activity), member, query),
   });
 }

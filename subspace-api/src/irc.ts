@@ -376,7 +376,7 @@ export function ircAuthenticateRoute(hook: Hook, secret: Secret, hosts: readonly
           onBackend({
             postgres: (db) =>
               decideIrcSignInWith(ircSignInStorePostgres(db), hook, secret, hosts, text),
-            sqlite: (db) =>
+            sqlite: ({ db }) =>
               decideIrcSignInWith(ircSignInStoreSqlite(db), hook, secret, hosts, text),
           }),
         ),

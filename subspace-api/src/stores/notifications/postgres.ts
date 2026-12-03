@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import {
@@ -7,30 +7,16 @@ import {
   readableProjectIds,
   scopedInitiativePolicy,
 } from "../../initiative-policy";
-import { issueNotifications, issueSubscriptions, organisations, users } from "../../schema";
-import type { AuditActor } from "../audit/contract";
+import { lockInitiativeWrites } from "../../organisation-lock";
+import { issueNotifications, issueSubscriptions, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
-import type { InitiativePolicy } from "../initiative-access/policy";
 import { lookupReadableIssuePostgres } from "../initiative-access/postgres";
 import type { NotificationReads, NotificationStore, NotificationWrites } from "./contract";
+import { inboxQueries, subscriberQuery, writeSubscription } from "./query";
 
 type Reader = EffectPgDatabase;
 
-const inbox = (actor: AuditActor, id?: string) =>
-  and(
-    eq(issueNotifications.organisationId, actor.organisationId),
-    eq(issueNotifications.userId, actor.id),
-    id ? eq(issueNotifications.id, id) : undefined,
-  );
-
-/** The notifications the caller's scope shows: those in readable projects and on readable issues. */
-const visibleTo = (db: Reader, actor: AuditActor, policy: InitiativePolicy | null) =>
-  policy
-    ? and(
-        inArray(issueNotifications.projectId, readableProjectIds(db, actor, policy)),
-        inArray(issueNotifications.issueId, readableIssueIds(db, actor, policy)),
-      )
-    : undefined;
+const inbox = inboxQueries(issueNotifications, readableProjectIds, readableIssueIds);
 
 function readsPostgres(db: Reader): NotificationReads {
   return {
@@ -39,82 +25,49 @@ function readsPostgres(db: Reader): NotificationReads {
       db
         .select()
         .from(issueNotifications)
-        .where(
-          and(
-            inbox(actor),
-            visibleTo(db, actor, policy),
-            unreadOnly ? isNull(issueNotifications.readAt) : undefined,
-          ),
-        ),
+        .where(unreadOnly ? inbox.unread(actor, policy) : inbox.visible(actor, policy)),
     lookupIssue: (actor, policy, reference) =>
       lookupReadableIssuePostgres(db, actor, policy, reference),
-    selectSubscribers: (organisationId, issueId) =>
-      db
+    selectSubscribers: (organisationId, issueId) => {
+      const { join, where } = subscriberQuery(issueSubscriptions, users, organisationId, issueId);
+      return db
         .select({ user: users })
         .from(issueSubscriptions)
-        .innerJoin(
-          users,
-          and(eq(users.organisationId, organisationId), eq(users.id, issueSubscriptions.userId)),
-        )
-        .where(
-          and(
-            eq(issueSubscriptions.organisationId, organisationId),
-            eq(issueSubscriptions.issueId, issueId),
-            eq(issueSubscriptions.subscribed, true),
-            eq(users.active, true),
-          ),
-        )
-        .pipe(Effect.map((rows) => rows.map(({ user }) => user))),
+        .innerJoin(users, join)
+        .where(where)
+        .pipe(Effect.map((rows) => rows.map(({ user }) => user)));
+    },
   };
 }
 
 function writesPostgres(tx: EffectPgDatabase): NotificationWrites {
   return {
     ...readsPostgres(tx),
-    lockIssues: (organisationId) =>
-      tx
-        .select({ id: organisations.id })
-        .from(organisations)
-        .where(eq(organisations.id, organisationId))
-        .for("update")
-        .pipe(Effect.asVoid),
+    lockIssues: (organisationId) => lockInitiativeWrites(tx, organisationId).pipe(Effect.asVoid),
     currentScopedActor: (actor) => currentScopedActor(tx, actor),
     lockInboxItem: (actor, id, policy) =>
       tx
         .select()
         .from(issueNotifications)
-        .where(and(inbox(actor, id), visibleTo(tx, actor, policy)))
+        .where(inbox.visible(actor, policy, id))
         .for("update")
         .pipe(Effect.map(([row]) => row)),
     setReadAt: (actor, id, readAt) =>
-      tx.update(issueNotifications).set({ readAt }).where(inbox(actor, id)).pipe(Effect.asVoid),
+      tx.execute(inbox.setReadAt(actor, id, readAt), "objects").pipe(Effect.asVoid),
     markAllRead: (actor, policy) =>
       tx
         .update(issueNotifications)
         .set({ readAt: sql`now()` })
-        .where(and(inbox(actor), visibleTo(tx, actor, policy), isNull(issueNotifications.readAt)))
+        .where(inbox.unread(actor, policy))
         .returning({ projectId: issueNotifications.projectId }),
     subscribe: (actor, issueId, subscribed) =>
-      tx
-        .insert(issueSubscriptions)
-        .values({
-          organisationId: actor.organisationId,
-          issueId,
-          userId: actor.id,
-          subscribed,
-          explicitChoice: true,
-        })
-        .onConflictDoUpdate({
-          target: [
-            issueSubscriptions.organisationId,
-            issueSubscriptions.issueId,
-            issueSubscriptions.userId,
-          ],
-          set: { subscribed, explicitChoice: true },
-          setWhere: sql`not ${issueSubscriptions.explicitChoice} or ${issueSubscriptions.subscribed} <> ${subscribed}`,
-        })
-        .returning()
-        .pipe(Effect.map((rows) => rows.length > 0)),
+      writeSubscription(
+        (statement) => tx.execute(statement, "objects"),
+        issueSubscriptions,
+        actor,
+        issueId,
+        subscribed,
+      ),
     audit: (actor, fields) => recordAuditPostgres(tx, actor, fields),
   };
 }

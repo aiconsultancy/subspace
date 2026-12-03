@@ -1,6 +1,7 @@
 import { Context, Effect, Layer } from "effect";
 import { IssueChangeSource } from "../updates";
 import { sqliteIssueChanges } from "../updates/sqlite";
+import { sqliteIssueActivity } from "../stores/issue-activity/sqlite";
 import { SelectedDatabase } from "./selected";
 import { openSqlite } from "./sqlite";
 import { requireSqliteMigrations } from "./sqlite-migrations";
@@ -12,7 +13,8 @@ export function sqliteRuntimeLayer(path: string) {
       const db = yield* openSqlite(path);
       yield* requireSqliteMigrations(db.$client);
       const { source, publish } = yield* sqliteIssueChanges();
-      return Context.make(SelectedDatabase, { backend: "sqlite", db, publish }).pipe(
+      const activity = sqliteIssueActivity(db, publish);
+      return Context.make(SelectedDatabase, { backend: "sqlite", ...activity }).pipe(
         Context.add(IssueChangeSource, source),
       );
     }),

@@ -91,7 +91,7 @@ export const readIssue = (db: Db, member: Member, reference: string) =>
       db,
       member.organisationId,
       reference,
-      policy ? inArray(issues.projectId, readableProjectIds(db, member, policy)) : undefined,
+      policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
     );
     if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
     return row;
@@ -199,7 +199,7 @@ export const getIssue = (member: Member, reference: string) =>
           }),
         { isolationLevel: "repeatable read", accessMode: "read only" },
       ),
-    sqlite: (db) => getIssueSqlite(db, member, reference),
+    sqlite: ({ db }) => getIssueSqlite(db, member, reference),
   });
 
 const issueOrderKeys = {
@@ -274,7 +274,7 @@ export const listIssuesPostgres = (db: Db, member: Member, query: typeof IssueQu
 export const listIssues = (member: Member, query: typeof IssueQuery.Type) =>
   onBackend({
     postgres: (db) => listIssuesPostgres(db, member, query),
-    sqlite: (db) => listIssuesSqlite(db, member, query),
+    sqlite: ({ db }) => listIssuesSqlite(db, member, query),
   });
 
 export const memberQueue = (member: Member, query: { limit?: number; cursor?: string }) =>
@@ -370,7 +370,7 @@ const groupIssuesPostgres = (db: Db, member: Member, query: typeof GroupQuery.Ty
 export const groupIssues = (member: Member, query: typeof GroupQuery.Type) =>
   onBackend({
     postgres: (db) => groupIssuesPostgres(db, member, query),
-    sqlite: (db) => groupIssuesSqlite(db, member, query),
+    sqlite: ({ db }) => groupIssuesSqlite(db, member, query),
   });
 
 export { clearReadyForAgents, isTerminalState, readyForAgentsAfter };
@@ -404,7 +404,7 @@ export const createIssue = (
           return yield* detailFrom(tx, member, id);
         }),
       ),
-    sqlite: (db, publish) => createIssueSqlite(db, publish, member, payload, idempotencyKey),
+    sqlite: (activity) => createIssueSqlite(activity, member, payload, idempotencyKey),
   });
 
 export const editIssue = (member: Member, reference: string, payload: typeof EditIssue.Type) =>
@@ -422,7 +422,7 @@ export const editIssue = (member: Member, reference: string, payload: typeof Edi
           return yield* detailFrom(tx, member, id);
         }),
       ),
-    sqlite: (db, publish) => editIssueSqlite(db, publish, member, reference, payload),
+    sqlite: (activity) => editIssueSqlite(activity, member, reference, payload),
   });
 
 export { commentKey } from "./stores/issue-comments/policy";
@@ -450,7 +450,7 @@ export const issueComments = (
           listCommentsWith(postgresIssueCommentStore(tx, member), member, reference, query, root),
         { isolationLevel: "repeatable read", accessMode: "read only" },
       ),
-    sqlite: (db) => issueCommentsSqlite(db, member, reference, query, root),
+    sqlite: ({ db }) => issueCommentsSqlite(db, member, reference, query, root),
   });
 
 export const createComment = (
@@ -463,7 +463,7 @@ export const createComment = (
       db.transaction((tx) =>
         createCommentWith(postgresIssueCommentStore(tx, member), member, reference, payload),
       ),
-    sqlite: (db, publish) => createCommentSqlite(db, publish, member, reference, payload),
+    sqlite: (activity) => createCommentSqlite(activity, member, reference, payload),
   });
 
 export const issueTimeline = (
@@ -474,7 +474,7 @@ export const issueTimeline = (
   onBackend({
     postgres: (db) =>
       issueTimelineWith(postgresIssueCommentStore(db, member), member, reference, query),
-    sqlite: (db) => issueTimelineSqlite(db, member, reference, query),
+    sqlite: ({ db }) => issueTimelineSqlite(db, member, reference, query),
   });
 
 export const lockIssues = (db: Db, member: Pick<Member, "organisationId">) =>
@@ -506,7 +506,7 @@ export const listRelations = (
               anchor,
               limit: limit + 1,
               visible: policy
-                ? inArray(issues.projectId, readableProjectIds(tx, member, policy))
+                ? inArray(issues.projectId, readableProjectIds(member, policy))
                 : undefined,
             });
             return yield* linkedRelationPage(scope, linked, limit, (ids) =>
@@ -515,7 +515,7 @@ export const listRelations = (
           }),
         { isolationLevel: "repeatable read", accessMode: "read only" },
       ),
-    sqlite: (db) => listRelationsSqlite(db, member, reference, query),
+    sqlite: ({ db }) => listRelationsSqlite(db, member, reference, query),
   });
 
 export function refreshTrackers(
@@ -547,6 +547,5 @@ export const setIssueArchived = (
           return yield* detailFrom(tx, member, id);
         }),
       ),
-    sqlite: (db, publish) =>
-      setIssueArchivedSqlite(db, publish, member, reference, archive, version),
+    sqlite: (activity) => setIssueArchivedSqlite(activity, member, reference, archive, version),
   });

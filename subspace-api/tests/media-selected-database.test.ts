@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { eq } from "drizzle-orm";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -174,8 +175,7 @@ async function sqliteHarness(): Promise<Harness> {
         program.pipe(
           Effect.provideService(SelectedDatabase, {
             backend: "sqlite",
-            db,
-            publish: () => Effect.void,
+            ...sqliteIssueActivity(db, () => Effect.void),
           }),
           Effect.provideService(Storage, blobs),
         ),

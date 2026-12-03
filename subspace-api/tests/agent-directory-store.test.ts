@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { Effect } from "effect";
 import { chooseAgent, findAgents, type AgentListener } from "../src/agent-listener";
 import { Database, databaseLayer } from "../src/db";
@@ -93,8 +94,7 @@ test("SQLite agent directory keeps ASCII matching and organisation scope", () =>
       yield* verify((name) => findAgents(listener, name)).pipe(
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
-          db,
-          publish: () => Effect.void,
+          ...sqliteIssueActivity(db, () => Effect.void),
         }),
       );
     }),

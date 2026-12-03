@@ -39,14 +39,14 @@ export const Reorder = Schema.Struct({
 export const list = (member: Member, reference: string) =>
   onBackend({
     postgres: (db) => listTodos(postgresTodoStore(db), member, reference),
-    sqlite: (db) => listTodosSqlite(db, member, reference),
+    sqlite: ({ db }) => listTodosSqlite(db, member, reference),
   });
 
 export const add = (member: Member, reference: string, input: typeof Add.Type) =>
   onBackend({
     postgres: (db) =>
       db.transaction((tx) => addTodos(postgresTodoStore(tx), member, reference, input)),
-    sqlite: (db, publish) => addTodosSqlite(db, publish, member, reference, input),
+    sqlite: (activity) => addTodosSqlite(activity, member, reference, input),
   });
 
 export function edit(
@@ -59,7 +59,7 @@ export function edit(
   return onBackend({
     postgres: (db) =>
       db.transaction((tx) => editTodo(postgresTodoStore(tx), member, reference, id, input, remove)),
-    sqlite: (db, publish) => editTodoSqlite(db, publish, member, reference, id, input, remove),
+    sqlite: (activity) => editTodoSqlite(activity, member, reference, id, input, remove),
   });
 }
 
@@ -67,7 +67,7 @@ export const reorder = (member: Member, reference: string, requested: readonly s
   onBackend({
     postgres: (db) =>
       db.transaction((tx) => reorderTodos(postgresTodoStore(tx), member, reference, requested)),
-    sqlite: (db, publish) => reorderTodosSqlite(db, publish, member, reference, requested),
+    sqlite: (activity) => reorderTodosSqlite(activity, member, reference, requested),
   });
 
 const params = { reference: Ref };

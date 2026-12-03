@@ -1,4 +1,3 @@
-import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { uploads } from "../../db/sqlite-schema";
@@ -7,22 +6,14 @@ import { markUploadReadySqlite, uploadStateSqlite } from "../chat-uploads/sqlite
 import { mediaRemovalSqlite } from "../issue-media/sqlite";
 import { readableIssueSqlite } from "../media-reads/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
-import type { MediaWriteOps, MediaWriteStore, UploadScope } from "./contract";
+import { uploadRowFilter } from "../uploads/query";
+import type { MediaWriteOps, MediaWriteStore } from "./contract";
 import {
   publishIssueMedia,
   removeIssueMedia,
   reserveIssueMedia,
   restoreIssueMedia,
 } from "./policy";
-
-// SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
-const uploadFilter = ({ organisationId, id, kind, issueId }: UploadScope) =>
-  and(
-    eq(uploads.organisationId, organisationId),
-    eq(uploads.id, id.toLowerCase()),
-    eq(uploads.kind, kind),
-    issueId ? eq(uploads.issueId, issueId) : undefined,
-  );
 
 // The write transaction's BEGIN IMMEDIATE already holds the write lock, so the upload needs no row lock.
 function mediaWriteOpsSqlite(
@@ -39,7 +30,7 @@ function mediaWriteOpsSqlite(
       db
         .select()
         .from(uploads)
-        .where(uploadFilter(scope))
+        .where(uploadRowFilter(uploads, scope))
         .pipe(Effect.map(([row]) => row)),
     insertPending: (upload) =>
       db
@@ -49,7 +40,7 @@ function mediaWriteOpsSqlite(
         .pipe(Effect.map(([row]) => row)),
     markReady: (row) => markUploadReadySqlite(db, row),
     setState: (scope, state) =>
-      db.update(uploads).set({ state }).where(uploadFilter(scope)).pipe(Effect.asVoid),
+      db.update(uploads).set({ state }).where(uploadRowFilter(uploads, scope)).pipe(Effect.asVoid),
     removal: (issue, ids) => mediaRemovalSqlite(db, issue, ids),
   };
 }

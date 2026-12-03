@@ -1,22 +1,19 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { Effect } from "effect";
-import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
+import { sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { getDecisionSqlite } from "../decision-reads/sqlite";
 import { changeDecisionSqlite } from "../decision-writes/sqlite";
-import type { IssueActivityPublisher } from "../issue-activity/sqlite";
+import type { SqliteIssueActivity } from "../issue-activity/sqlite";
 import type { SlackDecisionStore } from "./contract";
 
 // SQLite stores canonical lower-case UUIDs; the relay's configured IDs may arrive in any case.
 const canonical = (id: string) => id.toLowerCase();
 
-export function slackDecisionStoreSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
-): SlackDecisionStore {
+export function slackDecisionStoreSqlite(activity: SqliteIssueActivity): SlackDecisionStore {
   return {
     linkedMember: (organisationId, userId) =>
-      db
+      activity.db
         .select()
         .from(sqlite.users)
         .where(
@@ -29,8 +26,8 @@ export function slackDecisionStoreSqlite(
         )
         .pipe(Effect.map(([member]) => member)),
     decision: (member, reference) =>
-      sqliteReadSnapshot(db.transaction((tx) => getDecisionSqlite(tx, member, reference))),
+      sqliteReadSnapshot(activity.db.transaction((tx) => getDecisionSqlite(tx, member, reference))),
     answer: (member, decisionId, change) =>
-      changeDecisionSqlite(db, publish, member, decisionId, change, "slack"),
+      changeDecisionSqlite(activity, member, decisionId, change, "slack"),
   };
 }

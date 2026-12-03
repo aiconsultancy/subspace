@@ -23,7 +23,7 @@ import {
 import { documentWritesSqlite } from "../src/stores/issue-document-writes/sqlite";
 import { changeDocumentWith, createDocumentWith } from "../src/stores/issue-document-writes/policy";
 import { documentWritesPostgres } from "../src/stores/issue-document-writes/postgres";
-import { withSqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
 
@@ -219,8 +219,8 @@ function seedPostgres(db: PgDb) {
 }
 
 function sqliteBackend(db: SqliteDatabase): Backend {
-  const publish = () => Effect.void;
-  const selected = { backend: "sqlite" as const, db, publish };
+  const activity = sqliteIssueActivity(db, () => Effect.void);
+  const selected = { backend: "sqlite" as const, ...activity };
   const onSelected = <A, E>(effect: Effect.Effect<A, E, SelectedDatabase>) =>
     effect.pipe(Effect.provideService(SelectedDatabase, selected));
   const forcedError = () => new Error(forced);
@@ -242,13 +242,13 @@ function sqliteBackend(db: SqliteDatabase): Backend {
     create: (member, reference, input) => onSelected(createDocument(member, reference, input)),
     change: (member, reference, change) => onSelected(changeDocument(member, reference, change)),
     failCreate: (member, reference, input) =>
-      withSqliteIssueActivity(db, publish, (tx, append) =>
+      activity.withIssueActivity((tx, append) =>
         createDocumentWith(documentWritesSqlite(tx, member, append), member, reference, input).pipe(
           Effect.andThen(Effect.fail(forcedError())),
         ),
       ),
     failChange: (member, reference, change) =>
-      withSqliteIssueActivity(db, publish, (tx, append) =>
+      activity.withIssueActivity((tx, append) =>
         changeDocumentWith(
           documentWritesSqlite(tx, member, append),
           member,

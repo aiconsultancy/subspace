@@ -10,7 +10,10 @@ import { listPeople, recordActiveMemberSqlite } from "../src/initiative-people";
 import { getInitiative, listInitiatives, memberInitiatives } from "../src/initiatives";
 import type { Member } from "../src/identity";
 import { listPeopleWith } from "../src/stores/initiative-members/people";
-import type { IssueActivityPublisher } from "../src/stores/issue-activity/sqlite";
+import {
+  type IssueActivityPublisher,
+  sqliteIssueActivity,
+} from "../src/stores/issue-activity/sqlite";
 import { withSqlite } from "./local-sqlite";
 
 // The roster and scoped reads through their public operations on a migrated SQLite file. Each
@@ -182,7 +185,10 @@ function onSqlite<A, E>(
     Effect.sync(() => {
       published.push(payload);
     });
-  return Effect.provideService(effect, SelectedDatabase, { backend: "sqlite", db, publish });
+  return Effect.provideService(effect, SelectedDatabase, {
+    backend: "sqlite",
+    ...sqliteIssueActivity(db, publish),
+  });
 }
 
 const refusal = <A, E>(effect: Effect.Effect<A, E>) =>

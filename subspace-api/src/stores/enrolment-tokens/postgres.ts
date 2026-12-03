@@ -1,16 +1,19 @@
-import { and, desc, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { lockOrganisation } from "../../organisation-lock";
 import { enrolmentTokens } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { findFleetPostgres } from "../fleet-lookup/postgres";
+import { tokenQueries } from "./queries";
 import type {
   EnrolmentTokenEdits,
   EnrolmentTokenReads,
   EnrolmentTokenStore,
   NewTokenRow,
 } from "./contract";
+
+const query = tokenQueries(enrolmentTokens);
 
 export function insertTokenPostgres(tx: EffectPgDatabase, row: NewTokenRow) {
   return Effect.map(tx.insert(enrolmentTokens).values(row).returning(), ([stored]) => stored!);
@@ -24,13 +27,8 @@ export function enrolmentTokenReadsPostgres(db: EffectPgDatabase): EnrolmentToke
       db
         .select()
         .from(enrolmentTokens)
-        .where(
-          and(
-            eq(enrolmentTokens.organisationId, organisationId),
-            eq(enrolmentTokens.fleetId, fleetId),
-          ),
-        )
-        .orderBy(desc(enrolmentTokens.createdAt), desc(enrolmentTokens.id)),
+        .where(query.scope(organisationId, fleetId))
+        .orderBy(...query.order),
   };
 }
 
@@ -44,13 +42,7 @@ export function enrolmentTokenEditsPostgres(tx: EffectPgDatabase): EnrolmentToke
         tx
           .select()
           .from(enrolmentTokens)
-          .where(
-            and(
-              eq(enrolmentTokens.organisationId, organisationId),
-              eq(enrolmentTokens.fleetId, fleetId),
-              eq(enrolmentTokens.id, tokenId),
-            ),
-          )
+          .where(query.token(organisationId, fleetId, tokenId))
           .for("update"),
         ([row]) => row,
       ),

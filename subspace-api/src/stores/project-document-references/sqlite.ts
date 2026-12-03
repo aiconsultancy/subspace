@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -12,6 +12,7 @@ import type { InitiativePolicy } from "../initiative-access/policy";
 import { readProjectSqlite } from "../../projects";
 import { decodeSqliteProject } from "../project-lookup/sqlite";
 import type { ProjectDocumentEdits, ProjectDocumentReads, ProjectDocumentStore } from "./contract";
+import { type DocumentFields, projectDocumentQueries } from "./query";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
@@ -23,13 +24,10 @@ const links = sqlite.projectDocumentReferences;
 const types = sqlite.projectDocumentTypes;
 const projects = sqlite.projects;
 
-const linkScope = (organisationId: string, projectId: string) =>
-  and(eq(links.organisationId, organisationId), eq(links.projectId, projectId));
-
 /** A document is visible when every source project is readable, and it has at least one. */
-function sourceScope(tx: SqliteTransaction, member: Member, policy: InitiativePolicy | null) {
+function sourceScope(member: Member, policy: InitiativePolicy | null) {
   if (!policy) return undefined;
-  const readable = readableProjectIdsSqlite(tx, member, policy);
+  const readable = readableProjectIdsSqlite(member, policy);
   return sql`
     json_array_length(${documents.sourceProjectIds}) > 0
     and not exists (
@@ -39,71 +37,31 @@ function sourceScope(tx: SqliteTransaction, member: Member, policy: InitiativePo
   `;
 }
 
-function documentRows<
-  T extends Record<
-    string,
-    | typeof revisions.title
-    | typeof revisions.content
-    | typeof revisions.createdAt
-    | typeof links.documentId
-  >,
->(tx: Pick<SqliteDatabase, "select">, fields: T) {
-  return tx
-    .select({ document: documents, documentType: types, ...fields })
-    .from(documents)
-    .innerJoin(
-      revisions,
-      and(
-        eq(revisions.organisationId, documents.organisationId),
-        eq(revisions.documentId, documents.id),
-        eq(revisions.number, documents.revisionNumber),
-      ),
-    )
-    .leftJoin(
-      types,
-      and(eq(types.organisationId, documents.organisationId), eq(types.id, documents.typeId)),
-    );
-}
-
 function readsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentReads {
   const organisation = canonical(member.organisationId);
+  const query = projectDocumentQueries(sqlite, organisation);
+  const documentRows = <T extends DocumentFields<typeof sqlite>>(fields: T) =>
+    tx
+      .select({ document: documents, documentType: types, ...fields })
+      .from(documents)
+      .innerJoin(revisions, query.revisionJoin)
+      .leftJoin(types, query.typeJoin);
   return {
     scope: () => sqliteInitiativeAuthorisation(tx).scoped(member),
     project: (reference) => readProjectSqlite(tx, member, reference),
     listed: (projectId, candidates, policy) =>
-      documentRows(tx, { title: revisions.title, linkedDocumentId: links.documentId })
-        .leftJoin(
-          links,
-          and(linkScope(organisation, canonical(projectId)), eq(links.documentId, documents.id)),
-        )
-        .where(
-          and(
-            eq(documents.organisationId, organisation),
-            sourceScope(tx, member, policy),
-            candidates ? isNull(documents.archivedAt) : isNotNull(links.documentId),
-          ),
-        ),
+      documentRows({ title: revisions.title, linkedDocumentId: links.documentId })
+        .leftJoin(links, query.linkJoin(canonical(projectId)))
+        .where(query.listed(candidates, sourceScope(member, policy))),
     read: (projectId, documentId, policy) =>
-      documentRows(tx, { title: revisions.title, content: revisions.content })
-        .innerJoin(
-          links,
-          and(linkScope(organisation, canonical(projectId)), eq(links.documentId, documents.id)),
-        )
-        .where(
-          and(
-            eq(documents.organisationId, organisation),
-            eq(documents.id, canonical(documentId)),
-            sourceScope(tx, member, policy),
-          ),
-        )
+      documentRows({ title: revisions.title, content: revisions.content })
+        .innerJoin(links, query.linkJoin(canonical(projectId)))
+        .where(query.read(canonical(documentId), sourceScope(member, policy)))
         .pipe(Effect.map(([row]) => row)),
     recent: (projectId, policy) =>
-      documentRows(tx, { title: revisions.title, edited: revisions.createdAt })
-        .innerJoin(
-          links,
-          and(linkScope(organisation, canonical(projectId)), eq(links.documentId, documents.id)),
-        )
-        .where(and(eq(documents.organisationId, organisation), sourceScope(tx, member, policy)))
+      documentRows({ title: revisions.title, edited: revisions.createdAt })
+        .innerJoin(links, query.linkJoin(canonical(projectId)))
+        .where(query.recent(sourceScope(member, policy)))
         .orderBy(desc(revisions.createdAt), desc(documents.id))
         .limit(10),
   };
@@ -111,6 +69,7 @@ function readsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentRead
 
 function editsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentEdits {
   const organisation = canonical(member.organisationId);
+  const query = projectDocumentQueries(sqlite, organisation);
   return {
     scope: () => sqliteInitiativeAuthorisation(tx).scoped(member),
     project: (reference) => readProjectSqlite(tx, member, reference),
@@ -158,14 +117,7 @@ function editsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentEdit
       tx
         .select({ id: documents.id })
         .from(documents)
-        .where(
-          and(
-            eq(documents.organisationId, organisation),
-            inArray(documents.id, ids.map(canonical)),
-            activeOnly ? isNull(documents.archivedAt) : undefined,
-            sourceScope(tx, member, policy),
-          ),
-        )
+        .where(query.locked(ids.map(canonical), activeOnly, sourceScope(member, policy)))
         .pipe(Effect.map((rows) => rows.length)),
     attachDocuments: (projectId, ids) =>
       tx
@@ -184,10 +136,7 @@ function editsSqlite(tx: SqliteTransaction, member: Member): ProjectDocumentEdit
       tx
         .delete(links)
         .where(
-          and(
-            linkScope(organisation, canonical(projectId)),
-            inArray(links.documentId, ids.map(canonical)),
-          ),
+          and(query.linkScope(canonical(projectId)), inArray(links.documentId, ids.map(canonical))),
         )
         .returning({ id: links.documentId })
         .pipe(Effect.map((rows) => rows.length)),

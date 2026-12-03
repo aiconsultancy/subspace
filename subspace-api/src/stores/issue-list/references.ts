@@ -15,13 +15,10 @@ type Reader = Pick<SqliteDatabase, "select">;
 
 /** Keeps issues in the caller's readable projects. Undefined when the caller may read every project. */
 export function readableIssuesSqlite(
-  db: Reader,
   member: Member,
   policy: InitiativePolicy | null,
 ): SQL | undefined {
-  return policy
-    ? inArray(issues.projectId, readableProjectIdsSqlite(db, member, policy))
-    : undefined;
+  return policy ? inArray(issues.projectId, readableProjectIdsSqlite(member, policy)) : undefined;
 }
 
 /** An issue the caller can read, so an issue in a project outside their scope is not found. */
@@ -32,7 +29,7 @@ export function readIssueSqlite(db: Reader, member: Member, reference: string) {
       db,
       member.organisationId,
       reference,
-      readableIssuesSqlite(db, member, policy),
+      readableIssuesSqlite(member, policy),
     );
     if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
     return row;

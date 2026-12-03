@@ -45,7 +45,7 @@ const withStores = <A, E, R>(use: (stores: Stores) => Effect.Effect<A, E, R>) =>
         reads: mediaReadStorePostgres(db),
         writes: mediaWriteStorePostgres(db),
       }),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       use({
         chats: chatUploadStoreSqlite(db),
         reads: mediaReadStoreSqlite(db),
@@ -683,5 +683,5 @@ export const restoreFile = (member: Member, reference: string, id: string) =>
 
 export const purgeUploads = onBackend({
   postgres: (db) => purgeUploadsPostgres(db),
-  sqlite: (db) => purgeUploadsSqlite(db),
+  sqlite: ({ db }) => purgeUploadsSqlite(db),
 });

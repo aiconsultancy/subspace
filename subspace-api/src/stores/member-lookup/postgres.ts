@@ -1,7 +1,9 @@
-import { and, eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { fleets, memberIdentities, organisations, ships, users } from "../../schema";
+import * as schema from "../../schema";
+import { memberQueries } from "../sign-in-queries";
 import {
   type LinkableAccount,
   type MatchedMember,
@@ -10,50 +12,32 @@ import {
   type SignInAccount,
 } from "./lookup";
 
+const query = memberQueries(schema);
+
 const registeredPostgres = (db: EffectPgDatabase, account: SignInAccount) =>
-  Effect.gen(function* () {
-    const [row] = yield* db
-      .select({ member: users, fleet: fleets.slug, ship: ships.name })
-      .from(users)
-      .leftJoin(fleets, eq(fleets.id, users.agentFleetId))
-      .leftJoin(ships, eq(ships.id, users.agentShipId))
-      .innerJoin(organisations, eq(users.organisationId, organisations.id))
-      .where(
-        and(
-          eq(users.subject, account.subject),
-          ...reservedSubjectPrefixes.map(
-            (prefix) => sql`not starts_with(${users.subject}, ${prefix})`,
-          ),
-          eq(organisations.provider, account.provider),
-          eq(organisations.externalId, account.externalOrganisation),
-        ),
-      );
-    return row satisfies MatchedMember | undefined;
-  });
+  db
+    .select(query.fields)
+    .from(users)
+    .leftJoin(fleets, query.fleetJoin)
+    .leftJoin(ships, query.shipJoin)
+    .innerJoin(organisations, query.organisationJoin)
+    .where(
+      query.registered(
+        account,
+        reservedSubjectPrefixes.map((prefix) => sql`not starts_with(${users.subject}, ${prefix})`),
+      ),
+    )
+    .pipe(Effect.map(([row]) => row satisfies MatchedMember | undefined));
 
 const linkedPostgres = (db: EffectPgDatabase, account: LinkableAccount) =>
-  Effect.gen(function* () {
-    const [row] = yield* db
-      .select({ member: users, fleet: fleets.slug, ship: ships.name })
-      .from(memberIdentities)
-      .innerJoin(
-        users,
-        and(
-          eq(users.organisationId, memberIdentities.organisationId),
-          eq(users.id, memberIdentities.userId),
-        ),
-      )
-      .leftJoin(fleets, eq(fleets.id, users.agentFleetId))
-      .leftJoin(ships, eq(ships.id, users.agentShipId))
-      .where(
-        and(
-          eq(memberIdentities.provider, account.provider),
-          eq(memberIdentities.externalOrganisation, account.externalOrganisation),
-          eq(memberIdentities.subject, account.subject),
-        ),
-      );
-    return row satisfies MatchedMember | undefined;
-  });
+  db
+    .select(query.fields)
+    .from(memberIdentities)
+    .innerJoin(users, query.identityJoin)
+    .leftJoin(fleets, query.fleetJoin)
+    .leftJoin(ships, query.shipJoin)
+    .where(query.linked(account))
+    .pipe(Effect.map(([row]) => row satisfies MatchedMember | undefined));
 
 /**
  * The member a provider account signs in as, registered or through a link. Reads run in `db`, so a

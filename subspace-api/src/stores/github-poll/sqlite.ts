@@ -74,7 +74,7 @@ export function sqliteGithubPollStore(db: SqliteDatabase): GithubPollStore {
             policy
               ? inArray(
                   sqlite.projectRepositories.projectId,
-                  readableProjectIdsSqlite(db, { organisationId: organisation }, policy),
+                  readableProjectIdsSqlite({ organisationId: organisation }, policy),
                 )
               : undefined,
           ),
@@ -103,7 +103,7 @@ export function sqliteGithubPollStore(db: SqliteDatabase): GithubPollStore {
                         eq(sqlite.pullRequestLinks.active, true),
                         inArray(
                           sqlite.pullRequestLinks.issueId,
-                          readableIssueIdsSqlite(db, { organisationId: organisation }, policy),
+                          readableIssueIdsSqlite({ organisationId: organisation }, policy),
                         ),
                       ),
                     ),

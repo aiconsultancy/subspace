@@ -14,14 +14,14 @@ import { Uuid } from "./validation";
 function getStakeholder(member: Member, initiativeId: string, id: string) {
   return onBackend({
     postgres: (db) => getStakeholderPostgres(db, member, initiativeId, id),
-    sqlite: (db) => getStakeholderSqlite(db, member, initiativeId, id),
+    sqlite: ({ db }) => getStakeholderSqlite(db, member, initiativeId, id),
   });
 }
 
 function changeStakeholder(member: Member, initiativeId: string, change: StakeholderChange) {
   return onBackend({
     postgres: (db) => changeStakeholderPostgres(db, member, initiativeId, change),
-    sqlite: (db) => changeStakeholderSqlite(db, member, initiativeId, change),
+    sqlite: ({ db }) => changeStakeholderSqlite(db, member, initiativeId, change),
   });
 }
 

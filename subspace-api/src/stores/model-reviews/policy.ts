@@ -52,11 +52,11 @@ export type IssueReviewStatusQuery = {
 
 export type ReviewStatusTarget = {
   readonly kind: ReviewKindValue;
-  readonly subject: string | null;
   readonly revision: string;
-  readonly documentId: string | null;
-  readonly documentRevision: number | null;
-};
+} & (
+  | { readonly subject: null; readonly documentId: string; readonly documentRevision: number }
+  | { readonly subject: string; readonly documentId: null; readonly documentRevision: null }
+);
 
 type RequirementEntry = StoredReviewRequirements[keyof StoredReviewRequirements][number];
 
@@ -124,7 +124,7 @@ export function reviewStatusWith(
   return Effect.gen(function* () {
     const required = (yield* store.requirements(issue.projectId))[target.kind];
     const evidence: ReviewEvidence =
-      target.documentId && target.documentRevision !== null
+      target.documentId !== null
         ? {
             target: "document",
             documentId: target.documentId,

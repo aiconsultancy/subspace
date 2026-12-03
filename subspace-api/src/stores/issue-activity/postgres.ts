@@ -1,8 +1,27 @@
+import { sql } from "drizzle-orm";
+import { Effect } from "effect";
 import { type Database } from "../../db";
-import { issueActivity } from "../../schema";
+import { issueActivity, issues } from "../../schema";
 import { activityData, type IssueActivity } from "./activity";
+import { touchIssueStatement } from "./query";
 
 type PgWriter = Pick<(typeof Database)["Service"], "insert">;
+
+export const touchIssuePostgres = (
+  tx: Pick<(typeof Database)["Service"], "execute">,
+  organisationId: string,
+  issueId: string,
+) =>
+  tx
+    .execute(
+      touchIssueStatement(
+        issues,
+        organisationId,
+        issueId,
+        sql`greatest(${issues.lastActivityAt}, now())`,
+      ),
+    )
+    .pipe(Effect.asVoid);
 
 /**
  * The PostgreSQL append. Its insert alone stays the source of the audit, inbox and `LISTEN`

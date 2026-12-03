@@ -151,7 +151,7 @@ export function reconcileHeadscale(config: Coordinator | null, policy: Headscale
   return reconcileHeadscaleWith(
     onBackend({
       postgres: (db) => Effect.succeed(postgresHeadscaleReconcileStore(db)),
-      sqlite: (db) => Effect.succeed(sqliteHeadscaleReconcileStore(db)),
+      sqlite: ({ db }) => Effect.succeed(sqliteHeadscaleReconcileStore(db)),
     }),
     config,
     policy,

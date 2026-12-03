@@ -42,7 +42,7 @@ export const providerOrganisationClaim = (
 /** Every provider organisation with accounts linked in a Subspace organisation. */
 export const providerOrganisationBindings = onBackend({
   postgres: (db) => providerOrganisationBindingsPostgres(db),
-  sqlite: (db) => providerOrganisationBindingsSqlite(db),
+  sqlite: ({ db }) => providerOrganisationBindingsSqlite(db),
 });
 
 /**
@@ -57,5 +57,5 @@ export const releaseProviderOrganisation = (
 ) =>
   onBackend({
     postgres: (db) => releaseProviderOrganisationPostgres(db, organisation, account),
-    sqlite: (db) => releaseProviderOrganisationSqlite(db, organisation, account),
+    sqlite: ({ db }) => releaseProviderOrganisationSqlite(db, organisation, account),
   });

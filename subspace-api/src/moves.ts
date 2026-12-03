@@ -48,7 +48,7 @@ export const previewMove = (member: Member, reference: string, input: typeof Mov
           accessMode: "read only",
         },
       ),
-    sqlite: (db) => previewMoveSqlite(db, member, reference, input),
+    sqlite: ({ db }) => previewMoveSqlite(db, member, reference, input),
   });
 
 export const moveIssue = (member: Member, reference: string, input: typeof MoveRequest.Type) =>
@@ -65,5 +65,5 @@ export const moveIssue = (member: Member, reference: string, input: typeof MoveR
           return { issue: yield* detailFrom(tx, member, moved.id), moved: moved.moved };
         }),
       ),
-    sqlite: (db, publish) => moveIssueSqlite(db, publish, member, reference, input),
+    sqlite: (activity) => moveIssueSqlite(activity, member, reference, input),
   });

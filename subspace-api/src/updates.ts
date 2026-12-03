@@ -247,7 +247,7 @@ function postgresStreamAccess(
               isNull(projects.archivedAt),
               isAdministrator(actor)
                 ? undefined
-                : inArray(projects.id, readableProjectIds(tx, actor, policy)),
+                : inArray(projects.id, readableProjectIds(actor, policy)),
             ),
           );
         return yield* scopedAccess(
@@ -286,7 +286,7 @@ function sqliteStreamAccess(
               isNull(sqlite.projects.archivedAt),
               isAdministrator(actor)
                 ? undefined
-                : inArray(sqlite.projects.id, readableProjectIdsSqlite(tx, actor, policy)),
+                : inArray(sqlite.projects.id, readableProjectIdsSqlite(actor, policy)),
             ),
           );
         return yield* scopedAccess(
@@ -306,7 +306,7 @@ function sqliteStreamAccess(
 export function streamAccess(member: Member, requested: ReadonlySet<string>, update?: Update) {
   return onBackend({
     postgres: (db) => postgresStreamAccess(db, member, requested, update),
-    sqlite: (db) => sqliteStreamAccess(db, member, requested, update),
+    sqlite: ({ db }) => sqliteStreamAccess(db, member, requested, update),
   });
 }
 

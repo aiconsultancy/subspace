@@ -1,13 +1,12 @@
-import { and, eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { ProjectLookup } from "../project-lookup/lookup";
 import { decodeSqliteProject } from "../project-lookup/sqlite";
-import type { IssueNumberRow } from "./counter";
+import { takeIssueNumberWith } from "./counter";
 
 type SqliteReader = Pick<SqliteDatabase, "select">;
-type SqliteWriter = Pick<SqliteDatabase, "update">;
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
@@ -35,19 +34,15 @@ export function listProjectRowsSqlite(db: SqliteReader, organisationId: string, 
   });
 }
 
-/** Advances the project's counter in one UPDATE ... RETURNING, inside the caller's transaction. */
-export function takeIssueNumberSqlite(db: SqliteWriter, organisationId: string, projectId: string) {
-  return Effect.gen(function* () {
-    const rows = yield* db
-      .update(sqlite.projects)
-      .set({ nextIssueNumber: sql`${sqlite.projects.nextIssueNumber} + 1` })
-      .where(
-        and(
-          eq(sqlite.projects.organisationId, canonical(organisationId)),
-          eq(sqlite.projects.id, canonical(projectId)),
-        ),
-      )
-      .returning({ nextIssueNumber: sqlite.projects.nextIssueNumber });
-    return rows satisfies IssueNumberRow[];
-  });
+export function takeIssueNumberSqlite(
+  db: Pick<SqliteDatabase, "all">,
+  organisationId: string,
+  projectId: string,
+) {
+  return takeIssueNumberWith(
+    (statement) => db.all(statement),
+    sqlite.projects,
+    organisationId,
+    projectId,
+  );
 }

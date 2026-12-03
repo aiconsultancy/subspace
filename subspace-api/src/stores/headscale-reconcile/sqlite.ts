@@ -12,9 +12,6 @@ import { scanHeadscaleBatch } from "./policy";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
-// SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
-const canonical = (id: string) => id.toLowerCase();
-
 /**
  * The SQLite reconciliation statements, in the caller's `BEGIN IMMEDIATE` transaction. That lock is
  * the organisation's write lock, so the scan needs no row lock of its own.
@@ -44,11 +41,11 @@ export function headscaleScanEditsSqlite(tx: SqliteTransaction): HeadscaleScanEd
         )
         .where(
           and(
-            eq(sqlite.pairingInvites.organisationId, canonical(organisationId)),
+            eq(sqlite.pairingInvites.organisationId, organisationId),
             eq(sqlite.pairingInvites.headscaleCoordinator, coordinator),
             isNotNull(sqlite.pairingInvites.headscaleKeyId),
             isNull(sqlite.pairingInvites.headscaleRemovedAt),
-            after ? gt(sqlite.pairingInvites.id, canonical(after)) : undefined,
+            after ? gt(sqlite.pairingInvites.id, after) : undefined,
             or(
               isNotNull(sqlite.agentCredentials.revokedAt),
               isNotNull(sqlite.pairingInvites.revokedAt),
@@ -72,7 +69,7 @@ export function headscaleScanEditsSqlite(tx: SqliteTransaction): HeadscaleScanEd
       tx
         .update(sqlite.pairingInvites)
         .set({ revokedAt })
-        .where(inArray(sqlite.pairingInvites.id, ids.map(canonical)))
+        .where(inArray(sqlite.pairingInvites.id, [...ids]))
         .pipe(Effect.asVoid),
   };
 }
@@ -88,7 +85,7 @@ export function sqliteHeadscaleReconcileStore(db: SqliteDatabase): HeadscaleReco
       db
         .update(sqlite.pairingInvites)
         .set({ headscaleRemovedAt: removedAt })
-        .where(eq(sqlite.pairingInvites.id, canonical(id)))
+        .where(eq(sqlite.pairingInvites.id, id))
         .pipe(Effect.asVoid),
   };
 }

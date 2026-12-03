@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { SelectedDatabase } from "../src/db/selected";
@@ -58,13 +59,13 @@ describe("selected database dispatch", () => {
         const [row] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, ids.ada));
         const member = row as Member;
         const published: string[] = [];
+        const publish = (payload: string) =>
+          Effect.sync(() => {
+            published.push(payload);
+          });
         const selected = SelectedDatabase.of({
           backend: "sqlite",
-          db,
-          publish: (payload) =>
-            Effect.sync(() => {
-              published.push(payload);
-            }),
+          ...sqliteIssueActivity(db, publish),
         });
         const run = <A, E>(effect: Effect.Effect<A, E, SelectedDatabase>) =>
           effect.pipe(Effect.provideService(SelectedDatabase, selected));

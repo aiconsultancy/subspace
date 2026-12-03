@@ -50,7 +50,7 @@ function selectDecisionOutcomesPostgres(db: Db, member: Member, query: OutcomeSe
       and(
         eq(decisionOutcomes.organisationId, member.organisationId),
         eq(decisionOutcomes.fleetId, query.fleetId),
-        policy ? inArray(decisions.projectId, readableProjectIds(db, member, policy)) : undefined,
+        policy ? inArray(decisions.projectId, readableProjectIds(member, policy)) : undefined,
         eq(decisionOutcomes.recordedByRank, "captain"),
         eq(users.active, true),
         eq(users.agentRank, "captain"),
@@ -77,7 +77,7 @@ function acknowledgeDecisionOutcomePostgres(
         .where(
           and(
             eq(decisions.organisationId, member.organisationId),
-            inArray(decisions.projectId, readableProjectIds(db, member, policy)),
+            inArray(decisions.projectId, readableProjectIds(member, policy)),
           ),
         )
     : undefined;

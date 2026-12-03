@@ -62,7 +62,7 @@ export function githubStatus(member: InitiativeCaller) {
   return Effect.flatMap(GithubPollState, (state) =>
     onBackend({
       postgres: (db) => githubStatusFor(postgresGithubPollStore(db), state, member),
-      sqlite: (db) => githubStatusFor(sqliteGithubPollStore(db), state, member),
+      sqlite: ({ db }) => githubStatusFor(sqliteGithubPollStore(db), state, member),
     }),
   );
 }
@@ -139,13 +139,13 @@ export function pollGitHubPass(state: PollState, organisationId: string, client:
         postgresGithubPollStore(db),
         postgresPullRecorder(db),
       ),
-    sqlite: (db, publish) =>
+    sqlite: (activity) =>
       pollGitHubOnce(
         state,
         organisationId,
         client,
-        sqliteGithubPollStore(db),
-        sqlitePullRecorder(db, publish),
+        sqliteGithubPollStore(activity.db),
+        sqlitePullRecorder(activity),
       ),
   });
 }

@@ -6,9 +6,9 @@ import { approveDesign, requestDesignChanges } from "../../decision-choices";
 import type { Member } from "../../identity";
 import { issueActivityInput } from "../issue-activity/activity";
 import {
-  type IssueActivityPublisher,
   type SqliteIssueTransaction,
-  withSqliteIssueActivity,
+  type AppendSqliteIssueActivity,
+  type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import type {
   ApprovalIssue,
@@ -22,7 +22,6 @@ import {
   reconcileHumanApprovalReadinessWith,
 } from "./policy";
 
-type AppendActivity = Parameters<Parameters<typeof withSqliteIssueActivity>[2]>[1];
 type Writer = Pick<Member, "organisationId" | "source" | "relayedCrew"> & {
   readonly id: string | null;
 };
@@ -226,7 +225,7 @@ export function humanApprovalReadsSqlite(
 export function humanApprovalStoreSqlite(
   tx: SqliteIssueTransaction,
   member: Writer,
-  append: AppendActivity,
+  append: AppendSqliteIssueActivity,
 ): HumanApprovalStore {
   return {
     ...humanApprovalReadsSqlite(tx, member),
@@ -267,23 +266,21 @@ export function readHumanApprovalStatusSqlite(
 }
 
 export function clearHumanApprovalReadinessSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Writer,
   issueId: string,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     clearHumanApprovalReadinessWith(humanApprovalStoreSqlite(tx, member, append), issueId),
   );
 }
 
 export function reconcileHumanApprovalReadinessSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Writer,
   project: ApprovalProject & { id: string },
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     reconcileHumanApprovalReadinessWith(humanApprovalStoreSqlite(tx, member, append), project),
   );
 }

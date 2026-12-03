@@ -4,7 +4,7 @@ import { type Database } from "../../db";
 import { localMedia } from "../../issue-media";
 import type { Member } from "../../identity";
 import { readProjectForWrite } from "../../projects";
-import { documentCounters, documentRevisions, issueDocuments, issues } from "../../schema";
+import { documentCounters, documentRevisions, issueDocuments } from "../../schema";
 import { decisionWritesPostgres } from "../decision-writes/postgres";
 import {
   supersedePendingApprovalsWith,
@@ -15,7 +15,7 @@ import { visibleIssuePostgres } from "../document-reads/visible-issue";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { humanApprovalStorePostgres } from "../human-approvals/postgres";
 import { issueActivityInput } from "../issue-activity/activity";
-import { appendPostgresIssueActivity } from "../issue-activity/postgres";
+import { appendPostgresIssueActivity, touchIssuePostgres } from "../issue-activity/postgres";
 import { lookupDocumentTypePostgres } from "../document-types/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { DocumentWriteStore } from "./contract";
@@ -70,12 +70,7 @@ export function documentWritesPostgres(db: Db, member: Member): DocumentWriteSto
         .where(and(eq(issueDocuments.organisationId, org), eq(issueDocuments.id, documentId)))
         .returning()
         .pipe(Effect.map(([row]) => row)),
-    touchIssue: (issueId) =>
-      db
-        .update(issues)
-        .set({ lastActivityAt: sql`greatest(${issues.lastActivityAt}, now())` })
-        .where(and(eq(issues.organisationId, org), eq(issues.id, issueId)))
-        .pipe(Effect.asVoid),
+    touchIssue: (issueId) => touchIssuePostgres(db, org, issueId),
     recordActivity: (issueId, kind, data) =>
       appendPostgresIssueActivity(db, issueActivityInput(member, issueId, kind, data)).pipe(
         Effect.asVoid,

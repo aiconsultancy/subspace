@@ -17,10 +17,8 @@ import { issueRowsByIdSqlite } from "../issue-summary/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { todoDtosWith } from "../todos/policy";
 import { sqliteTodoReadStore } from "../todos/sqlite";
-import {
-  sqliteInitiativeAuthorisation,
-  visibleProjectFilterSqlite,
-} from "../initiative-access/sqlite";
+import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
+import { visibleProjectFilter } from "../initiative-access/query";
 import { issueDetailDto, linkedRelationPage, visibleApprovalStatus } from "./response";
 
 /**
@@ -33,7 +31,7 @@ export function issueDetailSqlite(tx: SqliteIssueTransaction, member: Member, id
     // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
     const issueId = id.toLowerCase();
     const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
-    const readable = visibleProjectFilterSqlite(policy, projects.initiativeId);
+    const readable = visibleProjectFilter(policy, projects.initiativeId);
     const [row] = yield* joinedIssuesSqlite(tx, org).where(
       and(eq(issues.organisationId, org), readable, eq(issues.id, issueId)),
     );
@@ -119,7 +117,7 @@ export function listRelationsSqlite(
           issueId: issue.id,
           anchor,
           limit: limit + 1,
-          visible: readableIssuesSqlite(tx, member, policy),
+          visible: readableIssuesSqlite(member, policy),
         });
         return yield* linkedRelationPage(scope, linked, limit, (ids) =>
           issueRowsByIdSqlite(tx, member, ids),

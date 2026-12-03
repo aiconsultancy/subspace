@@ -23,6 +23,7 @@ import {
   signedInMember as signIn,
 } from "../src/stores/member-registration/policy";
 import { memberRegistrationPostgres } from "../src/stores/member-registration/postgres";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { memberRegistrationSqlite } from "../src/stores/member-registration/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
@@ -675,13 +676,16 @@ async function sqliteBackend(): Promise<Backend> {
     }
   };
   return {
-    run: (use) => Effect.runPromise(use(memberRegistrationSqlite(db, () => Effect.void))),
+    run: (use) =>
+      Effect.runPromise(use(memberRegistrationSqlite(sqliteIssueActivity(db, () => Effect.void)))),
     runners: async (count) => {
       while (connections.length < count) connections.push(await connect());
       return connections.slice(0, count).map(
         (connection): Run =>
           (use) =>
-            Effect.runPromise(use(memberRegistrationSqlite(connection, () => Effect.void))),
+            Effect.runPromise(
+              use(memberRegistrationSqlite(sqliteIssueActivity(connection, () => Effect.void))),
+            ),
       );
     },
     seedOrganisation: async (provider, externalId) => {

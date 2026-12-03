@@ -70,7 +70,7 @@ const onAgentReads = <A, E, R>(
 ) =>
   onBackend({
     postgres: (db) => read(agentReadsPostgres(db, member.organisationId)),
-    sqlite: (db) => read(agentReadsSqlite(db, member.organisationId)),
+    sqlite: ({ db }) => read(agentReadsSqlite(db, member.organisationId)),
   });
 
 function listAgents(member: Member, query: { limit?: number; cursor?: string }) {
@@ -127,8 +127,7 @@ export function reconcileFleetOfficer<E, R>(
 function changeAgent(member: Member, change: AgentChange, id?: string) {
   return onBackend({
     postgres: (db) => changeAgentWith(agentAdministrationPostgres(db), member, change, id),
-    sqlite: (db, publish) =>
-      changeAgentWith(agentAdministrationSqlite(db, publish), member, change, id),
+    sqlite: (activity) => changeAgentWith(agentAdministrationSqlite(activity), member, change, id),
   });
 }
 

@@ -1,4 +1,3 @@
-import { and, asc, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -8,6 +7,7 @@ import { recordAuditSqlite } from "../audit/sqlite";
 import { callerRecheckSqlite, peopleLookupSqlite } from "../people/sqlite";
 import { providerOrganisationClaimSqlite } from "../provider-organisations/sqlite";
 import type { LinkedIdentityStore, LinkEdits, LinkInsert, LinkReads } from "./contract";
+import { identityLinkQueries } from "./query";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
@@ -17,8 +17,7 @@ const accountConstraint =
 const providerConstraint =
   "member_identities.organisation_id, member_identities.user_id, member_identities.provider";
 
-// SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
-const canonical = (id: string) => id.toLowerCase();
+const query = identityLinkQueries(sqlite.memberIdentities);
 
 export function linkReadsSqlite(db: Pick<SqliteDatabase, "select">): LinkReads {
   return {
@@ -27,13 +26,8 @@ export function linkReadsSqlite(db: Pick<SqliteDatabase, "select">): LinkReads {
       db
         .select()
         .from(sqlite.memberIdentities)
-        .where(
-          and(
-            eq(sqlite.memberIdentities.organisationId, canonical(organisationId)),
-            eq(sqlite.memberIdentities.userId, canonical(memberId)),
-          ),
-        )
-        .orderBy(asc(sqlite.memberIdentities.provider), asc(sqlite.memberIdentities.id)),
+        .where(query.forMember(organisationId, memberId))
+        .orderBy(...query.order),
   };
 }
 
@@ -51,38 +45,20 @@ export function linkEditsSqlite(tx: SqliteTransaction): LinkEdits {
     confirm: (caller) => confirmCallerWith(callerRecheckSqlite(tx), caller),
     target: (organisationId, identityId) =>
       tx
-        .select({
-          provider: sqlite.memberIdentities.provider,
-          externalOrganisation: sqlite.memberIdentities.externalOrganisation,
-        })
+        .select(query.target)
         .from(sqlite.memberIdentities)
-        .where(
-          and(
-            eq(sqlite.memberIdentities.organisationId, canonical(organisationId)),
-            eq(sqlite.memberIdentities.id, canonical(identityId)),
-          ),
-        )
+        .where(query.byId(organisationId, identityId))
         .pipe(Effect.map(([row]) => row)),
     remove: (organisationId, memberId, identityId) =>
       tx
         .delete(sqlite.memberIdentities)
-        .where(
-          and(
-            eq(sqlite.memberIdentities.organisationId, canonical(organisationId)),
-            eq(sqlite.memberIdentities.userId, canonical(memberId)),
-            eq(sqlite.memberIdentities.id, canonical(identityId)),
-          ),
-        )
+        .where(query.owned(organisationId, memberId, identityId))
         .returning()
         .pipe(Effect.map(([row]) => row)),
     insert: (values) =>
       tx
         .insert(sqlite.memberIdentities)
-        .values({
-          ...values,
-          organisationId: canonical(values.organisationId),
-          userId: canonical(values.userId),
-        })
+        .values(values)
         .returning()
         .pipe(
           Effect.map(([row]): LinkInsert => ({ linked: row! })),

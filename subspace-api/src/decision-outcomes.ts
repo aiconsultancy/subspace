@@ -42,7 +42,7 @@ export function listDecisionOutcomes(
           ),
         readOnly,
       ),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       sqliteReadSnapshot(
         db.transaction((tx) =>
           listDecisionOutcomesWith(decisionOutcomeStoreSqlite(tx, member), member, fleetId, query),
@@ -62,7 +62,7 @@ export function acknowledgeDecisionOutcome(member: Member, fleetId: string, id: 
           id,
         ),
       ),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       db.transaction((tx) =>
         acknowledgeDecisionOutcomeWith(decisionOutcomeStoreSqlite(tx, member), member, fleetId, id),
       ),

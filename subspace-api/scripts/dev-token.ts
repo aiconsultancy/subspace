@@ -28,7 +28,7 @@ const member = await runCommand(
     if (existingOnly) {
       const allowed = yield* onBackend({
         postgres: (db) => existingDevTokenAllowedPostgres(db, org, email),
-        sqlite: (db) => existingDevTokenAllowedSqlite(db, org, email),
+        sqlite: ({ db }) => existingDevTokenAllowedSqlite(db, org, email),
       });
       if (!allowed) return;
     }

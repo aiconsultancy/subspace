@@ -4,7 +4,7 @@ import { agentNameValues } from "../../db/sqlite-agent-name";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { cursorTimeFromDate } from "../../paging";
-import { type IssueActivityPublisher, publishAccessChangedSqlite } from "../issue-activity/sqlite";
+import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import { retireChangedUsernameSqlite, usernameEditsSqlite } from "../usernames/sqlite";
 import type {
   AgentCatalogueEdits,
@@ -23,10 +23,7 @@ export function agentReadsSqlite(
   organisationId: string,
 ): AgentReadStore {
   const { users, fleets, ships } = sqlite;
-  const scope = and(
-    eq(users.organisationId, organisationId.toLowerCase()),
-    isNotNull(users.agentRank),
-  );
+  const scope = and(eq(users.organisationId, organisationId), isNotNull(users.agentRank));
   const rows = () =>
     db
       .select({ agent: users, fleetSlug: fleets.slug, shipName: ships.name })
@@ -36,8 +33,9 @@ export function agentReadsSqlite(
   return {
     agent: (id) =>
       rows()
-        .where(and(scope, eq(users.id, id.toLowerCase())))
+        .where(and(scope, eq(users.id, id)))
         .pipe(Effect.map(([row]) => row)),
+    // Raw SQL parameters bypass the column codec, so the anchor keeps its own canonical fold.
     page: (limit, anchor) =>
       rows()
         .where(
@@ -220,14 +218,10 @@ export function publishingAgentEditsSqlite(
   };
 }
 
-export function agentCatalogueSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
-): AgentCatalogueStore {
-  const accessChanged = (organisationId: string) =>
-    publishAccessChangedSqlite(db, publish, organisationId);
+export function agentCatalogueSqlite(activity: SqliteIssueActivity): AgentCatalogueStore {
+  const accessChanged = activity.publishAccessChanged;
   return {
     transaction: (work) =>
-      db.transaction((tx) => work(publishingAgentEditsSqlite(tx, accessChanged))),
+      activity.db.transaction((tx) => work(publishingAgentEditsSqlite(tx, accessChanged))),
   };
 }

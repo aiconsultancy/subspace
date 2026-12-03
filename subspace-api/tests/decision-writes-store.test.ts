@@ -19,6 +19,7 @@ import type { DecisionDto } from "../src/stores/decision-reads/contract";
 import { getDecisionPostgres } from "../src/stores/decision-reads/postgres";
 import { getDecisionSqlite } from "../src/stores/decision-reads/sqlite";
 import { decisionWritesPostgres } from "../src/stores/decision-writes/postgres";
+import type { DecisionWriteStore } from "../src/stores/decision-writes/contract";
 import {
   type DecisionChange,
   changeDecisionWith,
@@ -27,7 +28,7 @@ import {
   queueDocumentApprovalWith,
 } from "../src/stores/decision-writes/policy";
 import { decisionWritesSqlite } from "../src/stores/decision-writes/sqlite";
-import { withSqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
 
@@ -86,6 +87,16 @@ type Backend = {
     ) => Effect.Effect<never, unknown>;
   };
   readonly decision: (reference: string) => Effect.Effect<DecisionDto, unknown>;
+  readonly writeReads: (
+    member: Member,
+    id: string,
+  ) => Effect.Effect<
+    {
+      readonly id: string | undefined;
+      readonly links: readonly string[];
+    },
+    unknown
+  >;
   readonly revisions: (decisionId: string) => Effect.Effect<readonly Revision[], unknown>;
   readonly outcomes: (decisionId: string) => Effect.Effect<readonly Outcome[], unknown>;
   readonly counts: () => Effect.Effect<Counts, unknown>;
@@ -95,6 +106,14 @@ type Backend = {
 type Harness = (
   use: (backend: Backend, published: string[]) => Effect.Effect<void, unknown>,
 ) => Promise<void>;
+
+function writeReads(store: DecisionWriteStore, reference: string) {
+  return Effect.gen(function* () {
+    const row = yield* store.decision(reference, ids.nav.toUpperCase());
+    const links = yield* store.linkedIssueIds(reference);
+    return { id: row?.decision.id, links };
+  });
+}
 
 const id = (n: number) =>
   `00000000-0000-4000-8000-${(0xd00000 + n).toString(16).padStart(12, "0")}`;
@@ -423,6 +442,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
     Effect.sync(() => {
       published.push(payload);
     });
+  const activity = sqliteIssueActivity(db, publish);
   const forcedError = () => new Error(forced);
   const load = (userId: string, source: "rest" | "mcp") =>
     db
@@ -430,7 +450,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
       .from(sqlite.users)
       .where(eq(sqlite.users.id, userId))
       .pipe(Effect.map(([row]) => ({ ...row!, source, relayedCrew: null })));
-  const selected = { backend: "sqlite" as const, db, publish };
+  const selected = { backend: "sqlite" as const, ...activity };
   return {
     member: (userId, source = "rest") => load(userId, source),
     create: (member, input) =>
@@ -449,13 +469,13 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
       ),
     failAfter: {
       create: (member, input) =>
-        withSqliteIssueActivity(db, publish, (tx, append) =>
+        activity.withIssueActivity((tx, append) =>
           createDecisionWith(decisionWritesSqlite(tx, member, append), member, input).pipe(
             Effect.andThen(Effect.fail(forcedError())),
           ),
         ),
       change: (member, reference, input) =>
-        withSqliteIssueActivity(db, publish, (tx, append) =>
+        activity.withIssueActivity((tx, append) =>
           changeDecisionWith(
             decisionWritesSqlite(tx, member, append),
             member,
@@ -464,7 +484,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
           ).pipe(Effect.andThen(Effect.fail(forcedError()))),
         ),
       queue: (member, projectId, document) =>
-        withSqliteIssueActivity(db, publish, (tx, append) =>
+        activity.withIssueActivity((tx, append) =>
           queueDocumentApprovalWith(
             decisionWritesSqlite(tx, member, append),
             member,
@@ -475,6 +495,10 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
     },
     decision: (reference) =>
       Effect.flatMap(load(ids.owner, "rest"), (member) => getDecisionSqlite(db, member, reference)),
+    writeReads: (member, id) =>
+      activity.withIssueActivity((tx, append) =>
+        writeReads(decisionWritesSqlite(tx, member, append), id),
+      ),
     revisions: (decisionId) =>
       db
         .select()
@@ -594,6 +618,8 @@ function postgresBackend(db: PgDb): Backend {
       Effect.flatMap(load(ids.owner, "rest"), (member) =>
         getDecisionPostgres(db, member, reference),
       ),
+    writeReads: (member, id) =>
+      db.transaction((tx) => writeReads(decisionWritesPostgres(tx, member), id)),
     revisions: (decisionId) =>
       db
         .select()
@@ -682,6 +708,21 @@ const postgresHarness: Harness = (use) =>
   withPostgres((db) => seedPostgres(db).pipe(Effect.andThen(use(postgresBackend(db), []))));
 
 function contract(harness: Harness) {
+  test("write lookups share canonical decision references and ordered issue links", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const created = yield* b.create(
+          owner,
+          proposal({ issueIds: [ids.issueTwo, ids.issueOne] }),
+        );
+        expect(yield* b.writeReads(owner, created.id.toUpperCase())).toEqual({
+          id: created.id,
+          links: [ids.issueOne, ids.issueTwo],
+        });
+      }),
+    ));
+
   test("logs a proposal with its counter, revision, audit and activity", () =>
     harness((b) =>
       Effect.gen(function* () {

@@ -64,7 +64,7 @@ const params = { agentId: Uuid };
 const withStore = <A, E, R>(run: (store: CredentialStore) => Effect.Effect<A, E, R>) =>
   onBackend({
     postgres: (db) => run(credentialStorePostgres(db)),
-    sqlite: (db) => run(credentialStoreSqlite(db)),
+    sqlite: ({ db }) => run(credentialStoreSqlite(db)),
   });
 
 const listCredentials = (member: Member, agentId: string) =>

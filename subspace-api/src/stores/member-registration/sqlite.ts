@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { accessColumnsChanged } from "../agent-catalogue/sqlite";
-import { type IssueActivityPublisher, publishAccessChangedSqlite } from "../issue-activity/sqlite";
+import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import { findSignedInMemberSqlite } from "../member-lookup/sqlite";
 import { providerOrganisationClaimSqlite } from "../provider-organisations/sqlite";
 import { allocateUsernameWith } from "../usernames/policy";
@@ -11,9 +11,6 @@ import { usernameEditsSqlite } from "../usernames/sqlite";
 import type { MemberEdits, MemberRegistrationStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
-
-// SQLite stores canonical lower-case UUID text, and the account's own IDs come from its rows.
-const canonical = (id: string) => id.toLowerCase();
 
 /**
  * The SQLite operations of a registration transaction. Its `BEGIN IMMEDIATE` holds the write lock
@@ -51,20 +48,17 @@ export function memberEditsSqlite(
         .select()
         .from(sqlite.users)
         .where(
-          and(
-            eq(sqlite.users.organisationId, canonical(organisationId)),
-            eq(sqlite.users.subject, subject),
-          ),
+          and(eq(sqlite.users.organisationId, organisationId), eq(sqlite.users.subject, subject)),
         )
         .pipe(Effect.map(([row]) => row)),
     usernameOf: (memberId) =>
       tx
         .select({ username: sqlite.users.username })
         .from(sqlite.users)
-        .where(eq(sqlite.users.id, canonical(memberId)))
+        .where(eq(sqlite.users.id, memberId))
         .pipe(Effect.map(([row]) => row?.username)),
     allocateUsername: (organisationId, source, reserved) =>
-      allocateUsernameWith(usernameEditsSqlite(tx), canonical(organisationId), source, reserved),
+      allocateUsernameWith(usernameEditsSqlite(tx), organisationId, source, reserved),
     insertRegistered: (values) =>
       tx
         .insert(sqlite.users)
@@ -80,14 +74,11 @@ export function memberEditsSqlite(
         .pipe(Effect.map(([row]) => row!)),
     updateMember: (memberId, change) =>
       Effect.gen(function* () {
-        const [before] = yield* tx
-          .select()
-          .from(sqlite.users)
-          .where(eq(sqlite.users.id, canonical(memberId)));
+        const [before] = yield* tx.select().from(sqlite.users).where(eq(sqlite.users.id, memberId));
         const [row] = yield* tx
           .update(sqlite.users)
           .set(change)
-          .where(eq(sqlite.users.id, canonical(memberId)))
+          .where(eq(sqlite.users.id, memberId))
           .returning();
         if (row && accessColumnsChanged(before!, row)) yield* accessChanged(row.organisationId);
         return row!;
@@ -98,7 +89,7 @@ export function memberEditsSqlite(
         .set({ tokenRole, updatedAt: sqlite.epochMilliseconds })
         .where(
           and(
-            eq(sqlite.users.id, canonical(memberId)),
+            eq(sqlite.users.id, memberId),
             isNull(sqlite.users.agentRank),
             sql`${sqlite.users.tokenRole} is not ${tokenRole}`,
           ),
@@ -114,7 +105,7 @@ export function memberEditsSqlite(
         .set({ username })
         .where(
           and(
-            eq(sqlite.users.id, canonical(memberId)),
+            eq(sqlite.users.id, memberId),
             isNull(sqlite.users.username),
             isNull(sqlite.users.agentRank),
           ),
@@ -130,9 +121,9 @@ export function memberEditsSqlite(
         .set({ revokedAt: now })
         .where(
           and(
-            eq(sqlite.pairingInvites.organisationId, canonical(member.organisationId)),
-            eq(sqlite.pairingInvites.createdById, canonical(member.id)),
-            ne(sqlite.pairingInvites.userId, canonical(member.id)),
+            eq(sqlite.pairingInvites.organisationId, member.organisationId),
+            eq(sqlite.pairingInvites.createdById, member.id),
+            ne(sqlite.pairingInvites.userId, member.id),
             isNull(sqlite.pairingInvites.redeemedAt),
             isNull(sqlite.pairingInvites.revokedAt),
             gt(sqlite.pairingInvites.expiresAt, now),
@@ -144,14 +135,11 @@ export function memberEditsSqlite(
   };
 }
 
-export function memberRegistrationSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
-): MemberRegistrationStore {
-  const accessChanged = (organisationId: string) =>
-    publishAccessChangedSqlite(db, publish, organisationId);
+export function memberRegistrationSqlite(activity: SqliteIssueActivity): MemberRegistrationStore {
+  const accessChanged = activity.publishAccessChanged;
   return {
-    signedIn: (account) => findSignedInMemberSqlite(db, account),
-    transaction: (work) => db.transaction((tx) => work(memberEditsSqlite(tx, accessChanged))),
+    signedIn: (account) => findSignedInMemberSqlite(activity.db, account),
+    transaction: (work) =>
+      activity.db.transaction((tx) => work(memberEditsSqlite(tx, accessChanged))),
   };
 }

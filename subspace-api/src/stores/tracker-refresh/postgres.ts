@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { type Member } from "../../identity";
@@ -6,6 +6,7 @@ import { issues, states } from "../../schema";
 import { issueActivityInput } from "../issue-activity/activity";
 import { appendPostgresIssueActivity } from "../issue-activity/postgres";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
+import { postgresScopes } from "../workflow/scopes";
 import type { TrackerRefreshStore } from "./contract";
 
 type Db = (typeof Database)["Service"];
@@ -42,14 +43,8 @@ export function postgresTrackerRefreshStore(
       db
         .select()
         .from(states)
-        .where(
-          and(
-            eq(states.organisationId, org),
-            eq(states.projectId, projectId),
-            eq(states.type, type),
-          ),
-        )
-        .orderBy(asc(states.position), asc(states.id))
+        .where(postgresScopes.stateOfType(org, projectId, type))
+        .orderBy(...postgresScopes.stateOrder)
         .limit(1)
         .pipe(Effect.map(([row]) => row)),
     changeState: (issueId, change) =>

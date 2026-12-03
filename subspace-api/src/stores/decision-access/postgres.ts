@@ -1,58 +1,36 @@
-import { and, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { approvalCandidates } from "../../approval-approvers";
 import type { Database } from "../../db";
 import type { Member } from "../../identity";
 import { readableIssueIds, readableProjectIds } from "../../initiative-policy";
 import { issueDocuments, issues, users } from "../../schema";
+import { approvalTargetQueries } from "./query";
 import type { ApprovalReads } from "./policy";
+
+const target = approvalTargetQueries({ issueDocuments, issues });
 
 export function decisionApprovalReadsPostgres(
   db: (typeof Database)["Service"],
   member: Member,
 ): ApprovalReads {
   const org = member.organisationId;
-  const scope = ({ documentId, issueId }: { documentId: string; issueId: string }) =>
-    and(
-      eq(issueDocuments.organisationId, org),
-      eq(issueDocuments.id, documentId),
-      eq(issueDocuments.issueId, issueId),
-    );
-  const type = { type: issueDocuments.type, documentTypeId: issueDocuments.documentTypeId };
   return {
-    currentDocument: (projectId, { target, field }) =>
+    currentDocument: (projectId, { target: ref, field }) =>
       db
-        .select({ reference: issueDocuments.reference, ...type })
+        .select({ reference: target.reference, ...target.type })
         .from(issueDocuments)
-        .innerJoin(
-          issues,
-          and(
-            eq(issues.organisationId, issueDocuments.organisationId),
-            eq(issues.id, issueDocuments.issueId),
-          ),
-        )
-        .where(
-          and(
-            scope(target),
-            field === "designApproval"
-              ? eq(issueDocuments.type, "design")
-              : ne(issueDocuments.type, "design"),
-            eq(issueDocuments.currentRevision, target.documentRevision),
-            isNull(issueDocuments.archivedAt),
-            eq(issues.projectId, projectId),
-            isNull(issues.archivedAt),
-          ),
-        )
+        .innerJoin(issues, target.issueJoin)
+        .where(target.current(org, projectId, ref, field))
         .pipe(Effect.map(([row]) => row)),
-    canReadTarget: (policy, target) =>
+    canReadTarget: (policy, ref) =>
       db
         .select({ id: issueDocuments.id })
         .from(issueDocuments)
         .where(
           and(
-            scope(target),
-            inArray(issueDocuments.originalProjectId, readableProjectIds(db, member, policy)),
-            inArray(issueDocuments.issueId, readableIssueIds(db, member, policy)),
+            target.scope(org, ref),
+            target.visible(readableProjectIds(member, policy), readableIssueIds(member, policy)),
           ),
         )
         .pipe(Effect.map(([row]) => Boolean(row))),
@@ -60,11 +38,11 @@ export function decisionApprovalReadsPostgres(
       approvalCandidates(db, member, initiativeId, userId).pipe(
         Effect.map((people) => people.length > 0),
       ),
-    documentType: (target) =>
+    documentType: (ref) =>
       db
-        .select(type)
+        .select(target.type)
         .from(issueDocuments)
-        .where(scope(target))
+        .where(target.scope(org, ref))
         .pipe(Effect.map(([row]) => row)),
     member: (id) =>
       db

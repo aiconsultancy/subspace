@@ -2,7 +2,8 @@ import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import type { Member } from "../../identity";
-import { issueAliases, issues, organisations, projects } from "../../schema";
+import { lockInitiativeWrites } from "../../organisation-lock";
+import { issueAliases, issues, projects } from "../../schema";
 import { decisionWritesPostgres } from "../decision-writes/postgres";
 import { supersedePendingApprovalsWith } from "../decision-writes/policy";
 import { fleetOwnershipPostgres } from "../fleet-ownership/postgres";
@@ -27,13 +28,7 @@ export function moveWritesPostgres(db: Db, member: Member): MoveWriteStore {
     fleet: fleetOwnershipPostgres(db),
     approvals: humanApprovalStorePostgres(db, member),
     trackers: postgresTrackerRefreshStore(db, member),
-    lockOrganisation: () =>
-      db
-        .select({ id: organisations.id })
-        .from(organisations)
-        .where(eq(organisations.id, org))
-        .for("update")
-        .pipe(Effect.asVoid),
+    lockOrganisation: () => lockInitiativeWrites(db, org).pipe(Effect.asVoid),
     issue: (reference) =>
       Effect.map(lookupIssuePostgres(db, org, reference), (row) =>
         row ? { id: row.id, parentId: row.parentId } : undefined,

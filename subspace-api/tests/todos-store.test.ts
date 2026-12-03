@@ -10,7 +10,10 @@ import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
 import * as postgres from "../src/schema";
-import type { IssueActivityPublisher } from "../src/stores/issue-activity/sqlite";
+import {
+  type IssueActivityPublisher,
+  sqliteIssueActivity,
+} from "../src/stores/issue-activity/sqlite";
 import { add, edit, list, reorder } from "../src/todos";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
@@ -281,7 +284,10 @@ async function sqliteHarness() {
       }
     });
   const opsOn = (conn: SqliteDatabase): Ops => {
-    const selected = { backend: "sqlite" as const, db: conn, publish };
+    const selected = {
+      backend: "sqlite" as const,
+      ...sqliteIssueActivity(conn, publish),
+    };
     const selectedOn = <A, E>(effect: Effect.Effect<A, E, SelectedDatabase>) =>
       effect.pipe(Effect.provideService(SelectedDatabase, selected));
     return {

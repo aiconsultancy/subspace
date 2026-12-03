@@ -1,7 +1,6 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import { validateApprovalApproversSqlite } from "../../approval-approvers";
-import type { SqliteDatabase } from "../../db/sqlite";
 import { workflowStateNameValues } from "../../db/sqlite-issue-text";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
@@ -15,10 +14,9 @@ import { reconcileHumanApprovalReadinessWith } from "../human-approvals/policy";
 import { humanApprovalStoreSqlite } from "../human-approvals/sqlite";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import {
-  type IssueActivityPublisher,
-  publishAccessChangedSqlite,
+  type AppendSqliteIssueActivity,
+  type SqliteIssueActivity,
   type SqliteIssueTransaction,
-  withSqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { decodeSqliteProject } from "../project-lookup/sqlite";
 import {
@@ -27,8 +25,6 @@ import {
 } from "../review-settings/sqlite";
 import type { ProjectChanges, ProjectWriteStore } from "./contract";
 import { assignProjectWith, createProjectWith, editProjectWith, type ProjectEdit } from "./policy";
-
-type AppendActivity = Parameters<Parameters<typeof withSqliteIssueActivity>[2]>[1];
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
@@ -39,7 +35,7 @@ const canonical = (id: string) => id.toLowerCase();
  */
 export function projectWritesSqlite(
   tx: SqliteIssueTransaction,
-  append: AppendActivity,
+  append: AppendSqliteIssueActivity,
   accessChanged: (organisationId: string) => Effect.Effect<void>,
 ): ProjectWriteStore {
   const activeLeadScope = (organisationId: string, leadId: string) =>
@@ -171,44 +167,40 @@ function projectChangesSqlite(changes: ProjectChanges): ProjectChanges {
 }
 
 function withProjectWritesSqlite<A, E, R>(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   work: (store: ProjectWriteStore) => Effect.Effect<A, E, R>,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
-    work(projectWritesSqlite(tx, append, (org) => publishAccessChangedSqlite(db, publish, org))),
+  return activity.withIssueActivity((tx, append) =>
+    work(projectWritesSqlite(tx, append, activity.publishAccessChanged)),
   );
 }
 
 export function createProjectSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   payload: typeof ProjectInput.Type,
 ) {
-  return withProjectWritesSqlite(db, publish, (store) => createProjectWith(store, member, payload));
+  return withProjectWritesSqlite(activity, (store) => createProjectWith(store, member, payload));
 }
 
 export function assignProjectSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   payload: typeof ProjectAssignment.Type,
 ) {
-  return withProjectWritesSqlite(db, publish, (store) =>
+  return withProjectWritesSqlite(activity, (store) =>
     assignProjectWith(store, member, reference, payload),
   );
 }
 
 export function editProjectSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   data: ProjectEdit,
 ) {
-  return withProjectWritesSqlite(db, publish, (store) =>
+  return withProjectWritesSqlite(activity, (store) =>
     editProjectWith(store, member, reference, data),
   );
 }

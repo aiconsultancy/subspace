@@ -8,9 +8,9 @@ import { recordAuditSqlite } from "../audit/sqlite";
 import { readableIssueIdsSqlite, sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { issueActivityInput } from "../issue-activity/activity";
 import {
-  type IssueActivityPublisher,
   type SqliteIssueTransaction,
-  withSqliteIssueActivity,
+  type AppendSqliteIssueActivity,
+  type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { issueRowsByIdSqlite } from "../issue-summary/sqlite";
@@ -25,8 +25,6 @@ import {
   listCycleTrackersWith,
   reconcileCyclesWith,
 } from "./policy";
-
-type AppendActivity = Parameters<Parameters<typeof withSqliteIssueActivity>[2]>[1];
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
@@ -98,7 +96,7 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
               eq(sqlite.cycleResults.organisationId, org),
               eq(sqlite.cycleResults.cycleId, canonical(cycleId)),
               policy
-                ? inArray(sqlite.issues.id, readableIssueIdsSqlite(tx, member, policy))
+                ? inArray(sqlite.issues.id, readableIssueIdsSqlite(member, policy))
                 : undefined,
             ),
           );
@@ -114,7 +112,7 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
               eq(sqlite.cycleResults.organisationId, org),
               eq(sqlite.cycleResults.cycleId, canonical(cycleId)),
               policy
-                ? inArray(sqlite.cycleResults.issueId, readableIssueIdsSqlite(tx, member, policy))
+                ? inArray(sqlite.cycleResults.issueId, readableIssueIdsSqlite(member, policy))
                 : undefined,
             ),
           );
@@ -130,7 +128,7 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
           .where(
             and(
               eq(sqlite.issues.id, row.id),
-              inArray(sqlite.issues.id, readableIssueIdsSqlite(tx, member, policy)),
+              inArray(sqlite.issues.id, readableIssueIdsSqlite(member, policy)),
             ),
           );
         return visible ? row : undefined;
@@ -177,7 +175,7 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
             and(
               eq(sqlite.issues.organisationId, org),
               inArray(sqlite.issues.id, ids.map(canonical)),
-              inArray(sqlite.issues.id, readableIssueIdsSqlite(tx, member, policy)),
+              inArray(sqlite.issues.id, readableIssueIdsSqlite(member, policy)),
             ),
           );
         const readable = new Set(visible.map(({ id }) => id));
@@ -197,7 +195,7 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
 export function cyclesSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
-  append: AppendActivity,
+  append: AppendSqliteIssueActivity,
 ): CycleStore {
   const org = canonical(member.organisationId);
   const projectScope = (projectId: string) =>
@@ -295,25 +293,23 @@ export function cyclesSqlite(
 }
 
 export function reconcileCyclesSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   input?: CycleSettingsChange,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     reconcileCyclesWith(cyclesSqlite(tx, member, append), reference, input),
   );
 }
 
 export function addCycleIssuesSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   id: string,
   references: readonly string[],
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     addCycleIssuesWith(cyclesSqlite(tx, member, append), id, references),
   );
 }

@@ -30,7 +30,7 @@ import {
   readHumanApprovalStatusSqlite,
   reconcileHumanApprovalReadinessSqlite,
 } from "../src/stores/human-approvals/sqlite";
-import { withSqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { getIssueSqlite } from "../src/stores/issue-detail/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
@@ -610,6 +610,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
     Effect.sync(() => {
       published.push(payload);
     });
+  const activity = sqliteIssueActivity(db, publish);
   const project = db
     .select()
     .from(sqlite.projects)
@@ -827,8 +828,8 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
     clear: (issueId, fail = false) =>
       Effect.gen(function* () {
         const member = yield* sqliteMember(db);
-        if (!fail) return yield* clearHumanApprovalReadinessSqlite(db, publish, member, issueId);
-        return yield* withSqliteIssueActivity(db, publish, (tx, append) =>
+        if (!fail) return yield* clearHumanApprovalReadinessSqlite(activity, member, issueId);
+        return yield* activity.withIssueActivity((tx, append) =>
           Effect.andThen(
             clearHumanApprovalReadinessWith(humanApprovalStoreSqlite(tx, member, append), issueId),
             Effect.fail(new Error("rolled back")),
@@ -838,7 +839,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
     reconcile: () =>
       Effect.gen(function* () {
         const member = yield* sqliteMember(db);
-        return yield* reconcileHumanApprovalReadinessSqlite(db, publish, member, yield* project);
+        return yield* reconcileHumanApprovalReadinessSqlite(activity, member, yield* project);
       }),
     readiness: (issueId) =>
       db

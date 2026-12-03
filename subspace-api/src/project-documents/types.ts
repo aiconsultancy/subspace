@@ -68,7 +68,7 @@ export function listTypesWith(
 export const listTypes = (member: Member, query: typeof TypeQuery.Type) =>
   onBackend({
     postgres: (db) => listTypesWith(documentTypeStorePostgres(db), member, query),
-    sqlite: (db) => listTypesWith(documentTypeStoreSqlite(db), member, query),
+    sqlite: ({ db }) => listTypesWith(documentTypeStoreSqlite(db), member, query),
   });
 
 type Db = (typeof Database)["Service"];
@@ -136,5 +136,5 @@ export function writeTypeWith(
 export const writeType = (member: Member, change: ChangeDocumentType) =>
   onBackend({
     postgres: (db) => writeTypeWith(documentTypeStorePostgres(db), member, change),
-    sqlite: (db) => writeTypeWith(documentTypeStoreSqlite(db), member, change),
+    sqlite: ({ db }) => writeTypeWith(documentTypeStoreSqlite(db), member, change),
   });

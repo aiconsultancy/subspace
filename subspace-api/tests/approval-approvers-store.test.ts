@@ -1,4 +1,5 @@
 import { describe } from "bun:test";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 import {
@@ -109,8 +110,7 @@ function sqliteBackend(db: SqliteDatabase): ApprovalBackend {
       listApprovalCandidates(member, reference).pipe(
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
-          db,
-          publish: () => Effect.void,
+          ...sqliteIssueActivity(db, () => Effect.void),
         }),
       ),
   };

@@ -60,7 +60,7 @@ function selectDecisionOutcomesSqlite(
           eq(decisionOutcomes.organisationId, member.organisationId),
           eq(decisionOutcomes.fleetId, fleetId),
           policy
-            ? inArray(decisions.projectId, readableProjectIdsSqlite(db, member, policy))
+            ? inArray(decisions.projectId, readableProjectIdsSqlite(member, policy))
             : undefined,
           eq(decisionOutcomes.recordedByRank, "captain"),
           eq(users.active, true),
@@ -98,7 +98,7 @@ function acknowledgeDecisionOutcomeSqlite(
         .where(
           and(
             eq(decisions.organisationId, member.organisationId),
-            inArray(decisions.projectId, readableProjectIdsSqlite(db, member, policy)),
+            inArray(decisions.projectId, readableProjectIdsSqlite(member, policy)),
           ),
         )
     : undefined;

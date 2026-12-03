@@ -4,12 +4,14 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getTableName, is } from "drizzle-orm";
+import { eq, getTableName, inArray, is, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 import { getTableConfig as getPostgresTableConfig, PgTable } from "drizzle-orm/pg-core";
 import { getTableConfig as getSqliteTableConfig, SQLiteTable } from "drizzle-orm/sqlite-core";
+import { Effect } from "effect";
 import * as postgres from "../src/schema";
+import { openSqlite } from "../src/db/sqlite";
 import * as sqlite from "../src/db/sqlite-schema";
 import {
   type DecisionText,
@@ -929,6 +931,48 @@ describe("comparison keys", () => {
 });
 
 describe("identifiers and defaults", () => {
+  test("Effect SQLite binds UUIDs canonically but leaves text comparisons bytewise", async () => {
+    const client = await openDatabase();
+    const organisation = "2d0e5c1a-0000-4000-8000-000000000001";
+    const fleet = "2d0e5c1a-0000-4000-8000-000000000002";
+    const renamedFleet = "2d0e5c1a-0000-4000-8000-000000000003";
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const db = yield* openSqlite(client.filename);
+          yield* db.insert(sqlite.organisations).values({
+            id: organisation.toUpperCase(),
+            provider: "dev",
+            externalId: "uuid-codec-fixture",
+          });
+          yield* db.insert(sqlite.fleets).values({
+            id: fleet.toUpperCase(),
+            organisationId: organisation.toUpperCase(),
+            slug: "example",
+            name: "Example",
+          });
+          const rows = yield* db
+            .update(sqlite.fleets)
+            .set({ id: renamedFleet.toUpperCase() })
+            .where(inArray(sqlite.fleets.id, [fleet.toUpperCase()]))
+            .returning({ id: sqlite.fleets.id, organisationId: sqlite.fleets.organisationId });
+          expect(rows).toEqual([{ id: renamedFleet, organisationId: organisation }]);
+
+          const found = yield* db
+            .select({ id: sqlite.fleets.id })
+            .from(sqlite.fleets)
+            .where(eq(sqlite.fleets.id, renamedFleet.toUpperCase()));
+          expect(found).toEqual([{ id: renamedFleet }]);
+          const textMatch = yield* db
+            .select({ id: sqlite.fleets.id })
+            .from(sqlite.fleets)
+            .where(eq(sql`${sqlite.fleets.id}`, renamedFleet.toUpperCase()));
+          expect(textMatch).toEqual([]);
+        }),
+      ),
+    );
+  });
+
   test("identifiers are canonical lower-case UUID text", async () => {
     const client = await openDatabase();
 

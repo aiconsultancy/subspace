@@ -2,14 +2,12 @@ import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import type { Member } from "../../identity";
-import { readableProjectIds } from "../../initiative-policy";
 import { lockIssues } from "../../issues";
 import {
   comments,
   decisionIssues,
   decisionRevisions,
   decisions,
-  issues,
   projects,
   users,
 } from "../../schema";
@@ -17,10 +15,15 @@ import { recordAuditPostgres } from "../audit/postgres";
 import { decisionApprovalReadsPostgres } from "../decision-access/postgres";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { issueActivityInput } from "../issue-activity/activity";
-import { appendPostgresIssueActivity } from "../issue-activity/postgres";
+import { appendPostgresIssueActivity, touchIssuePostgres } from "../issue-activity/postgres";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
-import { decisionSnapshotPostgres, getDecisionPostgres, rowData } from "../decision-reads/postgres";
+import {
+  decisionSnapshotPostgres,
+  getDecisionPostgres,
+  linkedIssues,
+  rowData,
+} from "../decision-reads/postgres";
 import type { DecisionWriteStore } from "./contract";
 
 type Db = (typeof Database)["Service"];
@@ -54,24 +57,8 @@ export function decisionWritesPostgres(db: Db, member: Member): DecisionWriteSto
     linkedIssueIds: (decisionId) =>
       Effect.gen(function* () {
         const policy = yield* authorisation.scoped(member);
-        const rows = yield* db
-          .select({ id: issues.id })
-          .from(decisionIssues)
-          .innerJoin(
-            issues,
-            and(eq(issues.organisationId, org), eq(issues.id, decisionIssues.issueId)),
-          )
-          .where(
-            and(
-              eq(decisionIssues.organisationId, org),
-              eq(decisionIssues.decisionId, decisionId),
-              policy
-                ? inArray(issues.projectId, readableProjectIds(db, member, policy))
-                : undefined,
-            ),
-          )
-          .orderBy(issues.identifier, issues.id);
-        return rows.map(({ id }) => id);
+        const links = yield* linkedIssues(db, member, [decisionId], policy);
+        return (links.get(decisionId.toLowerCase()) ?? []).map(({ id }) => id);
       }),
     issue: (reference) =>
       Effect.gen(function* () {
@@ -186,12 +173,7 @@ export function decisionWritesPostgres(db: Db, member: Member): DecisionWriteSto
           ],
         })
         .pipe(Effect.asVoid),
-    touchIssue: (issueId) =>
-      db
-        .update(issues)
-        .set({ lastActivityAt: sql`greatest(${issues.lastActivityAt}, now())` })
-        .where(and(eq(issues.organisationId, org), eq(issues.id, issueId)))
-        .pipe(Effect.asVoid),
+    touchIssue: (issueId) => touchIssuePostgres(db, org, issueId),
     recordActivity: (issueId, kind, data) =>
       appendPostgresIssueActivity(db, issueActivityInput(member, issueId, kind, data)).pipe(
         Effect.asVoid,

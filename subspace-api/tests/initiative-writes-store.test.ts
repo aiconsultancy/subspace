@@ -18,6 +18,7 @@ import {
   updateInitiativeWith,
 } from "../src/stores/initiative-writes/policy";
 import { initiativeWritesPostgres } from "../src/stores/initiative-writes/postgres";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { initiativeWritesSqlite } from "../src/stores/initiative-writes/sqlite";
 import { foreignFleetReparentDetail } from "../src/stores/fleet-ownership/policy";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
@@ -342,8 +343,8 @@ const silent = () => Effect.void;
 
 function sqliteBackend(db: SqliteDatabase, rival: SqliteDatabase): Backend {
   return {
-    store: initiativeWritesSqlite(db, silent),
-    rival: initiativeWritesSqlite(rival, silent),
+    store: initiativeWritesSqlite(sqliteIssueActivity(db, silent)),
+    rival: initiativeWritesSqlite(sqliteIssueActivity(rival, silent)),
     setup: () => seedSqlite(db),
     member: (id) =>
       db
@@ -928,7 +929,7 @@ describe("SQLite initiative write access events", () => {
         Effect.sync(() => {
           published.push(payload);
         });
-      const store = initiativeWritesSqlite(db, publish);
+      const store = initiativeWritesSqlite(sqliteIssueActivity(db, publish));
       const drain = () => published.splice(0);
       return Effect.gen(function* () {
         yield* seedSqlite(db);
@@ -1015,7 +1016,7 @@ describe("SQLite initiative write audit, scope and late actor checks", () => {
     withSqlite((db) =>
       Effect.gen(function* () {
         yield* seedSqlite(db);
-        const store = initiativeWritesSqlite(db, silent);
+        const store = initiativeWritesSqlite(sqliteIssueActivity(db, silent));
         const admin = yield* memberOf(db, ids.admin);
         yield* db
           .update(sqlite.users)
@@ -1036,7 +1037,7 @@ describe("SQLite initiative write audit, scope and late actor checks", () => {
     withSqlite((db) =>
       Effect.gen(function* () {
         yield* seedSqlite(db);
-        const store = initiativeWritesSqlite(db, silent);
+        const store = initiativeWritesSqlite(sqliteIssueActivity(db, silent));
         const admin = yield* memberOf(db, ids.admin);
         const created = yield* createInitiativeWith(store, admin, {
           name: "Audited Programme",
@@ -1063,7 +1064,7 @@ describe("SQLite initiative write audit, scope and late actor checks", () => {
           .update(sqlite.organisations)
           .set({ initiativeAccessMode: "scoped" })
           .where(eq(sqlite.organisations.id, ids.org));
-        const store = initiativeWritesSqlite(db, silent);
+        const store = initiativeWritesSqlite(sqliteIssueActivity(db, silent));
         const owner = yield* memberOf(db, ids.owner);
         const stranger = yield* memberOf(db, ids.member);
         yield* refusedWith({

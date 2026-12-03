@@ -1,4 +1,4 @@
-import { and, eq, exists, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, eq, exists, notInArray, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import {
@@ -6,20 +6,22 @@ import {
   initiativeMode,
   loadInitiativePolicy,
   scopedInitiativePolicy,
-  visibleProjectFilter,
 } from "../../initiative-policy";
 import {
   githubDeploymentStatuses,
-  organisations,
   projectRepositories,
   projects,
   pullRequestLinks,
   pullRequests,
   users,
 } from "../../schema";
+import { lockInitiativeWrites } from "../../organisation-lock";
 import { lookupReadableIssuePostgres } from "../initiative-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { GithubEdits, GithubReadReads, GithubReadStore } from "./contract";
+import { githubProjectQueries } from "./query";
+
+const query = githubProjectQueries({ projectRepositories, projects });
 
 function readsPostgres(db: EffectPgDatabase): GithubReadReads {
   return {
@@ -89,25 +91,12 @@ function readsPostgres(db: EffectPgDatabase): GithubReadReads {
       db
         .select({ project: projects, lead: users })
         .from(projectRepositories)
-        .innerJoin(
-          projects,
-          and(
-            eq(projects.organisationId, organisationId),
-            eq(projects.id, projectRepositories.projectId),
-          ),
-        )
+        .innerJoin(projects, query.projectJoin(organisationId))
         .innerJoin(
           users,
           and(eq(users.organisationId, organisationId), eq(users.id, projects.leadId)),
         )
-        .where(
-          and(
-            eq(projectRepositories.organisationId, organisationId),
-            eq(projectRepositories.repository, repository),
-            visibleProjectFilter(policy, projects.initiativeId),
-            includeArchived ? undefined : isNull(projects.archivedAt),
-          ),
-        ),
+        .where(query.projectsForRepository(organisationId, repository, includeArchived, policy)),
     repositoryProjectReferences: (organisationId, repositories) =>
       db
         .select({
@@ -116,33 +105,15 @@ function readsPostgres(db: EffectPgDatabase): GithubReadReads {
           key: projects.key,
         })
         .from(projectRepositories)
-        .innerJoin(
-          projects,
-          and(
-            eq(projects.organisationId, organisationId),
-            eq(projects.id, projectRepositories.projectId),
-          ),
-        )
-        .where(
-          and(
-            eq(projectRepositories.organisationId, organisationId),
-            inArray(projectRepositories.repository, [...repositories]),
-            isNull(projects.archivedAt),
-          ),
-        ),
+        .innerJoin(projects, query.projectJoin(organisationId))
+        .where(query.referencesForRepositories(organisationId, repositories)),
   };
 }
 
 function editsPostgres(tx: EffectPgDatabase): GithubEdits {
   return {
     ...readsPostgres(tx),
-    lockIssues: (organisationId) =>
-      tx
-        .select({ id: organisations.id })
-        .from(organisations)
-        .where(eq(organisations.id, organisationId))
-        .for("update")
-        .pipe(Effect.asVoid),
+    lockIssues: (organisationId) => lockInitiativeWrites(tx, organisationId).pipe(Effect.asVoid),
     mode: (member) => initiativeMode(tx, member),
     currentScopedActor: (member) => currentScopedActor(tx, member),
     loadScoped: (actor) => loadInitiativePolicy(tx, actor, undefined, "scoped"),

@@ -14,7 +14,10 @@ import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
 import type { EditIssue } from "../src/issue-contract";
 import { editIssue, setIssueArchived } from "../src/issues";
-import type { IssueActivityPublisher } from "../src/stores/issue-activity/sqlite";
+import {
+  type IssueActivityPublisher,
+  sqliteIssueActivity,
+} from "../src/stores/issue-activity/sqlite";
 import { foreignFleetDetail } from "../src/stores/fleet-ownership/policy";
 import { frontendDesignApprovalRequired } from "../src/stores/human-approvals/policy";
 import { editIssueSqlite, setIssueArchivedSqlite } from "../src/stores/issue-edits/sqlite";
@@ -640,7 +643,7 @@ function sqliteHarness(
       .pipe(Effect.map(([row]) => row as Member));
   const editOn = (conn: SqliteDatabase, who: Who, name: Named, body: Edit) =>
     Effect.flatMap(memberOf(who), (member) =>
-      editIssueSqlite(conn, publish, member, fx.issues[name].identifier, body),
+      editIssueSqlite(sqliteIssueActivity(conn, publish), member, fx.issues[name].identifier, body),
     ).pipe(Effect.map(summarise));
   const archiveOn = (
     conn: SqliteDatabase,
@@ -650,7 +653,13 @@ function sqliteHarness(
     version?: number,
   ) =>
     Effect.flatMap(memberOf(who), (member) =>
-      setIssueArchivedSqlite(conn, publish, member, fx.issues[name].identifier, archive, version),
+      setIssueArchivedSqlite(
+        sqliteIssueActivity(conn, publish),
+        member,
+        fx.issues[name].identifier,
+        archive,
+        version,
+      ),
     ).pipe(Effect.map(summarise));
   const rowsNow = () =>
     db
@@ -1584,14 +1593,14 @@ test("keeps the comparison key with an edited title and the foreign keys intact 
             Effect.sync(() => {
               events.push(eventOf(payload));
             });
+          const activity = sqliteIssueActivity(db, publish);
           const member = yield* db
             .select()
             .from(sqlite.users)
             .where(eq(sqlite.users.id, fx.people.admin))
             .pipe(Effect.map(([row]) => row as Member));
           yield* editIssueSqlite(
-            db,
-            publish,
+            activity,
             member,
             fx.issues.subject.identifier,
             edit(1, { title: "ÉCOLE" }),
@@ -1603,8 +1612,7 @@ test("keeps the comparison key with an edited title and the foreign keys intact 
           expect(row).toEqual({ title: "ÉCOLE", titleKey: sqliteComparisonKey("ÉCOLE") });
           expect(events).toEqual(["MAIN-1 issueUpdated"]);
           yield* editIssueSqlite(
-            db,
-            publish,
+            activity,
             member,
             fx.issues.tracker.identifier,
             edit(1, { assigneeId: fx.people.assignee, assignUnassignedChildren: true }),

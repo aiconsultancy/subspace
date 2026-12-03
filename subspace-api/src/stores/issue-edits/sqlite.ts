@@ -1,15 +1,14 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { Effect } from "effect";
-import type { SqliteDatabase } from "../../db/sqlite";
 import { issueTextChanges } from "../../db/sqlite-issue-text";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import type { EditIssue } from "../../issue-contract";
 import { humanApprovalReadsSqlite } from "../human-approvals/sqlite";
 import {
-  type IssueActivityPublisher,
   type SqliteIssueTransaction,
-  withSqliteIssueActivity,
+  type AppendSqliteIssueActivity,
+  type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { issueCreateSqlite } from "../issue-create/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
@@ -18,8 +17,6 @@ import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { issueDetailSqlite } from "../issue-detail/sqlite";
 import type { IssueChange, IssueEditStore } from "./contract";
 import { editIssueWith, setIssueArchivedWith } from "./policy";
-
-type AppendActivity = Parameters<Parameters<typeof withSqliteIssueActivity>[2]>[1];
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
@@ -34,7 +31,7 @@ const optionalCanonical = (id: string | null | undefined) =>
 export function issueEditsSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
-  append: AppendActivity,
+  append: AppendSqliteIssueActivity,
 ): IssueEditStore {
   const org = canonical(member.organisationId);
   const update = (issueId: string, change: IssueChange, expectedVersion?: number) => {
@@ -173,13 +170,12 @@ export function issueEditsSqlite(
  * out only after it commits.
  */
 export function editIssueSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   payload: typeof EditIssue.Type,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     Effect.gen(function* () {
       const id = yield* editIssueWith(
         issueEditsSqlite(tx, member, append),
@@ -194,14 +190,13 @@ export function editIssueSqlite(
 
 /** Archives or unarchives an issue and returns its detail, in one BEGIN IMMEDIATE transaction. */
 export function setIssueArchivedSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   archive: boolean,
   version?: number,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     Effect.gen(function* () {
       const id = yield* setIssueArchivedWith(
         issueEditsSqlite(tx, member, append),

@@ -9,7 +9,10 @@ import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
 import { moveIssue, previewMove } from "../src/moves";
 import * as postgres from "../src/schema";
-import type { IssueActivityPublisher } from "../src/stores/issue-activity/sqlite";
+import {
+  type IssueActivityPublisher,
+  sqliteIssueActivity,
+} from "../src/stores/issue-activity/sqlite";
 import { previewMoveSqlite } from "../src/stores/move-planning/sqlite";
 import type { MoveRequest } from "../src/stores/move-writes/policy";
 import { moveIssueSqlite } from "../src/stores/move-writes/sqlite";
@@ -316,7 +319,7 @@ async function openSqliteBackend(): Promise<Backend> {
       run((db) =>
         outcome(
           Effect.flatMap(memberOf(db), (member) =>
-            moveIssueSqlite(db, publish, member, reference, input),
+            moveIssueSqlite(sqliteIssueActivity(db, publish), member, reference, input),
           ),
         ),
       ),
@@ -325,7 +328,7 @@ async function openSqliteBackend(): Promise<Backend> {
         Effect.flatMap(memberOf(db), (member) =>
           Effect.all(
             requests.map(({ reference, input }) =>
-              outcome(moveIssueSqlite(db, publish, member, reference, input)),
+              outcome(moveIssueSqlite(sqliteIssueActivity(db, publish), member, reference, input)),
             ),
             { concurrency: "unbounded" },
           ),

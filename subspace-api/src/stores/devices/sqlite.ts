@@ -1,9 +1,10 @@
-import { and, asc, desc, eq, inArray, isNull, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { agentCredentials, pairingInvites } from "../../db/sqlite-schema";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { callerRecheckSqlite, peopleLookupSqlite } from "../people/sqlite";
+import { deviceRecordQuery } from "./queries";
 import type {
   DeviceCascade,
   DeviceEdits,
@@ -14,37 +15,23 @@ import type {
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 type Reader = Pick<SqliteDatabase, "select">;
-
-// SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
-const canonical = (id: string) => id.toLowerCase();
+const recordQuery = deviceRecordQuery(agentCredentials, pairingInvites);
 
 /** Devices with who issued the invite that paired each one. */
 const deviceRecords = (db: Reader, where: SQL | undefined) =>
   db
-    .select({
-      device: agentCredentials,
-      invitedByUserId: pairingInvites.createdById,
-      invitedByDeviceId: pairingInvites.createdByCredentialId,
-      headscaleKeyId: pairingInvites.headscaleKeyId,
-      headscaleRemovedAt: pairingInvites.headscaleRemovedAt,
-    })
+    .select(recordQuery.fields)
     .from(agentCredentials)
-    .leftJoin(pairingInvites, eq(agentCredentials.pairingInviteId, pairingInvites.id))
+    .leftJoin(pairingInvites, recordQuery.inviteJoin)
     .where(where);
 
 export function devicesReadsSqlite(db: Reader): DeviceReads {
   return {
     devices: (organisationId, userId) =>
-      deviceRecords(
-        db,
-        and(
-          eq(agentCredentials.organisationId, canonical(organisationId)),
-          eq(agentCredentials.userId, canonical(userId)),
-        ),
-      ).orderBy(desc(agentCredentials.createdAt), asc(agentCredentials.id)),
+      deviceRecords(db, recordQuery.owner(organisationId, userId)).orderBy(...recordQuery.order),
     device: (credentialId) =>
       Effect.map(
-        deviceRecords(db, eq(agentCredentials.id, canonical(credentialId))),
+        deviceRecords(db, recordQuery.id(credentialId)),
         ([row]): DeviceRecord | undefined => row,
       ),
   };
@@ -57,11 +44,11 @@ export function deviceCascadeSqlite(tx: SqliteTransaction): DeviceCascade {
       Effect.asVoid(
         tx
           .update(agentCredentials)
-          .set({ revokedAt: now, revokedById: revokedById && canonical(revokedById) })
+          .set({ revokedAt: now, revokedById })
           .where(
             and(
-              eq(agentCredentials.organisationId, canonical(organisationId)),
-              inArray(agentCredentials.id, ids.map(canonical)),
+              eq(agentCredentials.organisationId, organisationId),
+              inArray(agentCredentials.id, [...ids]),
             ),
           ),
       ),
@@ -72,8 +59,8 @@ export function deviceCascadeSqlite(tx: SqliteTransaction): DeviceCascade {
           .set({ revokedAt: now })
           .where(
             and(
-              eq(pairingInvites.organisationId, canonical(organisationId)),
-              inArray(pairingInvites.createdByCredentialId, issuers.map(canonical)),
+              eq(pairingInvites.organisationId, organisationId),
+              inArray(pairingInvites.createdByCredentialId, [...issuers]),
               isNull(pairingInvites.redeemedAt),
               isNull(pairingInvites.revokedAt),
             ),
@@ -97,16 +84,16 @@ export function deviceCascadeSqlite(tx: SqliteTransaction): DeviceCascade {
         .innerJoin(pairingInvites, eq(agentCredentials.pairingInviteId, pairingInvites.id))
         .where(
           and(
-            eq(pairingInvites.organisationId, canonical(organisationId)),
-            inArray(pairingInvites.createdByCredentialId, issuers.map(canonical)),
+            eq(pairingInvites.organisationId, organisationId),
+            inArray(pairingInvites.createdByCredentialId, [...issuers]),
           ),
         ),
     revokePaired: (id, revokedById, now) =>
       Effect.map(
         tx
           .update(agentCredentials)
-          .set({ revokedAt: now, revokedById: revokedById && canonical(revokedById) })
-          .where(eq(agentCredentials.id, canonical(id)))
+          .set({ revokedAt: now, revokedById })
+          .where(eq(agentCredentials.id, id))
           .returning(),
         ([row]) => row!,
       ),
@@ -129,13 +116,7 @@ export function deviceEditsSqlite(tx: SqliteTransaction): DeviceEdits {
         tx
           .select()
           .from(agentCredentials)
-          .where(
-            and(
-              eq(agentCredentials.organisationId, canonical(organisationId)),
-              eq(agentCredentials.userId, canonical(userId)),
-              eq(agentCredentials.id, canonical(credentialId)),
-            ),
-          ),
+          .where(and(recordQuery.owner(organisationId, userId), recordQuery.id(credentialId))),
         ([row]) => row,
       ),
     now: () => Effect.sync(() => new Date()),

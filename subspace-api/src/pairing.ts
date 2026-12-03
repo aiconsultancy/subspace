@@ -114,7 +114,7 @@ const redeem = (policy: PairingPolicy, payload: typeof Redemption.Type) =>
     if (!audience) return yield* Effect.fail(pairingUnavailable());
     const paired = yield* onBackend({
       postgres: (db) => redeemWith(redemptionStorePostgres(db), policy, payload),
-      sqlite: (db) => redeemWith(redemptionStoreSqlite(db), policy, payload),
+      sqlite: ({ db }) => redeemWith(redemptionStoreSqlite(db), policy, payload),
     });
     return { ...paired, scopes: deviceScopes, deviceToken: deviceTokenProfile(audience) };
   });

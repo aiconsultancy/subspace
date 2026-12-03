@@ -1,6 +1,5 @@
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
-import { onBackend } from "./db/selected";
 import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
@@ -14,8 +13,7 @@ import type {
   NotificationStore,
   SubscriberRow,
 } from "./stores/notifications/contract";
-import { postgresNotificationStore } from "./stores/notifications/postgres";
-import { sqliteNotificationStore } from "./stores/notifications/sqlite";
+import { Notifications } from "./stores/notifications/contract";
 import { dateTime, PageQuery, pageOf, Ref, Timestamp, Uuid } from "./validation";
 
 const Notification = Schema.Struct({
@@ -199,30 +197,25 @@ export function listSubscribersWith(
   });
 }
 
-function withNotificationStore<A, E, R>(use: (store: NotificationStore) => Effect.Effect<A, E, R>) {
-  return onBackend({
-    postgres: (db) => use(postgresNotificationStore(db)),
-    sqlite: (db) => use(sqliteNotificationStore(db)),
-  });
-}
-
 export const listNotifications = (member: AuditActor, query: typeof NotificationQuery.Type) =>
-  withNotificationStore((store) => listNotificationsWith(store, member, query));
+  Effect.flatMap(Notifications, (store) => listNotificationsWith(store, member, query));
 
 export const markNotification = (member: AuditActor, id: string, read: boolean) =>
-  withNotificationStore((store) => markNotificationWith(store, member, id, read));
+  Effect.flatMap(Notifications, (store) => markNotificationWith(store, member, id, read));
 
 export const markAllNotifications = (member: AuditActor) =>
-  withNotificationStore((store) => markAllNotificationsWith(store, member));
+  Effect.flatMap(Notifications, (store) => markAllNotificationsWith(store, member));
 
 export const chooseSubscription = (member: AuditActor, reference: string, subscribed: boolean) =>
-  withNotificationStore((store) => chooseSubscriptionWith(store, member, reference, subscribed));
+  Effect.flatMap(Notifications, (store) =>
+    chooseSubscriptionWith(store, member, reference, subscribed),
+  );
 
 export const listSubscribers = (
   member: AuditActor,
   reference: string,
   query: { limit?: number; cursor?: string },
-) => withNotificationStore((store) => listSubscribersWith(store, member, reference, query));
+) => Effect.flatMap(Notifications, (store) => listSubscribersWith(store, member, reference, query));
 
 const notificationParams = { notificationId: Uuid };
 const issueParams = { reference: Ref };

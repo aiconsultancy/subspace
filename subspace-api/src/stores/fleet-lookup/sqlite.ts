@@ -1,7 +1,6 @@
-import { and, eq, or, sql } from "drizzle-orm";
 import { fleets } from "../../db/sqlite-schema";
 import type { SqliteDatabase } from "../../db/sqlite";
-import { isUuid } from "../../validation";
+import { fleetReferenceQuery } from "./query";
 
 /** A database or one of its owning transactions; the lookup starts no transaction itself. */
 type SqliteReader = Pick<SqliteDatabase, "select">;
@@ -13,15 +12,6 @@ type SqliteReader = Pick<SqliteDatabase, "select">;
  * write lock it needs.
  */
 export function findFleetSqlite(db: SqliteReader, organisationId: string, reference: string) {
-  const id = isUuid(reference) ? reference.toLowerCase() : undefined;
-  const scope = and(
-    eq(fleets.organisationId, organisationId),
-    id ? or(eq(fleets.id, id), eq(fleets.slug, reference)) : eq(fleets.slug, reference),
-  );
-  return db
-    .select()
-    .from(fleets)
-    .where(scope)
-    .orderBy(id ? sql`(${fleets.id} = ${id}) desc` : fleets.id)
-    .limit(1);
+  const { scope, order } = fleetReferenceQuery(fleets, organisationId, reference);
+  return db.select().from(fleets).where(scope).orderBy(order).limit(1);
 }

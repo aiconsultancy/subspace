@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
   check,
+  customType,
   foreignKey,
   index,
   integer,
@@ -47,7 +48,12 @@ const randomUuid = sql`(lower(hex(randomblob(4))) || '-' || lower(hex(randomblob
 const timeDescending = (column: AnySQLiteColumn) => sql`(-${column})`;
 const priorityOrder = (column: AnySQLiteColumn) => sql`coalesce(nullif(${column}, 0), 5)`;
 
-const uuid = (name: string) => text(name);
+// Column-bound UUIDs use their stored case. Raw SQL and text comparisons bypass the codec.
+const uuidText = customType<{ data: string; driverData: string }>({
+  dataType: () => "text",
+  toDriver: (value) => value.toLowerCase(),
+});
+const uuid = (name: string) => uuidText(name);
 const timestamp = (name: string) => integer(name, { mode: "timestamp_ms" });
 const calendarDate = (name: string) => text(name);
 const bool = (name: string) => integer(name, { mode: "boolean" });

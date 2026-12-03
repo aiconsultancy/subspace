@@ -74,7 +74,7 @@ const deviceDto = (
 const withStore = <A, E, R>(run: (store: DeviceStore) => Effect.Effect<A, E, R>) =>
   onBackend({
     postgres: (db) => run(deviceStorePostgres(db)),
-    sqlite: (db) => run(deviceStoreSqlite(db)),
+    sqlite: ({ db }) => run(deviceStoreSqlite(db)),
   });
 
 const listDevices = (caller: Caller, memberId: string | null) =>

@@ -1,6 +1,5 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
-import { type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { issueTextValues } from "../../db/sqlite-issue-text";
 import type { Member } from "../../identity";
@@ -10,9 +9,9 @@ import { humanApprovalReadsSqlite } from "../human-approvals/sqlite";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { issueActivityInput } from "../issue-activity/activity";
 import {
-  type IssueActivityPublisher,
   type SqliteIssueTransaction,
-  withSqliteIssueActivity,
+  type AppendSqliteIssueActivity,
+  type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { issueDetailSqlite } from "../issue-detail/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
@@ -24,15 +23,12 @@ import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { takeIssueNumberSqlite } from "../project-operations/sqlite";
 import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import { sqliteTrackerRefreshStore } from "../tracker-refresh/sqlite";
+import { canonicalId, sqliteScopes } from "../workflow/scopes";
 import type { IssueCreateStore } from "./contract";
 import { createIssueWith } from "./policy";
 
-type AppendActivity = Parameters<Parameters<typeof withSqliteIssueActivity>[2]>[1];
-
-// SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
-const canonical = (id: string) => id.toLowerCase();
 const optionalCanonical = (id: string | null | undefined) =>
-  id === null || id === undefined ? id : canonical(id);
+  id === null || id === undefined ? id : canonicalId(id);
 
 /**
  * The SQLite issue creation statements, inside the caller's BEGIN IMMEDIATE transaction. That
@@ -42,9 +38,9 @@ const optionalCanonical = (id: string | null | undefined) =>
 export function issueCreateSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
-  append: AppendActivity,
+  append: AppendSqliteIssueActivity,
 ): IssueCreateStore {
-  const org = canonical(member.organisationId);
+  const org = canonicalId(member.organisationId);
   return {
     ...projectAccessSqlite(tx),
     creation: (createdById, idempotencyKey) =>
@@ -54,13 +50,13 @@ export function issueCreateSqlite(
         .where(
           and(
             eq(sqlite.issues.organisationId, org),
-            eq(sqlite.issues.createdById, canonical(createdById)),
+            eq(sqlite.issues.createdById, canonicalId(createdById)),
             eq(sqlite.issues.idempotencyKey, idempotencyKey),
           ),
         )
         .pipe(Effect.map(([row]) => row)),
     projectLookup: (organisationId, reference, policy) =>
-      lookupProjectSqlite(tx, canonical(organisationId), reference, policy),
+      lookupProjectSqlite(tx, canonicalId(organisationId), reference, policy),
     fleet: fleetOwnershipSqlite(tx),
     frontend: humanApprovalReadsSqlite(tx, member),
     activeUsers: (ids) =>
@@ -71,7 +67,7 @@ export function issueCreateSqlite(
           and(
             eq(sqlite.users.organisationId, org),
             eq(sqlite.users.active, true),
-            inArray(sqlite.users.id, ids.map(canonical)),
+            inArray(sqlite.users.id, ids.map(canonicalId)),
           ),
         ),
     requirePeople: (initiativeId, people) =>
@@ -80,13 +76,7 @@ export function issueCreateSqlite(
       tx
         .select()
         .from(sqlite.states)
-        .where(
-          and(
-            eq(sqlite.states.organisationId, org),
-            eq(sqlite.states.projectId, canonical(projectId)),
-            eq(sqlite.states.id, canonical(stateId)),
-          ),
-        )
+        .where(sqliteScopes.stateRow(org, projectId, stateId))
         .pipe(Effect.map(([row]) => row)),
     milestoneExists: (projectId, milestoneId) =>
       tx
@@ -95,8 +85,8 @@ export function issueCreateSqlite(
         .where(
           and(
             eq(sqlite.milestones.organisationId, org),
-            eq(sqlite.milestones.projectId, canonical(projectId)),
-            eq(sqlite.milestones.id, canonical(milestoneId)),
+            eq(sqlite.milestones.projectId, canonicalId(projectId)),
+            eq(sqlite.milestones.id, canonicalId(milestoneId)),
           ),
         )
         .pipe(Effect.map(([row]) => row !== undefined)),
@@ -107,8 +97,8 @@ export function issueCreateSqlite(
         .where(
           and(
             eq(sqlite.cycles.organisationId, org),
-            eq(sqlite.cycles.projectId, canonical(projectId)),
-            eq(sqlite.cycles.id, canonical(cycleId)),
+            eq(sqlite.cycles.projectId, canonicalId(projectId)),
+            eq(sqlite.cycles.id, canonicalId(cycleId)),
           ),
         )
         .pipe(Effect.map(([row]) => row)),
@@ -119,7 +109,7 @@ export function issueCreateSqlite(
         .from(sqlite.issues)
         .where(
           and(
-            eq(sqlite.issues.id, canonical(parentId)),
+            eq(sqlite.issues.id, canonicalId(parentId)),
             invalidParentSqlite(org, parentId, movingId),
           ),
         )
@@ -132,7 +122,7 @@ export function issueCreateSqlite(
           and(
             eq(sqlite.labels.organisationId, org),
             eq(sqlite.labels.state, "active"),
-            inArray(sqlite.labels.id, ids.map(canonical)),
+            inArray(sqlite.labels.id, ids.map(canonicalId)),
           ),
         )
         .pipe(Effect.map((rows) => rows.map(({ id }) => id))),
@@ -143,15 +133,15 @@ export function issueCreateSqlite(
           .where(
             and(
               eq(sqlite.issueLabels.organisationId, org),
-              eq(sqlite.issueLabels.issueId, canonical(issueId)),
+              eq(sqlite.issueLabels.issueId, canonicalId(issueId)),
             ),
           );
         if (ids.length)
           yield* tx.insert(sqlite.issueLabels).values(
             ids.map((labelId) => ({
               organisationId: org,
-              issueId: canonical(issueId),
-              labelId: canonical(labelId),
+              issueId: canonicalId(issueId),
+              labelId: canonicalId(labelId),
             })),
           );
       }),
@@ -163,11 +153,11 @@ export function issueCreateSqlite(
           ...values,
           ...issueTextValues(values),
           organisationId: org,
-          projectId: canonical(values.projectId),
-          stateId: canonical(values.stateId),
+          projectId: canonicalId(values.projectId),
+          stateId: canonicalId(values.stateId),
           assigneeId: optionalCanonical(values.assigneeId),
           ownerId: optionalCanonical(values.ownerId),
-          createdById: canonical(values.createdById),
+          createdById: canonicalId(values.createdById),
           parentId: optionalCanonical(values.parentId),
           milestoneId: optionalCanonical(values.milestoneId),
           cycleId: optionalCanonical(values.cycleId),
@@ -178,7 +168,7 @@ export function issueCreateSqlite(
     relations: issueRelationWritesSqlite(tx, org),
     mentionPeople: (ids) => mentionPeopleSqlite(tx, org, ids),
     recordActivity: (actor, issueId, kind, data) =>
-      append(issueActivityInput(actor, canonical(issueId), kind, data)).pipe(Effect.asVoid),
+      append(issueActivityInput(actor, canonicalId(issueId), kind, data)).pipe(Effect.asVoid),
     trackers: (actor) => sqliteTrackerRefreshStore(tx, actor, append),
   };
 }
@@ -189,13 +179,12 @@ export function issueCreateSqlite(
  * the returned detail is read on the same transaction.
  */
 export function createIssueSqlite(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
+  activity: SqliteIssueActivity,
   member: Member,
   payload: typeof NewIssue.Type,
   idempotencyKey?: string,
 ) {
-  return withSqliteIssueActivity(db, publish, (tx, append) =>
+  return activity.withIssueActivity((tx, append) =>
     Effect.gen(function* () {
       const id = yield* createIssueWith(
         issueCreateSqlite(tx, member, append),

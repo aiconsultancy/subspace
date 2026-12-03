@@ -57,7 +57,7 @@ export const HostVersion = Schema.Struct({ version: Version });
 const withStore = <A, E, R>(use: (store: ProjectDocumentStore) => Effect.Effect<A, E, R>) =>
   onBackend({
     postgres: (db) => use(projectDocumentStorePostgres(db)),
-    sqlite: (db) => use(projectDocumentStoreSqlite(db)),
+    sqlite: ({ db }) => use(projectDocumentStoreSqlite(db)),
   });
 
 export function listProjectDocuments(

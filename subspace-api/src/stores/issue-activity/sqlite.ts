@@ -1,9 +1,10 @@
 import { type SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { type SqliteDatabase } from "../../db/sqlite";
 import {
   auditLogs,
+  epochMilliseconds,
   issueActivity,
   issueNotifications,
   issueSubscriptions,
@@ -19,11 +20,28 @@ import {
   hasField,
   type IssueActivity,
 } from "./activity";
+import { touchIssueStatement } from "./query";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
 /** The transaction a caller shares with its other typed issue work and the activity append. */
 export type SqliteIssueTransaction = SqliteTransaction;
+
+export const touchIssueSqlite = (
+  tx: Pick<SqliteDatabase, "run">,
+  organisationId: string,
+  issueId: string,
+) =>
+  tx
+    .run(
+      touchIssueStatement(
+        issues,
+        organisationId,
+        issueId,
+        sql`max(${issues.lastActivityAt}, ${epochMilliseconds})`,
+      ),
+    )
+    .pipe(Effect.asVoid);
 
 export type IssueActivityPublisher = (payload: string) => Effect.Effect<void>;
 
@@ -32,7 +50,9 @@ export type SqliteIssueActivityAppend = {
   readonly payloads: readonly string[];
 };
 
-type AppendActivity = (activity: IssueActivity) => ReturnType<typeof appendSqliteIssueActivity>;
+export type AppendSqliteIssueActivity = (
+  activity: IssueActivity,
+) => ReturnType<typeof appendSqliteIssueActivity>;
 
 const inboxKinds = new Set([
   "issue.created",
@@ -68,45 +88,44 @@ const notificationTypeOf = (activity: IssueActivity) =>
       : null;
 
 /**
- * Runs the caller's issue work and activity append on one SQLite transaction. The append callback
- * and the commit hook are built here, from this database's own connection, so a caller cannot pair
- * one connection's transaction with another connection's `afterCommit`.
+ * The SQLite activity writes bound to the one connection and publisher the runtime selected. A
+ * caller cannot pair a transaction from one connection with another connection's `afterCommit`.
  */
-export function withSqliteIssueActivity<A, E, R>(
-  db: SqliteDatabase,
-  publish: IssueActivityPublisher,
-  work: (transaction: SqliteIssueTransaction, append: AppendActivity) => Effect.Effect<A, E, R>,
-) {
+export function sqliteIssueActivity(db: SqliteDatabase, publish: IssueActivityPublisher) {
   const scope = db.$client.transactionService;
-  return db.transaction((transaction) =>
-    Effect.gen(function* () {
-      const owner = Option.getOrUndefined(yield* Effect.serviceOption(scope));
-      if (!owner) return yield* Effect.die("The SQLite issue transaction was not opened.");
-      return yield* work(transaction, (activity) =>
+  return {
+    db,
+    withIssueActivity: <A, E, R>(
+      work: (
+        transaction: SqliteIssueTransaction,
+        append: AppendSqliteIssueActivity,
+      ) => Effect.Effect<A, E, R>,
+    ) =>
+      db.transaction((transaction) =>
         Effect.gen(function* () {
-          const active = Option.getOrUndefined(yield* Effect.serviceOption(scope));
-          if (active !== owner)
-            return yield* Effect.die("Issue activity must be appended in its own transaction.");
-          return yield* appendSqliteIssueActivity(db.$client, transaction, activity, publish);
+          const owner = Option.getOrUndefined(yield* Effect.serviceOption(scope));
+          if (!owner) return yield* Effect.die("The SQLite issue transaction was not opened.");
+          return yield* work(transaction, (activity) =>
+            Effect.gen(function* () {
+              const active = Option.getOrUndefined(yield* Effect.serviceOption(scope));
+              if (active !== owner)
+                return yield* Effect.die("Issue activity must be appended in its own transaction.");
+              return yield* appendSqliteIssueActivity(db.$client, transaction, activity, publish);
+            }),
+          );
         }),
-      );
-    }),
-  );
+      ),
+    /**
+     * Publishes that an organisation's initiative access changed, as the PostgreSQL access triggers
+     * do. The payload goes out after the transaction that wrote the change commits, and is dropped
+     * if it rolls back. Outside a transaction it goes out at once.
+     */
+    publishAccessChanged: (organisationId: string) =>
+      db.$client.afterCommit(publish(JSON.stringify({ organisationId, accessChanged: true }))),
+  } as const;
 }
 
-/**
- * Publishes that an organisation's initiative access changed, as the PostgreSQL access triggers do.
- * Call it inside the transaction that writes the change, with the publisher from SelectedDatabase:
- * the payload goes out after that transaction commits and is dropped if it rolls back. Outside a
- * transaction it goes out at once.
- */
-export function publishAccessChangedSqlite(
-  db: Pick<SqliteDatabase, "$client">,
-  publish: IssueActivityPublisher,
-  organisationId: string,
-) {
-  return db.$client.afterCommit(publish(JSON.stringify({ organisationId, accessChanged: true })));
-}
+export type SqliteIssueActivity = ReturnType<typeof sqliteIssueActivity>;
 
 /**
  * Appends activity inside the caller's SQLite transaction, derives the audit, inbox and live

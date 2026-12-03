@@ -20,6 +20,7 @@ import {
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
 import type { IssueViewEdits, IssueViewReads, IssueViewStore, ReferenceFilter } from "./contract";
+import { entriesWhere, ownerJoin, referenceScope } from "./query";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 const lower = (id: string) => id.toLowerCase();
@@ -47,18 +48,22 @@ function references(
 ) {
   const organisationId = member.organisationId;
   const keys = ids.map(lower);
-  const visible = policy ? readableProjectIdsSqlite(db, member, policy) : undefined;
+  const referenceWindow = {
+    organisationId,
+    ids: keys,
+    visible: policy ? readableProjectIdsSqlite(member, policy) : undefined,
+  };
   switch (filter) {
     case "stateIds":
       return db
         .select({ id: states.id, label: states.name })
         .from(states)
         .where(
-          and(
-            eq(states.organisationId, organisationId),
-            inArray(states.id, keys),
-            visible ? inArray(states.projectId, visible) : undefined,
-            projectId ? eq(states.projectId, lower(projectId)) : undefined,
+          referenceScope(
+            states,
+            referenceWindow,
+            states.projectId,
+            projectId ? lower(projectId) : undefined,
           ),
         );
     case "creators":
@@ -92,7 +97,7 @@ function references(
           hidden: sql<boolean>`${labels.state} = 'archived'`.mapWith(Boolean),
         })
         .from(labels)
-        .where(and(eq(labels.organisationId, organisationId), inArray(labels.id, keys)));
+        .where(referenceScope(labels, referenceWindow));
     case "projects":
       return db
         .select({
@@ -101,35 +106,17 @@ function references(
           hidden: sql<boolean>`${projects.archivedAt} is not null`.mapWith(Boolean),
         })
         .from(projects)
-        .where(
-          and(
-            eq(projects.organisationId, organisationId),
-            inArray(projects.id, keys),
-            visible ? inArray(projects.id, visible) : undefined,
-          ),
-        );
+        .where(referenceScope(projects, referenceWindow, projects.id));
     case "milestones":
       return db
         .select({ id: milestones.id, label: milestones.name })
         .from(milestones)
-        .where(
-          and(
-            eq(milestones.organisationId, organisationId),
-            inArray(milestones.id, keys),
-            visible ? inArray(milestones.projectId, visible) : undefined,
-          ),
-        );
+        .where(referenceScope(milestones, referenceWindow, milestones.projectId));
     case "cycles":
       return db
         .select({ id: cycles.id, label: sql<string>`'Cycle ' || ${cycles.number}` })
         .from(cycles)
-        .where(
-          and(
-            eq(cycles.organisationId, organisationId),
-            inArray(cycles.id, keys),
-            visible ? inArray(cycles.projectId, visible) : undefined,
-          ),
-        );
+        .where(referenceScope(cycles, referenceWindow, cycles.projectId));
   }
 }
 
@@ -143,19 +130,16 @@ export function issueViewReadsSqlite(db: Pick<SqliteDatabase, "select">): IssueV
           owner: { id: users.id, displayName: users.displayName },
         })
         .from(views)
-        .innerJoin(
-          users,
-          and(eq(users.organisationId, member.organisationId), eq(users.id, views.ownerId)),
-        )
+        .innerJoin(users, ownerJoin(views, users, member.organisationId))
         .where(
-          and(
-            eq(views.organisationId, member.organisationId),
-            or(eq(views.ownerId, member.id), eq(views.visibility, "shared")),
-            id ? eq(views.id, lower(id)) : undefined,
+          entriesWhere(
+            views,
+            member,
+            id ? lower(id) : undefined,
             policy
               ? or(
                   sql`json_extract(${views.definition}, '$.projectId') is null`,
-                  sql`json_extract(${views.definition}, '$.projectId') in (${readableProjectIdsSqlite(db, member, policy)})`,
+                  sql`json_extract(${views.definition}, '$.projectId') in ${readableProjectIdsSqlite(member, policy)}`,
                 )
               : undefined,
           ),

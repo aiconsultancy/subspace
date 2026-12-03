@@ -89,7 +89,7 @@ function withDocumentReads<A, E, R>(
 ) {
   return onBackend({
     postgres: (db) => use(documentReadStorePostgres(db, member)),
-    sqlite: (db) =>
+    sqlite: ({ db }) =>
       sqliteReadSnapshot(db.transaction((tx) => use(documentReadStoreSqlite(tx, member)))),
   });
 }
@@ -140,7 +140,7 @@ export function createDocument(
           );
         }),
       ),
-    sqlite: (db, publish) => createDocumentSqlite(db, publish, member, reference, input),
+    sqlite: (activity) => createDocumentSqlite(activity, member, reference, input),
   });
 }
 
@@ -162,7 +162,7 @@ export function changeDocument(
           );
         }),
       ),
-    sqlite: (db, publish) => changeDocumentSqlite(db, publish, member, reference, change),
+    sqlite: (activity) => changeDocumentSqlite(activity, member, reference, change),
   });
 }
 

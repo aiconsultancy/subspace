@@ -5,7 +5,8 @@ import type { Member } from "../../identity";
 import { readableIssueIds } from "../../initiative-policy";
 import { issueRowsById } from "../../issues";
 import { readProject, readProjectForWrite } from "../../projects";
-import { cycleResults, cycles, issues, organisations, projects, states } from "../../schema";
+import { lockInitiativeWrites } from "../../organisation-lock";
+import { cycleResults, cycles, issues, projects, states } from "../../schema";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { recordAuditPostgres } from "../audit/postgres";
 import { issueActivityInput } from "../issue-activity/activity";
@@ -24,13 +25,7 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
     and(scope(projectId), eq(cycles.id, cycleId));
   const scoped = () => postgresInitiativeAuthorisation(db).scoped(member);
   return {
-    lockIssues: () =>
-      db
-        .select({ id: organisations.id })
-        .from(organisations)
-        .where(eq(organisations.id, org))
-        .for("update")
-        .pipe(Effect.asVoid),
+    lockIssues: () => lockInitiativeWrites(db, org).pipe(Effect.asVoid),
     project: (reference) => readProject(db, member, reference),
     requireProjectWrite: (reference) => readProjectForWrite(db, member, reference),
     cycle: (id) =>
@@ -79,7 +74,7 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
             and(
               eq(cycleResults.organisationId, org),
               eq(cycleResults.cycleId, cycleId),
-              policy ? inArray(issues.id, readableIssueIds(db, member, policy)) : undefined,
+              policy ? inArray(issues.id, readableIssueIds(member, policy)) : undefined,
             ),
           );
       }),
@@ -93,9 +88,7 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
             and(
               eq(cycleResults.organisationId, org),
               eq(cycleResults.cycleId, cycleId),
-              policy
-                ? inArray(cycleResults.issueId, readableIssueIds(db, member, policy))
-                : undefined,
+              policy ? inArray(cycleResults.issueId, readableIssueIds(member, policy)) : undefined,
             ),
           );
       }),
@@ -107,9 +100,7 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
         const [visible] = yield* db
           .select({ id: issues.id })
           .from(issues)
-          .where(
-            and(eq(issues.id, row.id), inArray(issues.id, readableIssueIds(db, member, policy))),
-          );
+          .where(and(eq(issues.id, row.id), inArray(issues.id, readableIssueIds(member, policy))));
         return visible ? row : undefined;
       }),
     candidates: (ids, trackerIds) =>

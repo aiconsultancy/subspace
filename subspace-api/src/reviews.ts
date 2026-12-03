@@ -106,7 +106,7 @@ const Review = Schema.Struct({
 export function getRequirements(member: Member, reference: string) {
   return onBackend({
     postgres: (db) => getRequirementsWith(modelReviewReadsPostgres(db, member), member, reference),
-    sqlite: (db) => getRequirementsSqlite(db, member, reference),
+    sqlite: ({ db }) => getRequirementsSqlite(db, member, reference),
   });
 }
 
@@ -120,7 +120,7 @@ export function setRequirements(
       db.transaction((tx) =>
         setRequirementsWith(projectReviewStorePostgres(tx, member), member, reference, input),
       ),
-    sqlite: (db) => setRequirementsSqlite(db, member, reference, input),
+    sqlite: ({ db }) => setRequirementsSqlite(db, member, reference, input),
   });
 }
 
@@ -128,7 +128,7 @@ export function listReviews(member: Member, reference: string, query: typeof Lis
   return onBackend({
     postgres: (db) =>
       listReviewsWith(modelReviewReadsPostgres(db, member), member, reference, query),
-    sqlite: (db) => listReviewsSqlite(db, member, reference, query),
+    sqlite: ({ db }) => listReviewsSqlite(db, member, reference, query),
   });
 }
 
@@ -138,7 +138,7 @@ export function recordReview(member: Member, reference: string, input: typeof Re
       db.transaction((tx) =>
         recordReviewWith(issueReviewStorePostgres(tx, member), member, reference, input),
       ),
-    sqlite: (db, publish) => recordReviewSqlite(db, publish, member, reference, input),
+    sqlite: (activity) => recordReviewSqlite(activity, member, reference, input),
   });
 }
 
@@ -149,7 +149,7 @@ export function issueReviewStatus(
 ) {
   return onBackend({
     postgres: (db) => issueReviewStatusWith(modelReviewReadsPostgres(db, member), reference, query),
-    sqlite: (db) => issueReviewStatusSqlite(db, member, reference, query),
+    sqlite: ({ db }) => issueReviewStatusSqlite(db, member, reference, query),
   });
 }
 
@@ -157,7 +157,7 @@ export function documentReviewStatus(member: Member, reference: string, requeste
   return onBackend({
     postgres: (db) =>
       documentReviewStatusWith(modelReviewReadsPostgres(db, member), reference, requested),
-    sqlite: (db) => documentReviewStatusSqlite(db, member, reference, requested),
+    sqlite: ({ db }) => documentReviewStatusSqlite(db, member, reference, requested),
   });
 }
 

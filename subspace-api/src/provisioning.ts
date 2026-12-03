@@ -110,5 +110,5 @@ const provisionFleetPostgres = (db: Db, spec: Spec, reserved: ReadonlySet<string
 export const provisionFleet = (spec: Spec, reserved: ReadonlySet<string>) =>
   onBackend({
     postgres: (db) => provisionFleetPostgres(db, spec, reserved),
-    sqlite: (db, publish) => provisionFleetSqlite(db, publish, spec, reserved),
+    sqlite: (activity) => provisionFleetSqlite(activity, spec, reserved),
   });
