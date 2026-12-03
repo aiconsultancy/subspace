@@ -149,7 +149,10 @@ pub(crate) fn start(cx: &mut App) {
 pub(crate) fn stop(cx: &mut App) {
     agent_tools::close();
     if let Some(hub) = entity(cx) {
-        hub.update(cx, |hub, cx| hub.flush_final(cx));
+        hub.update(cx, |hub, cx| {
+            hub.flush_final(cx);
+            hub.uploads.clear(cx);
+        });
     }
     if cx.has_global::<Process>() {
         cx.remove_global::<Process>();

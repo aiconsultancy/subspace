@@ -42,11 +42,11 @@ pub(in crate::tests) fn cache(
     cards: Vec<(String, Card)>,
     cx: &mut gpui_kit::VisualTestContext,
 ) {
-    hub.update(cx, |hub, _| {
+    hub.update(cx, |hub, cx| {
         let client = Client::loopback("http://127.0.0.1:9/api", None).unwrap();
         hub.uploads.session.test_connect(client, "me");
         for (key, card) in cards {
-            hub.uploads.test_insert(key, card);
+            hub.uploads.test_insert(key, card, cx);
         }
     });
 }
@@ -157,4 +157,48 @@ fn a_thumbnail_that_could_not_load_stays_clickable_and_a_missing_one_is_unavaila
     });
     cx.run_until_parked();
     assert_eq!(opened(&view, cx), Some(failed.reference.clone()));
+}
+
+#[gpui_kit::test]
+fn refreshed_and_cleared_upload_cards_release_only_retired_textures(cx: &mut TestAppContext) {
+    use base64::Engine as _;
+    use subspace_framework::dashboard::images::decode;
+
+    let (view, _, cx) = composer(cx);
+    let hub = view.read_with(cx, |view, _| view.hub.clone());
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgZGL+DwABFAEG1rmmRQAAAABJRU5ErkJggg==")
+        .unwrap();
+    let first = decode(&bytes, "image/png").unwrap();
+    let next = decode(&bytes, "image/png").unwrap();
+    let upload = Arc::new(upload("picture.png"));
+    let card = |image: &Arc<gpui_kit::RenderImage>| {
+        (
+            upload.reference.clone(),
+            Card::Ready(upload.clone(), Some(image.clone())),
+        )
+    };
+    show(&view, vec![card(&first)], &upload.reference, cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_image_atlas_entry(&first));
+    });
+
+    cache(&hub, vec![card(&first)], cx);
+    cx.run_until_parked();
+    cx.update(|window, _| assert!(window.has_image_atlas_entry(&first)));
+
+    cache(&hub, vec![card(&next)], cx);
+    cx.run_until_parked();
+    cx.update(|window, _| assert!(!window.has_image_atlas_entry(&first)));
+
+    hub.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_image_atlas_entry(&next));
+    });
+    hub.update(cx, |hub, cx| hub.uploads.clear(cx));
+    cx.run_until_parked();
+    cx.update(|window, _| assert!(!window.has_image_atlas_entry(&next)));
 }

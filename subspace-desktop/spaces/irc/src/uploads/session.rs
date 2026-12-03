@@ -103,7 +103,7 @@ pub(crate) fn refresh(hub: &mut Hub, cx: &mut Context<Hub>) {
         hub.uploads.session.connect();
         hub.uploads.session.record(None);
         hub.uploads.session.checked = None;
-        hub.uploads.clear();
+        hub.uploads.clear(cx);
         cx.notify();
     }
     let session = &mut hub.uploads.session;
@@ -123,7 +123,7 @@ pub(crate) fn refresh(hub: &mut Hub, cx: &mut Context<Hub>) {
             let observation = (started_at, identity);
             hub.observe_initiative_identity(&observation, cx);
             if hub.uploads.session.record(observation.1.ok()) {
-                hub.uploads.clear();
+                hub.uploads.clear(cx);
                 cx.notify();
             }
         });
