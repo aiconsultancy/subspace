@@ -153,7 +153,8 @@ work, so the stream stays live. On macOS, capture writes its address and the
 fictional token `fixture-fleet` into `webBoards.fleet-console`, and the app
 adds its built-in Fleet Console to that entry at start, with its permissions
 allowed, so Fleet Console shows the fleet live, not in sample mode. Set
-`CAPTURE_FLEET_TICK=0` to hold the fixture still. For crew detail, use
+`CAPTURE_FLEET_TICK=0` to hold the fixture still or `CAPTURE_FLEET_STALE=1`
+to show Starbase with a retained fleet overview. For crew detail, use
 `CAPTURE_CREW_DETAIL_MODE=old-200` to omit the full-text marker, or
 `not-found` to omit the route. The default is `full`. Use `over-cap` for
 Lyra's 20-member partial roster and Quill's oversized reply, or
