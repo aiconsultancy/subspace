@@ -20,7 +20,7 @@ export function githubConfig(env: NodeJS.ProcessEnv) {
   if (!Number.isInteger(intervalSeconds) || intervalSeconds < 10 || intervalSeconds > 86400) {
     throw new Error("GITHUB_POLL_INTERVAL_SECONDS must be between 10 and 86400");
   }
-  const common = { organisationId, webhookSecret, intervalSeconds };
+  const common = { organisationId: organisationId?.toLowerCase(), webhookSecret, intervalSeconds };
   if (!appId && !installationId && !pem && !file) return { ...common, app: null };
   if (
     !appId ||
