@@ -1561,11 +1561,14 @@ class FixtureServer(ThreadingHTTPServer):
 
     def __init__(self, port, access_jwt, fail_chat_uploads=None, updates_stream=True, change_after=None,
                  decision_scenario='normal', fleet=False, fleet_api_url=None, irc_credential=False,
-                 memberships=True, initiatives_delay=0.0, fleet_irc_port=None, headscale_settings=False):
+                 memberships=True, initiatives_delay=0.0, fleet_irc_port=None, headscale_settings=False,
+                 fleet_checkout=False):
         if not access_jwt:
             raise ValueError('A non-empty fixture Access JWT is required.')
         self.access_jwt = access_jwt
         self.headscale_settings = headscale_settings
+        self.fleet_checkout = fleet_checkout
+        self.checkout_repositories = {}
         # Opt-in failure injection: (file-name prefix, HTTP status) or None.
         self.fail_chat_uploads = fail_chat_uploads
         self.fixture = Fixture(fleet)
@@ -1807,7 +1810,7 @@ class Handler(BaseHTTPRequestHandler):
             return 200, dict(userId=ADA['userId'], kind='human', displayName=ADA['displayName'],
                              username=IRC_ACCOUNT, email='ada@example.test', agentName=None, agentRank=None,
                              fleet=None, ship=None,
-                             **(dict(isAdmin=True) if self.server.headscale_settings else {}))
+                             **(dict(isAdmin=True) if self.server.headscale_settings or self.server.fleet_checkout else {}))
         if method == 'GET' and self.server.headscale_settings:
             if path == '/api/v1/me/pairing':
                 return 200, dict(headscaleCoordinator='https://headscale.example.test',
@@ -1836,6 +1839,24 @@ class Handler(BaseHTTPRequestHandler):
             ] + ([self.server.fleet_initiative] if fixture.fleet else []))
         if method == 'GET' and path == '/api/v1/projects':
             return 200, page(fixture.projects, query, 'projects')
+        checkout = re.fullmatch(r'/api/v1/projects/([^/]+)/repositories(/fleet-checkout)?', path)
+        if checkout and self.server.fleet_checkout:
+            row = next((p for p in fixture.projects if checkout[1] in (p['key'], p['id'])), None)
+            if row is None:
+                raise Problem(404, 'Project not found.')
+            repositories = ['example/service', 'example/site']
+            if method == 'GET' and checkout[2] is None:
+                enabled = self.server.checkout_repositories.get(row['id'], [])
+                return 200, dict(supportsFleetCheckout=True, version=row['version'], items=[
+                    dict(repository=name, fleetCheckoutEnabled=name in enabled) for name in repositories
+                ])
+            if method == 'PUT' and checkout[2]:
+                body = self.read_json()
+                if body.get('version') != row['version']:
+                    raise Problem(409, 'Project changed.')
+                self.server.checkout_repositories[row['id']] = body.get('repositories', [])
+                row['version'] += 1
+                return 200, dict(version=row['version'])
         if method == 'GET' and path == '/api/v1/initiatives':
             return 200, page([
                 dict(id='ca2aabe7-68bd-4e82-9b76-d577ddf987ac', name='Design Studio', status='active', archived=False),
@@ -2223,6 +2244,8 @@ def main():
                         help='The fixture person belongs to no initiative: GET /api/v1/me/initiatives lists none.')
     parser.add_argument('--headscale-settings', action='store_true',
                         help='Serve fictional paired devices for the Headscale settings.')
+    parser.add_argument('--fleet-checkout', action='store_true',
+                        help='Serve fictional linked repositories and fleet checkout controls.')
     parser.add_argument('--initiatives-delay', type=float, default=0.0, metavar='SECONDS',
                         help='Wait this long before answering GET /api/v1/me/initiatives, as a waking API.')
     args = parser.parse_args()
@@ -2232,7 +2255,7 @@ def main():
                        fleet_api_url=args.fleet_api_url, irc_credential=args.irc_credential,
                        memberships=not args.no_memberships,
                        initiatives_delay=args.initiatives_delay, fleet_irc_port=args.fleet_irc_port,
-                       headscale_settings=args.headscale_settings) as server:
+                       headscale_settings=args.headscale_settings, fleet_checkout=args.fleet_checkout) as server:
         print(f'Subspace API fixture on {server.origin}', flush=True)
         print(f'SUBSPACE_API_URL={server.origin}/api', flush=True)
         server.serve_forever()

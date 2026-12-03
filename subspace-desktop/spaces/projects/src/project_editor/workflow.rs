@@ -185,6 +185,12 @@ impl Workflow {
         self.version
     }
 
+    pub(super) fn accept_checkout_version(&mut self, version: u32, cx: &mut Context<Self>) {
+        self.version = version;
+        self.project.version = Some(version);
+        cx.notify();
+    }
+
     pub(super) fn project(&self) -> &PlanningProject {
         &self.project
     }
