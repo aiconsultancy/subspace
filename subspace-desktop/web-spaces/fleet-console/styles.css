@@ -339,3 +339,9 @@ button.tile:hover { border-color: var(--accent); }
 .diff-binary { display: grid; gap: 6px; justify-items: start; min-width: 0; }
 .diff-hex { white-space: pre; overflow-wrap: normal; overflow-x: auto; max-width: 100%; max-height: none; }
 .diff-image img { max-width: 100%; height: auto; image-rendering: pixelated; border: 1px solid var(--hair); background: var(--bg); }
+
+.av.role-mark { border-radius: 6px; }
+.av.role-mark svg { width: 15px; height: 15px; }
+[data-universe]:not([data-universe="space"]) .tier .pl { display: none; }
+[data-universe]:not([data-universe="space"]) .tier { min-height: 28px; }
+[data-universe]:not([data-universe="space"]) .ihead .eyebrow:empty { display: none; }

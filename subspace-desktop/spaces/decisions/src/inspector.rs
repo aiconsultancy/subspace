@@ -9,16 +9,18 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, div,
 };
-use subspace_framework::dashboard::action::{Intent, action_button, row_button};
+use subspace_framework::dashboard::action::{Intent, action_button};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::row_menu::MenuChat;
 use subspace_framework::dashboard::{Tokens, feedback, links, rich, truncated, workspace};
 use subspace_framework::lucide::IconName;
 
 use crate::Decisions;
-use crate::open_issue;
 use crate::page::{Page, PageState, references};
-use crate::peek::{self, Evidence, Issue, Peek, Related, Relations};
+use crate::peek::{self, Evidence, Peek, Related, Relations};
 use crate::words;
+
+mod issues;
 
 const INSPECTOR_ID: &str = "decisions-inspector";
 const NOTHING_SELECTED: &str = "Select a decision to see it here.";
@@ -34,7 +36,12 @@ pub(crate) fn render(this: &Decisions, cx: &mut Context<Decisions>) -> workspace
     }
     match this.selected_item() {
         Some(item) => {
-            let peek = peek::peek(item, &this.session.people, &this.session.projects);
+            let peek = peek::peek(
+                item,
+                &this.session.people,
+                &this.session.projects,
+                FleetUniverse::current(cx),
+            );
             inspector
                 .action(open_button(cx))
                 .children(peek_body(&peek, &tokens, cx))
@@ -88,7 +95,12 @@ fn page_body(
         )];
     };
     let detail = this.history.snapshot().unwrap_or(detail);
-    let facts = peek::facts(detail, &this.session.people, &this.session.projects);
+    let facts = peek::facts(
+        detail,
+        &this.session.people,
+        &this.session.projects,
+        FleetUniverse::current(cx),
+    );
     let relations = peek::relations(detail);
     let mut parts = vec![fact_section("Properties", &facts, "page", cx)];
     // The page shows the evidence itself.
@@ -174,7 +186,7 @@ fn relation_parts(
             .map(|newer| related_section("Superseded by", newer, cx)),
     );
     if !relations.issues.is_empty() {
-        parts.push(issues_section(
+        parts.push(issues::section(
             &relations.issues,
             relations.more_issues,
             tokens,
@@ -227,63 +239,6 @@ fn related_section(
                 .min_w_0()
                 .child(button),
         )
-        .into_any_element()
-}
-
-/// The linked issues, each opening in the Space that answers for issues.
-fn issues_section(
-    issues: &[Issue],
-    more: usize,
-    tokens: &Tokens,
-    cx: &mut Context<Decisions>,
-) -> AnyElement {
-    let rows: Vec<AnyElement> = issues.iter().map(|issue| issue_row(issue, cx)).collect();
-    let more = (more > 0).then(|| {
-        feedback::empty_line(
-            tokens,
-            "decisions-more-issues",
-            format!("and {more} more linked issues"),
-        )
-    });
-    workspace::section("Linked issues", cx)
-        .children(rows)
-        .children(more)
-        .into_any_element()
-}
-
-fn issue_row(issue: &Issue, cx: &mut Context<Decisions>) -> AnyElement {
-    let identifier = issue.identifier.clone();
-    let label = format!("{} {}", issue.identifier, issue.title);
-    let content = h_flex()
-        .id(SharedString::from(format!(
-            "decisions-issue-content:{}",
-            issue.identifier
-        )))
-        .test_support()
-        .min_w_0()
-        .gap_2()
-        .child(Icon::from(IconName::CircleDot).xsmall().flex_shrink_0())
-        .child(truncated::text(
-            SharedString::from(format!("decisions-issue-title:{}", issue.identifier)),
-            label.clone(),
-        ));
-    let button = row_button(
-        SharedString::from(format!("decisions-issue:{}", issue.identifier)),
-        format!("Open issue {}: {}", issue.identifier, issue.title),
-        content,
-    )
-    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        open_issue::open(&identifier, this, cx);
-    }));
-    div()
-        .id(SharedString::from(format!(
-            "decisions-issue-row:{}",
-            issue.identifier
-        )))
-        .test_support()
-        .aria_label(format!("{} {}", issue.identifier, issue.title))
-        .min_w_0()
-        .child(button)
         .into_any_element()
 }
 

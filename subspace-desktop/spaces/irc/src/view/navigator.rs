@@ -49,13 +49,20 @@ pub(super) fn apply(board: &mut Irc, hub: &Entity<Hub>, cx: &mut Context<Irc>) {
 
 /// The quiet captions inside fleet group `group`, such as `Ships` above
 /// its first ship channel.
-pub(super) fn captions(board: &Irc, group: &Group) -> Vec<GroupCaption> {
+pub(super) fn captions(board: &Irc, group: &Group, cx: &App) -> Vec<GroupCaption> {
+    let universe = avatar::FleetUniverse::current(cx);
     board
         .captions
         .get(&group.key)
         .into_iter()
         .flatten()
-        .map(|(row, words)| GroupCaption::new(row.clone(), *words))
+        .map(|(row, words)| {
+            let label = match *words {
+                "Ships" => universe.word("Ships", "Sets", "Teams"),
+                _ => words,
+            };
+            GroupCaption::new(row.clone(), label)
+        })
         .collect()
 }
 

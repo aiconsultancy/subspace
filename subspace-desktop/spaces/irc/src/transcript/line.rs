@@ -15,6 +15,7 @@ use gpui_kit::{
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, WeakEntity, Window, div, px,
 };
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::badge::{Pill, PillTone};
 use subspace_framework::dashboard::{Tokens, Tone, avatar, chat_bubble};
 
@@ -163,7 +164,7 @@ fn header(entry: &Entry, nick: &str, rank: Option<Rank>, tokens: &Tokens, cx: &A
                 .text_color(tokens.tone(tone))
                 .child(nick.to_owned()),
         )
-        .children(rank.map(|rank| rank_mark(entry, rank)))
+        .children(rank.map(|rank| rank_mark(entry, rank, FleetUniverse::current(cx))))
         .when(notice, |header| {
             header.child(
                 div()
@@ -178,12 +179,13 @@ fn header(entry: &Entry, nick: &str, rank: Option<Rank>, tokens: &Tokens, cx: &A
 
 /// The shared pill after a fleet agent's name, such as `CAPTAIN`, in its
 /// rank's tone: captains blue, the rear admiral the accent, crew muted.
-fn rank_mark(entry: &Entry, rank: Rank) -> Pill {
+fn rank_mark(entry: &Entry, rank: Rank, universe: FleetUniverse) -> Pill {
+    let role = rank.note(universe);
     let pill = Pill::new(
         SharedString::from(format!("irc-line:{}:rank", entry.seq)),
-        rank.mark(),
+        role.to_ascii_uppercase(),
     )
-    .aria_label(rank.note());
+    .aria_label(role);
     match rank.tone() {
         Some(tone) => pill.hue(tone),
         None => pill.tone(PillTone::Muted),
@@ -239,7 +241,7 @@ fn message_gutter(
     if continues {
         return gutter_time(entry, Some(group), tokens, cx);
     }
-    match rank.and_then(Rank::avatar) {
+    match rank.and_then(|rank| rank.avatar(FleetUniverse::current(cx))) {
         Some(agent) => avatar::agent(
             SharedString::from(format!("irc-line:{}:agent", entry.seq)),
             agent,

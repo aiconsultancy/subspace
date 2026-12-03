@@ -67,7 +67,7 @@ fn finish(
             notifications::request(&config.id, 0, notice, cx);
             Ok(value)
         }
-        Effect::Theme => Ok(theme::current(cx)),
+        Effect::Theme => Ok(theme::for_page(bridge, cx)),
         Effect::Issues(call) => issue(issues::board_id(&config.id), call, cx),
         // Only a page the user can see saves secrets: never one behind
         // Settings, whose own Save would then find the file changed.
@@ -103,7 +103,7 @@ fn issue(
 
 /// Sends the theme to the page when it changed since the last push.
 pub(crate) fn push_theme(bridge: &mut Bridge, page: &Page, cx: &App) {
-    let theme = theme::current(cx);
+    let theme = theme::for_page(bridge, cx);
     if bridge.pushed_theme.as_ref() == Some(&theme) || !shows_app(bridge, page, cx) {
         return;
     }

@@ -11,6 +11,7 @@ use gpui_kit::{
     TestSupportExt as _, div,
 };
 use subspace_api_client::model::{DecisionDetail, DecisionSummary};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::{
     Tokens,
     action::{Intent, action_button},
@@ -72,7 +73,12 @@ pub(super) fn summary(detail: &DecisionDetail, tokens: &Tokens) -> Div {
         ))
 }
 
-pub(super) fn provenance(detail: &DecisionDetail, scroll: &ScrollHandle, tokens: &Tokens) -> Div {
+pub(super) fn provenance(
+    detail: &DecisionDetail,
+    scroll: &ScrollHandle,
+    tokens: &Tokens,
+    universe: FleetUniverse,
+) -> Div {
     let recorder = &detail.recorded_by;
     let agent = if recorder.kind == "agent" {
         " (agent)"
@@ -86,7 +92,7 @@ pub(super) fn provenance(detail: &DecisionDetail, scroll: &ScrollHandle, tokens:
     };
     section(tokens)
         .child(fact(
-            Fact::new("Made by", words::maker(detail)),
+            Fact::new("Made by", words::maker(detail, universe)),
             "decision",
             tokens,
         ))

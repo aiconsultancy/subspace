@@ -3,6 +3,7 @@
 //! them without a window.
 
 use subspace_api_client::model::{DecisionDetail, DecisionListItem, DecisionStatus, Project};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::dates;
 
 use crate::words::{self, People};
@@ -53,10 +54,15 @@ pub(crate) struct Relations {
 }
 
 /// The peek of `item`.
-pub(crate) fn peek(item: &DecisionListItem, people: &People, projects: &[Project]) -> Peek {
+pub(crate) fn peek(
+    item: &DecisionListItem,
+    people: &People,
+    projects: &[Project],
+    universe: FleetUniverse,
+) -> Peek {
     let mut facts = vec![
         ("Decided on", words::decided_long(item)),
-        ("Made by", words::maker_full(item, people)),
+        ("Made by", words::maker_full(item, people, universe)),
         (
             "Recorded by",
             words::recorder_id(&item.recorded_by_user_id, people),
@@ -78,11 +84,12 @@ pub(crate) fn facts(
     detail: &DecisionDetail,
     people: &People,
     projects: &[Project],
+    universe: FleetUniverse,
 ) -> Vec<(&'static str, String)> {
     let mut facts = vec![
         ("Status", words::status(detail.status).to_owned()),
         ("Decided on", words::decided_long(detail)),
-        ("Made by", words::maker_full(detail, people)),
+        ("Made by", words::maker_full(detail, people, universe)),
         ("Recorded by", words::recorder(&detail.recorded_by)),
     ];
     facts.extend(stamp(

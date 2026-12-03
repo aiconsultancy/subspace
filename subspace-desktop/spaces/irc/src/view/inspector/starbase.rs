@@ -9,7 +9,7 @@ use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
     Styled as _, TestSupportExt as _, div,
 };
-use subspace_framework::dashboard::avatar::{self, AgentIcons, AgentRank};
+use subspace_framework::dashboard::avatar::{self, AgentIcons, AgentRank, FleetUniverse};
 use subspace_framework::dashboard::{Tokens, feedback, truncated, workspace};
 
 use super::Front;
@@ -53,13 +53,23 @@ fn captain(roster: &Roster, fleet: Option<&str>, id: &str) -> bool {
 fn ships_section(ships: &[ShipLive], last_known: bool, cx: &App) -> AnyElement {
     let tokens = Tokens::current(cx);
     let status = if last_known { " · Last known" } else { "" };
-    let section = workspace::section(format!("Ships · {}{status}", ships.len()), cx)
+    let universe = FleetUniverse::current(cx);
+    let sets = universe.word("Ships", "Sets", "Teams");
+    let section = workspace::section(format!("{sets} · {}{status}", ships.len()), cx)
         .id("irc-inspector-ships");
     if ships.is_empty() {
         let none = if last_known {
-            "The last overview listed none of the roster's ships."
+            universe.word(
+                "The last overview listed none of the roster's ships.",
+                "The last overview listed none of the production's sets.",
+                "The last overview listed no teams.",
+            )
         } else {
-            "The fleet's Fleet API lists none of the roster's ships."
+            universe.word(
+                "The fleet's Fleet API lists none of the roster's ships.",
+                "Stargate lists none of the production's sets.",
+                "Stargate lists no teams.",
+            )
         };
         return section
             .child(feedback::empty_line(

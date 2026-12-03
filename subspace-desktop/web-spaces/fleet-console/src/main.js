@@ -29,6 +29,8 @@ import { createAlertWatcher, createNotifier, createWatcherSet } from "./alerts.j
 import { coalesce } from "./coalesce.js";
 import { crewContext, describeLandscape, describeTier } from "./effects.js";
 import { createChrome } from "./chrome.js";
+import { isSpace, universeKey } from "./universe.js";
+import { bindStage } from "./stage-input.js";
 import { crewPanel, fleetPanel, shipPanel, tooltip } from "./inspector.js";
 import { createInspectorView, selectionSignature, waitingPanel } from "./panel.js";
 import { ambientFps, createGovernor, LEVELS } from "./quality.js";
@@ -48,7 +50,7 @@ const pinnedLevel = params.has("quality") ? Math.max(0, Math.min(LEVELS.length -
 const slowmo = Math.min(100, Math.max(1, Number(params.get("slowmo")) || 1));
 const clock = () => performance.now() / slowmo;
 const root = document.documentElement;
-const chrome = createChrome();
+const chrome = createChrome(() => app.universe);
 const stage = document.getElementById("stage");
 const labels = document.getElementById("labels");
 const reducedQuery = matchMedia("(prefers-reduced-motion: reduce)");
@@ -64,6 +66,7 @@ const app = {
   sample: true,
   blocker: null,
   motionSetting: "Full",
+  universe: universeKey(params.get("universe")),
   // The active fleet's reducer state and connection: the fleet you are inside.
   state: initialFleetState(),
   connection: initialConnection(),
@@ -87,7 +90,8 @@ const reduced = () => systemReduced || app.motionSetting === "Reduced" || previe
 const serverNow = () => Date.now() + app.state.skew;
 /** The Fleets tier exists with two or more fleets. */
 const landscape = () => (app.manager?.list().length ?? 0) >= 2;
-const nav = createNavigator({ reduced, start: clock(), landscape });
+const inSpace = () => isSpace(app.universe);
+const nav = createNavigator({ reduced, start: clock(), landscape, universe: () => app.universe });
 const governor = createGovernor({ pinned: pinnedLevel });
 const stats = createFrameStats();
 const perfToggle = createPerfToggle({ forced: preview.perf });
@@ -112,7 +116,24 @@ function refreshPalette() {
   requestRender();
 }
 
+function applyUniverse(theme) {
+  const universe = universeKey(params.get("universe") ?? theme?.fleetUniverse);
+  root.dataset.universe = universe;
+  if (app.universe === universe) return;
+  app.universe = universe;
+  if (nav.state.warp) nav.jump(nav.target(), clock());
+  if (!inSpace()) nav.state.intro = null;
+  chrome.hideTip();
+  updateChrome();
+  updateCanvasLabel();
+  renderInspector(false);
+  shareContext();
+  requestRender();
+}
+
 function applyTheme(theme) {
+  applyUniverse(theme);
+  if (preview.theme) return;
   const mapped = themeToCssVars(theme);
   if (!mapped) return;
   for (const [name, value] of Object.entries(mapped.vars)) root.style.setProperty(name, value);
@@ -267,6 +288,7 @@ const form = createFleetForm({
   store,
   entries: () => (app.manager?.sample ? [] : (app.manager?.list() ?? []).map((fleet) => fleet.entry)),
   blocker: () => app.blocker,
+  universe: () => app.universe,
   readFleet: (endpoint, token, signal) => createApiClient({ endpoint, token, fetch: globalThis.fetch.bind(globalThis) }).fleet(signal),
   onChanged: async (change) => {
     app.confirmRemove = null;
@@ -387,6 +409,7 @@ function sceneContext(t) {
     clock: Date.now(),
     anim: t,
     reduced: reduced(),
+    universe: app.universe,
     dark: app.palette.dark,
     fleet: app.state.fleet,
     ships: app.state.ships,
@@ -416,9 +439,10 @@ function frame() {
   const textOnly = overlayOnly;
   overlayOnly = false;
   const busy = nav.busy();
-  const packets = livePackets(app.state, Date.now()).length > 0;
-  const continuous = busy || packets || !reduced();
-  const ambientOnly = !busy && !packets && !reduced();
+  const packets = inSpace() && livePackets(app.state, Date.now()).length > 0;
+  const ambient = inSpace() && !reduced();
+  const continuous = busy || packets || ambient;
+  const ambientOnly = !busy && !packets && ambient;
   if (continuous) governor.observeCallback(callbackInterval);
   const idle = now - lastInput > IDLE_AFTER_MS;
   const target = ambientOnly ? 1000 / ambientFps(governor.level, document.hasFocus() && !idle) : governor.refresh;
@@ -434,7 +458,7 @@ function frame() {
   if (!sameSelection(nav.state.sel, app.lastSel)) onSelection();
   const composed = composeFrame(nav.state, sceneContext(t), t, dt);
   if (!textOnly) {
-    const motion = stepStars(stars, dt, composed.velocity, reduced());
+    const motion = composed.space ? stepStars(stars, dt, composed.velocity, reduced()) : null;
     // Ambient light changes slowly: recompute bloom on every other ambient frame.
     ambientFrames = ambientOnly ? ambientFrames + 1 : 0;
     renderer.render(composed, stars, motion, t, { reuseBloom: ambientOnly && ambientFrames % 2 === 0 });
@@ -446,7 +470,7 @@ function frame() {
     stats.frame(drawnInterval, work);
     if (governor.sample({ interval: drawnInterval, target, work, gpu: lastGpu }, now)) applyQuality();
   }
-  if (nav.busy() || packets || !reduced()) rafId = requestAnimationFrame(frame);
+  if (nav.busy() || packets || ambient) rafId = requestAnimationFrame(frame);
   else lastCallback = null;
 }
 
@@ -482,8 +506,8 @@ function go(target) {
 }
 
 function describeSelection(sel) {
-  if (sel.level === -1) return describeLandscape(fleetsView().map((fleet) => ({ name: fleet.name, answering: Boolean(fleet.state.fleet) && !fleetStatus(fleet).bad, bad: fleetStatus(fleet).bad })));
-  return describeTier(app.state.fleet, app.state.ships, sel);
+  if (sel.level === -1) return describeLandscape(fleetsView().map((fleet) => ({ name: fleet.name, answering: Boolean(fleet.state.fleet) && !fleetStatus(fleet).bad, bad: fleetStatus(fleet).bad })), app.universe);
+  return describeTier(app.state.fleet, app.state.ships, sel, app.universe);
 }
 
 function updateCanvasLabel() {
@@ -552,46 +576,17 @@ function selectionFrom(element) {
   return fleetTier(fleet);
 }
 
-function hitAt(x, y) {
-  for (let i = app.hits.length - 1; i >= 0; i -= 1) {
-    const hit = app.hits[i];
-    if (hit.rect) {
-      const [rx, ry, rw, rh] = hit.rect;
-      if (x >= rx && x <= rx + rw && y >= ry && y <= ry + rh) return hit;
-    } else if (Math.hypot(x - hit.x, y - hit.y) <= hit.r) return hit;
-  }
-  return null;
-}
-
-stage.addEventListener("pointermove", (event) => {
-  if (event.target.closest(".depth")) return;
-  const box = stage.getBoundingClientRect();
-  const x = event.clientX - box.left;
-  const y = event.clientY - box.top;
-  const hit = nav.busy() ? null : hitAt(x, y);
-  const id = hit ? hit.id : null;
-  if (id !== app.hover) {
+bindStage({
+  stage, canvas: () => sceneCanvas, hits: () => nav.busy() ? [] : app.hits,
+  hover: (id) => {
+    if (id === app.hover) return;
     app.hover = id;
     requestRender();
-  }
-  sceneCanvas.style.cursor = hit && ["ship", "crew", "fleet"].includes(hit.kind) ? "pointer" : "default";
-  let html = "";
-  if (hit && event.pointerType !== "touch") html = hit.kind === "fleet" || hit.kind === "hub" ? landscapeTooltip(hit, fleetsView()) : app.state.fleet ? tooltip(inspectorModel(), hit) : "";
-  chrome.showTip(html, x, y, app.W, app.H);
-});
-stage.addEventListener("pointerleave", () => {
-  app.hover = null;
-  chrome.hideTip();
-  requestRender();
-});
-stage.addEventListener("click", (event) => {
-  if (event.target.closest(".depth") || nav.busy()) return;
-  const box = stage.getBoundingClientRect();
-  const hit = hitAt(event.clientX - box.left, event.clientY - box.top);
-  const fleet = currentFleetId();
-  if (hit?.kind === "fleet") go(fleetTier(hit.fleet));
-  else if (hit?.kind === "ship") go({ level: 1, fleet, ship: hit.ship, crew: null });
-  else if (hit?.kind === "crew") go({ level: 2, fleet, ship: hit.ship, crew: hit.crew });
+  },
+  tip: (hit) => hit.kind === "fleet" || hit.kind === "hub"
+    ? landscapeTooltip(hit, fleetsView(), app.universe)
+    : app.state.fleet ? tooltip(inspectorModel(), hit) : "",
+  chrome, go, fleet: currentFleetId,
 });
 
 document.addEventListener("keydown", (event) => {
@@ -671,6 +666,7 @@ function inspectorModel() {
     fleet: app.state.fleet,
     ships: app.state.ships,
     now: serverNow(),
+    universe: app.universe,
     unavailableSince: app.state.unavailableSince,
     issues: {
       enabled: issues.enabled,
@@ -689,15 +685,15 @@ const inspectorView = createInspectorView({
 let inspectorTimer = 0;
 
 function panelHtml(sel) {
-  if (!app.manager) return waitingPanel(connectionDisplay(), "");
+  if (!app.manager) return waitingPanel(connectionDisplay(), "", app.universe);
   const total = app.manager.list().length;
-  if (sel.level === -1) return landscapePanel({ fleets: fleetsView(), sample: app.sample, blocker: app.blocker });
+  if (sel.level === -1) return landscapePanel({ fleets: fleetsView(), sample: app.sample, blocker: app.blocker, universe: app.universe });
   const fleet = activeFleet();
-  if (!fleet) return waitingPanel(connectionDisplay(), "");
-  const section = { fleet, total, sample: app.sample, confirming: app.confirmRemove === fleet.id, now: Date.now() };
+  if (!fleet) return waitingPanel(connectionDisplay(), "", app.universe);
+  const section = { fleet, total, sample: app.sample, confirming: app.confirmRemove === fleet.id, now: Date.now(), universe: app.universe };
   if (!app.state.fleet) return unreadableFleetPanel(section);
   const model = inspectorModel();
-  if (sel.level === 0) return fleetPanel(model, { title: total > 1 ? fleet.name : null, after: addFleetBar(total) }) + fleetSection(section);
+  if (sel.level === 0) return fleetPanel(model, { title: total > 1 ? fleet.name : null, after: addFleetBar(total, app.universe) }) + fleetSection(section);
   if (sel.level === 1) return shipPanel(model, sel.ship);
   return crewPanel(model, sel.ship, sel.crew);
 }
@@ -735,6 +731,7 @@ const activity = createActivityController({
   toast: (words) => chrome.toast(words),
   announce: (words) => chrome.announce(words),
   onDrawn: () => chrome.tickTimes(serverNow()),
+  universe: () => app.universe,
   onClosed: (agent, restore) => {
     if (!restore) return;
     renderInspector(true);
@@ -798,7 +795,7 @@ function shareContext() {
   const sel = nav.state.sel;
   const { member } = lookup(app.state.fleet, app.state.ships, sel);
   const fleetLabel = landscape() ? activeFleet()?.name ?? null : null;
-  const value = app.sample || !member ? null : crewContext(app.state.fleet, app.state.ships, sel, issues.idsFor(member), serverNow(), fleetLabel);
+  const value = app.sample || !member ? null : crewContext(app.state.fleet, app.state.ships, sel, issues.idsFor(member), serverNow(), fleetLabel, app.universe);
   // Compare without the running time so the context is not resent every second.
   const key = value ? `${value.label}\n${value.content.replace(/ for \d+[smhd][^\n(]*/, "")}` : "";
   if (key === app.contextKey) return;
@@ -945,10 +942,8 @@ async function start() {
   app.bridge = await connectBridge();
   if (app.bridge.present) {
     const theme = await app.bridge.theme();
-    if (theme && !preview.theme) applyTheme(theme);
-    app.bridge.onTheme((next) => {
-      if (!preview.theme) applyTheme(next);
-    });
+    applyTheme(theme);
+    app.bridge.onTheme(applyTheme);
     app.bridge.onFleetsChanged(() => reconfigure());
     app.bridge.issues.onChanged(async () => {
       if (app.sample) return;
@@ -957,6 +952,7 @@ async function start() {
       else issues.refresh();
     });
   }
+  root.dataset.universe = app.universe;
   if (!app.palette) refreshPalette();
   applyQuality();
   applyPerf();

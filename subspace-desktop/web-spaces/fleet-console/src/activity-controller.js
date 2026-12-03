@@ -41,6 +41,7 @@ export function createActivityController({
   toast,
   announce,
   onDrawn = () => {},
+  universe = () => "space",
   onClosed = () => {},
   frame = (draw) => globalThis.requestAnimationFrame(draw),
   cancelFrame = (id) => globalThis.cancelAnimationFrame(id),
@@ -65,7 +66,7 @@ export function createActivityController({
     const state = view.watcher.view;
     // Nothing to follow on this gateway: give the stream back its plain form.
     if (state.status === "unavailable") view.handle.pause();
-    view.panel.update(state, { name: view.name, role: view.role, live: live(state.status !== "unavailable") });
+    view.panel.update(state, { name: view.name, role: view.role, universe: universe(), live: live(state.status !== "unavailable") });
     onDrawn();
   }
 

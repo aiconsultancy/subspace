@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 use subspace_client_irc::{Member, Target};
 use subspace_framework::dashboard::avatar::AgentRank;
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::badge::{Pill, PillTone};
 use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::{Tokens, Tone, avatar, truncated};
@@ -60,6 +61,7 @@ pub(super) fn live(
     statuses: &Statuses,
     members: &[Member],
     ship: Option<&ShipLive>,
+    universe: FleetUniverse,
 ) -> Option<Live> {
     let Some(ChannelKind::Ship { captain }) = kind else {
         return None;
@@ -68,22 +70,26 @@ pub(super) fn live(
     let lead = status
         .map(str::to_owned)
         .or_else(|| ship.and_then(captain_phrase))?;
-    let crew = ship.and_then(|ship| ship.crew).map(crew_busy);
+    let crew = ship
+        .and_then(|ship| ship.crew)
+        .map(|counts| crew_busy(counts, universe));
     let parts = |lead: String| {
         std::iter::once(lead)
             .chain(crew.clone())
             .collect::<Vec<_>>()
             .join(" · ")
     };
+    let role = universe.word("Captain", "Actor", "Tech lead");
     Some(Live {
         text: parts(shortened(&lead, LIVE_MAX_CHARS)),
-        spoken: format!("Captain {captain}: {}", parts(lead.clone())),
+        spoken: format!("{role} {captain}: {}", parts(lead.clone())),
     })
 }
 
 /// `3 of 4 crew busy`.
-fn crew_busy((busy, people): (usize, usize)) -> String {
-    format!("{busy} of {people} crew busy")
+fn crew_busy((busy, people): (usize, usize), universe: FleetUniverse) -> String {
+    let team = universe.word("crew", "runners", "engineers");
+    format!("{busy} of {people} {team} busy")
 }
 
 /// What the Fleet API says the ship's captain is doing, as a phrase about
@@ -128,13 +134,39 @@ fn shortened(text: &str, max: usize) -> String {
 }
 
 /// The glyph, its tone and its name for a fleet channel's `kind`.
-pub(crate) fn kind_glyph(kind: &ChannelKind) -> (IconName, Tone, &'static str) {
-    match kind {
-        ChannelKind::Ship { .. } => (IconName::Navigation, Tone::Blue, "ship channel"),
-        ChannelKind::Starbase => (IconName::Orbit, Tone::Accent, "Starbase"),
-        ChannelKind::Command => (IconName::RadioTower, Tone::Accent, "fleet command"),
-        ChannelKind::Audit => (IconName::Hash, Tone::Muted, "Fleet Audit"),
-    }
+fn kind_glyph(kind: &ChannelKind, universe: FleetUniverse) -> (IconName, Tone, &'static str) {
+    let (tone, space, movies, business) = match kind {
+        ChannelKind::Ship { .. } => (
+            Tone::Blue,
+            (IconName::Navigation, "ship channel"),
+            (IconName::Star, "set channel"),
+            (IconName::Network, "team channel"),
+        ),
+        ChannelKind::Starbase => (
+            Tone::Accent,
+            (IconName::Orbit, "Starbase"),
+            (IconName::Clapperboard, "Studio"),
+            (IconName::Building2, "Office"),
+        ),
+        ChannelKind::Command => (
+            Tone::Accent,
+            (IconName::RadioTower, "fleet command"),
+            (IconName::Film, "production channel"),
+            (IconName::ListChecks, "engineering channel"),
+        ),
+        ChannelKind::Audit => (
+            Tone::Muted,
+            (IconName::Hash, "Fleet Audit"),
+            (IconName::Hash, "Production audit"),
+            (IconName::Hash, "Engineering audit"),
+        ),
+    };
+    let (icon, label) = match universe {
+        FleetUniverse::Space => space,
+        FleetUniverse::Movies => movies,
+        FleetUniverse::Business => business,
+    };
+    (icon, tone, label)
 }
 
 impl HeaderFacts {
@@ -155,11 +187,11 @@ impl HeaderFacts {
         }
     }
 
-    fn spoken(&self) -> String {
+    fn spoken(&self, universe: FleetUniverse) -> String {
         let kind = self
             .kind
             .as_ref()
-            .map(|kind| format!(", {}", kind_glyph(kind).2))
+            .map(|kind| format!(", {}", kind_glyph(kind, universe).2))
             .unwrap_or_default();
         match self.topic.as_deref().filter(|topic| !topic.is_empty()) {
             Some(topic) => format!("{}{kind}, {}, topic: {topic}", self.title, self.network),
@@ -198,13 +230,13 @@ impl Conversation {
 
 /// A fleet channel's mark before the name: a ship channel's captain's agent
 /// avatar, or the Starbase's or command channel's glyph in its tone.
-fn glyph(kind: &ChannelKind, tokens: &Tokens) -> AnyElement {
+fn glyph(kind: &ChannelKind, tokens: &Tokens, universe: FleetUniverse) -> AnyElement {
     if let ChannelKind::Ship { captain } = kind {
         return avatar::agent("irc-header-kind", AgentRank::Captain, captain.clone())
             .small()
             .into_any_element();
     }
-    let (icon, tone, _) = kind_glyph(kind);
+    let (icon, tone, _) = kind_glyph(kind, universe);
     div()
         .id("irc-header-kind")
         .test_support()
@@ -227,6 +259,7 @@ fn live_pill(live: &Live) -> Pill {
 /// end. The accessible name still says the network.
 fn title(target: &Target, facts: &HeaderFacts, named: bool, cx: &App) -> AnyElement {
     let tokens = Tokens::current(cx);
+    let universe = FleetUniverse::current(cx);
     let person = match target {
         Target::Query(nick) if named => Some(nick.clone()),
         _ => None,
@@ -234,13 +267,18 @@ fn title(target: &Target, facts: &HeaderFacts, named: bool, cx: &App) -> AnyElem
     h_flex()
         .id("irc-header")
         .role(Role::Heading)
-        .aria_label(facts.spoken())
+        .aria_label(facts.spoken(universe))
         .test_support()
         .w_full()
         .min_w_0()
         .gap_2()
         .overflow_hidden()
-        .children(facts.kind.as_ref().map(|kind| glyph(kind, &tokens)))
+        .children(
+            facts
+                .kind
+                .as_ref()
+                .map(|kind| glyph(kind, &tokens, universe)),
+        )
         .children(person.map(|nick| avatar::member(nick, &tokens)))
         .children(named.then(|| {
             div()
@@ -271,10 +309,20 @@ fn title(target: &Target, facts: &HeaderFacts, named: bool, cx: &App) -> AnyElem
 
 #[cfg(test)]
 mod tests {
+    fn live(
+        kind: Option<&ChannelKind>,
+        statuses: &Statuses,
+        members: &[Member],
+        ship: Option<&ShipLive>,
+    ) -> Option<super::Live> {
+        super::live(kind, statuses, members, ship, Default::default())
+    }
+
     use subspace_client_irc::Member;
 
-    use super::{HeaderFacts, Live, live};
+    use super::{HeaderFacts, Live};
     use crate::fleet::ChannelKind;
+    use crate::live::ShipLive;
     use crate::state::Statuses;
 
     fn facts(topic: Option<&str>) -> HeaderFacts {

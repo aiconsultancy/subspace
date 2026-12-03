@@ -7,7 +7,10 @@
 use gpui_kit::component::Theme;
 use gpui_kit::{App, Hsla, Rgba};
 use serde_json::{Value, json};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::contrast::composite;
+
+use super::Bridge;
 use subspace_framework::dashboard::{ThemeId, Tokens};
 
 /// Fallbacks after the app's interface font, which WebKit may not have.
@@ -28,8 +31,17 @@ pub(crate) struct ThemeFacts<'a> {
     pub mono_font: &'a str,
 }
 
+/// The built-in Console also follows the fleet's presentation.
+pub(crate) fn for_page(bridge: &Bridge, cx: &App) -> Value {
+    let mut theme = current(cx);
+    if bridge.shares_fleets() {
+        theme["fleetUniverse"] = json!(FleetUniverse::current(cx).key());
+    }
+    theme
+}
+
 /// The theme in effect, as the page receives it.
-pub(crate) fn current(cx: &App) -> Value {
+fn current(cx: &App) -> Value {
     let theme = Theme::global(cx);
     let id = cx
         .try_global::<ThemeId>()

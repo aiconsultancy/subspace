@@ -13,7 +13,12 @@ fn fact<'a>(facts: &'a [(&'static str, String)], label: &str) -> Option<&'a str>
 #[test]
 fn the_peek_holds_the_facts_the_list_read_gives() {
     let item = fixtures::item("d2");
-    let peek = peek(&item, &fixtures::people(), &fixtures::projects());
+    let peek = peek(
+        &item,
+        &fixtures::people(),
+        &fixtures::projects(),
+        Default::default(),
+    );
     assert_eq!(peek.status, DecisionStatus::Accepted);
     assert_eq!(
         peek.title,
@@ -36,9 +41,9 @@ fn the_peek_holds_the_facts_the_list_read_gives() {
 #[test]
 fn a_person_s_decision_names_them_from_the_account_s_people() {
     let item = fixtures::item("d3");
-    let peek = peek(&item, &fixtures::people(), &[]);
+    let peek = peek(&item, &fixtures::people(), &[], Default::default());
     assert_eq!(fact(&peek.facts, "Made by"), Some("local-operator"));
-    let unknown = super::peek(&item, &Default::default(), &[]);
+    let unknown = super::peek(&item, &Default::default(), &[], Default::default());
     assert_eq!(fact(&unknown.facts, "Made by"), Some("A person"));
     assert_eq!(fact(&unknown.facts, "Recorded by"), Some("Not known"));
 }
@@ -87,7 +92,12 @@ fn relations_name_both_directions_the_issues_and_the_evidence() {
 #[test]
 fn an_opened_decision_s_facts_add_its_stamps_and_revision() {
     let detail = fixtures::detail("d2").unwrap();
-    let facts = facts(&detail, &fixtures::people(), &fixtures::projects());
+    let facts = facts(
+        &detail,
+        &fixtures::people(),
+        &fixtures::projects(),
+        Default::default(),
+    );
     let labels: Vec<_> = facts.iter().map(|(label, _)| *label).collect();
     assert_eq!(
         labels,
@@ -106,7 +116,7 @@ fn an_opened_decision_s_facts_add_its_stamps_and_revision() {
     assert!(fact(&facts, "Accepted").is_some_and(|stamp| stamp.ends_with(" by local-operator")));
     assert_eq!(fact(&facts, "Revision"), Some("1"));
     let proposed = fixtures::detail("d1").unwrap();
-    let facts = super::facts(&proposed, &fixtures::people(), &[]);
+    let facts = super::facts(&proposed, &fixtures::people(), &[], Default::default());
     assert!(fact(&facts, "Accepted").is_none() && fact(&facts, "Rejected").is_none());
 }
 

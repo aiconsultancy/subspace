@@ -67,6 +67,7 @@ use gpui_kit::{FocusHandle, ScrollHandle};
 use subspace_client_fleet::activity::ActivityJoin;
 use subspace_client_fleet::{ActivityWatch, Error, FleetApi, FleetClient, FleetState, Link};
 use subspace_framework::dashboard::action::{Intent, action_button};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::workspace;
 
@@ -344,7 +345,7 @@ pub(super) fn body(
         "irc-activity-back",
         Intent::Quiet,
         Some(IconName::ArrowLeft),
-        "Back to Ship",
+        FleetUniverse::current(cx).word("Back to Ship", "Back to Set", "Back to Team"),
     )
     .track_focus(&selection.back)
     .on_click(cx.listener(|board, _, window, cx| {

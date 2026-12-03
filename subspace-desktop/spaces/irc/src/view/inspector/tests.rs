@@ -25,12 +25,12 @@ fn all_fleet_channels_have_their_subject_thread_and_people() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        labels(tabs(&ship, Some(5))),
+        labels(tabs(&ship, Some(5), Default::default())),
         ["Ship", "Thread", "People, 5"]
     );
     let starbase = Subject::of(&ChannelKind::Starbase);
     assert_eq!(
-        labels(tabs(&starbase, None)),
+        labels(tabs(&starbase, None, Default::default())),
         ["Starbase", "Thread", "People"]
     );
     for (kind, label) in [
@@ -38,12 +38,12 @@ fn all_fleet_channels_have_their_subject_thread_and_people() {
         (ChannelKind::Audit, "Fleet audit"),
     ] {
         assert_eq!(
-            labels(tabs(&Subject::of(&kind), Some(7))),
+            labels(tabs(&Subject::of(&kind), Some(7), Default::default())),
             [label, "Thread", "People, 7"]
         );
     }
     assert_eq!(
-        tabs(&ship, None).len(),
+        tabs(&ship, None, Default::default()).len(),
         subspace_framework::dashboard::workspace::INSPECTOR_MAX_TABS,
         "three, the most the shell draws"
     );
@@ -93,9 +93,12 @@ fn every_state_that_is_not_live_has_its_reason_in_the_client_s_words() {
 #[test]
 fn the_card_shows_only_the_figures_the_api_gives() {
     let ship = lyra();
-    assert_eq!(subtitle(&ship), "captain · claude-opus-5-5");
     assert_eq!(
-        figures(&ship),
+        subtitle(&ship, Default::default()),
+        "captain · claude-opus-5-5"
+    );
+    assert_eq!(
+        figures(&ship, Default::default()),
         [
             ("Reasoning", "high".to_owned()),
             ("Crew busy", "3 of 4".to_owned()),
@@ -111,8 +114,11 @@ fn the_card_shows_only_the_figures_the_api_gives() {
         done: None,
         ..ship
     };
-    assert_eq!(subtitle(&bare), "captain");
-    assert!(figures(&bare).is_empty(), "never a sample number");
+    assert_eq!(subtitle(&bare, Default::default()), "captain");
+    assert!(
+        figures(&bare, Default::default()).is_empty(),
+        "never a sample number"
+    );
 }
 
 #[test]
@@ -204,14 +210,14 @@ fn a_kept_crew_detail_says_so_rather_than_not_arrived() {
     let lyra_kept = crate::live::ship::of(&kept, "aurora-lyra").unwrap();
     assert!(lyra_kept.members.is_empty());
     assert_eq!(
-        crew_note(&lyra_kept),
+        crew_note(&lyra_kept, Default::default()),
         "The crew's detail is kept from an earlier read and not current, so it is not shown."
     );
     let mut pending = crate::live::tests::snapshot();
     pending.ships.remove("aurora-lyra");
     let lyra_pending = crate::live::ship::of(&pending, "aurora-lyra").unwrap();
     assert_eq!(
-        crew_note(&lyra_pending),
+        crew_note(&lyra_pending, Default::default()),
         "The crew's detail has not arrived yet."
     );
     let none = crate::live::ShipLive {
@@ -219,7 +225,10 @@ fn a_kept_crew_detail_says_so_rather_than_not_arrived() {
         members: Vec::new(),
         ..lyra()
     };
-    assert_eq!(crew_note(&none), "This ship has no crew.");
+    assert_eq!(
+        crew_note(&none, Default::default()),
+        "This ship has no crew."
+    );
 }
 
 #[test]

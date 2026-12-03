@@ -323,9 +323,9 @@ impl ListDashboard for Irc {
     fn group_captions(
         &self,
         group: &Group,
-        _cx: &App,
+        cx: &App,
     ) -> Vec<subspace_framework::dashboard::list::GroupCaption> {
-        navigator::captions(self, group)
+        navigator::captions(self, group, cx)
     }
 
     /// A folded group says when it hides a mention or unread messages.

@@ -21,7 +21,7 @@
       "type": "select",
       "options": ["Full", "Reduced"],
       "default": "Full",
-      "help": "Reduced replaces the warp with a short crossfade and stops orbits and the radar sweep."
+      "help": "Reduced uses a short crossfade between tiers and stops ambient motion."
     },
     {
       "key": "perfReadout",

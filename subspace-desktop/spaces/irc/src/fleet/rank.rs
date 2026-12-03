@@ -2,7 +2,7 @@
 
 use subspace_api_client::model::AgentRank;
 use subspace_framework::dashboard::Tone;
-use subspace_framework::dashboard::avatar::AgentRank as AvatarRank;
+use subspace_framework::dashboard::avatar::{AgentRank as AvatarRank, FleetUniverse};
 
 /// A fleet agent's rank, as the API has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,36 +24,25 @@ impl Rank {
     }
 
     /// The quiet note beside a member, such as in the member list.
-    pub(crate) fn note(self) -> &'static str {
-        match self {
-            Self::RearAdmiral => "rear admiral",
-            Self::Captain => "captain",
-            Self::Crew => "crew",
-        }
+    pub(crate) fn note(self, universe: FleetUniverse) -> &'static str {
+        self.agent_rank().title_in(universe)
     }
 
-    /// The mark after the agent's name in the transcript.
-    pub(crate) fn mark(self) -> &'static str {
-        match self {
-            Self::RearAdmiral => "REAR ADMIRAL",
-            Self::Captain => "CAPTAIN",
-            Self::Crew => "CREW",
-        }
-    }
-
-    /// The tone of the agent's name and mark: the rear admiral the accent,
-    /// captains blue; crew keep a person's tone and a muted mark.
+    /// The tone of the agent's name and mark: crew keep a person's tone.
     pub(crate) fn tone(self) -> Option<Tone> {
-        self.avatar().map(AvatarRank::tone)
+        self.avatar(FleetUniverse::Space).map(AvatarRank::tone)
     }
 
-    /// The shared agent avatar's rank: the rear admiral and captains have
-    /// one; crew keep a person's avatar.
-    pub(crate) fn avatar(self) -> Option<AvatarRank> {
+    /// Space uses personal avatars for crew. The other universes give them a role glyph.
+    pub(crate) fn avatar(self, universe: FleetUniverse) -> Option<AvatarRank> {
+        (self != Self::Crew || universe != FleetUniverse::Space).then(|| self.agent_rank())
+    }
+
+    fn agent_rank(self) -> AvatarRank {
         match self {
-            Self::RearAdmiral => Some(AvatarRank::RearAdmiral),
-            Self::Captain => Some(AvatarRank::Captain),
-            Self::Crew => None,
+            Self::RearAdmiral => AvatarRank::RearAdmiral,
+            Self::Captain => AvatarRank::Captain,
+            Self::Crew => AvatarRank::Crew,
         }
     }
 }

@@ -147,7 +147,7 @@ export function createFleetForm(deps) {
     open(mode, id = null) {
       const entry = id ? entryOf(id) : null;
       open = { mode, id };
-      deps.write(fleetForm({ mode, entry, blocker: mode === "settings" ? null : deps.blocker() }));
+      deps.write(fleetForm({ mode, entry, blocker: mode === "settings" ? null : deps.blocker(), universe: deps.universe?.() }));
       const form = $("fleet-form");
       form?.addEventListener("submit", (event) => {
         event.preventDefault();

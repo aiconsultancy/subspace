@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 use subspace_client_fleet::{FleetApi, FleetState};
 use subspace_framework::dashboard::action::{Intent, action_button};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::{Tokens, feedback};
 
@@ -277,7 +278,7 @@ pub(super) fn body(
         "irc-crew-back",
         Intent::Quiet,
         Some(IconName::ArrowLeft),
-        "Back to Ship",
+        FleetUniverse::current(cx).word("Back to Ship", "Back to Set", "Back to Team"),
     )
     .track_focus(&selection.back)
     .on_click(cx.listener(|board, _, window, cx| close(board, window, cx)));

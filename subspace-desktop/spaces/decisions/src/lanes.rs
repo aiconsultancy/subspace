@@ -10,6 +10,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 use subspace_api_client::model::DecisionListItem;
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::{Group, Row, Tokens, truncated};
 use subspace_framework::lucide::IconName;
 
@@ -33,6 +34,7 @@ pub(crate) fn trailing(decisions: &Decisions, row: &Row, cx: &App) -> Option<Any
         &row.key,
         item,
         (&decisions.session.people, today),
+        FleetUniverse::current(cx),
         &tokens,
     ))
 }
@@ -41,6 +43,7 @@ fn lanes(
     key: &str,
     item: &DecisionListItem,
     (people, today): (&People, NaiveDate),
+    universe: FleetUniverse,
     tokens: &Tokens,
 ) -> AnyElement {
     h_flex()
@@ -52,7 +55,7 @@ fn lanes(
         .text_color(tokens.muted)
         .children(words::supersession(item))
         .child(issues_lane(item, tokens))
-        .child(maker_lane(item, people, tokens))
+        .child(maker_lane(item, people, universe, tokens))
         .child(
             h_flex()
                 .flex_shrink_0()
@@ -79,8 +82,13 @@ fn issues_lane(item: &DecisionListItem, tokens: &Tokens) -> AnyElement {
 }
 
 /// Who made the decision, after a glyph that says person or agent.
-fn maker_lane(item: &DecisionListItem, people: &People, tokens: &Tokens) -> AnyElement {
-    let maker = words::maker_short(item, people);
+fn maker_lane(
+    item: &DecisionListItem,
+    people: &People,
+    universe: FleetUniverse,
+    tokens: &Tokens,
+) -> AnyElement {
+    let maker = words::maker_short(item, people, universe);
     h_flex()
         .flex_shrink_0()
         .w(px(MAKER_LANE_PX))
@@ -96,7 +104,7 @@ fn maker_lane(item: &DecisionListItem, people: &People, tokens: &Tokens) -> AnyE
                 .flex_shrink_0()
                 .aria_label(words::maker_kind(item))
                 .child(
-                    Icon::from(words::maker_icon(item))
+                    Icon::from(words::maker_icon(item, universe))
                         .xsmall()
                         .text_color(tokens.muted),
                 ),

@@ -14,6 +14,8 @@ export const WARP_IN_MS = 1300;
 export const WARP_OUT_MS = 1050;
 export const WARP_CHAINED_MS = 780;
 export const CROSSFADE_MS = 260;
+const FILM_ROLL_MS = 520;
+const PANEL_SLIDE_MS = 320;
 export const INTRO_MS = 1100;
 export const LANDING_MS = 520;
 export const BRACKET_PX = 24;
@@ -68,26 +70,28 @@ export function warpDuration(dir, chained, reduced) {
  * `reduced()` says whether motion is reduced right now; `landscape()` whether
  * the Fleets tier exists (two or more fleets).
  */
-export function createNavigator({ reduced = () => false, start = 0, landscape = () => false } = {}) {
+export function createNavigator({ reduced = () => false, start = 0, landscape = () => false, universe = () => "space" } = {}) {
   const state = {
     sel: TOP,
     warp: null,
     queue: [],
     after: null,
     landedAt: start,
-    intro: reduced() ? null : start,
+    intro: reduced() || universe() !== "space" ? null : start,
   };
 
   function startNext(now, chained) {
     const to = state.queue.shift();
     const from = state.sel;
     const dir = to.level > from.level ? 1 : -1;
+    const mode = universe();
+    const duration = mode === "movies" ? FILM_ROLL_MS : PANEL_SLIDE_MS;
     state.warp = {
       dir,
       parent: dir > 0 ? from : to,
       child: dir > 0 ? to : from,
       t0: now,
-      dur: warpDuration(dir, chained, reduced()),
+      dur: mode === "space" || reduced() ? warpDuration(dir, chained, reduced()) : duration,
       lnPrev: null,
     };
     state.sel = to;

@@ -25,6 +25,7 @@ fn signed(nick: &str, prefix: Option<char>) -> Person {
 fn facts() -> Facts {
     Facts {
         tracker: None,
+        universe: Default::default(),
         people: vec![
             person("galactica-captain", Some('@')),
             person("galactica-pilot", None),

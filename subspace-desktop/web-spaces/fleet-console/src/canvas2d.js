@@ -206,6 +206,7 @@ export function createCanvasRenderer(canvas) {
   function drawBackground(frame) {
     g.fillStyle = col(["stage", 1]);
     g.fillRect(0, 0, W, H);
+    if (frame.space === false) return;
     const span = Math.max(W, H);
     const vignette = g.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, span * 0.7);
     vignette.addColorStop(0, col(["accent", palette.dark ? 0.06 : 0.035]));
@@ -303,7 +304,7 @@ export function createCanvasRenderer(canvas) {
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.globalAlpha = 1;
       drawBackground(frame);
-      drawStars(frame, stars, motion);
+      if (frame.space !== false) drawStars(frame, stars, motion);
       for (const layer of frame.layers) {
         const { s, tx, ty } = layer.transform;
         g.setTransform(dpr * s, 0, 0, dpr * s, dpr * tx, dpr * ty);

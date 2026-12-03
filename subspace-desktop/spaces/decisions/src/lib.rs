@@ -320,8 +320,8 @@ impl ListDashboard for Decisions {
         lanes::group_mark(group, cx)
     }
 
-    fn row_accessible_label(&self, row: &Row, _cx: &App) -> SharedString {
-        self.row_label(row)
+    fn row_accessible_label(&self, row: &Row, cx: &App) -> SharedString {
+        self.row_label(row, cx)
     }
 
     /// The row menu opens the same page as Enter and copies a reference

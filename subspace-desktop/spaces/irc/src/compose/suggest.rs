@@ -5,18 +5,18 @@
 //! completion list above the composer.
 
 use subspace_client_irc::{BufferKey, COMMANDS, CommandHelp, FirstArgument, Member, Target};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::chat_input::completion::{CompletionItem, word_before};
 
 use crate::fleet::{Rank, Roster};
 use crate::state::{IrcState, is_message};
 
 mod choice;
+mod people;
 pub(crate) use choice::{Offer, Suggestion};
 
 /// Lines read back for who spoke recently.
 const RECENT_LINES: usize = 500;
-/// The most people one list offers; typing narrows the rest.
-const PEOPLE_LIMIT: usize = 50;
 
 /// Someone a draft can name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +56,7 @@ impl Person {
 /// What completion knows about a buffer, each list in the order offered.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Facts {
+    pub universe: FleetUniverse,
     /// The buffer's members, or the other person of a private conversation:
     /// recent speakers first, then by name, never ourselves.
     pub people: Vec<Person>,
@@ -139,11 +140,14 @@ fn command_before(before: &str) -> Option<&'static CommandHelp> {
 fn choices(trigger: Trigger<'_>, facts: &Facts) -> Vec<Suggestion> {
     match trigger {
         Trigger::Command(query) => commands(query, facts),
-        Trigger::Mention(query) => people(&facts.people, query, "@"),
+        Trigger::Mention(query) => people::suggestions(&facts.people, query, "@", facts.universe),
         Trigger::Channel(query) => channels(&facts.joined, query),
-        Trigger::Argument(FirstArgument::Nick, query) => {
-            people(&facts.everyone, query.trim_start_matches('@'), "")
-        }
+        Trigger::Argument(FirstArgument::Nick, query) => people::suggestions(
+            &facts.everyone,
+            query.trim_start_matches('@'),
+            "",
+            facts.universe,
+        ),
         Trigger::Argument(FirstArgument::Channel, query) => channels(&facts.channels, query),
         Trigger::Argument(FirstArgument::JoinedChannel, query) => channels(&facts.joined, query),
         Trigger::Argument(_, _) => Vec::new(),
@@ -202,40 +206,6 @@ fn ask_suggestion(agent: &str) -> Suggestion {
     )
 }
 
-/// People whose nick starts with `query`, ignoring case, each inserted
-/// after `sigil` with a space to type on.
-fn people(people: &[Person], query: &str, sigil: &str) -> Vec<Suggestion> {
-    let query = fold(query);
-    people
-        .iter()
-        .filter(|person| fold(&person.nick).starts_with(&query))
-        .take(PEOPLE_LIMIT)
-        .map(|person| Suggestion::insert(person_item(person), format!("{sigil}{} ", person.nick)))
-        .collect()
-}
-
-/// A person's row: the channel prefix and the fleet rank as the trailing
-/// mark, as the member list notes them, such as `@ · captain`.
-fn person_item(person: &Person) -> CompletionItem {
-    let rank = match person.prefix {
-        Some('~' | '&' | '@' | '%') => ", operator",
-        Some('+') => ", voiced",
-        _ => "",
-    };
-    let fleet = person
-        .rank
-        .map(|rank| format!(", {}", rank.note()))
-        .unwrap_or_default();
-    let away = if person.away { ", away" } else { "" };
-    let prefix = person.prefix.map(String::from);
-    let mark: Vec<String> = prefix
-        .into_iter()
-        .chain(person.rank.map(|rank| rank.note().to_owned()))
-        .collect();
-    CompletionItem::person(person.nick.clone(), mark.join(" · "), person.away)
-        .spoken(format!("{}{rank}{fleet}{away}", person.nick))
-}
-
 /// Channels whose name starts with `query`, with or without its `#`.
 fn channels(names: &[String], query: &str) -> Vec<Suggestion> {
     let query = fold(query);
@@ -262,6 +232,7 @@ impl Facts {
             joined,
             ask: None,
             tracker: None,
+            universe: FleetUniverse::default(),
         }
     }
 

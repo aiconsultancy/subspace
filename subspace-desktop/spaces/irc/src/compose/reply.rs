@@ -189,7 +189,10 @@ impl ReplyDraft {
 
     fn facts(&self, cx: &App) -> Facts {
         let hub = self.hub.read(cx);
-        Facts::gather(&hub.state, &self.buffer).ranked(&hub.roster(&self.buffer.network, cx))
+        let mut facts =
+            Facts::gather(&hub.state, &self.buffer).ranked(&hub.roster(&self.buffer.network, cx));
+        facts.universe = subspace_framework::dashboard::avatar::FleetUniverse::current(cx);
+        facts
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {

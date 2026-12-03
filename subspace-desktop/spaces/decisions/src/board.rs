@@ -433,12 +433,19 @@ impl Decisions {
     }
 
     /// A row's spoken name.
-    pub(crate) fn row_label(&self, row: &Row) -> SharedString {
+    pub(crate) fn row_label(&self, row: &Row, cx: &App) -> SharedString {
         listing::decision_id(&row.key)
             .and_then(|id| self.item(id))
             .map_or_else(
                 || row.title.clone(),
-                |item| words::row_label(item, &self.session.people).into(),
+                |item| {
+                    words::row_label(
+                        item,
+                        &self.session.people,
+                        subspace_framework::dashboard::avatar::FleetUniverse::current(cx),
+                    )
+                    .into()
+                },
             )
     }
 
