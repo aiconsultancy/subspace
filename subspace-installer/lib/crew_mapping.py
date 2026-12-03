@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection, HTTPException
 import json
+from pathlib import Path
 import re
 import socket
 import sys
@@ -16,13 +17,14 @@ READ_ERRORS = (OSError, HTTPException, ValueError, KeyError, TypeError)
 
 
 def enabled(cfg, person):
-    return person["role"] == "rear_admiral" and bool(cfg.get("stargate", {}).get("api"))
+    return (person["role"] == "rear_admiral" and person["harness"]["type"] == "opencode"
+            and bool(cfg.get("stargate", {}).get("api")))
 
 
-def read(port, path):
+def read(port, token, path):
     connection = HTTPConnection("127.0.0.1", port, timeout=15)
     try:
-        connection.request("GET", f"/api/v1/{path}")
+        connection.request("GET", f"/api/v1/{path}", headers={"Authorization": f"Bearer {token}"})
         response = connection.getresponse()
         if response.status != 200:
             raise ValueError(f"Fleet API returned HTTP {response.status}")
@@ -31,11 +33,11 @@ def read(port, path):
         connection.close()
 
 
-def read_ship(port, ship_id):
-    if not isinstance(ship_id, str) or not SHIP_ID.fullmatch(ship_id):
-        raise ValueError("Invalid ship ID")
+def read_ship(port, token, ship_id):
     try:
-        ship = read(port, f"ships/{ship_id}")
+        if not isinstance(ship_id, str) or not SHIP_ID.fullmatch(ship_id):
+            raise ValueError("Invalid ship ID")
+        ship = read(port, token, f"ships/{ship_id}")
         if not ship["available"]:
             return {"ship": ship_id, "available": False}
         default_repo = ship.get("repository")
@@ -56,19 +58,22 @@ def read_ship(port, ship_id):
         return {"ship": ship_id, "available": False, "error": str(error)}
 
 
-def serve(port):
+def serve(port, token_path):
     """Run on a systemd-accepted connection, with the Fleet API port fixed by the installer."""
     try:
         request = sys.stdin.buffer.readline(256)
         if not request.endswith(b"\n"):
             raise ValueError("Invalid ship ID")
         requested = request[:-1].decode("ascii")
+        if requested and not SHIP_ID.fullmatch(requested):
+            raise ValueError("Invalid ship ID")
+        token = Path(token_path).read_text().strip()
         if requested:
-            ships = [read_ship(port, requested)]
+            ships = [read_ship(port, token, requested)]
         else:
-            ids = [ship["id"] for ship in read(port, "fleet")["ships"]]
+            ids = [ship["id"] for ship in read(port, token, "fleet")["ships"]]
             with ThreadPoolExecutor(max_workers=4) as readers:
-                ships = list(readers.map(lambda ship_id: read_ship(port, ship_id), ids))
+                ships = list(readers.map(lambda ship_id: read_ship(port, token, ship_id), ids))
         json.dump({"ships": ships}, sys.stdout)
     except READ_ERRORS as error:
         json.dump({"error": str(error)}, sys.stdout)
@@ -99,6 +104,6 @@ def main(socket_path, argv):
 if __name__ == "__main__":
     mode, endpoint, *arguments = sys.argv[1:]
     if mode == "serve":
-        serve(int(endpoint))
+        serve(int(endpoint), arguments[0])
     else:
         sys.exit(main(endpoint, arguments))

@@ -3882,6 +3882,7 @@ def crew_mapping_units(cfg):
         return []
     user = f"ss-{rear['id']}"
     script = APP / "lib/crew_mapping.py"
+    token_file = STATE / "gateway/data/api-token"
     port = cfg["stargate"]["api"]["port"]
     path = crew_mapping.SOCKET_PATH
     write(command, f'#!/bin/sh\nexec /usr/bin/python3 {script} query {path} "$@"\n', 0o750, user)
@@ -3902,7 +3903,7 @@ WantedBy=sockets.target
     write(SYSTEMD / service_unit, f"""[Unit]
 Description=Read fleet crew project mappings
 [Service]
-ExecStart=/usr/bin/python3 {script} serve {port}
+ExecStart=/usr/bin/python3 {script} serve {port} {token_file}
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal

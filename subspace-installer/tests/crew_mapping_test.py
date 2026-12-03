@@ -13,12 +13,16 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "lib" / "crew_mapping.py"
+TOKEN = "fixture-fleet-token"
 
 
 @contextmanager
 def fleet_api():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+                self.send_error(401)
+                return
             if self.path == "/api/v1/fleet":
                 body = {"ships": [{"id": "test-ship"}, {"id": "offline"}]}
             elif self.path == "/api/v1/ships/test-ship":
@@ -59,12 +63,14 @@ class CrewMappingTests(unittest.TestCase):
     def query(self, port, *arguments):
         with tempfile.TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as listener:
             path = str(Path(directory) / "mapping.sock")
+            token_file = Path(directory) / "api-token"
+            token_file.write_text(TOKEN + "\n")
             listener.bind(path)
             listener.listen()
 
             def serve():
                 with listener.accept()[0] as connection:
-                    subprocess.run([sys.executable, SCRIPT, "serve", str(port)],
+                    subprocess.run([sys.executable, SCRIPT, "serve", str(port), token_file],
                                    stdin=connection, stdout=connection, check=True)
 
             thread = Thread(target=serve)
@@ -79,6 +85,7 @@ class CrewMappingTests(unittest.TestCase):
         with fleet_api() as port:
             result = self.query(port, "test-ship")
         self.assertEqual(result.returncode, 0)
+        self.assertNotIn(TOKEN, result.stdout)
         self.assertEqual(json.loads(result.stdout), {"ships": [{
             "ship": "test-ship",
             "available": True,
@@ -102,6 +109,10 @@ class CrewMappingTests(unittest.TestCase):
         self.assertEqual(offline, {"ship": "offline", "available": False, "error": "Fleet API returned HTTP 503"})
 
     def test_ship_input_cannot_select_another_endpoint(self):
-        result = subprocess.run([sys.executable, SCRIPT, "serve", "1"], input="../fleet\n",
+        result = subprocess.run([sys.executable, SCRIPT, "serve", "1", "/missing"], input="../fleet\n",
                                 capture_output=True, text=True)
         self.assertEqual(json.loads(result.stdout), {"error": "Invalid ship ID"})
+
+
+if __name__ == "__main__":
+    unittest.main()
