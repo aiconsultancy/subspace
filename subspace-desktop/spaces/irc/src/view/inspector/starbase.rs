@@ -20,20 +20,20 @@ use crate::live::ship::state_word;
 
 /// The Starbase tab's body.
 pub(super) fn body(front: &Front, cx: &App) -> AnyElement {
-    let state = super::state_of(front.fleet.as_ref());
-    let own = crate::live::fleet_id(&front.roster, &front.channel);
-    let ships = front
-        .fleet
-        .as_ref()
-        .and_then(|fleet| fleet.ships(|id| captain(&front.roster, own, id)));
-    match (ships, reason::reason(&state)) {
-        (Some(ships), _) => ships_section(&ships, cx),
-        (None, Some((title, sentence))) => reason::view(title, sentence, cx),
-        (None, None) => {
-            let (title, sentence) = reason::unshown(front.fleet.as_ref());
-            reason::view(title, sentence.to_owned(), cx)
-        }
+    if let Some((fleet, ships)) = front.fleet.as_ref().and_then(|fleet| {
+        let own = crate::live::fleet_id(&front.roster, &front.channel);
+        let ships = fleet.starbase_ships(|id| captain(&front.roster, own, id))?;
+        Some((fleet, ships))
+    }) {
+        return ships_section(&ships, !fleet.listed(), cx);
     }
+
+    let state = super::state_of(front.fleet.as_ref());
+    let (title, sentence) = reason::reason(&state).unwrap_or_else(|| {
+        let (title, sentence) = reason::unshown(front.fleet.as_ref());
+        (title, sentence.to_owned())
+    });
+    reason::view(title, sentence, cx)
 }
 
 /// Whether `id` is the API nick of a captain the roster knows whose ship
@@ -50,9 +50,11 @@ fn captain(roster: &Roster, fleet: Option<&str>, id: &str) -> bool {
 }
 
 /// **Ships**: one row per ship.
-fn ships_section(ships: &[ShipLive], cx: &App) -> AnyElement {
+fn ships_section(ships: &[ShipLive], last_known: bool, cx: &App) -> AnyElement {
     let tokens = Tokens::current(cx);
-    let section = workspace::section(format!("Ships · {}", ships.len()), cx);
+    let status = if last_known { " · Last known" } else { "" };
+    let section = workspace::section(format!("Ships · {}{status}", ships.len()), cx)
+        .id("irc-inspector-ships");
     if ships.is_empty() {
         let none = "The fleet's Fleet API lists none of the roster's ships.";
         return section

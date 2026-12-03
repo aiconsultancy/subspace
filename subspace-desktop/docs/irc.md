@@ -444,9 +444,11 @@ in `live.rs` and `live/`.
   last complete captain and crew details during a refresh. It marks
   those details as last known after five seconds and updates them when
   the next complete read arrives. A new stream keeps earlier samples
-  stale until their replacements arrive. The Starbase tab still says
-  **Not current** for a kept overview and **Waiting** before the first
-  one. **Not listed** means the current overview lacks the ship.
+  stale until their replacements arrive. Starbase keeps the same ship rows
+  visible during a reconnect or while the feed has a kept overview. It
+  labels them **Last known** until the next current read, shows **Waiting**
+  before the first overview, and clears the rows if access is lost.
+  **Not listed** means the current overview lacks the ship.
 - **A ship's dot** follows its crew: a crew member is working while one of
   its contexts has a current task, as Stargate counts `busy`. From the
   ship's detail once it arrives, else the overview's `crew.busy`. A ship
@@ -1729,15 +1731,13 @@ GitHub client or the PRs board.
   holds only from a list at once, without counts, and reads it once for its
   check runs; the bar appears when that read lands, inside the tile's fixed
   box (`spaces/github/src/references.rs`). A missing fact leaves no gap. It shares the
-  issue tile's fixed box, loading skeleton and unresolved line; a click
+  issue tile's fixed box and loading skeleton; a click
   opens the pull request as the chip does, and hovering shows the chip's
   card.
 - **Answers** (`pull_requests.rs`, `pull_requests/follow.rs`): the hub asks
-  for the distinct keys a frame shows in one request of at most 50, keeps the
-  answers in memory and forgets them, and the wanted keys, on every `changed`.
-  A refused request records `Unavailable`, so with the PRs Space off a
-  pull request's tile settles to its muted **Unavailable** line in its
-  reserved box rather than vanishing and moving the lines under it.
+  for the distinct keys in batches of at most 50, keeps the answers in
+  memory and forgets them, and the wanted keys, on every `changed`. A refused
+  request records `Unavailable` and leaves the inline reference available.
   Nothing reaches IRC's store,
   search, state file or logs.
 - **Hover tile** (`pull_requests/tooltip.rs`, `pull_requests/tile.rs`): a

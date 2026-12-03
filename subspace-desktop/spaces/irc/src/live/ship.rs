@@ -85,22 +85,13 @@ pub(crate) fn of(snapshot: &FleetSnapshot, captain: &str) -> Option<ShipLive> {
     Some(live(ship, snapshot.ships.get(&ship.id)))
 }
 
-/// Every ship in `snapshot` whose registration ID `is_captain` accepts;
-/// `None` while Stargate says its overview is an earlier one it kept
-/// after a failed read, as that is not live.
-pub(crate) fn all(
-    snapshot: &FleetSnapshot,
-    is_captain: impl Fn(&str) -> bool,
-) -> Option<Vec<ShipLive>> {
-    let overview = snapshot
-        .overview
-        .as_ref()
-        .filter(|overview| !overview.overview_stale)?;
+/// Every ship in the latest overview, in the Fleet API's order.
+pub(crate) fn all(snapshot: &FleetSnapshot) -> Option<Vec<ShipLive>> {
+    let overview = snapshot.overview.as_ref()?;
     Some(
         overview
             .ships
             .iter()
-            .filter(|ship| is_captain(&ship.id))
             .map(|ship| live(ship, snapshot.ships.get(&ship.id)))
             .collect(),
     )

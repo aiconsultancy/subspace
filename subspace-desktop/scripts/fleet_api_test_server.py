@@ -608,7 +608,8 @@ def officer_activity(agent, backend, started, query):
 class Fleet:
     """The aurora fleet and a small simulation that keeps it working."""
 
-    def __init__(self, now=None, seed=7, crew_detail_mode='full'):
+    def __init__(self, now=None, seed=7, crew_detail_mode='full', overview_stale=False):
+        self.overview_stale = overview_stale
         now = int(now if now is not None else time.time() * 1000)
         self.clock = Clock(now)
         self.activity_started = now - 60_000
@@ -702,6 +703,7 @@ class Fleet:
         summaries = [{key: value for key, value in detail.items() if key not in ('crewMembers', 'detailUpdatedAt')}
                      for detail in self.ships]
         return copy.deepcopy(dict(apiVersion=1, generatedAt=self.now, name=self.name, host=self.host,
+                                  overviewStale=self.overview_stale,
                                   gateway=self.gateway, admiral=self.admiral, ships=summaries,
                                   longestIdle=dict(ship=longest[1], member=longest[2], since=longest[0]) if longest else None))
 
@@ -1044,12 +1046,12 @@ class FleetServer(ThreadingHTTPServer):
     request_queue_size = 128
 
     def __init__(self, port, token, tick=5.0, now=None, refuse_events=False, log_requests=False,
-                 crew_detail_mode='full', *, refuse_diff_pages=False):
+                 crew_detail_mode='full', *, refuse_diff_pages=False, overview_stale=False):
         if not token:
             raise ValueError('A non-empty fixture token is required.')
         self.token = token
         self.log_requests = log_requests
-        self.fleet = Fleet(now, crew_detail_mode=crew_detail_mode)
+        self.fleet = Fleet(now, crew_detail_mode=crew_detail_mode, overview_stale=overview_stale)
         self.lock = threading.RLock()
         self.subscribers = set()
         self.closing = threading.Event()
@@ -1109,6 +1111,8 @@ def main():
     parser.add_argument('--token', default='fixture-fleet', help='The fictional bearer token every request needs.')
     parser.add_argument('--tick', type=float, default=5.0, metavar='SECONDS',
                         help='Seconds between simulated crew changes; 0 keeps the fleet still.')
+    parser.add_argument('--stale-overview', action='store_true',
+                        help='Mark the overview as a previous sample kept after a failed read.')
     parser.add_argument('--refuse-events', action='store_true',
                         help='Answer the event stream with 503, as Stargate does with eight streams open.')
     parser.add_argument('--crew-detail-mode', choices=('full', 'old-200', 'not-found', 'over-cap', 'checkout-update'),
@@ -1122,11 +1126,11 @@ def main():
                         help='Print the fleet, every ship and every crew member as one JSON document and exit.')
     options = parser.parse_args()
     if options.snapshot:
-        print(json.dumps(Fleet(crew_detail_mode=options.crew_detail_mode).snapshot(), indent=2))
+        print(json.dumps(Fleet(crew_detail_mode=options.crew_detail_mode, overview_stale=options.stale_overview).snapshot(), indent=2))
         return
     server = FleetServer(options.port, options.token, options.tick, refuse_events=options.refuse_events,
                          log_requests=options.log_requests, crew_detail_mode=options.crew_detail_mode,
-                         refuse_diff_pages=options.refuse_diff_pages)
+                         refuse_diff_pages=options.refuse_diff_pages, overview_stale=options.stale_overview)
     try:
         print(f'Stargate Fleet API fixture on {server.origin}', flush=True)
         server.serve_forever()
