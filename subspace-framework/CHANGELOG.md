@@ -4,6 +4,24 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.14.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.13.0...subspace-framework-v0.14.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **framework:** Controls now includes joined-lozenge metrics. Use Controls::default() or Controls::from_density() instead of an exhaustive struct literal, or initialise the new joined_lozenge field.
+
+### Features
+
+* **framework:** add compact joined lozenge groups ([#76](https://github.com/aiconsultancy/subspace/issues/76)) ([bc7ccdf](https://github.com/aiconsultancy/subspace/commit/bc7ccdf52eccfa32eefb4caad72d8e158b6e6716))
+* **framework:** tune the shared glass material ([af78c65](https://github.com/aiconsultancy/subspace/commit/af78c6543f2a7e92c8cb6f341c293dcaff546267))
+
+
+### Bug Fixes
+
+* **framework:** clarify glass selection and preview ([#75](https://github.com/aiconsultancy/subspace/issues/75)) ([a8498cf](https://github.com/aiconsultancy/subspace/commit/a8498cf3a83f4748ca42b6205e0ad596e416c96d))
+* **framework:** use singular gallery result count ([#74](https://github.com/aiconsultancy/subspace/issues/74)) ([0952d00](https://github.com/aiconsultancy/subspace/commit/0952d006337e20ea22e35c370e26d1c627268a01))
+
 ## [0.13.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.12.0...subspace-framework-v0.13.0) (2026-12-01)
 
 
