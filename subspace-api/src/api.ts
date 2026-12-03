@@ -31,6 +31,7 @@ import { pairingGroup, pairingHandlers, pairingProblems } from "./pairing";
 import { auditGroup, auditHandlers } from "./audit";
 import type { AuditReader } from "./stores/audit/contract";
 import { auditReaderLayer } from "./stores/audit/layer";
+import { fleetReadsLayer, type FleetReads } from "./stores/fleet-reads/queries";
 import type { Notifications } from "./stores/notifications/contract";
 import { notificationsLayer } from "./stores/notifications/layer";
 import { devTokenLifetime, jwtVerifiers, mintDevToken, type RemoteFetch } from "./auth";
@@ -679,6 +680,7 @@ const sharedProblems = (unauthorised: string) =>
 
 type ResourceServices =
   | SelectedDatabase
+  | FleetReads
   | AuditReader
   | Notifications
   | UpdateHub
@@ -708,9 +710,12 @@ function resourceLayer(options: Config, store: (typeof Storage)["Service"]): Res
     Layer.succeed(GithubPollState, githubPollState(options.github)),
     Layer.succeed(SlackDecisionRelay, options.slackDecisionRelay),
     Layer.succeed(ReservedUsernames, options.reservedUsernames),
-    Layer.mergeAll(updateHubLayer(options.updates), auditReaderLayer, notificationsLayer).pipe(
-      Layer.provideMerge(runtime),
-    ),
+    Layer.mergeAll(
+      updateHubLayer(options.updates),
+      auditReaderLayer,
+      notificationsLayer,
+      fleetReadsLayer,
+    ).pipe(Layer.provideMerge(runtime)),
   );
 }
 

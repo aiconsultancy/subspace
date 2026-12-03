@@ -2,16 +2,7 @@ import { Cause, Effect, Schema } from "effect";
 import { onBackend } from "./db/selected";
 import { AgentRank, type Member } from "./identity";
 import { problem } from "./problems";
-import {
-  findFleetPagePostgres,
-  findFleetReadPostgres,
-  listFleetShipsPostgres,
-} from "./stores/fleet-reads/postgres";
-import {
-  findFleetPageSqlite,
-  findFleetReadSqlite,
-  listFleetShipsSqlite,
-} from "./stores/fleet-reads/sqlite";
+import { FleetReads } from "./stores/fleet-reads/queries";
 import { fleetReadDto, fleetReadDtos, shipDto, shipDtos } from "./stores/fleet-reads/reads";
 import {
   fleetApiUrlLimit,
@@ -153,21 +144,15 @@ export const FleetAssignment = Schema.Struct({ fleetId: Schema.NullOr(Uuid) });
 
 export const listFleets = (member: Member, query: { limit?: number; cursor?: string }) =>
   Effect.map(
-    onBackend({
-      postgres: (db) =>
-        findFleetPagePostgres(db, member.organisationId, query.limit ?? 50, query.cursor),
-      sqlite: ({ db }) =>
-        findFleetPageSqlite(db, member.organisationId, query.limit ?? 50, query.cursor),
-    }),
+    Effect.flatMap(FleetReads, (store) =>
+      store.page(member.organisationId, query.limit ?? 50, query.cursor),
+    ),
     (page) => ({ items: [...fleetReadDtos(page.reads).values()], nextCursor: page.nextCursor }),
   );
 
 export const getFleet = (member: Member, reference: string) =>
   Effect.flatMap(
-    onBackend({
-      postgres: (db) => findFleetReadPostgres(db, member.organisationId, reference),
-      sqlite: ({ db }) => findFleetReadSqlite(db, member.organisationId, reference),
-    }),
+    Effect.flatMap(FleetReads, (store) => store.find(member.organisationId, reference)),
     (read) =>
       read ? Effect.succeed(fleetReadDto(read)) : Effect.fail(problem(404, "Fleet not found.")),
   );
@@ -201,10 +186,8 @@ export const updateFleet = (member: Member, reference: string, payload: typeof U
 
 export const listShips = (member: Member, id: string) =>
   Effect.gen(function* () {
-    const rows = yield* onBackend({
-      postgres: (db) => listFleetShipsPostgres(db, member.organisationId, id),
-      sqlite: ({ db }) => listFleetShipsSqlite(db, member.organisationId, id),
-    });
+    const store = yield* FleetReads;
+    const rows = yield* store.ships(member.organisationId, id);
     if (rows === null) return yield* Effect.fail(problem(404, "Fleet not found."));
     return shipDtos(rows);
   });

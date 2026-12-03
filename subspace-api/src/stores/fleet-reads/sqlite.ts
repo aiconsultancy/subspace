@@ -1,80 +1,21 @@
-import { and, desc, eq, sql } from "drizzle-orm";
-import { Effect } from "effect";
-import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
-import * as sqlite from "../../db/sqlite-schema";
-import { cursorTimeFromDate, encodeCursor, readCursor } from "../../paging";
-import { findFleetSqlite } from "../fleet-lookup/sqlite";
-import type { FleetReadPage, FleetRow } from "./reads";
+import type { SqliteDatabase } from "../../db/sqlite";
+import type { FleetRow } from "./reads";
 import { loadFleetReads, readFleetShips, sqliteRows } from "./queries";
 
-type SqliteReader = Pick<SqliteDatabase, "all">;
-
-/** Loads the ships and agents of the given fleets, within the organisation, in the caller's snapshot. */
+/** Loads ships and agents within the caller's transaction. */
 export function loadFleetReadsSqlite(
-  db: SqliteReader,
+  db: Pick<SqliteDatabase, "all">,
   organisationId: string,
   rows: readonly FleetRow[],
 ) {
   return loadFleetReads(sqliteRows(db), organisationId, rows);
 }
 
-/** One organisation's fleet page and cursor, read in one native snapshot. */
-export function findFleetPageSqlite(
-  db: SqliteDatabase,
-  organisationId: string,
-  limit: number,
-  cursor?: string,
-) {
-  return sqliteReadSnapshot(
-    db.transaction((tx) =>
-      Effect.gen(function* () {
-        const anchor = yield* readCursor(cursor);
-        const after = anchor
-          ? sql`(${sqlite.fleets.createdAt}, ${sqlite.fleets.id}) < (${anchor.timeMs}, ${anchor.id.toLowerCase()})`
-          : undefined;
-        const rows = yield* tx
-          .select()
-          .from(sqlite.fleets)
-          .where(and(eq(sqlite.fleets.organisationId, organisationId), after))
-          .orderBy(desc(sqlite.fleets.createdAt), desc(sqlite.fleets.id))
-          .limit(limit + 1);
-        const selected = rows.slice(0, limit);
-        const reads = yield* loadFleetReadsSqlite(tx, organisationId, selected);
-        const last = selected.at(-1);
-        return {
-          reads,
-          nextCursor:
-            last && rows.length > limit
-              ? encodeCursor(cursorTimeFromDate(last.createdAt), last.id)
-              : null,
-        } satisfies FleetReadPage;
-      }),
-    ),
-  );
-}
-
-/** One fleet with its ships and agents, or null when the reference names none in the organisation. */
-export function findFleetReadSqlite(db: SqliteDatabase, organisationId: string, reference: string) {
-  return sqliteReadSnapshot(
-    db.transaction((tx) =>
-      Effect.gen(function* () {
-        const [row] = yield* findFleetSqlite(tx, organisationId, reference);
-        if (!row) return null;
-        const [read] = yield* loadFleetReadsSqlite(tx, organisationId, [row]);
-        return read ?? null;
-      }),
-    ),
-  );
-}
-
 /** A fleet's ships in the caller's SQLite transaction, or null when it is missing there. */
-export function readFleetShipsSqlite(db: SqliteReader, organisationId: string, fleetId: string) {
+export function readFleetShipsSqlite(
+  db: Pick<SqliteDatabase, "all">,
+  organisationId: string,
+  fleetId: string,
+) {
   return readFleetShips(sqliteRows(db), organisationId, fleetId);
-}
-
-/** A fleet's ships, read in one snapshot. */
-export function listFleetShipsSqlite(db: SqliteDatabase, organisationId: string, fleetId: string) {
-  return sqliteReadSnapshot(
-    db.transaction((tx) => readFleetShipsSqlite(tx, organisationId, fleetId)),
-  );
 }
