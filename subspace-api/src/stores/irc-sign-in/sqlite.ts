@@ -1,0 +1,35 @@
+import { Effect } from "effect";
+import type { SqliteDatabase } from "../../db/sqlite";
+import * as schema from "../../db/sqlite-schema";
+import { keyTokenStoreSqlite } from "../key-token/sqlite";
+import type { IrcSignInStore } from "./contract";
+import { ircQueries } from "../sign-in-queries";
+
+export function ircSignInStoreSqlite(db: SqliteDatabase): IrcSignInStore {
+  const { agentCredentials, organisations, users } = schema;
+  const query = ircQueries(schema);
+  return {
+    certificates: (org, fingerprint) =>
+      db
+        .select(query.certificateFields)
+        .from(agentCredentials)
+        .innerJoin(users, query.memberJoin)
+        .innerJoin(organisations, query.organisationJoin)
+        .where(query.certificates(org.provider, org.externalOrganisation, fingerprint))
+        .limit(2),
+    account: (userId) =>
+      db
+        .select(query.accountFields)
+        .from(users)
+        .innerJoin(organisations, query.accountJoin)
+        .where(query.account(userId))
+        .pipe(Effect.map(([row]) => row)),
+    activeScopes: (organisationId, userId, credentialId) =>
+      db
+        .select(query.scopeFields)
+        .from(agentCredentials)
+        .where(query.activeScopes(organisationId, userId, credentialId))
+        .pipe(Effect.map(([row]) => row?.scopes)),
+    touch: keyTokenStoreSqlite(db).touch,
+  };
+}

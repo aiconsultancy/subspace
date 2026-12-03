@@ -1,0 +1,531 @@
+import { Effect } from "effect";
+import {
+  approvalTarget,
+  approveDesign,
+  approveDocument,
+  requestDesignChanges,
+  resolveChoice,
+  validateChoices,
+} from "../../decision-choices";
+import type { DecisionEdit, NewDecision, StatusChange } from "../../decisions";
+import { type Member, memberKind } from "../../identity";
+import { problem } from "../../problems";
+import { isUuid, today } from "../../validation";
+import {
+  currentApprovalDocument,
+  decisionActionPolicyWith,
+  decisionMissingWith,
+  requireDecisionAnswerWith,
+} from "../decision-access/policy";
+import {
+  type DecisionDto,
+  decisionMember,
+  decisionNotFound,
+  type DecisionRecord,
+} from "../decision-reads/contract";
+import type { DecisionWriteStore, EarlierApproval } from "./contract";
+
+export type NewDecisionInput = typeof NewDecision.Type;
+export type DecisionChange = typeof DecisionEdit.Type | typeof StatusChange.Type;
+
+function statusFields(status: DecisionRecord["status"], userId: string) {
+  return {
+    acceptedAt: status === "accepted" ? new Date() : null,
+    acceptedByUserId: status === "accepted" ? userId : null,
+    rejectedAt: status === "rejected" ? new Date() : null,
+    rejectedByUserId: status === "rejected" ? userId : null,
+  };
+}
+
+function auditDecision(
+  store: DecisionWriteStore,
+  decision: DecisionDto,
+  action: string,
+  changes: Record<string, unknown>,
+) {
+  return store.audit({
+    action,
+    entityType: "Decision",
+    entityId: decision.id,
+    projectId: decision.projectId,
+    summary: "Changed a project decision.",
+    changes,
+  });
+}
+
+function saveRevision(
+  store: DecisionWriteStore,
+  member: Member,
+  decisionId: string,
+  changedFields: string[],
+  existing = false,
+) {
+  return Effect.gen(function* () {
+    const snapshot = yield* store.snapshot(decisionId);
+    yield* store.insertRevision({
+      id: snapshot.revisionNumber === 1 ? decisionId : undefined,
+      decisionId,
+      number: snapshot.revisionNumber,
+      snapshot,
+      savedBy: existing ? snapshot.recordedBy : decisionMember(member),
+      savedAt: new Date(snapshot.updatedAt),
+      changedFields,
+    });
+    return snapshot;
+  });
+}
+
+function replaceIssueLinks(
+  store: DecisionWriteStore,
+  record: DecisionRecord,
+  issueIds: readonly string[],
+) {
+  return Effect.gen(function* () {
+    const ids = [...new Set(issueIds)];
+    for (const issueId of ids) {
+      const issue = yield* store.issue(issueId);
+      if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
+      if (issue.projectId !== record.projectId)
+        return yield* Effect.fail(problem(400, "Decision issues must belong to its project."));
+    }
+    yield* store.replaceLinks(record.id, ids);
+    return ids;
+  });
+}
+
+function predecessor(
+  store: DecisionWriteStore,
+  member: Member,
+  projectId: string,
+  targetId?: string | null,
+  self?: string,
+) {
+  return Effect.gen(function* () {
+    if (!targetId) return null;
+    if (self && targetId === self)
+      return yield* Effect.fail(problem(400, "A decision cannot supersede itself."));
+    const found = yield* store.decision(targetId, projectId);
+    if (!found)
+      return yield* decisionMissingWith(
+        store.authorisation,
+        member,
+        "The decision to supersede was not found in this project.",
+      );
+    if (found.decision.status !== "accepted" || found.decision.supersededById)
+      return yield* Effect.fail(problem(409, "Choose a current accepted decision to supersede."));
+    return found.decision;
+  });
+}
+
+function supersede(
+  store: DecisionWriteStore,
+  member: Member,
+  target: DecisionRecord,
+  replacementId: string | null,
+) {
+  return Effect.gen(function* () {
+    yield* saveRevision(store, member, target.id, [], true);
+    yield* store.updateDecision(target.id, {
+      status: "superseded",
+      supersededById: replacementId,
+      version: target.version + 1,
+    });
+    const updated = yield* saveRevision(
+      store,
+      member,
+      target.id,
+      replacementId ? ["status", "supersededById"] : ["status"],
+    );
+    yield* auditDecision(store, updated, "decisionSuperseded", {
+      supersededById: replacementId,
+    });
+  });
+}
+
+/**
+ * Supersedes the proposed approvals that name these issues. With `older`, only the approvals of
+ * an earlier revision of that document. The caller's transaction supplies the atomicity.
+ */
+export function supersedePendingApprovalsWith(
+  store: DecisionWriteStore,
+  member: Member,
+  projectId: string,
+  issueIds: readonly string[],
+  older?: EarlierApproval,
+  replacementId: string | null = null,
+) {
+  return Effect.gen(function* () {
+    const earlier = yield* store.pendingApprovals(projectId, issueIds, older);
+    for (const prior of earlier) yield* supersede(store, member, prior, replacementId);
+  });
+}
+
+function notifyDecision(
+  store: DecisionWriteStore,
+  decisionId: string,
+  issueIds: readonly string[],
+  kind: string,
+) {
+  return Effect.forEach(
+    new Set(issueIds),
+    (issueId) =>
+      Effect.gen(function* () {
+        yield* store.touchIssue(issueId);
+        yield* store.recordActivity(issueId, kind, { decisionId });
+      }),
+    { discard: true },
+  );
+}
+
+function resolveMaker(store: DecisionWriteStore, member: Member, input: NewDecisionInput) {
+  return Effect.gen(function* () {
+    const madeByType = input.madeByType ?? memberKind(member);
+    if (madeByType === "human") {
+      if (input.madeByAgentName || input.madeByAgentRank || input.madeByAgentModel)
+        return yield* Effect.fail(problem(400, "Remove agent provenance from a human decision."));
+      const id = input.madeByUserId ?? (!input.madeByType && !member.agentRank ? member.id : null);
+      const needsEvidence =
+        input.madeByType !== undefined || id !== member.id || member.agentRank !== null;
+      if (!id || (needsEvidence && (!input.evidenceKind || !input.evidenceReference?.trim())))
+        return yield* Effect.fail(
+          problem(400, "A human decision needs a human maker, an evidence kind and reference."),
+        );
+      const maker = yield* store.humanMaker(id);
+      if (!maker)
+        return yield* Effect.fail(problem(400, "Choose an existing human user as the maker."));
+      if (input.evidenceKind === "subspaceComment") {
+        const reference = input.evidenceReference;
+        const comment =
+          reference && isUuid(reference) ? yield* store.subspaceComment(reference, id) : undefined;
+        if (!comment)
+          return yield* Effect.fail(
+            problem(
+              400,
+              "Use the ID of an undeleted comment written by the decision's human maker.",
+            ),
+          );
+      }
+      return { madeByType, madeByUserId: id };
+    }
+
+    if (!member.agentRank)
+      return yield* Effect.fail(
+        problem(
+          403,
+          "Decision provenance rule 3: humans cannot record agent decisions. Ask the agent to record its own decision.",
+        ),
+      );
+    if (input.madeByUserId)
+      return yield* Effect.fail(
+        problem(400, "Do not supply madeByUserId for an agent decision; the server resolves it."),
+      );
+    const relayed = member.relayedCrew;
+    const rank = input.madeByAgentRank ?? (relayed ? "crew" : member.agentRank);
+    const relay = rank === "crew" && (input.madeByAgentRank === "crew" || relayed != null);
+    if (relay && member.agentRank !== "captain" && member.agentRank !== "rearAdmiral")
+      return yield* Effect.fail(
+        problem(
+          403,
+          "Decision provenance rule 3 (crew): only a registered captain or rear admiral may record a crew decision. Ask a registered agent to relay it.",
+        ),
+      );
+    const name = input.madeByAgentName ?? (relay ? relayed?.name : member.displayName);
+    const model = input.madeByAgentModel ?? (relay ? relayed?.model : member.agentModel);
+    if (
+      !name ||
+      !model ||
+      (input.madeByType &&
+        !relay &&
+        (!input.madeByAgentName || !input.madeByAgentModel || !input.madeByAgentRank))
+    )
+      return yield* Effect.fail(problem(400, "Supply the agent maker's name, rank and model."));
+    if (
+      !relay &&
+      (rank !== member.agentRank || name.toLowerCase() !== member.displayName.toLowerCase())
+    )
+      return yield* Effect.fail(
+        problem(403, "Use your own registered agent name and rank when recording your decision."),
+      );
+    return {
+      madeByType,
+      madeByUserId: relay ? null : member.id,
+      madeByAgentName: name,
+      madeByAgentRank: rank,
+      madeByAgentModel: model,
+    };
+  });
+}
+
+function chatExpiry(member: Member, minutes: number | undefined, hasChoices: boolean) {
+  return Effect.gen(function* () {
+    if (!minutes) return undefined;
+    if (member.agentRank !== "captain")
+      return yield* Effect.fail(problem(403, "Only a captain can open a chat answer window."));
+    if (!hasChoices)
+      return yield* Effect.fail(problem(400, "A chat question needs selectable options."));
+    return new Date(Date.now() + minutes * 60_000);
+  });
+}
+
+export function createDecisionWith(
+  store: DecisionWriteStore,
+  member: Member,
+  input: NewDecisionInput,
+) {
+  return Effect.gen(function* () {
+    yield* store.lockIssues();
+    const { issueIds, chatAnswerWindowMinutes, ...fields } = input;
+    const provenance = yield* resolveMaker(store, member, input);
+    const project = yield* store.project(fields.projectId);
+    if (!project) return yield* Effect.fail(problem(404, "Project not found."));
+    yield* store.authorisation.requireProjectWrite(member, project);
+    if (project.archivedAt)
+      return yield* Effect.fail(problem(409, "Unarchive the project before logging decisions."));
+    const status = fields.status ?? "proposed";
+    if (fields.choices) {
+      yield* validateChoices(fields.choices);
+      if (status !== "proposed")
+        return yield* Effect.fail(problem(400, "Create decisions with options as proposals."));
+    }
+    let choices = fields.choices;
+    let linkedIssueIds = issueIds ?? [];
+    const approval = approvalTarget(choices);
+    if (choices && approval) {
+      if (!member.agentRank)
+        return yield* Effect.fail(
+          problem(403, "An agent must submit a document for human approval."),
+        );
+      if (approval.target.revisionNotes !== undefined || chatAnswerWindowMinutes !== undefined) {
+        return yield* Effect.fail(
+          problem(
+            400,
+            "Answer a document approval in Decisions and enter feedback when requesting changes.",
+          ),
+        );
+      }
+      const { reference: documentReference } = yield* currentApprovalDocument(
+        store.approvals,
+        project.id,
+        approval,
+      );
+      const existing = yield* store.existingApproval(project.id, approval.field, approval.target);
+      if (existing) return yield* store.detail(existing.id);
+      choices = {
+        ...choices,
+        [approval.field]: {
+          ...approval.target,
+          issueId: approval.target.issueId.toLowerCase(),
+          documentId: approval.target.documentId.toLowerCase(),
+          documentReference,
+        },
+      };
+      linkedIssueIds = [...new Set([...linkedIssueIds, approval.target.issueId.toLowerCase()])];
+    }
+    const chatExpiresAt = yield* chatExpiry(member, chatAnswerWindowMinutes, !!choices);
+    const target = yield* predecessor(store, member, project.id, fields.supersedesId);
+    const number = project.nextDecisionNumber;
+    if (number === 2_147_483_647)
+      return yield* Effect.fail(problem(409, "This project has reached its decision limit."));
+    yield* store.setNextDecisionNumber(project.id, number + 1);
+    const row = yield* store.insertDecision({
+      ...fields,
+      choices,
+      ...provenance,
+      ...statusFields(status, member.id),
+      organisationId: member.organisationId,
+      recordedById: member.id,
+      identifier: `D-${String(number).padStart(5, "0")}-${project.key}`,
+      chatExpiresAt,
+      tags: [...new Set(fields.tags)],
+      status,
+    });
+    if (!row) return yield* Effect.fail(problem(500, "The decision could not be saved."));
+    const targets = yield* replaceIssueLinks(store, row, linkedIssueIds);
+    if (status === "accepted" && target) yield* supersede(store, member, target, row.id);
+    if (approval)
+      yield* supersedePendingApprovalsWith(
+        store,
+        member,
+        row.projectId,
+        [approval.target.issueId],
+        { ...approval.target, field: approval.field },
+        row.id,
+      );
+    const result = yield* store.detail(row.id);
+    yield* saveRevision(store, member, row.id, ["created"]);
+    yield* auditDecision(store, result, "decisionLogged", { status });
+    yield* notifyDecision(store, row.id, targets, "decision.logged");
+    return result;
+  });
+}
+
+/** Proposes the approval of a document revision, or returns the decision that already names it. */
+export function queueDocumentApprovalWith(
+  store: DecisionWriteStore,
+  member: Member,
+  projectId: string,
+  document: {
+    id: string;
+    issueId: string;
+    reference: string;
+    type: string;
+    currentRevision: number;
+  },
+) {
+  const design = document.type === "design";
+  const field = design ? "designApproval" : "documentApproval";
+  const approve = design ? approveDesign : approveDocument;
+  return createDecisionWith(store, member, {
+    projectId,
+    title: `Approve ${document.reference} revision ${document.currentRevision}`,
+    decision: `Review ${document.reference} revision ${document.currentRevision} before implementation.`,
+    decidedOn: today(),
+    choices: {
+      [field]: {
+        issueId: document.issueId,
+        documentId: document.id,
+        documentRevision: document.currentRevision,
+      },
+      options: [
+        { id: approve, label: design ? "Approve design" : "Approve document" },
+        { id: requestDesignChanges, label: "Request changes" },
+      ],
+      recommendedOptionId: approve,
+    },
+  });
+}
+
+export function changeDecisionWith(
+  store: DecisionWriteStore,
+  member: Member,
+  reference: string,
+  input: DecisionChange,
+  trustedChat?: "slack",
+) {
+  return Effect.gen(function* () {
+    yield* store.lockIssues();
+    const joined = yield* store.decision(reference);
+    if (!joined) return yield* decisionMissingWith(store.authorisation, member, decisionNotFound);
+    const writer = yield* store.authorisation.requireProjectWrite(member, joined.project);
+    const actor =
+      trustedChat === "slack" ? yield* store.authorisation.currentActor(writer) : writer;
+    if (trustedChat === "slack") {
+      if (actor.agentRank)
+        return yield* Effect.fail(problem(403, "The linked member is unavailable."));
+    }
+    const prior = joined.decision;
+    const { id } = prior;
+    if (member.agentRank && prior.recordedById !== member.id)
+      return yield* Effect.fail(problem(403, "Agents can change decisions they recorded."));
+    if (input.version !== undefined && input.version !== prior.version)
+      return yield* Effect.fail(problem(409, "The decision version is stale.", prior.version));
+    if (prior.status !== "proposed" || joined.project.archivedAt)
+      return yield* Effect.fail(
+        problem(409, "Only proposed decisions on active projects can be changed.", prior.version),
+      );
+    if (
+      "chatAnswerSource" in input &&
+      input.chatAnswerSource?.kind === "slackMessage" &&
+      trustedChat !== "slack"
+    )
+      return yield* Effect.fail(problem(403, "Submit Slack answers through the Slack relay."));
+    const status = "status" in input ? input.status : undefined;
+    const approval = approvalTarget(prior.choices);
+    if (status) {
+      const policy = yield* decisionActionPolicyWith(
+        store.authorisation,
+        actor,
+        yield* store.authorisation.scoped(actor),
+      );
+      yield* requireDecisionAnswerWith(store.approvals, actor, policy, prior, joined.project);
+    }
+    const resolution =
+      "status" in input
+        ? yield* resolveChoice(prior, input, memberKind(member) === "agent", new Date())
+        : {};
+    const {
+      version: _version,
+      issueIds,
+      chatAnswerWindowMinutes,
+      ...fields
+    } = "status" in input ? {} : input;
+    if (approvalTarget(fields.choices) || (approval && fields.choices))
+      return yield* Effect.fail(
+        problem(400, "Create a new proposal to change a document approval target."),
+      );
+    if (approval && issueIds && !issueIds.includes(approval.target.issueId))
+      return yield* Effect.fail(
+        problem(400, "Keep the work issue linked to the document approval."),
+      );
+    if (approval && chatAnswerWindowMinutes !== undefined)
+      return yield* Effect.fail(problem(400, "Answer this document approval in Decisions."));
+    if (fields.choices) {
+      if (input.version !== prior.version)
+        return yield* Effect.fail(
+          problem(409, "Read the current proposal before editing its options.", prior.version),
+        );
+      yield* validateChoices(fields.choices);
+    }
+    if (
+      chatAnswerWindowMinutes &&
+      (prior.recordedById !== member.id || input.version !== prior.version)
+    )
+      return yield* Effect.fail(
+        problem(
+          409,
+          "Only the recording captain can open a current proposal in chat.",
+          prior.version,
+        ),
+      );
+    const chatExpiresAt = yield* chatExpiry(
+      member,
+      chatAnswerWindowMinutes,
+      !!(fields.choices ?? prior.choices),
+    );
+    const attribution = resolution.selectedOptionId
+      ? {
+          madeByType: "human" as const,
+          madeByUserId: member.id,
+          madeByAgentName: null,
+          madeByAgentRank: null,
+          madeByAgentModel: null,
+        }
+      : {};
+    const changedFields = Object.keys(input).filter(
+      (key) => key !== "version" && (key !== "answerNotes" || resolution.answerNotes),
+    );
+    if (resolution.selectedOptionId) changedFields.push("madeBy");
+    if (!changedFields.length)
+      return yield* Effect.fail(problem(400, "Supply a decision field to change."));
+    const targetId = fields.supersedesId === undefined ? prior.supersedesId : fields.supersedesId;
+    const target =
+      status === "accepted" || fields.supersedesId !== undefined
+        ? yield* predecessor(store, member, prior.projectId, targetId, id)
+        : null;
+    yield* saveRevision(store, member, id, [], true);
+    if (issueIds) yield* replaceIssueLinks(store, prior, issueIds);
+    yield* store.updateDecision(id, {
+      ...fields,
+      ...(status ? { status, ...statusFields(status, member.id) } : {}),
+      ...resolution,
+      ...attribution,
+      chatExpiresAt,
+      tags: fields.tags ? [...new Set(fields.tags)] : undefined,
+      version: prior.version + 1,
+    });
+    if (status === "accepted" && target) yield* supersede(store, member, target, id);
+    const result = yield* store.detail(id);
+    yield* saveRevision(store, member, id, changedFields);
+    yield* auditDecision(store, result, status ? "decisionStatusChanged" : "decisionUpdated", {
+      fields: changedFields,
+    });
+    const links = issueIds ?? (yield* store.linkedIssueIds(id));
+    yield* notifyDecision(
+      store,
+      id,
+      links,
+      status ? "decision.status-changed" : "decision.updated",
+    );
+    return result;
+  });
+}

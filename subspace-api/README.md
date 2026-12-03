@@ -1,7 +1,8 @@
 # Subspace API
 
-Bun serves the v1 Subspace API. The HTTP contract is defined with Effect HttpApi
-and Schema. Drizzle uses Effect's PostgreSQL driver for data access and migrations.
+Bun serves the v1 Subspace API. Effect HttpApi and Schema define the HTTP
+contract. Drizzle uses Effect's PostgreSQL and SQLite drivers for data access
+and migrations. PostgreSQL remains the default.
 
 ## Start the local API
 
@@ -59,6 +60,108 @@ listener. Local Compose opts in and publishes to loopback. Its
 `DEV_CONTAINER_LOCAL_ONLY=true` setting allows the listener to bind inside the
 container. Use that setting only with loopback port publishing and a trusted
 container network. The default server provider outside Compose is WorkOS.
+
+## Run one API instance on SQLite
+
+Use SQLite for one API process on one host. Put the database on a persistent
+local filesystem, not a network share. Use PostgreSQL if multiple API
+processes share a database. This option starts a new database; it does not
+transfer existing records from PostgreSQL. The default Compose stack and
+fleet installer still use PostgreSQL.
+
+SQLite delivers live updates only for writes made by the running API
+process. Host administration commands and separate database clients do
+not send updates to connected clients. A live stream does not replay past
+commits.
+
+Set `DATABASE_BACKEND=sqlite` and `SQLITE_DATABASE_PATH` to an absolute file
+path. Unset `DATABASE_URL` and `DATABASE_POOL_SIZE`; SQLite refuses either
+setting. Use the same backend and path when starting the API, migrating it
+and running host administration commands. `seed:demo` is PostgreSQL-only.
+
+For a host-run API, create the parent directory owned by the account that
+runs the API, with mode `0700`. With local storage, keep the blob directory
+and any local signing key in the same directory as the database for backup.
+The following assumes that Bun dependencies and an identity provider are
+already configured:
+
+```sh
+install -d -m 0700 "$HOME/subspace-api-data"
+export DATABASE_BACKEND=sqlite
+export SQLITE_DATABASE_PATH="$HOME/subspace-api-data/subspace.sqlite"
+export STORAGE_DRIVER=local
+export STORAGE_PATH="$HOME/subspace-api-data/blobs"
+export DEV_KEY_PATH="$HOME/subspace-api-data/dev-signing-key"
+unset DATABASE_URL DATABASE_POOL_SIZE
+bun run db:migrate
+bun run start
+```
+
+`DEV_KEY_PATH` is used only when development sign-in is enabled. Do not
+enable development sign-in on a public listener. The API does not create a
+missing SQLite file on startup; `db:migrate` creates it with mode `0600`.
+Keep the directory private because SQLite can put `-wal` and `-shm` files
+next to the database. Stop the API before applying upgrades to its file.
+The API refuses to start if the file has pending or unrecognised migrations.
+The migration command also refuses to change an unrecognised history.
+To roll back an upgrade, restore the backup taken before the upgrade.
+
+### Run the image with a local volume
+
+Build the image from this directory. Supply your identity provider and other
+API settings in a private `api.env` file. Leave the database settings out of
+that file for this example. Local blobs and the development signing key, if
+enabled, use their default paths under `/app/.data`.
+
+```sh
+docker build -t subspace-api-local .
+docker volume create subspace-api-data
+docker run -d --name subspace-api \
+  --env-file api.env \
+  -e DATABASE_BACKEND=sqlite \
+  -e SQLITE_DATABASE_PATH=/app/.data/subspace.sqlite \
+  --mount type=volume,source=subspace-api-data,target=/app/.data \
+  -p 127.0.0.1:3000:3000 subspace-api-local
+```
+
+The image applies SQLite migrations before serving traffic. When Docker
+reports the container healthy, check `http://127.0.0.1:3000/health`. Reuse
+the volume when replacing the container. Run the image's host commands
+with the same volume and environment. Commands that require root must
+still run as root; keep the data directory owned by the API's runtime account.
+
+### Back up and restore a stopped instance
+
+Stop the API and any host commands that can write to its database or blob
+directory. Back up the whole data directory, not just the SQLite file. This
+includes local blobs, any local signing key and any remaining SQLite sidecar
+files. Store the archive and any separately mounted keys or configuration
+in access-controlled storage. The archive contains private data.
+
+For the named volume above, create a new archive in a private directory:
+
+```sh
+docker stop subspace-api
+umask 077
+docker run --rm --network none --user 0 --entrypoint tar \
+  --mount type=volume,source=subspace-api-data,target=/app/.data,readonly \
+  subspace-api-local -C /app/.data -cpf - . > subspace-api-backup.tar
+```
+
+Restore into a new, empty volume. Do not extract over the existing data.
+Restore file ownership and modes as well as contents:
+
+```sh
+docker volume create subspace-api-restored
+docker run --rm -i --network none --user 0 --entrypoint tar \
+  --mount type=volume,source=subspace-api-restored,target=/app/.data \
+  subspace-api-local -C /app/.data --numeric-owner -xpf - < subspace-api-backup.tar
+```
+
+Start a replacement container with `subspace-api-restored`, the same
+absolute database path and the original API settings. Check `/health`,
+then sign in and read an existing issue and attachment. Keep the original
+volume until those checks pass.
 
 ## Default project tracker
 
@@ -366,7 +469,9 @@ links.
 | `GITHUB_POLL_INTERVAL_SECONDS`                                                         | Poll interval, defaulting to 120 seconds.                                                                            |
 | `DATABASE_POOL_SIZE`                                                                   | PostgreSQL connections per API process. Defaults to 10, with one reserved for updates.                               |
 | `SSE_MAX_STREAMS_PER_USER`, `SSE_MAX_STREAMS`                                          | Concurrent update streams per user and per process. Default to 16 and 256.                                           |
-| `DATABASE_URL`                                                                         | PostgreSQL connection URL. Required outside Compose.                                                                 |
+| `DATABASE_BACKEND`                                                                     | `postgres` by default. Use `sqlite` only for a single API process on one host.                                       |
+| `DATABASE_URL`                                                                         | Required for PostgreSQL. Refused for SQLite.                                                                         |
+| `SQLITE_DATABASE_PATH`                                                                 | Absolute persistent SQLite file path. Required for SQLite and refused for PostgreSQL.                                |
 | `HOST`, `PORT`                                                                         | Server listener, defaulting to `127.0.0.1:3000` outside the container.                                               |
 | `API_PORT`, `POSTGRES_PORT`, `POSTGRES_PASSWORD`                                       | Compose host ports and local PostgreSQL password.                                                                    |
 | `AUTH_PROVIDERS`                                                                       | Comma-separated `workos`, `entra`, `pairing` ([workstation pairing](#workstation-pairing)) or `dev`.                 |
@@ -655,10 +760,13 @@ through `/api/v1/users?view=initiativeAccess`. These management routes support
 preparing assignments while organisation-wide work access is in use.
 
 The default mode is `organisation`. An operator can enable `scoped` per
-organisation in PostgreSQL after checking that at least one active human
+organisation after checking that at least one active human
 administrator can sign in and that the required people, registered agents
-and integrations have access. Apply the migrations first. Update the row
-for the verified internal organisation UUID in a transaction:
+and integrations have access. Apply the migrations first. For SQLite,
+stop the API before changing this setting and restart it afterwards.
+SQLite sends live access changes for writes made by the API process, not
+for writes from a separate database client. Update the row for the
+verified internal organisation UUID in a transaction:
 
 ```sql
 UPDATE organisations
@@ -1182,7 +1290,7 @@ docker compose exec -u 0 -T api bun run auth:owner example --name "Tamsin Pryor"
   `--keep-devices` lets them sign in again. It refuses the two together, and
   `--keep-devices` without `--reactivate`. The command prints how many devices
   were kept or revoked, and the audit event records their credential IDs.
-- The command runs only as root (uid 0), with the API's `DATABASE_URL`. The
+- The command runs only as root (uid 0), with the API's database settings. The
   invite appears only in its output; give it only to the owner.
 
 ### Provisioning a fleet for setup
@@ -1204,7 +1312,7 @@ path would have to exist inside the container:
 docker compose exec -u 0 -T api bun run --silent auth:provision-fleet < fleet-spec.json
 ```
 
-The command needs the API's `DATABASE_URL`, `AUTH_PROVIDERS` with `pairing`,
+The command needs the API's database settings, `AUTH_PROVIDERS` with `pairing`,
 `AGENT_TOKEN_AUDIENCE`, `DEVICE_TOKEN_AUDIENCE` if set, and any
 `RESERVED_USERNAMES`. It mints no owner invite and revokes nothing: run
 `auth:owner` for those. Its output holds the grant, which can enrol any officer
@@ -1880,10 +1988,14 @@ bun run openapi
 The repository's pre-push hook runs type checking, lint and `bun test` on API
 code changes. Install the API dependencies before pushing code.
 
-The HTTP tests require a clean loopback Compose stack and create synthetic
-organisations. The agent listener's HTTP tests also need `AGENT_PORT` published by
-that stack, with `TEST_AGENT_API_URL` set to it and `TEST_AGENT_ORGANISATION`
-to the development organisation slug its `AGENT_ORGANISATION` names. The migration test creates an isolated database on the local PostgreSQL server named in `TEST_DATABASE_URL`.
+The HTTP tests create synthetic organisations on a disposable loopback API.
+Set `TEST_API_URL` to that API's main listener. The agent listener tests also
+need `TEST_AGENT_API_URL` and `TEST_AGENT_ORGANISATION`, the development
+organisation slug named in `AGENT_ORGANISATION`. Run `tests/api.test.ts`,
+`tests/parity.test.ts` and `tests/agent-listener.test.ts` against either
+backend. SQLite startup and store tests also run without an external API or
+PostgreSQL server. The PostgreSQL migration test creates an isolated database
+on the server named in `TEST_DATABASE_URL`.
 The sign-in, username, IRC, agent key, enrolment, pairing and device tests need only
 `TEST_DATABASE_URL`: each creates an isolated database there and runs the API
 in-process, trusting a fictional Entra tenant whose keys only the test holds. The
@@ -1913,10 +2025,13 @@ set `AUTH_PROVIDERS=dev` and `ENABLE_DEV_AUTH=true`, then run
 `bun run db:migrate` followed by `bun run dev`. After a schema change, use
 `bun run db:generate` and commit the SQL and snapshot.
 
-`bun scripts/migrate.ts --check` compares the database's migration history
-(`drizzle.__drizzle_migrations`) with the committed migrations and changes
-nothing. It exits 0 when none is missing, 3 when any is (an empty database
-included) and 1 when it cannot read the history. The fleet installer uses it
+`bun scripts/migrate.ts --check` compares the selected database's migration
+history with its committed migrations and does not change the database. It
+exits 0 when all known migrations are applied, 3 when any is pending and 1
+when it cannot read the history. For SQLite, a missing file exits 1 without
+creating it; a readable empty file with pending migrations exits 3.
+Unrecognised migrations are reported without changing the check's exit code.
+The fleet installer uses the PostgreSQL check
 for a [PostgreSQL it did not create](../subspace-installer/README.md#an-existing-postgresql),
 where it also mints development tokens with `DEV_TOKEN_EXISTING_ONLY=true`:
 `auth:dev` then refuses, with exit code 4, a person or development

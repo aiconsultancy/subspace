@@ -1,22 +1,19 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
-import { recordAudit } from "./audit";
-import { Database } from "./db";
-import { CurrentMember, type Member } from "./identity";
-import {
-  currentScopedActor,
-  readableIssueIds,
-  readableProjectIds,
-  scopedInitiativePolicy,
-  waitingForInitiative,
-} from "./initiative-policy";
-import { lockIssues, readIssue } from "./issues";
+import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
 import { Person, person } from "./projects";
-import { issueNotifications, issueSubscriptions, users } from "./schema";
+import type { AuditActor } from "./stores/audit/contract";
+import { type InitiativePolicy, waitingForInitiative } from "./stores/initiative-access/policy";
+import type {
+  NotificationReads,
+  NotificationRow,
+  NotificationStore,
+  SubscriberRow,
+} from "./stores/notifications/contract";
+import { Notifications } from "./stores/notifications/contract";
 import { dateTime, PageQuery, pageOf, Ref, Timestamp, Uuid } from "./validation";
 
 const Notification = Schema.Struct({
@@ -44,8 +41,7 @@ export const NotificationQuery = Schema.Struct({
   unreadOnly: Schema.optional(Schema.Boolean),
 });
 
-type Row = typeof issueNotifications.$inferSelect;
-function dto(row: Row) {
+function dto(row: NotificationRow) {
   return {
     id: row.id,
     type: row.type,
@@ -65,42 +61,20 @@ function dto(row: Row) {
   };
 }
 
-const inbox = (member: Member, id?: string) =>
-  and(
-    eq(issueNotifications.organisationId, member.organisationId),
-    eq(issueNotifications.userId, member.id),
-    id ? eq(issueNotifications.id, id) : undefined,
-  );
-
-function inboxAccess(db: (typeof Database)["Service"], member: Member, collection: boolean) {
+/** The caller's inbox, newest first and paged by cursor. A scoped caller with no initiative waits. */
+export function listNotificationsWith(
+  store: NotificationReads,
+  member: AuditActor,
+  query: typeof NotificationQuery.Type,
+) {
   return Effect.gen(function* () {
-    const policy = yield* scopedInitiativePolicy(db, member);
-    if (collection && policy?.waiting) return yield* Effect.fail(waitingForInitiative());
-    if (!policy) return undefined;
-    return and(
-      inArray(issueNotifications.projectId, readableProjectIds(db, member, policy)),
-      inArray(issueNotifications.issueId, readableIssueIds(db, member, policy)),
-    );
-  });
-}
-
-export function listNotifications(member: Member, query: typeof NotificationQuery.Type) {
-  return Effect.gen(function* () {
-    const db = yield* Database;
-    const rows = yield* db
-      .select()
-      .from(issueNotifications)
-      .where(
-        and(
-          inbox(member),
-          yield* inboxAccess(db, member, true),
-          query.unreadOnly ? isNull(issueNotifications.readAt) : undefined,
-        ),
-      );
-    const key = (row: Row) =>
+    const policy = yield* store.scope(member);
+    if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
+    const rows = yield* store.selectInbox(member, Boolean(query.unreadOnly), policy);
+    const key = (row: NotificationRow) =>
       `${String(Number.MAX_SAFE_INTEGER - row.createdAt.valueOf()).padStart(16, "0")}:${row.id}`;
     const result = yield* page(
-      rows.sort(byKey(key)),
+      [...rows].sort(byKey(key)),
       { inbox: member.id, org: member.organisationId, unreadOnly: Boolean(query.unreadOnly) },
       key,
       query.limit,
@@ -110,147 +84,138 @@ export function listNotifications(member: Member, query: typeof NotificationQuer
   });
 }
 
-export function markNotification(member: Member, id: string, read: boolean) {
-  return Effect.flatMap(Database, (db) =>
-    db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockIssues(tx, member);
-        const actor = yield* currentScopedActor(tx, member);
-        const [row] = yield* tx
-          .select()
-          .from(issueNotifications)
-          .where(and(inbox(member, id), yield* inboxAccess(tx, actor, false)))
-          .for("update");
-        if (!row) return yield* Effect.fail(problem(404, "Notification not found."));
-        if (Boolean(row.readAt) === read) return dto(row);
-        const readAt = read ? new Date() : null;
-        yield* tx.update(issueNotifications).set({ readAt }).where(inbox(member, id));
-        yield* recordAudit(tx, member, {
-          action: read ? "notificationRead" : "notificationUnread",
-          entityType: "IssueNotification",
-          entityId: id,
-          projectId: row.projectId,
-          summary: "Changed notification read status.",
-          changes: { issueId: row.issueId, isRead: read },
+export function markNotificationWith(
+  store: NotificationStore,
+  member: AuditActor,
+  id: string,
+  read: boolean,
+) {
+  return store.transaction((tx) =>
+    Effect.gen(function* () {
+      yield* tx.lockIssues(member.organisationId);
+      const actor = yield* tx.currentScopedActor(member);
+      const policy = yield* tx.scope(actor);
+      const row = yield* tx.lockInboxItem(actor, id, policy);
+      if (!row) return yield* Effect.fail(problem(404, "Notification not found."));
+      if (Boolean(row.readAt) === read) return dto(row);
+      const readAt = read ? new Date() : null;
+      yield* tx.setReadAt(actor, id, readAt);
+      yield* tx.audit(member, {
+        action: read ? "notificationRead" : "notificationUnread",
+        entityType: "IssueNotification",
+        entityId: id,
+        projectId: row.projectId,
+        summary: "Changed notification read status.",
+        changes: { issueId: row.issueId, isRead: read },
+      });
+      return dto({ ...row, readAt });
+    }),
+  );
+}
+
+export function markAllNotificationsWith(store: NotificationStore, member: AuditActor) {
+  return store.transaction((tx) =>
+    Effect.gen(function* () {
+      yield* tx.lockIssues(member.organisationId);
+      const actor = yield* tx.currentScopedActor(member);
+      const policy = yield* tx.scope(actor);
+      if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
+      const rows = yield* tx.markAllRead(actor, policy);
+      for (const [projectId, items] of Map.groupBy(rows, (row) => row.projectId)) {
+        yield* tx.audit(member, {
+          action: "notificationsAllRead",
+          entityType: "NotificationInbox",
+          entityId: member.id,
+          projectId,
+          summary: "Marked inbox notifications read.",
+          changes: { count: items.length },
         });
-        return dto({ ...row, readAt });
-      }),
-    ),
+      }
+      return { count: rows.length };
+    }),
   );
 }
 
-export function markAllNotifications(member: Member) {
-  return Effect.flatMap(Database, (db) =>
-    db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockIssues(tx, member);
-        const actor = yield* currentScopedActor(tx, member);
-        const rows = yield* tx
-          .update(issueNotifications)
-          .set({ readAt: sql`now()` })
-          .where(
-            and(
-              inbox(member),
-              yield* inboxAccess(tx, actor, true),
-              isNull(issueNotifications.readAt),
-            ),
-          )
-          .returning({ projectId: issueNotifications.projectId });
-        for (const [projectId, items] of Map.groupBy(rows, (row) => row.projectId)) {
-          yield* recordAudit(tx, member, {
-            action: "notificationsAllRead",
-            entityType: "NotificationInbox",
-            entityId: member.id,
-            projectId,
-            summary: "Marked inbox notifications read.",
-            changes: { count: items.length },
-          });
-        }
-        return { count: rows.length };
-      }),
-    ),
+/** The issue a reference names within the caller's scope; a missing issue and a hidden one look alike. */
+function readIssue(
+  store: Pick<NotificationReads, "lookupIssue">,
+  actor: AuditActor,
+  policy: InitiativePolicy | null,
+  reference: string,
+) {
+  return Effect.flatMap(store.lookupIssue(actor, policy, reference), (row) =>
+    row ? Effect.succeed(row) : Effect.fail(problem(404, "Issue not found.")),
   );
 }
 
-export function chooseSubscription(member: Member, reference: string, subscribed: boolean) {
-  return Effect.flatMap(Database, (db) =>
-    db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockIssues(tx, member);
-        const actor = yield* currentScopedActor(tx, member);
-        const issue = yield* readIssue(tx, actor, reference);
-        const values = {
-          organisationId: member.organisationId,
-          issueId: issue.id,
-          userId: member.id,
-          subscribed,
-          explicitChoice: true,
-        };
-        const [changed] = yield* tx
-          .insert(issueSubscriptions)
-          .values(values)
-          .onConflictDoUpdate({
-            target: [
-              issueSubscriptions.organisationId,
-              issueSubscriptions.issueId,
-              issueSubscriptions.userId,
-            ],
-            set: { subscribed, explicitChoice: true },
-            setWhere: sql`not ${issueSubscriptions.explicitChoice} or ${issueSubscriptions.subscribed} <> ${subscribed}`,
-          })
-          .returning();
-        if (changed)
-          yield* recordAudit(tx, member, {
-            action: "issueSubscriptionChanged",
-            entityType: "IssueSubscription",
-            entityId: `${issue.id}:${member.id}`,
-            projectId: issue.projectId,
-            summary: "Changed an issue subscription.",
-            changes: { subscribed, explicitChoice: true },
-          });
-        return { issueId: issue.id, subscribed, explicitChoice: true };
-      }),
-    ),
+export function chooseSubscriptionWith(
+  store: NotificationStore,
+  member: AuditActor,
+  reference: string,
+  subscribed: boolean,
+) {
+  return store.transaction((tx) =>
+    Effect.gen(function* () {
+      yield* tx.lockIssues(member.organisationId);
+      const actor = yield* tx.currentScopedActor(member);
+      const policy = yield* tx.scope(actor);
+      const issue = yield* readIssue(tx, actor, policy, reference);
+      const changed = yield* tx.subscribe(member, issue.id, subscribed);
+      if (changed)
+        yield* tx.audit(member, {
+          action: "issueSubscriptionChanged",
+          entityType: "IssueSubscription",
+          entityId: `${issue.id}:${member.id}`,
+          projectId: issue.projectId,
+          summary: "Changed an issue subscription.",
+          changes: { subscribed, explicitChoice: true },
+        });
+      return { issueId: issue.id, subscribed, explicitChoice: true };
+    }),
   );
 }
 
-export function listSubscribers(
-  member: Member,
+export function listSubscribersWith(
+  store: NotificationReads,
+  member: AuditActor,
   reference: string,
   query: { limit?: number; cursor?: string },
 ) {
   return Effect.gen(function* () {
-    const db = yield* Database;
-    const issue = yield* readIssue(db, member, reference);
-    const rows = yield* db
-      .select({ user: users })
-      .from(issueSubscriptions)
-      .innerJoin(
-        users,
-        and(
-          eq(users.organisationId, member.organisationId),
-          eq(users.id, issueSubscriptions.userId),
-        ),
-      )
-      .where(
-        and(
-          eq(issueSubscriptions.organisationId, member.organisationId),
-          eq(issueSubscriptions.issueId, issue.id),
-          eq(issueSubscriptions.subscribed, true),
-          eq(users.active, true),
-        ),
-      );
-    const key = ({ user }: (typeof rows)[number]) => `${user.displayName.toLowerCase()}:${user.id}`;
+    const policy = yield* store.scope(member);
+    const issue = yield* readIssue(store, member, policy, reference);
+    const rows = yield* store.selectSubscribers(member.organisationId, issue.id);
+    const key = (user: SubscriberRow) => `${user.displayName.toLowerCase()}:${user.id}`;
     const result = yield* page(
-      rows.sort(byKey(key)),
+      [...rows].sort(byKey(key)),
       { org: member.organisationId, subscribers: issue.id },
       key,
       query.limit,
       query.cursor,
     );
-    return { ...result, items: result.items.map(({ user }) => person(user)!) };
+    return { ...result, items: result.items.map((user) => person(user)!) };
   });
 }
+
+export const listNotifications = (member: AuditActor, query: typeof NotificationQuery.Type) =>
+  Effect.flatMap(Notifications, (store) => listNotificationsWith(store, member, query));
+
+export const markNotification = (member: AuditActor, id: string, read: boolean) =>
+  Effect.flatMap(Notifications, (store) => markNotificationWith(store, member, id, read));
+
+export const markAllNotifications = (member: AuditActor) =>
+  Effect.flatMap(Notifications, (store) => markAllNotificationsWith(store, member));
+
+export const chooseSubscription = (member: AuditActor, reference: string, subscribed: boolean) =>
+  Effect.flatMap(Notifications, (store) =>
+    chooseSubscriptionWith(store, member, reference, subscribed),
+  );
+
+export const listSubscribers = (
+  member: AuditActor,
+  reference: string,
+  query: { limit?: number; cursor?: string },
+) => Effect.flatMap(Notifications, (store) => listSubscribersWith(store, member, reference, query));
 
 const notificationParams = { notificationId: Uuid };
 const issueParams = { reference: Ref };

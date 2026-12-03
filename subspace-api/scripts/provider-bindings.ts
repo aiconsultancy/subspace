@@ -13,7 +13,10 @@
  */
 import { parseArgs } from "node:util";
 import { Effect, Schema } from "effect";
-import { type Database, databaseLayer, databaseUrl } from "../src/db";
+import { runCommand } from "../src/db/command";
+import type { SelectedDatabase } from "../src/db/selected";
+import { databaseSelection } from "../src/db/settings";
+import type { LinkProvider } from "../src/identity";
 import {
   providerOrganisationBindings,
   releaseProviderOrganisation,
@@ -46,8 +49,8 @@ const isProvider = (value: string | undefined): value is (typeof providers)[numb
 const externalId = (provider: string, value: string) =>
   provider === "entra" ? Schema.decodeUnknownSync(Uuid)(value).toLowerCase() : value;
 
-const run = <A, E>(effect: Effect.Effect<A, E, Database>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(databaseLayer(databaseUrl()))));
+const run = <A, E>(work: Effect.Effect<A, E, SelectedDatabase>) =>
+  runCommand(work, databaseSelection(process.env));
 
 if (!values.release) {
   if (positionals.length) fail(usage);
@@ -76,15 +79,15 @@ if (!values.release) {
     fail(usage);
   let released: string[];
   try {
-    released = await run(
-      releaseProviderOrganisation(
-        {
-          provider: organisationProvider,
-          externalId: externalId(organisationProvider, organisation),
-        },
-        { provider, externalOrganisation: externalId(provider, providerOrganisation) },
-      ),
-    );
+    const organisationRef = {
+      provider: organisationProvider,
+      externalId: externalId(organisationProvider, organisation),
+    };
+    const accountRef: { provider: LinkProvider; externalOrganisation: string } = {
+      provider,
+      externalOrganisation: externalId(provider, providerOrganisation),
+    };
+    released = await run(releaseProviderOrganisation(organisationRef, accountRef));
   } catch (error) {
     fail(
       error instanceof ReleaseRefused

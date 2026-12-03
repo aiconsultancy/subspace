@@ -1,110 +1,92 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { Effect } from "effect";
-import { Database } from "./db";
-import { isAdministrator, type Member } from "./identity";
-import { activeFleetInitiatives } from "./initiatives";
-import { lockIssues } from "./issues";
+import { onBackend } from "./db/selected";
+import { sqliteReadSnapshot } from "./db/sqlite";
+import * as sqlite from "./db/sqlite-schema";
+import type { Member } from "./identity";
 import { problem } from "./problems";
-import { readProjectForWrite } from "./projects";
-import { projectRepositories, projects } from "./schema";
+import * as postgres from "./schema";
+import { loadInitiativeRowsPostgres } from "./stores/initiative-reads/postgres";
+import {
+  fleetAgentOf,
+  inArchivedBranch,
+  type InitiativeRows,
+} from "./stores/initiative-reads/reads";
+import { loadInitiativeRowsSqlite } from "./stores/initiative-reads/sqlite";
 
-export const listFleetCheckouts = (member: Member) =>
-  Effect.gen(function* () {
-    if (member.agentRank !== "rearAdmiral" || !member.agentFleetId)
-      return yield* Effect.fail(
-        problem(403, "Fleet checkout lists require the fleet's rear admiral."),
-      );
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* tx.execute(sql`set transaction isolation level repeatable read read only`);
-        const initiatives = yield* activeFleetInitiatives(tx, member);
-        if (initiatives.length === 0) return { repositories: [] };
-        const rows = yield* tx
-          .selectDistinct({ repository: projectRepositories.repository })
-          .from(projectRepositories)
-          .innerJoin(
-            projects,
-            and(
-              eq(projects.id, projectRepositories.projectId),
-              eq(projects.organisationId, member.organisationId),
-            ),
-          )
-          .where(
-            and(
-              eq(projectRepositories.organisationId, member.organisationId),
-              eq(projectRepositories.fleetCheckoutEnabled, true),
-              inArray(projects.initiativeId, initiatives),
-              isNull(projects.archivedAt),
-            ),
-          )
-          .orderBy(projectRepositories.repository);
-        return { repositories: rows.map(({ repository }) => repository) };
-      }),
-    );
-  });
+type CheckoutTables = Pick<typeof postgres | typeof sqlite, "projectRepositories" | "projects">;
 
-export const setFleetCheckout = (
+function fleetRepositories(
+  { projectRepositories, projects }: CheckoutTables,
+  organisationId: string,
+  initiativeIds: string[],
+) {
+  return {
+    project: and(
+      eq(projects.id, projectRepositories.projectId),
+      eq(projects.organisationId, projectRepositories.organisationId),
+    ),
+    enabled: and(
+      eq(projectRepositories.organisationId, organisationId),
+      eq(projectRepositories.fleetCheckoutEnabled, true),
+      inArray(projects.initiativeId, initiativeIds),
+      isNull(projects.archivedAt),
+    ),
+  };
+}
+
+function checkoutsFor<E, F>(
   member: Member,
-  reference: string,
-  payload: { repositories: ReadonlyArray<string>; version: number },
-) =>
-  Effect.gen(function* () {
-    if (!isAdministrator(member))
-      return yield* Effect.fail(
-        problem(403, "Fleet checkout configuration requires an administrator."),
-      );
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockIssues(tx, member);
-        const { project, actor } = yield* readProjectForWrite(tx, member, reference);
-        if (!isAdministrator(actor))
-          return yield* Effect.fail(
-            problem(403, "Fleet checkout configuration requires an administrator."),
-          );
-        if (project.archivedAt)
-          return yield* Effect.fail(
-            problem(409, "Unarchive the project before managing repositories."),
-          );
-        if (project.version !== payload.version)
-          return yield* Effect.fail(problem(409, "The project version is stale.", project.version));
-        const links = and(
-          eq(projectRepositories.organisationId, project.organisationId),
-          eq(projectRepositories.projectId, project.id),
-        );
-        const rows = yield* tx.select().from(projectRepositories).where(links);
-        const enabled = new Set(payload.repositories.map((repo) => repo.toLowerCase()));
-        const linked = new Set(rows.map(({ repository }) => repository));
-        if ([...enabled].some((repo) => !linked.has(repo)))
-          return yield* Effect.fail(problem(404, "Repository is not linked to this project."));
-        const changed = rows.filter(
-          (row) => row.fleetCheckoutEnabled !== enabled.has(row.repository),
-        );
-        if (changed.length === 0) return { version: project.version };
-        const [saved] = yield* tx
-          .update(projects)
-          .set({ version: project.version + 1, updatedAt: sql`now()` })
-          .where(
-            and(
-              eq(projects.id, project.id),
-              eq(projects.organisationId, project.organisationId),
-              eq(projects.version, project.version),
-            ),
-          )
-          .returning({ version: projects.version });
-        if (!saved) return yield* Effect.fail(problem(409, "The project version is stale."));
-        for (const activate of [true, false]) {
-          const names = changed
-            .filter((row) => enabled.has(row.repository) === activate)
-            .map(({ repository }) => repository);
-          if (names.length)
-            yield* tx
-              .update(projectRepositories)
-              .set({ fleetCheckoutEnabled: activate })
-              .where(and(links, inArray(projectRepositories.repository, names)));
-        }
-        return saved;
-      }),
-    );
+  initiatives: Effect.Effect<InitiativeRows, E>,
+  read: (ids: string[]) => Effect.Effect<readonly { repository: string }[], F>,
+) {
+  return Effect.gen(function* () {
+    const rows = yield* initiatives;
+    const ids = [...rows.values()]
+      .map(({ initiative }) => initiative)
+      .filter((row) => fleetAgentOf(member, row, rows) && !inArchivedBranch(row, rows))
+      .map(({ id }) => id);
+    if (!ids.length) return { repositories: [] };
+    const enabled = yield* read(ids);
+    return { repositories: enabled.map(({ repository }) => repository) };
   });
+}
+
+export const listFleetCheckouts = Effect.fnUntraced(function* (member: Member) {
+  if (member.agentRank !== "rearAdmiral" || !member.agentFleetId)
+    return yield* Effect.fail(
+      problem(403, "Fleet checkout lists require the fleet's rear admiral."),
+    );
+
+  return yield* onBackend({
+    postgres: (db) =>
+      db.transaction(
+        (tx) =>
+          checkoutsFor(member, loadInitiativeRowsPostgres(tx, member.organisationId), (ids) => {
+            const filter = fleetRepositories(postgres, member.organisationId, ids);
+            return tx
+              .selectDistinct({ repository: postgres.projectRepositories.repository })
+              .from(postgres.projectRepositories)
+              .innerJoin(postgres.projects, filter.project)
+              .where(filter.enabled)
+              .orderBy(postgres.projectRepositories.repository);
+          }),
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(
+        db.transaction((tx) => {
+          const organisation = member.organisationId.toLowerCase();
+          return checkoutsFor(member, loadInitiativeRowsSqlite(tx, organisation), (ids) => {
+            const filter = fleetRepositories(sqlite, organisation, ids);
+            return tx
+              .selectDistinct({ repository: sqlite.projectRepositories.repository })
+              .from(sqlite.projectRepositories)
+              .innerJoin(sqlite.projects, filter.project)
+              .where(filter.enabled)
+              .orderBy(sqlite.projectRepositories.repository);
+          });
+        }),
+      ),
+  });
+});

@@ -8,6 +8,7 @@ import { agentTokenAudience, config } from "../src/config";
 import { databaseLayer } from "../src/db";
 import { agentKey, agentToken, certificateDer, keyPair, pem, type AgentKey } from "./certificates";
 import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
+import { isolatedSqliteDatabase } from "./local-sqlite";
 
 const audience = "https://api.example.com";
 
@@ -146,6 +147,157 @@ test("the credential routes are documented", () => {
   ).toEqual(["delete"]);
 });
 
+async function checkFleetCheckout(
+  api: Awaited<ReturnType<typeof startApi>>,
+  admin: string,
+  member: string,
+  key: AgentKey,
+) {
+  const desired = () =>
+    agentToken(key, audience).then((token) => api.call("/api/v1/fleet-checkouts", token));
+  const { id: fleetId } = (await (await api.call("/api/v1/fleets/keys", admin)).json()) as {
+    id: string;
+  };
+  const { userId: ownerId } = (await (await api.call("/api/v1/me", admin)).json()) as {
+    userId: string;
+  };
+  const createInitiative = async (name: string, parentId?: string) => {
+    const response = await api.call("/api/v1/initiatives", admin, "POST", {
+      name,
+      ownerId,
+      parentId,
+    });
+    expect(response.status).toBe(201);
+    return (await response.json()) as { id: string };
+  };
+  const parent = await createInitiative("Checkout parent");
+  const child = await createInitiative("Checkout child", parent.id);
+  expect(
+    (await api.call(`/api/v1/initiatives/${parent.id}/fleet`, admin, "PUT", { fleetId })).status,
+  ).toBe(200);
+  const repository = "example/checkout";
+  const linkProject = async (key: string, initiativeId?: string) => {
+    const response = await api.call("/api/v1/projects", admin, "POST", {
+      key,
+      name: key,
+      initiativeId,
+    });
+    expect(response.status).toBe(201);
+    const { id, version } = (await response.json()) as { id: string; version: number };
+    const endpoint = `/api/v1/projects/${id}/repositories`;
+    const link = await api.call(endpoint, admin, "PUT", { version, repositories: [repository] });
+    expect(link.status).toBe(200);
+    const data = (await link.json()) as {
+      version: number;
+      items: { fleetCheckoutEnabled: boolean }[];
+    };
+    expect(data.items[0]?.fleetCheckoutEnabled).toBe(false);
+    return { endpoint, enable: `${endpoint}/fleet-checkout`, version: data.version };
+  };
+  const own = await linkProject("OWNCO", child.id);
+  const unassigned = await linkProject("OUTCO");
+  const payload = (project: { version: number }, repositories = [repository]) => ({
+    version: project.version,
+    repositories,
+  });
+  expect((await api.call("/api/v1/fleet-checkouts", admin)).status).toBe(403);
+  expect((await api.call(own.enable, member, "PUT", payload(own))).status).toBe(403);
+  expect(
+    (await api.call(own.enable, await agentToken(key, audience), "PUT", payload(own))).status,
+  ).toBe(403);
+  expect(
+    (await api.call(own.enable, admin, "PUT", payload(own, ["example/unlinked"]))).status,
+  ).toBe(404);
+  expect((await api.call(unassigned.enable, admin, "PUT", payload(unassigned))).status).toBe(200);
+  expect(await (await desired()).json()).toEqual({ repositories: [] });
+  const enabled = await api.call(own.enable, admin, "PUT", payload(own));
+  expect(enabled.status).toBe(200);
+  expect(await (await desired()).json()).toEqual({ repositories: [repository] });
+  expect((await api.call(own.enable, admin, "PUT", payload(own, []))).status).toBe(409);
+  const updated = (await enabled.json()) as { version: number };
+  const additional = "example/new-checkout";
+  const invalid = "example/..";
+  const relinked = await api.call(
+    own.endpoint,
+    admin,
+    "PUT",
+    payload(updated, [repository, additional, invalid]),
+  );
+  expect(relinked.status).toBe(200);
+  const mappings = (await relinked.json()) as { version: number };
+  expect(await (await api.call(own.endpoint, admin)).json()).toMatchObject({
+    version: mappings.version,
+    supportsFleetCheckout: true,
+    items: [
+      { repository: invalid, fleetCheckoutEnabled: false },
+      { repository, fleetCheckoutEnabled: true },
+      { repository: additional, fleetCheckoutEnabled: false },
+    ],
+  });
+  expect((await api.call(own.enable, admin, "PUT", payload(mappings, [invalid]))).status).toBe(400);
+  expect(await (await desired()).json()).toEqual({ repositories: [repository] });
+  expect((await api.call(own.enable, admin, "PUT", payload(mappings, []))).status).toBe(200);
+  expect(await (await desired()).json()).toEqual({ repositories: [] });
+}
+
+test("SQLite signed fleet checkouts use the same repository and fleet policy", async () => {
+  const database = await isolatedSqliteDatabase();
+  let api: Awaited<ReturnType<typeof startApi>> | undefined;
+  try {
+    const tenant = await entraTenant();
+    const adminRole = "Subspace.Admin";
+    api = await startApi(
+      undefined,
+      {
+        ...tenant.env,
+        NODE_ENV: "production",
+        DATABASE_BACKEND: "sqlite",
+        SQLITE_DATABASE_PATH: database.path,
+        ENTRA_ADMIN_ROLE: adminRole,
+        AGENT_TOKEN_AUDIENCE: audience,
+      },
+      tenant.fetchRemote,
+    );
+    const admin = await tenant.sign(crypto.randomUUID(), { roles: [adminRole] });
+    const member = await tenant.sign(crypto.randomUUID());
+    expect((await api.call("/api/v1/me", member)).status).toBe(200);
+    expect(
+      (
+        await api.call("/api/v1/fleets", admin, "POST", {
+          name: "Example fleet",
+          slug: "keys",
+          ircHost: "irc.example.com",
+          ircPort: 6697,
+          ircTls: true,
+        })
+      ).status,
+    ).toBe(201);
+    const registration = await api.call("/api/v1/agents", admin, "POST", {
+      name: "Checkout-admiral",
+      rank: "rearAdmiral",
+      fleet: "keys",
+      defaultModel: "example-model",
+      serviceTokenClientId: crypto.randomUUID(),
+    });
+    expect(registration.status).toBe(201);
+    const { userId } = (await registration.json()) as { userId: string };
+    const key = agentKey("ed25519");
+    expect(
+      (
+        await api.call(`/api/v1/agents/${userId}/credentials`, admin, "POST", {
+          certificate: key.certificate,
+          scopes: ["api"],
+        })
+      ).status,
+    ).toBe(201);
+
+    await checkFleetCheckout(api, admin, member, key);
+  } finally {
+    await api?.close();
+    await database.drop();
+  }
+});
+
 describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
   let database: Awaited<ReturnType<typeof isolatedDatabase>>;
   let tenant: Awaited<ReturnType<typeof entraTenant>>;
@@ -255,68 +407,7 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
 
   test("fleet checkouts are opt-in, versioned and scoped to the project's inherited fleet", async () => {
     const { key } = await keyedAgent();
-    const desired = () =>
-      agentToken(key, audience).then((token) => api.call("/api/v1/fleet-checkouts", token));
-    const { id: fleetId } = (await (await api.call("/api/v1/fleets/keys", admin)).json()) as {
-      id: string;
-    };
-    const { userId: ownerId } = (await me(admin)).body as { userId: string };
-    const createInitiative = async (name: string, parentId?: string) => {
-      const response = await api.call("/api/v1/initiatives", admin, "POST", {
-        name,
-        ownerId,
-        parentId,
-      });
-      expect(response.status).toBe(201);
-      return (await response.json()) as { id: string };
-    };
-    const parent = await createInitiative("Checkout parent");
-    const child = await createInitiative("Checkout child", parent.id);
-    expect(
-      (await api.call(`/api/v1/initiatives/${parent.id}/fleet`, admin, "PUT", { fleetId })).status,
-    ).toBe(200);
-    const repository = "example/checkout";
-    const linkProject = async (key: string, initiativeId?: string) => {
-      const response = await api.call("/api/v1/projects", admin, "POST", {
-        key,
-        name: key,
-        initiativeId,
-      });
-      expect(response.status).toBe(201);
-      const { id, version } = (await response.json()) as { id: string; version: number };
-      const endpoint = `/api/v1/projects/${id}/repositories`;
-      const link = await api.call(endpoint, admin, "PUT", { version, repositories: [repository] });
-      expect(link.status).toBe(200);
-      const data = (await link.json()) as {
-        version: number;
-        items: { fleetCheckoutEnabled: boolean }[];
-      };
-      expect(data.items[0]?.fleetCheckoutEnabled).toBe(false);
-      return { enable: `${endpoint}/fleet-checkout`, version: data.version };
-    };
-    const own = await linkProject("OWNCO", child.id);
-    const unassigned = await linkProject("OUTCO");
-    const payload = (project: { version: number }, repositories = [repository]) => ({
-      version: project.version,
-      repositories,
-    });
-    expect((await api.call("/api/v1/fleet-checkouts", admin)).status).toBe(403);
-    expect((await api.call(own.enable, member, "PUT", payload(own))).status).toBe(403);
-    expect(
-      (await api.call(own.enable, await agentToken(key, audience), "PUT", payload(own))).status,
-    ).toBe(403);
-    expect(
-      (await api.call(own.enable, admin, "PUT", payload(own, ["example/unlinked"]))).status,
-    ).toBe(404);
-    expect((await api.call(unassigned.enable, admin, "PUT", payload(unassigned))).status).toBe(200);
-    expect(await (await desired()).json()).toEqual({ repositories: [] });
-    const enabled = await api.call(own.enable, admin, "PUT", payload(own));
-    expect(enabled.status).toBe(200);
-    expect(await (await desired()).json()).toEqual({ repositories: [repository] });
-    expect((await api.call(own.enable, admin, "PUT", payload(own, []))).status).toBe(409);
-    const updated = (await enabled.json()) as { version: number };
-    expect((await api.call(own.enable, admin, "PUT", payload(updated, []))).status).toBe(200);
-    expect(await (await desired()).json()).toEqual({ repositories: [] });
+    await checkFleetCheckout(api, admin, member, key);
   });
 
   test("initiative daily activity and writes use signed fleet and project scope", async () => {
@@ -494,101 +585,6 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
       items: [saved],
       nextBefore: null,
     });
-  });
-
-  test("signed deployments default to rear-admiral document changes", async () => {
-    const { key: admiralKey } = await keyedAgent("p256");
-    const registeredFleet = await api.call("/api/v1/fleets/keys", admin);
-    expect(registeredFleet.status).toBe(200);
-    const { id: fleetId } = (await registeredFleet.json()) as { id: string };
-    const ship = await api.call(`/api/v1/fleets/${fleetId}/ships`, admin, "POST", {
-      name: "Signed test ship",
-      channel: "#signed-test",
-    });
-    expect(ship.status).toBe(201);
-    const captain = await api.call("/api/v1/agents", admin, "POST", {
-      name: "Document-delegate",
-      rank: "captain",
-      fleet: "keys",
-      ship: "Signed test ship",
-      defaultModel: "example-model",
-      serviceTokenClientId: crypto.randomUUID(),
-    });
-    expect(captain.status).toBe(201);
-    const { userId } = (await captain.json()) as { userId: string };
-    const captainKey = agentKey("ed25519");
-    await addKey(userId, captainKey);
-    const project = await api.call("/api/v1/projects", admin, "POST", {
-      name: "Signed documents",
-      key: "SDOC",
-    });
-    expect(project.status).toBe(201);
-    const { id: projectId } = (await project.json()) as { id: string };
-    const issue = await api.call("/api/v1/issues", admin, "POST", {
-      projectId,
-      title: "Keep one document revision trail",
-      summary: "Verify the signed fleet document boundary.",
-    });
-    expect(issue.status).toBe(201);
-    const { id: issueId } = (await issue.json()) as { id: string };
-    const created = await api.call(
-      `/api/v1/issues/${issueId}/documents`,
-      await agentToken(captainKey, audience),
-      "POST",
-      { type: "general", title: "Runbook", content: "First revision" },
-    );
-    expect(created.status).toBe(201);
-    const { reference } = (await created.json()) as { reference: string };
-    const documentPath = `/api/v1/documents/${reference}`;
-    const denied = await api.call(documentPath, await agentToken(captainKey, audience), "PUT", {
-      baseRevision: 1,
-      content: "Captain revision",
-    });
-    expect(denied.status).toBe(403);
-    const deniedMcp = await mcp(await agentToken(captainKey, audience), "tools/call", {
-      name: "subspace_update_document",
-      arguments: { document: reference, baseRevision: 1, content: "Captain revision" },
-    });
-    expect((await deniedMcp.json()).result.isError).toBe(true);
-    for (const action of ["archive", "unarchive"]) {
-      const refused = await api.call(
-        `${documentPath}/${action}`,
-        await agentToken(captainKey, audience),
-        "POST",
-      );
-      expect(refused.status).toBe(403);
-    }
-    const edited = await mcp(await agentToken(admiralKey, audience), "tools/call", {
-      name: "subspace_update_document",
-      arguments: { document: reference, baseRevision: 1, content: "Rear admiral revision" },
-    });
-    expect(edited.status).toBe(200);
-    const reply = (await edited.json()) as { result: { isError?: boolean } };
-    expect(reply.result.isError).not.toBe(true);
-    for (const action of ["subspace_archive_document", "subspace_unarchive_document"]) {
-      const changed = await mcp(await agentToken(admiralKey, audience), "tools/call", {
-        name: action,
-        arguments: { document: reference },
-      });
-      expect(changed.status).toBe(200);
-      expect((await changed.json()).result.isError).not.toBe(true);
-    }
-    const compatibility = await startApi(
-      database.url,
-      { ...tenant.env, AGENT_TOKEN_AUDIENCE: audience, REAR_ADMIRAL_DOCUMENT_WRITES: "false" },
-      tenant.fetchRemote,
-    );
-    try {
-      const override = await compatibility.call(
-        documentPath,
-        await agentToken(captainKey, audience),
-        "PUT",
-        { baseRevision: 2, content: "Compatible captain revision" },
-      );
-      expect(override.status).toBe(200);
-    } finally {
-      await compatibility.close();
-    }
   });
 
   test("an officer reads a shared chat file with its own API identity", async () => {

@@ -1,0 +1,440 @@
+import { agentNameValues } from "../src/db/sqlite-agent-name";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
+import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
+import { decodeJwt } from "jose";
+import { Effect, Result } from "effect";
+import {
+  type KeyPrincipal,
+  type KeyTokenPolicy,
+  parseCertificate,
+  verifyKeyTokenWith,
+} from "../src/agent-keys";
+import { externalClockTolerance } from "../src/auth";
+import type { Provider } from "../src/config";
+import { Database, databaseLayer } from "../src/db";
+import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
+import * as sqlite from "../src/db/sqlite-schema";
+import * as postgres from "../src/schema";
+import type { KeyTokenStore } from "../src/stores/key-token/store";
+import { keyTokenStorePostgres } from "../src/stores/key-token/postgres";
+import { keyTokenStoreSqlite } from "../src/stores/key-token/sqlite";
+import { type AgentKey, agentKey, agentToken } from "./certificates";
+import { isolatedDatabase, testDatabase } from "./entra-stack";
+import { isolatedSqliteDatabase } from "./local-sqlite";
+
+const audience = "https://api.example.com";
+const policy: KeyTokenPolicy = {
+  agentAudience: audience,
+  deviceAudience: null,
+  providers: new Set<Provider>(["dev"]),
+};
+const minute = 60_000;
+
+interface Fixture {
+  readonly organisation: string;
+  readonly member: string;
+  readonly credential: string;
+  readonly key: AgentKey;
+}
+
+interface Prepared extends Fixture {
+  readonly name: string;
+  readonly registrar: string;
+  readonly fingerprint: string;
+  readonly publicKey: string;
+}
+
+type Verdict =
+  | { readonly ok: true; readonly principal: KeyPrincipal }
+  | { readonly ok: false; readonly status: number };
+
+interface Backend {
+  seed(): Promise<Fixture>;
+  verify(token: string, wrap?: (store: KeyTokenStore) => KeyTokenStore): Promise<Verdict>;
+  touch(credentialId: string): Promise<void>;
+  prune(): Promise<void>;
+  credential(
+    credentialId: string,
+  ): Promise<{ readonly lastUsedAt: number | null; readonly revoked: boolean }>;
+  setLastUsed(credentialId: string, at: number | null): Promise<unknown>;
+  revoke(credentialId: string): Promise<unknown>;
+  deactivate(memberId: string): Promise<unknown>;
+  record(credentialId: string, jti: string, expiresAt: number): Promise<unknown>;
+  records(credentialId: string): Promise<number[]>;
+  close(): Promise<void>;
+}
+
+const id = () => crypto.randomUUID();
+
+async function prepare(): Promise<Prepared> {
+  const key = agentKey("ed25519");
+  const parsed = await parseCertificate(key.certificate);
+  if (!parsed.ok) throw new Error("a fictional certificate must parse");
+  const name = `Keyed-${id().slice(0, 8)}`;
+  return {
+    organisation: id(),
+    member: id(),
+    credential: id(),
+    registrar: id(),
+    name,
+    key,
+    fingerprint: parsed.certificate.fingerprint,
+    publicKey: parsed.certificate.publicKey,
+  };
+}
+
+/** A failing claim: the replay store's database failure, as the policy sees it. */
+const claimFailure = () =>
+  Effect.fail(
+    new EffectDrizzleQueryError({
+      query: "insert",
+      params: undefined,
+      cause: new Error("disk full"),
+    }),
+  );
+
+function verdict(
+  check: Effect.Effect<KeyPrincipal, { readonly status: number }>,
+): Effect.Effect<Verdict, never> {
+  return Effect.map(Effect.result(check), (result) =>
+    Result.isSuccess(result)
+      ? { ok: true as const, principal: result.success }
+      : { ok: false as const, status: result.failure.status },
+  );
+}
+
+async function sqliteBackend(): Promise<Backend> {
+  const { path, drop } = await isolatedSqliteDatabase();
+  const use = <A>(run: (db: SqliteDatabase) => Effect.Effect<A, unknown>) =>
+    Effect.runPromise(Effect.scoped(Effect.flatMap(openSqlite(path), run)));
+  return {
+    seed: async () => {
+      const prepared = await prepare();
+      await use((db) =>
+        Effect.gen(function* () {
+          yield* db.insert(sqlite.organisations).values({
+            id: prepared.organisation,
+            provider: "dev",
+            externalId: prepared.organisation,
+          });
+          yield* db.insert(sqlite.users).values([
+            {
+              id: prepared.registrar,
+              organisationId: prepared.organisation,
+              subject: `${prepared.registrar}@example.com`,
+              displayName: `Registrar ${prepared.registrar.slice(0, 8)}`,
+            },
+            {
+              id: prepared.member,
+              organisationId: prepared.organisation,
+              subject: `${prepared.member}@example.com`,
+              ...agentNameValues({ name: prepared.name }),
+              agentRank: "captain",
+              agentFleet: "keys",
+              agentModel: "example-model",
+              registeredById: prepared.registrar,
+              agentIrcNick: prepared.name,
+              username: prepared.name,
+            },
+          ]);
+          yield* db.insert(sqlite.agentCredentials).values({
+            id: prepared.credential,
+            organisationId: prepared.organisation,
+            userId: prepared.member,
+            fingerprint: prepared.fingerprint,
+            algorithm: "EdDSA",
+            certificate: prepared.key.certificate,
+            publicKey: prepared.publicKey,
+            scopes: ["api"],
+          });
+        }),
+      );
+      return prepared;
+    },
+    verify: (token, wrap) =>
+      use((db) => {
+        const store = keyTokenStoreSqlite(db);
+        return verdict(verifyKeyTokenWith(wrap ? wrap(store) : store, token, policy));
+      }),
+    touch: (credentialId) => use((db) => keyTokenStoreSqlite(db).touch(credentialId)),
+    prune: () => use((db) => keyTokenStoreSqlite(db).prune()),
+    credential: (credentialId) =>
+      use((db) =>
+        Effect.gen(function* () {
+          const [row] = yield* db
+            .select({
+              lastUsedAt: sqlite.agentCredentials.lastUsedAt,
+              revokedAt: sqlite.agentCredentials.revokedAt,
+            })
+            .from(sqlite.agentCredentials)
+            .where(eq(sqlite.agentCredentials.id, credentialId));
+          return {
+            lastUsedAt: row?.lastUsedAt?.getTime() ?? null,
+            revoked: row?.revokedAt != null,
+          };
+        }),
+      ),
+    setLastUsed: (credentialId, at) =>
+      use((db) =>
+        db
+          .update(sqlite.agentCredentials)
+          .set({ lastUsedAt: at === null ? null : new Date(at) })
+          .where(eq(sqlite.agentCredentials.id, credentialId)),
+      ),
+    revoke: (credentialId) =>
+      use((db) =>
+        db
+          .update(sqlite.agentCredentials)
+          .set({ revokedAt: new Date() })
+          .where(eq(sqlite.agentCredentials.id, credentialId)),
+      ),
+    deactivate: (memberId) =>
+      use((db) =>
+        db.update(sqlite.users).set({ active: false }).where(eq(sqlite.users.id, memberId)),
+      ),
+    record: (credentialId, jti, expiresAt) =>
+      use((db) =>
+        db
+          .insert(sqlite.agentTokenIds)
+          .values({ credentialId, jti, expiresAt: new Date(expiresAt) }),
+      ),
+    records: (credentialId) =>
+      use((db) =>
+        Effect.map(
+          db
+            .select({ expiresAt: sqlite.agentTokenIds.expiresAt })
+            .from(sqlite.agentTokenIds)
+            .where(eq(sqlite.agentTokenIds.credentialId, credentialId))
+            .orderBy(sqlite.agentTokenIds.expiresAt),
+          (rows) => rows.map((row) => row.expiresAt.getTime()),
+        ),
+      ),
+    close: drop,
+  };
+}
+
+async function postgresBackend(): Promise<Backend> {
+  const database = await isolatedDatabase("key_token");
+  const layer = databaseLayer(database.url, 4);
+  const use = <A>(run: (db: Database["Service"]) => Effect.Effect<A, unknown>) =>
+    Effect.runPromise(Effect.flatMap(Database, run).pipe(Effect.provide(layer)));
+  return {
+    seed: async () => {
+      const prepared = await prepare();
+      await use((db) =>
+        Effect.gen(function* () {
+          yield* db.insert(postgres.organisations).values({
+            id: prepared.organisation,
+            provider: "dev",
+            externalId: prepared.organisation,
+          });
+          yield* db.insert(postgres.users).values([
+            {
+              id: prepared.registrar,
+              organisationId: prepared.organisation,
+              subject: `${prepared.registrar}@example.com`,
+              displayName: `Registrar ${prepared.registrar.slice(0, 8)}`,
+            },
+            {
+              id: prepared.member,
+              organisationId: prepared.organisation,
+              subject: `${prepared.member}@example.com`,
+              ...agentNameValues({ name: prepared.name }),
+              agentRank: "captain",
+              agentFleet: "keys",
+              agentModel: "example-model",
+              registeredById: prepared.registrar,
+              agentIrcNick: prepared.name,
+              username: prepared.name,
+            },
+          ]);
+          yield* db.insert(postgres.agentCredentials).values({
+            id: prepared.credential,
+            organisationId: prepared.organisation,
+            userId: prepared.member,
+            fingerprint: prepared.fingerprint,
+            algorithm: "EdDSA",
+            certificate: prepared.key.certificate,
+            publicKey: prepared.publicKey,
+            scopes: ["api"],
+          });
+        }),
+      );
+      return prepared;
+    },
+    verify: (token, wrap) =>
+      use((db) => {
+        const store = keyTokenStorePostgres(db);
+        return verdict(verifyKeyTokenWith(wrap ? wrap(store) : store, token, policy));
+      }),
+    touch: (credentialId) => use((db) => keyTokenStorePostgres(db).touch(credentialId)),
+    prune: () => use((db) => keyTokenStorePostgres(db).prune()),
+    credential: (credentialId) =>
+      use((db) =>
+        Effect.gen(function* () {
+          const [row] = yield* db
+            .select({
+              lastUsedAt: postgres.agentCredentials.lastUsedAt,
+              revokedAt: postgres.agentCredentials.revokedAt,
+            })
+            .from(postgres.agentCredentials)
+            .where(eq(postgres.agentCredentials.id, credentialId));
+          return {
+            lastUsedAt: row?.lastUsedAt?.getTime() ?? null,
+            revoked: row?.revokedAt != null,
+          };
+        }),
+      ),
+    setLastUsed: (credentialId, at) =>
+      use((db) =>
+        db
+          .update(postgres.agentCredentials)
+          .set({ lastUsedAt: at === null ? null : new Date(at) })
+          .where(eq(postgres.agentCredentials.id, credentialId)),
+      ),
+    revoke: (credentialId) =>
+      use((db) =>
+        db
+          .update(postgres.agentCredentials)
+          .set({ revokedAt: new Date() })
+          .where(eq(postgres.agentCredentials.id, credentialId)),
+      ),
+    deactivate: (memberId) =>
+      use((db) =>
+        db.update(postgres.users).set({ active: false }).where(eq(postgres.users.id, memberId)),
+      ),
+    record: (credentialId, jti, expiresAt) =>
+      use((db) =>
+        db
+          .insert(postgres.agentTokenIds)
+          .values({ credentialId, jti, expiresAt: new Date(expiresAt) }),
+      ),
+    records: (credentialId) =>
+      use((db) =>
+        Effect.map(
+          db
+            .select({ expiresAt: postgres.agentTokenIds.expiresAt })
+            .from(postgres.agentTokenIds)
+            .where(eq(postgres.agentTokenIds.credentialId, credentialId))
+            .orderBy(postgres.agentTokenIds.expiresAt),
+          (rows) => rows.map((row) => row.expiresAt.getTime()),
+        ),
+      ),
+    close: () => database.drop(),
+  };
+}
+
+function keyTokenTests(open: () => Promise<Backend>) {
+  let backend: Backend;
+  let fixture: Fixture;
+  beforeEach(async () => {
+    backend = await open();
+    fixture = await backend.seed();
+  });
+  afterEach(async () => {
+    await backend.close();
+  });
+
+  test("a valid agent token is accepted once: its member and credential are read, its jti is recorded until the token and clock tolerance end, and its credential is touched", async () => {
+    const before = Date.now();
+    const token = await agentToken(fixture.key, audience);
+    const { exp } = decodeJwt(token);
+    const verdict = await backend.verify(token);
+    expect(verdict).toMatchObject({
+      ok: true,
+      principal: {
+        member: { id: fixture.member },
+        credential: { id: fixture.credential },
+        expiresAt: exp,
+      },
+    });
+    expect(await backend.records(fixture.credential)).toEqual([
+      (exp! + externalClockTolerance) * 1000,
+    ]);
+    const { lastUsedAt } = await backend.credential(fixture.credential);
+    expect(lastUsedAt).toBeGreaterThanOrEqual(before - 1000);
+    expect(lastUsedAt).toBeLessThanOrEqual(Date.now() + 1000);
+  });
+
+  test("a replayed token is refused as unauthorised, and its first use is the only record", async () => {
+    const token = await agentToken(fixture.key, audience);
+    expect((await backend.verify(token)).ok).toBe(true);
+    const { lastUsedAt } = await backend.credential(fixture.credential);
+    expect(await backend.verify(token)).toEqual({ ok: false, status: 401 });
+    expect(await backend.records(fixture.credential)).toHaveLength(1);
+    expect((await backend.credential(fixture.credential)).lastUsedAt).toBe(lastUsedAt);
+  });
+
+  test("a revoked credential is refused before anything is recorded", async () => {
+    await backend.revoke(fixture.credential);
+    expect(await backend.verify(await agentToken(fixture.key, audience))).toEqual({
+      ok: false,
+      status: 401,
+    });
+    expect(await backend.records(fixture.credential)).toEqual([]);
+    expect((await backend.credential(fixture.credential)).lastUsedAt).toBeNull();
+  });
+
+  test("an inactive member is forbidden before anything is recorded", async () => {
+    await backend.deactivate(fixture.member);
+    expect(await backend.verify(await agentToken(fixture.key, audience))).toEqual({
+      ok: false,
+      status: 403,
+    });
+    expect(await backend.records(fixture.credential)).toEqual([]);
+    expect((await backend.credential(fixture.credential)).lastUsedAt).toBeNull();
+  });
+
+  test("a token outside its times is refused before its jti is recorded", async () => {
+    const expired = await agentToken(fixture.key, audience, {
+      issuedAt: Math.floor(Date.now() / 1000) - 400,
+    });
+    expect(await backend.verify(expired)).toEqual({ ok: false, status: 401 });
+    expect(await backend.records(fixture.credential)).toEqual([]);
+  });
+
+  test("a failing record is a server error, and the credential is not touched", async () => {
+    const verdict = await backend.verify(await agentToken(fixture.key, audience), (store) => ({
+      ...store,
+      claim: claimFailure,
+    }));
+    expect(verdict).toEqual({ ok: false, status: 500 });
+    expect((await backend.credential(fixture.credential)).lastUsedAt).toBeNull();
+  });
+
+  test("a credential is touched at most once a minute", async () => {
+    const now = Date.now();
+    await backend.touch(fixture.credential);
+    expect((await backend.credential(fixture.credential)).lastUsedAt).toBeGreaterThanOrEqual(
+      now - 1000,
+    );
+    await backend.setLastUsed(fixture.credential, now - 30_000);
+    await backend.touch(fixture.credential);
+    expect((await backend.credential(fixture.credential)).lastUsedAt).toBe(now - 30_000);
+    await backend.setLastUsed(fixture.credential, now - minute - 1000);
+    await backend.touch(fixture.credential);
+    expect((await backend.credential(fixture.credential)).lastUsedAt).toBeGreaterThan(now - 30_000);
+  });
+
+  test("pruning removes records expired more than five minutes ago by the database clock, and keeps the rest", async () => {
+    const now = Date.now();
+    await backend.record(fixture.credential, "long-gone", now - 10 * minute);
+    await backend.record(fixture.credential, "just-stale", now - 5 * minute - 2000);
+    await backend.record(fixture.credential, "just-fresh", now - 5 * minute + 2000);
+    await backend.record(fixture.credential, "live", now + 60 * minute);
+    await backend.prune();
+    expect(await backend.records(fixture.credential)).toEqual([
+      now - 5 * minute + 2000,
+      now + 60 * minute,
+    ]);
+  });
+}
+
+describe("key token verification on a migrated SQLite file", () => {
+  keyTokenTests(sqliteBackend);
+});
+
+describe.skipIf(!testDatabase)("key token verification on a fresh PostgreSQL database", () => {
+  keyTokenTests(postgresBackend);
+});

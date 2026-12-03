@@ -8,6 +8,9 @@ import { localMember } from "../src/identity";
 import { defaults, webhookKeyPath } from "./demo/settings";
 
 const options = config();
+if (options.database.backend !== "postgres") {
+  throw new Error("The root Compose demo uses PostgreSQL.");
+}
 if (options.dev && !options.workos && !options.entra && !options.github.organisationId) {
   const member = await Effect.runPromise(
     localMember(
@@ -16,7 +19,7 @@ if (options.dev && !options.workos && !options.entra && !options.github.organisa
       defaults.organisation,
       options.dev,
       options.reservedUsernames,
-    ).pipe(Effect.provide(databaseLayer(options.databaseUrl))),
+    ).pipe(Effect.provide(databaseLayer(options.database.url))),
   );
   process.env.GITHUB_ORGANISATION_ID = member.organisationId;
   process.env.GITHUB_WEBHOOK_SECRET = (await readDevKey(webhookKeyPath)).toString("hex");

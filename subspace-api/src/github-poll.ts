@@ -1,27 +1,16 @@
-import { and, eq, exists, inArray, sql } from "drizzle-orm";
 import { Context, Effect, Option, Schedule } from "effect";
-import { Database } from "./db";
-import { decodePull, recordPullRequest } from "./github";
+import { onBackend } from "./db/selected";
+import { decodePull, GithubIntegration } from "./github";
 import { type createGitHubClient, type githubConfig } from "./github-app";
-import type { Member } from "./identity";
-import {
-  readableIssueIds,
-  readableProjectIds,
-  scopedInitiativePolicy,
-  waitingForInitiative,
-} from "./initiative-policy";
-import {
-  githubPollCheckpoints,
-  projectRepositories,
-  projects,
-  pullRequestLinks,
-  pullRequests,
-} from "./schema";
+import { sqlitePullRecorder } from "./stores/github-event-writes/sqlite";
+import type { GithubPollStore, GithubPullRecorder } from "./stores/github-poll/contract";
+import { postgresGithubPollStore, postgresPullRecorder } from "./stores/github-poll/postgres";
+import { sqliteGithubPollStore } from "./stores/github-poll/sqlite";
+import { type InitiativeCaller, waitingForInitiative } from "./stores/initiative-access/policy";
 import { dateTimeOrNull } from "./validation";
 
 type Settings = ReturnType<typeof githubConfig>;
-type Client = ReturnType<typeof createGitHubClient>;
-type Db = (typeof Database)["Service"];
+type Client = Pick<ReturnType<typeof createGitHubClient>, "pulls">;
 
 export class GithubPollState extends Context.Service<
   GithubPollState,
@@ -39,52 +28,21 @@ export function githubPollState(settings: Settings) {
   };
 }
 
-export function githubStatus(member: Member) {
+type PollState = ReturnType<typeof githubPollState>;
+
+/** The poll status a caller may see: a scoped caller sees the counts of their own scope and no poll errors. */
+export function githubStatusFor(
+  store: GithubPollStore,
+  state: PollState,
+  member: InitiativeCaller,
+) {
   return Effect.gen(function* () {
-    const db = yield* Database;
-    const state = yield* GithubPollState;
     const { organisationId } = member;
-    const policy = yield* scopedInitiativePolicy(db, member);
+    const policy = yield* store.scope(member);
     if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
     const scoped = !state.organisationId || state.organisationId === organisationId;
-    const [repository] = yield* db
-      .select({
-        total: sql<number>`count(distinct ${projectRepositories.repository})::int`,
-      })
-      .from(projectRepositories)
-      .where(
-        and(
-          eq(projectRepositories.organisationId, organisationId),
-          policy
-            ? inArray(projectRepositories.projectId, readableProjectIds(db, member, policy))
-            : undefined,
-        ),
-      );
-    const [pulls] = yield* db
-      .select({
-        total: sql<number>`count(*)::int`,
-      })
-      .from(pullRequests)
-      .where(
-        and(
-          eq(pullRequests.organisationId, organisationId),
-          policy
-            ? exists(
-                db
-                  .select({ id: pullRequestLinks.issueId })
-                  .from(pullRequestLinks)
-                  .where(
-                    and(
-                      eq(pullRequestLinks.organisationId, organisationId),
-                      eq(pullRequestLinks.pullRequestId, pullRequests.id),
-                      eq(pullRequestLinks.active, true),
-                      inArray(pullRequestLinks.issueId, readableIssueIds(db, member, policy)),
-                    ),
-                  ),
-              )
-            : undefined,
-        ),
-      );
+    const repositoryCount = yield* store.repositoryCount(organisationId, policy);
+    const pullRequestCount = yield* store.pullRequestCount(organisationId, policy);
     const lastPollErrorCount = policy ? 0 : (state.lastErrors.get(organisationId) ?? 0);
     return {
       configured: scoped && state.configured,
@@ -93,26 +51,33 @@ export function githubStatus(member: Member) {
       lastErrorCategory: lastPollErrorCount ? "repositoryPollFailed" : null,
       lastPollErrorCount,
       totalErrorCount: policy ? 0 : (state.errors.get(organisationId) ?? 0),
-      repositoryCount: repository?.total ?? 0,
-      pullRequestCount: pulls?.total ?? 0,
+      repositoryCount,
+      pullRequestCount,
       stalledRepositories: [],
     };
   });
 }
 
-function pollRepository(db: Db, client: Client, organisationId: string, repository: string) {
+export function githubStatus(member: InitiativeCaller) {
+  return Effect.flatMap(GithubPollState, (state) =>
+    onBackend({
+      postgres: (db) => githubStatusFor(postgresGithubPollStore(db), state, member),
+      sqlite: ({ db }) => githubStatusFor(sqliteGithubPollStore(db), state, member),
+    }),
+  );
+}
+
+function pollRepository<E, R>(
+  organisationId: string,
+  client: Client,
+  store: GithubPollStore,
+  recordPull: GithubPullRecorder<E, R>,
+  repository: string,
+) {
   return Effect.gen(function* () {
-    const [previous] = yield* db
-      .select()
-      .from(githubPollCheckpoints)
-      .where(
-        and(
-          eq(githubPollCheckpoints.organisationId, organisationId),
-          eq(githubPollCheckpoints.repository, repository),
-        ),
-      );
+    const previous = yield* store.checkpoint(organisationId, repository);
     const started = Date.now();
-    const cutoff = previous?.observedThrough.valueOf() ?? started - 14 * 86400_000;
+    const cutoff = previous?.valueOf() ?? started - 14 * 86400_000;
     let highest = cutoff;
     let finished = false;
     for (let page = 1; page <= 100 && !finished; page++) {
@@ -125,53 +90,30 @@ function pollRepository(db: Db, client: Client, organisationId: string, reposito
           finished = true;
           break;
         }
-        yield* recordPullRequest(
-          db,
-          { repository: { full_name: repository }, pull_request: pr.value },
-          organisationId,
-        );
+        yield* recordPull(organisationId, { repository, pull: pr.value });
         highest = Math.max(highest, Math.min(updated, started));
       }
       if (!result.next) finished = true;
     }
     if (!finished) return yield* Effect.fail(new Error("GitHub pull pagination limit"));
-    const observedThrough = new Date(highest);
-    yield* db
-      .insert(githubPollCheckpoints)
-      .values({ organisationId, repository, observedThrough })
-      .onConflictDoUpdate({
-        target: [githubPollCheckpoints.organisationId, githubPollCheckpoints.repository],
-        set: {
-          observedThrough: sql`greatest(${githubPollCheckpoints.observedThrough}, ${observedThrough.toISOString()}::timestamptz)`,
-        },
-      });
+    yield* store.advanceCheckpoint(organisationId, repository, new Date(highest));
   });
 }
 
-export function pollGitHub(settings: Settings, client: Client | null) {
-  const { organisationId } = settings;
-  if (!client || !organisationId) return Effect.void;
+/** One pass over the organisation's active mappings. A failed repository keeps its checkpoint. */
+function pollGitHubOnce<E, R>(
+  state: PollState,
+  organisationId: string,
+  client: Client,
+  store: GithubPollStore,
+  recordPull: GithubPullRecorder<E, R>,
+) {
   return Effect.gen(function* () {
-    const db = yield* Database;
-    const state = yield* GithubPollState;
     state.started = new Date();
     state.lastErrors.clear();
-    const mappings = yield* db
-      .selectDistinct({
-        repository: projectRepositories.repository,
-      })
-      .from(projectRepositories)
-      .innerJoin(
-        projects,
-        and(
-          eq(projects.id, projectRepositories.projectId),
-          eq(projects.organisationId, projectRepositories.organisationId),
-          sql`${projects.archivedAt} is null`,
-        ),
-      )
-      .where(eq(projectRepositories.organisationId, organisationId));
-    for (const { repository } of mappings) {
-      yield* pollRepository(db, client, organisationId, repository).pipe(
+    const repositories = yield* store.mappedRepositories(organisationId);
+    for (const repository of repositories) {
+      yield* pollRepository(organisationId, client, store, recordPull, repository).pipe(
         Effect.catch(() =>
           Effect.sync(() => {
             state.lastErrors.set(organisationId, (state.lastErrors.get(organisationId) ?? 0) + 1);
@@ -183,7 +125,41 @@ export function pollGitHub(settings: Settings, client: Client | null) {
     state.finished = new Date();
   }).pipe(
     Effect.catch(() => Effect.logWarning("GitHub polling could not query its project mappings.")),
-    Effect.repeat(Schedule.spaced(`${settings.intervalSeconds} seconds`)),
-    Effect.forkScoped,
   );
+}
+
+/** One pass over the organisation's active mappings, on the selected database. */
+export function pollGitHubPass(state: PollState, organisationId: string, client: Client) {
+  return onBackend({
+    postgres: (db) =>
+      pollGitHubOnce(
+        state,
+        organisationId,
+        client,
+        postgresGithubPollStore(db),
+        postgresPullRecorder(db),
+      ),
+    sqlite: (activity) =>
+      pollGitHubOnce(
+        state,
+        organisationId,
+        client,
+        sqliteGithubPollStore(activity.db),
+        sqlitePullRecorder(activity),
+      ),
+  });
+}
+
+export function pollGitHub(settings: Settings) {
+  const { organisationId } = settings;
+  if (!organisationId) return Effect.void;
+  return Effect.gen(function* () {
+    const { client } = yield* GithubIntegration;
+    if (!client) return;
+    const state = yield* GithubPollState;
+    yield* pollGitHubPass(state, organisationId, client).pipe(
+      Effect.repeat(Schedule.spaced(`${settings.intervalSeconds} seconds`)),
+      Effect.forkScoped,
+    );
+  });
 }

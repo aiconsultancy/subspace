@@ -1,32 +1,28 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
-import { Database } from "./db";
-import { queueDocumentApproval, supersedePendingApprovals } from "./decisions";
-import { hasFrontendLabel, issueLabelIds } from "./frontend-design";
-import { appliesTo, clearHumanApprovalReadiness, readHumanApprovalStatus } from "./human-approvals";
+import { sqliteReadSnapshot } from "./db/sqlite";
+import { onBackend } from "./db/selected";
 import { CurrentMember, type Member } from "./identity";
-import { readableProjectIds, scopedInitiativePolicy } from "./initiative-policy";
 import { Version } from "./initiative-contract";
-import { localMedia } from "./issue-media";
-import { addActivity, lockIssues, readIssue } from "./issues";
+import { lockInitiativeWrites } from "./organisation-lock";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
-import { person, Person, readProjectForWrite } from "./projects";
-import { readType } from "./project-documents/types";
+import { Person } from "./projects";
+import { reviewKinds } from "./schema";
+import type { DocumentReadStore } from "./stores/document-reads/contract";
 import {
-  documentCounters,
-  documentRevisions,
-  issueDocuments,
-  issues,
-  reviewKinds,
-  users,
-} from "./schema";
+  docDto,
+  listDocumentsWith,
+  listRevisionsWith,
+  requireDocument,
+  requireRevision,
+} from "./stores/document-reads/policy";
+import { documentReadStorePostgres } from "./stores/document-reads/postgres";
+import { documentReadStoreSqlite } from "./stores/document-reads/sqlite";
+import { changeDocumentWith, createDocumentWith } from "./stores/issue-document-writes/policy";
+import { documentWritesPostgres } from "./stores/issue-document-writes/postgres";
+import { changeDocumentSqlite, createDocumentSqlite } from "./stores/issue-document-writes/sqlite";
 import {
-  dateTime,
-  dateTimeOrNull,
-  isUuid,
   Line,
   NullableString,
   PageQuery,
@@ -87,184 +83,33 @@ export const DocumentQuery = Schema.Struct({
   includeArchived: Schema.optional(Schema.Boolean),
 });
 
-type Db = (typeof Database)["Service"];
-type Doc = typeof issueDocuments.$inferSelect;
-type Rev = typeof documentRevisions.$inferSelect;
-
-function submitForApproval(
-  db: Db,
+function withDocumentReads<A, E, R>(
   member: Member,
-  document: Doc,
-  project: {
-    id: string;
-    requireFrontendDesignApproval: boolean;
-    requiredHumanApprovalTypes: string[];
-  },
+  use: (store: DocumentReadStore) => Effect.Effect<A, E, R>,
 ) {
-  return Effect.gen(function* () {
-    const design =
-      document.type === "design" &&
-      project.requireFrontendDesignApproval &&
-      (yield* hasFrontendLabel(db, member, yield* issueLabelIds(db, member, document.issueId)));
-    const required = design || appliesTo(document, project);
-    if (required && member.agentRank) {
-      yield* queueDocumentApproval(db, member, project.id, document);
-    } else if (document.currentRevision > 1) {
-      yield* supersedePendingApprovals(db, member, project.id, [document.issueId], {
-        field: document.type === "design" ? "designApproval" : "documentApproval",
-        documentId: document.id,
-        documentRevision: document.currentRevision,
-      });
-    }
-    if (required) yield* clearHumanApprovalReadiness(db, member, document.issueId);
+  return onBackend({
+    postgres: (db) => use(documentReadStorePostgres(db, member)),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(db.transaction((tx) => use(documentReadStoreSqlite(tx, member)))),
   });
 }
 
-const docScope = (member: Member, id?: string) =>
-  and(
-    eq(issueDocuments.organisationId, member.organisationId),
-    id ? eq(issueDocuments.id, id) : undefined,
-  );
-
-function documents(db: Db, member: Member) {
-  return db
-    .select({ doc: issueDocuments, rev: documentRevisions, author: users })
-    .from(issueDocuments)
-    .innerJoin(
-      documentRevisions,
-      and(
-        eq(documentRevisions.organisationId, member.organisationId),
-        eq(documentRevisions.documentId, issueDocuments.id),
-        eq(documentRevisions.number, issueDocuments.currentRevision),
-      ),
-    )
-    .innerJoin(
-      users,
-      and(eq(users.organisationId, member.organisationId), eq(users.id, issueDocuments.authorId)),
-    );
-}
-
-function docDto({ doc, rev, author }: { doc: Doc; rev: Rev; author: Member }) {
-  return {
-    id: doc.id,
-    issueId: doc.issueId,
-    reference: doc.reference,
-    type: doc.type,
-    subtype: doc.subtype,
-    documentTypeId: doc.documentTypeId,
-    title: rev.title,
-    content: rev.content,
-    revision: doc.currentRevision,
-    authorUserId: author.id,
-    author: person(author)!,
-    createdAt: dateTime(doc.createdAt),
-    updatedAt: dateTime(doc.updatedAt),
-    archived: Boolean(doc.archivedAt),
-    archivedAt: dateTimeOrNull(doc.archivedAt),
-  };
-}
-
-export function readDocument(db: Db, member: Member, reference: string) {
-  return Effect.gen(function* () {
-    const policy = yield* scopedInitiativePolicy(db, member);
-    const [row] = yield* documents(db, member).where(
-      and(
-        docScope(member),
-        policy
-          ? inArray(issueDocuments.originalProjectId, readableProjectIds(db, member, policy))
-          : undefined,
-        isUuid(reference)
-          ? eq(issueDocuments.id, reference)
-          : eq(issueDocuments.reference, reference.toUpperCase()),
-      ),
-    );
-    if (!row) return yield* Effect.fail(problem(404, "Document not found."));
-    yield* readIssue(db, member, row.doc.issueId);
-    return row;
-  });
+export function readDocument(member: Member, reference: string) {
+  return withDocumentReads(member, (store) => requireDocument(store, reference));
 }
 
 export function getDocument(member: Member, reference: string) {
-  return Effect.flatMap(Database, (db) => Effect.map(readDocument(db, member, reference), docDto));
+  return Effect.map(readDocument(member, reference), docDto);
 }
 
 export function listDocuments(member: Member, reference: string, query: typeof DocumentQuery.Type) {
-  return Effect.gen(function* () {
-    const db = yield* Database;
-    const issue = yield* readIssue(db, member, reference);
-    const policy = yield* scopedInitiativePolicy(db, member);
-    const rows = yield* documents(db, member).where(
-      and(
-        docScope(member),
-        eq(issueDocuments.issueId, issue.id),
-        policy
-          ? inArray(issueDocuments.originalProjectId, readableProjectIds(db, member, policy))
-          : undefined,
-        query.type ? eq(issueDocuments.type, query.type) : undefined,
-        query.includeArchived ? undefined : isNull(issueDocuments.archivedAt),
-      ),
-    );
-    const key = ({ doc }: (typeof rows)[number]) =>
-      `${String(Number.MAX_SAFE_INTEGER - doc.createdAt.valueOf()).padStart(16, "0")}:${doc.id}`;
-    const result = yield* page(
-      rows.sort(byKey(key)),
-      {
-        org: member.organisationId,
-        documents: issue.id,
-        type: query.type,
-        includeArchived: Boolean(query.includeArchived),
-      },
-      key,
-      query.limit,
-      query.cursor,
-    );
-    return {
-      ...result,
-      items: result.items.map((row) => {
-        const dto = docDto(row);
-        return { ...dto, content: undefined };
-      }),
-    };
-  });
+  return withDocumentReads(member, (store) =>
+    listDocumentsWith(store, member.organisationId, reference, query),
+  );
 }
 
-function revisionRows(db: Db, member: Member, documentId: string, number?: number) {
-  return db
-    .select({ rev: documentRevisions, author: users })
-    .from(documentRevisions)
-    .innerJoin(
-      users,
-      and(
-        eq(users.id, documentRevisions.authorId),
-        eq(users.organisationId, member.organisationId),
-      ),
-    )
-    .where(
-      and(
-        eq(documentRevisions.organisationId, member.organisationId),
-        eq(documentRevisions.documentId, documentId),
-        number === undefined ? undefined : eq(documentRevisions.number, number),
-      ),
-    );
-}
-
-const revisionDto = ({ rev, author }: { rev: Rev; author: Member }) => ({
-  number: rev.number,
-  title: rev.title,
-  authorUserId: author.id,
-  author: person(author)!,
-  createdAt: dateTime(rev.createdAt),
-  note: rev.note,
-  content: rev.content,
-});
-
-export function documentRevision(db: Db, member: Member, id: string, revision: number) {
-  return Effect.gen(function* () {
-    yield* readDocument(db, member, id);
-    const [row] = yield* revisionRows(db, member, id, revision);
-    if (!row) return yield* Effect.fail(problem(404, "Document revision not found."));
-    return revisionDto(row);
-  });
+export function documentRevision(member: Member, id: string, revision: number) {
+  return withDocumentReads(member, (store) => requireRevision(store, id, revision));
 }
 
 export function listDocumentRevisions(
@@ -272,50 +117,9 @@ export function listDocumentRevisions(
   reference: string,
   query: { limit?: number; cursor?: string },
 ) {
-  return Effect.gen(function* () {
-    const db = yield* Database;
-    const { doc } = yield* readDocument(db, member, reference);
-    const rows = yield* revisionRows(db, member, doc.id);
-    const key = ({ rev }: (typeof rows)[number]) =>
-      String(2147483647 - rev.number).padStart(10, "0");
-    const result = yield* page(
-      rows.sort(byKey(key)),
-      { org: member.organisationId, doc: doc.id },
-      key,
-      query.limit,
-      query.cursor,
-    );
-    return {
-      ...result,
-      items: result.items.map((row) => ({ ...revisionDto(row), content: undefined })),
-    };
-  });
-}
-
-function writableIssue(db: Db, member: Member, reference: string) {
-  return Effect.gen(function* () {
-    const issue = yield* readIssue(db, member, reference);
-    const { project } = yield* readProjectForWrite(db, member, issue.projectId);
-    if (issue.archivedAt || project.archivedAt)
-      return yield* Effect.fail(
-        problem(409, "Unarchive the issue and project before changing documents."),
-      );
-    return { issue, project };
-  });
-}
-
-function recordDocumentEvent(db: Db, member: Member, doc: Doc, kind: string) {
-  return Effect.gen(function* () {
-    yield* db
-      .update(issues)
-      .set({ lastActivityAt: sql`greatest(${issues.lastActivityAt}, now())` })
-      .where(and(eq(issues.organisationId, member.organisationId), eq(issues.id, doc.issueId)));
-    yield* addActivity(db, member, doc.issueId, kind, {
-      documentId: doc.id,
-      reference: doc.reference,
-      revision: doc.currentRevision,
-    });
-  });
+  return withDocumentReads(member, (store) =>
+    listRevisionsWith(store, member.organisationId, reference, query),
+  );
 }
 
 export function createDocument(
@@ -323,64 +127,21 @@ export function createDocument(
   reference: string,
   input: typeof CreateDocument.Type,
 ) {
-  return Effect.flatMap(Database, (db) =>
-    db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockIssues(tx, member);
-        const { issue, project } = yield* writableIssue(tx, member, reference);
-        if (input.documentTypeId !== undefined) {
-          if (input.type !== "general")
-            return yield* Effect.fail(
-              problem(400, "Use the general review kind with a custom document type."),
-            );
-          yield* readType(tx, member, input.documentTypeId);
-        }
-        yield* localMedia(tx, member, issue.id, input.content, true);
-        const [counter] = yield* tx
-          .insert(documentCounters)
-          .values({ organisationId: member.organisationId, projectId: project.id, number: 1 })
-          .onConflictDoUpdate({
-            target: [documentCounters.organisationId, documentCounters.projectId],
-            set: { number: sql`${documentCounters.number} + 1` },
-            setWhere: sql`${documentCounters.number} < 2147483647`,
-          })
-          .returning();
-        if (!counter)
-          return yield* Effect.fail(
-            problem(409, "The project has reached its document number limit."),
+  return onBackend({
+    postgres: (db) =>
+      db.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* lockInitiativeWrites(tx, member.organisationId);
+          return yield* createDocumentWith(
+            documentWritesPostgres(tx, member),
+            member,
+            reference,
+            input,
           );
-        const [doc] = yield* tx
-          .insert(issueDocuments)
-          .values({
-            organisationId: member.organisationId,
-            issueId: issue.id,
-            originalProjectId: project.id,
-            reference: `${project.key}-DOC-${counter.number}`,
-            type: input.type,
-            subtype: input.subtype,
-            documentTypeId: input.documentTypeId,
-            authorId: member.id,
-          })
-          .returning();
-        if (!doc) return yield* Effect.fail(problem(500, "The document could not be created."));
-        const [rev] = yield* tx
-          .insert(documentRevisions)
-          .values({
-            organisationId: member.organisationId,
-            documentId: doc.id,
-            number: 1,
-            title: input.title,
-            content: input.content,
-            note: input.note,
-            authorId: member.id,
-          })
-          .returning();
-        yield* recordDocumentEvent(tx, member, doc, "document.created");
-        yield* submitForApproval(tx, member, doc, project);
-        return docDto({ doc, rev: rev!, author: member });
-      }),
-    ),
-  );
+        }),
+      ),
+    sqlite: (activity) => createDocumentSqlite(activity, member, reference, input),
+  });
 }
 
 export function changeDocument(
@@ -401,75 +162,21 @@ export function changeDocument(
     );
   }
 
-  return Effect.flatMap(Database, (db) =>
-    db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockIssues(tx, member);
-        const { doc, rev, author } = yield* readDocument(tx, member, reference);
-        const { issue, project } = yield* writableIssue(tx, member, doc.issueId);
-        if (typeof change === "boolean") {
-          if (change === Boolean(doc.archivedAt)) return docDto({ doc, rev, author });
-          if (change && member.agentRank && appliesTo(doc, project))
-            return yield* Effect.fail(
-              problem(403, "Ask a person to archive a document that requires human approval."),
-            );
-          const [saved] = yield* tx
-            .update(issueDocuments)
-            .set({
-              archivedAt: change ? new Date() : null,
-              updatedAt: sql`now()`,
-            })
-            .where(docScope(member, doc.id))
-            .returning();
-          if (
-            !change &&
-            issue.readyForAgents &&
-            (project.requireFrontendDesignApproval || project.requiredHumanApprovalTypes.length)
-          ) {
-            const approval = yield* readHumanApprovalStatus(tx, member, issue);
-            if (!approval.allMet) yield* clearHumanApprovalReadiness(tx, member, issue.id);
-          }
-          yield* recordDocumentEvent(
-            tx,
+  return onBackend({
+    postgres: (db) =>
+      db.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* lockInitiativeWrites(tx, member.organisationId);
+          return yield* changeDocumentWith(
+            documentWritesPostgres(tx, member),
             member,
-            saved!,
-            change ? "document.archived" : "document.unarchived",
+            reference,
+            change,
           );
-          return docDto({ doc: saved!, rev, author });
-        }
-        if (doc.archivedAt || doc.currentRevision !== change.baseRevision) {
-          return yield* Effect.fail(
-            problem(409, "The document is archived or its revision is stale.", doc.currentRevision),
-          );
-        }
-        const title = change.title ?? rev.title;
-        const content = change.content ?? rev.content;
-        if (title === rev.title && content === rev.content) return docDto({ doc, rev, author });
-        yield* localMedia(tx, member, doc.issueId, content, true);
-        const number = doc.currentRevision + 1;
-        const [saved] = yield* tx
-          .update(issueDocuments)
-          .set({ currentRevision: number, updatedAt: sql`now()` })
-          .where(docScope(member, doc.id))
-          .returning();
-        const [revision] = yield* tx
-          .insert(documentRevisions)
-          .values({
-            organisationId: member.organisationId,
-            documentId: doc.id,
-            number,
-            title,
-            content,
-            note: change.note,
-            authorId: member.id,
-          })
-          .returning();
-        yield* recordDocumentEvent(tx, member, saved!, "document.revised");
-        yield* submitForApproval(tx, member, saved!, project);
-        return docDto({ doc: saved!, rev: revision!, author });
-      }),
-    ),
-  );
+        }),
+      ),
+    sqlite: (activity) => changeDocumentSqlite(activity, member, reference, change),
+  });
 }
 
 const params = { reference: Ref };
@@ -570,10 +277,9 @@ export const documentHandlers = (
     .handle("revision", ({ params }) =>
       handleDb(
         Effect.gen(function* () {
-          const db = yield* Database;
           const member = yield* CurrentMember;
-          const { doc } = yield* readDocument(db, member, params.reference);
-          return yield* documentRevision(db, member, doc.id, params.number);
+          const { doc } = yield* readDocument(member, params.reference);
+          return yield* documentRevision(member, doc.id, params.number);
         }),
       ),
     );

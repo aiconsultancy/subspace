@@ -1,25 +1,29 @@
-import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { DateTime, Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
-import { recordAudit } from "./audit";
-import { Database } from "./db";
+import { onBackend } from "./db/selected";
 import { CurrentMember, type Member } from "./identity";
-import {
-  currentScopedActor,
-  readableProjectIds,
-  scopedInitiativePolicy,
-  usersInInitiativeScope,
-  waitingForInitiative,
-  type InitiativePolicy,
-} from "./initiative-policy";
+import { waitingForInitiative } from "./initiative-policy";
 import { Version } from "./initiative-contract";
 import { IssueFilter, IssueQuery } from "./issue-contract";
-import { listIssues, lockIssues } from "./issues";
+import { listIssuesPostgres } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
 import { StateType } from "./projects";
-import { cycles, issueViews, labels, milestones, projects, states, users } from "./schema";
+import {
+  type IssueViewEdits,
+  type IssueViewReads,
+  type IssueViewStore,
+  type ReferenceFilter,
+  type ReferenceOption,
+  type ViewEntry,
+  type ViewOwner,
+  type ViewRecord,
+} from "./stores/issue-views/contract";
+import type { InitiativePolicy } from "./stores/initiative-access/policy";
+import { listIssuesSqlite } from "./stores/issue-list/sqlite";
+import { issueViewReadsPostgres, issueViewStorePostgres } from "./stores/issue-views/postgres";
+import { issueViewReadsSqlite, issueViewStoreSqlite } from "./stores/issue-views/sqlite";
 import {
   dateTime,
   isUuid,
@@ -114,18 +118,9 @@ const ViewListItem = Schema.Struct({
   ...View.fields,
   issueCount: Schema.Struct({ value: Schema.Int, atLeast: Schema.Boolean }),
 });
-type Db = (typeof Database)["Service"];
-type Row = typeof issueViews.$inferSelect;
 type ViewDefinition = typeof Definition.Type;
-type FilterName =
-  | "creators"
-  | "stateIds"
-  | "assignees"
-  | "labelIds"
-  | "projects"
-  | "milestones"
-  | "cycles";
-const referenceFilters: FilterName[] = [
+const ViewLimit = 50;
+const referenceFilters: ReferenceFilter[] = [
   "creators",
   "stateIds",
   "assignees",
@@ -135,131 +130,30 @@ const referenceFilters: FilterName[] = [
   "cycles",
 ];
 
-function viewRows(db: Db, member: Member, policy: InitiativePolicy | null, id?: string) {
-  return db
-    .select({ row: issueViews, owner: users })
-    .from(issueViews)
-    .innerJoin(
-      users,
-      and(eq(users.organisationId, member.organisationId), eq(users.id, issueViews.ownerId)),
-    )
-    .where(
-      and(
-        eq(issueViews.organisationId, member.organisationId),
-        or(eq(issueViews.ownerId, member.id), eq(issueViews.visibility, "shared")),
-        id ? eq(issueViews.id, id) : undefined,
-        policy
-          ? or(
-              sql`${issueViews.definition}->>'projectId' is null`,
-              sql`${issueViews.definition}->>'projectId' in (select id::text from (${readableProjectIds(db, member, policy)}) visible)`,
-            )
-          : undefined,
-      ),
-    );
-}
+/** The issue list that counts a view's matches, supplied by the backend that serves the request. */
+export type CountIssues<E, R> = (
+  member: Member,
+  query: typeof IssueQuery.Type,
+) => Effect.Effect<
+  { readonly items: readonly unknown[]; readonly nextCursor: string | null },
+  E,
+  R
+>;
 
 function referenceOptions(
-  db: Db,
+  reads: IssueViewReads,
   member: Member,
   policy: InitiativePolicy | null,
-  filter: FilterName,
+  filter: ReferenceFilter,
   ids: string[],
   projectId?: string,
 ) {
-  const org = member.organisationId;
-  const visible = policy ? readableProjectIds(db, member, policy) : undefined;
-  if (!ids.length)
-    return Effect.succeed(
-      [] as { id: string; label: string; hidden?: boolean; formerMember?: boolean }[],
-    );
-  switch (filter) {
-    case "stateIds":
-      return db
-        .select({ id: states.id, label: states.name })
-        .from(states)
-        .where(
-          and(
-            eq(states.organisationId, org),
-            inArray(states.id, ids),
-            visible ? inArray(states.projectId, visible) : undefined,
-            projectId ? eq(states.projectId, projectId) : undefined,
-          ),
-        );
-    case "creators":
-    case "assignees":
-      return Effect.gen(function* () {
-        const people = yield* db
-          .select()
-          .from(users)
-          .where(and(eq(users.organisationId, org), inArray(users.id, ids)));
-        const allowed = policy
-          ? yield* usersInInitiativeScope(
-              db,
-              org,
-              policy.rows,
-              people,
-              new Set(policy.grants.keys()),
-            )
-          : null;
-        return people
-          .filter(({ id }) => !allowed || allowed.has(id) || id === member.id)
-          .map(({ id, displayName, active }) => ({
-            id,
-            label: displayName,
-            formerMember: !active,
-          }));
-      });
-    case "labelIds":
-      return db
-        .select({
-          id: labels.id,
-          label: labels.name,
-          hidden: sql<boolean>`${labels.state} = 'archived'`,
-        })
-        .from(labels)
-        .where(and(eq(labels.organisationId, org), inArray(labels.id, ids)));
-    case "projects":
-      return db
-        .select({
-          id: projects.id,
-          label: projects.name,
-          hidden: sql<boolean>`${projects.archivedAt} is not null`,
-        })
-        .from(projects)
-        .where(
-          and(
-            eq(projects.organisationId, org),
-            inArray(projects.id, ids),
-            visible ? inArray(projects.id, visible) : undefined,
-          ),
-        );
-    case "milestones":
-      return db
-        .select({ id: milestones.id, label: milestones.name })
-        .from(milestones)
-        .where(
-          and(
-            eq(milestones.organisationId, org),
-            inArray(milestones.id, ids),
-            visible ? inArray(milestones.projectId, visible) : undefined,
-          ),
-        );
-    case "cycles":
-      return db
-        .select({ id: cycles.id, label: sql<string>`'Cycle ' || ${cycles.number}` })
-        .from(cycles)
-        .where(
-          and(
-            eq(cycles.organisationId, org),
-            inArray(cycles.id, ids),
-            visible ? inArray(cycles.projectId, visible) : undefined,
-          ),
-        );
-  }
+  if (!ids.length) return Effect.succeed([] as ReferenceOption[]);
+  return reads.references(member, policy, filter, ids, projectId);
 }
 
 function resolveView(
-  db: Db,
+  reads: IssueViewReads,
   member: Member,
   policy: InitiativePolicy | null,
   definition: ViewDefinition,
@@ -278,7 +172,7 @@ function resolveView(
       const values = filters[filter];
       if (!values) continue;
       const rows = yield* referenceOptions(
-        db,
+        reads,
         member,
         policy,
         filter,
@@ -313,7 +207,7 @@ function resolveView(
     let projectId = definition.projectId;
     if (
       projectId &&
-      !(yield* referenceOptions(db, member, policy, "projects", [projectId])).length
+      !(yield* referenceOptions(reads, member, policy, "projects", [projectId])).length
     ) {
       unavailable.push({
         filter: "projectId",
@@ -392,10 +286,16 @@ function issueFilter(member: Member, definition: ViewDefinition) {
   return { matchesNone, query };
 }
 
-function viewDto(db: Db, member: Member, policy: InitiativePolicy | null, row: Row, owner: Member) {
+function viewDto(
+  reads: IssueViewReads,
+  member: Member,
+  policy: InitiativePolicy | null,
+  row: ViewRecord,
+  owner: ViewOwner,
+) {
   return Effect.gen(function* () {
     const definition = yield* Schema.decodeUnknownEffect(Definition)(row.definition);
-    const resolved = yield* resolveView(db, member, policy, definition);
+    const resolved = yield* resolveView(reads, member, policy, definition);
     const isOwn = row.ownerId === member.id;
     return {
       id: row.id,
@@ -414,13 +314,17 @@ function viewDto(db: Db, member: Member, policy: InitiativePolicy | null, row: R
   });
 }
 
-export function listViews(member: Member, query: { limit?: number; cursor?: string }) {
+export function listViewsWith<E, R>(
+  reads: IssueViewReads,
+  member: Member,
+  query: { limit?: number; cursor?: string },
+  count: CountIssues<E, R>,
+) {
   return Effect.gen(function* () {
-    const db = yield* Database;
-    const policy = yield* scopedInitiativePolicy(db, member);
+    const policy = yield* reads.scope(member);
     if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
-    const rows = yield* viewRows(db, member, policy);
-    const key = ({ row }: (typeof rows)[number]) => `${row.name.toLowerCase()}:${row.id}`;
+    const rows = yield* reads.entries(member, policy);
+    const key = ({ row }: ViewEntry) => `${row.name.toLowerCase()}:${row.id}`;
     const result = yield* page(
       rows.sort(byKey(key)),
       { org: member.organisationId, viewer: member.id },
@@ -430,13 +334,13 @@ export function listViews(member: Member, query: { limit?: number; cursor?: stri
     );
     const items = yield* Effect.forEach(result.items, ({ row, owner }) =>
       Effect.gen(function* () {
-        const view = yield* viewDto(db, member, policy, row, owner);
+        const view = yield* viewDto(reads, member, policy, row, owner);
         const { matchesNone, query: filters } = issueFilter(member, view.effectiveDefinition);
         const empty = matchesNone || view.resolution.unavailable.some((ref) => ref.wholeFilter);
-        const count = empty ? { items: [], nextCursor: null } : yield* listIssues(member, filters);
+        const matches = empty ? { items: [], nextCursor: null } : yield* count(member, filters);
         return {
           ...view,
-          issueCount: { value: count.items.length, atLeast: count.nextCursor !== null },
+          issueCount: { value: matches.items.length, atLeast: matches.nextCursor !== null },
         };
       }),
     );
@@ -444,19 +348,18 @@ export function listViews(member: Member, query: { limit?: number; cursor?: stri
   });
 }
 
-export function getView(member: Member, id: string) {
+export function getViewWith(reads: IssueViewReads, member: Member, id: string) {
   return Effect.gen(function* () {
-    const db = yield* Database;
-    const policy = yield* scopedInitiativePolicy(db, member);
+    const policy = yield* reads.scope(member);
     if (policy?.waiting) return yield* Effect.fail(problem(404, "Issue view not found."));
-    const [entry] = yield* viewRows(db, member, policy, id);
+    const [entry] = yield* reads.entries(member, policy, id);
     if (!entry) return yield* Effect.fail(problem(404, "Issue view not found."));
-    return yield* viewDto(db, member, policy, entry.row, entry.owner);
+    return yield* viewDto(reads, member, policy, entry.row, entry.owner);
   });
 }
 
 function validateDefinition(
-  db: Db,
+  reads: IssueViewReads,
   member: Member,
   policy: InitiativePolicy | null,
   definition: ViewDefinition,
@@ -477,25 +380,23 @@ function validateDefinition(
     ) {
       return yield* Effect.fail(problem(400, "The saved view definition contains invalid fields."));
     }
-    const { resolution } = yield* resolveView(db, member, policy, definition);
+    const { resolution } = yield* resolveView(reads, member, policy, definition);
     if (resolution.unavailable.length)
       return yield* Effect.fail(problem(400, "Choose available filters in this organisation."));
   });
 }
 
-type Change =
+export type ViewChange =
   | { create: typeof NewView.Type }
   | { id: string; edit: typeof EditView.Type }
   | { id: string; remove: number };
-export function changeView(member: Member, change: Change) {
-  return Effect.flatMap(Database, (db) =>
-    db.transaction((tx) =>
+export function changeViewWith(store: IssueViewStore, member: Member, change: ViewChange) {
+  return store.transaction(
+    (tx) =>
       Effect.gen(function* () {
-        yield* lockIssues(tx, member);
-        const actor = yield* currentScopedActor(tx, member);
-        const policy = yield* scopedInitiativePolicy(tx, actor);
+        const policy = yield* tx.scope(member);
         if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
-        const [old] = "id" in change ? yield* viewRows(tx, member, policy, change.id) : [];
+        const [old] = "id" in change ? yield* tx.entries(member, policy, change.id) : [];
         if ("id" in change) {
           if (!old) return yield* Effect.fail(problem(404, "Issue view not found."));
           if (old.row.ownerId !== member.id && (!("remove" in change) || member.agentRank))
@@ -505,12 +406,8 @@ export function changeView(member: Member, change: Change) {
               problem(409, "The issue view version is stale.", old.row.version),
             );
         }
-        const scope = and(
-          eq(issueViews.organisationId, member.organisationId),
-          "id" in change ? eq(issueViews.id, change.id) : undefined,
-        );
         if ("remove" in change) {
-          yield* tx.delete(issueViews).where(scope);
+          yield* tx.remove(member.organisationId, change.id);
           yield* viewAudit(tx, member, old!.row, "issueViewDeleted");
           return yield* viewDto(tx, member, policy, old!.row, old!.owner);
         }
@@ -518,58 +415,39 @@ export function changeView(member: Member, change: Change) {
         if (fields.definition) yield* validateDefinition(tx, member, policy, fields.definition);
         if (
           "create" in change &&
-          (yield* tx
-            .select({ id: issueViews.id })
-            .from(issueViews)
-            .where(
-              and(
-                eq(issueViews.organisationId, member.organisationId),
-                eq(issueViews.ownerId, member.id),
-              ),
-            )
-            .limit(50)).length === 50
+          (yield* tx.ownedCount(member.organisationId, member.id, ViewLimit)) === ViewLimit
         )
           return yield* Effect.fail(problem(400, "A member can save at most 50 issue views."));
-        if (fields.name) {
-          const [conflict] = yield* tx
-            .select({ id: issueViews.id })
-            .from(issueViews)
-            .where(
-              and(
-                eq(issueViews.organisationId, member.organisationId),
-                eq(issueViews.ownerId, member.id),
-                sql`lower(${issueViews.name}) = lower(${fields.name})`,
-                "id" in change ? sql`${issueViews.id} <> ${change.id}` : undefined,
-              ),
-            );
-          if (conflict)
-            return yield* Effect.fail(problem(409, "You already have a view with that name."));
-        }
-        const [row] =
+        if (
+          fields.name &&
+          (yield* tx.nameTaken(
+            member.organisationId,
+            member.id,
+            fields.name,
+            "id" in change ? change.id : undefined,
+          ))
+        )
+          return yield* Effect.fail(problem(409, "You already have a view with that name."));
+        const row =
           "create" in change
-            ? yield* tx
-                .insert(issueViews)
-                .values({
-                  ...change.create,
-                  organisationId: member.organisationId,
-                  ownerId: member.id,
-                })
-                .returning()
-            : yield* tx
-                .update(issueViews)
-                .set({ ...change.edit, version: old!.row.version + 1, updatedAt: sql`now()` })
-                .where(scope)
-                .returning();
+            ? yield* tx.insert(member.organisationId, member.id, change.create)
+            : yield* tx.update(member.organisationId, change.id, {
+                ...change.edit,
+                version: old!.row.version + 1,
+              });
         if (!row) return yield* Effect.fail(problem(500, "The issue view could not be saved."));
         yield* viewAudit(tx, member, row, old ? "issueViewUpdated" : "issueViewCreated");
-        return yield* viewDto(tx, member, policy, row, member);
+        return yield* viewDto(tx, member, policy, row, {
+          id: member.id,
+          displayName: member.displayName,
+        });
       }),
-    ),
+    member.organisationId,
   );
 }
 
-function viewAudit(db: Db, member: Member, row: Row, action: string) {
-  return recordAudit(db, member, {
+function viewAudit(tx: IssueViewEdits, member: Member, row: ViewRecord, action: string) {
+  return tx.audit(member, {
     action,
     entityType: "IssueView",
     entityId: row.id,
@@ -577,6 +455,30 @@ function viewAudit(db: Db, member: Member, row: Row, action: string) {
     changes: { visibility: row.visibility },
   });
 }
+
+export const listViews = (member: Member, query: { limit?: number; cursor?: string }) =>
+  onBackend({
+    postgres: (db) =>
+      listViewsWith(issueViewReadsPostgres(db), member, query, (scope, filters) =>
+        listIssuesPostgres(db, scope, filters),
+      ),
+    sqlite: ({ db }) =>
+      listViewsWith(issueViewReadsSqlite(db), member, query, (scope, filters) =>
+        listIssuesSqlite(db, scope, filters),
+      ),
+  });
+
+export const getView = (member: Member, id: string) =>
+  onBackend({
+    postgres: (db) => getViewWith(issueViewReadsPostgres(db), member, id),
+    sqlite: ({ db }) => getViewWith(issueViewReadsSqlite(db), member, id),
+  });
+
+export const changeView = (member: Member, change: ViewChange) =>
+  onBackend({
+    postgres: (db) => changeViewWith(issueViewStorePostgres(db), member, change),
+    sqlite: ({ db }) => changeViewWith(issueViewStoreSqlite(db), member, change),
+  });
 
 const params = { id: Uuid };
 export const viewGroup = HttpApiGroup.make("views")

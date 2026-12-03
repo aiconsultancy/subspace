@@ -1,0 +1,59 @@
+import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import type * as sqlite from "../../db/sqlite-schema";
+import type * as postgres from "../../schema";
+import type { UploadIdentity } from "../chat-uploads/contract";
+import type { NewUpload } from "../media-writes/contract";
+
+type UploadTable = typeof postgres.uploads | typeof sqlite.uploads;
+type Scope = UploadIdentity & {
+  readonly kind?: (typeof postgres.uploads.$inferSelect)["kind"];
+  readonly issueId?: string | null;
+};
+
+export const uploadRowFilter = (table: UploadTable, { organisationId, id, kind, issueId }: Scope) =>
+  and(
+    eq(table.organisationId, organisationId),
+    eq(table.id, id.toLowerCase()),
+    kind === undefined ? undefined : eq(table.kind, kind),
+    issueId ? eq(table.issueId, issueId) : undefined,
+  );
+
+export const uploadPurgeEligible = (table: UploadTable, expiration: Date, pendingCutoff: Date) =>
+  and(
+    isNull(table.purgedAt),
+    or(
+      eq(table.state, "deleted"),
+      lt(table.expiresAt, expiration),
+      and(eq(table.state, "pending"), lt(table.createdAt, pendingCutoff)),
+    ),
+  );
+
+/** A repeat copy may reuse a ready attachment but must not race a pending copy. */
+export const originalAttachment = (table: UploadTable, upload: NewUpload) => ({
+  where: and(
+    eq(table.organisationId, upload.organisationId),
+    eq(table.issueId, upload.issueId),
+    eq(table.kind, upload.kind),
+    eq(table.uploadedById, upload.uploadedById),
+    eq(table.fileName, upload.fileName),
+    eq(table.contentType, upload.contentType),
+    eq(table.sha256, upload.sha256),
+    inArray(table.state, ["ready", "pending"]),
+  ),
+  order: [desc(sql`(${eq(table.state, "ready")})`), asc(table.createdAt)],
+});
+
+export const pendingUpload = (table: UploadTable, row: UploadIdentity) =>
+  and(uploadRowFilter(table, row), eq(table.state, "pending"));
+
+/** Recheck eligibility in the atomic claim. The caller only needs to know if a row was returned. */
+export const claimUploadStatement = (
+  table: UploadTable,
+  row: UploadIdentity,
+  expiration: Date,
+  pendingCutoff: Date,
+) => sql`
+  update ${table} set ${sql.identifier(table.state.name)} = ${sql.param("deleted", table.state)}
+  where ${and(uploadRowFilter(table, row), uploadPurgeEligible(table, expiration, pendingCutoff))}
+  returning 1
+`;

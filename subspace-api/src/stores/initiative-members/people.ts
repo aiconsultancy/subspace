@@ -1,0 +1,69 @@
+import { Effect } from "effect";
+import { type Member } from "../../identity";
+import { cursorAfter, cursorAnchor } from "../../paging";
+import { dateTimeOrNull } from "../../validation";
+import type { RosterStore } from "./contract";
+import { requireInitiativeAdministrator } from "./policy";
+
+export type PeopleQueryInput = {
+  readonly cursor?: string;
+  readonly limit?: number;
+  readonly membership?: "none";
+};
+
+/**
+ * One page of the organisation's active humans, each with their direct memberships and owned
+ * initiatives. `membership: "none"` keeps only people with neither. Paging follows the sort key,
+ * and the cursor is bound to the filters it was issued for.
+ */
+export function listPeopleWith(store: RosterStore, member: Member, query: PeopleQueryInput) {
+  return store.transaction(
+    (edits) =>
+      Effect.gen(function* () {
+        yield* requireInitiativeAdministrator(edits, member);
+        const organisationId = member.organisationId;
+        const filter = { organisationId, view: "initiativeAccess", membership: query.membership };
+        const after = yield* cursorAnchor(filter, query.cursor);
+        const limit = query.limit ?? 50;
+        const people = yield* edits.people(
+          organisationId,
+          query.membership === "none",
+          after,
+          limit + 1,
+        );
+        const items = people.slice(0, limit);
+        const last = items.at(-1);
+        if (!last) return { items: [], nextCursor: null };
+        const nextCursor = people.length > limit ? cursorAfter(filter, last.key) : null;
+        const ids = items.map(({ id }) => id);
+        const memberships = Map.groupBy(
+          yield* edits.personMemberships(organisationId, ids),
+          ({ userId }) => userId,
+        );
+        const ownerships = Map.groupBy(
+          yield* edits.personOwnerships(organisationId, ids),
+          ({ userId }) => userId,
+        );
+        return {
+          items: items.map(({ id, displayName, username, email, lastActiveAt }) => ({
+            id,
+            displayName,
+            username,
+            email,
+            kind: "human" as const,
+            initiativeMemberships: (memberships.get(id) ?? []).map(({ initiativeId, role }) => ({
+              initiativeId,
+              role,
+            })),
+            ownedInitiativeIds: (ownerships.get(id) ?? []).map(
+              ({ id: initiativeId }) => initiativeId,
+            ),
+            lastActiveAt: dateTimeOrNull(lastActiveAt),
+          })),
+          nextCursor,
+        };
+      }),
+    member.organisationId,
+    "read",
+  );
+}

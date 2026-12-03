@@ -28,20 +28,33 @@ export function validateHumanApprovalTypes(
   input: readonly string[],
   previous: readonly string[] = [],
 ) {
-  return Effect.gen(function* () {
-    const types = input.map((type) => type.toLowerCase()).sort();
-    const additions = types.filter((type) => isUuid(type) && !previous.includes(type));
-    if (additions.length) {
-      const active = yield* db
+  return validateHumanApprovalTypesWith(
+    (ids) =>
+      db
         .select({ id: projectDocumentTypes.id })
         .from(projectDocumentTypes)
         .where(
           and(
             eq(projectDocumentTypes.organisationId, member.organisationId),
             eq(projectDocumentTypes.isActive, true),
-            inArray(projectDocumentTypes.id, additions),
+            inArray(projectDocumentTypes.id, ids),
           ),
-        );
+        ),
+    input,
+    previous,
+  );
+}
+
+export function validateHumanApprovalTypesWith<E>(
+  readActive: (ids: string[]) => Effect.Effect<readonly { id: string }[], E>,
+  input: readonly string[],
+  previous: readonly string[] = [],
+) {
+  return Effect.gen(function* () {
+    const types = input.map((type) => type.toLowerCase()).sort();
+    const additions = types.filter((type) => isUuid(type) && !previous.includes(type));
+    if (additions.length) {
+      const active = yield* readActive(additions);
       if (active.length !== additions.length)
         return yield* Effect.fail(
           problem(400, "Choose active document types in this organisation."),

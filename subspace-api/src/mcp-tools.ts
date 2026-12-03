@@ -30,7 +30,7 @@ import {
 import { ChatUploadId, ChatUploadInput } from "./media-contract";
 import { Storage } from "./storage";
 import { TextPageInput, readTextPage } from "./text-page";
-import { Database } from "./db";
+import type { SelectedDatabase } from "./db/selected";
 import {
   changeDecision,
   CountQuery as DecisionCountQuery,
@@ -119,7 +119,7 @@ import {
   listUsers,
   ProjectQuery,
   projectStates,
-  readProject,
+  readSelectedProject,
 } from "./projects";
 import { Add, Edit, Reorder, add, edit, list, reorder } from "./todos";
 import { Line, PageQuery, Ref, Uuid } from "./validation";
@@ -154,15 +154,18 @@ import {
 } from "./planning";
 
 type ToolProblem = (typeof endpointErrors)[number]["Type"];
+type ToolServices =
+  | SelectedDatabase
+  | GithubIntegration
+  | Storage
+  | import("./stores/audit/contract").AuditReader
+  | import("./stores/notifications/contract").Notifications;
 
 function tool<S extends Schema.Decoder<unknown>, A, E>(
   description: string,
   readOnly: boolean,
   schema: S,
-  run: (
-    member: Member,
-    args: S["Type"],
-  ) => Effect.Effect<A, E, Database | GithubIntegration | Storage>,
+  run: (member: Member, args: S["Type"]) => Effect.Effect<A, E, ToolServices>,
   advertisedSchema: Schema.Decoder<unknown> = schema,
 ) {
   const document = Schema.toJsonSchemaDocument(advertisedSchema, { onExcessProperty: "error" });
@@ -170,10 +173,7 @@ function tool<S extends Schema.Decoder<unknown>, A, E>(
     description,
     inputSchema: { ...document.schema, type: "object", $defs: document.definitions },
     annotations: { readOnlyHint: readOnly, openWorldHint: false },
-    call: (
-      member: Member,
-      input: unknown,
-    ): Effect.Effect<unknown, ToolProblem, Database | GithubIntegration | Storage> =>
+    call: (member: Member, input: unknown): Effect.Effect<unknown, ToolProblem, ToolServices> =>
       Effect.flatMap(
         Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" })(input).pipe(
           Effect.mapError(() => problem(400, "Check the tool argument fields and types.")),
@@ -553,7 +553,7 @@ export const mcpTools = {
       Schema.Struct({ ...issue, ...IssueReviewStatus.fields }),
       Schema.Struct({ ...document, documentRevision: Schema.optional(Version) }),
     ]),
-    (member, input): Effect.Effect<unknown, unknown, Database> =>
+    (member, input): Effect.Effect<unknown, unknown, SelectedDatabase> =>
       "document" in input
         ? documentReviewStatus(member, input.document, input.documentRevision)
         : issueReviewStatus(member, input.issue, input),
@@ -620,8 +620,7 @@ export const mcpTools = {
     "Get the current project decision by UUID or identifier, such as D-00042-EXA.",
     true,
     Schema.Struct(decision),
-    (member, { decisionId }) =>
-      Effect.flatMap(Database, (db) => getDecision(db, member, decisionId)),
+    (member, { decisionId }) => getDecision(member, decisionId),
   ),
   subspace_log_decision: tool(
     "Record a project decision. For a multiple-choice proposal, supply choices with stable option IDs and a recommendation. To ask in chat, set chatAnswerWindowMinutes and publish the returned decision reference.",
@@ -629,7 +628,7 @@ export const mcpTools = {
     Schema.Struct({ ...project, ...decisionFields }),
     (member, { project, ...input }) =>
       Effect.gen(function* () {
-        const found = yield* readProject(yield* Database, member, project);
+        const found = yield* readSelectedProject(member, project);
         return yield* createDecision(member, { ...input, projectId: found.project.id });
       }),
   ),
@@ -782,7 +781,7 @@ export const mcpTools = {
     NewIssueInProject,
     (member, { project, projectId, ...payload }) =>
       Effect.gen(function* () {
-        const found = yield* readProject(yield* Database, member, project);
+        const found = yield* readSelectedProject(member, project);
         if (projectId && found.project.id !== projectId)
           return yield* Effect.fail(problem(400, "The project references do not match."));
         return yield* createIssue(member, { ...payload, projectId: found.project.id });

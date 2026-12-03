@@ -1,0 +1,132 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
+import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
+
+const secret = "github-routes-fixture";
+const repository = "example/routes";
+
+type Api = Awaited<ReturnType<typeof startApi>>;
+
+describe.skipIf(!testDatabase)("GitHub routes on a PostgreSQL API", () => {
+  let database: Awaited<ReturnType<typeof isolatedDatabase>>;
+  let tenant: Awaited<ReturnType<typeof entraTenant>>;
+  let plain: Api;
+  let github: Api;
+  let admin: string;
+
+  beforeAll(async () => {
+    database = await isolatedDatabase("github_routes");
+    tenant = await entraTenant();
+    admin = await tenant.sign(crypto.randomUUID(), {
+      name: "Ada Admin",
+      email: "ada@example.com",
+      roles: ["Subspace.Admin"],
+    });
+    plain = await startApi(database.url, tenant.env, tenant.fetchRemote);
+    expect((await plain.call("/api/v1/me", admin)).status).toBe(200);
+    const { rows } = await database.client.query<{ id: string }>("SELECT id FROM organisations");
+    const organisationId = rows[0]!.id;
+    github = await startApi(
+      database.url,
+      {
+        ...tenant.env,
+        ENTRA_ADMIN_ROLE: "Subspace.Admin",
+        GITHUB_ORGANISATION_ID: organisationId,
+        GITHUB_WEBHOOK_SECRET: secret,
+      },
+      tenant.fetchRemote,
+    );
+  });
+  afterAll(async () => {
+    await plain?.close();
+    await github?.close();
+    await database?.drop();
+  });
+
+  const webhook = (event: string, body: unknown, signed = true) => {
+    const raw = JSON.stringify(body);
+    const signature = createHmac("sha256", secret).update(raw).digest("hex");
+    return fetch(`${github.origin}/api/v1/integrations/github/webhook`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-github-event": event,
+        ...(signed ? { "x-hub-signature-256": `sha256=${signature}` } : {}),
+      },
+      body: raw,
+    });
+  };
+
+  const pullRequest = (number: number, body: string | null) => ({
+    repository: { full_name: repository },
+    pull_request: {
+      number,
+      title: `Change ${number}`,
+      body,
+      user: { login: "example" },
+      head: { ref: `change-${number}` },
+      base: { ref: "main" },
+      state: "open",
+      draft: false,
+      merged_at: null,
+      closed_at: null,
+      updated_at: new Date().toISOString(),
+    },
+  });
+
+  test("the GitHub status reports the organisation's counts without a GitHub App", async () => {
+    const response = await github.call("/api/v1/integrations/github/status", admin);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      configured: false,
+      repositoryCount: 0,
+      pullRequestCount: 0,
+    });
+  });
+
+  test("repository settings, signed pull-request events and deployments reach the stored views", async () => {
+    const created = await github.call("/api/v1/projects", admin, "POST", {
+      key: "GIT",
+      name: "GitHub routes",
+    });
+    expect(created.status).toBe(201);
+    const project = await created.json();
+    const linked = await github.call(`/api/v1/projects/${project.id}/repositories`, admin, "PUT", {
+      version: project.version,
+      repositories: [repository],
+    });
+    expect(linked.status).toBe(200);
+    expect(await linked.json()).toMatchObject({
+      items: [{ repository }],
+    });
+    const issueCreated = await github.call("/api/v1/issues", admin, "POST", {
+      projectId: project.id,
+      title: "Pull request issue",
+      summary: "GitHub routes fixture",
+    });
+    expect(issueCreated.status).toBe(201);
+    const issue = await issueCreated.json();
+
+    expect((await webhook("pull_request", pullRequest(10, null), false)).status).toBe(401);
+    expect(
+      (await webhook("pull_request", pullRequest(10, `Fixes ${issue.identifier}`))).status,
+    ).toBe(204);
+    const pulls = await github.call(`/api/v1/issues/${issue.id}/pull-requests`, admin);
+    expect(await pulls.json()).toMatchObject({
+      items: [{ number: 10, referenceKind: "closes" }],
+    });
+
+    const deployment = {
+      repository: { full_name: repository },
+      deployment: { id: 501, sha: "a".repeat(40), environment: "production" },
+      deployment_status: { id: 701, state: "success", created_at: new Date().toISOString() },
+    };
+    expect((await webhook("deployment_status", deployment)).status).toBe(204);
+    const statuses = await github.call(`/api/v1/projects/${project.id}/deployment-statuses`, admin);
+    expect(await statuses.json()).toMatchObject({
+      items: [{ repository, deploymentId: 501, statusId: 701, state: "success" }],
+    });
+    const status = await github.call("/api/v1/integrations/github/status", admin);
+    expect(await status.json()).toMatchObject({ repositoryCount: 1, pullRequestCount: 1 });
+  });
+});

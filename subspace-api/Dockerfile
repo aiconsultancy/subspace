@@ -13,6 +13,7 @@ COPY package.json ./
 COPY src ./src
 COPY scripts ./scripts
 COPY drizzle ./drizzle
+COPY drizzle-sqlite ./drizzle-sqlite
 RUN install -d -o bun -g bun -m 0700 /app/.data
 USER bun
 ENV HOST=0.0.0.0 NODE_ENV=production

@@ -17,6 +17,7 @@ const Channels = Paragraph(8192);
 const MemberIds = Schema.Array(Uuid).check(Schema.isMaxLength(500));
 const Description = Paragraph(65_536);
 export const Version = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2147483647 }));
+export const maxInitiativeAncestorDepth = 5;
 
 export const InitiativeMemberRole = Schema.Literals(["viewer", "contributor"]);
 export const InitiativeMember = Schema.Struct({

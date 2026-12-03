@@ -1,6 +1,8 @@
+import { and, eq } from "drizzle-orm";
+import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect, Schema } from "effect";
 import type { Database } from "./db";
-import { recordAudit } from "./audit";
+import { recordAudit, type AuditFields } from "./audit";
 import type { Member } from "./identity";
 import { projectReviewRequirements, reviewReasoning } from "./schema";
 import { Line } from "./validation";
@@ -31,31 +33,68 @@ export const ReviewRequirementsInput = Schema.Struct({
   general: Schema.optional(InputRows),
 });
 
+type Db = (typeof Database)["Service"];
+export type StoredReviewRequirements = typeof projectReviewRequirements.$inferSelect.kinds;
+
+export const emptyReviewRequirements = (): StoredReviewRequirements => ({
+  spec: [],
+  requirements: [],
+  design: [],
+  general: [],
+});
+
+export function readReviewRequirements(db: Db, organisationId: string, projectId: string) {
+  return Effect.map(
+    db
+      .select({ kinds: projectReviewRequirements.kinds })
+      .from(projectReviewRequirements)
+      .where(
+        and(
+          eq(projectReviewRequirements.organisationId, organisationId),
+          eq(projectReviewRequirements.projectId, projectId),
+        ),
+      ),
+    ([row]) => row?.kinds ?? emptyReviewRequirements(),
+  );
+}
+
 export function writeReviewRequirements(
-  db: (typeof Database)["Service"],
+  db: Db,
   member: Member,
   projectId: string,
   version: number,
   input: typeof ReviewRequirementsInput.Type,
 ) {
+  return writeReviewRequirementsWith(
+    (kinds) =>
+      db
+        .insert(projectReviewRequirements)
+        .values({ organisationId: member.organisationId, projectId, kinds })
+        .onConflictDoUpdate({
+          target: [projectReviewRequirements.organisationId, projectReviewRequirements.projectId],
+          set: { kinds },
+        }),
+    (fields) => recordAudit(db, member, fields),
+    projectId,
+    version,
+    input,
+  );
+}
+
+export function writeReviewRequirementsWith(
+  save: (kinds: StoredReviewRequirements) => Effect.Effect<unknown, EffectDrizzleQueryError>,
+  audit: (fields: AuditFields) => Effect.Effect<unknown, EffectDrizzleQueryError>,
+  projectId: string,
+  version: number,
+  input: typeof ReviewRequirementsInput.Type,
+) {
   return Effect.gen(function* () {
-    const kinds: typeof projectReviewRequirements.$inferSelect.kinds = {
-      spec: [],
-      requirements: [],
-      design: [],
-      general: [],
-    };
+    const kinds = emptyReviewRequirements();
     for (const kind of ["spec", "requirements", "design", "general"] as const)
       kinds[kind] =
         input[kind]?.map(({ model, reasoning }) => ({ model, reasoning: reasoning ?? null })) ?? [];
-    yield* db
-      .insert(projectReviewRequirements)
-      .values({ organisationId: member.organisationId, projectId, kinds })
-      .onConflictDoUpdate({
-        target: [projectReviewRequirements.organisationId, projectReviewRequirements.projectId],
-        set: { kinds },
-      });
-    yield* recordAudit(db, member, {
+    yield* save(kinds);
+    yield* audit({
       action: "projectReviewRequirementsUpdated",
       projectId,
       entityType: "Project",

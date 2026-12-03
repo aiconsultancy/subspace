@@ -124,6 +124,8 @@ export async function workosEnvironment() {
 /** Waits until `count` connections to the database wait for a lock, other than `client`'s. */
 export async function lockWaiters(client: pg.Client, count: number) {
   for (let waited = 0; ; waited += 25) {
+    // A lock holder may call this inside a transaction, which otherwise keeps its first sample.
+    await client.query("SELECT pg_stat_clear_snapshot()");
     const { rows } = await client.query(
       "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
     );
@@ -171,15 +173,16 @@ function freePort() {
   return port!;
 }
 
-/** The API process on an ephemeral loopback port, against `databaseUrl`. */
+/** Start the API on an ephemeral loopback port. SQLite callers supply their database in `env`. */
 export async function startApi(
-  databaseUrl: string,
+  databaseUrl: string | undefined,
   env: Record<string, string>,
   fetchRemote?: RemoteFetch,
   store = {} as (typeof Storage)["Service"],
 ) {
   const port = freePort();
-  const options = config({ ...env, DATABASE_URL: databaseUrl, PORT: String(port) });
+  const database = databaseUrl === undefined ? {} : { DATABASE_URL: databaseUrl };
+  const options = config({ ...env, ...database, PORT: String(port) });
   const scope = await Effect.runPromise(Scope.make());
   await Effect.runPromise(
     Layer.buildWithScope(server(options, null, { store, fetchRemote }), scope),

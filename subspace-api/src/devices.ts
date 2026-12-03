@@ -1,17 +1,15 @@
-import { and, asc, desc, eq, type SQL } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
-import { lockOrganisation } from "./organisation-lock";
 import { CredentialScope, KeyAlgorithm } from "./agent-keys";
-import { type AuditFields, recordAudit } from "./audit";
-import { Database } from "./db";
-import { revokeDevices } from "./device-revocation";
+import { onBackend } from "./db/selected";
 import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { databaseNow } from "./pairing-invites";
-import { confirmCaller, managedPerson, type Caller } from "./people";
-import { endpointErrors, problem } from "./problems";
-import { agentCredentials, pairingInvites } from "./schema";
+import type { Caller } from "./people";
+import { endpointErrors } from "./problems";
+import type { DeviceRecord, DeviceStore } from "./stores/devices/contract";
+import { listDevicesWith, revokeDeviceWith } from "./stores/devices/policy";
+import { deviceStorePostgres } from "./stores/devices/postgres";
+import { deviceStoreSqlite } from "./stores/devices/sqlite";
 import { dateTime, dateTimeOrNull, NullableString, Timestamp, Uuid } from "./validation";
 
 /**
@@ -20,8 +18,6 @@ import { dateTime, dateTimeOrNull, NullableString, Timestamp, Uuid } from "./val
  * person's device, and these routes never show an agent's. The invites that pair devices are in
  * `invites.ts`.
  */
-
-type Db = (typeof Database)["Service"];
 
 export const Device = Schema.Struct({
   id: Uuid,
@@ -46,30 +42,8 @@ export const Device = Schema.Struct({
   headscale: Schema.optional(Schema.Literals(["enrolled", "removing", "removed"])),
 }).annotate({ identifier: "Device" });
 
-/** Devices with who issued the invite that paired each one. */
-const deviceRows = (db: Db, where: SQL | undefined) =>
-  db
-    .select({
-      device: agentCredentials,
-      invitedByUserId: pairingInvites.createdById,
-      invitedByDeviceId: pairingInvites.createdByCredentialId,
-      headscaleKeyId: pairingInvites.headscaleKeyId,
-      headscaleRemovedAt: pairingInvites.headscaleRemovedAt,
-    })
-    .from(agentCredentials)
-    .leftJoin(pairingInvites, eq(agentCredentials.pairingInviteId, pairingInvites.id))
-    .where(where);
-
-type DeviceRow = {
-  device: typeof agentCredentials.$inferSelect;
-  invitedByUserId: string | null;
-  invitedByDeviceId: string | null;
-  headscaleKeyId: string | null;
-  headscaleRemovedAt: Date | null;
-};
-
 const deviceDto = (
-  { device, invitedByUserId, invitedByDeviceId, headscaleKeyId, headscaleRemovedAt }: DeviceRow,
+  { device, invitedByUserId, invitedByDeviceId, headscaleKeyId, headscaleRemovedAt }: DeviceRecord,
   caller: Caller,
 ) => ({
   id: device.id,
@@ -97,66 +71,30 @@ const deviceDto = (
     : {}),
 });
 
+const withStore = <A, E, R>(run: (store: DeviceStore) => Effect.Effect<A, E, R>) =>
+  onBackend({
+    postgres: (db) => run(deviceStorePostgres(db)),
+    sqlite: ({ db }) => run(deviceStoreSqlite(db)),
+  });
+
 const listDevices = (caller: Caller, memberId: string | null) =>
   Effect.gen(function* () {
-    const db = yield* Database;
-    const owner = yield* managedPerson(db, caller, memberId);
-    const rows = yield* deviceRows(
-      db,
-      and(
-        eq(agentCredentials.organisationId, caller.organisationId),
-        eq(agentCredentials.userId, owner),
-      ),
-    ).orderBy(desc(agentCredentials.createdAt), asc(agentCredentials.id));
+    const rows = yield* withStore((store) => listDevicesWith(store, caller, memberId));
     return { items: rows.map((row) => deviceDto(row, caller)) };
   });
 
 /**
- * Revokes one device of a person, and what it issued (see `revokeDevices`). Its tokens are refused
+ * Revokes one device of a person, and what it issued (see `revokeDeviceWith`). Its tokens are refused
  * from its next request, and its IRC passwords from its next IRC sign-in; the person's other
  * devices keep working. Revoking a revoked device returns it unchanged, after revoking anything it
  * issued that is not yet revoked.
  */
 const revokeDevice = (signedIn: Caller, memberId: string | null, credentialId: string) =>
   Effect.gen(function* () {
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockOrganisation(tx, signedIn.organisationId);
-        const caller = yield* confirmCaller(tx, signedIn);
-        const owner = yield* managedPerson(tx, caller, memberId);
-        const [old] = yield* tx
-          .select()
-          .from(agentCredentials)
-          .where(
-            and(
-              eq(agentCredentials.organisationId, caller.organisationId),
-              eq(agentCredentials.userId, owner),
-              eq(agentCredentials.id, credentialId),
-            ),
-          )
-          .for("update");
-        if (!old)
-          return yield* Effect.fail(
-            problem(404, "Device was not found. Use an ID from the member's devices."),
-          );
-        const revoker = {
-          organisationId: caller.organisationId,
-          memberId: caller.id,
-          audit: (fields: AuditFields) => recordAudit(tx, caller, fields),
-        };
-        yield* revokeDevices(
-          tx,
-          revoker,
-          [old],
-          () =>
-            owner === caller.id ? "Revoked one of their devices." : "Revoked a member's device.",
-          yield* databaseNow(tx, caller.organisationId),
-        );
-        const [row] = yield* deviceRows(tx, eq(agentCredentials.id, old.id));
-        return deviceDto(row!, caller);
-      }),
+    const row = yield* withStore((store) =>
+      revokeDeviceWith(store, signedIn, memberId, credentialId),
     );
+    return deviceDto(row, signedIn);
   });
 
 const devices = Schema.Struct({ items: Schema.Array(Device) });

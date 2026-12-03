@@ -1,19 +1,25 @@
-import { and, eq, gt, isNull, ne, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { Context, Effect, Schema } from "effect";
 import { type PrincipalIdentity } from "./auth";
 import { type Config } from "./config";
-import { Database } from "./db";
-import {
-  fleets,
-  initiativeMemberships,
-  initiatives,
-  memberIdentities,
-  organisations,
-  pairingInvites,
-  ships,
-  users,
-} from "./schema";
-import { allocateUsername, lockUsernames, type NameSource } from "./usernames";
+import { type Database } from "./db";
+import { onBackend } from "./db/selected";
+import { pairingInvites, users } from "./schema";
+import { localMemberPostgres } from "./stores/dev-bootstrap/postgres";
+import { localMemberSqlite } from "./stores/dev-bootstrap/sqlite";
+import { keyOnlySubjectPrefix, pairedSubjectPrefix } from "./stores/member-lookup/lookup";
+import { findSignedInMemberPostgres } from "./stores/member-lookup/postgres";
+import { findSignedInMemberSqlite } from "./stores/member-lookup/sqlite";
+import { issuedPendingInvites } from "./stores/pairing-invite-ops/query";
+import { type NameSource } from "./usernames";
+
+export {
+  isKeyOnlySubject,
+  isLinkProvider,
+  linkProviders,
+  pairedSubjectPrefix,
+} from "./stores/member-lookup/lookup";
+export type { LinkProvider } from "./stores/member-lookup/lookup";
 
 export const AgentRank = Schema.Literals(["rearAdmiral", "captain", "crew"]);
 export const memberKind = (member: { agentRank: string | null }) =>
@@ -156,41 +162,8 @@ export class CurrentMember extends Context.Service<
  * provider issues, and a provider's token is never matched to such a subject: they sign in only
  * with their key credentials.
  */
-export const keyOnlySubjectPrefix = "subspace-agent:";
-export const pairedSubjectPrefix = "subspace-member:";
 export const keyOnlySubject = (userId: string) => `${keyOnlySubjectPrefix}${userId}`;
 export const pairedSubject = (userId: string) => `${pairedSubjectPrefix}${userId}`;
-export const isKeyOnlySubject = (subject: string) =>
-  subject.startsWith(keyOnlySubjectPrefix) || subject.startsWith(pairedSubjectPrefix);
-
-/** The providers whose accounts a member can link, named in the schema: see `linked-identities.ts`. */
-export const linkProviders = memberIdentities.provider.enumValues;
-export type LinkProvider = (typeof linkProviders)[number];
-export const isLinkProvider = (provider: string): provider is LinkProvider =>
-  (linkProviders as readonly string[]).includes(provider);
-
-/**
- * The condition that selects the link of a provider account, or undefined for a provider whose
- * accounts are never linked.
- */
-export const linkOf = (identity: PrincipalIdentity) =>
-  isLinkProvider(identity.provider)
-    ? and(
-        eq(memberIdentities.provider, identity.provider),
-        eq(memberIdentities.externalOrganisation, identity.externalOrganisation),
-        eq(memberIdentities.subject, identity.subject),
-      )
-    : undefined;
-
-const withAgentPlacement = (row: {
-  member: typeof users.$inferSelect;
-  fleet: string | null;
-  ship: string | null;
-}) => ({
-  ...row.member,
-  agentFleet: row.fleet ?? row.member.agentFleet,
-  agentShip: row.ship ?? row.member.agentShip,
-});
 
 /**
  * The member a provider account signs in as, and whether it is through a linked account: first
@@ -199,41 +172,9 @@ const withAgentPlacement = (row: {
  * refuses an account that a member is registered under, so at most one of the two matches.
  */
 export const findSignedInMember = (identity: PrincipalIdentity) =>
-  Effect.gen(function* () {
-    if (isKeyOnlySubject(identity.subject)) return undefined;
-    const db = yield* Database;
-    const [registered] = yield* db
-      .select({ member: users, fleet: fleets.slug, ship: ships.name })
-      .from(users)
-      .leftJoin(fleets, eq(fleets.id, users.agentFleetId))
-      .leftJoin(ships, eq(ships.id, users.agentShipId))
-      .innerJoin(organisations, eq(users.organisationId, organisations.id))
-      .where(
-        and(
-          eq(users.subject, identity.subject),
-          sql`not starts_with(${users.subject}, ${keyOnlySubjectPrefix})`,
-          sql`not starts_with(${users.subject}, ${pairedSubjectPrefix})`,
-          eq(organisations.provider, identity.provider),
-          eq(organisations.externalId, identity.externalOrganisation),
-        ),
-      );
-    if (registered) return { member: withAgentPlacement(registered), linked: false };
-    const link = linkOf(identity);
-    if (!link) return undefined;
-    const [linked] = yield* db
-      .select({ member: users, fleet: fleets.slug, ship: ships.name })
-      .from(memberIdentities)
-      .innerJoin(
-        users,
-        and(
-          eq(users.organisationId, memberIdentities.organisationId),
-          eq(users.id, memberIdentities.userId),
-        ),
-      )
-      .leftJoin(fleets, eq(fleets.id, users.agentFleetId))
-      .leftJoin(ships, eq(ships.id, users.agentShipId))
-      .where(link);
-    return linked ? { member: withAgentPlacement(linked), linked: true } : undefined;
+  onBackend({
+    postgres: (db) => findSignedInMemberPostgres(db, identity),
+    sqlite: ({ db }) => findSignedInMemberSqlite(db, identity),
   });
 
 /** The member a provider account signs in as, registered or through a linked account. */
@@ -251,16 +192,7 @@ export const revokeIssuedInvites = (tx: Db, member: Pick<Member, "id" | "organis
   tx
     .update(pairingInvites)
     .set({ revokedAt: new Date() })
-    .where(
-      and(
-        eq(pairingInvites.organisationId, member.organisationId),
-        eq(pairingInvites.createdById, member.id),
-        ne(pairingInvites.userId, member.id),
-        isNull(pairingInvites.redeemedAt),
-        isNull(pairingInvites.revokedAt),
-        gt(pairingInvites.expiresAt, sql`clock_timestamp()`),
-      ),
-    )
+    .where(issuedPendingInvites(pairingInvites, member, sql`clock_timestamp()`))
     .returning({ id: pairingInvites.id, userId: pairingInvites.userId });
 
 /** The audit fields of an invite revoked by `revokeIssuedInvites`. */
@@ -284,76 +216,13 @@ export const localMember = (
   dev: NonNullable<Config["dev"]>,
   reserved: ReadonlySet<string> = new Set(),
   usernameFrom: NameSource = { name: displayName, email },
-) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        const [newOrg] = yield* tx
-          .insert(organisations)
-          .values({ provider: "dev", externalId })
-          .onConflictDoNothing()
-          .returning();
-        const org =
-          newOrg ??
-          (yield* tx
-            .select()
-            .from(organisations)
-            .where(
-              and(eq(organisations.provider, "dev"), eq(organisations.externalId, externalId)),
-            ))[0]!;
-        yield* lockUsernames(tx, org.id);
-        const member =
-          (yield* tx
-            .select()
-            .from(users)
-            .where(and(eq(users.organisationId, org.id), eq(users.subject, email))))[0] ??
-          (yield* tx
-            .insert(users)
-            .values({
-              organisationId: org.id,
-              subject: email,
-              email,
-              displayName,
-              role: newOrg ? "admin" : "member",
-              username: yield* allocateUsername(tx, org.id, usernameFrom, reserved),
-            })
-            .returning())[0]!;
-
-        if (newOrg) {
-          const [fleet] = yield* tx
-            .insert(fleets)
-            .values({
-              organisationId: org.id,
-              slug: "local",
-              name: "Local fleet",
-              ircHost: dev.ircHost,
-              ircPort: dev.ircPort,
-              ircTls: false,
-            })
-            .returning();
-          const [initiative] = yield* tx
-            .insert(initiatives)
-            .values({
-              organisationId: org.id,
-              name: "Local workspace",
-              channels: dev.channels,
-              ownerId: member.id,
-              fleetId: fleet!.id,
-              status: "active",
-            })
-            .returning();
-          yield* tx.insert(initiativeMemberships).values({
-            organisationId: org.id,
-            initiativeId: initiative!.id,
-            userId: member.id,
-          });
-        }
-
-        return member;
-      }),
-    );
+) => {
+  const sign = { email, displayName, externalId, dev, reserved, usernameFrom };
+  return onBackend({
+    postgres: (db) => localMemberPostgres(db, sign),
+    sqlite: (activity) => localMemberSqlite(activity, sign),
   });
+};
 
 export const publicProfile = (member: Member) => ({
   role: isAdministrator(member) ? ("admin" as const) : ("member" as const),

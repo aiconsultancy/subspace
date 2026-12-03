@@ -69,9 +69,13 @@ export function cursorTime(column: SQLWrapper) {
   return sql<string>`to_char(${column} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') || '0+00:00'`;
 }
 
+export const cursorTimeFromDate = (date: Date) => `${date.toISOString().slice(0, 23)}0000+00:00`;
+
 export function encodeCursor(time: string, id: string) {
   return Buffer.from(`${time}|${id}`, "utf8").toString("base64");
 }
+
+export type CursorPosition = { time: string; id: string; timeMs: number };
 
 export function readCursor(cursor?: string) {
   if (cursor === undefined) return Effect.succeed(undefined);
@@ -88,7 +92,7 @@ export function readCursor(cursor?: string) {
       const milliseconds = `${time.slice(0, 23)}Z`;
       const date = new Date(milliseconds);
       if (!Number.isNaN(date.valueOf()) && date.toISOString() === milliseconds)
-        return Effect.succeed({ time, id });
+        return Effect.succeed({ time, id, timeMs: date.getTime() } satisfies CursorPosition);
     }
   }
   return Effect.fail(

@@ -1,9 +1,9 @@
-import { and, eq, isNull } from "drizzle-orm";
 import { Effect } from "effect";
-import { Database } from "./db";
+import type { Database } from "./db";
 import { type CurrentMember, isAdministrator, requestRole } from "./identity";
 import { problem } from "./problems";
-import { agentCredentials, users } from "./schema";
+import type { CallerRecheck, PeopleLookup } from "./stores/people/contract";
+import { callerRecheckPostgres, peopleLookupPostgres } from "./stores/people/postgres";
 
 /**
  * The people a signed-in request acts on: the caller as they stand under their organisation's
@@ -32,19 +32,7 @@ export const memberNotFound = () =>
 
 /** The person with this ID in the caller's organisation, if there is one. */
 export const findPerson = (db: Db, caller: Caller, memberId: string) =>
-  Effect.map(
-    db
-      .select()
-      .from(users)
-      .where(
-        and(
-          eq(users.organisationId, caller.organisationId),
-          eq(users.id, memberId),
-          isNull(users.agentRank),
-        ),
-      ),
-    (rows) => rows[0],
-  );
+  peopleLookupPostgres(db)(caller.organisationId, memberId);
 
 /**
  * The caller as they stand now, read in a transaction that holds their organisation's lock: still
@@ -54,24 +42,13 @@ export const findPerson = (db: Db, caller: Caller, memberId: string) =>
  * revocation that committed after the request signed in then refuses it, rather than racing it,
  * and one that waits for the lock sees what it did.
  */
-export const confirmCaller = (tx: Db, caller: Caller) =>
+export const confirmCallerWith = (store: CallerRecheck, caller: Caller) =>
   Effect.gen(function* () {
-    const [row] = yield* tx
-      .select({ active: users.active, role: users.role, tokenRole: users.tokenRole })
-      .from(users)
-      .where(and(eq(users.organisationId, caller.organisationId), eq(users.id, caller.id)))
-      .for("share");
+    const row = yield* store.membership(caller.organisationId, caller.id);
     if (!row?.active)
       return yield* Effect.fail(problem(403, "An active organisation membership is required."));
     if (caller.keyCredential) {
-      const [device] = yield* tx
-        .select({ id: agentCredentials.id })
-        .from(agentCredentials)
-        .where(
-          and(eq(agentCredentials.id, caller.keyCredential.id), isNull(agentCredentials.revokedAt)),
-        )
-        .for("share");
-      if (!device)
+      if (!(yield* store.credentialActive(caller.keyCredential.id)))
         return yield* Effect.fail(
           problem(403, "The key credential that signed this request was revoked."),
         );
@@ -87,12 +64,15 @@ export const confirmCaller = (tx: Db, caller: Caller) =>
     };
   });
 
+export const confirmCaller = (tx: Db, caller: Caller) =>
+  confirmCallerWith(callerRecheckPostgres(tx), caller);
+
 /**
  * The person whose devices or linked accounts a request manages: the caller, for the `/me`
  * routes, or for the `/members` routes a person of the caller's organisation, which only an
  * administrator may name.
  */
-export const managedPerson = (db: Db, caller: Caller, memberId: string | null) =>
+export const managedPersonWith = (lookup: PeopleLookup, caller: Caller, memberId: string | null) =>
   Effect.gen(function* () {
     if (memberId === null) {
       if (caller.agentRank)
@@ -105,7 +85,10 @@ export const managedPerson = (db: Db, caller: Caller, memberId: string | null) =
       return caller.id;
     }
     yield* adminOnly(caller);
-    const person = yield* findPerson(db, caller, memberId);
+    const person = yield* lookup(caller.organisationId, memberId);
     if (!person) return yield* Effect.fail(memberNotFound());
     return person.id;
   });
+
+export const managedPerson = (db: Db, caller: Caller, memberId: string | null) =>
+  managedPersonWith(peopleLookupPostgres(db), caller, memberId);

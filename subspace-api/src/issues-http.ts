@@ -1,5 +1,4 @@
-import { ApprovalCandidates, approvalCandidates } from "./approval-approvers";
-import { Database } from "./db";
+import { ApprovalCandidates, listApprovalCandidates } from "./approval-approvers";
 import { Version } from "./initiative-contract";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
@@ -33,7 +32,7 @@ import {
   setIssueArchived,
 } from "./issues";
 import { MovePreview, MoveQuery, MoveRequest, MoveResult, moveIssue, previewMove } from "./moves";
-import { endpointErrors, problem } from "./problems";
+import { endpointErrors } from "./problems";
 import { listPeople, PeopleQuery } from "./initiative-people";
 import { editProject } from "./project-updates";
 import {
@@ -56,7 +55,6 @@ import {
   Project,
   ProjectInput,
   ProjectQuery,
-  readProjectForWrite,
   projectStates,
   ProjectState,
   UserChoice,
@@ -288,16 +286,7 @@ export const projectsHandlers = (
     )
     .handle("approvalCandidates", ({ params }) =>
       handleDb(
-        Effect.gen(function* () {
-          const member = yield* CurrentMember;
-          const db = yield* Database;
-          const { project, actor } = yield* readProjectForWrite(db, member, params.reference);
-          if (actor.agentRank || (actor.role !== "admin" && actor.id !== project.leadId))
-            return yield* Effect.fail(
-              problem(403, "The human project lead or an organisation admin can list approvers."),
-            );
-          return { items: yield* approvalCandidates(db, actor, project.initiativeId) };
-        }),
+        Effect.flatMap(CurrentMember, (member) => listApprovalCandidates(member, params.reference)),
       ),
     )
     .handle("createProject", ({ payload }) =>

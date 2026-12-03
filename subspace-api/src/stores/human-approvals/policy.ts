@@ -1,0 +1,212 @@
+import { Effect, Schema } from "effect";
+import { marked } from "marked";
+import {
+  approvalTarget,
+  approveDesign,
+  approveDocument,
+  requestDesignChanges,
+} from "../../decision-choices";
+import { approvalType } from "../../document-approval-policy";
+import { Version } from "../../initiative-contract";
+import { problem } from "../../problems";
+import { isUuid, Line, Uuid } from "../../validation";
+import type {
+  ApprovalIssue,
+  ApprovalProject,
+  ApprovalScope,
+  BuiltInApprovalType,
+  HumanApprovalReads,
+  HumanApprovalStore,
+} from "./contract";
+
+export const frontendDesignApprovalRequired =
+  "Frontend work needs screenshots embedded in a current design document and a linked human approval of that exact revision. Keep design-only work in an unstarted state.";
+
+export const ApprovalItem = Schema.Struct({
+  documentId: Uuid,
+  documentReference: Line(50),
+  documentType: Line(50),
+  title: Line(200),
+  revision: Version,
+  status: Schema.Literals(["missing", "proposed", "approved", "changesRequested"]),
+  decisionReference: Schema.NullOr(Line(50)),
+});
+export type ApprovalItemValue = typeof ApprovalItem.Type;
+
+const builtInTypes: readonly string[] = ["spec", "requirements", "general"];
+
+const isApprovalConflict = (error: unknown) =>
+  typeof error === "object" && error !== null && "status" in error && error.status === 409;
+
+function screenshotIds(content: string) {
+  const ids = new Set<string>();
+  marked.walkTokens(marked.lexer(content), (token) => {
+    if (token.type !== "image" || !token.href.startsWith("nett-media:")) return;
+    const id = token.href.slice("nett-media:".length);
+    if (isUuid(id) && id === id.toLowerCase()) ids.add(id);
+  });
+  return [...ids];
+}
+
+function approvalScope(project: ApprovalProject, frontend: boolean): ApprovalScope {
+  return {
+    builtIn: project.requiredHumanApprovalTypes.filter((type): type is BuiltInApprovalType =>
+      builtInTypes.includes(type),
+    ),
+    custom: project.requiredHumanApprovalTypes.filter((type) => !builtInTypes.includes(type)),
+    frontend,
+  };
+}
+
+export function hasFrontendLabelWith(
+  store: Pick<HumanApprovalReads, "frontendLabel">,
+  labelIds: readonly string[],
+) {
+  return labelIds.length ? store.frontendLabel([...labelIds]) : Effect.succeed(false);
+}
+
+export function approvalItemsWith(
+  store: HumanApprovalReads,
+  issue: ApprovalIssue,
+  project: ApprovalProject,
+  frontend = false,
+) {
+  return Effect.gen(function* () {
+    const docs = yield* store.documents(issue.id, approvalScope(project, frontend));
+    if (!docs.length) return [];
+    const candidates = yield* store.decisions(issue);
+    return docs.map((doc): ApprovalItemValue => {
+      const approve = doc.type === "design" ? approveDesign : approveDocument;
+      const relevant = candidates.filter((row) => {
+        const approval = approvalTarget(row.choices);
+        return (
+          approval?.approve === approve &&
+          approval.target.documentId === doc.id &&
+          approval.target.documentRevision === doc.revision
+        );
+      });
+      const outcome = relevant.find(
+        (row) => row.option === approve || row.option === requestDesignChanges,
+      );
+      const decision = relevant.find((row) => row.status === "proposed");
+      const approved = outcome?.status === "accepted" && outcome.option === approve;
+      return {
+        documentId: doc.id,
+        documentReference: doc.reference,
+        documentType: approvalType(doc),
+        title: doc.title,
+        revision: doc.revision,
+        status: approved
+          ? "approved"
+          : decision
+            ? "proposed"
+            : outcome
+              ? "changesRequested"
+              : "missing",
+        decisionReference: (approved ? outcome : (decision ?? outcome))?.reference ?? null,
+      };
+    });
+  });
+}
+
+export function requireFrontendDesignWith(
+  store: HumanApprovalReads,
+  issue: ApprovalIssue,
+  nextLabels: readonly string[],
+  lockEvidence = true,
+) {
+  return Effect.gen(function* () {
+    const currentLabels = yield* store.issueLabelIds(issue.id);
+    if (!(yield* hasFrontendLabelWith(store, [...nextLabels, ...currentLabels]))) return;
+    const designs = yield* store.designs(issue.id, lockEvidence);
+    const outcomes = yield* store.designOutcomes(issue);
+    for (const design of designs) {
+      const outcome = outcomes.find(
+        ({ choices }) =>
+          choices?.designApproval?.issueId === issue.id &&
+          choices.designApproval.documentId === design.documentId &&
+          choices.designApproval.documentRevision === design.revision,
+      );
+      if (outcome?.status !== "accepted") continue;
+      const ids = screenshotIds(design.content);
+      if (!ids.length) continue;
+      if (yield* store.readyImage(issue.id, ids, lockEvidence)) return;
+    }
+    return yield* Effect.fail(problem(409, frontendDesignApprovalRequired));
+  });
+}
+
+export function requireHumanApprovalsWith(
+  store: HumanApprovalReads,
+  issue: ApprovalIssue,
+  project: ApprovalProject,
+  labels: readonly string[] = [],
+) {
+  return Effect.gen(function* () {
+    if (project.requireFrontendDesignApproval)
+      yield* requireFrontendDesignWith(store, issue, labels);
+    if (project.requiredHumanApprovalTypes.length) {
+      const items = yield* approvalItemsWith(store, issue, project);
+      const pending = items.find((item) => item.status !== "approved");
+      if (pending) {
+        const link = pending.decisionReference
+          ? ` Open decision ${pending.decisionReference}.`
+          : "";
+        return yield* Effect.fail(
+          problem(
+            409,
+            `${pending.documentReference} needs human approval of revision ${pending.revision}.${link}`,
+          ),
+        );
+      }
+    }
+  });
+}
+
+export function readHumanApprovalStatusWith(
+  store: HumanApprovalReads,
+  issue: ApprovalIssue,
+  project: ApprovalProject,
+) {
+  return Effect.gen(function* () {
+    const frontend =
+      project.requireFrontendDesignApproval &&
+      (yield* hasFrontendLabelWith(store, yield* store.issueLabelIds(issue.id)));
+    const items =
+      frontend || project.requiredHumanApprovalTypes.length
+        ? yield* approvalItemsWith(store, issue, project, frontend)
+        : [];
+    const frontendMet = frontend
+      ? yield* requireFrontendDesignWith(store, issue, [], false).pipe(
+          Effect.as(true),
+          Effect.catchIf(isApprovalConflict, () => Effect.succeed(false)),
+        )
+      : true;
+    return {
+      items,
+      frontendDesignRequired: frontend,
+      allMet:
+        frontendMet &&
+        items.every((item) => item.documentType === "design" || item.status === "approved"),
+    };
+  });
+}
+
+export function clearHumanApprovalReadinessWith(store: HumanApprovalStore, issueId: string) {
+  return Effect.gen(function* () {
+    if (yield* store.clearReadiness(issueId))
+      yield* store.recordActivity(issueId, "issue.changed", { fields: ["readyForAgents"] });
+  });
+}
+
+export function reconcileHumanApprovalReadinessWith(
+  store: HumanApprovalStore,
+  project: ApprovalProject & { id: string },
+) {
+  return Effect.gen(function* () {
+    for (const issue of yield* store.readyIssues(project.id))
+      yield* requireHumanApprovalsWith(store, issue, project).pipe(
+        Effect.catchIf(isApprovalConflict, () => clearHumanApprovalReadinessWith(store, issue.id)),
+      );
+  });
+}

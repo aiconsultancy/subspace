@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
-import { Context, Effect, Layer, Redacted, Result, Schema } from "effect";
+import { Context, Effect, Layer, Redacted, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   HttpApi,
@@ -11,20 +10,12 @@ import {
   HttpApiSecurity,
   OpenApi,
 } from "effect/http-api";
-import { activeCredential, insertCredential, readCertificate } from "./agent-credentials";
 import { CertificatePem, CredentialScopes } from "./agent-keys";
-import {
-  AgentName,
-  checkAgentNames,
-  findFleetOfficer,
-  IrcNick,
-  registerFleetOfficer,
-} from "./agents";
-import { recordAudit } from "./audit";
+import { AgentName, IrcNick } from "./agents";
 import { Database } from "./db";
-import { lockOrganisation } from "./organisation-lock";
-import { findFleet, FleetRef, ShipName } from "./fleets";
-import { CurrentMember, keyOnlySubject, type Member } from "./identity";
+import { onBackend, SelectedDatabase } from "./db/selected";
+import { FleetRef, ShipName } from "./fleets";
+import { CurrentMember, type Member } from "./identity";
 import { mintOneTimeToken, readOneTimeToken, sameHash } from "./one-time-tokens";
 import {
   BearerAuth,
@@ -33,14 +24,28 @@ import {
   ValidationErrors,
   versionedApi,
 } from "./middleware";
+import { endpointErrors, InternalError, problem, Unauthorised } from "./problems";
+import type {
+  EnrolmentTokenStore,
+  NewTokenRow,
+  TokenRow,
+} from "./stores/enrolment-tokens/contract";
 import {
-  endpointErrors,
-  InternalError,
-  problem,
-  Unauthorised,
-  validationProblem,
-} from "./problems";
-import { auditLogs, enrolmentTokens, fleets, ships } from "./schema";
+  enrolmentTokenStorePostgres,
+  insertTokenPostgres,
+} from "./stores/enrolment-tokens/postgres";
+import { enrolmentTokenStoreSqlite } from "./stores/enrolment-tokens/sqlite";
+import type { EnrolmentAuthStore } from "./stores/enrolment-auth/contract";
+import { enrolmentAuthStorePostgres } from "./stores/enrolment-auth/postgres";
+import { enrolmentAuthStoreSqlite } from "./stores/enrolment-auth/sqlite";
+import {
+  checkEnrolmentWith,
+  enrolWith,
+  invalidToken,
+  spent,
+} from "./stores/enrolment-redemption/policy";
+import { enrolmentRedemptionStorePostgres } from "./stores/enrolment-redemption/postgres";
+import { enrolmentRedemptionStoreSqlite } from "./stores/enrolment-redemption/sqlite";
 import { dateTime, dateTimeOrNull, Line, Timestamp, Uuid } from "./validation";
 
 /**
@@ -56,20 +61,11 @@ export const maxEnrolmentLifetime = 7 * 24 * 3600;
 export const defaultEnrolmentUses = 16;
 export const maxEnrolmentUses = 100;
 
-type TokenRow = typeof enrolmentTokens.$inferSelect;
-
 /** A new token for the row `id`, and the hash to store. */
 export const mintEnrolmentToken = (id: string) => mintOneTimeToken(enrolmentTokenPrefix, id);
 
 /** The row ID a token names and its hash, if it has the token's shape. */
 export const readEnrolmentToken = (token: string) => readOneTimeToken(enrolmentTokenPrefix, token);
-
-/** Why a token whose secret is right no longer registers anything, if it does not. */
-function spent(row: TokenRow, now = Date.now()) {
-  if (row.revokedAt) return "This enrolment token was revoked.";
-  if (row.expiresAt.valueOf() <= now) return "This enrolment token has expired.";
-  return undefined;
-}
 
 /** The fleet and organisation an accepted enrolment token registers agents in. */
 export class EnrolmentGrant extends Context.Service<
@@ -86,43 +82,52 @@ export class EnrolmentAuth extends HttpApiMiddleware.Service<
   error: [Unauthorised, InternalError],
 }) {}
 
-const invalidToken = "A valid enrolment token is required.";
+/**
+ * The grant a presented enrolment token names, if its row accepts it: the row must exist and its
+ * stored hash must match the token's in constant time, then it must be unrevoked and unexpired by
+ * this instance's clock. Uses are not checked, so an exhausted grant still authenticates; the
+ * enrolment itself refuses a new registration once it is used up.
+ */
+export const checkEnrolmentToken = (store: EnrolmentAuthStore, token: string) =>
+  Effect.gen(function* () {
+    const read = readEnrolmentToken(token);
+    if (!read) return yield* Effect.fail(problem(401, invalidToken));
+    const row = yield* store.findGrant(read.id).pipe(
+      Effect.tapError((error) =>
+        Effect.logError("The enrolment token could not be read", databaseFailure(error)),
+      ),
+      Effect.mapError(() => problem(500, "The enrolment token could not be checked.")),
+    );
+    if (!row || !sameHash(read.hash, row.tokenHash))
+      return yield* Effect.fail(problem(401, invalidToken));
+    const reason = spent(row);
+    if (reason) return yield* Effect.fail(problem(401, reason));
+    return { tokenId: row.id, organisationId: row.organisationId, fleetId: row.fleetId };
+  });
+
+const enrolmentAuthWith = (store: EnrolmentAuthStore) =>
+  EnrolmentAuth.of({
+    enrolmentToken: (next, { credential }) =>
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        if (!/^Bearer [^\s]+$/iu.test(request.headers.authorization ?? ""))
+          return yield* Effect.fail(problem(401, invalidToken));
+        const grant = yield* checkEnrolmentToken(store, Redacted.value(credential));
+        return yield* next.pipe(
+          Effect.provideService(EnrolmentGrant, grant),
+          Effect.map(HttpServerResponse.setHeader("Cache-Control", "no-store")),
+        );
+      }),
+  });
 
 export const enrolmentAuth = Layer.effect(
   EnrolmentAuth,
-  Effect.map(Database, (db) =>
-    EnrolmentAuth.of({
-      enrolmentToken: (next, { credential }) =>
-        Effect.gen(function* () {
-          const request = yield* HttpServerRequest.HttpServerRequest;
-          if (!/^Bearer [^\s]+$/iu.test(request.headers.authorization ?? ""))
-            return yield* Effect.fail(problem(401, invalidToken));
-          const read = readEnrolmentToken(Redacted.value(credential));
-          if (!read) return yield* Effect.fail(problem(401, invalidToken));
-          const [row] = yield* db
-            .select()
-            .from(enrolmentTokens)
-            .where(eq(enrolmentTokens.id, read.id))
-            .pipe(
-              Effect.tapError((error) =>
-                Effect.logError("The enrolment token could not be read", databaseFailure(error)),
-              ),
-              Effect.mapError(() => problem(500, "The enrolment token could not be checked.")),
-            );
-          if (!row || !sameHash(read.hash, row.tokenHash))
-            return yield* Effect.fail(problem(401, invalidToken));
-          const reason = spent(row);
-          if (reason) return yield* Effect.fail(problem(401, reason));
-          return yield* next.pipe(
-            Effect.provideService(EnrolmentGrant, {
-              tokenId: row.id,
-              organisationId: row.organisationId,
-              fleetId: row.fleetId,
-            }),
-            Effect.map(HttpServerResponse.setHeader("Cache-Control", "no-store")),
-          );
-        }),
-    }),
+  Effect.map(SelectedDatabase, (selected) =>
+    enrolmentAuthWith(
+      selected.backend === "postgres"
+        ? enrolmentAuthStorePostgres(selected.db)
+        : enrolmentAuthStoreSqlite(selected.db),
+    ),
   ),
 );
 
@@ -175,40 +180,62 @@ const fleetNotFound = () => problem(404, "Fleet not found.");
 
 type Db = (typeof Database)["Service"];
 
+export type EnrolmentGrantInput = Pick<
+  TokenRow,
+  "organisationId" | "fleetId" | "createdById" | "maxUses"
+> & { lifetime: number };
+
+/** A new fleet grant's row and its token text, which is never stored. */
+export function newEnrolmentGrant(input: EnrolmentGrantInput): {
+  token: string;
+  row: NewTokenRow;
+} {
+  const { lifetime, ...fields } = input;
+  const id = randomUUID();
+  const { token, hash } = mintEnrolmentToken(id);
+  return {
+    token,
+    row: { ...fields, id, tokenHash: hash, expiresAt: new Date(Date.now() + lifetime * 1000) },
+  };
+}
+
+/** The grant as its issuer sees it: the token text, returned once, with the stored expiry and uses. */
+export const issuedEnrolmentGrant = (row: TokenRow, token: string) => ({
+  id: row.id,
+  token,
+  expiresAt: dateTime(row.expiresAt),
+  maxUses: row.maxUses,
+});
+
 /** Insert a fleet grant within the caller's transaction. The caller audits its own provenance. */
-export const insertEnrolmentToken = (
-  tx: Db,
-  input: Pick<TokenRow, "organisationId" | "fleetId" | "createdById" | "maxUses"> & {
-    lifetime: number;
-  },
-) =>
+export const insertEnrolmentToken = (tx: Db, input: EnrolmentGrantInput) =>
   Effect.gen(function* () {
-    const { lifetime, ...fields } = input;
-    const id = randomUUID();
-    const { token, hash } = mintEnrolmentToken(id);
-    const [row] = yield* tx
-      .insert(enrolmentTokens)
-      .values({ ...fields, id, tokenHash: hash, expiresAt: new Date(Date.now() + lifetime * 1000) })
-      .returning();
-    return { id, token, expiresAt: dateTime(row!.expiresAt), maxUses: row!.maxUses };
+    const { token, row } = newEnrolmentGrant(input);
+    return issuedEnrolmentGrant(yield* insertTokenPostgres(tx, row), token);
   });
 
-const issueToken = (member: Member, reference: string, payload: typeof NewEnrolmentToken.Type) =>
+/** Issues a fleet's token and audits it in one transaction. The token text is returned only here. */
+export const issueTokenWith = (
+  store: EnrolmentTokenStore,
+  member: Member,
+  reference: string,
+  payload: typeof NewEnrolmentToken.Type,
+) =>
   Effect.gen(function* () {
     yield* adminOnly(member);
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
+    return yield* store.transaction((tx) =>
       Effect.gen(function* () {
-        const [fleet] = yield* findFleet(tx, member.organisationId, reference);
+        const fleet = yield* tx.fleet(member.organisationId, reference);
         if (!fleet) return yield* Effect.fail(fleetNotFound());
-        const grant = yield* insertEnrolmentToken(tx, {
+        const { token, row } = newEnrolmentGrant({
           organisationId: member.organisationId,
           fleetId: fleet.id,
           createdById: member.id,
           lifetime: payload.expiresInSeconds ?? defaultEnrolmentLifetime,
           maxUses: payload.maxUses ?? defaultEnrolmentUses,
         });
-        yield* recordAudit(tx, member, {
+        const grant = issuedEnrolmentGrant(yield* tx.insert(row), token);
+        yield* tx.audit(member, {
           action: "enrolmentTokenCreated",
           entityType: "EnrolmentToken",
           entityId: grant.id,
@@ -224,62 +251,62 @@ const issueToken = (member: Member, reference: string, payload: typeof NewEnrolm
     );
   });
 
-const listTokens = (member: Member, reference: string) =>
+const issueToken = (member: Member, reference: string, payload: typeof NewEnrolmentToken.Type) =>
+  onBackend({
+    postgres: (db) => issueTokenWith(enrolmentTokenStorePostgres(db), member, reference, payload),
+    sqlite: ({ db }) => issueTokenWith(enrolmentTokenStoreSqlite(db), member, reference, payload),
+  });
+
+/** Lists a fleet's tokens, newest first, without their secrets. */
+export const listTokensWith = (store: EnrolmentTokenStore, member: Member, reference: string) =>
   Effect.gen(function* () {
     yield* adminOnly(member);
-    const db = yield* Database;
-    const [fleet] = yield* findFleet(db, member.organisationId, reference);
+    const fleet = yield* store.reads.fleet(member.organisationId, reference);
     if (!fleet) return yield* Effect.fail(fleetNotFound());
-    const rows = yield* db
-      .select()
-      .from(enrolmentTokens)
-      .where(
-        and(
-          eq(enrolmentTokens.organisationId, member.organisationId),
-          eq(enrolmentTokens.fleetId, fleet.id),
-        ),
-      )
-      .orderBy(desc(enrolmentTokens.createdAt), desc(enrolmentTokens.id));
+    const rows = yield* store.reads.tokens(member.organisationId, fleet.id);
     return { items: rows.map(tokenDto) };
   });
 
-const revokeToken = (member: Member, reference: string, tokenId: string) =>
+const listTokens = (member: Member, reference: string) =>
+  onBackend({
+    postgres: (db) => listTokensWith(enrolmentTokenStorePostgres(db), member, reference),
+    sqlite: ({ db }) => listTokensWith(enrolmentTokenStoreSqlite(db), member, reference),
+  });
+
+/** Revokes a fleet's token under the organisation's lock, keeping its record. A repeat is unchanged. */
+export const revokeTokenWith = (
+  store: EnrolmentTokenStore,
+  member: Member,
+  reference: string,
+  tokenId: string,
+) =>
   Effect.gen(function* () {
     yield* adminOnly(member);
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
+    return yield* store.transaction((tx) =>
       Effect.gen(function* () {
-        yield* lockOrganisation(tx, member.organisationId);
-        const [fleet] = yield* findFleet(tx, member.organisationId, reference);
+        yield* tx.lockOrganisation(member.organisationId);
+        const fleet = yield* tx.fleet(member.organisationId, reference);
         if (!fleet) return yield* Effect.fail(fleetNotFound());
-        const [old] = yield* tx
-          .select()
-          .from(enrolmentTokens)
-          .where(
-            and(
-              eq(enrolmentTokens.organisationId, member.organisationId),
-              eq(enrolmentTokens.fleetId, fleet.id),
-              eq(enrolmentTokens.id, tokenId),
-            ),
-          )
-          .for("update");
+        const old = yield* tx.lockToken(member.organisationId, fleet.id, tokenId);
         if (!old) return yield* Effect.fail(problem(404, "Enrolment token not found."));
         if (old.revokedAt) return tokenDto(old);
-        const [row] = yield* tx
-          .update(enrolmentTokens)
-          .set({ revokedAt: new Date(), revokedById: member.id })
-          .where(eq(enrolmentTokens.id, old.id))
-          .returning();
-        yield* recordAudit(tx, member, {
+        const row = yield* tx.revoke(old.id, member.id, new Date());
+        yield* tx.audit(member, {
           action: "enrolmentTokenRevoked",
           entityType: "EnrolmentToken",
-          entityId: row!.id,
+          entityId: row.id,
           summary: "Revoked an enrolment token.",
-          changes: { fleetId: fleet.id, uses: row!.uses },
+          changes: { fleetId: fleet.id, uses: row.uses },
         });
-        return tokenDto(row!);
+        return tokenDto(row);
       }),
     );
+  });
+
+const revokeToken = (member: Member, reference: string, tokenId: string) =>
+  onBackend({
+    postgres: (db) => revokeTokenWith(enrolmentTokenStorePostgres(db), member, reference, tokenId),
+    sqlite: ({ db }) => revokeTokenWith(enrolmentTokenStoreSqlite(db), member, reference, tokenId),
   });
 
 const Enrolment = Schema.Struct({
@@ -298,174 +325,20 @@ const Enrolled = Schema.Struct({
   fingerprint: Schema.String,
 }).annotate({ identifier: "AgentEnrolled" });
 
-/** An audit row written by an enrolment token rather than a member. */
-const tokenAudit = (
-  organisationId: string,
-  fields: Pick<
-    typeof auditLogs.$inferInsert,
-    "action" | "entityType" | "entityId" | "summary" | "changes"
-  >,
-) => ({
-  ...fields,
-  organisationId,
-  actorType: "integration" as const,
-  actorId: null,
-  actorDisplayName: "Enrolment token",
-  source: "rest" as const,
-});
-
-/** What an enrolment asks for, without its key: the name, rank, ship and IRC nick. */
-type Wanted = Pick<typeof Enrolment.Type, "name" | "rank" | "ship" | "ircNick">;
-
-/** The ship a rank takes: a captain's own (required), none for a rear admiral (400 otherwise). */
-const shipOf = (payload: Wanted) => {
-  const shipName = payload.ship?.trim() || null;
-  if (payload.rank === "captain" && !shipName)
-    return Effect.fail(validationProblem("ship", "A captain needs a ship."));
-  if (payload.rank === "rearAdmiral" && shipName)
-    return Effect.fail(validationProblem("ship", "A rear admiral must not supply a ship."));
-  return Effect.succeed(shipName);
-};
-
 /**
- * Registers an agent of the token's fleet, or a credential of an existing one, under the
- * organisation's lock and the token's row lock. The agent is the active agent of that name in the
- * token's fleet, with the requested rank (findFleetOfficer); a new agent's name and IRC nick must
- * be free in the organisation (checkAgentNames). The same certificate again for the same agent
- * and scopes is answered 200 with the same IDs and uses nothing; any other registration uses one
- * of the token's uses.
+ * Registers an agent of the token's fleet, or a credential of an existing one, on the selected
+ * backend (see `enrolWith`). The same certificate again for the same agent and scopes is answered
+ * 200 with the same IDs and uses nothing; any other registration is answered 201.
  */
 const enrol = (grant: (typeof EnrolmentGrant)["Service"], payload: typeof Enrolment.Type) =>
-  Effect.gen(function* () {
-    const shipName = yield* shipOf(payload);
-    const certificate = yield* readCertificate(payload.certificate);
-    const scopes = [...payload.scopes].sort();
-    const db = yield* Database;
-    return yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        yield* lockOrganisation(tx, grant.organisationId);
-        const [token] = yield* tx
-          .select()
-          .from(enrolmentTokens)
-          .where(
-            and(
-              eq(enrolmentTokens.organisationId, grant.organisationId),
-              eq(enrolmentTokens.id, grant.tokenId),
-            ),
-          )
-          .for("update");
-        if (!token) return yield* Effect.fail(problem(401, invalidToken));
-        const reason = spent(token);
-        if (reason) return yield* Effect.fail(problem(401, reason));
-        const [fleet] = yield* tx
-          .select()
-          .from(fleets)
-          .where(and(eq(fleets.organisationId, token.organisationId), eq(fleets.id, token.fleetId)))
-          .for("share");
-        if (!fleet) return yield* Effect.fail(problem(401, invalidToken));
-
-        // Agent names are unique in an organisation, so at most one agent has this one.
-        const existing = yield* findFleetOfficer(tx, fleet, payload);
-
-        const active = yield* activeCredential(tx, certificate.fingerprint);
-        if (active) {
-          const same =
-            existing &&
-            active.organisationId === token.organisationId &&
-            active.userId === existing.id;
-          if (!same)
-            return yield* Effect.fail(problem(409, "This certificate is already registered."));
-          if (active.scopes.join(",") !== scopes.join(","))
-            return yield* Effect.fail(
-              problem(409, "This certificate is registered with other scopes."),
-            );
-          return HttpServerResponse.jsonUnsafe(
-            { agentId: existing.id, credentialId: active.id, fingerprint: active.fingerprint },
-            { status: 200 },
-          );
-        }
-        if (token.uses >= token.maxUses)
-          return yield* Effect.fail(problem(401, "This enrolment token has been used up."));
-
-        let agentId = existing?.id;
-        if (!existing) {
-          let ship: typeof ships.$inferSelect | undefined;
-          if (shipName) {
-            yield* tx
-              .insert(ships)
-              .values({ organisationId: fleet.organisationId, fleetId: fleet.id, name: shipName })
-              .onConflictDoNothing();
-            [ship] = yield* tx
-              .select()
-              .from(ships)
-              .where(
-                and(eq(ships.fleetId, fleet.id), sql`lower(${ships.name}) = lower(${shipName})`),
-              )
-              .for("share");
-            if (!ship)
-              return yield* Effect.fail(
-                problem(409, "The ship name changed. Retry the enrolment."),
-              );
-          }
-          // The administrator who issued the token is the registered sponsor of new officers.
-          agentId = yield* registerFleetOfficer(tx, fleet, ship, payload, token.createdById);
-          yield* tx.insert(auditLogs).values(
-            tokenAudit(token.organisationId, {
-              action: "agentEnrolled",
-              entityType: "Agent",
-              entityId: agentId,
-              summary: "Registered an agent with an enrolment token.",
-              changes: { enrolmentTokenId: token.id, fleetId: fleet.id, rank: payload.rank },
-            }),
-          );
-        }
-
-        const credential = yield* insertCredential(tx, {
-          organisationId: token.organisationId,
-          userId: agentId!,
-          certificate,
-          scopes,
-          enrolmentTokenId: token.id,
-        });
-        const [used] = yield* tx
-          .update(enrolmentTokens)
-          .set({ uses: sql`${enrolmentTokens.uses} + 1` })
-          .where(eq(enrolmentTokens.id, token.id))
-          .returning({ uses: enrolmentTokens.uses });
-        yield* tx.insert(auditLogs).values([
-          tokenAudit(token.organisationId, {
-            action: "agentCredentialAdded",
-            entityType: "AgentCredential",
-            entityId: credential.id,
-            summary: "Added a key credential to an agent with an enrolment token.",
-            changes: {
-              agentId: agentId!,
-              fingerprint: credential.fingerprint,
-              scopes: credential.scopes,
-              enrolmentTokenId: token.id,
-            },
-          }),
-          tokenAudit(token.organisationId, {
-            action: "enrolmentTokenUsed",
-            entityType: "EnrolmentToken",
-            entityId: token.id,
-            summary: "Used an enrolment token.",
-            changes: {
-              agentId: agentId!,
-              credentialId: credential.id,
-              agentCreated: !existing,
-              uses: used!.uses,
-            },
-          }),
-        ]);
-        return {
-          agentId: agentId!,
-          credentialId: credential.id,
-          fingerprint: credential.fingerprint,
-        };
-      }),
-    );
-  });
+  onBackend({
+    postgres: (db) => enrolWith(enrolmentRedemptionStorePostgres(db), grant, payload),
+    sqlite: ({ db }) => enrolWith(enrolmentRedemptionStoreSqlite(db), grant, payload),
+  }).pipe(
+    Effect.map(({ created, enrolled }) =>
+      created ? enrolled : HttpServerResponse.jsonUnsafe(enrolled, { status: 200 }),
+    ),
+  );
 
 /** At most this many agents in one enrolment check: a rear admiral and the installer's captains. */
 export const maxEnrolmentChecks = 50;
@@ -491,62 +364,17 @@ const EnrolmentCheckResult = Schema.Struct({
   ),
 }).annotate({ identifier: "AgentEnrolmentCheckResult" });
 
-/** A refusal an enrolment answers with a status and detail (400 or 409), as opposed to a failure. */
-const refusal = (error: unknown) =>
-  typeof error === "object" &&
-  error !== null &&
-  "status" in error &&
-  (error.status === 400 || error.status === 409) &&
-  "detail" in error &&
-  typeof error.detail === "string"
-    ? error.detail +
-      ("errors" in error && error.errors && typeof error.errors === "object"
-        ? Object.values(error.errors as Record<string, readonly string[]>)
-            .flat()
-            .map((message) => ` ${message}`)
-            .join("")
-        : "")
-    : undefined;
-
 /**
  * What enrolling each agent with this token would do, without a key and without changing
- * anything or using the token: add a key to the existing agent of that name in the fleet, make
- * a new agent, or refuse it, with the refusal's detail. The same rules as enrolment, so a
- * fleet's installer can check its officers' names before it registers anything.
+ * anything or using the token (see `checkEnrolmentWith`), on the selected backend.
  */
 const checkEnrolment = (
   grant: (typeof EnrolmentGrant)["Service"],
   payload: typeof EnrolmentCheck.Type,
 ) =>
-  Effect.gen(function* () {
-    const db = yield* Database;
-    const [fleet] = yield* db
-      .select()
-      .from(fleets)
-      .where(and(eq(fleets.organisationId, grant.organisationId), eq(fleets.id, grant.fleetId)));
-    if (!fleet) return yield* Effect.fail(problem(401, invalidToken));
-    const items = [];
-    for (const wanted of payload.agents) {
-      const decided = yield* Effect.gen(function* () {
-        yield* shipOf(wanted);
-        const existing = yield* findFleetOfficer(db, fleet, wanted);
-        if (existing) return "existing" as const;
-        yield* checkAgentNames(db, grant.organisationId, {
-          subject: keyOnlySubject(randomUUID()),
-          displayName: wanted.name,
-          agentIrcNick: wanted.ircNick ?? null,
-        });
-        return "new" as const;
-      }).pipe(Effect.result);
-      if (Result.isSuccess(decided)) {
-        items.push({ name: wanted.name, outcome: decided.success, detail: null });
-        continue;
-      }
-      const detail = refusal(decided.failure);
-      if (detail === undefined) return yield* Effect.fail(decided.failure);
-      items.push({ name: wanted.name, outcome: "refused" as const, detail });
-    }
-    return { items };
+  onBackend({
+    postgres: (db) => checkEnrolmentWith(enrolmentRedemptionStorePostgres(db), grant, payload),
+    sqlite: ({ db }) => checkEnrolmentWith(enrolmentRedemptionStoreSqlite(db), grant, payload),
   });
 
 const fleetParams = { reference: FleetRef };

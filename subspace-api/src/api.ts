@@ -1,7 +1,8 @@
 import { BunHttpServer } from "@effect/platform-bun";
 import { sql } from "drizzle-orm";
-import { Effect, Layer, Redacted, Schedule, Schema, type Types } from "effect";
+import { type Duration, Effect, Layer, Redacted, Schedule, Schema, type Types } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import type { SqlError } from "effect/sql/SqlError";
 import {
   HttpApi,
   HttpApiBuilder,
@@ -20,21 +21,19 @@ import {
   enrolmentTokenGroup,
   enrolmentTokenHandlers,
 } from "./enrolment";
-import { purgeAgentTokenIds, verifyKeyToken, type KeyTokenPolicy } from "./agent-keys";
+import { purgeAgentTokenIds } from "./agent-keys";
+import { bearerAuthLayer } from "./api-auth";
 import { agentGroup, agentHandlers } from "./agents";
 import { deviceGroup, deviceHandlers } from "./devices";
 import { inviteGroup, inviteHandlers } from "./invites";
 import { linkedIdentityGroup, linkedIdentityHandlers } from "./linked-identities";
 import { pairingGroup, pairingHandlers, pairingProblems } from "./pairing";
 import { auditGroup, auditHandlers } from "./audit";
-import {
-  devTokenLifetime,
-  isKeyTokenIssuer,
-  jwtVerifiers,
-  mintDevToken,
-  unverifiedIssuer,
-  type RemoteFetch,
-} from "./auth";
+import type { AuditReader } from "./stores/audit/contract";
+import { auditReaderLayer } from "./stores/audit/layer";
+import type { Notifications } from "./stores/notifications/contract";
+import { notificationsLayer } from "./stores/notifications/layer";
+import { devTokenLifetime, jwtVerifiers, mintDevToken, type RemoteFetch } from "./auth";
 import { commentGroup, commentHandlers } from "./comment-mutations";
 import { type Config } from "./config";
 import { documentGroup, documentHandlers } from "./documents";
@@ -52,7 +51,10 @@ import {
   DecisionOutcome,
   listDecisionOutcomes,
 } from "./decision-outcomes";
-import { Database, databaseLayer } from "./db";
+import { databaseLayer } from "./db";
+import { onBackend, SelectedDatabase } from "./db/selected";
+import type { SqliteError } from "./db/sqlite";
+import { sqliteRuntimeLayer } from "./db/sqlite-runtime";
 import { managementCheck, managementGroup, managementHandlers } from "./fleet-management";
 import { reconcileHeadscale } from "./headscale";
 import {
@@ -81,15 +83,8 @@ import {
 } from "./github";
 import { createGitHubClient } from "./github-app";
 import { GithubPollState, githubPollState, pollGitHub } from "./github-poll";
-import {
-  AgentRank,
-  CurrentMember,
-  localMember,
-  otherSignInRoleSource,
-  signedInAs,
-} from "./identity";
+import { AgentRank, CurrentMember, localMember } from "./identity";
 import { ircAuthenticateLayer, ircCredentialGroup, ircCredentialHandlers } from "./irc";
-import { signedInMember, type SignInPolicy } from "./registration";
 import { ReservedUsernames } from "./usernames";
 import {
   ChannelChanges,
@@ -106,7 +101,6 @@ import {
   Version,
 } from "./initiative-contract";
 import { changeInitiativeMember, listInitiativeMembers } from "./initiative-members";
-import { recordActiveMember } from "./initiative-people";
 import { initiativeProfile } from "./initiative-policy";
 import {
   assignFleet,
@@ -123,7 +117,6 @@ import { Email, Name, NullableString, PageQuery, pageOf, Slug, Uuid } from "./va
 
 import {
   BearerAuth,
-  databaseFailure,
   handleDb,
   validationErrors,
   ValidationErrors,
@@ -151,9 +144,14 @@ import { Storage, storage } from "./storage";
 import { todoGroup, todoHandlers } from "./todos";
 import { viewGroup, viewHandlers } from "./views";
 import { workflowGroup, workflowHandlers } from "./workflow";
-import { updateHubLayer, updatesGroup, updatesHandlers } from "./updates";
-
-const noStore = HttpServerResponse.setHeader("Cache-Control", "private, no-store");
+import {
+  IssueChangeSource,
+  updateHubLayer,
+  UpdateHub,
+  updatesGroup,
+  updatesHandlers,
+} from "./updates";
+import { postgresChangeSourceLayer } from "./updates/postgres";
 
 const healthGroup = HttpApiGroup.make("health").add(
   HttpApiEndpoint.get("health", "/health", {
@@ -458,7 +456,10 @@ export const agentApi = HttpApi.make("subspace").add(
 
 const healthLive = HttpApiBuilder.group(api, "health", (handlers) =>
   handlers.handle("health", () =>
-    Effect.flatMap(Database, (db) => db.execute(sql`SELECT 1`)).pipe(
+    onBackend({
+      postgres: (db) => db.execute(sql`SELECT 1`),
+      sqlite: ({ db }) => db.$client`SELECT 1`,
+    }).pipe(
       Effect.as({ status: "ok" as const }),
       Effect.mapError(() => problem(503, "The database is unavailable.")),
     ),
@@ -676,27 +677,42 @@ const sharedProblems = (unauthorised: string) =>
     { global: true },
   );
 
-function resourceLayers(options: Config, store: (typeof Storage)["Service"]) {
-  const dbLayer = databaseLayer(options.databaseUrl, options.databasePoolSize);
-  const github = options.github.app ? createGitHubClient(options.github.app) : null;
-  const resources = Layer.mergeAll(
-    dbLayer,
-    updateHubLayer(options.updates).pipe(Layer.provide(dbLayer)),
+type ResourceServices =
+  | SelectedDatabase
+  | AuditReader
+  | Notifications
+  | UpdateHub
+  | Storage
+  | GithubIntegration
+  | GithubPollState
+  | SlackDecisionRelay;
+
+export type Resources = Layer.Layer<ResourceServices, SqliteError | SqlError>;
+
+function resourceLayer(options: Config, store: (typeof Storage)["Service"]): Resources {
+  const database = options.database;
+  const runtime: Layer.Layer<IssueChangeSource | SelectedDatabase, SqliteError | SqlError> =
+    database.backend === "sqlite"
+      ? sqliteRuntimeLayer(database.path)
+      : postgresChangeSourceLayer().pipe(
+          Layer.provideMerge(databaseLayer(database.url, database.poolSize)),
+        );
+  return Layer.mergeAll(
     Layer.succeed(Storage, store),
     Layer.succeed(GithubIntegration, {
       secret: Redacted.make(options.github.webhookSecret),
       organisationId: options.github.organisationId,
       installationId: options.github.app?.installationId,
-      client: github,
+      client: options.github.app ? createGitHubClient(options.github.app) : null,
     }),
     Layer.succeed(GithubPollState, githubPollState(options.github)),
     Layer.succeed(SlackDecisionRelay, options.slackDecisionRelay),
     Layer.succeed(ReservedUsernames, options.reservedUsernames),
+    Layer.mergeAll(updateHubLayer(options.updates), auditReaderLayer, notificationsLayer).pipe(
+      Layer.provideMerge(runtime),
+    ),
   );
-  return { dbLayer, github, resources };
 }
-
-export type Resources = ReturnType<typeof resourceLayers>;
 
 /** The handlers of every group but development sign-in, built afresh for each listener. */
 function handlerLayers(hiddenTools: ReadonlySet<string>) {
@@ -730,92 +746,29 @@ function handlerLayers(hiddenTools: ReadonlySet<string>) {
   );
 }
 
-export function routes(
+function cleanupJob<A, E, R>(
+  work: Effect.Effect<A, E, R>,
+  interval: Duration.Input,
+  warning: string,
+) {
+  return Layer.effectDiscard(
+    work.pipe(
+      Effect.catch(() => Effect.logWarning(warning)),
+      Effect.repeat(Schedule.spaced(interval)),
+      Effect.forkScoped,
+    ),
+  );
+}
+
+function routes(
   options: Config,
   devKey: Uint8Array | null,
-  store: (typeof Storage)["Service"],
-  shared: Resources = resourceLayers(options, store),
+  resources: Resources,
   fetchRemote?: RemoteFetch,
 ) {
-  const { dbLayer, github, resources } = shared;
-  const verify = jwtVerifiers(options, devKey, fetchRemote);
   const workosSignInDisabled = options.providers.has("workos") && !options.workos;
-  const keyTokens: KeyTokenPolicy = {
-    agentAudience: options.agentTokenAudience,
-    deviceAudience: options.deviceTokenAudience,
-    providers: options.providers,
-  };
-  const signIn: SignInPolicy = {
-    autoRegister: options.autoRegister,
-    entraAdminRole: options.entra?.adminRole ?? null,
-    reservedUsernames: options.reservedUsernames,
-    registerGuests: options.entra?.registerGuests ?? false,
-  };
-  const auth = Layer.effect(
-    BearerAuth,
-    Effect.gen(function* () {
-      const db = yield* Database;
-      return BearerAuth.of({
-        bearer: (next, { credential }) =>
-          Effect.gen(function* () {
-            const request = yield* HttpServerRequest.HttpServerRequest;
-            if (!/^Bearer [^\s]+$/i.test(request.headers.authorization ?? "")) {
-              return yield* Effect.fail(problem(401, "A bearer access token is required."));
-            }
-            const token = Redacted.value(credential);
-            // An agent or device token, signed with the member's registered key, is only ever
-            // checked against key credentials, never by an identity provider's verifier.
-            if (isKeyTokenIssuer(unverifiedIssuer(token))) {
-              const signedIn = yield* verifyKeyToken(token, keyTokens).pipe(
-                Effect.provideService(Database, db),
-              );
-              return yield* next.pipe(
-                Effect.provideService(CurrentMember, {
-                  ...signedInAs(signedIn.member, otherSignInRoleSource(signIn)),
-                  tokenExpiresAt: signedIn.expiresAt,
-                  keyCredential: signedIn.credential,
-                  rearAdmiralDocumentWrites: options.rearAdmiralDocumentWrites,
-                }),
-                Effect.tap((response) => recordActiveMember(db, signedIn.member, response.status)),
-                Effect.map(noStore),
-              );
-            }
-            const identity = yield* Effect.promise(() => verify(token));
-            if (!identity)
-              return yield* Effect.fail(
-                problem(401, "The bearer access token is invalid or expired."),
-              );
-            const member = yield* signedInMember(identity, signIn).pipe(
-              Effect.provideService(Database, db),
-              Effect.tapError((error) =>
-                Effect.logError("The membership could not be resolved", databaseFailure(error)),
-              ),
-              Effect.mapError(() => problem(500, "The membership could not be resolved.")),
-            );
-            if (member?.agentRank && !member.active)
-              return yield* Effect.fail(
-                problem(
-                  403,
-                  `Agent '${member.displayName}' is deactivated. Ask a human to reactivate it.`,
-                ),
-              );
-            if (!member?.active)
-              return yield* Effect.fail(
-                problem(403, "An active organisation membership is required."),
-              );
-            return yield* next.pipe(
-              Effect.provideService(CurrentMember, {
-                ...member,
-                tokenExpiresAt: identity.expiresAt,
-                rearAdmiralDocumentWrites: options.rearAdmiralDocumentWrites,
-              }),
-              Effect.tap((response) => recordActiveMember(db, member, response.status)),
-              Effect.map(noStore),
-            );
-          }),
-      });
-    }),
-  ).pipe(Layer.provide(dbLayer));
+  const verify = jwtVerifiers(options, devKey, fetchRemote);
+  const auth = bearerAuthLayer(options, verify).pipe(Layer.provide(resources));
 
   // Groups the main listener alone serves: IRC credentials, agents' key credentials, fleet
   // enrolment, workstation pairing, people's devices and their linked provider accounts.
@@ -858,7 +811,7 @@ export function routes(
   const services = Layer.mergeAll(
     auth,
     validationErrors,
-    enrolmentAuth.pipe(Layer.provide(dbLayer)),
+    enrolmentAuth.pipe(Layer.provide(resources)),
     pairingProblems,
   );
 
@@ -875,47 +828,28 @@ export function routes(
           Layer.provide(services),
         )
   ).pipe(HttpRouter.provideRequest(resources));
-  const cleanup = Layer.effectDiscard(
-    purgeUploads.pipe(
-      Effect.catch(() => Effect.logWarning("The upload cleanup could not complete.")),
-      Effect.repeat(Schedule.spaced("1 minute")),
-      Effect.forkScoped,
-    ),
+  const jobs = Layer.mergeAll(
+    cleanupJob(purgeUploads, "1 minute", "The upload cleanup could not complete."),
+    cleanupJob(purgeAgentTokenIds, "1 minute", "The agent token cleanup could not complete."),
+    Layer.effectDiscard(pollGitHub(options.github)),
+    options.headscale
+      ? cleanupJob(
+          reconcileHeadscale(options.headscale, {
+            entraAdminRole: options.entra?.adminRole ?? null,
+            workosSignInDisabled,
+          }),
+          "20 seconds",
+          "Headscale device cleanup could not complete.",
+        )
+      : Layer.empty,
   ).pipe(Layer.provide(resources));
-  // Bounds the record of accepted agent tokens: each row outlives its token by a few minutes.
-  const tokenCleanup = Layer.effectDiscard(
-    purgeAgentTokenIds.pipe(
-      Effect.catch(() => Effect.logWarning("The agent token cleanup could not complete.")),
-      Effect.repeat(Schedule.spaced("1 minute")),
-      Effect.forkScoped,
-    ),
-  ).pipe(Layer.provide(resources));
-  const polling = Layer.effectDiscard(pollGitHub(options.github, github)).pipe(
-    Layer.provide(resources),
-  );
-  // Ergo's auth hook: outside the HttpApi, so outside the OpenAPI document and the bearer
-  // middleware, and on this listener only.
+  // Ergo's auth hook is outside the HttpApi and bearer middleware, on this listener only.
   const ircHook = ircAuthenticateLayer(options.irc).pipe(HttpRouter.provideRequest(resources));
-  const headscaleCleanup = options.headscale
-    ? Layer.effectDiscard(
-        reconcileHeadscale(options.headscale, {
-          entraAdminRole: options.entra?.adminRole ?? null,
-          workosSignInDisabled,
-        }).pipe(
-          Effect.catch(() => Effect.logWarning("Headscale device cleanup could not complete.")),
-          Effect.repeat(Schedule.spaced("20 seconds")),
-          Effect.forkScoped,
-        ),
-      ).pipe(Layer.provide(resources))
-    : Layer.empty;
   return Layer.mergeAll(
     endpoints,
     ircHook,
-    headscaleCleanup,
     managementCheck(options.fleetManagement).pipe(HttpRouter.provideRequest(resources)),
-    cleanup,
-    tokenCleanup,
-    polling,
+    jobs,
     sharedProblems("A valid Subspace access token is required."),
   );
 }
@@ -931,10 +865,10 @@ export const agentHandlerLayers = () =>
  */
 export function agentRoutes(
   listener: AgentListener,
-  shared: Pick<Resources, "dbLayer" | "resources">,
+  resources: Resources,
   rearAdmiralDocumentWrites: boolean,
   directory: Layer.Layer<AgentDirectory, unknown> = agentDirectory(listener).pipe(
-    Layer.provide(shared.dbLayer),
+    Layer.provide(resources),
   ),
 ) {
   const auth = agentAuth(rearAdmiralDocumentWrites).pipe(Layer.provide(directory));
@@ -942,7 +876,7 @@ export function agentRoutes(
     HttpApiBuilder.layer(agentApi).pipe(
       Layer.provide(agentHandlerLayers()),
       Layer.provide(Layer.merge(auth, validationErrors)),
-      HttpRouter.provideRequest(shared.resources),
+      HttpRouter.provideRequest(resources),
     ),
     agentRequestGuard,
     sharedProblems(`Identify the agent with the X-Subspace-Agent header on this listener.`),
@@ -965,9 +899,9 @@ export function server(
   devKey: Uint8Array | null,
   overrides: ServerOverrides = {},
 ) {
-  const store = overrides.store ?? storage(process.env);
-  const shared = overrides.shared ?? resourceLayers(options, store);
-  const main = HttpRouter.serve(routes(options, devKey, store, shared, overrides.fetchRemote), {
+  const resources =
+    overrides.shared ?? resourceLayer(options, overrides.store ?? storage(process.env));
+  const main = HttpRouter.serve(routes(options, devKey, resources, overrides.fetchRemote), {
     disableLogger: true,
   }).pipe(
     Layer.provide(
@@ -978,9 +912,9 @@ export function server(
       }),
     ),
   );
-  if (!options.agent) return main.pipe(Layer.provide(shared.resources));
+  if (!options.agent) return main.pipe(Layer.provide(resources));
   const agent = HttpRouter.serve(
-    agentRoutes(options.agent, shared, options.rearAdmiralDocumentWrites, overrides.directory),
+    agentRoutes(options.agent, resources, options.rearAdmiralDocumentWrites, overrides.directory),
     {
       disableLogger: true,
     },
@@ -998,6 +932,6 @@ export function server(
   // with a forked MemoMap, so its HttpRouter and routes are private to that listener ("Layers
   // first built inside the app are private to this server"): the agent port never serves the
   // main port's sign-in or administrator routes, and the agent guard never runs on the main
-  // port. tests/listeners.test.ts builds this composition and checks both ports.
-  return Layer.merge(main, agent).pipe(Layer.provide(shared.resources));
+  // port. tests/agent-listener.test.ts also checks cross-port delivery on both backends.
+  return Layer.merge(main, agent).pipe(Layer.provide(resources));
 }

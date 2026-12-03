@@ -76,9 +76,17 @@ export function validatedMentions(
   body?: string | null,
   old?: string | null,
 ) {
+  return validatedMentionsWith((ids) => mentionPeople(db, member, ids), body, old);
+}
+
+export function validatedMentionsWith<E>(
+  readPeople: (ids: string[]) => Effect.Effect<readonly Member[], E>,
+  body?: string | null,
+  old?: string | null,
+) {
   return Effect.gen(function* () {
     const ids = newMentionIds(body, old);
-    const people = yield* mentionPeople(db, member, ids);
+    const people = yield* readPeople(ids);
     if (ids.length !== people.filter((person) => person.active).length)
       return yield* Effect.fail(
         problem(400, "Mention existing active members of this organisation."),

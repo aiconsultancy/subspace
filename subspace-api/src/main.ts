@@ -1,9 +1,14 @@
 import { BunRuntime } from "@effect/platform-bun";
-import { Layer } from "effect";
+import { Effect, Layer } from "effect";
 import { server } from "./api";
 import { readDevKey } from "./auth";
 import { config } from "./config";
 
-const options = config();
-const devKey = options.dev ? await readDevKey(options.dev.keyPath) : null;
-BunRuntime.runMain(Layer.launch(server(options, devKey)));
+BunRuntime.runMain(
+  Effect.gen(function* () {
+    const options = yield* Effect.try(config);
+    const { dev } = options;
+    const key = dev ? yield* Effect.tryPromise(() => readDevKey(dev.keyPath)) : null;
+    yield* Layer.launch(server(options, key));
+  }),
+);

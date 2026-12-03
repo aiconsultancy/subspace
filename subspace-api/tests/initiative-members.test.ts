@@ -288,6 +288,25 @@ describe.skipIf(!testDatabase)("initiative membership roles", () => {
     );
   });
 
+  test("continues people pages in bytewise name order", async () => {
+    const firstName = await signIn("Ａlex");
+    const lastName = await signIn("𐐀na");
+    const route = "/api/v1/users?view=initiativeAccess";
+    const response = await api.call(route, admin.token);
+    expect(response.status).toBe(200);
+    const { items } = (await response.json()) as { items: { id: string }[] };
+    const limit = items.length - 1;
+    const paged = await api.call(`${route}&limit=${limit}`, admin.token);
+    expect(paged.status).toBe(200);
+    const first = await paged.json();
+    expect(first.items).toHaveLength(limit);
+    expect(first.items.at(-1)).toMatchObject({ id: firstName.id });
+    expect(first.nextCursor).not.toBeNull();
+    const next = await api.call(`${route}&limit=${limit}&cursor=${first.nextCursor}`, admin.token);
+    expect(next.status).toBe(200);
+    expect(await next.json()).toMatchObject({ items: [{ id: lastName.id }], nextCursor: null });
+  });
+
   test("an admin deactivated while waiting for the organisation lock cannot write roles", async () => {
     const id = await create("Review queue");
     const tempAdmin = await signIn("Temporary Admin", [appRole]);
