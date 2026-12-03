@@ -4,8 +4,10 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import socket
 import subprocess
 import sys
+import tempfile
 from threading import Thread
 import unittest
 
@@ -54,10 +56,29 @@ def fleet_api():
 
 
 class CrewMappingTests(unittest.TestCase):
+    def query(self, port, *arguments):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as listener:
+            path = str(Path(directory) / "mapping.sock")
+            listener.bind(path)
+            listener.listen()
+
+            def serve():
+                with listener.accept()[0] as connection:
+                    subprocess.run([sys.executable, SCRIPT, "serve", str(port)],
+                                   stdin=connection, stdout=connection, check=True)
+
+            thread = Thread(target=serve)
+            thread.start()
+            result = subprocess.run([sys.executable, SCRIPT, "query", path, *arguments],
+                                    capture_output=True, text=True, timeout=10)
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+            return result
+
     def test_one_ship_reports_only_live_mapping_with_explicit_default(self):
         with fleet_api() as port:
-            result = subprocess.run([sys.executable, SCRIPT, str(port), "test-ship"],
-                                    check=True, capture_output=True, text=True)
+            result = self.query(port, "test-ship")
+        self.assertEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout), {"ships": [{
             "ship": "test-ship",
             "available": True,
@@ -74,13 +95,13 @@ class CrewMappingTests(unittest.TestCase):
 
     def test_fleet_read_keeps_available_ships_alongside_failures(self):
         with fleet_api() as port:
-            result = subprocess.run([sys.executable, SCRIPT, str(port)], capture_output=True, text=True)
+            result = self.query(port)
         self.assertEqual(result.returncode, 1)
         ready, offline = json.loads(result.stdout)["ships"]
         self.assertTrue(ready["available"])
         self.assertEqual(offline, {"ship": "offline", "available": False, "error": "Fleet API returned HTTP 503"})
 
     def test_ship_input_cannot_select_another_endpoint(self):
-        result = subprocess.run([sys.executable, SCRIPT, "1", "../fleet"], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("Invalid ship ID", result.stderr)
+        result = subprocess.run([sys.executable, SCRIPT, "serve", "1"], input="../fleet\n",
+                                capture_output=True, text=True)
+        self.assertEqual(json.loads(result.stdout), {"error": "Invalid ship ID"})

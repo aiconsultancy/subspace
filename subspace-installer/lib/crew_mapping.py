@@ -5,11 +5,14 @@ from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection, HTTPException
 import json
 import re
+import socket
 import sys
 
 
 COMMAND = "subspace-crew-mapping"
+SOCKET_PATH = "/run/subspace-fleet-crew-mapping.sock"
 SHIP_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]*")
+READ_ERRORS = (OSError, HTTPException, ValueError, KeyError, TypeError)
 
 
 def enabled(cfg, person):
@@ -49,28 +52,53 @@ def read_ship(port, ship_id):
                 })
             crew.append({"id": member["id"], "name": member["name"], "projects": projects})
         return {"ship": ship_id, "available": True, "crew": crew}
-    except (OSError, HTTPException, ValueError, KeyError, TypeError) as error:
+    except READ_ERRORS as error:
         return {"ship": ship_id, "available": False, "error": str(error)}
 
 
-def main():
-    parser = argparse.ArgumentParser(prog=COMMAND, description=__doc__)
-    parser.add_argument("port", type=int, help=argparse.SUPPRESS)
-    parser.add_argument("ship", nargs="?", help="Ship ID. Omit for all captain ships.")
-    args = parser.parse_args()
+def serve(port):
+    """Run on a systemd-accepted connection, with the Fleet API port fixed by the installer."""
     try:
-        if args.ship:
-            ships = [read_ship(args.port, args.ship)]
+        request = sys.stdin.buffer.readline(256)
+        if not request.endswith(b"\n"):
+            raise ValueError("Invalid ship ID")
+        requested = request[:-1].decode("ascii")
+        if requested:
+            ships = [read_ship(port, requested)]
         else:
-            ids = [ship["id"] for ship in read(args.port, "fleet")["ships"]]
+            ids = [ship["id"] for ship in read(port, "fleet")["ships"]]
             with ThreadPoolExecutor(max_workers=4) as readers:
-                ships = list(readers.map(lambda ship_id: read_ship(args.port, ship_id), ids))
-    except (OSError, HTTPException, ValueError, KeyError, TypeError) as error:
+                ships = list(readers.map(lambda ship_id: read_ship(port, ship_id), ids))
+        json.dump({"ships": ships}, sys.stdout)
+    except READ_ERRORS as error:
+        json.dump({"error": str(error)}, sys.stdout)
+
+
+def main(socket_path, argv):
+    parser = argparse.ArgumentParser(prog=COMMAND, description=__doc__)
+    parser.add_argument("ship", nargs="?", help="Ship ID. Omit for all captain ships.")
+    args = parser.parse_args(argv)
+    try:
+        if args.ship is not None and not SHIP_ID.fullmatch(args.ship):
+            raise ValueError("Invalid ship ID")
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(45)
+            connection.connect(socket_path)
+            connection.sendall(f"{args.ship or ''}\n".encode())
+            with connection.makefile() as stream:
+                result = json.load(stream)
+        if "error" in result:
+            raise ValueError(result["error"])
+    except READ_ERRORS as error:
         print(f"{COMMAND}: {error}", file=sys.stderr)
         return 1
-    print(json.dumps({"ships": ships}, indent=2))
-    return 0 if all(ship["available"] for ship in ships) else 1
+    print(json.dumps(result, indent=2))
+    return 0 if all(ship["available"] for ship in result["ships"]) else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    mode, endpoint, *arguments = sys.argv[1:]
+    if mode == "serve":
+        serve(int(endpoint))
+    else:
+        sys.exit(main(endpoint, arguments))

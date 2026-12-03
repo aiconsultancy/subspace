@@ -3874,6 +3874,50 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
     return [service_unit, socket_unit]
 
 
+def crew_mapping_units(cfg):
+    rear = cfg["members"][0]
+    command = APP / "bin" / crew_mapping.COMMAND
+    if not crew_mapping.enabled(cfg, rear):
+        command.unlink(missing_ok=True)
+        return []
+    user = f"ss-{rear['id']}"
+    script = APP / "lib/crew_mapping.py"
+    port = cfg["stargate"]["api"]["port"]
+    path = crew_mapping.SOCKET_PATH
+    write(command, f'#!/bin/sh\nexec /usr/bin/python3 {script} query {path} "$@"\n', 0o750, user)
+    socket_unit = f"{PREFIX}crew-mapping.socket"
+    service_unit = f"{PREFIX}crew-mapping@.service"
+    write(SYSTEMD / socket_unit, f"""[Unit]
+Description=Rear admiral crew mapping socket
+[Socket]
+ListenStream={path}
+SocketUser={user}
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
+""", 0o644)
+    write(SYSTEMD / service_unit, f"""[Unit]
+Description=Read fleet crew project mappings
+[Service]
+ExecStart=/usr/bin/python3 {script} serve {port}
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=45
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+""", 0o644)
+    return [service_unit, socket_unit]
+
+
 def render(cfg, extra, prune=False):
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
@@ -3959,14 +4003,7 @@ def render(cfg, extra, prune=False):
                 ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "cloud", str(prune).lower()],
                 input=json_text(files), text=True, check=True,
             )
-    rear = cfg["members"][0]
-    mapping_command = APP / "bin" / crew_mapping.COMMAND
-    if crew_mapping.enabled(cfg, rear):
-        port = cfg["stargate"]["api"]["port"]
-        write(mapping_command, f'#!/bin/sh\nexec /usr/bin/python3 {APP}/lib/crew_mapping.py {port} "$@"\n',
-              0o750, f"ss-{rear['id']}")
-    else:
-        mapping_command.unlink(missing_ok=True)
+    units.extend(crew_mapping_units(cfg))
     if enrolled(cfg):
         # The socket directories are owned by groups created with the officer accounts above.
         sockets = agent_socket_directories(cfg)
@@ -4011,6 +4048,7 @@ def render(cfg, extra, prune=False):
         medical_after.append(local_unit)
     units.extend(medical_units(cfg, extra.get("medical", {}), medical_after))
     groups = {}
+    rear = cfg["members"][0]
     default_group = "gateway" if rear["harness"]["type"] == "opencode" else "gateway-opencode"
     for person in cfg["members"]:
         agent_id = person["id"]
