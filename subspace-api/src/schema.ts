@@ -1745,6 +1745,8 @@ export const pullRequestActivity = pgTable(
     pullRequestId: uuid("pull_request_id").notNull(),
     changedAt: timestamp("changed_at", { withTimezone: true }).notNull(),
     observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
+    title: text(),
+    state: text(),
   },
   (t) => [
     primaryKey({ columns: [t.organisationId, t.pullRequestId, t.changedAt] }),

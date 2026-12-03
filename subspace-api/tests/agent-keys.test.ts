@@ -308,7 +308,7 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
       );
     }
     await db.query(
-      "UPDATE github_pull_requests SET github_updated_at = $1, last_observed_at = $1 WHERE organisation_id=$2 AND repository='example/local'",
+      "UPDATE github_pull_requests SET github_updated_at = $1, last_observed_at = $1, title = 'Later work' WHERE organisation_id=$2 AND repository='example/local'",
       ["2026-07-01T10:00:00Z", org],
     );
     const activity = `/api/v1/fleets/${fleetId}/initiative-daily-update-activity?from=2026-06-30T08:30:00Z&through=2026-07-01T08:30:00Z`;
@@ -325,6 +325,7 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
             {
               kind: "pullRequest",
               reference: "https://github.com/example/local/pull/7",
+              title: "Recent work",
             },
           ],
         },

@@ -1817,7 +1817,7 @@ Follow `nextAfter` as `after` even when a page has no active initiatives. An ini
 nearest fleet assignment and takes activity from its direct, unarchived projects. The evidence includes
 issues, decisions and synced pull requests. A shared repository can contribute through tracked work
 attributed to the initiative's own projects. A synced pull-request update counts in the window
-when the integration first observes it. Later updates do not erase earlier observations.
+when the integration first observes it. Later updates do not erase the recorded title or state.
 
 Publish with `PUT /api/v1/initiatives/{id}/daily-updates/{reportDate}` and the same
 `from` and `through` used for discovery. The date is the scheduler's local calendar day.

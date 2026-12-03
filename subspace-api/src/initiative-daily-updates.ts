@@ -1,3 +1,4 @@
+import { alias } from "drizzle-orm/pg-core";
 import {
   and,
   desc,
@@ -8,6 +9,8 @@ import {
   lt,
   lte,
   notInArray,
+  notExists,
+  gt,
   max,
   sql,
   or,
@@ -370,10 +373,13 @@ function activityEvidence(db: Db, member: Member, id: string, from: Date, throug
           inArray(issues.projectId, projectIds),
         ),
       );
-    const recentPullRequests = db
+    const later = alias(pullRequestActivity, "later_observation");
+    const observations = db
       .select({
         id: pullRequestActivity.pullRequestId,
-        at: max(pullRequestActivity.observedAt).as("last_at"),
+        observedAt: pullRequestActivity.observedAt,
+        title: pullRequestActivity.title,
+        state: pullRequestActivity.state,
       })
       .from(pullRequestActivity)
       .where(
@@ -381,20 +387,38 @@ function activityEvidence(db: Db, member: Member, id: string, from: Date, throug
           eq(pullRequestActivity.organisationId, org),
           gte(pullRequestActivity.observedAt, from),
           lt(pullRequestActivity.observedAt, through),
+          notExists(
+            db
+              .select({ id: later.pullRequestId })
+              .from(later)
+              .where(
+                and(
+                  eq(later.organisationId, org),
+                  eq(later.pullRequestId, pullRequestActivity.pullRequestId),
+                  lt(later.observedAt, through),
+                  or(
+                    gt(later.observedAt, pullRequestActivity.observedAt),
+                    and(
+                      eq(later.observedAt, pullRequestActivity.observedAt),
+                      gt(later.changedAt, pullRequestActivity.changedAt),
+                    ),
+                  ),
+                ),
+              ),
+          ),
         ),
       )
-      .groupBy(pullRequestActivity.pullRequestId)
       .as("recent_pull_requests");
     const changedPullRequests = yield* db
       .select({
         repository: pullRequests.repository,
         number: pullRequests.number,
-        title: pullRequests.title,
-        state: pullRequests.state,
-        occurredAt: recentPullRequests.at,
+        title: observations.title,
+        state: observations.state,
+        occurredAt: observations.observedAt,
       })
       .from(pullRequests)
-      .innerJoin(recentPullRequests, eq(recentPullRequests.id, pullRequests.id))
+      .innerJoin(observations, eq(observations.id, pullRequests.id))
       .where(
         and(
           eq(pullRequests.organisationId, org),
@@ -407,7 +431,7 @@ function activityEvidence(db: Db, member: Member, id: string, from: Date, throug
           ),
         ),
       )
-      .orderBy(desc(recentPullRequests.at), pullRequests.id)
+      .orderBy(desc(observations.observedAt), pullRequests.id)
       .limit(evidenceLimit);
 
     const evidence: Evidence[] = [
@@ -427,8 +451,8 @@ function activityEvidence(db: Db, member: Member, id: string, from: Date, throug
               {
                 kind: "pullRequest" as const,
                 reference: `https://github.com/${repository}/pull/${number}`,
-                title,
-                state,
+                title: title ?? "Pull request activity",
+                state: state ?? "observed",
                 occurredAt: new Date(occurredAt).toISOString(),
               },
             ]
@@ -511,7 +535,7 @@ function render(name: string, evidence: readonly Evidence[]) {
     `## ${literal(name)}`,
     ...evidence.map(
       ({ kind, reference, title, state }) =>
-        `- ${evidenceLabels[kind]} ${literal(reference)} · ${literal(title)} (${literal(state)})`,
+        `- ${evidenceLabels[kind]} ${literal(reference)} · ${literal(title)} (${kind === "issue" ? "current state: " : ""}${literal(state)})`,
     ),
   ].join("\n\n");
 }

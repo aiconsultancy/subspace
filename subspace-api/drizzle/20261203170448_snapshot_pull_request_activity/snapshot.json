@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "1954c7b4-1de2-4c63-98d8-197c8f9d3de8",
+  "prevIds": [
+    "507a7884-59ef-46c0-b910-4f90b6fee942"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "github_pull_request_activity",
+        "title"
+      ],
+      "writes": [
+        "s|col|public.github_pull_request_activity.title",
+        "n|col|public.github_pull_request_activity.title",
+        "e|col|public.github_pull_request_activity.title"
+      ],
+      "reads": [
+        "n|tbl|public.github_pull_request_activity",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "github_pull_request_activity",
+        "state"
+      ],
+      "writes": [
+        "s|col|public.github_pull_request_activity.state",
+        "n|col|public.github_pull_request_activity.state",
+        "e|col|public.github_pull_request_activity.state"
+      ],
+      "reads": [
+        "n|tbl|public.github_pull_request_activity",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_request_activity",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "github_pull_request_activity",
+        "name": "state",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}
