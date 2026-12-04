@@ -16,15 +16,15 @@ import {
   toDetail,
   toItem,
   toRevisions,
-} from "@/mocks/fixtures/decisions-store.ts";
+} from "./decisions-store.ts";
 import {
   changeStatus,
   logDecision,
   mayAnswerIn,
   updateDecision,
-} from "@/mocks/fixtures/decisions-writes.ts";
+} from "./decisions-writes.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
-import { mockRoute, paginate, problem } from "@/mocks/http.ts";
+import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
 import type {
@@ -165,7 +165,7 @@ export function decisionAssignees(url: URL) {
       lastActiveAt: person.lastActiveAt,
     }));
 
-  return paginate(items, url);
+  return pageResponse(items, url);
 }
 
 export const handlers = [
@@ -194,7 +194,7 @@ export const handlers = [
         )
         .map((record) => toItem(record));
 
-      return paginate(items, url);
+      return pageResponse(items, url);
     }),
   ),
 
@@ -220,7 +220,7 @@ export const handlers = [
 
       if (!record) return notFound();
 
-      return paginate(toRevisions(record), new URL(request.url));
+      return pageResponse(toRevisions(record), new URL(request.url));
     }),
   ),
 

@@ -6,7 +6,7 @@
 import { http } from "msw";
 
 import { sampleAttachments } from "@/mocks/fixtures/files.ts";
-import { mockRoute, paginate, problem } from "@/mocks/http.ts";
+import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 
 import { findIssue, keyOf } from "./issues-store.ts";
 
@@ -30,7 +30,7 @@ export const handlers = [
 
       const projectKey = carriers[keyOf(issue)];
 
-      return paginate(
+      return pageResponse(
         projectKey === undefined ? [] : sampleAttachments(projectKey),
         new URL(request.url),
       );

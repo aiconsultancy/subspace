@@ -1,5 +1,5 @@
 /** The mock's issue records in the API's response shapes. */
-import { findReadable } from "@/mocks/fixtures/decisions-store.ts";
+import { findReadable } from "./decisions-store.ts";
 import { sampleAttachment, sampleFiles } from "@/mocks/fixtures/files.ts";
 import { activitySeeds } from "@/mocks/fixtures/issues-conversation.ts";
 import { people, personOf } from "@/mocks/fixtures/people.ts";

@@ -2,7 +2,7 @@
 import { http } from "msw";
 
 import { milestonesByProject } from "@/mocks/fixtures/milestones.ts";
-import { mockRoute, paginate, problem } from "@/mocks/http.ts";
+import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
 
 export const handlers = [
@@ -17,7 +17,7 @@ export const handlers = [
         (a, b) => a.sortOrder - b.sortOrder,
       );
 
-      return paginate(items, new URL(request.url));
+      return pageResponse(items, new URL(request.url));
     }),
   ),
 ];

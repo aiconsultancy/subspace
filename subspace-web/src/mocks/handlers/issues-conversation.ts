@@ -5,7 +5,7 @@
 import { HttpResponse, http } from "msw";
 
 import { isRecord } from "@/lib/is-record.ts";
-import { mockRoute, paginate, problem } from "@/mocks/http.ts";
+import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
 import { liveChange } from "./issues-rules.ts";
@@ -42,7 +42,7 @@ async function readObject(request: Request) {
 }
 
 function commentsJson(comments: readonly CommentRecord[], url: URL) {
-  return paginate(
+  return pageResponse(
     comments
       .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
       .map((comment) => commentOf(comment)),
@@ -360,7 +360,7 @@ export const handlers = [
 
       if (!issue) return notFound();
 
-      return paginate(
+      return pageResponse(
         [...issue.followerIds].flatMap((id) => {
           const person = personById(id);
 

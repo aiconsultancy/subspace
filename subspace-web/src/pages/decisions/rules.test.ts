@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ApiError } from "@/lib/api/errors.ts";
-import { findReadable, toDetail } from "@/mocks/fixtures/decisions-store.ts";
+import { findReadable, toDetail } from "@/mocks/handlers/decisions-store.ts";
 
 import {
   answerProblemFrom,

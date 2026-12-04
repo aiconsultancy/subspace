@@ -1,7 +1,7 @@
 /** `GET /projects` and `GET /projects/{reference}`, scoped to the persona's initiatives. */
 import { HttpResponse, http } from "msw";
 
-import { mockRoute, paginate, problem } from "@/mocks/http.ts";
+import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProject, readableProjects } from "@/mocks/scope.ts";
 
 export const handlers = [
@@ -29,7 +29,7 @@ export const handlers = [
               .includes(query)),
       );
 
-      return paginate(items, url);
+      return pageResponse(items, url);
     }),
   ),
 

@@ -176,7 +176,7 @@ describe("the decisions mock", () => {
 
       expect(response.status).toBe(400);
       await expect(json(response)).resolves.toMatchObject({
-        errors: { answerNotes: ["Add notes for this option."] },
+        detail: "Add notes for this option.",
       });
     });
 

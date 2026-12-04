@@ -1,11 +1,12 @@
 /**
  * The mock's decision writes: answering, withdrawing, reassigning, setting
  * the primary issue and logging, with the API's checks and wording. Each
- * returns the saved record or a problem response.
+ * returns the saved record or a problem response. Like the API, a refusal
+ * names no field: its `detail` is the message.
  */
-import { decisionId } from "./decisions.ts";
-import { everyone } from "./people.ts";
-import { projects } from "./projects.ts";
+import { decisionId } from "@/mocks/fixtures/decisions.ts";
+import { everyone } from "@/mocks/fixtures/people.ts";
+import { projects } from "@/mocks/fixtures/projects.ts";
 import {
   allRecords,
   answerRefusal,
@@ -18,7 +19,7 @@ import {
   revise,
   saveRecord,
 } from "./decisions-store.ts";
-import { issueById, keyOf } from "@/mocks/handlers/issues-store.ts";
+import { issueById, keyOf } from "./issues-store.ts";
 import { problem } from "@/mocks/http.ts";
 import { accessMode, readableProjects, signedInPerson } from "@/mocks/scope.ts";
 
@@ -28,19 +29,21 @@ import type {
   UpdateDecisionBody,
 } from "@/integrations/decisions/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
-import type { FixtureDecision, FixtureLink } from "./decisions.ts";
+import type {
+  FixtureDecision,
+  FixtureLink,
+} from "@/mocks/fixtures/decisions.ts";
 
 type Outcome = FixtureDecision | Response;
 
 const notesLimit = 2000;
 
-function invalid(detail: string, field?: string, message = detail) {
-  return problem(
-    400,
-    detail,
-    field === undefined ? {} : { errors: { [field]: [message] } },
-  );
+function invalid(detail: string) {
+  return problem(400, detail);
 }
+
+/** The API's answer when a field fails its schema (a length, a pattern). */
+const invalidFields = "The request contains invalid fields.";
 
 function stale(record: FixtureDecision, detail: string) {
   return problem(409, detail, { currentVersion: record.version });
@@ -83,14 +86,16 @@ function withdraw(record: FixtureDecision, body: DecisionStatusBody): Outcome {
       "Only the recording officer or an administrator can withdraw this proposal.",
     );
 
+  if (body.version !== record.version)
+    return stale(record, "Read the current proposal before withdrawing it.");
+
+  if ((body.withdrawalReason?.length ?? 0) > notesLimit)
+    return invalid(invalidFields);
+
   const reason = body.withdrawalReason?.trim() ?? "";
 
-  if (reason === "" || reason.length > notesLimit)
-    return invalid(
-      "Withdraw with a reason and the current version.",
-      "withdrawalReason",
-      "Enter a withdrawal reason of up to 2,000 characters.",
-    );
+  if (reason === "")
+    return invalid("Withdraw with a reason and the current version.");
 
   return revise(
     record,
@@ -131,10 +136,10 @@ function answerApproval(
 
   const notes = body.revisionNotes?.trim() ?? "";
 
-  if (body.selectedOptionId !== "request-changes" || notes === "")
-    return invalid(
-      "Answer a document approval in Decisions and enter feedback when requesting changes.",
-    );
+  if (body.status !== "rejected" || body.selectedOptionId !== "request-changes")
+    return invalid("Approve the document or request changes.");
+
+  if (notes === "") return invalid("Describe the requested changes.");
 
   return revise(
     record,
@@ -149,29 +154,31 @@ function answerApproval(
   );
 }
 
+/** The API's checks on an answer's option and notes, in its order. */
 function optionProblem(record: FixtureDecision, body: DecisionStatusBody) {
   const options = record.choices?.options ?? [];
   const option = options.find((item) => item.id === body.selectedOptionId);
-  const notes = body.answerNotes?.trim() ?? "";
 
   if (options.length === 0)
-    return body.selectedOptionId
-      ? invalid("This proposal has no options.", "selectedOptionId")
+    return body.selectedOptionId || body.revisionNotes !== undefined
+      ? invalid("This decision does not have selectable options.")
       : null;
+
+  if (body.revisionNotes !== undefined)
+    return invalid("Revision notes belong to an approval changes request.");
 
   if (body.status === "rejected")
     return body.selectedOptionId
-      ? invalid("Reject without selecting an option.", "selectedOptionId")
+      ? invalid("Reject the proposal without selecting an option.")
       : null;
 
-  if (!option)
-    return invalid("Choose an option on this proposal.", "selectedOptionId");
+  if (!body.selectedOptionId)
+    return invalid("Choose an option to accept this proposal.");
 
-  if (option.notes === "required" && notes === "")
-    return invalid("Add notes for this option.", "answerNotes");
+  if (!option) return invalid("The selected option is not on this proposal.");
 
-  if (!lifecycleServed() && option.notes === undefined && notes !== "")
-    return invalid("This answer doesn't take notes.", "answerNotes");
+  if (option.notes === "required" && (body.answerNotes?.trim() ?? "") === "")
+    return invalid("Add notes for this option.");
 
   return null;
 }
@@ -195,14 +202,10 @@ export function changeStatus(
 
   if (field !== null) return answerApproval(record, body, field);
 
+  if ((body.answerNotes?.length ?? 0) > notesLimit)
+    return invalid(invalidFields);
+
   const notes = body.answerNotes?.trim() ?? "";
-
-  if (notes.length > notesLimit)
-    return invalid("Keep the notes to 2,000 characters.", "answerNotes");
-
-  if (!lifecycleServed() && body.status === "rejected" && notes !== "")
-    return invalid("This answer doesn't take notes.", "answerNotes");
-
   const wrong = optionProblem(record, body);
 
   if (wrong) return wrong;
@@ -276,18 +279,10 @@ function primaryChange(
 
   const primary = links.find((link) => link.id === body.primaryIssueId);
 
-  if (!primary)
-    return invalid(
-      "Choose a linked primary issue in this project.",
-      "primaryIssueId",
-      "Choose a linked primary issue.",
-    );
+  if (!primary) return invalid("Choose a linked primary issue.");
 
   if (!primary.identifier.startsWith(`${record.projectKey}-`))
-    return invalid(
-      "Decision issues must belong to its project.",
-      "primaryIssueId",
-    );
+    return invalid("Decision issues must belong to its project.");
 
   return revise(
     record,
@@ -301,12 +296,17 @@ export function updateDecision(
   record: FixtureDecision,
   body: UpdateDecisionBody,
 ): Outcome {
-  if (body.version === null || body.version === undefined)
-    return invalid("Send the decision's current version.", "version");
-
   const closed = openCheck(record, body.version);
 
   if (closed) return closed;
+
+  if (body.version === null || body.version === undefined)
+    return stale(
+      record,
+      body.primaryIssueId === undefined
+        ? "Read the current proposal before reassigning it."
+        : "Read the current proposal before linking its primary issue.",
+    );
 
   if (!mayReassign(record))
     return problem(
@@ -328,10 +328,7 @@ export function updateDecision(
     body.assigneeId !== null &&
     (!project || !mayAnswerIn(body.assigneeId, project))
   )
-    return invalid(
-      "Choose an active human who can answer in this project.",
-      "assigneeId",
-    );
+    return invalid("Choose an active human who can answer in this project.");
 
   return revise(record, { assigneeId: body.assigneeId }, ["assigneeId"]);
 }
@@ -360,10 +357,7 @@ function logProblem(body: LogDecisionBody, project: Project | undefined) {
     );
 
   if (body.title.trim() === "" || /[\r\n]/u.test(body.title))
-    return invalid(
-      "Add a single-line title of at most 200 characters.",
-      "title",
-    );
+    return invalid(invalidFields);
 
   if (
     !body.madeByUserId ||
@@ -375,10 +369,7 @@ function logProblem(body: LogDecisionBody, project: Project | undefined) {
     );
 
   if (!everyone.some((person) => person.id === body.madeByUserId))
-    return invalid(
-      "Choose an existing human user as the maker.",
-      "madeByUserId",
-    );
+    return invalid("Choose an existing human user as the maker.");
 
   return null;
 }
@@ -391,9 +382,9 @@ function predecessorFor(body: LogDecisionBody, project: Project) {
   );
 
   if (!predecessor || predecessor.projectKey !== project.key)
-    return invalid(
+    return problem(
+      404,
       "The decision to supersede was not found in this project.",
-      "supersedesId",
     );
 
   if (predecessor.status !== "accepted")

@@ -6,7 +6,7 @@
 import { http } from "msw";
 
 import { everyone } from "@/mocks/fixtures/people.ts";
-import { mockRoute, paginate, problem } from "@/mocks/http.ts";
+import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { accessMode, readableProjects } from "@/mocks/scope.ts";
 
 import { accessView } from "./admin.ts";
@@ -33,7 +33,7 @@ function directory(url: URL) {
   const reference = url.searchParams.get("project");
 
   if (reference === null)
-    return paginate(
+    return pageResponse(
       everyone.map((person) => choice(person)),
       url,
     );
@@ -55,7 +55,7 @@ function directory(url: URL) {
       person.roles[initiativeId] !== undefined,
   );
 
-  return paginate(
+  return pageResponse(
     reach.map((person) => choice(person)),
     url,
   );

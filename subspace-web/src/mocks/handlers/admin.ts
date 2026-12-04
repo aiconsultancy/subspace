@@ -13,7 +13,7 @@ import { isRecord } from "@/lib/is-record.ts";
 import { initiativeTree } from "@/mocks/fixtures/initiatives-tree.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
 import { projects } from "@/mocks/fixtures/projects.ts";
-import { mockRoute, paginate, problem } from "@/mocks/http.ts";
+import { mockRoute, pageResponse, paginate, problem } from "@/mocks/http.ts";
 import { initiativeAccess, signedInPerson } from "@/mocks/scope.ts";
 import { emitLive, mockState, onMockReset } from "@/mocks/state.ts";
 
@@ -358,13 +358,13 @@ export function accessView(url: URL) {
     })
     .toSorted((a, b) => compareNames(a.displayName, b.displayName));
 
-  return paginate(rows, url);
+  return pageResponse(rows, url);
 }
 
 export const handlers = [
   http.get(
     "*/api/v1/initiatives",
-    mockRoute(async ({ request }) => {
+    mockRoute(({ request }) => {
       const url = new URL(request.url);
       const rootId = url.searchParams.get("rootId");
 
@@ -376,13 +376,10 @@ export const handlers = [
 
       const page = paginate(items, url);
 
-      if (!page.ok) return page;
-
-      const body: unknown = await page.json();
-      const paged = isRecord(body) ? body : {};
+      if (page instanceof Response) return page;
 
       return HttpResponse.json({
-        ...paged,
+        ...page,
         totalCount: items.length,
         maxLevel: Math.max(1, ...items.map((item) => item.level)),
         today: new Date().toISOString().slice(0, 10),
@@ -392,7 +389,7 @@ export const handlers = [
 
   http.get<{ id: string }>(
     "*/api/v1/initiatives/:id/members",
-    mockRoute(async ({ request, params }) => {
+    mockRoute(({ request, params }) => {
       const checked = rosterFor(params.id);
 
       if (checked.failure) return checked.failure;
@@ -404,17 +401,16 @@ export const handlers = [
 
       const page = paginate(read.items, read.paged, { maxLimit: 100 });
 
-      if (!page.ok) return page;
-
-      const body: unknown = await page.json();
-      const next = isRecord(body) ? body["nextCursor"] : null;
+      if (page instanceof Response) return page;
 
       return HttpResponse.json({
         ownerId: roster.ownerId,
         version: roster.version,
-        items: isRecord(body) ? body["items"] : [],
+        items: page.items,
         nextCursor:
-          typeof next === "string" ? `${roster.version}.${next}` : null,
+          page.nextCursor === null
+            ? null
+            : `${roster.version}.${page.nextCursor}`,
       });
     }),
   ),

@@ -11,8 +11,7 @@ import {
   projectDocuments,
 } from "@/mocks/fixtures/documents.ts";
 import { personOf } from "@/mocks/fixtures/people.ts";
-import { isRecord } from "@/lib/is-record.ts";
-import { mockRoute, paginate, problem } from "@/mocks/http.ts";
+import { mockRoute, pageResponse, paginate, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
 
 import { findIssue } from "./issues-store.ts";
@@ -74,7 +73,7 @@ function detail(document: FixtureIssueDocument) {
 export const handlers = [
   http.get<{ project: string }>(
     "*/api/v1/projects/:project/documents",
-    mockRoute(async ({ params, request }) => {
+    mockRoute(({ params, request }) => {
       const project = readableProject(params.project);
 
       if (!project) return problem(404, "Project not found.");
@@ -85,17 +84,13 @@ export const handlers = [
 
       const page = paginate(items, new URL(request.url));
 
-      if (page.status !== 200) return page;
-
-      const body: unknown = await page.json();
-
-      if (!isRecord(body)) return page;
+      if (page instanceof Response) return page;
 
       return HttpResponse.json({
         version: 1,
         canChangeReferences: false,
         canCreate: false,
-        ...body,
+        ...page,
       });
     }),
   ),
@@ -140,7 +135,7 @@ export const handlers = [
         .toReversed()
         .map((revision) => revisionMetadata(revision));
 
-      return paginate(items, new URL(request.url), { maxLimit: 100 });
+      return pageResponse(items, new URL(request.url), { maxLimit: 100 });
     }),
   ),
 

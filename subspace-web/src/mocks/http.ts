@@ -141,15 +141,22 @@ export interface PageLimits {
   readonly maxLimit?: number;
 }
 
+/** One page as the API sends it. */
+export interface MockPage<T> {
+  readonly items: readonly T[];
+  readonly nextCursor: string | null;
+}
+
 /**
  * One page of `items` for `?limit=&cursor=`, with the API's bounds (1 to
- * 200, default 50). The cursor is an opaque offset.
+ * 200, default 50), or the API's 400 problem for a limit out of range. The
+ * cursor is an opaque offset.
  */
-export function paginate(
-  items: readonly unknown[],
+export function paginate<T>(
+  items: readonly T[],
   url: URL,
   { defaultLimit = 50, maxLimit = 200 }: PageLimits = {},
-) {
+): MockPage<T> | Response {
   const rawLimit = url.searchParams.get("limit");
   const limit = rawLimit === null ? defaultLimit : Number(rawLimit);
 
@@ -164,8 +171,19 @@ export function paginate(
   const start = Number.isInteger(offset) && offset > 0 ? offset : 0;
   const end = start + limit;
 
-  return HttpResponse.json({
+  return {
     items: items.slice(start, end),
     nextCursor: end < items.length ? String(end) : null,
-  });
+  };
+}
+
+/** The answer for a plain list: one page of `items`, or the limit problem. */
+export function pageResponse(
+  items: readonly unknown[],
+  url: URL,
+  limits: PageLimits = {},
+) {
+  const page = paginate(items, url, limits);
+
+  return page instanceof Response ? page : HttpResponse.json(page);
 }

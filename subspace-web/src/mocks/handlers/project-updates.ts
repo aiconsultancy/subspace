@@ -2,7 +2,7 @@
 import { http } from "msw";
 
 import { updatesByProject } from "@/mocks/fixtures/project-updates.ts";
-import { mockRoute, paginate, problem } from "@/mocks/http.ts";
+import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
 
 export const handlers = [
@@ -22,7 +22,7 @@ export const handlers = [
           : { ...update, body: null, contentIncluded: false },
       );
 
-      return paginate(items, url);
+      return pageResponse(items, url);
     }),
   ),
 ];

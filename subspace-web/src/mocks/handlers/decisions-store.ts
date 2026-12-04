@@ -3,9 +3,9 @@
  * each record reads for the signed-in persona (scope, `canAnswer`, the
  * lifecycle fields). `resetMockState` puts them back.
  */
-import { everyone } from "./people.ts";
-import { projects } from "./projects.ts";
-import { decisions as seed } from "./decisions.ts";
+import { everyone } from "@/mocks/fixtures/people.ts";
+import { projects } from "@/mocks/fixtures/projects.ts";
+import { decisions as seed } from "@/mocks/fixtures/decisions.ts";
 import {
   initiativeAccess,
   readableProjects,
@@ -20,7 +20,10 @@ import type {
   DecisionRevision,
 } from "@/integrations/decisions/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
-import type { FixtureDecision, FixtureLink } from "./decisions.ts";
+import type {
+  FixtureDecision,
+  FixtureLink,
+} from "@/mocks/fixtures/decisions.ts";
 
 let records: FixtureDecision[] = [...seed];
 

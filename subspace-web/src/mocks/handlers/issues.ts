@@ -6,7 +6,7 @@
 import { HttpResponse, http } from "msw";
 
 import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
-import { mockRoute, paginate, problem } from "@/mocks/http.ts";
+import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProjects, signedInPerson } from "@/mocks/scope.ts";
 
 import { editProblem, invalidEdit, liveChange } from "./issues-rules.ts";
@@ -258,7 +258,7 @@ export const handlers = [
 
       if (found instanceof Response) return found;
 
-      return paginate(
+      return pageResponse(
         found.map((issue) => summaryOf(issue)),
         url,
       );
@@ -331,7 +331,7 @@ export const handlers = [
 
       if (!issue) return notFound();
 
-      return paginate(
+      return pageResponse(
         relationsOf(issue).map(({ issue: other, kind }) => ({
           ...summaryOf(other),
           kind,
@@ -349,7 +349,7 @@ export const handlers = [
       if (!readableProjects().some((project) => project.key === key))
         return problem(404, "Project not found.");
 
-      return paginate(workflows[key] ?? [], new URL(request.url));
+      return pageResponse(workflows[key] ?? [], new URL(request.url));
     }),
   ),
 
@@ -359,7 +359,7 @@ export const handlers = [
       const url = new URL(request.url);
       const archived = url.searchParams.get("includeArchived") === "true";
 
-      return paginate(
+      return pageResponse(
         Object.values(issueLabels).filter(
           (label) => archived || label.state === "active",
         ),
