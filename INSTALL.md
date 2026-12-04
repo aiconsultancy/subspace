@@ -680,7 +680,9 @@ the package repositories, the VM has no outbound access: Azure is retiring
 default outbound access for new virtual networks, so the subnet needs a NAT
 gateway, which the user must agree to. `subspace-setup` checks this first, in
 a dry run too: without outbound HTTPS to GitHub (and `download.docker.com`
-when the VM runs containers and has no Docker Compose yet) or access to the
+when the VM runs containers and has no Docker Compose yet, and
+`registry.npmjs.org` when it runs the API, whose image build installs the web
+app's packages) or access to the
 package mirrors its enabled apt sources name, through apt's own proxy when it
 has one, it stops at once and names what to open. Then read the host key:
 
@@ -1187,8 +1189,9 @@ subnets in the user's virtual network. Run it only when the user asks.
 1. Creates the local VM, or checks the remote VM's host key and sudo access.
    It does not create cloud VMs: you create those first, as in
    [Create a cloud VM](#create-a-cloud-vm).
-2. Copies `subspace-installer/`, `subspace-api/` and `subspace-irc/` to
-   `/opt/subspace/bootstrap` on the VM.
+2. Copies `subspace-installer/`, `subspace-api/`, `subspace-web/` and
+   `subspace-irc/` to `/opt/subspace/bootstrap` on the VM. The API image is
+   built there and includes the web app.
 3. Runs `subspace-setup` there, which:
    - writes the fleet's settings to `/root/fleet/` and generates every
      password and key on the VM;
@@ -1290,7 +1293,9 @@ Stargate's Fleet API unless your site separately provides private access.
    ```
 
    Stop the local stack first if it is running (`make stack-down`), because it
-   uses the same ports.
+   uses the same ports. The API's port also serves the web app: open
+   `http://127.0.0.1:3000/` in a browser and choose development sign-in, which
+   the fleet's API offers only through this loopback tunnel.
 2. **Run the desktop app.** Download the standard release (`Subspace_<version>_darwin_arm64.zip`,
    not the `-NoAPI` one) or run `make run` from the repository root (see the
    [README](README.md#run-the-whole-system-locally) for the toolchain). Both

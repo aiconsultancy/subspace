@@ -8,3 +8,17 @@ scripts) here, with state and variable files that hold secrets out of Git.
 
 Build images and deployments from the commits in `../pins.json`, never from a
 moving branch.
+
+The Subspace API image includes the web app, built from `subspace-web/` at
+the same commit. Build it from a Subspace checkout at the pinned commit with
+the web app as the named build context `web`:
+
+```sh
+docker build --build-context web=<checkout>/subspace-web \
+  -t <registry>/subspace-api:<pinned commit> <checkout>/subspace-api
+```
+
+Pass `--build-arg WEB=none` instead for an API-only image, which serves no
+web app and needs no `web` context. The build installs the app's packages
+from the npm registry. Register `<API origin>/auth/callback` as a redirect URI
+with WorkOS or Entra for the web app.
