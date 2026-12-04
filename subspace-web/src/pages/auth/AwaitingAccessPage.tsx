@@ -41,7 +41,7 @@ export function AwaitingAccessPage() {
         <h2 id="next-steps" className="sr-only">
           What happens next
         </h2>
-        <AccessSteps who={who} />
+        <AccessSteps who={who} provider={auth.getState().provider} />
         <div className="mt-5 flex gap-2">
           <Button
             disabled={checking}
