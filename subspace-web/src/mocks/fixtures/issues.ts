@@ -266,7 +266,7 @@ export const issueSeeds: readonly IssueSeed[] = [
     milestone: "M4 Go-live",
     created: "2026-10-12T09:00:00Z",
     updated: "2026-12-01T12:00:00Z",
-    followers: ["rui"],
+    followers: ["rui", "noor"],
   },
   {
     key: "PLAT-8",
@@ -329,6 +329,7 @@ export const issueSeeds: readonly IssueSeed[] = [
     labels: ["security"],
     created: "2026-12-02T08:00:00Z",
     updated: "2026-12-02T08:00:00Z",
+    followers: ["noor"],
   },
   {
     key: "PLAT-15",
@@ -361,6 +362,7 @@ export const issueSeeds: readonly IssueSeed[] = [
     labels: ["api", "web"],
     created: "2026-11-15T09:00:00Z",
     updated: "2026-11-20T09:00:00Z",
+    followers: ["noor"],
   },
   {
     key: "PLAT-21",
@@ -386,6 +388,7 @@ export const issueSeeds: readonly IssueSeed[] = [
     parent: "PLAT-20",
     created: "2026-11-15T10:00:00Z",
     updated: "2026-11-20T10:00:00Z",
+    followers: ["noor"],
   },
   {
     key: "PLAT-17",
