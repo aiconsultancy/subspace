@@ -107,6 +107,7 @@ type Backend = {
   ) => Effect.Effect<readonly Record<string, unknown>[], unknown>;
   readonly outcomes: (decisionId: string) => Effect.Effect<readonly Outcome[], unknown>;
   readonly counts: () => Effect.Effect<Counts, unknown>;
+  readonly movePrimaryIssueToOtherProject: () => Effect.Effect<void, unknown>;
   readonly markLegacyProposal: (decisionId: string) => Effect.Effect<void, unknown>;
   readonly setActive: (userId: string, active: boolean) => Effect.Effect<void, unknown>;
   readonly setRevision: (documentId: string, revision: number) => Effect.Effect<void, unknown>;
@@ -578,6 +579,12 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
           .where(eq(sqlite.projects.id, ids.nav))
           .pipe(Effect.map(([r]) => r!.n)),
       }),
+    movePrimaryIssueToOtherProject: () =>
+      db
+        .update(sqlite.issues)
+        .set({ projectId: ids.arc, stateId: ids.arcState, identifier: "ARC-2", number: 2 })
+        .where(eq(sqlite.issues.id, ids.issueOne))
+        .pipe(Effect.asVoid),
     markLegacyProposal: (decisionId) =>
       db
         .update(sqlite.decisions)
@@ -720,6 +727,12 @@ function postgresBackend(db: PgDb): Backend {
           .where(eq(postgres.projects.id, ids.nav))
           .pipe(Effect.map(([r]) => r!.n)),
       }),
+    movePrimaryIssueToOtherProject: () =>
+      db
+        .update(postgres.issues)
+        .set({ projectId: ids.arc, stateId: ids.arcState, identifier: "ARC-2", number: 2 })
+        .where(eq(postgres.issues.id, ids.issueOne))
+        .pipe(Effect.asVoid),
     markLegacyProposal: (decisionId) =>
       db
         .update(postgres.decisions)
@@ -1307,6 +1320,32 @@ function contract(harness: Harness) {
           primaryIssueId: ids.issueOne,
         });
         expect(linked).toMatchObject({ assigneeId: chosen.id, primaryIssueId: ids.issueOne });
+      }),
+    ));
+
+  test("a moved primary issue can be replaced without silently dropping links", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const captain = yield* b.member(ids.captain);
+        const proposalWithPrimary = yield* b.create(
+          captain,
+          proposal({
+            issueIds: [ids.issueOne, ids.issueTwo],
+            primaryIssueId: ids.issueOne,
+          }),
+        );
+        yield* b.movePrimaryIssueToOtherProject();
+        expect((yield* b.decision(proposalWithPrimary.id)).primaryIssueId).toBeNull();
+        const updated = yield* b.change(owner, proposalWithPrimary.id, {
+          version: proposalWithPrimary.version,
+          primaryIssueId: ids.issueTwo,
+        });
+        expect(updated).toMatchObject({ primaryIssueId: ids.issueTwo, assigneeId: owner.id });
+        expect(updated.issues.items.map(({ id }) => id).sort()).toEqual([
+          ids.issueOne,
+          ids.issueTwo,
+        ]);
       }),
     ));
 
