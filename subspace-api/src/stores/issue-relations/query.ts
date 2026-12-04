@@ -5,6 +5,18 @@ import type { LinkedRelationQuery } from "./selection";
 
 type LinkedRelationTables = Pick<typeof postgres | typeof sqlite, "issueRelations" | "issues">;
 
+export const duplicateTargetQuery = (
+  { issueRelations }: Pick<LinkedRelationTables, "issueRelations">,
+  organisationId: string,
+  issueId: string,
+) => sql`
+  select ${issueRelations.targetId} as id from ${issueRelations}
+  where ${eq(issueRelations.organisationId, organisationId)}
+    and ${issueRelations.kind} = 'duplicateOf'
+    and ${eq(issueRelations.sourceId, issueId)}
+  limit 1
+`;
+
 /**
  * The native collation applies to both ordering and continuation within the caller's snapshot.
  */

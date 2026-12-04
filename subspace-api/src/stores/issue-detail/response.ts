@@ -14,12 +14,14 @@ export const visibleApprovalStatus = (approval?: typeof HumanApprovalStatus.Type
 /** Shapes an issue detail from rows that a backend has read on the caller's snapshot. */
 export function issueDetailDto<Todo>(
   row: SummaryRow,
-  links: { readonly parent?: SummaryRow; readonly duplicate?: SummaryRow },
+  links: { readonly rows: readonly SummaryRow[]; readonly duplicateId?: string },
   children: { readonly items: readonly SummaryRow[]; readonly nextCursor: string | null },
   facts: { readonly snapshot: IssueSnapshot; readonly todos: Todo },
 ) {
   const { issue } = row;
   const { snapshot } = facts;
+  const parent = links.rows.find(({ issue: target }) => target.id === issue.parentId);
+  const duplicate = links.rows.find(({ issue: target }) => target.id === links.duplicateId);
   return {
     ...issueDto(row, snapshot),
     description: issue.description,
@@ -30,8 +32,8 @@ export function issueDetailDto<Todo>(
     completedAt: dateTimeOrNull(issue.completedAt),
     canceledAt: dateTimeOrNull(issue.canceledAt),
     archivedBy: issue.archivedById ? person(snapshot.membersById.get(issue.archivedById)) : null,
-    parent: links.parent ? issueReference(links.parent) : null,
-    duplicateOf: links.duplicate ? issueReference(links.duplicate) : null,
+    parent: parent ? issueReference(parent) : null,
+    duplicateOf: duplicate ? issueReference(duplicate) : null,
     children: { ...children, items: children.items.map((child) => issueDto(child, snapshot)) },
     relations: null,
   };

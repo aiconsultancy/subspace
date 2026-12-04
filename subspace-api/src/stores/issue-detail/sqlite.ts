@@ -12,6 +12,7 @@ import { readIssueSqlite, readableIssuesSqlite } from "../issue-list/references"
 import { issueCursorScope } from "../issue-page/cursor";
 import { issuePageSqlite, joinedIssuesSqlite } from "../issue-page/sqlite";
 import { selectLinkedRelationsSqlite } from "../issue-relations/sqlite";
+import { duplicateTargetQuery } from "../issue-relations/query";
 import { issueSnapshotSqlite } from "../issue-snapshot/sqlite";
 import { issueRowsByIdSqlite } from "../issue-summary/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
@@ -37,17 +38,9 @@ export function issueDetailSqlite(tx: SqliteIssueTransaction, member: Member, id
     );
     if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
     const issue = row.issue;
-    const [duplicateLink] = yield* tx
-      .select({ id: issueRelations.targetId })
-      .from(issueRelations)
-      .where(
-        and(
-          eq(issueRelations.organisationId, org),
-          eq(issueRelations.kind, "duplicateOf"),
-          eq(issueRelations.sourceId, issueId),
-        ),
-      )
-      .limit(1);
+    const [duplicateLink] = yield* tx.all<{ id: string }>(
+      duplicateTargetQuery({ issueRelations }, org, issueId),
+    );
     const linkedIds = [issue.parentId, duplicateLink?.id].filter((target): target is string =>
       Boolean(target),
     );
@@ -56,8 +49,6 @@ export function issueDetailSqlite(tx: SqliteIssueTransaction, member: Member, id
           and(eq(issues.organisationId, org), readable, inArray(issues.id, linkedIds)),
         )
       : [];
-    const parent = linked.find(({ issue: target }) => target.id === issue.parentId);
-    const duplicate = linked.find(({ issue: target }) => target.id === duplicateLink?.id);
     const filters = { parent: id, order: "manual" } as const;
     const children = yield* issuePageSqlite(
       tx,
@@ -68,7 +59,7 @@ export function issueDetailSqlite(tx: SqliteIssueTransaction, member: Member, id
     );
     const snapshot = yield* issueSnapshotSqlite(tx, member, [row, ...children.items], row);
     const todos = sqliteTodoReadStore(tx);
-    return issueDetailDto(row, { parent, duplicate }, children, {
+    return issueDetailDto(row, { rows: linked, duplicateId: duplicateLink?.id }, children, {
       snapshot,
       todos: yield* todoDtosWith(todos, org, yield* todos.rows(org, issueId)),
     });

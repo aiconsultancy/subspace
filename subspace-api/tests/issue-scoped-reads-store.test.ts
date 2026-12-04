@@ -77,7 +77,7 @@ const state = (id: string, projectId: string) => ({
   isDefault: true,
 });
 
-// Grace is a Contributor of the visible initiative only. OPEN-1 relates to and is the parent of
+// Grace is a Contributor of the visible initiative only. OPEN-1 duplicates and is the parent of
 // hidden work, and OPEN-2 is a child of the hidden CLOSED-3. OPEN-1 also links to a pull
 // request in each project's repository.
 function fixture() {
@@ -121,7 +121,7 @@ function fixture() {
       organisationId: ids.org,
       sourceId: ids.visibleIssue,
       targetId: ids.hiddenParent,
-      kind: "relatedTo" as const,
+      kind: "duplicateOf" as const,
     },
     repositories: [
       { organisationId: ids.org, projectId: ids.openProject, repository: "example/open" },
@@ -155,6 +155,7 @@ type Detail = {
   readonly identifier: string;
   readonly parentId: string | null;
   readonly parent: unknown;
+  readonly duplicateOf: unknown;
   readonly children: { readonly items: readonly unknown[] };
   readonly pullRequestSummary: { readonly total: number } | null;
 };
@@ -186,6 +187,7 @@ function expectScopedReads(reads: Reads) {
       parent: null,
     });
     const parent = yield* reads.detail(ids.visibleIssue);
+    expect(parent.duplicateOf).toBeNull();
     expect(parent.children.items).toEqual([]);
     expect(parent.pullRequestSummary?.total).toBe(1);
     expect(yield* reads.relations(ids.visibleIssue)).toEqual([]);
@@ -205,6 +207,10 @@ function expectOrganisationReads(reads: Reads) {
       parent: { identifier: "CLOSED-3" },
     });
     expect(yield* reads.relations(ids.visibleIssue)).toEqual(["CLOSED-3"]);
+    expect((yield* reads.detail(ids.visibleIssue)).duplicateOf).toMatchObject({
+      id: ids.hiddenParent,
+      identifier: "CLOSED-3",
+    });
     expect((yield* reads.detail(ids.visibleIssue)).pullRequestSummary?.total).toBe(2);
   });
 }
