@@ -5,6 +5,7 @@ import * as sqlite from "../../db/sqlite-schema";
 import { shipNameValues } from "../../db/sqlite-ship-name";
 import { agentEditsSqlite } from "../agent-catalogue/sqlite";
 import { credentialEditsSqlite } from "../credential-management/sqlite";
+import { fleetIdScope } from "../fleet-lookup/query";
 import type {
   EnrolmentCheckEdits,
   EnrolmentRedemptionEdits,
@@ -22,12 +23,7 @@ function enrolmentCheckEditsSqlite(tx: SqliteTransaction): EnrolmentCheckEdits {
       tx
         .select()
         .from(sqlite.fleets)
-        .where(
-          and(
-            eq(sqlite.fleets.organisationId, canonical(organisationId)),
-            eq(sqlite.fleets.id, canonical(fleetId)),
-          ),
-        )
+        .where(fleetIdScope(sqlite.fleets, canonical(organisationId), canonical(fleetId)))
         .pipe(Effect.map(([row]) => row)),
     agents: agentEditsSqlite(tx),
   };
@@ -38,8 +34,9 @@ function enrolmentCheckEditsSqlite(tx: SqliteTransaction): EnrolmentCheckEdits {
  * is held for the whole enrolment, so the token, fleet and ship rows need no locks of their own.
  */
 export function enrolmentRedemptionEditsSqlite(tx: SqliteTransaction): EnrolmentRedemptionEdits {
+  const check = enrolmentCheckEditsSqlite(tx);
   return {
-    ...enrolmentCheckEditsSqlite(tx),
+    ...check,
     lockToken: (organisationId, tokenId) =>
       tx
         .select()
@@ -51,17 +48,7 @@ export function enrolmentRedemptionEditsSqlite(tx: SqliteTransaction): Enrolment
           ),
         )
         .pipe(Effect.map(([row]) => row)),
-    lockFleet: (organisationId, fleetId) =>
-      tx
-        .select()
-        .from(sqlite.fleets)
-        .where(
-          and(
-            eq(sqlite.fleets.organisationId, canonical(organisationId)),
-            eq(sqlite.fleets.id, canonical(fleetId)),
-          ),
-        )
-        .pipe(Effect.map(([row]) => row)),
+    lockFleet: check.fleet,
     placeShip: (organisationId, fleetId, name) =>
       Effect.gen(function* () {
         const values = {

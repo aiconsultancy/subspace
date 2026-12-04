@@ -5,23 +5,25 @@ import { lockOrganisation } from "../../organisation-lock";
 import { auditLogs, enrolmentTokens, fleets, ships } from "../../schema";
 import { agentEditsPostgres } from "../agent-catalogue/postgres";
 import { credentialEditsPostgres } from "../credential-management/postgres";
+import { fleetIdScope } from "../fleet-lookup/query";
 import type {
   EnrolmentCheckEdits,
   EnrolmentRedemptionEdits,
   EnrolmentRedemptionStore,
 } from "./contract";
 
+function fleetQuery(db: EffectPgDatabase, organisationId: string, fleetId: string) {
+  return db
+    .select()
+    .from(fleets)
+    .where(fleetIdScope(fleets, organisationId, fleetId));
+}
+
 /** The unlocked reads of an enrolment check, on PostgreSQL's connection without a transaction. */
 export function enrolmentCheckEditsPostgres(db: EffectPgDatabase): EnrolmentCheckEdits {
   return {
     fleet: (organisationId, fleetId) =>
-      Effect.map(
-        db
-          .select()
-          .from(fleets)
-          .where(and(eq(fleets.organisationId, organisationId), eq(fleets.id, fleetId))),
-        ([row]) => row,
-      ),
+      Effect.map(fleetQuery(db, organisationId, fleetId), ([row]) => row),
     agents: agentEditsPostgres(db),
   };
 }
@@ -48,14 +50,7 @@ export function enrolmentRedemptionEditsPostgres(tx: EffectPgDatabase): Enrolmen
         ([row]) => row,
       ),
     lockFleet: (organisationId, fleetId) =>
-      Effect.map(
-        tx
-          .select()
-          .from(fleets)
-          .where(and(eq(fleets.organisationId, organisationId), eq(fleets.id, fleetId)))
-          .for("share"),
-        ([row]) => row,
-      ),
+      Effect.map(fleetQuery(tx, organisationId, fleetId).for("share"), ([row]) => row),
     placeShip: (organisationId, fleetId, name) =>
       Effect.gen(function* () {
         yield* tx.insert(ships).values({ organisationId, fleetId, name }).onConflictDoNothing();
