@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { Redacted } from "effect";
 import { databaseSettings } from "./db/settings";
 import { canonicalName } from "./usernames";
@@ -423,6 +424,31 @@ function agentListener(
   return { hostname, port, provider: provider as Provider, externalOrganisation: externalId };
 }
 
+/**
+ * WEB_DIR: the built web app (`subspace-web/dist`), served at `/` when set. It must be a directory
+ * holding `index.html`, checked here so a wrong path stops the API at start rather than serving
+ * 404s. Null when unset.
+ */
+export function webDirectory(env: NodeJS.ProcessEnv) {
+  const value = env.WEB_DIR?.trim();
+  if (!value) return null;
+  const directory = resolve(value);
+  const isDirectory = (() => {
+    try {
+      return statSync(directory).isDirectory();
+    } catch {
+      return false;
+    }
+  })();
+  if (!isDirectory) throw new Error(`WEB_DIR must name the built web app's directory: ${value}`);
+  try {
+    if (statSync(join(directory, "index.html")).isFile()) return directory;
+  } catch {
+    // Reported below.
+  }
+  throw new Error(`WEB_DIR must hold the built web app's index.html: ${value}`);
+}
+
 export function config(env: NodeJS.ProcessEnv = process.env) {
   const providers = authProviders(env);
   const workosSignIn = env.WORKOS_SIGN_IN_ENABLED ?? "true";
@@ -486,6 +512,8 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     hostname,
     port,
     agent,
+    /** The web app: its built files, served at `/` when set. */
+    web: { directory: webDirectory(env) },
     /** The providers in AUTH_PROVIDERS: the organisations this deployment serves sign in with them. */
     providers,
     agentTokenAudience: officerAudience,

@@ -541,6 +541,7 @@ links.
 | `IRC_AUTH_HOOK_TOKEN`, `IRC_AUTH_HOOK_TOKEN_FILE`                                      | Bearer token of at least 32 printable bytes for Ergo's auth-script. Set one source.                                  |
 | `IRC_AUTH_ORGANISATION`                                                                | `<provider>:<organisation>` whose people the IRC server signs in, such as `entra:<tenant UUID>`.                     |
 | `IRC_AUTH_SERVERS`                                                                     | Comma-separated `host` or `host:port` of this IRC server, which credentials are bound to.                            |
+| `WEB_DIR`                                                                              | Directory of the built [web app](#the-web-app), served at `/`. Off when unset.                                       |
 
 Compose passes every setting above through from the environment or `.env`. A
 `_FILE` setting names a path inside the container, so mount the file there with a
@@ -566,6 +567,24 @@ for clients and the backing database and take credentials from runtime configura
 
 Update streams return 429 at the configured limits and 503 while the listener
 reconnects. Clients can retry with backoff and refresh their issue data over REST.
+
+## The web app
+
+The API serves the browser app built from [`subspace-web/`](../subspace-web/)
+at `/`, on the same origin as the API, when `WEB_DIR` names its built
+directory. Without `WEB_DIR` the API serves no app. With it, the API stops
+at start if the directory does not hold `index.html`.
+
+- Every API path wins: `/api/*`, `/health`, `/mcp` and `/openapi.json` keep
+  the API's answers, including its 404s.
+- A file in the directory is served as it is. Any other GET or HEAD path is an
+  app route and receives `index.html`, except under `/assets/`, where a
+  missing file is a plain 404.
+- Files under `/assets/` are content-hashed and cached for a year
+  (`public, max-age=31536000, immutable`). `index.html` and the unhashed
+  public files, such as `favicon.svg`, are sent with `Cache-Control: no-cache`
+  so a new build is picked up at the next load.
+- Directories are never listed and no path leaves the directory.
 
 ## IRC sign-in
 

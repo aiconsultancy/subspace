@@ -37,6 +37,7 @@ import { notificationsLayer } from "./stores/notifications/layer";
 import { devTokenLifetime, jwtVerifiers, mintDevToken, type RemoteFetch } from "./auth";
 import { commentGroup, commentHandlers } from "./comment-mutations";
 import { type Config } from "./config";
+import { webAppRoutes } from "./web";
 import { documentGroup, documentHandlers } from "./documents";
 import { projectDocumentGroup, projectDocumentHandlers } from "./project-documents";
 import { reviewGroup, reviewHandlers } from "./reviews";
@@ -854,6 +855,8 @@ function routes(
     endpoints,
     ircHook,
     managementCheck(options.fleetManagement).pipe(HttpRouter.provideRequest(resources)),
+    // The web app, behind every route above, on this listener only.
+    options.web.directory ? webAppRoutes(options.web.directory) : Layer.empty,
     jobs,
     sharedProblems("A valid Subspace access token is required."),
   );
