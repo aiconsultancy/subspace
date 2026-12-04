@@ -1,4 +1,3 @@
-import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -17,6 +16,7 @@ import {
 } from "../issue-activity/sqlite";
 import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
+import { projectVersionCas } from "../project-version-cas/query";
 import {
   readReviewRequirementsSqlite,
   writeReviewRequirementsSqlite,
@@ -37,6 +37,8 @@ import {
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
+
+const versionCas = projectVersionCas(sqlite.projects, sqlite.epochMilliseconds);
 
 /** The SQLite review reads for one member's organisation, inside the caller's transaction or snapshot. */
 export function modelReviewReadsSqlite(
@@ -78,22 +80,12 @@ export function projectReviewStoreSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
 ): ProjectReviewStore {
-  const org = canonical(member.organisationId);
   return {
     ...modelReviewReadsSqlite(tx, member),
     lockIssues: () => Effect.void,
     advanceProjectVersion: (projectId, expected, next) =>
       tx
-        .update(sqlite.projects)
-        .set({ version: next, updatedAt: sqlite.epochMilliseconds })
-        .where(
-          and(
-            eq(sqlite.projects.organisationId, org),
-            eq(sqlite.projects.id, canonical(projectId)),
-            eq(sqlite.projects.version, expected),
-          ),
-        )
-        .returning({ id: sqlite.projects.id })
+        .all<{ version: number }>(versionCas(member.organisationId, projectId, expected, next))
         .pipe(Effect.map((rows) => rows.length > 0)),
     writeRequirements: (projectId, version, input) =>
       writeReviewRequirementsSqlite(tx, member, projectId, version, input),

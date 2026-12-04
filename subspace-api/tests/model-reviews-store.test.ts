@@ -24,6 +24,7 @@ import {
   issueReviewStorePostgres,
   projectReviewStorePostgres,
 } from "../src/stores/model-reviews/postgres";
+import type { ProjectReviewStore } from "../src/stores/model-reviews/contract";
 import { recordReviewWith, setRequirementsWith } from "../src/stores/model-reviews/policy";
 import {
   issueReviewStoreSqlite,
@@ -120,6 +121,9 @@ type State = {
   readonly projectVersion: number;
 };
 type Engine = {
+  readonly advanceProjectVersion: (
+    ...args: Parameters<ProjectReviewStore["advanceProjectVersion"]>
+  ) => Effect.Effect<boolean, unknown>;
   readonly seed: () => Effect.Effect<void, unknown>;
   readonly member: (actor: Actor) => Effect.Effect<Member, unknown>;
   readonly scope: () => Effect.Effect<void, unknown>;
@@ -687,6 +691,12 @@ function sqliteEngine(
         recordedById: ids.editor,
         createdAt: at(row.second),
       }),
+    advanceProjectVersion: (projectId, expected, next) =>
+      Effect.flatMap(member("owner"), (m) =>
+        db.transaction((tx) =>
+          projectReviewStoreSqlite(tx, m).advanceProjectVersion(projectId, expected, next),
+        ),
+      ),
     setIssue: (issueId, values) =>
       db.update(sqlite.issues).set(values).where(eq(sqlite.issues.id, issueId)),
     setProject: (values) =>
@@ -820,6 +830,12 @@ function postgresEngine(db: PgDb): Engine {
         recordedById: ids.editor,
         createdAt: at(row.second),
       }),
+    advanceProjectVersion: (projectId, expected, next) =>
+      Effect.flatMap(member("owner"), (m) =>
+        db.transaction((tx) =>
+          projectReviewStorePostgres(tx, m).advanceProjectVersion(projectId, expected, next),
+        ),
+      ),
     setIssue: (issueId, values) =>
       db.update(postgres.issues).set(values).where(eq(postgres.issues.id, issueId)),
     setProject: (values) =>
@@ -856,6 +872,22 @@ function postgresEngine(db: PgDb): Engine {
 }
 
 function cases(run: Harness) {
+  test("the project CAS keeps supplied versions, mixed-case UUIDs and tenant isolation", () =>
+    run((engine) =>
+      Effect.gen(function* () {
+        yield* engine.seed();
+        const before = yield* engine.state(ids.issue);
+        expect(yield* engine.advanceProjectVersion(ids.foreignProject, 1, 7)).toBe(false);
+        expect(yield* engine.advanceProjectVersion(ids.project, 0, 7)).toBe(false);
+        expect(yield* engine.state(ids.issue)).toEqual(before);
+        expect(yield* engine.advanceProjectVersion(ids.project.toUpperCase(), 1, 7)).toBe(true);
+        const after = yield* engine.state(ids.issue);
+        expect(after).toEqual({ ...before, projectVersion: 7 });
+        expect(yield* engine.advanceProjectVersion(ids.project, 1, 8)).toBe(false);
+        expect(yield* engine.state(ids.issue)).toEqual(after);
+      }),
+    ));
+
   test("requirements are set by the project lead or an administrator, against the current version", () =>
     run((engine) =>
       Effect.gen(function* () {

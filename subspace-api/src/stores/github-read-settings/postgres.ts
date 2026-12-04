@@ -18,9 +18,12 @@ import {
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { lookupReadableIssuePostgres } from "../initiative-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
+import { projectVersionCas } from "../project-version-cas/query";
 import type { GithubEdits, GithubReadReads, GithubReadStore } from "./contract";
 import { githubProjectQueries } from "./query";
 import { repositoryEdits } from "./repository-edits";
+
+const versionCas = projectVersionCas(projects, sql`now()`);
 
 const query = githubProjectQueries({
   projectRepositories,
@@ -98,16 +101,10 @@ function editsPostgres(tx: EffectPgDatabase): GithubEdits {
     loadScoped: (actor) => loadInitiativePolicy(tx, actor, undefined, "scoped"),
     bumpProject: (organisationId, projectId, version) =>
       tx
-        .update(projects)
-        .set({ version: version + 1, updatedAt: sql`now()` })
-        .where(
-          and(
-            eq(projects.organisationId, organisationId),
-            eq(projects.id, projectId),
-            eq(projects.version, version),
-          ),
+        .execute<{ version: number }>(
+          versionCas(organisationId, projectId, version, version + 1),
+          "objects",
         )
-        .returning()
         .pipe(Effect.map(([row]) => row?.version)),
   };
 }
