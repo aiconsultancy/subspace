@@ -54,7 +54,6 @@ export function DecisionsPage() {
         <StatusTabs
           status={filters.status}
           counts={counts.data}
-          lifecycle={log.lifecycle}
           onChange={(status) => {
             change({ status }, { replace: false });
           }}
@@ -62,7 +61,6 @@ export function DecisionsPage() {
         <FilterBar
           filters={filters}
           projects={log.projectChoices}
-          lifecycle={log.lifecycle}
           onChange={change}
         />
       </div>
@@ -70,7 +68,6 @@ export function DecisionsPage() {
         filters={filters}
         decisions={countsError === null ? decisions : undefined}
         error={listError ?? countsError}
-        lifecycle={log.lifecycle}
         showProject={filters.project === null && log.severalProjects}
         hasMore={list.hasNextPage}
         loadingMore={list.isFetchingNextPage}

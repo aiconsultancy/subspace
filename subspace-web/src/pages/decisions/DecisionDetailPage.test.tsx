@@ -135,17 +135,6 @@ describe("a decision", () => {
         within(answerSection()).findByText("Awaiting an answer from Ada Kim."),
       ).resolves.toBeVisible();
     });
-
-    it("leaves out the lifecycle on today's API", async () => {
-      await opened("/decisions/D-00040-PLAT", { api: "today" });
-
-      expect(screen.queryByText("Assigned to")).not.toBeInTheDocument();
-      expect(screen.queryByText("Primary issue")).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("textbox", { name: /Comment/u }),
-      ).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Accept" })).toBeVisible();
-    });
   });
 
   describe("answering", () => {
@@ -257,21 +246,6 @@ describe("a decision", () => {
       await expect(
         screen.findByRole("heading", { name: "You asked for changes" }),
       ).resolves.toHaveFocus();
-    });
-
-    it("warns that rejecting drops notes without the lifecycle", async () => {
-      const { user } = await opened("/decisions/D-00042-PLAT", {
-        api: "today",
-      });
-
-      await user.click(
-        screen.getByRole("radio", { name: /Rotate on demand only/u }),
-      );
-      await user.type(screen.getByLabelText("Notes (optional)"), "Kept?");
-
-      expect(
-        screen.getByRole("button", { name: "Reject" }),
-      ).toHaveAccessibleDescription("Rejecting doesn’t keep your notes.");
     });
   });
 });

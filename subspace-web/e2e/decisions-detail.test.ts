@@ -114,14 +114,4 @@ test.describe("a decision by keyboard", () => {
       page.getByRole("heading", { name: "Proposal withdrawn" }),
     ).toBeFocused();
   });
-
-  test("serves today's API without the lifecycle", async ({ page }) => {
-    await open(page, "D-00040-PLAT", `api=today&${asAdmin}`);
-
-    await expect(page.getByRole("button", { name: "Accept" })).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Change assignment" }),
-    ).toBeHidden();
-    await expect(page.getByText("Assigned to")).toBeHidden();
-  });
 });

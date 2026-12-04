@@ -6,8 +6,8 @@
  *   without one; an option may ask for notes, optionally or always;
  * - a design or document approval is signed off with its approve option or
  *   sent back with "request-changes" and written notes; it has no Reject;
- * - with the decision lifecycle, Answer and Reject carry an optional
- *   comment on any proposal; without it only an option with notes does.
+ * - Answer and Reject carry an optional comment on any proposal, required
+ *   only by an option that asks for notes.
  *
  * Whether the person may answer at all is the API's `canAnswer`.
  */
@@ -32,8 +32,6 @@ export const changedWhileAnswering =
 
 export const answeredMeanwhile =
   "This decision was answered while you were answering.";
-
-export const rejectDropsNotes = "Rejecting doesn’t keep your notes.";
 
 export type AnswerKind = "plain" | "choices" | "approval";
 
@@ -109,17 +107,13 @@ function notesRule(option: DecisionOption | null) {
 export function notesAskedFor(
   decision: WithChoices,
   optionId: string | null,
-  lifecycle: boolean,
-): "optional" | "required" | null {
-  const kind = answerKind(decision);
+): "optional" | "required" {
+  if (answerKind(decision) === "approval" && optionId === requestChanges)
+    return "required";
 
-  if (kind === "approval" && optionId === requestChanges) return "required";
-
-  const rule = notesRule(optionById(decision, optionId));
-
-  if (lifecycle) return rule === "required" ? "required" : "optional";
-
-  return kind === "choices" ? rule : null;
+  return notesRule(optionById(decision, optionId)) === "required"
+    ? "required"
+    : "optional";
 }
 
 /** The notes box's label for a rule. */
@@ -127,17 +121,13 @@ export function notesLabel(
   decision: WithChoices,
   optionId: string | null,
   rule: "optional" | "required",
-  lifecycle: boolean,
 ) {
   if (answerKind(decision) === "approval" && optionId === requestChanges)
     return "What should change? (required)";
 
-  if (lifecycle)
-    return rule === "required"
-      ? "Comment (required to answer)"
-      : "Comment (optional)";
-
-  return rule === "required" ? "Notes (required)" : "Notes (optional)";
+  return rule === "required"
+    ? "Comment (required to answer)"
+    : "Comment (optional)";
 }
 
 export interface AnswerDraft {
@@ -212,7 +202,6 @@ function approvalAnswer(
 export function buildAnswer(
   decision: Pick<DecisionDetail, "choices" | "version">,
   draft: AnswerDraft,
-  lifecycle: boolean,
 ): BuiltAnswer {
   const approval = approvalOf(decision);
 
@@ -222,20 +211,14 @@ export function buildAnswer(
   const option = optionById(decision, draft.optionId);
   const notes = draft.notes.trim();
 
-  const sendsNotes =
-    lifecycle ||
-    (kind === "choices" &&
-      draft.action === "accept" &&
-      notesRule(option) !== null);
-
-  if (sendsNotes && tooLong(notes)) return fail("notes", tooLongMessage);
+  if (tooLong(notes)) return fail("notes", tooLongMessage);
 
   const body: DecisionStatusBody = {
     status: draft.action === "reject" ? "rejected" : "accepted",
     version: decision.version,
   };
 
-  if (sendsNotes && notes !== "") body.answerNotes = notes;
+  if (notes !== "") body.answerNotes = notes;
 
   if (kind === "plain" || draft.action === "reject") return { ok: true, body };
 

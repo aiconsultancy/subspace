@@ -40,7 +40,6 @@ export function DecisionContent({
             <AnswerSection
               decision={decision}
               reference={reference}
-              lifecycle={page.lifecycle}
               meId={page.identity.me.userId}
               project={page.project}
               projectsLoaded={page.projectsLoaded}
@@ -70,7 +69,6 @@ export function DecisionContent({
         <PropertiesAside
           decision={decision}
           reference={reference}
-          lifecycle={page.lifecycle}
           projectName={projectName}
           announce={page.announce}
           reread={page.reread}

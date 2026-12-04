@@ -37,7 +37,6 @@ export interface AnswerOutcome {
 export function useAnswer(
   decision: DecisionDetail,
   reference: string,
-  lifecycle: boolean,
   outcome: AnswerOutcome,
 ) {
   const status = useChangeDecisionStatus(reference);
@@ -104,7 +103,7 @@ export function useAnswer(
   const send = async (action: AnswerAction) => {
     if (saving !== null) return null;
 
-    const built = buildAnswer(decision, { action, optionId, notes }, lifecycle);
+    const built = buildAnswer(decision, { action, optionId, notes });
 
     if (!built.ok) {
       setProblem(built.problem);

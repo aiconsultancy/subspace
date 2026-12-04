@@ -108,13 +108,4 @@ test.describe("the decisions log by keyboard", () => {
     await page.goBack();
     await expect(rows(page)).toHaveCount(6);
   });
-
-  test("serves today's API without the lifecycle", async ({ page }) => {
-    await page.goto(`/decisions?api=today&${asAdmin}`);
-    await expect(rows(page)).toHaveCount(6);
-    await expect(
-      page.getByRole("button", { name: "Assigned to me" }),
-    ).toBeHidden();
-    await expect(page.getByText("No primary issue")).toHaveCount(0);
-  });
 });

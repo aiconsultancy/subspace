@@ -15,7 +15,6 @@ type Editor = "assign" | "primary" | "withdraw";
 export interface LifecycleControlsProps {
   readonly decision: DecisionDetail;
   readonly reference: string;
-  readonly lifecycle: boolean;
   readonly projectName: string;
   /** Where focus goes when the opener is gone. */
   readonly heading: RefObject<HTMLHeadingElement | null>;
@@ -39,7 +38,6 @@ const labels: Readonly<Record<Editor, string>> = {
 export function LifecycleControls({
   decision,
   reference,
-  lifecycle,
   projectName,
   heading,
   announce,
@@ -59,7 +57,7 @@ export function LifecycleControls({
 
   if (decision.canReassign === true) offered.push("assign");
 
-  if (mayChoosePrimaryIssue(decision, lifecycle)) offered.push("primary");
+  if (mayChoosePrimaryIssue(decision)) offered.push("primary");
 
   if (decision.canWithdraw === true) offered.push("withdraw");
 

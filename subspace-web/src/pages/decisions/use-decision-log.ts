@@ -13,7 +13,7 @@ import {
   useServices,
 } from "./data.ts";
 import { byName, loggableProjects, viewOnlyInitiatives } from "./access.ts";
-import { lifecycleIn, readFilters, searchFor } from "./filters.ts";
+import { readFilters, searchFor } from "./filters.ts";
 
 import type { DecisionFilters } from "@/integrations/decisions/types.ts";
 
@@ -35,8 +35,7 @@ export function useDecisionLog() {
   const queryClient = useQueryClient();
   const directory = useProjectDirectory();
 
-  const lifecycle = lifecycleIn(identity.me.features);
-  const filters = readFilters(search, lifecycle);
+  const filters = readFilters(search);
   const list = useDecisionList(filters);
   const counts = useDecisionCounts(filters);
   const projects = directory.data ?? [];
@@ -68,7 +67,6 @@ export function useDecisionLog() {
 
   return {
     filters,
-    lifecycle,
     list,
     counts,
     change,

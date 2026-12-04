@@ -15,7 +15,6 @@ import {
   useProjectDirectory,
   useServices,
 } from "./data.ts";
-import { lifecycleIn } from "./filters.ts";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 
@@ -37,7 +36,6 @@ export function useDecisionPage(reference: string) {
   const [ownHeading, setOwnHeading] = useState<string | null>(null);
   const [focusOutcome, setFocusOutcome] = useState(false);
 
-  const lifecycle = lifecycleIn(identity.me.features);
   const projectKey = decision.data?.projectKey;
 
   const project =
@@ -92,7 +90,6 @@ export function useDecisionPage(reference: string) {
     decision,
     revisions,
     identity,
-    lifecycle,
     project,
     projectsLoaded: directory.data !== undefined,
     viewOnly: project !== undefined && !canChangeWork(identity, project),

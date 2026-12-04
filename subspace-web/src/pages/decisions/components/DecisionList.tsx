@@ -20,7 +20,6 @@ export interface DecisionListProps {
   readonly decisions: readonly Decision[] | undefined;
   /** The first page or the counts failed, with nothing to show. */
   readonly error: unknown;
-  readonly lifecycle: boolean;
   readonly showProject: boolean;
   readonly hasMore: boolean;
   readonly loadingMore: boolean;
@@ -80,7 +79,6 @@ export function DecisionList({
   filters,
   decisions,
   error,
-  lifecycle,
   showProject,
   hasMore,
   loadingMore,
@@ -115,7 +113,6 @@ export function DecisionList({
           <DecisionRow
             key={decision.id}
             decision={decision}
-            lifecycle={lifecycle}
             showProject={showProject}
           />
         ))}

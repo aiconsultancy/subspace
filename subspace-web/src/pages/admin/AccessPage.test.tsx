@@ -293,17 +293,6 @@ describe("the Initiatives and access page", () => {
     ).resolves.toBeVisible();
   });
 
-  it("says when the API has no rosters", async () => {
-    const { container } = await renderApp("/admin/access", { api: "today" });
-
-    await expect(
-      screen.findByText(
-        /Initiative members aren’t available from this API yet/u,
-      ),
-    ).resolves.toBeVisible();
-    await expect(axe(container)).resolves.toHaveNoViolations();
-  });
-
   it("works the same in organisation mode", async () => {
     await renderApp(payments, { api: "organisation" });
 

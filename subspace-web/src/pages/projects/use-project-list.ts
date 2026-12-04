@@ -24,8 +24,7 @@ export function useProjectList(tabTitle: string) {
 
   useTabTitle("/_shell/projects/", tabTitle, "Projects");
 
-  const scoped =
-    identity.contractSupported && identity.me.initiativeAccessMode === "scoped";
+  const scoped = identity.me.initiativeAccessMode === "scoped";
 
   const names = new Map(
     (initiatives.data ?? []).map((initiative) => [

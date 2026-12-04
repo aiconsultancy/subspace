@@ -15,8 +15,6 @@ export interface PeopleTableProps {
   readonly initiatives: readonly InitiativeName[];
   /** Administrators this page can recognise (only you: the API flags none). */
   readonly adminIds: ReadonlySet<string>;
-  /** The API serves access: show the Access and actions columns. */
-  readonly served: boolean;
   /** The heading that names the scrolling region. */
   /** The scroll region's name. */
   readonly label: string;
@@ -28,12 +26,9 @@ export function PeopleTable({
   people,
   initiatives,
   adminIds,
-  served,
   label,
   onChange,
 }: PeopleTableProps) {
-  const columns = served ? 5 : 3;
-
   return (
     <ScrollRegion label={label} className={scrollRegionClass}>
       <table className="w-full min-w-[720px] border-collapse text-left">
@@ -45,19 +40,15 @@ export function PeopleTable({
             <th scope="col" className={headCellClass}>
               Username
             </th>
-            {served ? (
-              <th scope="col" className={headCellClass}>
-                Access
-              </th>
-            ) : null}
+            <th scope="col" className={headCellClass}>
+              Access
+            </th>
             <th scope="col" className={headCellClass}>
               Last active
             </th>
-            {served ? (
-              <th scope="col" className={headCellClass}>
-                <span className="sr-only">Actions</span>
-              </th>
-            ) : null}
+            <th scope="col" className={headCellClass}>
+              <span className="sr-only">Actions</span>
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -70,15 +61,13 @@ export function PeopleTable({
                   <PersonChip person={{ name: person.displayName }} />
                 </td>
                 <td className={cellClass}>{person.username ?? "—"}</td>
-                {served ? (
-                  <td className={cellClass}>
-                    <AccessCell
-                      person={person}
-                      initiatives={initiatives}
-                      admin={admin}
-                    />
-                  </td>
-                ) : null}
+                <td className={cellClass}>
+                  <AccessCell
+                    person={person}
+                    initiatives={initiatives}
+                    admin={admin}
+                  />
+                </td>
                 <td className={`${cellClass} whitespace-nowrap`}>
                   {person.lastActiveAt === null ||
                   person.lastActiveAt === undefined ? (
@@ -87,29 +76,27 @@ export function PeopleTable({
                     <DateText value={person.lastActiveAt} />
                   )}
                 </td>
-                {served ? (
-                  <td className={`${cellClass} text-right`}>
-                    {admin ? null : (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        aria-label={`Change access for ${person.displayName}`}
-                        onClick={() => {
-                          onChange(person);
-                        }}
-                      >
-                        Change
-                      </Button>
-                    )}
-                  </td>
-                ) : null}
+                <td className={`${cellClass} text-right`}>
+                  {admin ? null : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Change access for ${person.displayName}`}
+                      onClick={() => {
+                        onChange(person);
+                      }}
+                    >
+                      Change
+                    </Button>
+                  )}
+                </td>
               </tr>
             );
           })}
           {people.length === 0 ? (
             <tr>
-              <td colSpan={columns} className={cellClass}>
+              <td colSpan={5} className={cellClass}>
                 Nobody matches that filter.
               </td>
             </tr>

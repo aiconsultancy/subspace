@@ -54,10 +54,8 @@ export function primaryIssueMissing(
 export function mayChoosePrimaryIssue(
   decision: PrimaryFields &
     Pick<DecisionDetail, "choices" | "canReassign" | "version">,
-  lifecycle: boolean,
 ) {
   return (
-    lifecycle &&
     decision.canReassign === true &&
     Number.isInteger(decision.version) &&
     primaryIssueMissing(decision)
@@ -71,10 +69,8 @@ export function mayChoosePrimaryIssue(
  */
 export function listShowsNoPrimaryIssue(
   item: PrimaryFields & Pick<Decision, "hasChoices" | "canReassign">,
-  lifecycle: boolean,
 ) {
   return (
-    lifecycle &&
     item.status === "proposed" &&
     linkedPrimaryIssue(item) === null &&
     (item.hasChoices !== true || item.canReassign === true)

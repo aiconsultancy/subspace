@@ -17,7 +17,6 @@ export interface FilterBarProps {
   readonly filters: DecisionFilters;
   /** Projects to choose from; the select shows only with more than one. */
   readonly projects: readonly ProjectChoice[];
-  readonly lifecycle: boolean;
   /** A filter change; `replace` for search typing. */
   readonly onChange: (
     change: Partial<DecisionFilters>,
@@ -34,12 +33,7 @@ const selectClass = `${toolClass} w-auto max-w-[200px] pr-7`;
  * The log's tools: project, maker, Assigned to me and the search box. The
  * search applies 300 ms after typing stops, or at once on Enter.
  */
-export function FilterBar({
-  filters,
-  projects,
-  lifecycle,
-  onChange,
-}: FilterBarProps) {
+export function FilterBar({ filters, projects, onChange }: FilterBarProps) {
   const [text, setText] = useState(filters.q);
   const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -124,23 +118,18 @@ export function FilterBar({
         <option value="human">Proposed by people</option>
         <option value="agent">Proposed by agents</option>
       </select>
-      {lifecycle ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          aria-pressed={filters.assignedToMe}
-          className="aria-pressed:bg-primary/12 aria-pressed:text-strong"
-          onClick={() => {
-            onChange(
-              { assignedToMe: !filters.assignedToMe },
-              { replace: false },
-            );
-          }}
-        >
-          Assigned to me
-        </Button>
-      ) : null}
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        aria-pressed={filters.assignedToMe}
+        className="aria-pressed:bg-primary/12 aria-pressed:text-strong"
+        onClick={() => {
+          onChange({ assignedToMe: !filters.assignedToMe }, { replace: false });
+        }}
+      >
+        Assigned to me
+      </Button>
       <input
         type="search"
         aria-label="Search decisions"

@@ -6,7 +6,7 @@ import {
   useAdminLiveRefresh,
   usePeople,
 } from "@/integrations/admin/queries.ts";
-import { awaitingAccess, rolesServed } from "@/integrations/admin/roster.ts";
+import { awaitingAccess } from "@/integrations/admin/roster.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
 import { exportPeople } from "./export-people.ts";
@@ -32,7 +32,7 @@ function matches(person: PersonRow, text: string) {
 /** The People page's data, filters, drawers and what follows a change. */
 export function usePeoplePage() {
   const identity = useIdentity();
-  const people = usePeople(identity.contractSupported);
+  const people = usePeople(true);
   const initiatives = useAdminInitiatives();
   const afterChange = useAfterRosterChange(identity.me.userId);
   const dismissed = useDismissedAccess();
@@ -60,7 +60,6 @@ export function usePeoplePage() {
       (initiatives.data === undefined ? initiatives.error : null),
     refreshFailed: people.isRefetchError || initiatives.isRefetchError,
     rows,
-    served: people.data !== undefined && rolesServed(rows),
     shown: rows.filter((person) => matches(person, filter)),
     candidates: rows.filter((person) => !adminIds.has(person.id)),
     initiatives: initiativeList,

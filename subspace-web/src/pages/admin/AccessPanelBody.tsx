@@ -1,4 +1,3 @@
-import { Callout } from "@/components/patterns/Callout.tsx";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
@@ -19,14 +18,6 @@ export function AccessPanelBody({ page, initiative }: AccessPanelBodyProps) {
   const resetRoster = useRosterReset();
   const { rosters } = page;
   const { rows, roster, ancestors } = rosters;
-
-  if (rosters.unavailable)
-    return (
-      <Callout tone="warning" role="note">
-        <b>Initiative members aren’t available from this API yet.</b> Changing
-        access needs an API with initiative rosters.
-      </Callout>
-    );
 
   if (rows === null && rosters.error !== null)
     return (

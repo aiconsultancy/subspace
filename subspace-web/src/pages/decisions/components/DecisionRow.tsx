@@ -8,7 +8,6 @@ import type { Decision } from "@/integrations/decisions/types.ts";
 
 export interface DecisionRowProps {
   readonly decision: Decision;
-  readonly lifecycle: boolean;
   /** Show the project's name (no project filter, several projects). */
   readonly showProject: boolean;
 }
@@ -17,11 +16,7 @@ export interface DecisionRowProps {
  * One row of the log: the ID (the row's link, stretched over the row), the
  * title with reference tiles, a meta line and the status.
  */
-export function DecisionRow({
-  decision,
-  lifecycle,
-  showProject,
-}: DecisionRowProps) {
+export function DecisionRow({ decision, showProject }: DecisionRowProps) {
   return (
     <li className="relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 border-t border-line px-4 py-3 first:border-t-0 hover:bg-primary/5 has-[a[data-row-link]:focus-visible]:outline-2 has-[a[data-row-link]:focus-visible]:-outline-offset-2 has-[a[data-row-link]:focus-visible]:outline-solid has-[a[data-row-link]:focus-visible]:outline-ring sm:grid-cols-[110px_minmax(0,1fr)_auto]">
       <Link
@@ -46,7 +41,7 @@ export function DecisionRow({
           <span>{linkedCount(decision.issues.count)}</span>
         ) : null}
         {showProject ? <span>{decision.project.name}</span> : null}
-        {listShowsNoPrimaryIssue(decision, lifecycle) ? (
+        {listShowsNoPrimaryIssue(decision) ? (
           <StatusLozenge
             kind="decision"
             value="noPrimaryIssue"

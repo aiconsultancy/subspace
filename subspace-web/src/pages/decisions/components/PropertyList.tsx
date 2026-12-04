@@ -50,20 +50,18 @@ function agentLine(decision: DecisionDetail) {
 /** The decision's properties, as a definition list. */
 export function PropertyList({
   decision,
-  lifecycle,
 }: {
   readonly decision: DecisionDetail;
-  readonly lifecycle: boolean;
 }) {
   const proposed = decision.status === "proposed";
   const assigned = decision.requiredApprover ?? decision.assignee ?? null;
 
-  // Shown whenever the API serves assignment (the lifecycle), answered or not.
+  // Shown whenever the API sends the assignment, answered or not.
   const showsAssignee =
     "assigneeId" in decision || (decision.requiredApprover ?? null) !== null;
 
   // Only a proposed, ordinary proposal has a primary issue row.
-  const primaryRow = lifecycle && proposed && approvalOf(decision) === null;
+  const primaryRow = proposed && approvalOf(decision) === null;
 
   const primary = linkedPrimaryIssue(decision);
   const agent = decision.madeByType === "agent";

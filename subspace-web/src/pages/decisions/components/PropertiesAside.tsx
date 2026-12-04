@@ -14,7 +14,6 @@ export type PropertiesAsideProps = Omit<LifecycleControlsProps, "heading">;
 export function PropertiesAside({
   decision,
   reference,
-  lifecycle,
   projectName,
   announce,
   reread,
@@ -35,11 +34,10 @@ export function PropertiesAside({
       >
         Properties
       </h3>
-      <PropertyList decision={decision} lifecycle={lifecycle} />
+      <PropertyList decision={decision} />
       <LifecycleControls
         decision={decision}
         reference={reference}
-        lifecycle={lifecycle}
         projectName={projectName}
         heading={heading}
         announce={announce}

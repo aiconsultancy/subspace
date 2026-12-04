@@ -32,11 +32,6 @@ export function useAccessRosters(
 
   const error = failed === undefined ? null : toApiError(failed.error);
 
-  const ownError =
-    own?.status === "error" && own.data === undefined
-      ? toApiError(own.error)
-      : null;
-
   return {
     chain,
     roster,
@@ -46,8 +41,6 @@ export function useAccessRosters(
         ? accessRows(roster, ancestors)
         : null,
     error,
-    /** No roster route (an API before rosters): its read is a 404. */
-    unavailable: ownError?.kind === "notFound",
     /** Changes when the selected roster changes, not on every refresh. */
     readKey: roster?.version ?? 0,
   };

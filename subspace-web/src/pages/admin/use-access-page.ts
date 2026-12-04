@@ -27,7 +27,7 @@ export function useAccessPage() {
   const refreshRoster = useRosterRefresh();
   const initiatives = useAdminInitiatives();
   const projects = useProjectDirectory();
-  const people = usePeople(identity.contractSupported);
+  const people = usePeople(true);
   const writes = useAccessWrite(identity.me.userId);
   const grant = useDrawer<GrantPerson | null>();
 
