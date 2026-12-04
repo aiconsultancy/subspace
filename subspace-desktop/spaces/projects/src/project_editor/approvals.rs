@@ -1,7 +1,10 @@
 mod load;
+mod rules;
 mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
+
+use rules::NamedReviewers;
 
 use super::{Choices, select};
 use crate::editor;
@@ -9,8 +12,8 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::{App, AppContext as _, Context, Entity, Focusable as _, SharedString, Window};
 use subspace_api_client::documents::DocumentType;
 use subspace_api_client::projects::{
-    HumanApprovalRule, PlanningProject, ProjectApprovalCandidate, ProjectFields,
-    ReviewRequirements, ReviewerRequirement,
+    HumanApprovalRule, PlanningProject, ProjectApprovalCandidate, ReviewRequirements,
+    ReviewerRequirement,
 };
 use subspace_api_client::{Error, signed_in_generation};
 
@@ -142,6 +145,37 @@ impl People {
             .and_then(|mode| mode.read(cx).selected_value())
             .map_or("single", String::as_str)
     }
+
+    fn selected_reviewers(&self, cx: &App) -> Result<NamedReviewers, &'static str> {
+        let mode = self
+            .mode
+            .as_ref()
+            .and_then(|mode| mode.read(cx).selected_value())
+            .map_or("single", String::as_str);
+        let mut voters = self
+            .voters
+            .iter()
+            .map(|(_, voter)| voter.read(cx).selected_value());
+        if mode == "single" {
+            let reviewer = voters.next().flatten().filter(|id| !id.is_empty()).cloned();
+            return Ok(NamedReviewers::Single(reviewer));
+        }
+
+        let mut approvers: Vec<_> = voters
+            .flatten()
+            .filter(|id| !id.is_empty())
+            .cloned()
+            .collect();
+        approvers.sort();
+        if approvers.is_empty() || approvers.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err("Choose distinct people for each named approval rule.");
+        }
+        Ok(NamedReviewers::Group(HumanApprovalRule {
+            mode: mode.to_owned(),
+            approvers,
+            rule_version: None,
+        }))
+    }
 }
 
 pub(super) struct Approvals {
@@ -245,91 +279,6 @@ impl Approvals {
             rows.push(row);
         }
         cx.notify();
-    }
-
-    pub(super) fn write(&self, fields: &mut ProjectFields, cx: &App) -> Result<(), &'static str> {
-        if !self.loaded || self.error.is_some() || !self.can_manage {
-            return Ok(());
-        }
-        let mut enabled = self.required.clone();
-        fields.require_frontend_design_approval =
-            (!self.nett && self.design != self.original_design).then_some(self.design);
-        if let Some(original) = &self.original_approvers
-            && self.kinds.iter().any(|kind| kind.people.is_some())
-        {
-            let mut selected = BTreeMap::new();
-            let mut rules = BTreeMap::new();
-            for kind in &self.kinds {
-                if !self.approval_enabled(&kind.id) {
-                    continue;
-                }
-                let Some(people) = &kind.people else { continue };
-                let mode = people.mode(cx);
-                let mut reviewers: Vec<_> = people
-                    .voters
-                    .iter()
-                    .take(if mode == "single" {
-                        1
-                    } else {
-                        people.voters.len()
-                    })
-                    .filter_map(|(_, voter)| voter.read(cx).selected_value())
-                    .filter(|id| !id.is_empty())
-                    .cloned()
-                    .collect();
-                if mode == "single" {
-                    if let Some(reviewer) = reviewers.first() {
-                        selected.insert(kind.id.clone(), reviewer.clone());
-                    }
-                } else {
-                    reviewers.sort();
-                    if reviewers.is_empty() || reviewers.windows(2).any(|pair| pair[0] == pair[1]) {
-                        return Err("Choose distinct people for each named approval rule.");
-                    }
-                    enabled.insert(kind.id.clone());
-                    rules.insert(
-                        kind.id.clone(),
-                        HumanApprovalRule {
-                            mode: mode.to_owned(),
-                            approvers: reviewers,
-                            rule_version: None,
-                        },
-                    );
-                }
-            }
-            let previous: BTreeMap<_, _> = original
-                .iter()
-                .filter(|(kind, _)| self.approval_enabled(kind))
-                .map(|(kind, user)| (kind.clone(), user.clone()))
-                .collect();
-            fields.human_approval_approvers = (selected != previous).then_some(selected);
-            if let Some(original) = &self.original_rules {
-                let mut prior = original.clone();
-                prior.values_mut().for_each(|rule| rule.rule_version = None);
-                if rules != prior {
-                    fields.human_approval_rules = Some(rules);
-                }
-            }
-        }
-        fields.required_human_approval_types =
-            (enabled != self.original_types).then(|| enabled.into_iter().collect());
-        let mut entries = self
-            .kinds
-            .iter()
-            .filter_map(|kind| kind.models.as_ref())
-            .map(|rows| {
-                rows.iter()
-                    .map(|row| row.value(cx))
-                    .collect::<Result<Vec<_>, _>>()
-            });
-        let policies = ReviewRequirements {
-            design: entries.next().transpose()?.unwrap_or_default(),
-            spec: entries.next().transpose()?.unwrap_or_default(),
-            requirements: entries.next().transpose()?.unwrap_or_default(),
-            general: entries.next().transpose()?.unwrap_or_default(),
-        };
-        fields.review_requirements = (policies != self.original_models).then_some(policies);
-        Ok(())
     }
 
     fn approval_enabled(&self, kind: &str) -> bool {

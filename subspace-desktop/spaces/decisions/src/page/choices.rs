@@ -1,9 +1,12 @@
 //! Option selection on a proposal. Only the existing review path can save it.
 
+mod approval;
 mod selection;
 
+use approval::document_approval;
+
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
-use gpui_kit::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _, div};
+use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div};
 pub(crate) use selection::Selection;
 use subspace_api_client::decision_writes::DecisionReview;
 use subspace_api_client::documents::DocumentLink;
@@ -88,79 +91,6 @@ pub(super) fn design_snapshot(
 ) -> Option<AnyElement> {
     let approval = detail.choices.as_ref()?.approval()?;
     Some(approval_card(approval, None, tokens, cx))
-}
-
-fn document_approval(
-    board: &Decisions,
-    detail: &DecisionDetail,
-    approval: (&DesignApproval, bool),
-    tokens: &Tokens,
-    cx: &mut Context<Decisions>,
-) -> AnyElement {
-    let (option_id, label) = if approval.1 {
-        ("approve-design", "Approve design")
-    } else {
-        ("approve-document", "Approve document")
-    };
-    let actions = detail
-        .version
-        .filter(|_| board.review_item().is_some())
-        .map(|version| {
-            let approve_id = detail.id.clone();
-            let revise_id = detail.id.clone();
-            h_flex()
-                .flex_wrap()
-                .gap_2()
-                .child(
-                    main_action("decision-approve-design", IconName::Check, label).on_click(
-                        cx.listener(move |board, _, window, cx| {
-                            let review = DecisionReview::Choose {
-                                id: option_id.to_owned(),
-                                label: label.to_owned(),
-                            };
-                            board.review_displayed(&approve_id, version, review, window, cx);
-                        }),
-                    ),
-                )
-                .child(
-                    action_button(
-                        "decision-request-changes",
-                        Intent::Neutral,
-                        Some(IconName::Pencil),
-                        "Request changes",
-                    )
-                    .on_click(cx.listener(move |board, _, window, cx| {
-                        board.review_displayed(
-                            &revise_id,
-                            version,
-                            DecisionReview::RequestChanges(String::new()),
-                            window,
-                            cx,
-                        );
-                    })),
-                )
-        });
-    v_flex()
-        .gap_2()
-        .child(approval_card(
-            approval,
-            actions.map(|row| row.into_any_element()),
-            tokens,
-            cx,
-        ))
-        .children(detail.approval_progress.as_ref().map(|progress| {
-            let needed = if progress.mode == "all" {
-                progress.approvers.len()
-            } else {
-                1
-            };
-            div().text_color(tokens.muted).child(format!(
-                "{} of {} required approvals",
-                progress.approved_by.len(),
-                needed,
-            ))
-        }))
-        .into_any_element()
 }
 
 fn design_revision(design: &DesignApproval, cx: &Context<Decisions>) -> AnyElement {

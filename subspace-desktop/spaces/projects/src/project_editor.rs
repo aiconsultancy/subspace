@@ -5,6 +5,7 @@ mod controls;
 mod dialog_view;
 mod ownership;
 mod payload;
+mod settings;
 mod workflow;
 
 pub(super) use dialog_view::render;
@@ -142,23 +143,6 @@ impl Form {
         }
     }
 
-    pub(super) fn for_settings<T: 'static>(
-        project: &PlanningProject,
-        version: u32,
-        window: &mut Window,
-        cx: &mut Context<T>,
-    ) -> Self {
-        let mut form = Self::new(project, version, window, cx);
-        if backend() == Backend::Nett {
-            let approvals = approvals::Approvals::load(project, window, cx);
-            cx.observe(&approvals, |_, _, cx| cx.notify()).detach();
-            form.approvals = Some(approvals);
-            form.approval_only = true;
-            form.page = Page::Approvals;
-        }
-        form
-    }
-
     pub(super) fn create<T: 'static>(
         supports_approvals: bool,
         window: &mut Window,
@@ -173,23 +157,6 @@ impl Form {
         let mut form = Self::new(&project, 0, window, cx);
         form.key = Some(editor::input("", "e.g. OBS", window, cx));
         form
-    }
-
-    pub(super) fn version(&self, cx: &App) -> u32 {
-        self.workflow
-            .as_ref()
-            .map_or(self.version, |workflow| workflow.read(cx).version())
-    }
-
-    pub(super) fn accept_checkout_version(&mut self, previous: u32, version: u32, cx: &mut App) {
-        if self.version(cx) == previous {
-            self.version = version;
-            if let Some(workflow) = &self.workflow {
-                workflow.update(cx, |workflow, cx| {
-                    workflow.accept_checkout_version(version, cx)
-                });
-            }
-        }
     }
 
     pub(super) fn workflow_pending(&self, cx: &App) -> bool {

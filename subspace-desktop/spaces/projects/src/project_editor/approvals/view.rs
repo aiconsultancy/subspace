@@ -134,42 +134,13 @@ impl Approvals {
         tokens: &Tokens,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let id = kind.id.clone();
-        let design = id == "design";
-        let legacy = self.original_rules.is_none() && !self.nett;
-        let on = self.approval_enabled(&id);
-        let tooltip = if design && legacy {
+        let tooltip = if kind.id == "design" && self.uses_legacy_design_switch() {
             DESIGN_HELP
         } else {
             APPROVAL_HELP
         };
-        let switch = toggle::switch(format!("human-approval:{id}"), cx)
-            .checked(on)
-            .disabled(self.busy || !self.can_manage)
-            .accessibility_label(format!("Require human approval for {}", kind.label))
-            .on_click(cx.listener(move |this, enabled: &bool, _, cx| {
-                if design && (legacy || !*enabled) {
-                    this.design = *enabled;
-                }
-                if design && legacy {
-                    // The older API represents Design approval with its own switch.
-                } else if *enabled {
-                    this.required.insert(id.clone());
-                } else {
-                    this.required.remove(&id);
-                }
-                cx.notify();
-            }));
-        let add = kind.models.as_ref().map(|rows| {
-            action_button(
-                ("add-reviewer", index),
-                Intent::Neutral,
-                Some(IconName::Plus),
-                "Add model",
-            )
-            .disabled(self.busy || !self.can_manage || rows.len() >= MAX_REVIEWERS)
-            .on_click(cx.listener(move |this, _, window, cx| this.add_row(index, window, cx)))
-        });
+        let switch = self.approval_switch(kind, cx);
+        let add = self.add_model_button(index, kind, cx);
         h_flex()
             .flex_wrap()
             .justify_between()
@@ -196,6 +167,55 @@ impl Approvals {
                     )
                     .children(add),
             )
+    }
+
+    fn uses_legacy_design_switch(&self) -> bool {
+        self.original_rules.is_none() && !self.nett
+    }
+
+    fn approval_switch(&self, kind: &Kind, cx: &Context<Self>) -> impl IntoElement {
+        let id = kind.id.clone();
+        let legacy = self.uses_legacy_design_switch();
+        toggle::switch(format!("human-approval:{id}"), cx)
+            .checked(self.approval_enabled(&id))
+            .disabled(self.busy || !self.can_manage)
+            .accessibility_label(format!("Require human approval for {}", kind.label))
+            .on_click(cx.listener(move |this, enabled: &bool, _, cx| {
+                this.set_human_approval(&id, legacy, *enabled);
+                cx.notify();
+            }))
+    }
+
+    fn set_human_approval(&mut self, kind: &str, legacy: bool, enabled: bool) {
+        let design = kind == "design";
+        if design && (legacy || !enabled) {
+            self.design = enabled;
+        }
+        if !design || !legacy {
+            if enabled {
+                self.required.insert(kind.to_owned());
+            } else {
+                self.required.remove(kind);
+            }
+        }
+    }
+
+    fn add_model_button(
+        &self,
+        index: usize,
+        kind: &Kind,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        kind.models.as_ref().map(|rows| {
+            action_button(
+                ("add-reviewer", index),
+                Intent::Neutral,
+                Some(IconName::Plus),
+                "Add model",
+            )
+            .disabled(self.busy || !self.can_manage || rows.len() >= MAX_REVIEWERS)
+            .on_click(cx.listener(move |this, _, window, cx| this.add_row(index, window, cx)))
+        })
     }
 
     fn row(&self, index: usize, row: &Row, cx: &Context<Self>) -> impl IntoElement {
