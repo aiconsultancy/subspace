@@ -693,6 +693,11 @@ function cases(run: Harness) {
         yield* b.setup();
         const project = yield* b.changeRule("all", 1, "design");
         const approvalRuleVersion = project.humanApprovalRules.design!.ruleVersion!;
+        expect(yield* b.status(ids.issue)).toMatchObject({
+          allMet: false,
+          frontendDesignRequired: false,
+          items: [{ documentType: "design", status: "missing" }],
+        });
         yield* b.decide({
           n: 17,
           status: "proposed",

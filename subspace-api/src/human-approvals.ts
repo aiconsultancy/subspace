@@ -47,7 +47,7 @@ export function requireHumanApprovals(
   member: Member,
   issue: Issue,
   project: Project,
-  labels: readonly string[] = [],
+  labels?: readonly string[],
 ) {
   return requireHumanApprovalsWith(humanApprovalStorePostgres(db, member), issue, project, labels);
 }
