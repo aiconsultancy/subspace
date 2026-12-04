@@ -4,13 +4,18 @@ import { eq } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect, Result } from "effect";
 import { Database, databaseLayer } from "../src/db";
+import { SelectedDatabase } from "../src/db/selected";
 import type { SqliteDatabase } from "../src/db/sqlite";
-import { workflowStateNameValues } from "../src/db/sqlite-issue-text";
+import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
 import type { IssueQuery } from "../src/issue-contract";
+import { countIssuesPostgres } from "../src/issues";
+import { countIssuesSqlite } from "../src/stores/issue-list/sqlite";
+import { boundedIssueCount } from "../src/stores/issue-list/query";
 import * as postgres from "../src/schema";
 import type { IssueViewStore } from "../src/stores/issue-views/contract";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { issueViewStorePostgres } from "../src/stores/issue-views/postgres";
 import { issueViewStoreSqlite } from "../src/stores/issue-views/sqlite";
 import {
@@ -19,6 +24,7 @@ import {
   EditView,
   getViewWith,
   listViewsWith,
+  listViews,
   NewView,
 } from "../src/views";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
@@ -34,6 +40,11 @@ type Backend = {
   people: Record<People, Member>;
   refs: ReturnType<typeof seed>["refs"];
   audits: (organisationId: string) => Effect.Effect<string[], unknown>;
+  insertIssues: (rows: (typeof postgres.issues.$inferInsert)[]) => Effect.Effect<unknown, unknown>;
+  countIssues: (member: Member) => Effect.Effect<number, unknown>;
+  listViews: (
+    member: Member,
+  ) => Effect.Effect<Effect.Success<ReturnType<typeof listViews>>, unknown>;
 };
 
 const definition = {
@@ -203,6 +214,13 @@ function peopleOf(rows: readonly Member[], refs: ReturnType<typeof seed>["refs"]
 const viewActions = (rows: { action: string; entityType: string }[]) =>
   rows.filter((row) => row.entityType === "IssueView").map((row) => row.action);
 
+test("refuses a bounded issue count without a scoped predicate on either backend", () => {
+  for (const tables of [sqlite, postgres])
+    expect(() => boundedIssueCount(tables, crypto.randomUUID(), undefined)).toThrow(
+      "Issue counts require a scoped predicate.",
+    );
+});
+
 function sqliteBackend(db: SqliteDatabase) {
   return Effect.gen(function* () {
     const data = seed();
@@ -219,6 +237,16 @@ function sqliteBackend(db: SqliteDatabase) {
       store: issueViewStoreSqlite(db),
       people: peopleOf(rows, data.refs),
       refs: data.refs,
+      insertIssues: (rows) =>
+        db.insert(sqlite.issues).values(rows.map((row) => ({ ...row, ...issueTextValues(row) }))),
+      countIssues: (member) => countIssuesSqlite(db, member, {}),
+      listViews: (member) =>
+        listViews(member, {}).pipe(
+          Effect.provideService(SelectedDatabase, {
+            backend: "sqlite",
+            ...sqliteIssueActivity(db, () => Effect.void),
+          }),
+        ),
       audits: (organisationId) =>
         db
           .select({ action: sqlite.auditLogs.action, entityType: sqlite.auditLogs.entityType })
@@ -243,6 +271,12 @@ function postgresBackend(db: PgDb) {
       store: issueViewStorePostgres(db),
       people: peopleOf(rows, data.refs),
       refs: data.refs,
+      insertIssues: (rows) => db.insert(postgres.issues).values(rows),
+      countIssues: (member) => countIssuesPostgres(db, member, {}),
+      listViews: (member) =>
+        listViews(member, {}).pipe(
+          Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
+        ),
       audits: (organisationId) =>
         db
           .select({
@@ -256,14 +290,11 @@ function postgresBackend(db: PgDb) {
   });
 }
 
-function counting(items: number, nextCursor: string | null = null) {
+function counting(matches: number) {
   const calls: (typeof IssueQuery.Type)[] = [];
   const count: Count = (_member, query) => {
     calls.push(query);
-    return Effect.succeed({
-      items: Array.from({ length: items }, (_, index) => ({ index })),
-      nextCursor,
-    });
+    return Effect.succeed(matches);
   };
   return { calls, count };
 }
@@ -300,6 +331,80 @@ const list = (
 ) => listViewsWith(b.store, member, query, count);
 
 function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) => Promise<void>) {
+  test("counts real saved-view matches at 200 and above without widening empty or filtered sets", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        const { owner, other } = b.people;
+        const { refs } = b;
+        const rows = Array.from({ length: 203 }, (_, index) => ({
+          id: crypto.randomUUID(),
+          organisationId: owner.organisationId,
+          projectId: refs.web,
+          stateId: refs.stateWeb,
+          number: index + 1,
+          identifier: `WEB-${index + 1}`,
+          title: "Login",
+          summary: "Login",
+          createdById: owner.id,
+          assigneeId: index < 200 ? owner.id : other.id,
+          updatedAt: new Date("2026-11-30T00:00:00Z"),
+          lastActivityAt: new Date("2026-11-30T00:00:00Z"),
+        }));
+        yield* b.insertIssues(rows);
+        expect(yield* b.countIssues(owner)).toBe(201);
+        const definitions: [string, NewInput["definition"], number, boolean][] = [
+          ["Exactly", { version: 2, tab: "my" }, 200, false],
+          ["More", { version: 2, tab: "all", filters: { order: "activity" } }, 200, true],
+          [
+            "Other",
+            {
+              version: 2,
+              tab: "all",
+              projectId: refs.web,
+              filters: { assignees: [other.id], order: "manual" },
+            },
+            3,
+            false,
+          ],
+          ["Empty", { version: 2, tab: "all", q: "not present" }, 0, false],
+          [
+            "Contradiction",
+            { version: 2, tab: "active", filters: { stateTypes: ["completed"] } },
+            0,
+            false,
+          ],
+          [
+            "Dates",
+            { version: 2, tab: "all", filters: { updatedSince: "2026-12-01T00:00:00Z" } },
+            0,
+            false,
+          ],
+        ];
+        for (const [name, definition] of definitions)
+          yield* create(b, owner, { name, visibility: "personal", definition });
+        yield* b.store.transaction(
+          (tx) =>
+            tx.insert(owner.organisationId, owner.id, {
+              name: "Unavailable",
+              visibility: "personal",
+              definition: { version: 2, tab: "all", filters: { labelIds: [refs.missing] } },
+            }),
+          owner.organisationId,
+        );
+        const page = yield* b.listViews(owner);
+        expect(page.items).toHaveLength(7);
+        for (const [name, , value, atLeast] of definitions)
+          expect(page.items.find((item) => item.name === name)?.issueCount).toEqual({
+            value,
+            atLeast,
+          });
+        expect(page.items.find((item) => item.name === "Unavailable")?.issueCount).toEqual({
+          value: 0,
+          atLeast: false,
+        });
+      }),
+    ));
+
   test("keeps personal views private until the owner shares them, then refuses other edits", () =>
     run((b) =>
       Effect.gen(function* () {
@@ -602,7 +707,7 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
       }),
     ));
 
-  test("counts matches through the injected issue list and reports truncated totals", () =>
+  test("counts matches through the effective filters and reports truncated totals", () =>
     run((b) =>
       Effect.gen(function* () {
         const { owner } = b.people;
@@ -641,11 +746,10 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
           includeArchived: true,
           parent: "none",
           order: "priority",
-          limit: 200,
         });
         expect(exact.calls[0]!.updatedSince).toBeDefined();
 
-        const truncated = counting(200, "next");
+        const truncated = counting(201);
         const more = yield* list(b, owner, {}, truncated.count);
         expect(more.items.find(({ id }) => id === saved.id)?.issueCount).toEqual({
           value: 200,

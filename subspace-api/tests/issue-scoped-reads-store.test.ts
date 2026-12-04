@@ -5,11 +5,12 @@ import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
-import { getIssue, listIssues, listRelations } from "../src/issues";
+import { countIssuesPostgres, getIssue, listIssues, listRelations } from "../src/issues";
+import type { IssueFilter } from "../src/issue-filter";
 import { isProblem } from "../src/problems";
 import * as postgres from "../src/schema";
 import { getIssueSqlite, listRelationsSqlite } from "../src/stores/issue-detail/sqlite";
-import { listIssuesSqlite } from "../src/stores/issue-list/sqlite";
+import { countIssuesSqlite, listIssuesSqlite } from "../src/stores/issue-list/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
 
@@ -159,6 +160,7 @@ type Detail = {
 };
 
 type Reads = {
+  readonly count: (filters: IssueFilter) => Effect.Effect<number, unknown>;
   readonly list: () => Effect.Effect<readonly string[], unknown>;
   readonly detail: (reference: string) => Effect.Effect<Detail, unknown>;
   readonly relations: (reference: string) => Effect.Effect<readonly string[], unknown>;
@@ -170,6 +172,12 @@ const visibleIdentifiers = ["OPEN-1", "OPEN-2"];
 
 function expectScopedReads(reads: Reads) {
   return Effect.gen(function* () {
+    expect(yield* reads.count({})).toBe(2);
+    expect(yield* reads.count({ parent: "none" })).toBe(1);
+    expect(yield* reads.count({ parent: ids.visibleIssue })).toBe(0);
+    expect(yield* Effect.flip(reads.count({ parent: ids.hiddenParent }))).toMatchObject({
+      status: 404,
+    });
     expect((yield* reads.list()).toSorted()).toEqual(visibleIdentifiers);
     const child = yield* reads.detail(ids.childOfHidden);
     expect(child.identifier).toBe("OPEN-2");
@@ -188,6 +196,8 @@ function expectScopedReads(reads: Reads) {
 
 function expectOrganisationReads(reads: Reads) {
   return Effect.gen(function* () {
+    expect(yield* reads.count({})).toBe(4);
+    expect(yield* reads.count({ parent: ids.visibleIssue })).toBe(1);
     expect((yield* reads.list()).toSorted()).toEqual(allIdentifiers);
     const child = yield* reads.detail(ids.childOfHidden);
     expect({ parentId: child.parentId, parent: child.parent }).toMatchObject({
@@ -224,6 +234,7 @@ describe("scoped issue reads on SQLite", () => {
           .from(sqlite.users)
           .where(eq(sqlite.users.id, ids.grace)))[0]!;
         const reads: Reads = {
+          count: (filters) => countIssuesSqlite(db, grace, filters),
           list: () =>
             listIssuesSqlite(db, grace, {}).pipe(
               Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
@@ -273,6 +284,7 @@ describe.skipIf(!testDatabase)("scoped issue reads on PostgreSQL", () => {
           const onPostgres = <A, E>(effect: Effect.Effect<A, E, SelectedDatabase>) =>
             effect.pipe(Effect.provideService(SelectedDatabase, { backend: "postgres", db }));
           const reads: Reads = {
+            count: (filters) => countIssuesPostgres(db, grace, filters),
             list: () =>
               onPostgres(listIssues(grace, {})).pipe(
                 Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
