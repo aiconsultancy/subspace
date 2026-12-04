@@ -50,6 +50,23 @@ for (const theme of ["dark", "light"] as const) {
   });
 }
 
+test("keeps the filter tools on one line on a wide screen", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/decisions?${asAdmin}`);
+
+  const project = await page
+    .getByRole("combobox", { name: "Project" })
+    .boundingBox();
+
+  const search = await page
+    .getByRole("searchbox", { name: "Search decisions" })
+    .boundingBox();
+
+  expect(search?.y).toBe(project?.y);
+});
+
 test.describe("the decisions log by keyboard", () => {
   test("changes tab, filters and opens a decision", async ({ page }) => {
     await page.goto(`/decisions?${asAdmin}`);

@@ -25,7 +25,10 @@ export interface FilterBarProps {
   ) => void;
 }
 
-const selectClass = `${inputClass} max-w-[200px] w-auto pr-7`;
+/* The tools size to their content, so the row wraps only when it must. */
+const toolClass = inputClass.replace("w-full ", "");
+
+const selectClass = `${toolClass} w-auto max-w-[200px] pr-7`;
 
 /**
  * The log's tools: project, maker, Assigned to me and the search box. The
@@ -142,7 +145,7 @@ export function FilterBar({
         type="search"
         aria-label="Search decisions"
         placeholder="Search decisions"
-        className={`${inputClass} w-full max-w-70 sm:w-70`}
+        className={`${toolClass} w-70 max-w-full`}
         value={text}
         onChange={(event) => {
           type(event.target.value);
