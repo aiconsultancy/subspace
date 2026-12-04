@@ -67,12 +67,27 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
             issueReference,
           );
           if (!issue) return undefined;
-          const rows = yield* documents().where(
-            query.issueDocuments(issue.id, filter, visible(policy)),
-          );
+          const rows = yield* db
+            .select({
+              doc: sqlite.issueDocuments,
+              rev: query.documentMetadata,
+              author: sqlite.users,
+            })
+            .from(sqlite.issueDocuments)
+            .innerJoin(sqlite.documentRevisions, query.currentRevisionJoin)
+            .innerJoin(sqlite.users, query.authorJoin)
+            .where(query.issueDocuments(issue.id, filter, visible(policy)));
           return { issueId: issue.id, rows };
         }),
       ),
     revisions: (documentId, number) => scoped((policy) => revisions(policy, documentId, number)),
+    revisionMetadata: (documentId) =>
+      scoped((policy) =>
+        db
+          .select({ rev: query.revisionMetadata, author: sqlite.users })
+          .from(sqlite.documentRevisions)
+          .innerJoin(sqlite.users, query.revisionAuthorJoin)
+          .where(query.revisions(documentId, undefined, visible(policy))),
+      ),
   };
 }
