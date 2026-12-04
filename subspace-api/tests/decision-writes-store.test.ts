@@ -1289,6 +1289,14 @@ function contract(harness: Harness) {
         yield* b.setActive(ids.former, true);
         const contributor = yield* b.member(ids.former);
         const open = yield* b.create(captain, proposal());
+        expect(
+          yield* Effect.flip(
+            b.change(contributor, open.id, {
+              version: open.version,
+              issueIds: [ids.issueOne],
+            }),
+          ),
+        ).toMatchObject({ status: 403 });
         const assigned = yield* b.change(owner, open.id, {
           version: open.version,
           assigneeId: chosen.id,

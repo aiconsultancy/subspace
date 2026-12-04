@@ -672,11 +672,12 @@ export function changeDecisionWith(
       const canChoosePrimary =
         mayReassignDecision(actor, prior, joined.project.leadId, null) ||
         (!!actor.agentRank && !wasAssigned);
-      if (requestedPrimaryIssueId && !canChoosePrimary)
+      const retainedWork = existingLinks.some((issue) => ids.includes(issue));
+      const needsRouting = recorder?.agentRank && !wasAssigned && !retainedWork;
+      if (!canChoosePrimary && (requestedPrimaryIssueId || needsRouting))
         return yield* Effect.fail(
           problem(403, "You cannot set the primary issue of this proposal."),
         );
-      const retainedWork = existingLinks.some((issue) => ids.includes(issue));
       if (canChoosePrimary && (requestedPrimaryIssueId || (recorder?.agentRank && !retainedWork))) {
         if (input.version !== prior.version)
           return yield* Effect.fail(
