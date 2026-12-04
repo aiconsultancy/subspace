@@ -1,3 +1,9 @@
+import {
+  AuthError,
+  BrowserAuthError,
+  InteractionRequiredAuthError,
+  ServerError,
+} from "@azure/msal-browser";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -5,10 +11,14 @@ import {
   SignInCancelledError,
   TokenUnavailableError,
 } from "./adapter.ts";
-import { entraAdapter } from "./entra-adapter.ts";
+import { entraAdapter, msalErrorReaders } from "./entra-adapter.ts";
 
 import type { EntraProvider } from "@/lib/runtime-config.ts";
-import type { EntraAccount, EntraClient } from "./entra-adapter.ts";
+import type {
+  EntraAccount,
+  EntraClient,
+  EntraLibrary,
+} from "./entra-adapter.ts";
 
 const provider: EntraProvider = {
   kind: "entra",
@@ -27,12 +37,21 @@ interface FakeOptions {
   /** What the redirect back from Microsoft gives. */
   readonly redirect?: () => Promise<{ account: EntraAccount | null } | null>;
   readonly token?: () => Promise<{ accessToken: string }>;
+  /** How MSAL's errors are read; the test's own classes by default. */
+  readonly readers?: Pick<
+    EntraLibrary<EntraAccount>,
+    "isCancellation" | "needsInteraction"
+  >;
 }
 
 /** An MSAL client that refuses everything until `initialize` has finished, as MSAL does. */
 function fakeMsal({
   redirect = async () => null,
   token = async () => ({ accessToken: "token-1" }),
+  readers = {
+    isCancellation: (error) => error instanceof CancelledError,
+    needsInteraction: (error) => error instanceof InteractionError,
+  },
 }: FakeOptions = {}) {
   let initialised = false;
   let active: EntraAccount | null = null;
@@ -78,11 +97,7 @@ function fakeMsal({
     ),
   } satisfies EntraClient<EntraAccount>;
 
-  const adapter = entraAdapter(provider, {
-    client,
-    isCancellation: (error) => error instanceof CancelledError,
-    needsInteraction: (error) => error instanceof InteractionError,
-  });
+  const adapter = entraAdapter(provider, { client, ...readers });
 
   return { client, adapter };
 }
@@ -160,6 +175,51 @@ describe("the Entra adapter", () => {
 
     await expect(offline.getAccessToken()).rejects.toBeInstanceOf(
       TokenUnavailableError,
+    );
+  });
+
+  it("sends the person to sign in when renewal fails after the refresh token", async () => {
+    const readers = msalErrorReaders({
+      AuthError,
+      InteractionRequiredAuthError,
+    });
+
+    async function tokenFailure(error: Error) {
+      const { adapter } = fakeMsal({
+        redirect: async () => ({ account: ada }),
+        token: async () => {
+          throw error;
+        },
+        readers,
+      });
+
+      try {
+        return await adapter.getAccessToken();
+      } catch (failure) {
+        return failure;
+      }
+    }
+
+    for (const error of [
+      // The hidden frame's bridge never answered.
+      new BrowserAuthError("timed_out", ""),
+      new BrowserAuthError("redirect_bridge_empty_response", ""),
+      new BrowserAuthError("iframe_closed_prematurely", ""),
+      new ServerError("invalid_grant", ""),
+      new InteractionRequiredAuthError("login_required", ""),
+    ])
+      await expect(tokenFailure(error)).resolves.toBeInstanceOf(
+        AuthenticationRequiredError,
+      );
+
+    await expect(
+      tokenFailure(new BrowserAuthError("no_network_connectivity", "")),
+    ).resolves.toBeInstanceOf(TokenUnavailableError);
+    expect(readers.isCancellation(new AuthError("user_cancelled", ""))).toBe(
+      true,
+    );
+    expect(readers.isCancellation(new BrowserAuthError("timed_out", ""))).toBe(
+      false,
     );
   });
 });

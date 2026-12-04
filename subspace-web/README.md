@@ -62,6 +62,16 @@ The API's `/config.json` lists the ways to sign in: WorkOS, Microsoft
 Entra ID, development sign-in, and workstation pairing when it says
 `pairing: true`. Each provider's code loads only when it is used.
 
+**WorkOS and Microsoft Entra ID** send the browser back to
+`<origin>/auth/callback`; register that address as the redirect URI (with
+Entra, on the single-page application platform). MSAL renews Entra tokens
+silently in a hidden frame that comes back to the same address. There the
+page only hands Microsoft's answer to the app through MSAL's redirect bridge
+(`@azure/msal-browser/redirect-bridge`) and does not start the app, so no
+other address needs registering. If that renewal fails (the refresh token
+has expired and Microsoft wants the person), the app asks them to sign in
+again.
+
 **Workstation pairing** signs in with a key that belongs to this browser.
 Someone signed in elsewhere creates a one-time invite (account menu, Pair
 another device), or an administrator issues one. On the sign-in page,
