@@ -1,0 +1,463 @@
+/**
+ * Pairing this browser, and signing in with it afterwards: the API's
+ * "Workstation pairing" contract from the client's side.
+ *
+ * - Pairing makes a non-extractable key and a self-signed certificate,
+ *   keeps them as a pending key, and redeems the invite. A clear refusal
+ *   drops the key. When the outcome is unknown (no answer, a server error)
+ *   the key stays, and a freshly signed `GET /me` decides: 200 means the
+ *   redemption committed. The same invite typed again retries with the
+ *   same key and certificate, as the contract asks, and a pending key is
+ *   dropped only once the API has refused that invite as unusable and a
+ *   fresh `/me` still answers 401.
+ * - Every request gets its own freshly signed token: the API accepts each
+ *   `jti` once. Tokens are dated by the API's clock, read from the probe's
+ *   `Date` header, and use the probe's audience.
+ */
+import { createCertificate } from "./certificate.ts";
+import {
+  fetchMe,
+  listOwnDevices,
+  probePairing,
+  redeemInvite,
+  revokeOwnDevice,
+} from "./client.ts";
+import { signDeviceToken, tokenLifetimeSeconds } from "./device-token.ts";
+import { sha256Hex } from "./encoding.ts";
+import { generateDeviceKey } from "./keys.ts";
+import { PairingRefusedError } from "./refusals.ts";
+import { inviteStillPending } from "./issued-invites.ts";
+
+import type { DevicePaired, PairingHttp, Probe } from "./client.ts";
+import type { DeviceTokenProfile } from "./device-token.ts";
+import type {
+  DeviceCredential,
+  PairedAccount,
+  PairedDevice,
+  PairingStore,
+  PendingDevice,
+} from "./store.ts";
+
+export interface DevicePairingOptions {
+  readonly store: PairingStore;
+  readonly http: PairingHttp;
+}
+
+export interface PairRequest {
+  /** An invite already checked with `readInvite`. */
+  readonly invite: string;
+  /** A label already normalised, or null. */
+  readonly label: string | null;
+}
+
+/** How long sign-out waits for the API before it forgets the key anyway. */
+const revokeTimeoutMs = 4000;
+const secondMs = 1000;
+const certificateBackdateMs = 5 * 60 * secondMs;
+const certificateYears = 10;
+
+type Confirmation = PairedDevice | "unauthorised" | "unknown";
+
+/** The probe's token profile; the probe has already refused when pairing is off. */
+function profileOf(probe: Probe) {
+  const profile = probe.capabilities.deviceToken;
+
+  if (!profile) throw new PairingRefusedError("unavailable");
+
+  return profile;
+}
+
+function accountOf(member: {
+  readonly displayName: string | null;
+  readonly username: string | null;
+}): PairedAccount {
+  return { name: member.displayName, username: member.username };
+}
+
+/** The fields a device shares with the pending key it came from. */
+function credentialOf(pending: PendingDevice): DeviceCredential {
+  return {
+    version: pending.version,
+    keyPair: pending.keyPair,
+    algorithm: pending.algorithm,
+    certificate: pending.certificate,
+    fingerprint: pending.fingerprint,
+    label: pending.label,
+    profile: pending.profile,
+  };
+}
+
+export class DevicePairing {
+  private readonly store: PairingStore;
+  private readonly http: PairingHttp;
+  private device: PairedDevice | null = null;
+  private probe: Promise<Probe> | null = null;
+
+  public constructor({ store, http }: DevicePairingOptions) {
+    this.store = store;
+    this.http = http;
+  }
+
+  /** The device this browser signs in with, if it is paired. */
+  public current() {
+    return this.device;
+  }
+
+  /**
+   * Reads the paired device from storage. Without one, a pending key from
+   * an unconfirmed redemption is checked with a signed `/me`, and adopted
+   * if the API knows it. Null when this browser is not paired.
+   */
+  public async restore() {
+    this.device = await this.store.readPaired();
+
+    if (this.device) return this.device;
+
+    const pending = await this.store.listPending();
+
+    if (pending.length === 0) return null;
+
+    let probe: Probe;
+
+    try {
+      probe = await this.currentProbe();
+    } catch {
+      return null;
+    }
+
+    return this.firstConfirmed(pending, probe);
+  }
+
+  /**
+   * Pairs this browser with an invite. Resolves with the paired device or
+   * rejects with a `PairingRefusedError` that says why not.
+   */
+  public async pair({ invite, label }: PairRequest) {
+    this.probe = null;
+
+    const probe = await this.currentProbe();
+    const pending = await this.store.listPending();
+    const adopted = await this.firstConfirmed(pending, probe);
+
+    if (adopted) return adopted;
+
+    const inviteHash = await sha256Hex(new TextEncoder().encode(invite));
+    const earlier = pending.find((item) => item.inviteHash === inviteHash);
+
+    return earlier
+      ? this.retry(earlier, invite, probe)
+      : this.redeemNew({ invite, label }, inviteHash, probe);
+  }
+
+  /**
+   * A fresh device token for one request. Rejects with the `unavailable`
+   * refusal when the API no longer pairs, and with a plain error when this
+   * browser is not paired.
+   */
+  public async token() {
+    const { device } = this;
+
+    if (!device) throw new Error("This browser is not paired.");
+
+    let probe: Probe | null = null;
+
+    try {
+      probe = await this.currentProbe();
+    } catch (error) {
+      if (
+        error instanceof PairingRefusedError &&
+        error.reason === "unavailable"
+      )
+        throw error;
+      // Unreachable for now: sign with what was stored; the request will tell.
+    }
+
+    const profile = probe?.capabilities.deviceToken ?? device.profile;
+
+    if (profile.audience !== device.profile.audience)
+      await this.keepProfile(profile);
+
+    return this.sign(device, profile, probe?.clockOffsetSeconds ?? 0);
+  }
+
+  /** Forgets the key and everything stored, here only. */
+  public async forget() {
+    this.device = null;
+    this.probe = null;
+    await this.store.clear();
+  }
+
+  /**
+   * Signs out: revokes this browser's device at the API when nothing else
+   * depends on it (best effort, within a few seconds), then forgets the
+   * key whatever happened.
+   */
+  public async signOut() {
+    const { device } = this;
+
+    this.device = null;
+
+    if (device) {
+      try {
+        await this.revoke(device, AbortSignal.timeout(revokeTimeoutMs));
+      } catch {
+        // Best effort: the key is forgotten below either way.
+      }
+    }
+
+    this.probe = null;
+
+    try {
+      await this.store.clear();
+    } catch {
+      // Storage went away; nothing is left to forget.
+    }
+  }
+
+  /**
+   * Revoking a device also revokes what it issued: its pending invites and
+   * the devices paired with them, the person's or, for an administrator,
+   * other people's. So the device is revoked only when it issued nothing
+   * that may still be in use: not for an administrator, not when one of the
+   * person's devices was paired with its invite, and not while an invite
+   * issued here may still be pending. Otherwise the key is just forgotten,
+   * and the device stays in the person's list, where it can be removed.
+   */
+  private async revoke(device: PairedDevice, signal: AbortSignal) {
+    if (inviteStillPending(this.http.now())) return;
+
+    const probe = await this.currentProbe();
+
+    const sign = async () =>
+      this.sign(
+        device,
+        probe.capabilities.deviceToken ?? device.profile,
+        probe.clockOffsetSeconds,
+      );
+
+    const me = await fetchMe(this.http, await sign());
+
+    if (me.kind !== "ok" || me.member.isAdmin) return;
+
+    const devices = await listOwnDevices(this.http, await sign(), signal);
+    const current = devices?.find((item) => item.current);
+
+    if (!devices || !current) return;
+
+    const issued = devices.some(
+      (item) =>
+        item.invitedByDeviceId === current.id && item.revokedAt === null,
+    );
+
+    if (!issued)
+      await revokeOwnDevice(this.http, await sign(), current.id, signal);
+  }
+
+  private async currentProbe() {
+    this.probe ??= probePairing(this.http);
+
+    try {
+      return await this.probe;
+    } catch (error) {
+      this.probe = null;
+
+      throw error;
+    }
+  }
+
+  private async keepProfile(profile: DeviceTokenProfile) {
+    if (!this.device) return;
+
+    this.device = { ...this.device, profile };
+
+    try {
+      await this.store.writePaired(this.device);
+    } catch {
+      // Kept in memory for this page.
+    }
+  }
+
+  private async sign(
+    credential: DeviceCredential,
+    profile: DeviceTokenProfile,
+    offsetSeconds: number,
+  ) {
+    return signDeviceToken({
+      privateKey: credential.keyPair.privateKey,
+      algorithm: credential.algorithm,
+      fingerprint: credential.fingerprint,
+      profile,
+      issuedAt: Math.floor(this.http.now() / secondMs) + offsetSeconds,
+      lifetimeSeconds: tokenLifetimeSeconds(profile),
+    });
+  }
+
+  private async redeemNew(
+    { invite, label }: PairRequest,
+    inviteHash: string,
+    probe: Probe,
+  ) {
+    const profile = profileOf(probe);
+    const key = await generateDeviceKey(profile.algorithms);
+
+    if (!key) throw new PairingRefusedError("unsupportedBrowser");
+
+    const now = this.http.now() + probe.clockOffsetSeconds * secondMs;
+    const notAfter = new Date(now);
+
+    notAfter.setUTCFullYear(notAfter.getUTCFullYear() + certificateYears);
+
+    const certificate = await createCertificate(key, {
+      notBefore: new Date(now - certificateBackdateMs),
+      notAfter,
+    });
+
+    const pending: PendingDevice = {
+      version: 1,
+      kind: "pending",
+      keyPair: key.keyPair,
+      algorithm: key.algorithm,
+      certificate: certificate.pem,
+      fingerprint: certificate.fingerprint,
+      label,
+      profile,
+      inviteHash,
+      createdAt: new Date(this.http.now()).toISOString(),
+    };
+
+    // Kept before it is sent: if the answer is lost, the key may be registered.
+    await this.store.writePending(pending);
+
+    const outcome = await redeemInvite(
+      this.http,
+      probe.capabilities.redeemPath,
+      { invite, certificate: pending.certificate, label },
+    );
+
+    switch (outcome.kind) {
+      case "paired": {
+        return this.complete(pending, outcome.paired, probe);
+      }
+
+      case "refused": {
+        await this.store.removePending(pending.fingerprint);
+
+        throw new PairingRefusedError(outcome.reason);
+      }
+
+      case "unknown": {
+        const confirmed = await this.confirm(pending, probe);
+
+        if (typeof confirmed === "object") return confirmed;
+
+        throw new PairingRefusedError("unconfirmed");
+      }
+    }
+  }
+
+  /** The same invite again, with the key and certificate it was sent with. */
+  private async retry(pending: PendingDevice, invite: string, probe: Probe) {
+    const outcome = await redeemInvite(
+      this.http,
+      probe.capabilities.redeemPath,
+      { invite, certificate: pending.certificate, label: pending.label },
+    );
+
+    if (outcome.kind === "paired")
+      return this.complete(pending, outcome.paired, probe);
+
+    // A retry of a redemption that committed is refused: ask `/me`.
+    const confirmed = await this.confirm(pending, probe);
+
+    if (typeof confirmed === "object") return confirmed;
+
+    if (outcome.kind === "refused" && confirmed === "unauthorised") {
+      await this.store.removePending(pending.fingerprint);
+
+      throw new PairingRefusedError(outcome.reason);
+    }
+
+    throw new PairingRefusedError("unconfirmed");
+  }
+
+  private async firstConfirmed(
+    pending: readonly PendingDevice[],
+    probe: Probe,
+  ): Promise<PairedDevice | null> {
+    const [first, ...rest] = pending;
+
+    if (!first) return null;
+
+    const confirmed = await this.confirm(first, probe);
+
+    return typeof confirmed === "object"
+      ? confirmed
+      : this.firstConfirmed(rest, probe);
+  }
+
+  /** A signed `/me` with a pending key: 200 means it is paired. */
+  private async confirm(
+    pending: PendingDevice,
+    probe: Probe,
+  ): Promise<Confirmation> {
+    const profile = profileOf(probe);
+
+    const sign = async () =>
+      this.sign(pending, profile, probe.clockOffsetSeconds);
+
+    const me = await fetchMe(this.http, await sign());
+
+    if (me.kind !== "ok") return me.kind;
+
+    const devices = await listOwnDevices(this.http, await sign());
+
+    return this.save({
+      ...credentialOf(pending),
+      profile,
+      kind: "paired",
+      credentialId: devices?.find((item) => item.current)?.id ?? null,
+      memberId: me.member.userId,
+      organisationId: null,
+      account: accountOf(me.member),
+      pairedAt: new Date(this.http.now()).toISOString(),
+    });
+  }
+
+  /** A 201: the device is paired. `/me` fills in who it signs in as. */
+  private async complete(
+    pending: PendingDevice,
+    paired: DevicePaired,
+    probe: Probe,
+  ) {
+    const profile = profileOf(probe);
+
+    if (paired.fingerprint.toLowerCase() !== pending.fingerprint)
+      throw new PairingRefusedError("unconfirmed");
+
+    const me = await fetchMe(
+      this.http,
+      await this.sign(pending, profile, probe.clockOffsetSeconds),
+    );
+
+    return this.save({
+      ...credentialOf(pending),
+      profile,
+      kind: "paired",
+      credentialId: paired.credentialId,
+      memberId: paired.memberId,
+      organisationId: paired.organisationId,
+      account:
+        me.kind === "ok"
+          ? accountOf(me.member)
+          : { name: null, username: null },
+      pairedAt: new Date(this.http.now()).toISOString(),
+    });
+  }
+
+  private async save(device: PairedDevice) {
+    await this.store.writePaired(device);
+    this.device = device;
+
+    return device;
+  }
+}

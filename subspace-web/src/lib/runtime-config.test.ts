@@ -43,8 +43,18 @@ describe("parseRuntimeConfig", () => {
             scope: "api://00000000-0000-4000-8000-000000000003/API.Access",
           },
           { kind: "dev" },
+          { kind: "pairing" },
         ],
       },
+    });
+  });
+
+  it("signs in by pairing alone when no provider is listed", () => {
+    expect(
+      parseRuntimeConfig({ version: 1, providers: [], pairing: true }),
+    ).toStrictEqual({
+      ok: true,
+      config: { version: 1, pairing: true, providers: [{ kind: "pairing" }] },
     });
   });
 

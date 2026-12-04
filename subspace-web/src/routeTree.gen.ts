@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from "./routes/__root.tsx"
 import { Route as ShellRouteImport } from "./routes/_shell.tsx"
 import { Route as AwaitingAccessRouteImport } from "./routes/awaiting-access.tsx"
+import { Route as PairRouteImport } from "./routes/pair.tsx"
 import { Route as ProblemRouteImport } from "./routes/problem.tsx"
 import { Route as SignInRouteImport } from "./routes/sign-in.tsx"
 import { Route as ShellIndexRouteImport } from "./routes/_shell/index.tsx"
@@ -38,6 +39,11 @@ const ShellRoute = ShellRouteImport.update({
 const AwaitingAccessRoute = AwaitingAccessRouteImport.update({
   id: "/awaiting-access",
   path: "/awaiting-access",
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PairRoute = PairRouteImport.update({
+  id: "/pair",
+  path: "/pair",
   getParentRoute: () => rootRouteImport,
 } as any)
 const ProblemRoute = ProblemRouteImport.update({
@@ -142,6 +148,7 @@ const ShellProjectsProjectKeyDocumentsDocumentIdRoute =
 export interface FileRoutesByFullPath {
   "/": typeof ShellIndexRoute
   "/awaiting-access": typeof AwaitingAccessRoute
+  "/pair": typeof PairRoute
   "/problem": typeof ProblemRoute
   "/sign-in": typeof SignInRoute
   "/$": typeof ShellSplatRoute
@@ -163,6 +170,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   "/awaiting-access": typeof AwaitingAccessRoute
+  "/pair": typeof PairRoute
   "/problem": typeof ProblemRoute
   "/sign-in": typeof SignInRoute
   "/$": typeof ShellSplatRoute
@@ -186,6 +194,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   "/_shell": typeof ShellRouteWithChildren
   "/awaiting-access": typeof AwaitingAccessRoute
+  "/pair": typeof PairRoute
   "/problem": typeof ProblemRoute
   "/sign-in": typeof SignInRoute
   "/_shell/$": typeof ShellSplatRoute
@@ -211,6 +220,7 @@ export interface FileRouteTypes {
   fullPaths:
     | "/"
     | "/awaiting-access"
+    | "/pair"
     | "/problem"
     | "/sign-in"
     | "/$"
@@ -232,6 +242,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | "/awaiting-access"
+    | "/pair"
     | "/problem"
     | "/sign-in"
     | "/$"
@@ -254,6 +265,7 @@ export interface FileRouteTypes {
     | "__root__"
     | "/_shell"
     | "/awaiting-access"
+    | "/pair"
     | "/problem"
     | "/sign-in"
     | "/_shell/$"
@@ -278,6 +290,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   ShellRoute: typeof ShellRouteWithChildren
   AwaitingAccessRoute: typeof AwaitingAccessRoute
+  PairRoute: typeof PairRoute
   ProblemRoute: typeof ProblemRoute
   SignInRoute: typeof SignInRoute
   AuthCallbackRoute: typeof AuthCallbackRoute
@@ -297,6 +310,13 @@ declare module "@tanstack/react-router" {
       path: "/awaiting-access"
       fullPath: "/awaiting-access"
       preLoaderRoute: typeof AwaitingAccessRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    "/pair": {
+      id: "/pair"
+      path: "/pair"
+      fullPath: "/pair"
+      preLoaderRoute: typeof PairRouteImport
       parentRoute: typeof rootRouteImport
     }
     "/problem": {
@@ -489,6 +509,7 @@ const ShellRouteWithChildren = ShellRoute._addFileChildren(ShellRouteChildren)
 const rootRouteChildren: RootRouteChildren = {
   ShellRoute: ShellRouteWithChildren,
   AwaitingAccessRoute: AwaitingAccessRoute,
+  PairRoute: PairRoute,
   ProblemRoute: ProblemRoute,
   SignInRoute: SignInRoute,
   AuthCallbackRoute: AuthCallbackRoute,

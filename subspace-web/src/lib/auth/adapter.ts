@@ -1,3 +1,4 @@
+import type { AuthNotice } from "./session.ts";
 import type { ProviderKind } from "@/lib/runtime-config.ts";
 
 /** Who signed in, as the identity provider describes them. */
@@ -6,10 +7,16 @@ export interface AuthAccount {
   readonly username: string | null;
 }
 
-/** Optional details for development sign-in. */
-export interface DevSignInDetails {
+/** Optional details for development sign-in, or the invite for pairing. */
+export interface SignInDetails {
+  /** Development sign-in: the name to use. */
   readonly name?: string | undefined;
+  /** Development sign-in: the address to use. */
   readonly email?: string | undefined;
+  /** Pairing: an invite already checked for its shape. */
+  readonly invite?: string | undefined;
+  /** Pairing: this device's label, already normalised, or null for none. */
+  readonly label?: string | null | undefined;
 }
 
 /**
@@ -30,7 +37,7 @@ export interface AuthAdapter {
    * Starts sign-in. Redirecting providers leave the page and never resolve;
    * development sign-in resolves with the account.
    */
-  readonly signIn: (details?: DevSignInDetails) => Promise<AuthAccount | null>;
+  readonly signIn: (details?: SignInDetails) => Promise<AuthAccount | null>;
   /** Ends the session here and, where the provider has one, there. */
   readonly signOut: () => Awaitable<void>;
   /**
@@ -41,6 +48,11 @@ export interface AuthAdapter {
   readonly getAccessToken: () => Awaitable<string>;
   /** The API refused a token with 401: forget it, so the next one is fresh. */
   readonly onUnauthorised: () => void;
+  /**
+   * The notice for the sign-in page after `onUnauthorised`; "expired" when
+   * the adapter has none of its own.
+   */
+  readonly unauthorisedNotice?: () => AuthNotice;
 }
 
 /** The person has to sign in again. */

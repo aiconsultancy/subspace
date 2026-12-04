@@ -4,6 +4,7 @@
  */
 import { HttpResponse, delay } from "msw";
 
+import { refusesDeviceToken } from "./pairing-state.ts";
 import { mockState, takeFailure } from "./state.ts";
 
 import type { HttpResponseResolver, PathParams } from "msw";
@@ -123,6 +124,13 @@ export function mockRoute<Params extends PathParams>(
 
     if (options.anonymous !== true && !authorisation.startsWith("Bearer "))
       return problem(401, "Sign in to continue.");
+
+    // A device token of a revoked or unknown device, as the API refuses it.
+    if (
+      options.anonymous !== true &&
+      refusesDeviceToken(authorisation.slice("Bearer ".length))
+    )
+      return problem(401, "The bearer access token is invalid or expired.");
 
     return resolver(info);
   };

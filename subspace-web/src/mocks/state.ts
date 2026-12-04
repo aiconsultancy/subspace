@@ -5,6 +5,8 @@
  */
 import { isRecord } from "@/lib/is-record.ts";
 
+import { resetMockPairing } from "./pairing-state.ts";
+
 /** Who the mock signs in as. */
 export type Persona = "admin" | "contributor" | "viewer" | "waiting";
 
@@ -16,6 +18,14 @@ export type Persona = "admin" | "contributor" | "viewer" | "waiting";
  * - `today`: before the access contract (no roles, no access view).
  */
 export type ApiMode = "accessContract" | "organisation" | "today";
+
+/**
+ * How people sign in, which `/config.json` reports:
+ * - `dev`: development sign-in only (the default);
+ * - `pairing`: workstation pairing only, as a pairing deployment is;
+ * - `both`: development sign-in and pairing.
+ */
+export type AuthMode = "both" | "dev" | "pairing";
 
 /** A failure to answer with instead of the normal response. */
 export interface MockFailure {
@@ -46,11 +56,14 @@ export const apiModes: readonly ApiMode[] = [
   "today",
 ];
 
+export const authModes: readonly AuthMode[] = ["dev", "pairing", "both"];
+
 const failureStatuses = [0, 403, 409, 422, 500, 503] as const;
 
 interface State {
   persona: Persona;
   api: ApiMode;
+  auth: AuthMode;
   latencyMs: number;
   failures: MockFailure[];
 }
@@ -61,6 +74,7 @@ function initialState(): State {
   return {
     persona: "admin",
     api: "accessContract",
+    auth: "dev",
     latencyMs: 0,
     failures: [],
   };
@@ -78,6 +92,10 @@ export function readApiMode(value: unknown): ApiMode | undefined {
   return apiModes.find((mode) => mode === value);
 }
 
+export function readAuthMode(value: unknown): AuthMode | undefined {
+  return authModes.find((mode) => mode === value);
+}
+
 function readFailureStatus(value: unknown) {
   return failureStatuses.find((status) => String(status) === value);
 }
@@ -86,7 +104,11 @@ function save() {
   try {
     globalThis.sessionStorage.setItem(
       storageKey,
-      JSON.stringify({ persona: state.persona, api: state.api }),
+      JSON.stringify({
+        persona: state.persona,
+        api: state.api,
+        auth: state.auth,
+      }),
     );
   } catch {
     // Storage can be blocked; the choice then lasts for this page only.
@@ -120,6 +142,11 @@ export function setPersona(persona: Persona) {
 
 export function setApiMode(api: ApiMode) {
   state = { ...state, api };
+  changed();
+}
+
+export function setAuthMode(auth: AuthMode) {
+  state = { ...state, auth };
   changed();
 }
 
@@ -167,6 +194,7 @@ export function resetMockState() {
   state = initialState();
   changeListeners.clear();
   liveListeners.clear();
+  resetMockPairing();
 }
 
 function restoreSaved() {
@@ -181,6 +209,7 @@ function restoreSaved() {
       ...state,
       persona: readPersona(value["persona"]) ?? state.persona,
       api: readApiMode(value["api"]) ?? state.api,
+      auth: readAuthMode(value["auth"]) ?? state.auth,
     };
   } catch {
     // Nothing saved.
@@ -189,7 +218,8 @@ function restoreSaved() {
 
 /**
  * Reads the mock-only URL parameters once at start: `?as=` (persona),
- * `?api=` (API mode), `?latency=` (milliseconds, default 120) and
+ * `?api=` (API mode), `?auth=` (sign-in methods: `dev`, `pairing` or
+ * `both`), `?latency=` (milliseconds, default 120) and
  * `?fail=<status>:<path>` (one injected failure). The persona and mode last
  * for the browser tab. Returns the persona when `?as=` asked to sign in.
  */
@@ -198,12 +228,14 @@ export function applyMockParams(search: URLSearchParams) {
 
   const persona = readPersona(search.get("as"));
   const api = readApiMode(search.get("api"));
+  const auth = readAuthMode(search.get("auth"));
   const latency = Number(search.get("latency") ?? "120");
 
   state = {
     ...state,
     persona: persona ?? state.persona,
     api: api ?? state.api,
+    auth: auth ?? state.auth,
     latencyMs: Number.isFinite(latency) ? Math.max(0, latency) : 120,
   };
 

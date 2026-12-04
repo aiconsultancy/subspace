@@ -2,7 +2,7 @@ import { isRecord } from "@/lib/is-record.ts";
 
 import { AuthenticationRequiredError } from "./adapter.ts";
 
-import type { AuthAccount, AuthAdapter, DevSignInDetails } from "./adapter.ts";
+import type { AuthAccount, AuthAdapter, SignInDetails } from "./adapter.ts";
 
 const storageKey = "subspace.auth.dev";
 
@@ -78,7 +78,7 @@ export function createDevAdapter(now: () => number = Date.now): AuthAdapter {
       return accountOf(session);
     },
 
-    async signIn(details?: DevSignInDetails) {
+    async signIn(details?: SignInDetails) {
       const name = blankToNull(details?.name);
       const email = blankToNull(details?.email);
 

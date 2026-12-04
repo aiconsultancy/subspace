@@ -1,6 +1,7 @@
 import { screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import { setAuthMode } from "@/mocks/state.ts";
 import { renderApp } from "@/test/render.tsx";
 
 /** One address for every page route, its route ID and its tab title. */
@@ -42,6 +43,9 @@ function personaFor(routeId: string) {
   return routeId === "/awaiting-access" ? "waiting" : "admin";
 }
 
+/** The pairing page, shown only where the configuration offers pairing. */
+const pairPage = "/pair";
+
 /** Routes that only redirect or pass through, and the layouts. */
 const redirects = ["/_shell/", "/_shell/admin/", "/auth/callback"];
 const layouts: readonly string[] = ["__root__", "/_shell", "/_shell/admin"];
@@ -54,6 +58,17 @@ describe("routes", () => {
       expect(document.title).toBe(`${title} · Subspace`);
     });
     expect(router.state.matches.at(-1)?.routeId).toBe(routeId);
+  });
+
+  it("sets the pairing page's tab title", async () => {
+    setAuthMode("both");
+
+    const { router } = await renderApp(pairPage, { persona: null });
+
+    await waitFor(() => {
+      expect(document.title).toBe("Pair this browser · Subspace");
+    });
+    expect(router.state.matches.at(-1)?.routeId).toBe(pairPage);
   });
 
   it("gives every page route a head with its title", async () => {
@@ -72,6 +87,7 @@ describe("routes", () => {
 
     const listed = [
       ...pages.map(([, routeId]) => routeId),
+      pairPage,
       ...redirects,
       ...layouts,
     ];

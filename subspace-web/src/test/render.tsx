@@ -8,14 +8,14 @@ import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
 import { render } from "@testing-library/react";
 
 import { AppProviders } from "@/app/AppProviders.tsx";
-import { setApiMode } from "@/mocks/state.ts";
+import { setApiMode, setAuthMode } from "@/mocks/state.ts";
 import { createAppRouter } from "@/router.tsx";
 
-import { createTestServices, signInAs } from "./services.ts";
+import { createTestServices, pairAs, signInAs } from "./services.ts";
 
 import type { ReactNode } from "react";
 import type { Services } from "@/app/services.ts";
-import type { ApiMode, Persona } from "@/mocks/state.ts";
+import type { ApiMode, AuthMode, Persona } from "@/mocks/state.ts";
 
 /** Renders `ui` inside the app's providers. */
 export function renderWithProviders(
@@ -31,9 +31,13 @@ export interface RenderAppOptions {
   /** Who is signed in; `null` leaves the session signed out. */
   readonly persona?: Persona | null;
   readonly api?: ApiMode;
+  /** How the mock's `/config.json` offers sign-in. */
+  readonly auth?: AuthMode;
   /** Where sign-in was started from (the auth callback goes there). */
   readonly returnUrl?: string;
   readonly services?: Services;
+  /** Sign in by development sign-in (the default) or by pairing. */
+  readonly via?: "dev" | "pairing";
 }
 
 /** Renders the whole app at `path`, signed in as `persona` (admin). */
@@ -42,13 +46,18 @@ export async function renderApp(
   {
     persona = "admin",
     api,
+    auth,
     returnUrl,
     services = createTestServices(),
+    via = "dev",
   }: RenderAppOptions = {},
 ) {
   if (api) setApiMode(api);
 
+  if (auth) setAuthMode(auth);
+
   if (persona === null) await services.auth.initialise();
+  else if (via === "pairing") await pairAs(services, persona, returnUrl);
   else await signInAs(services, persona, returnUrl);
 
   const router = createAppRouter({

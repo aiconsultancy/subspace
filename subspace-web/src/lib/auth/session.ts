@@ -1,3 +1,5 @@
+import { PairingRefusedError } from "@/lib/pairing/refusals.ts";
+
 import {
   AuthenticationRequiredError,
   SignInCancelledError,
@@ -9,7 +11,8 @@ import type {
   RuntimeConfigResult,
   SignInProvider,
 } from "@/lib/runtime-config.ts";
-import type { AuthAccount, AuthAdapter, DevSignInDetails } from "./adapter.ts";
+import type { PairingRefusal } from "@/lib/pairing/refusals.ts";
+import type { AuthAccount, AuthAdapter, SignInDetails } from "./adapter.ts";
 
 export type AuthStatus =
   /** Reading the configuration and restoring a session. */
@@ -21,8 +24,11 @@ export type AuthStatus =
   /** The configuration is missing or broken; nobody can sign in. */
   | "error";
 
-/** Why the person is back on the sign-in page. */
-export type AuthNotice = "cancelled" | "expired" | "failed";
+/**
+ * Why the person is back on the sign-in page. `unpaired`: the API refused
+ * this browser's paired key, which was then forgotten.
+ */
+export type AuthNotice = "cancelled" | "expired" | "failed" | "unpaired";
 
 export interface AuthState {
   readonly status: AuthStatus;
@@ -32,6 +38,8 @@ export interface AuthState {
   readonly provider: ProviderKind | null;
   readonly account: AuthAccount | null;
   readonly notice: AuthNotice | null;
+  /** Why pairing this browser did not work, for the pairing page. */
+  readonly refusal: PairingRefusal | null;
   /** Why the configuration could not be used, for the sign-in page. */
   readonly configError: string | null;
 }
@@ -66,6 +74,17 @@ const session = () => globalThis.sessionStorage;
 
 type Listener = () => void;
 
+/** The notice, or the pairing refusal, for a sign-in that failed. */
+function failure(error: unknown) {
+  if (error instanceof PairingRefusedError)
+    return { notice: null, refusal: error.reason };
+
+  return {
+    notice: error instanceof SignInCancelledError ? "cancelled" : "failed",
+    refusal: null,
+  } as const;
+}
+
 /**
  * The sign-in session for the whole app: which provider, who, and a token
  * for each API call. Framework-free; React reads it through
@@ -78,6 +97,7 @@ export class AuthSession {
     provider: null,
     account: null,
     notice: null,
+    refusal: null,
     configError: null,
   };
 
@@ -133,7 +153,7 @@ export class AuthSession {
   public async signIn(
     kind: ProviderKind,
     returnUrl: string,
-    details?: DevSignInDetails,
+    details?: SignInDetails,
   ) {
     const provider = this.state.providers.find((item) => item.kind === kind);
 
@@ -141,7 +161,12 @@ export class AuthSession {
 
     write(session, returnKey, safeReturnUrl(returnUrl));
     write(local, providerKey, kind);
-    this.update({ status: "signingIn", provider: kind, notice: null });
+    this.update({
+      status: "signingIn",
+      provider: kind,
+      notice: null,
+      refusal: null,
+    });
 
     try {
       const adapter = await this.adapterFor(provider);
@@ -149,11 +174,7 @@ export class AuthSession {
 
       if (account) this.update({ status: "signedIn", account });
     } catch (error) {
-      this.update({
-        status: "signedOut",
-        account: null,
-        notice: error instanceof SignInCancelledError ? "cancelled" : "failed",
-      });
+      this.update({ status: "signedOut", account: null, ...failure(error) });
     }
   }
 
@@ -190,7 +211,11 @@ export class AuthSession {
     if (this.state.status !== "signedIn") return;
 
     this.adapter?.onUnauthorised();
-    this.update({ status: "signedOut", account: null, notice: "expired" });
+    this.update({
+      status: "signedOut",
+      account: null,
+      notice: this.adapter?.unauthorisedNotice?.() ?? "expired",
+    });
 
     for (const listener of this.signOutListeners) listener();
   }
@@ -226,11 +251,7 @@ export class AuthSession {
           : { status: "signedOut", account: null },
       );
     } catch (error) {
-      this.update({
-        status: "signedOut",
-        account: null,
-        notice: error instanceof SignInCancelledError ? "cancelled" : "failed",
-      });
+      this.update({ status: "signedOut", account: null, ...failure(error) });
     }
   }
 
@@ -281,6 +302,12 @@ export async function createAdapter(
       const { createEntraAdapter } = await import("./entra-adapter.ts");
 
       return createEntraAdapter(provider);
+    }
+
+    case "pairing": {
+      const { createPairingAdapter } = await import("./pairing-adapter.ts");
+
+      return createPairingAdapter();
     }
   }
 }

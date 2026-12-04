@@ -3,9 +3,14 @@
  * transport and retries that do not wait, signed in through the mock API.
  */
 import { createServices } from "@/app/services.ts";
-import { setPersona } from "@/mocks/state.ts";
+import { createPairingAdapter } from "@/lib/auth/pairing-adapter.ts";
+import { createAdapter } from "@/lib/auth/session.ts";
+import { memoryPairingStore } from "@/lib/pairing/store.ts";
+import { mintSampleInvite } from "@/mocks/pairing-state.ts";
+import { setAuthMode, setPersona } from "@/mocks/state.ts";
 
 import type { ServicesOptions, Services } from "@/app/services.ts";
+import type { SignInProvider } from "@/lib/runtime-config.ts";
 import type { UpdateTransport } from "@/lib/live/transport.ts";
 import type { Persona } from "@/mocks/state.ts";
 
@@ -24,11 +29,39 @@ export const idleTransport: UpdateTransport = {
 };
 
 /**
+ * The app's adapters, except that pairing keeps its key in memory (jsdom
+ * has no IndexedDB) and its pairing page is not a full navigation.
+ */
+export async function createTestAdapter(provider: SignInProvider) {
+  return provider.kind === "pairing"
+    ? createPairingAdapter({
+        store: memoryPairingStore(),
+        openPairingPage: () => {
+          // Tests navigate with the router instead.
+        },
+      })
+    : createAdapter(provider);
+}
+
+/**
+ * Test services whose pairing uses the browser's own store, as the app
+ * does: in jsdom, which has no IndexedDB, pairing cannot keep a key.
+ */
+export function createBrowserStoreServices() {
+  return createTestServices({ createAdapter });
+}
+
+/**
  * The app's services with an idle live transport, and query retries that
  * keep the app's rules but do not wait.
  */
 export function createTestServices(options: ServicesOptions = {}) {
-  const services = createServices({ transport: idleTransport, ...options });
+  const services = createServices({
+    transport: idleTransport,
+    createAdapter: createTestAdapter,
+    ...options,
+  });
+
   const defaults = services.queryClient.getDefaultOptions();
 
   services.queryClient.setDefaultOptions({
@@ -51,4 +84,22 @@ export async function signInAs(
   setPersona(persona);
   await services.auth.initialise();
   await services.auth.signIn("dev", returnUrl);
+}
+
+/**
+ * Signs `services` in by pairing, as `persona`, with the mock configured
+ * for pairing alone: the browser's key is the session.
+ */
+export async function pairAs(
+  services: Services,
+  persona: Persona = "admin",
+  returnUrl = "/",
+) {
+  setAuthMode("pairing");
+  setPersona(persona);
+  await services.auth.initialise();
+  await services.auth.signIn("pairing", returnUrl, {
+    invite: mintSampleInvite(),
+    label: "Test browser",
+  });
 }

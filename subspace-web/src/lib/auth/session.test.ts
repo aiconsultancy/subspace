@@ -5,6 +5,7 @@ import {
   SignInCancelledError,
 } from "./adapter.ts";
 import { AuthSession, takeReturnUrl } from "./session.ts";
+import { PairingRefusedError } from "@/lib/pairing/refusals.ts";
 
 import type { RuntimeConfigResult } from "@/lib/runtime-config.ts";
 import type { AuthAdapter } from "./adapter.ts";
@@ -40,6 +41,48 @@ function sessionWith(
 }
 
 describe("AuthSession", () => {
+  const pairingOnly: RuntimeConfigResult = {
+    ok: true,
+    config: { version: 1, providers: [{ kind: "pairing" }], pairing: true },
+  };
+
+  it("keeps a pairing refusal for the pairing page to word", async () => {
+    const auth = sessionWith(
+      fakeAdapter({
+        kind: "pairing",
+        signIn: vi.fn<AuthAdapter["signIn"]>(async () => {
+          throw new PairingRefusedError("inviteUnusable");
+        }),
+      }),
+      pairingOnly,
+    );
+
+    await auth.initialise();
+    await auth.signIn("pairing", "/", { invite: "spair1.EXAMPLE" });
+
+    expect(auth.getState()).toMatchObject({
+      status: "signedOut",
+      notice: null,
+      refusal: "inviteUnusable",
+    });
+  });
+
+  it("ends a session with the adapter's own notice", async () => {
+    const auth = sessionWith(
+      fakeAdapter({ kind: "pairing", unauthorisedNotice: () => "unpaired" }),
+      pairingOnly,
+    );
+
+    await auth.initialise();
+    await auth.signIn("pairing", "/", { invite: "spair1.EXAMPLE" });
+    auth.noteUnauthorised();
+
+    expect(auth.getState()).toMatchObject({
+      status: "signedOut",
+      notice: "unpaired",
+    });
+  });
+
   it("starts signed out with the configured providers", async () => {
     const auth = sessionWith(fakeAdapter());
 

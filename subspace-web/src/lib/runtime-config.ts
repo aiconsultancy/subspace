@@ -23,13 +23,26 @@ export interface DevProvider {
   readonly kind: "dev";
 }
 
-export type SignInProvider = DevProvider | EntraProvider | WorkosProvider;
+/**
+ * Workstation pairing: the browser keeps its own key. `/config.json` says
+ * so with `pairing: true` rather than in `providers`; the reader adds it
+ * last, so the session treats it like any other way to sign in.
+ */
+export interface PairingProvider {
+  readonly kind: "pairing";
+}
+
+export type SignInProvider =
+  | DevProvider
+  | EntraProvider
+  | PairingProvider
+  | WorkosProvider;
 
 export type ProviderKind = SignInProvider["kind"];
 
 export interface RuntimeConfig {
   readonly version: 1;
-  /** In the API's order; only the providers that are on. */
+  /** In the API's order; only the providers that are on, pairing last. */
   readonly providers: readonly SignInProvider[];
   /** Device pairing is on. */
   readonly pairing: boolean;
@@ -124,12 +137,15 @@ export function parseRuntimeConfig(body: unknown): RuntimeConfigResult {
     };
 
   const problems: string[] = [];
+  const pairing = body["pairing"] === true;
 
-  const providers = listed.flatMap((value: unknown, index) => {
-    const provider = readProvider(value, index, problems);
+  const providers: SignInProvider[] = listed.flatMap(
+    (value: unknown, index) => {
+      const provider = readProvider(value, index, problems);
 
-    return provider ? [provider] : [];
-  });
+      return provider ? [provider] : [];
+    },
+  );
 
   if (problems.length > 0)
     return {
@@ -137,16 +153,16 @@ export function parseRuntimeConfig(body: unknown): RuntimeConfigResult {
       reason: `The configuration is incomplete: ${problems.join("; ")}.`,
     };
 
+  // A deployment may sign people in by pairing alone.
+  if (pairing) providers.push({ kind: "pairing" });
+
   if (providers.length === 0)
     return {
       ok: false,
       reason: "The configuration lists no sign-in providers.",
     };
 
-  return {
-    ok: true,
-    config: { version: 1, providers, pairing: body["pairing"] === true },
-  };
+  return { ok: true, config: { version: 1, providers, pairing } };
 }
 
 /** Fetches and reads `/config.json`; never cached. */
