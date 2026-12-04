@@ -11,7 +11,7 @@
  *
  * Whether the person may answer at all is the API's `canAnswer`.
  */
-import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
+import { writeProblem } from "@/lib/api/messages.ts";
 
 import type { ApiError } from "@/lib/api/errors.ts";
 import type {
@@ -237,12 +237,19 @@ export function buildAnswer(
   return { ok: true, body: { ...body, selectedOptionId: option.id } };
 }
 
-/** The API's `detail` for a 400 about the notes (see the API's decision-choices). */
+/**
+ * The API's `detail` for a 400 about the notes. It sends answer problems
+ * as a detail only, never as field errors (see the API's
+ * decision-choices); "invalid fields" is its schema check, which only the
+ * notes' 2,000-character limit can fail.
+ */
 const notesDetails = new Set([
   notesRequired,
   notesNotTaken,
   "Describe the requested changes.",
+  "Send approval feedback with Request changes.",
   "Revision notes belong to an approval changes request.",
+  "The request contains invalid fields.",
 ]);
 
 /** Its `detail` for a 400 about the option. */
@@ -251,23 +258,11 @@ const optionDetails = new Set([
   "The selected option is not on this proposal.",
 ]);
 
-/** Where a 400 or 422 from the status route belongs, in the API's words. */
+/** Where a 400 from the status route belongs, from the API's detail. */
 export function answerProblem(error: ApiError): AnswerProblem {
-  const { fields } = splitFieldErrors(error, {
-    answerNotes: "notes",
-    revisionNotes: "notes",
-    selectedOptionId: "option",
-  });
-
   const detail = error.problem?.detail ?? "";
 
-  if (fields.notes !== undefined)
-    return { field: "notes", message: fields.notes };
-
   if (notesDetails.has(detail)) return { field: "notes", message: detail };
-
-  if (fields.option !== undefined)
-    return { field: "option", message: fields.option };
 
   if (optionDetails.has(detail)) return { field: "option", message: detail };
 

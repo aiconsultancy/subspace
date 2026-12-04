@@ -209,25 +209,11 @@ describe("answering", () => {
     });
   });
 
-  it("places the API's field messages", () => {
-    expect(
-      answerProblem(invalid({ answerNotes: ["Too long."] })),
-    ).toStrictEqual({ field: "notes", message: "Too long." });
-    expect(
-      answerProblem(
-        invalid({ selectedOptionId: ["Choose an option on this proposal."] }),
-      ),
-    ).toStrictEqual({
-      field: "option",
-      message: "Choose an option on this proposal.",
-    });
+  it("places a problem the API sends as its detail only", () => {
     expect(answerProblem(invalid({}, "Bad request."))).toStrictEqual({
       field: "action",
       message: "Bad request.",
     });
-  });
-
-  it("places a problem the API sends as its detail only", () => {
     expect(
       answerProblem(invalid({}, "Describe the requested changes.")),
     ).toStrictEqual({
