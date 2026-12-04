@@ -1,10 +1,10 @@
 import { Button } from "@/components/ui/button.tsx";
-import { activeFilterCount } from "@/integrations/issues/query.ts";
+import { activeFilterCount } from "@/pages/issues/query.ts";
 
 import { FilterSelect } from "./FilterSelect.tsx";
 
 import type { Option } from "./FilterSelect.tsx";
-import type { IssueFilters } from "@/integrations/issues/query.ts";
+import type { IssueFilters } from "@/pages/issues/query.ts";
 import type { Label } from "@/integrations/issues/types.ts";
 
 const typeOptions: readonly Option[] = [

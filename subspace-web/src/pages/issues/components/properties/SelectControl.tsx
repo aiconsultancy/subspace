@@ -4,7 +4,7 @@ import { selectClass } from "@/pages/issues/components/fields.ts";
 
 import { useFocusKey } from "./use-focus-key.ts";
 
-import type { Choice } from "@/integrations/issues/choices.ts";
+import type { Choice } from "@/pages/issues/choices.ts";
 
 export interface SelectControlProps {
   readonly label: string;

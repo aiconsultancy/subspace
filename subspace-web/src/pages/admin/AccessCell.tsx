@@ -1,13 +1,8 @@
-import {
-  accessLines,
-  administratorAccess,
-  roleLabels,
-} from "@/integrations/admin/roster.ts";
+import { accessLines, administratorAccess, roleLabels } from "./roster.ts";
 
 import { noteClass, pillClass } from "./styles.ts";
 
-import type { InitiativeName } from "@/integrations/admin/roster.ts";
-import type { PersonRow } from "@/integrations/admin/types.ts";
+import type { InitiativeName, PersonRow } from "@/integrations/admin/types.ts";
 
 export interface AccessCellProps {
   readonly person: PersonRow;

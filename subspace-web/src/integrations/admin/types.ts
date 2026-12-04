@@ -24,3 +24,19 @@ export type MemberWrite =
 
 /** A row of `GET /users?view=initiativeAccess` (or of the plain list). */
 export type PersonRow = components["schemas"]["UserChoice"];
+
+/** An initiative as the access rule needs it. */
+export interface InitiativeName {
+  readonly id: string;
+  readonly name: string;
+  /** The initiative above it; null at the top. */
+  readonly parentId: string | null;
+}
+
+/** An initiative's whole roster at one version. */
+export interface Roster {
+  readonly initiativeId: string;
+  readonly ownerId: string;
+  readonly version: number;
+  readonly members: readonly RosterMember[];
+}

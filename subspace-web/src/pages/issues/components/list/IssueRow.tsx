@@ -10,7 +10,7 @@ import { RowPeople } from "./RowPeople.tsx";
 import { TrackerChip } from "./TrackerChip.tsx";
 import { useRowIndent } from "./use-row-indent.ts";
 
-import type { IssueRowModel } from "@/integrations/issues/tree.ts";
+import type { IssueRowModel } from "@/pages/issues/tree.ts";
 
 export interface IssueRowProps {
   readonly row: IssueRowModel;

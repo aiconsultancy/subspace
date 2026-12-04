@@ -1,9 +1,5 @@
 import { Callout } from "@/components/patterns/Callout.tsx";
-import {
-  membershipRoles,
-  roleHelp,
-  roleLabels,
-} from "@/integrations/admin/roster.ts";
+import { membershipRoles, roleHelp, roleLabels } from "./roster.ts";
 
 import { selectClass } from "./styles.ts";
 

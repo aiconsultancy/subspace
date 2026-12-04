@@ -4,7 +4,7 @@ import { ProgressBar } from "@/components/patterns/ProgressBar.tsx";
 import { ParentMarker } from "./ParentMarker.tsx";
 import { RowLabels } from "./RowLabels.tsx";
 
-import type { IssueRowModel } from "@/integrations/issues/tree.ts";
+import type { IssueRowModel } from "@/pages/issues/tree.ts";
 import type { IssueSummary } from "@/integrations/issues/types.ts";
 
 /** "<assignee>[ · agent] · for <owner>", for narrow and touch screens. */

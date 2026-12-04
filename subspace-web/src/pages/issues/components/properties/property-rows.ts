@@ -1,7 +1,7 @@
 /** Which rows the Properties panel shows for an issue, in order, and their labels. */
-import { properties } from "@/integrations/issues/properties.ts";
+import { properties } from "@/pages/issues/properties.ts";
 
-import type { PropertyField } from "@/integrations/issues/properties.ts";
+import type { PropertyField } from "@/pages/issues/properties.ts";
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 
 /** Rows the API keeps itself: never edited here. */

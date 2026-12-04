@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { maxSearchLength } from "@/integrations/issues/query.ts";
+import { maxSearchLength } from "@/pages/issues/query.ts";
 
 const searchDelayMs = 300;
 

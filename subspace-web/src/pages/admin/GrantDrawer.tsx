@@ -6,7 +6,7 @@ import { useGrantForm } from "./use-grant-form.ts";
 
 import type { GrantPerson, GrantResult } from "./use-grant-form.ts";
 import type { AdminInitiative } from "@/integrations/admin/api.ts";
-import type { Roster } from "@/integrations/admin/roster.ts";
+import type { Roster } from "@/integrations/admin/types.ts";
 
 export type { GrantPerson, GrantResult } from "./use-grant-form.ts";
 

@@ -18,7 +18,7 @@ import {
   replacedRole,
   roleLabels,
   treeOrder,
-} from "@/integrations/admin/roster.ts";
+} from "./roster.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import { selectClass } from "./styles.ts";
@@ -27,11 +27,13 @@ import type { AdminInitiative } from "@/integrations/admin/api.ts";
 import type {
   AncestorRoster,
   InheritedRole,
-  InitiativeName,
   InitiativeNode,
+} from "./roster.ts";
+import type {
+  InitiativeName,
+  MembershipRole,
   Roster,
-} from "@/integrations/admin/roster.ts";
-import type { MembershipRole } from "@/integrations/admin/types.ts";
+} from "@/integrations/admin/types.ts";
 
 export interface AccessPerson {
   readonly id: string;

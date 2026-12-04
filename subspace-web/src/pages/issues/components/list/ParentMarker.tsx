@@ -1,6 +1,6 @@
 import { IndentGlyph } from "@/pages/issues/components/IndentGlyph.tsx";
 
-import type { ParentRef } from "@/integrations/issues/tree.ts";
+import type { ParentRef } from "@/pages/issues/tree.ts";
 
 /** A sub-issue listed without its parent names the parent. */
 export function ParentMarker({ parent }: { readonly parent: ParentRef }) {

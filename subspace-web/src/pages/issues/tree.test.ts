@@ -6,7 +6,7 @@ import { issueByKey } from "@/mocks/handlers/issues-store.ts";
 
 import { buildIssueList, maxIndent, treeMarks } from "./tree.ts";
 
-import type { IssueSummary } from "./types.ts";
+import type { IssueSummary } from "@/integrations/issues/types.ts";
 
 function issue(key: string): IssueSummary {
   const record = issueByKey(key);

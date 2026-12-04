@@ -1,10 +1,10 @@
 import { useMemo } from "react";
 
 import { useIssueList, useTrackers } from "@/integrations/issues/queries.ts";
-import { buildIssueList } from "@/integrations/issues/tree.ts";
+import { buildIssueList } from "./tree.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
-import type { ParentRef } from "@/integrations/issues/tree.ts";
+import type { ParentRef } from "./tree.ts";
 import type {
   IssueQuery,
   IssueSummary,

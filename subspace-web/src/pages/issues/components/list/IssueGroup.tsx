@@ -2,7 +2,7 @@ import { Icon } from "@/components/patterns/Icon.tsx";
 
 import { IssueRow } from "./IssueRow.tsx";
 
-import type { IssueGroupModel } from "@/integrations/issues/tree.ts";
+import type { IssueGroupModel } from "@/pages/issues/tree.ts";
 
 /** One state's rows in a bordered, folding section; closed groups start folded. */
 export function IssueGroup({ group }: { readonly group: IssueGroupModel }) {

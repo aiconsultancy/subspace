@@ -1,4 +1,4 @@
-import { properties } from "@/integrations/issues/properties.ts";
+import { properties } from "@/pages/issues/properties.ts";
 
 import { DateControl } from "./DateControl.tsx";
 import { LabelsControl } from "./LabelsControl.tsx";
@@ -7,7 +7,7 @@ import { SwitchControl } from "./SwitchControl.tsx";
 
 import type { PropertyChoices } from "./use-property-choices.ts";
 import type { PropertyEditorState } from "./use-property-editor.ts";
-import type { Draft, PropertyField } from "@/integrations/issues/properties.ts";
+import type { Draft, PropertyField } from "@/pages/issues/properties.ts";
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 
 export interface PropertyControlProps {

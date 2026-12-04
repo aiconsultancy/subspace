@@ -1,10 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { readTab } from "@/integrations/issues/query.ts";
+import { readTab } from "@/pages/issues/query.ts";
 import { titleHead } from "@/lib/page-title.ts";
 import { MyIssuesPage } from "@/pages/issues/MyIssuesPage.tsx";
 
-import type { MyIssuesTab } from "@/integrations/issues/query.ts";
+import type { MyIssuesTab } from "@/pages/issues/query.ts";
 
 interface MyIssuesSearch {
   /** The open tab; without one the page picks the first with issues. */

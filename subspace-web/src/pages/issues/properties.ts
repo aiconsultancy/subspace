@@ -6,7 +6,11 @@
  */
 import { priorityOf, usesEstimates } from "./choices.ts";
 
-import type { EstimateScale, IssueChange, IssueDetail } from "./types.ts";
+import type {
+  EstimateScale,
+  IssueChange,
+  IssueDetail,
+} from "@/integrations/issues/types.ts";
 
 export type PropertyField =
   | "state"

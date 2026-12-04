@@ -9,7 +9,11 @@
 import { humanise } from "@/lib/format/statuses.ts";
 import { isRecord } from "@/lib/is-record.ts";
 
-import type { ActivityEntry, IssueType, WorkflowState } from "./types.ts";
+import type {
+  ActivityEntry,
+  IssueType,
+  WorkflowState,
+} from "@/integrations/issues/types.ts";
 
 export interface ActivityLine {
   readonly id: string;

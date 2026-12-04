@@ -1,6 +1,6 @@
 import { cn } from "cn";
 
-import { stepsFor } from "@/integrations/issues/workflow.ts";
+import { stepsFor } from "@/pages/issues/workflow.ts";
 
 import type {
   StateSummary,

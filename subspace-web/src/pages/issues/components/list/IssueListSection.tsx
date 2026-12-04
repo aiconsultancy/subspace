@@ -1,5 +1,5 @@
 import { useLabels } from "@/integrations/issues/queries.ts";
-import { activeFilterCount, isFiltered } from "@/integrations/issues/query.ts";
+import { activeFilterCount, isFiltered } from "@/pages/issues/query.ts";
 import { useSignInAgain } from "@/pages/issues/use-sign-in-again.ts";
 
 import { FiltersPanel } from "./FiltersPanel.tsx";

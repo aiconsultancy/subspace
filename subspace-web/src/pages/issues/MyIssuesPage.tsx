@@ -1,7 +1,7 @@
 import { getRouteApi } from "@tanstack/react-router";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
-import { myIssuesTabs } from "@/integrations/issues/query.ts";
+import { myIssuesTabs } from "./query.ts";
 
 import { NewIssueAction } from "./components/NewIssueAction.tsx";
 import { IssueListSection } from "./components/list/IssueListSection.tsx";

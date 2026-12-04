@@ -5,7 +5,7 @@ import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { HiddenNote } from "./HiddenNote.tsx";
 import { IssueGroup } from "./IssueGroup.tsx";
 
-import type { IssueListModel } from "@/integrations/issues/tree.ts";
+import type { IssueListModel } from "@/pages/issues/tree.ts";
 import type { ApiError } from "@/lib/api/errors.ts";
 
 export interface IssueListProps {

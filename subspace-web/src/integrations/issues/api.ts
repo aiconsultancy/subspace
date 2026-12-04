@@ -1,6 +1,4 @@
 /** Calls to the issue endpoints and the lists issue pages choose from. */
-import { listPageSize, maxListPages } from "./query.ts";
-
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
   ActivityPage,
@@ -48,6 +46,12 @@ async function collect<Item>(
 }
 
 const allPages = 50;
+
+/** One page of a list holds at most this many rows. */
+const listPageSize = 200;
+
+/** Lists read at most this many pages. */
+const maxListPages = 5;
 
 /** The paging part of a list query: the cursor only after the first page. */
 function pageQuery(limit: string, cursor: string | undefined) {

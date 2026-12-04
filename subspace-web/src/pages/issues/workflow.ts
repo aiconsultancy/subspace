@@ -2,7 +2,10 @@
  * A project's workflow states in the orders the pages need: work order for
  * the stepper and the State choices, list order for the state groups.
  */
-import type { StateSummary, WorkflowState } from "./types.ts";
+import type {
+  StateSummary,
+  WorkflowState,
+} from "@/integrations/issues/types.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
 
 /** State types in the order work moves through them. */

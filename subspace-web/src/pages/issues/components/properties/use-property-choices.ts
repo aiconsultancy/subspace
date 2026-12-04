@@ -7,7 +7,7 @@ import {
   priorityChoices,
   stateChoices,
   typeChoices,
-} from "@/integrations/issues/choices.ts";
+} from "@/pages/issues/choices.ts";
 import {
   useAssignable,
   useLabels,
@@ -15,8 +15,8 @@ import {
   useTrackers,
 } from "@/integrations/issues/queries.ts";
 
-import type { Choice } from "@/integrations/issues/choices.ts";
-import type { PropertyField } from "@/integrations/issues/properties.ts";
+import type { Choice } from "@/pages/issues/choices.ts";
+import type { PropertyField } from "@/pages/issues/properties.ts";
 import type {
   IssueDetail,
   WorkflowState,

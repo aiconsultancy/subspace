@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { noFilters } from "@/integrations/issues/query.ts";
+import { noFilters } from "./query.ts";
 
 import { useSubIssues } from "./use-sub-issues.ts";
 

@@ -3,16 +3,12 @@ import { useState } from "react";
 import { useServices } from "@/app/services-context.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { useEditIssue } from "@/integrations/issues/mutations.ts";
-import {
-  draftOf,
-  properties,
-  sameDraft,
-} from "@/integrations/issues/properties.ts";
+import { draftOf, properties, sameDraft } from "@/pages/issues/properties.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import { saveErrorText } from "./save-error.ts";
 
-import type { Draft, PropertyField } from "@/integrations/issues/properties.ts";
+import type { Draft, PropertyField } from "@/pages/issues/properties.ts";
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 
 interface Editing {

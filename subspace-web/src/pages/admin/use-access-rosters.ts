@@ -1,9 +1,9 @@
 import { useRosters } from "@/integrations/admin/queries.ts";
-import { accessRows, initiativeChain } from "@/integrations/admin/roster.ts";
+import { accessRows, initiativeChain } from "./roster.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import type { AdminInitiative } from "@/integrations/admin/api.ts";
-import type { AncestorRoster } from "@/integrations/admin/roster.ts";
+import type { AncestorRoster } from "./roster.ts";
 
 /**
  * The selected initiative's roster and every roster above it, and the

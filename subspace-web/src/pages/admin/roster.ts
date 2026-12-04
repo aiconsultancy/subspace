@@ -10,29 +10,19 @@
  */
 import { problemMessage } from "@/lib/api/messages.ts";
 
-import type { MembershipRole, PersonRow, RosterMember } from "./types.ts";
+import type {
+  InitiativeName,
+  MembershipRole,
+  PersonRow,
+  Roster,
+  RosterMember,
+} from "@/integrations/admin/types.ts";
 import type { ApiError } from "@/lib/api/errors.ts";
-
-/** An initiative as the access rule needs it. */
-export interface InitiativeName {
-  readonly id: string;
-  readonly name: string;
-  /** The initiative above it; null at the top. */
-  readonly parentId: string | null;
-}
 
 /** An initiative with its sub-initiatives. */
 export interface InitiativeNode<T extends InitiativeName = InitiativeName> {
   readonly initiative: T;
   readonly children: readonly InitiativeNode<T>[];
-}
-
-/** An initiative's whole roster at one version. */
-export interface Roster {
-  readonly initiativeId: string;
-  readonly ownerId: string;
-  readonly version: number;
-  readonly members: readonly RosterMember[];
 }
 
 /** The parts of a roster the access rule reads. */

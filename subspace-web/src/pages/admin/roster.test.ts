@@ -24,8 +24,12 @@ import {
   treeOrder,
 } from "./roster.ts";
 
-import type { AncestorRoster, InitiativeName, Roster } from "./roster.ts";
-import type { PersonRow } from "./types.ts";
+import type { AncestorRoster } from "./roster.ts";
+import type {
+  InitiativeName,
+  PersonRow,
+  Roster,
+} from "@/integrations/admin/types.ts";
 
 const platform: InitiativeName = {
   id: "plat",

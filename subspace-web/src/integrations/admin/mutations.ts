@@ -9,8 +9,7 @@ import { changeMember } from "./api.ts";
 import { adminKeys } from "./keys.ts";
 
 import type { MemberChange } from "./api.ts";
-import type { Roster } from "./roster.ts";
-import type { MemberWrite } from "./types.ts";
+import type { MemberWrite, Roster } from "./types.ts";
 
 /** The roster after a write: the new version, and the member set or gone. */
 export function rosterAfter(

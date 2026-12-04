@@ -1,10 +1,10 @@
 import { getRouteApi } from "@tanstack/react-router";
 
-import { issueViews } from "@/integrations/issues/query.ts";
+import { issueViews } from "@/pages/issues/query.ts";
 
 import { ToggleTabs } from "./ToggleTabs.tsx";
 
-import type { IssueView } from "@/integrations/issues/query.ts";
+import type { IssueView } from "@/pages/issues/query.ts";
 
 const route = getRouteApi("/_shell/issues/");
 

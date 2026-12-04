@@ -2,7 +2,7 @@ import { RefText } from "@/components/content/index.ts";
 import { Avatar } from "@/components/patterns/Avatar.tsx";
 import { DateText } from "@/components/patterns/DateText.tsx";
 
-import type { ActivityLine } from "@/integrations/issues/activity.ts";
+import type { ActivityLine } from "@/pages/issues/activity.ts";
 
 export interface ActivityListProps {
   readonly lines: readonly ActivityLine[];

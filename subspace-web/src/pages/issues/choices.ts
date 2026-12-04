@@ -14,7 +14,7 @@ import type {
   StateSummary,
   UserChoice,
   WorkflowState,
-} from "./types.ts";
+} from "@/integrations/issues/types.ts";
 
 /** One option: the value sent to the API and the text shown. */
 export interface Choice {

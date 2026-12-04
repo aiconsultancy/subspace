@@ -8,7 +8,7 @@ import { isPropertyField, rowLabel } from "./property-rows.ts";
 import type { RowId } from "./property-rows.ts";
 import type { PropertyChoices } from "./use-property-choices.ts";
 import type { PropertyEditorState } from "./use-property-editor.ts";
-import type { PropertyField } from "@/integrations/issues/properties.ts";
+import type { PropertyField } from "@/pages/issues/properties.ts";
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 

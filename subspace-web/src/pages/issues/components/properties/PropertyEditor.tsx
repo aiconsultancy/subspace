@@ -1,13 +1,13 @@
 import { useId } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
-import { properties, sameDraft } from "@/integrations/issues/properties.ts";
+import { properties, sameDraft } from "@/pages/issues/properties.ts";
 
 import { PropertyControl } from "./PropertyControl.tsx";
 
 import type { PropertyChoices } from "./use-property-choices.ts";
 import type { PropertyEditorState } from "./use-property-editor.ts";
-import type { PropertyField } from "@/integrations/issues/properties.ts";
+import type { PropertyField } from "@/pages/issues/properties.ts";
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 
 export interface PropertyEditorProps {

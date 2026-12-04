@@ -1,8 +1,7 @@
-import { peopleCsv, peopleCsvName } from "@/integrations/admin/roster.ts";
+import { peopleCsv, peopleCsvName } from "./roster.ts";
 import { saveBlob } from "@/lib/files/blob-sources.ts";
 
-import type { InitiativeName } from "@/integrations/admin/roster.ts";
-import type { PersonRow } from "@/integrations/admin/types.ts";
+import type { InitiativeName, PersonRow } from "@/integrations/admin/types.ts";
 
 /** Downloads the People list as `subspace-people-<date>.csv`. */
 export function exportPeople(

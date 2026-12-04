@@ -7,7 +7,7 @@ import { TypeField } from "./TypeField.tsx";
 
 import type { EditorErrors, EditorValues } from "./editor-model.ts";
 import type { Register, Setter } from "./editor-types.ts";
-import type { Choice } from "@/integrations/issues/choices.ts";
+import type { Choice } from "@/pages/issues/choices.ts";
 import type { Label } from "@/integrations/issues/types.ts";
 
 export interface IssueEditorFieldsProps {

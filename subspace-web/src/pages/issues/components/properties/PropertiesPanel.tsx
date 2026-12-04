@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-import { editableFields } from "@/integrations/issues/properties.ts";
+import { editableFields } from "@/pages/issues/properties.ts";
 
 import { FollowBlock } from "./FollowBlock.tsx";
 import { PropertyRow } from "./PropertyRow.tsx";

@@ -1,7 +1,7 @@
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { membershipRoles, roleLabels } from "@/integrations/admin/roster.ts";
+import { membershipRoles, roleLabels } from "./roster.ts";
 
 import { RemoveControl } from "./RemoveControl.tsx";
 import {
@@ -12,10 +12,7 @@ import {
   selectClass,
 } from "./styles.ts";
 
-import type {
-  AccessRows,
-  InheritedMember,
-} from "@/integrations/admin/roster.ts";
+import type { AccessRows, InheritedMember } from "./roster.ts";
 import type {
   MembershipRole,
   RosterMember,

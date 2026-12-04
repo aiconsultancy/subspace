@@ -1,7 +1,7 @@
 import { cn } from "cn";
 
 import type { CSSProperties } from "react";
-import type { TreeMark } from "@/integrations/issues/tree.ts";
+import type { TreeMark } from "@/pages/issues/tree.ts";
 
 export interface RowMarksProps {
   readonly marks: readonly TreeMark[];

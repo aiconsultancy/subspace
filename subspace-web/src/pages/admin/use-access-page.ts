@@ -6,7 +6,7 @@ import {
   useAdminLiveRefresh,
   usePeople,
 } from "@/integrations/admin/queries.ts";
-import { initiativeTree, treeOrder } from "@/integrations/admin/roster.ts";
+import { initiativeTree, treeOrder } from "./roster.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useProjectDirectory } from "@/integrations/projects/queries.ts";
 
@@ -15,7 +15,7 @@ import { useAccessWrite } from "./use-access-write.ts";
 import { useDrawer } from "./use-drawer.ts";
 
 import type { GrantPerson, GrantResult } from "./GrantDrawer.tsx";
-import type { InheritedMember } from "@/integrations/admin/roster.ts";
+import type { InheritedMember } from "./roster.ts";
 
 const collator = new Intl.Collator("en-GB", { sensitivity: "base" });
 

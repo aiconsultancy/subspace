@@ -4,11 +4,7 @@ import {
   editableProjects,
 } from "@/integrations/issues/access.ts";
 import { useWorkflow } from "@/integrations/issues/queries.ts";
-import {
-  issueViews,
-  projectIssuesQuery,
-  readView,
-} from "@/integrations/issues/query.ts";
+import { issueViews, projectIssuesQuery, readView } from "./query.ts";
 import { useProjectDirectory } from "@/integrations/projects/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 

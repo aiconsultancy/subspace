@@ -4,8 +4,13 @@
  */
 import { isApiError } from "@/lib/api/errors.ts";
 
-import type { InitiativeName, Roster } from "./roster.ts";
-import type { Initiative, InitiativeQuery, MembershipRole } from "./types.ts";
+import type {
+  Initiative,
+  InitiativeName,
+  InitiativeQuery,
+  MembershipRole,
+  Roster,
+} from "./types.ts";
 import type { UserQuery } from "@/integrations/people/types.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 

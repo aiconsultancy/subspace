@@ -3,18 +3,18 @@ import {
   parentChoices,
   priorityChoices,
   withCurrent,
-} from "@/integrations/issues/choices.ts";
+} from "@/pages/issues/choices.ts";
 import {
   useAssignable,
   useLabels,
   useTrackers,
   useWorkflow,
 } from "@/integrations/issues/queries.ts";
-import { defaultState } from "@/integrations/issues/workflow.ts";
+import { defaultState } from "@/pages/issues/workflow.ts";
 
 import type { EditorValues } from "./editor-model.ts";
 import type { EditorMode } from "./editor-mode.ts";
-import type { Choice } from "@/integrations/issues/choices.ts";
+import type { Choice } from "@/pages/issues/choices.ts";
 import type { WorkflowState } from "@/integrations/issues/types.ts";
 
 function statesByPosition(

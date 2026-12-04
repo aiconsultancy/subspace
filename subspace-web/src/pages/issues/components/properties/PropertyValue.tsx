@@ -1,5 +1,5 @@
 import { DateText } from "@/components/patterns/DateText.tsx";
-import { estimateLabel } from "@/integrations/issues/choices.ts";
+import { estimateLabel } from "@/pages/issues/choices.ts";
 
 import { ChipValue } from "./ChipValue.tsx";
 import { LinkValue } from "./LinkValue.tsx";

@@ -2,7 +2,7 @@
  * What an issue list asks the API for: the tabs of My issues, the views of a
  * project's issues, and the toolbar's filters.
  */
-import type { IssueQuery, IssueType } from "./types.ts";
+import type { IssueQuery, IssueType } from "@/integrations/issues/types.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
 
 /** A project's views: Active (todo and in progress), Backlog, All. */
@@ -100,12 +100,6 @@ export function activeFilterCount(filters: IssueFilters) {
 export function isFiltered(filters: IssueFilters) {
   return filters.q.trim() !== "" || activeFilterCount(filters) > 0;
 }
-
-/** One page of a list holds at most this many rows. */
-export const listPageSize = 200;
-
-/** Lists read at most this many pages. */
-export const maxListPages = 5;
 
 function filterQuery(filters: IssueFilters, withAssignee: boolean) {
   const query: IssueQuery = {};

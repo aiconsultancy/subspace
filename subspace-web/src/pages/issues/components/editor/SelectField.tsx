@@ -7,7 +7,7 @@ import { FieldShell } from "./FieldShell.tsx";
 
 import type { EditorErrors, EditorField } from "./editor-model.ts";
 import type { Register } from "./editor-types.ts";
-import type { Choice } from "@/integrations/issues/choices.ts";
+import type { Choice } from "@/pages/issues/choices.ts";
 
 export interface SelectFieldProps {
   readonly field: EditorField;

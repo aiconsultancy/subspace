@@ -17,7 +17,10 @@ import {
 } from "./query.ts";
 import { stepsFor } from "./workflow.ts";
 
-import type { ActivityEntry, IssueDetail } from "./types.ts";
+import type {
+  ActivityEntry,
+  IssueDetail,
+} from "@/integrations/issues/types.ts";
 
 function detail(key: string): IssueDetail {
   const record = issueByKey(key);

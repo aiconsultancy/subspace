@@ -1,5 +1,5 @@
 import { useRelations } from "@/integrations/issues/queries.ts";
-import { flatRow } from "@/integrations/issues/tree.ts";
+import { flatRow } from "@/pages/issues/tree.ts";
 import { IssueRow } from "@/pages/issues/components/list/IssueRow.tsx";
 
 import { Panel } from "./Panel.tsx";

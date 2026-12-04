@@ -4,7 +4,7 @@ import { useServices } from "@/app/services-context.ts";
 import {
   describeActivity,
   loggedDecisionIds,
-} from "@/integrations/issues/activity.ts";
+} from "@/pages/issues/activity.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { useCommentWrites } from "@/pages/issues/components/conversation/use-comment-writes.ts";
 import {

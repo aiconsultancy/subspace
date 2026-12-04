@@ -16,7 +16,10 @@ import { stateTypeLabel } from "@/lib/format/statuses.ts";
 
 import { isClosedType, isDoneType, listOrder } from "./workflow.ts";
 
-import type { IssueSummary, WorkflowState } from "./types.ts";
+import type {
+  IssueSummary,
+  WorkflowState,
+} from "@/integrations/issues/types.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
 
 /** The deepest indent; deeper rows stay at this level. */

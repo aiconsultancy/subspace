@@ -7,8 +7,7 @@ import { AccessCell } from "./AccessCell.tsx";
 
 import { cellClass, headCellClass, scrollRegionClass } from "./styles.ts";
 
-import type { InitiativeName } from "@/integrations/admin/roster.ts";
-import type { PersonRow } from "@/integrations/admin/types.ts";
+import type { InitiativeName, PersonRow } from "@/integrations/admin/types.ts";
 
 export interface PeopleTableProps {
   readonly people: readonly PersonRow[];

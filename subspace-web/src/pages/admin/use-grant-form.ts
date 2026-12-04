@@ -10,12 +10,11 @@ import {
   describeRosterProblem,
   describeRosterReadProblem,
   planRoleChange,
-} from "@/integrations/admin/roster.ts";
+} from "./roster.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import type { AdminInitiative } from "@/integrations/admin/api.ts";
-import type { Roster } from "@/integrations/admin/roster.ts";
-import type { MembershipRole } from "@/integrations/admin/types.ts";
+import type { MembershipRole, Roster } from "@/integrations/admin/types.ts";
 import type { ApiError } from "@/lib/api/errors.ts";
 
 /** Someone who can be given access. */

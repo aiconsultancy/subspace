@@ -7,7 +7,7 @@ import {
   viewedInitiativeNames,
 } from "@/integrations/issues/access.ts";
 import { useIssueCounts } from "@/integrations/issues/queries.ts";
-import { myIssuesQuery, myIssuesTabs } from "@/integrations/issues/query.ts";
+import { myIssuesQuery, myIssuesTabs } from "./query.ts";
 import { liveProjectKeys } from "@/integrations/projects/directory.ts";
 import { useProjectDirectory } from "@/integrations/projects/queries.ts";
 
@@ -15,7 +15,7 @@ import { useIssueListView } from "./use-issue-list.ts";
 import { useListLive } from "./use-list-live.ts";
 
 import type { ListControls } from "./use-list-controls.ts";
-import type { MyIssuesTab } from "@/integrations/issues/query.ts";
+import type { MyIssuesTab } from "./query.ts";
 
 /** The first tab with issues, else Assigned to me; Assigned to me if counting failed. */
 function firstTabWithIssues(

@@ -6,7 +6,7 @@ import {
   useAdminLiveRefresh,
   usePeople,
 } from "@/integrations/admin/queries.ts";
-import { awaitingAccess, rolesServed } from "@/integrations/admin/roster.ts";
+import { awaitingAccess, rolesServed } from "./roster.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
 import { exportPeople } from "./export-people.ts";
