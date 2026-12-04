@@ -6,7 +6,7 @@ import {
   relationshipsXml,
   sheetXml,
   workbookFiles,
-} from "./fixtures.ts";
+} from "@/test/office-fixtures.ts";
 import { SHEET_MAX_COLUMNS, SHEET_MAX_ROWS } from "./xlsx-sheet.ts";
 import {
   SHEET_LIMIT_NOTE,
@@ -15,7 +15,7 @@ import {
 } from "./xlsx-workbook.ts";
 
 import type { SheetModel } from "./sheet-grid.ts";
-import type { SheetSpec, WorkbookSpec } from "./fixtures.ts";
+import type { SheetSpec, WorkbookSpec } from "@/test/office-fixtures.ts";
 
 /**
  * Styles: 0 plain; 1 bold; 2 date `dd/mm/yyyy` (built-in 14); 3 custom

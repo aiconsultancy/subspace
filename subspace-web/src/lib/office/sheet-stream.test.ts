@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildZip, sheetXml } from "./fixtures.ts";
+import { buildZip, sheetXml } from "@/test/office-fixtures.ts";
 import { openOfficeZip } from "./office-zip.ts";
 import { parseXml } from "./ooxml.ts";
 import { readSheetText } from "./sheet-stream.ts";

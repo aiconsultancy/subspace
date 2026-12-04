@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { OfficePreviewError } from "./errors.ts";
-import { buildZip, withDeclaredSize } from "./fixtures.ts";
+import { buildZip, withDeclaredSize } from "@/test/office-fixtures.ts";
 import {
   DEFAULT_ZIP_LIMITS,
   isUnsafeEntryName,

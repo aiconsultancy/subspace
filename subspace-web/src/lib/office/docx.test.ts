@@ -6,7 +6,7 @@ import {
   checkWordPackage,
   prepareWord,
 } from "./docx.ts";
-import { buildDocument } from "./fixtures.ts";
+import { buildDocument } from "@/test/office-fixtures.ts";
 import { openOfficeZip } from "./office-zip.ts";
 
 async function rejection(promise: Promise<unknown>): Promise<unknown> {
