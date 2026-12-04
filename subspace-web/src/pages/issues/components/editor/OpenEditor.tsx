@@ -25,10 +25,10 @@ export function OpenEditor({
   onChangedChange,
 }: IssueEditorDrawerProps) {
   const edit = mode.kind === "edit";
-  const { values, initial, set, changed, restart } = useEditorForm(mode);
+  const { values, start, set, changed, restart } = useEditorForm(mode);
 
   const { register, focusField } = useFieldFocus(
-    edit || initial.projectId !== "" ? "title" : "projectId",
+    edit || start.values.projectId !== "" ? "title" : "projectId",
   );
 
   const choices = useEditorChoices(mode, values);
@@ -36,7 +36,7 @@ export function OpenEditor({
   const save = useEditorSave({
     edit,
     values,
-    initial,
+    start,
     effective: { stateId: choices.stateId, assigneeId: choices.assigneeId },
     onSubmit,
     onReload,

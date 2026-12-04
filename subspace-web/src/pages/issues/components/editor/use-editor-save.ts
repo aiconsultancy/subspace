@@ -3,12 +3,7 @@ import { useState } from "react";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeErrorSentence } from "@/pages/issues/messages.ts";
 
-import {
-  firstError,
-  serverErrors,
-  validate,
-  valuesOf,
-} from "./editor-model.ts";
+import { firstError, serverErrors, validate } from "./editor-model.ts";
 import { problemFor } from "./editor-mode.ts";
 
 import type {
@@ -16,8 +11,10 @@ import type {
   EditorField,
   EditorValues,
 } from "./editor-model.ts";
+import type { IssueDetail } from "@/integrations/issues/types.ts";
 import type {
   EditorProblem,
+  EditorStart,
   Effective,
   IssueEditorDrawerProps,
 } from "./editor-mode.ts";
@@ -25,13 +22,13 @@ import type {
 export interface EditorSaveOptions {
   readonly edit: boolean;
   readonly values: EditorValues;
-  readonly initial: EditorValues;
+  readonly start: EditorStart;
   readonly effective: Effective;
   readonly onSubmit: IssueEditorDrawerProps["onSubmit"];
   readonly onReload: IssueEditorDrawerProps["onReload"];
   readonly focusField: (field: EditorField | null) => void;
   /** Starts again from the issue as it is now (after a conflict). */
-  readonly restart: (values: EditorValues) => void;
+  readonly restart: (issue: IssueDetail) => void;
 }
 
 /**
@@ -42,7 +39,7 @@ export interface EditorSaveOptions {
 export function useEditorSave({
   edit,
   values,
-  initial,
+  start,
   effective,
   onSubmit,
   onReload,
@@ -55,7 +52,7 @@ export function useEditorSave({
   const [submitting, setSubmitting] = useState(false);
 
   const submit = async () => {
-    const found = validate(values, edit ? initial : null);
+    const found = validate(values, edit ? start.values : null);
 
     setErrors(found);
 
@@ -69,7 +66,7 @@ export function useEditorSave({
     setSubmitting(true);
 
     try {
-      await onSubmit(values, effective);
+      await onSubmit(values, effective, start);
       setSubmitting(false);
     } catch (error) {
       const failure = toApiError(error);
@@ -90,7 +87,7 @@ export function useEditorSave({
     setReloading(true);
 
     try {
-      restart(valuesOf(await onReload()));
+      restart(await onReload());
       setErrors({});
       setProblem(null);
       setReloading(false);

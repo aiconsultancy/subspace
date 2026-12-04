@@ -25,6 +25,13 @@ export type EditorMode =
     }
   | { readonly kind: "edit"; readonly issue: IssueDetail };
 
+/** Where an edit started: the values and the version they came from. */
+export interface EditorStart {
+  readonly values: EditorValues;
+  /** The issue's version on edit; null on create. */
+  readonly version: number | null;
+}
+
 /** The state and assignee the selects show, with defaults filled in. */
 export interface Effective {
   readonly stateId: string;
@@ -39,6 +46,7 @@ export interface IssueEditorDrawerProps {
   readonly onSubmit: (
     values: EditorValues,
     effective: Effective,
+    start: EditorStart,
   ) => Promise<void>;
   /** Edit: reads the issue again after a conflict; resolves with it. */
   readonly onReload?: (() => Promise<IssueDetail>) | undefined;
@@ -46,14 +54,15 @@ export interface IssueEditorDrawerProps {
   readonly onChangedChange?: ((changed: boolean) => void) | undefined;
 }
 
-export function initialValues(mode: EditorMode) {
-  if (mode.kind === "edit") return valuesOf(mode.issue);
+export function initialStart(mode: EditorMode): EditorStart {
+  if (mode.kind === "edit")
+    return { values: valuesOf(mode.issue), version: mode.issue.version };
 
   const project =
     mode.projects.find((item) => item.key === mode.projectKey) ??
     mode.projects[0];
 
-  return newValues(project?.id ?? "");
+  return { values: newValues(project?.id ?? ""), version: null };
 }
 
 export function problemFor(error: ApiError, edit: boolean): EditorProblem {
