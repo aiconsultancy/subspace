@@ -32,6 +32,14 @@ export function IssueDetailView({
   onPropertyDirtyChange,
 }: IssueDetailViewProps) {
   const [notice, setNotice] = useState<string | null>(null);
+  const [version, setVersion] = useState(issue.version);
+
+  // A saved change (or someone else's) brings a new version: the notice about
+  // a failed follow no longer applies.
+  if (version !== issue.version) {
+    setVersion(issue.version);
+    setNotice(null);
+  }
 
   return (
     <div className="flex flex-col gap-4">

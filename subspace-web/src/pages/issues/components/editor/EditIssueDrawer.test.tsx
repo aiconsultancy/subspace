@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
 import { headerEdit, loaded } from "@/pages/issues/test-helpers.ts";
@@ -111,5 +111,57 @@ describe("the Edit drawer", () => {
       );
     });
     expect(within(drawer).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("puts the API's messages under the fields after a 422", async () => {
+    const { user, drawer } = await openEdit();
+    const title = within(drawer).getByRole("textbox", { name: "Title" });
+
+    await user.click(title);
+    await user.paste(" now");
+    failNext({ status: 422, path: "/issues/PLAT-31", method: "PATCH" });
+    await user.click(
+      within(drawer).getByRole("button", { name: "Save changes" }),
+    );
+
+    await within(drawer).findByText("Check the highlighted fields.");
+    expect(title).toHaveAccessibleDescription("Enter a title.");
+    expect(title).toHaveFocus();
+    expect(title).toHaveValue(
+      "Stream issue changes to the web app over server-sent events now",
+    );
+  });
+
+  it("says when permission is refused", async () => {
+    const { user, drawer } = await openEdit();
+
+    await user.click(within(drawer).getByRole("textbox", { name: "Title" }));
+    await user.paste(" now");
+    failNext({ status: 403, path: "/issues/PLAT-31", method: "PATCH" });
+    await user.click(
+      within(drawer).getByRole("button", { name: "Save changes" }),
+    );
+
+    await expect(within(drawer).findByRole("alert")).resolves.toHaveTextContent(
+      "You do not have permission to do that.",
+    );
+  });
+
+  it("asks before leaving the page with a changed field", async () => {
+    const { user, drawer, router } = await openEdit();
+
+    const confirm = vi.spyOn(globalThis, "confirm").mockReturnValue(false);
+
+    await user.click(within(drawer).getByRole("textbox", { name: "Title" }));
+    await user.paste(" now");
+    void router.navigate({ to: "/issues/mine" });
+
+    await waitFor(() => {
+      expect(confirm).toHaveBeenCalledWith(
+        "You have changes you haven’t saved. Leave this page and lose them?",
+      );
+    });
+    expect(router.state.location.pathname).toBe("/issues/PLAT-31");
+    confirm.mockRestore();
   });
 });

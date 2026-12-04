@@ -145,6 +145,76 @@ describe("the issue page", () => {
     );
   });
 
+  it("clears that notice once a change is saved", async () => {
+    const user = userEvent.setup();
+
+    await issuePage();
+    await loaded(title);
+    failNext({ status: 403, path: "/subscription", method: "PUT" });
+    await user.click(
+      await screen.findByRole("button", { name: "Stop following" }),
+    );
+    await screen.findByText("You do not have permission to do that.");
+
+    const panel = screen.getByRole("complementary", { name: "Properties" });
+
+    await user.click(
+      within(panel).getByRole("button", { name: "Edit priority" }),
+    );
+    await user.selectOptions(
+      within(panel).getByRole("combobox", { name: "Priority" }),
+      "Low",
+    );
+    await user.click(
+      within(panel).getByRole("button", { name: "Save priority" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText("You do not have permission to do that."),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("shows an archived issue as read only", async () => {
+    await issuePage("PLAT-41");
+    await loaded("Prototype a long-polling fallback");
+
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "This issue is archived. It can be read but not changed.",
+    );
+    expect(
+      screen.queryByRole("button", { name: /^Edit/u }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(
+        screen.getByRole("complementary", { name: "Properties" }),
+      ).getByText("Archived"),
+    ).toBeInTheDocument();
+    await expect(
+      screen.findByText("Viewers can read comments but not add them."),
+    ).resolves.toBeInTheDocument();
+  });
+
+  it("offers Try again when the issue did not load", async () => {
+    const user = userEvent.setup();
+
+    failNext({ status: 503, path: "/issues/PLAT-31", method: "GET" });
+    failNext({ status: 503, path: "/issues/PLAT-31", method: "GET" });
+    failNext({ status: 503, path: "/issues/PLAT-31", method: "GET" });
+    await issuePage();
+
+    const retry = await screen.findByRole(
+      "button",
+      { name: "Try again" },
+      { timeout: 10_000 },
+    );
+
+    expect(screen.getByText("This issue did not load")).toBeInTheDocument();
+    await user.click(retry);
+    await expect(loaded(title)).resolves.toBeInTheDocument();
+  });
+
   it("ticks a to-do, and reverts it with a note on a conflict", async () => {
     const user = userEvent.setup();
 
