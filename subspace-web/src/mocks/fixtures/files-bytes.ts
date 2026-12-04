@@ -304,6 +304,8 @@ export async function sampleDocx() {
     wordParagraph(wordRun("The milestones are:")),
     `<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/></w:tblBorders></w:tblPr>${rows}</w:tbl>`,
     wordParagraph(wordRun("Questions go to the project channel.")),
+    // An A4 page with 2.5 cm margins, so the preview draws a page as Word does.
+    '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>',
   ].join("");
 
   return buildDocument(body, { "[Content_Types].xml": WORD_CONTENT_TYPES });

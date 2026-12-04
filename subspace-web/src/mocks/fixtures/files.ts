@@ -67,7 +67,7 @@ function declared(
 }
 
 /** The sizes JSZip gives the sample packages (checked in `files.test.ts`). */
-export const SAMPLE_DOCX_BYTES = 1361;
+export const SAMPLE_DOCX_BYTES = 1434;
 export const SAMPLE_XLSX_BYTES = 3202;
 
 export const sampleFiles: readonly SampleFile[] = [
