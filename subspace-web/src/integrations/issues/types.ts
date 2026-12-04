@@ -30,9 +30,6 @@ export type IssueRelation =
 
 export type RelationKind = IssueRelation["kind"];
 
-/** A parent or duplicate as the detail names it. */
-export type IssueReference = NonNullable<IssueDetail["parent"]>;
-
 export type IssueType = IssueSummary["type"];
 
 export type StateSummary = IssueSummary["state"];

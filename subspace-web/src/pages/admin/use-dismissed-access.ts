@@ -1,11 +1,15 @@
 import { useCallback, useState } from "react";
 
-/** People dismissed from "Awaiting access" on this device: a JSON array of user IDs. */
-export const dismissedAccessKey = "subspace.admin.dismissedAccess";
+import { readStored, writeStored } from "@/lib/storage.ts";
 
-/** Reads the stored IDs; anything unreadable counts as none. */
-export function readDismissed(raw: unknown): ReadonlySet<string> {
-  if (typeof raw !== "string") return new Set();
+/** People dismissed from "Awaiting access" on this device: a JSON array of user IDs. */
+const dismissedAccessKey = "subspace.admin.dismissedAccess";
+
+/** The stored IDs; anything unreadable counts as none. */
+function load(): ReadonlySet<string> {
+  const raw = readStored("local", dismissedAccessKey);
+
+  if (raw === null) return new Set();
 
   try {
     const value: unknown = JSON.parse(raw);
@@ -20,23 +24,9 @@ export function readDismissed(raw: unknown): ReadonlySet<string> {
   }
 }
 
-function load() {
-  try {
-    return readDismissed(globalThis.localStorage.getItem(dismissedAccessKey));
-  } catch {
-    return new Set<string>();
-  }
-}
-
+/** Storage can be blocked: the choice then lasts for this page only. */
 function store(ids: ReadonlySet<string>) {
-  try {
-    globalThis.localStorage.setItem(
-      dismissedAccessKey,
-      JSON.stringify([...ids]),
-    );
-  } catch {
-    // Storage can be blocked: the choice then lasts for this page only.
-  }
+  writeStored("local", dismissedAccessKey, JSON.stringify([...ids]));
 }
 
 /**

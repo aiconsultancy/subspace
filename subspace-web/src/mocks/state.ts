@@ -4,6 +4,7 @@
  * Handlers read it; the mock tools, the URL and tests change it.
  */
 import { isRecord } from "@/lib/is-record.ts";
+import { readStored, writeStored } from "@/lib/storage.ts";
 
 import { resetMockPairing } from "./pairing-state.ts";
 
@@ -81,7 +82,6 @@ function initialState(): State {
 }
 
 let state = initialState();
-const changeListeners = new Set<() => void>();
 const liveListeners = new Set<(event: MockLiveEvent) => void>();
 
 export function readPersona(value: unknown): Persona | undefined {
@@ -100,25 +100,17 @@ function readFailureStatus(value: unknown) {
   return failureStatuses.find((status) => String(status) === value);
 }
 
+/** Storage can be blocked; the choice then lasts for this page only. */
 function save() {
-  try {
-    globalThis.sessionStorage.setItem(
-      storageKey,
-      JSON.stringify({
-        persona: state.persona,
-        api: state.api,
-        auth: state.auth,
-      }),
-    );
-  } catch {
-    // Storage can be blocked; the choice then lasts for this page only.
-  }
-}
-
-function changed() {
-  save();
-
-  for (const listener of changeListeners) listener();
+  writeStored(
+    "session",
+    storageKey,
+    JSON.stringify({
+      persona: state.persona,
+      api: state.api,
+      auth: state.auth,
+    }),
+  );
 }
 
 /** The current state, for handlers. */
@@ -126,28 +118,19 @@ export function mockState(): Readonly<Omit<State, "failures">> {
   return state;
 }
 
-/** Runs when the persona or API mode changes. */
-export function onMockChange(listener: () => void) {
-  changeListeners.add(listener);
-
-  return () => {
-    changeListeners.delete(listener);
-  };
-}
-
 export function setPersona(persona: Persona) {
   state = { ...state, persona };
-  changed();
+  save();
 }
 
 export function setApiMode(api: ApiMode) {
   state = { ...state, api };
-  changed();
+  save();
 }
 
 export function setAuthMode(auth: AuthMode) {
   state = { ...state, auth };
-  changed();
+  save();
 }
 
 export function setLatency(latencyMs: number) {
@@ -202,7 +185,6 @@ export function onMockReset(reset: () => void) {
 /** Back to the defaults, every area's records included (tests call this after each test). */
 export function resetMockState() {
   state = initialState();
-  changeListeners.clear();
   liveListeners.clear();
   resetMockPairing();
 
@@ -212,7 +194,7 @@ export function resetMockState() {
 function restoreSaved() {
   try {
     const value: unknown = JSON.parse(
-      globalThis.sessionStorage.getItem(storageKey) ?? "null",
+      readStored("session", storageKey) ?? "null",
     );
 
     if (!isRecord(value)) return;

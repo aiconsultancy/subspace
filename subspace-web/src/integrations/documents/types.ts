@@ -23,9 +23,6 @@ export type ProjectDocument = Json<"projectDocuments.read">;
 /** `GET /documents/{reference}`: an issue document at its latest revision. */
 export type IssueDocument = Json<"documents.document">;
 
-/** The kinds of issue document. */
-export type DocumentKind = IssueDocument["type"];
-
 /** One entry of `GET /documents/{reference}/revisions`. */
 export type DocumentRevision = Json<"documents.revisions">["items"][number];
 

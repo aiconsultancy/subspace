@@ -5,8 +5,6 @@ export type Project = components["schemas"]["Project"];
 
 export type ProjectStatus = Project["status"];
 
-export type ProjectHealth = NonNullable<Project["health"]>;
-
 /** The counts of `GET /issues/groups`. */
 export interface IssueCounts {
   readonly groups: readonly Pick<

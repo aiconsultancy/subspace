@@ -8,7 +8,7 @@ import { problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 import { emitLive } from "@/mocks/state.ts";
 
-import { canEdit, issueById, keyOf, stateOf } from "./issues-store.ts";
+import { canEdit, issueById, keyOf } from "./issues-store.ts";
 
 import type { IssueRecord } from "./issues-store.ts";
 
@@ -120,11 +120,4 @@ export function liveChange(issue: IssueRecord, action: string) {
       occurredAt: new Date().toISOString(),
     },
   });
-}
-
-/** True when the issue's state is closed (done, cancelled or duplicate). */
-export function isClosed(issue: IssueRecord) {
-  const { type } = stateOf(issue);
-
-  return type === "completed" || type === "canceled" || type === "duplicate";
 }
