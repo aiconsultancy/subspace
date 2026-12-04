@@ -298,6 +298,28 @@ function validateAssignee(
   });
 }
 
+function primaryIssueForProposal(
+  store: DecisionWriteStore,
+  projectId: string,
+  ids: readonly string[],
+  explicit: string | null | undefined,
+  recordedByAgent: boolean,
+) {
+  return Effect.gen(function* () {
+    const id = explicit?.toLowerCase() ?? (recordedByAgent && ids.length === 1 ? ids[0] : null);
+    if (id && !ids.includes(id))
+      return yield* Effect.fail(problem(400, "Choose a linked primary issue."));
+    if (recordedByAgent && ids.length > 1 && !id)
+      return yield* Effect.fail(problem(400, "Choose the primary work issue for this proposal."));
+    if (!id) return null;
+    const issue = yield* store.issue(id);
+    if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
+    if (issue.projectId !== projectId)
+      return yield* Effect.fail(problem(400, "Decision issues must belong to its project."));
+    return issue;
+  });
+}
+
 function initialAssignment(
   store: DecisionWriteStore,
   member: Member,
@@ -313,24 +335,20 @@ function initialAssignment(
         return yield* Effect.fail(problem(400, "Only ordinary proposals have an assignment."));
       return {};
     }
-    const primaryIssueId =
-      fields.primaryIssueId?.toLowerCase() ??
-      (member.agentRank && ids.length === 1 ? ids[0] : null);
-    if (primaryIssueId && !ids.includes(primaryIssueId))
-      return yield* Effect.fail(problem(400, "Choose a linked primary issue."));
-    if (member.agentRank && ids.length > 1 && !primaryIssueId)
-      return yield* Effect.fail(problem(400, "Choose the primary work issue for this proposal."));
-    const primary = primaryIssueId ? yield* store.issue(primaryIssueId) : undefined;
-    if (primaryIssueId && !primary) return yield* Effect.fail(problem(404, "Issue not found."));
-    if (primary && primary.projectId !== project.id)
-      return yield* Effect.fail(problem(400, "Decision issues must belong to its project."));
+    const primary = yield* primaryIssueForProposal(
+      store,
+      project.id,
+      ids,
+      fields.primaryIssueId,
+      !!member.agentRank,
+    );
     const assigneeId = member.agentRank && primary ? primary.ownerId : fields.assigneeId;
     if (member.agentRank && (fields.assigneeId !== undefined || (primary && !assigneeId)))
       return yield* Effect.fail(
         problem(400, "Link an issue with a human owner and let the API assign the decision."),
       );
     yield* validateAssignee(store, member, project, assigneeId);
-    return { primaryIssueId, assigneeId, humanResponseRequired: true };
+    return { primaryIssueId: primary?.id ?? null, assigneeId, humanResponseRequired: true };
   });
 }
 
@@ -493,12 +511,6 @@ export function changeDecisionWith(
     const { id } = prior;
     if (member.agentRank && prior.recordedById !== member.id)
       return yield* Effect.fail(problem(403, "Agents can change decisions they recorded."));
-    if (input.version !== undefined && input.version !== prior.version)
-      return yield* Effect.fail(problem(409, "The decision version is stale.", prior.version));
-    if (prior.status !== "proposed" || joined.project.archivedAt)
-      return yield* Effect.fail(
-        problem(409, "Only proposed decisions on active projects can be changed.", prior.version),
-      );
     if (
       "chatAnswerSource" in input &&
       input.chatAnswerSource?.kind === "slackMessage" &&
@@ -516,6 +528,12 @@ export function changeDecisionWith(
       ))
     )
       return yield* Effect.fail(problem(404, "Decision not found."));
+    if (input.version !== undefined && input.version !== prior.version)
+      return yield* Effect.fail(problem(409, "The decision version is stale.", prior.version));
+    if (prior.status !== "proposed" || joined.project.archivedAt)
+      return yield* Effect.fail(
+        problem(409, "Only proposed decisions on active projects can be changed.", prior.version),
+      );
     if ("withdrawalReason" in input && status !== "withdrawn")
       return yield* Effect.fail(problem(400, "A withdrawal reason belongs to a withdrawal."));
     if ("status" in input && input.status === "withdrawn") {
@@ -557,9 +575,9 @@ export function changeDecisionWith(
       yield* notifyDecision(store, id, yield* store.linkedIssueIds(id), "decision.status-changed");
       return result;
     }
-    if (status && prior.assigneeId && input.version !== prior.version)
+    if (status && (prior.assigneeId || prior.primaryIssueId) && input.version !== prior.version)
       return yield* Effect.fail(
-        problem(409, "Read the current assigned proposal before answering.", prior.version),
+        problem(409, "Read the current proposal before answering.", prior.version),
       );
     if (status) {
       const policy = yield* decisionActionPolicyWith(
@@ -610,17 +628,37 @@ export function changeDecisionWith(
       !issueIds.some((issue) => issue.toLowerCase() === prior.primaryIssueId)
     )
       return yield* Effect.fail(problem(400, "Keep the primary issue linked to this decision."));
-    const assignment =
-      member.agentRank && !approval && !prior.primaryIssueId && issueIds?.length
-        ? yield* initialAssignment(
-            store,
-            actor,
-            { id: prior.projectId, initiativeId: joined.project.initiativeId },
-            {},
-            issueIds,
-            true,
-          )
-        : undefined;
+    let primaryIssueId: string | undefined;
+    let defaultAssigneeId: string | undefined;
+    if (!approval && !prior.primaryIssueId && issueIds?.length) {
+      const recorder =
+        prior.recordedById === actor.id ? actor : yield* store.approvals.member(prior.recordedById);
+      if (recorder?.agentRank) {
+        if (input.version !== prior.version)
+          return yield* Effect.fail(
+            problem(
+              409,
+              "Read the current proposal before linking its primary issue.",
+              prior.version,
+            ),
+          );
+        const ids = [...new Set(issueIds.map((issue) => issue.toLowerCase()))];
+        const primary = yield* primaryIssueForProposal(
+          store,
+          prior.projectId,
+          ids,
+          undefined,
+          true,
+        );
+        primaryIssueId = primary?.id;
+        if (fields.assigneeId === undefined && !prior.assigneeId) {
+          if (!primary?.ownerId)
+            return yield* Effect.fail(problem(400, "Link an issue with a human owner."));
+          yield* validateAssignee(store, actor, joined.project, primary.ownerId);
+          defaultAssigneeId = primary.ownerId;
+        }
+      }
+    }
     if (approvalTarget(fields.choices) || (approval && fields.choices))
       return yield* Effect.fail(
         problem(400, "Create a new proposal to change a document approval target."),
@@ -667,7 +705,8 @@ export function changeDecisionWith(
       (key) => key !== "version" && (key !== "answerNotes" || resolution.answerNotes),
     );
     if (resolution.selectedOptionId) changedFields.push("madeBy");
-    if (assignment) changedFields.push("primaryIssueId", "assigneeId");
+    if (primaryIssueId) changedFields.push("primaryIssueId");
+    if (defaultAssigneeId) changedFields.push("assigneeId");
     if (!changedFields.length)
       return yield* Effect.fail(problem(400, "Supply a decision field to change."));
     const targetId = fields.supersedesId === undefined ? prior.supersedesId : fields.supersedesId;
@@ -679,9 +718,9 @@ export function changeDecisionWith(
     if (issueIds) yield* replaceIssueLinks(store, prior, issueIds);
     yield* store.updateDecision(id, {
       ...fields,
-      primaryIssueId: assignment?.primaryIssueId,
-      assigneeId: assignment?.assigneeId ?? fields.assigneeId?.toLowerCase() ?? fields.assigneeId,
-      humanResponseRequired: assignment || fields.assigneeId !== undefined ? true : undefined,
+      primaryIssueId,
+      assigneeId: defaultAssigneeId ?? fields.assigneeId?.toLowerCase() ?? fields.assigneeId,
+      humanResponseRequired: primaryIssueId || fields.assigneeId !== undefined ? true : undefined,
       ...(status ? { status, ...statusFields(status, member.id) } : {}),
       ...resolution,
       ...attribution,

@@ -1235,7 +1235,7 @@ function contract(harness: Harness) {
         const owner = yield* b.member(ids.owner);
         const other = yield* b.member(ids.ada);
         const open = yield* b.create(captain, proposal());
-        const routed = yield* b.change(captain, open.id, {
+        const routed = yield* b.change(owner, open.id, {
           version: open.version,
           issueIds: [ids.issueOne],
         });
@@ -1248,6 +1248,28 @@ function contract(harness: Harness) {
         expect(yield* Effect.flip(b.change(owner, open.id, { status: "accepted" }))).toMatchObject({
           status: 409,
         });
+      }),
+    ));
+
+  test("linking work preserves a proposal’s selected human responder", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const captain = yield* b.member(ids.captain);
+        const owner = yield* b.member(ids.owner);
+        const chosen = yield* b.member(ids.ada);
+        const open = yield* b.create(captain, proposal());
+        const assigned = yield* b.change(owner, open.id, {
+          version: open.version,
+          assigneeId: chosen.id,
+        });
+        expect(
+          yield* Effect.flip(b.change(captain, open.id, { issueIds: [ids.issueOne] })),
+        ).toMatchObject({ status: 409 });
+        const linked = yield* b.change(captain, open.id, {
+          version: assigned.version,
+          issueIds: [ids.issueOne],
+        });
+        expect(linked).toMatchObject({ assigneeId: chosen.id, primaryIssueId: ids.issueOne });
       }),
     ));
 
