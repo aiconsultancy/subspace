@@ -99,7 +99,8 @@ type Backend = {
     id: string,
     version: number,
     voter: string,
-    ruleVersion: string,
+    ruleVersion?: string,
+    answerNotes?: string,
   ) => Effect.Effect<import("../src/stores/decision-reads/contract").DecisionDto, unknown>;
   readonly ready: (issueId: string, ready: boolean) => Effect.Effect<void, unknown>;
   readonly require: (issueId: string) => Effect.Effect<void, unknown>;
@@ -643,7 +644,10 @@ function cases(run: Harness) {
           documentId: ids.specDoc,
           revision: 1,
         });
-        const first = yield* b.approve(decisionId(17), 1, ids.owner, token);
+        expect(
+          yield* Effect.flip(b.approve(decisionId(17), 1, ids.owner, token, "Review comment")),
+        ).toMatchObject({ status: 400, detail: "Send approval feedback with Request changes." });
+        const first = yield* b.approve(decisionId(17), 1, ids.owner);
         expect(first.status).toBe("proposed");
         expect(first.approvalProgress?.approvedBy).toEqual([ids.owner]);
         expect(yield* Effect.flip(b.require(ids.issue))).toMatchObject({ status: 409 });
@@ -905,12 +909,13 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           edit,
         );
       }),
-    approve: (id, version, voter, approvalRuleVersion) =>
+    approve: (id, version, voter, approvalRuleVersion, answerNotes) =>
       Effect.gen(function* () {
         const [person] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, voter));
         return yield* changeDecision({ ...person!, source: "rest" }, id, {
           version,
           approvalRuleVersion,
+          answerNotes,
           status: "accepted",
           selectedOptionId: approveDocument,
         }).pipe(
@@ -1208,7 +1213,7 @@ function postgresBackend(db: PgDb): Backend {
           editProjectWith(projectWritesPostgres(tx), actor, ids.project, edit),
         );
       }),
-    approve: (id, version, voter, approvalRuleVersion) =>
+    approve: (id, version, voter, approvalRuleVersion, answerNotes) =>
       Effect.gen(function* () {
         const [person] = yield* db
           .select()
@@ -1217,6 +1222,7 @@ function postgresBackend(db: PgDb): Backend {
         return yield* changeDecision({ ...person!, source: "rest" }, id, {
           version,
           approvalRuleVersion,
+          answerNotes,
           status: "accepted",
           selectedOptionId: approveDocument,
         }).pipe(Effect.provideService(SelectedDatabase, { backend: "postgres", db }));

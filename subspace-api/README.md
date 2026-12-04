@@ -210,18 +210,22 @@ Include the current project version and name when saving. An `any` rule needs
 one of the selected people. An `all` rule needs each selected person to
 approve the same revision. Each rule accepts one to 20 distinct reviewer IDs.
 Use one named-approval setting per type. Omit the group map on edits to retain
-the rules, or send an empty map to clear them. The `design` type in
+the rules. To disable a type with a group, remove its rule in the same edit.
+Send an empty map to clear all groups. The `design` type in
 `requiredHumanApprovalTypes` applies to all Design documents, including on
 trackers. The existing frontend Design switch still controls the legacy
 frontend gate.
 
 Decision details expose `approvalProgress` with `mode`, `approvers`,
 `approvedBy` and `ruleVersion`. Send the current decision version and
-`approvalRuleVersion` to `PUT /api/v1/decisions/{reference}/status`. A partial
-`all` vote keeps the decision proposed. Request changes closes approval for
-that revision. A rule change starts a new round for pending decisions, and
-an answer using the previous version returns 409. Earlier votes remain in
-decision history.
+`approvalRuleVersion` to `PUT /api/v1/decisions/{reference}/status`. Clients
+that omit the rule version are checked against the current rule. A partial
+`all` vote keeps the decision proposed. Use Request changes to send feedback
+and close the approval for that revision. If a selected reviewer in an
+`all` group loses access, update the group before voting. Changing the
+rule or moving the project starts a new round for pending decisions. An
+answer using the previous rule version returns 409. Earlier votes remain
+in decision history.
 
 `GET /api/v1/projects/{reference}/human-approval-candidates` lists for the human project lead or an organisation admin the
 initiative's eligible humans. A standalone project can choose active humans

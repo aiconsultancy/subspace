@@ -301,7 +301,10 @@ export function editProjectWith(
             yield* store.validateApprovalApprovers(member, initiativeId, { [type]: id }, enabled);
         }
         const old = project.humanApprovalRules[type];
-        const same = old?.mode === rule.mode && old.approvers.join(",") === ids.join(",");
+        const same =
+          initiativeId === project.initiativeId &&
+          old?.mode === rule.mode &&
+          old.approvers.join(",") === ids.join(",");
         rules[type] = {
           mode: rule.mode,
           approvers: ids,

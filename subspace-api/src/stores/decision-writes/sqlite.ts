@@ -130,6 +130,7 @@ export function decisionWritesSqlite(
                 leadId: row.project.leadId,
                 humanApprovalApprovers: row.project.humanApprovalApprovers,
                 humanApprovalRules: row.project.humanApprovalRules,
+                requiredHumanApprovalTypes: row.project.requiredHumanApprovalTypes,
               },
             }
           : undefined;

@@ -48,6 +48,10 @@ impl Render for Approvals {
                     .border_color(tokens.line)
                     .pt_2()
                     .child(self.heading(index, kind, &tokens, cx))
+                    .children(
+                        (kind.id == "design" && !self.nett && !self.uses_legacy_design_switch())
+                            .then(|| self.frontend_design_switch(&tokens, cx)),
+                    )
                     .children(kind.people.as_ref().and_then(|people| {
                         self.approval_enabled(&kind.id)
                             .then(|| self.people(index, kind, people, cx))
@@ -173,11 +177,37 @@ impl Approvals {
         self.original_rules.is_none() && !self.nett
     }
 
+    fn frontend_design_switch(&self, tokens: &Tokens, cx: &Context<Self>) -> impl IntoElement {
+        h_flex()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                div()
+                    .text_color(tokens.muted)
+                    .child("Frontend Design approval"),
+            )
+            .child(self.legacy_switch(cx))
+            .child(
+                action_button(
+                    "frontend-design-approval-help",
+                    Intent::Quiet,
+                    Some(IconName::Info),
+                    "",
+                )
+                .accessibility_label("How frontend Design approval works")
+                .tooltip(DESIGN_HELP),
+            )
+    }
+
     fn approval_switch(&self, kind: &Kind, cx: &Context<Self>) -> impl IntoElement {
+        let legacy = kind.id == "design" && self.uses_legacy_design_switch();
         let id = kind.id.clone();
-        let legacy = self.uses_legacy_design_switch();
         toggle::switch(format!("human-approval:{id}"), cx)
-            .checked(self.approval_enabled(&id))
+            .checked(if legacy {
+                self.design
+            } else {
+                self.required.contains(&id)
+            })
             .disabled(self.busy || !self.can_manage)
             .accessibility_label(format!("Require human approval for {}", kind.label))
             .on_click(cx.listener(move |this, enabled: &bool, _, cx| {
@@ -186,17 +216,24 @@ impl Approvals {
             }))
     }
 
+    fn legacy_switch(&self, cx: &Context<Self>) -> impl IntoElement {
+        toggle::switch("frontend-design-approval", cx)
+            .checked(self.design)
+            .disabled(self.busy || !self.can_manage)
+            .accessibility_label("Require frontend Design approval")
+            .on_click(cx.listener(|this, enabled: &bool, _, cx| {
+                this.design = *enabled;
+                cx.notify();
+            }))
+    }
+
     fn set_human_approval(&mut self, kind: &str, legacy: bool, enabled: bool) {
-        let design = kind == "design";
-        if design && (legacy || !enabled) {
+        if legacy {
             self.design = enabled;
-        }
-        if !design || !legacy {
-            if enabled {
-                self.required.insert(kind.to_owned());
-            } else {
-                self.required.remove(kind);
-            }
+        } else if enabled {
+            self.required.insert(kind.to_owned());
+        } else {
+            self.required.remove(kind);
         }
     }
 

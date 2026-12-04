@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "eb96e659-91fa-4e81-a6be-3c841c6f0712",
+  "id": "589cd320-c9fa-4acf-8945-df9a7d8c890f",
   "prevIds": [
     "225b1d68-34d1-4f9e-bae2-c0ebf5e1ede9"
   ],
@@ -10330,6 +10330,12 @@
       "table": "project_decisions",
       "name": "project_decisions_choices_json",
       "value": "json_valid(\"choices\") and json_type(\"choices\") = 'object'",
+      "entityType": "checks"
+    },
+    {
+      "table": "project_decisions",
+      "name": "project_decisions_approval_progress_json",
+      "value": "json_valid(\"approval_progress\") and json_type(\"approval_progress\") = 'object'",
       "entityType": "checks"
     },
     {

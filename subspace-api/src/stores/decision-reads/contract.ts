@@ -45,6 +45,7 @@ type DecisionProject = Pick<
   | "initiativeId"
   | "humanApprovalApprovers"
   | "humanApprovalRules"
+  | "requiredHumanApprovalTypes"
 >;
 
 /** A decision with its project, recorder and maker. `cursorTime` is the position its cursor encodes. */

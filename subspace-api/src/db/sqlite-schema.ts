@@ -1271,6 +1271,7 @@ export const decisions = sqliteTable(
     enumCheck("project_decisions", t.evidenceKind, evidenceKinds),
     dateCheck("project_decisions", t.decidedOn),
     jsonCheck("project_decisions", t.choices, "object"),
+    jsonCheck("project_decisions", t.approvalProgress, "object"),
     jsonCheck("project_decisions", t.chatAnswerSource, "object"),
     jsonCheck("project_decisions", t.tags, "array"),
     foreignKey({

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use gpui_kit::App;
 use subspace_api_client::projects::{HumanApprovalRule, ProjectFields, ReviewRequirements};
@@ -21,9 +21,9 @@ impl Approvals {
         }
         fields.require_frontend_design_approval =
             (!self.nett && self.design != self.original_design).then_some(self.design);
-        let enabled = self.write_named_reviewers(fields, cx)?;
+        self.write_named_reviewers(fields, cx)?;
         fields.required_human_approval_types =
-            (enabled != self.original_types).then(|| enabled.into_iter().collect());
+            (self.required != self.original_types).then(|| self.required.iter().cloned().collect());
         let models = self.model_review_requirements(cx)?;
         fields.review_requirements = (models != self.original_models).then_some(models);
         Ok(())
@@ -33,13 +33,12 @@ impl Approvals {
         &self,
         fields: &mut ProjectFields,
         cx: &App,
-    ) -> Result<BTreeSet<String>, &'static str> {
-        let mut enabled = self.required.clone();
+    ) -> Result<(), &'static str> {
         let Some(original) = &self.original_approvers else {
-            return Ok(enabled);
+            return Ok(());
         };
         if !self.kinds.iter().any(|kind| kind.people.is_some()) {
-            return Ok(enabled);
+            return Ok(());
         }
 
         let mut singles = BTreeMap::new();
@@ -56,7 +55,11 @@ impl Approvals {
                 }
                 NamedReviewers::Single(None) => {}
                 NamedReviewers::Group(rule) => {
-                    enabled.insert(kind.id.clone());
+                    if !self.required.contains(&kind.id) {
+                        return Err(
+                            "Turn on Human approval for all Design documents to name multiple reviewers.",
+                        );
+                    }
                     groups.insert(kind.id.clone(), rule);
                 }
             }
@@ -71,7 +74,7 @@ impl Approvals {
         if let Some(changes) = self.changed_rules(groups) {
             fields.human_approval_rules = Some(changes);
         }
-        Ok(enabled)
+        Ok(())
     }
 
     fn changed_rules(

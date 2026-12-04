@@ -17,6 +17,7 @@ test("a named approver is checked by custom document type and must remain eligib
   const project = {
     archivedAt: null,
     initiativeId,
+    requiredHumanApprovalTypes: [documentTypeId],
     humanApprovalApprovers: { [documentTypeId]: approver.id },
     humanApprovalRules: {},
   };

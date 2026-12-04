@@ -1,3 +1,5 @@
+mod approval;
+
 use gpui_kit::test::TestWindowExt as _;
 use std::sync::{Arc, Mutex};
 

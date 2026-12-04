@@ -28,7 +28,11 @@ type OwnedProposal = Proposal & {
 };
 type Project = Pick<
   typeof projects.$inferSelect,
-  "initiativeId" | "archivedAt" | "humanApprovalApprovers" | "humanApprovalRules"
+  | "initiativeId"
+  | "archivedAt"
+  | "humanApprovalApprovers"
+  | "humanApprovalRules"
+  | "requiredHumanApprovalTypes"
 >;
 type Actor = Pick<Member, "id" | "role" | "agentRank" | "source">;
 type Target = NonNullable<ReturnType<typeof approvalTarget>>;
@@ -217,16 +221,16 @@ export function requireDecisionAnswerWith(
     if (!admin && !(yield* canReadDecisionApproval(reads, policy, decision.choices)))
       return yield* Effect.fail(problem(404, "Document not found."));
     const document = yield* currentApprovalDocument(reads, decision.projectId, approval);
+    if (
+      approval.field === "designApproval" &&
+      project.requiredHumanApprovalTypes.includes("design") &&
+      !(yield* reads.hasDesignEvidence(approval.target, lockEvidence))
+    )
+      return yield* Effect.fail(
+        problem(409, "Embed a ready screenshot in the current frontend Design revision."),
+      );
     const progress = currentProgress(decision, project, document);
     if (progress) {
-      if (
-        approval.field === "designApproval" &&
-        !(yield* reads.hasDesignEvidence(approval.target, lockEvidence))
-      )
-        return yield* Effect.fail(
-          problem(409, "Embed a ready screenshot in the current frontend Design revision."),
-        );
-
       if (!progress.approvers.includes(member.id) || progress.approvedBy.includes(member.id))
         return yield* Effect.fail(
           problem(403, "Only a selected reviewer who has not voted can answer."),

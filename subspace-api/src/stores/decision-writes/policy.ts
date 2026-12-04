@@ -598,7 +598,7 @@ export function changeDecisionWith(
         true,
       );
       const token = "approvalRuleVersion" in input ? input.approvalRuleVersion : undefined;
-      if (token !== progress?.ruleVersion)
+      if (token !== undefined && token !== progress?.ruleVersion)
         return yield* Effect.fail(
           problem(
             409,
@@ -620,6 +620,8 @@ export function changeDecisionWith(
         : {};
     const vote = progress ? status : undefined;
     if (progress && status === "accepted") {
+      if (resolution.answerNotes)
+        return yield* Effect.fail(problem(400, "Send approval feedback with Request changes."));
       progress = { ...progress, approvedBy: [...progress.approvedBy, actor.id] };
       if (progress.mode === "all" && progress.approvedBy.length < progress.approvers.length) {
         status = undefined;
