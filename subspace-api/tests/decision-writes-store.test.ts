@@ -1331,7 +1331,7 @@ function contract(harness: Harness) {
         const proposalWithPrimary = yield* b.create(
           captain,
           proposal({
-            issueIds: [ids.issueOne, ids.issueTwo],
+            issueIds: [ids.issueOne],
             primaryIssueId: ids.issueOne,
           }),
         );
@@ -1339,6 +1339,7 @@ function contract(harness: Harness) {
         expect((yield* b.decision(proposalWithPrimary.id)).primaryIssueId).toBeNull();
         const updated = yield* b.change(owner, proposalWithPrimary.id, {
           version: proposalWithPrimary.version,
+          issueIds: [ids.issueOne, ids.issueTwo],
           primaryIssueId: ids.issueTwo,
         });
         expect(updated).toMatchObject({ primaryIssueId: ids.issueTwo, assigneeId: owner.id });
@@ -1349,13 +1350,34 @@ function contract(harness: Harness) {
       }),
     ));
 
-  test("versionless edits preserve legacy proposal answers", () =>
+  test("choosing a primary from existing links keeps the link list", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const decision = yield* b.create(
+          owner,
+          proposal({ issueIds: [ids.issueOne, ids.issueTwo] }),
+        );
+        const updated = yield* b.change(owner, decision.id, {
+          version: decision.version,
+          primaryIssueId: ids.issueTwo,
+        });
+        expect(updated.primaryIssueId).toBe(ids.issueTwo);
+        expect(updated.issues.items.map(({ id }) => id).sort()).toEqual([
+          ids.issueOne,
+          ids.issueTwo,
+        ]);
+      }),
+    ));
+
+  test("link edits preserve legacy proposal answers", () =>
     harness((b) =>
       Effect.gen(function* () {
         const owner = yield* b.member(ids.owner);
         const old = yield* b.create(owner, proposal({ issueIds: [ids.issueOne] }));
         yield* b.markLegacyProposal(old.id);
-        yield* b.change(owner, old.id, { issueIds: [ids.issueOne] });
+        const edited = yield* b.change(owner, old.id, { issueIds: [ids.issueOne] });
+        yield* b.change(owner, old.id, { version: edited.version, issueIds: [ids.issueOne] });
         const accepted = yield* b.change(owner, old.id, { status: "accepted" });
         expect(accepted.status).toBe("accepted");
       }),
