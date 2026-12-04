@@ -85,14 +85,18 @@ function pageUsers(rows: readonly UserRow[], org: string, query: Page, project?:
 export function listUsersInScopeWith(
   inventory: ProjectInventory,
   member: Member,
-  query: Page & { project?: string },
+  query: Page & { project?: string; decisionAssignees?: "true" },
   authorisation: ReturnType<typeof initiativeAuthorisation>,
 ) {
   return Effect.gen(function* () {
     const org = member.organisationId;
     const mode = yield* authorisation.mode(member);
+    if (query.decisionAssignees && !query.project)
+      return yield* Effect.fail(problem(400, "Choose a project to list decision assignees."));
     const lookup =
-      mode === "scoped" && query.project ? yield* inventory.project(org, query.project) : undefined;
+      (mode === "scoped" || query.decisionAssignees) && query.project
+        ? yield* inventory.project(org, query.project)
+        : undefined;
     if (lookup === null) return yield* Effect.fail(problem(404, "Project not found."));
     const project = lookup?.project;
     const scope =
@@ -100,13 +104,19 @@ export function listUsersInScopeWith(
         ? yield* authorisation.load(member, undefined, mode)
         : null;
     if (
+      mode === "scoped" &&
       project &&
       !isAdministrator(member) &&
       (!project.initiativeId || !scope?.grants.has(project.initiativeId))
     )
       return yield* Effect.fail(problem(404, "Project not found."));
+    if (query.decisionAssignees && project?.archivedAt)
+      return yield* pageUsers([], org, query, project.id);
     if (scope?.waiting && !project) return yield* Effect.fail(waitingForInitiative());
-    const rows = yield* inventory.users(org);
+    const users = yield* inventory.users(org);
+    const rows = query.decisionAssignees
+      ? users.filter((person) => !person.agentRank && person.active)
+      : users;
     if (!scope) return yield* pageUsers(rows, org, query, project?.id);
     const allowed = yield* authorisation.usersInScope(
       org,
@@ -114,6 +124,7 @@ export function listUsersInScopeWith(
       rows,
       new Set(project ? (project.initiativeId ? [project.initiativeId] : []) : scope.grants.keys()),
       project?.initiativeId === null,
+      Boolean(query.decisionAssignees),
     );
     return yield* pageUsers(
       rows.filter(({ id }) => allowed.has(id) || (!project && id === member.id)),

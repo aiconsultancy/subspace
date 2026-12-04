@@ -53,6 +53,9 @@ function insertValues(organisationId: string, values: DecisionInsert) {
     madeByUserId: canonicalOrNull(values.madeByUserId),
     acceptedByUserId: canonicalOrNull(values.acceptedByUserId),
     rejectedByUserId: canonicalOrNull(values.rejectedByUserId),
+    primaryIssueId: canonicalOrNull(values.primaryIssueId),
+    assigneeId: canonicalOrNull(values.assigneeId),
+    withdrawnByUserId: canonicalOrNull(values.withdrawnByUserId),
     ...decisionTextValues({
       title: values.title,
       decision: values.decision,
@@ -73,6 +76,9 @@ function updateValues(values: DecisionUpdate) {
     madeByUserId: canonicalOrNull(fields.madeByUserId),
     acceptedByUserId: canonicalOrNull(fields.acceptedByUserId),
     rejectedByUserId: canonicalOrNull(fields.rejectedByUserId),
+    primaryIssueId: canonicalOrNull(fields.primaryIssueId),
+    assigneeId: canonicalOrNull(fields.assigneeId),
+    withdrawnByUserId: canonicalOrNull(fields.withdrawnByUserId),
     ...decisionTextChanges({ title, decision, context, why, implications, alternatives }),
     updatedAt: sqlite.epochMilliseconds,
   };
@@ -117,9 +123,11 @@ export function decisionWritesSqlite(
         return row
           ? {
               decision: row.decision,
+
               project: {
                 archivedAt: row.project.archivedAt,
                 initiativeId: row.project.initiativeId,
+                leadId: row.project.leadId,
                 humanApprovalApprovers: row.project.humanApprovalApprovers,
                 humanApprovalRules: row.project.humanApprovalRules,
               },

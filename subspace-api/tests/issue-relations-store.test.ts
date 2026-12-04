@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { eq, ne, type SQL } from "drizzle-orm";
 import { Effect, type Scope } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import type { SqliteDatabase } from "../src/db/sqlite";
@@ -36,6 +36,7 @@ type Seed = {
 };
 
 type Backend = {
+  readonly except: (issueId: string) => SQL;
   readonly list: (
     query: LinkedRelationQuery,
   ) => Effect.Effect<readonly LinkedRelationRow[], unknown>;
@@ -349,6 +350,15 @@ function scenario(backend: Backend, seed: Seed) {
     });
     expect(all).toEqual(expected(seed));
 
+    const visible = yield* backend.list({
+      organisationId: seed.org,
+      issueId: seed.target,
+      visible: backend.except(seed.ids.blocksTen),
+      anchor: all[0]!.key,
+      limit: 2,
+    });
+    expect(visible).toEqual(expected(seed).slice(2, 4));
+
     const none = yield* backend.list({
       organisationId: seed.org,
       issueId: seed.withoutRelations,
@@ -404,6 +414,7 @@ describe("SQLite issue relation selection", () => {
       Effect.gen(function* () {
         const seed = yield* seedSqlite(db);
         const backend: Backend = {
+          except: (issueId) => ne(sqlite.issues.id, issueId),
           list: (query) => db.transaction((tx) => selectLinkedRelationsSqlite(tx, query)),
           removeIssue: (issueId) =>
             db.delete(sqlite.issues).where(eq(sqlite.issues.id, issueId)).pipe(Effect.asVoid),
@@ -420,6 +431,7 @@ describe.skipIf(!testDatabase)("PostgreSQL issue relation selection", () => {
       Effect.gen(function* () {
         const seed = yield* seedPostgres(db);
         const backend: Backend = {
+          except: (issueId) => ne(postgres.issues.id, issueId),
           list: (query) =>
             db.transaction((tx) => selectLinkedRelationsPostgres(tx, query), {
               isolationLevel: "repeatable read",

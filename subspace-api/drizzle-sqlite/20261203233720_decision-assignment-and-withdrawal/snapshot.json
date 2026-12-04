@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "18ae2fde-ca3d-4f0e-85e5-4040cc47f3df",
+  "id": "225b1d68-34d1-4f9e-bae2-c0ebf5e1ede9",
   "prevIds": [
     "d9e7fc08-9d27-4dd0-b022-fbd0375841ff"
   ],
@@ -1280,16 +1280,6 @@
     },
     {
       "table": "project_decisions",
-      "name": "approval_progress",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "project_decisions",
       "name": "selected_option_id",
       "type": "text",
       "notNull": false,
@@ -1301,6 +1291,66 @@
     {
       "table": "project_decisions",
       "name": "answer_notes",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "project_decisions",
+      "name": "assignee_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "project_decisions",
+      "name": "primary_issue_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "project_decisions",
+      "name": "human_response_required",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "project_decisions",
+      "name": "withdrawal_reason",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "project_decisions",
+      "name": "withdrawn_at",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "project_decisions",
+      "name": "withdrawn_by_user_id",
       "type": "text",
       "notNull": false,
       "autoincrement": false,
@@ -4510,16 +4560,6 @@
     },
     {
       "table": "projects",
-      "name": "human_approval_rules",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": "'{}'",
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "projects",
       "name": "human_approval_approvers",
       "type": "text",
       "notNull": true,
@@ -6851,6 +6891,57 @@
         "project_id"
       ],
       "tableTo": "projects",
+      "columnsTo": [
+        "organisation_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "project_decisions",
+      "name": "fk_project_decisions_organisation_id_assignee_id_users_organisation_id_id_fk",
+      "columns": [
+        "organisation_id",
+        "assignee_id"
+      ],
+      "tableTo": "users",
+      "columnsTo": [
+        "organisation_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "project_decisions",
+      "name": "fk_project_decisions_organisation_id_primary_issue_id_issues_organisation_id_id_fk",
+      "columns": [
+        "organisation_id",
+        "primary_issue_id"
+      ],
+      "tableTo": "issues",
+      "columnsTo": [
+        "organisation_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "project_decisions",
+      "name": "fk_project_decisions_organisation_id_withdrawn_by_user_id_users_organisation_id_id_fk",
+      "columns": [
+        "organisation_id",
+        "withdrawn_by_user_id"
+      ],
+      "tableTo": "users",
       "columnsTo": [
         "organisation_id",
         "id"
@@ -10163,8 +10254,32 @@
     },
     {
       "table": "project_decisions",
+      "name": "project_decisions_assignee_id_uuid",
+      "value": "\"assignee_id\" glob '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'",
+      "entityType": "checks"
+    },
+    {
+      "table": "project_decisions",
+      "name": "project_decisions_primary_issue_id_uuid",
+      "value": "\"primary_issue_id\" glob '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'",
+      "entityType": "checks"
+    },
+    {
+      "table": "project_decisions",
+      "name": "project_decisions_withdrawn_by_user_id_uuid",
+      "value": "\"withdrawn_by_user_id\" glob '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'",
+      "entityType": "checks"
+    },
+    {
+      "table": "project_decisions",
       "name": "project_decisions_status_enum",
-      "value": "\"status\" in ('proposed', 'accepted', 'rejected', 'superseded')",
+      "value": "\"status\" in ('proposed', 'accepted', 'rejected', 'superseded', 'withdrawn')",
+      "entityType": "checks"
+    },
+    {
+      "table": "project_decisions",
+      "name": "project_decisions_human_response_required_bool",
+      "value": "\"human_response_required\" in (0, 1)",
       "entityType": "checks"
     },
     {
@@ -11251,12 +11366,6 @@
       "table": "projects",
       "name": "projects_human_approval_approvers_json",
       "value": "json_valid(\"human_approval_approvers\") and json_type(\"human_approval_approvers\") = 'object'",
-      "entityType": "checks"
-    },
-    {
-      "table": "projects",
-      "name": "projects_human_approval_rules_json",
-      "value": "json_valid(\"human_approval_rules\") and json_type(\"human_approval_rules\") = 'object'",
       "entityType": "checks"
     },
     {

@@ -111,24 +111,8 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
         .where(query.candidates(ids, trackerIds)),
     issueSummaries: (ids) =>
       Effect.gen(function* () {
-        const policy = yield* scoped();
-        if (!policy || !ids.length) return yield* issueRowsByIdSqlite(tx, member, ids);
-        const visible = yield* tx
-          .select({ id: sqlite.issues.id })
-          .from(sqlite.issues)
-          .where(
-            and(
-              eq(sqlite.issues.organisationId, org),
-              inArray(sqlite.issues.id, ids),
-              inArray(sqlite.issues.id, readableIssueIdsSqlite(member, policy)),
-            ),
-          );
-        const readable = new Set(visible.map(({ id }) => id));
-        return yield* issueRowsByIdSqlite(
-          tx,
-          member,
-          ids.filter((id) => readable.has(id.toLowerCase())),
-        );
+        if (!ids.length) yield* scoped();
+        return yield* issueRowsByIdSqlite(tx, member, ids);
       }),
   };
 }

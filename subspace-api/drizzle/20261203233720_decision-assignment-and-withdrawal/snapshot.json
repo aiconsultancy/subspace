@@ -1,0 +1,358 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "8ff6659d-b182-47cf-9642-c478fccedaac",
+  "prevIds": [
+    "397fe75f-3fae-49a3-8ed3-d2f9b545fea3"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_decisions",
+        "assignee_id"
+      ],
+      "writes": [
+        "s|col|public.project_decisions.assignee_id",
+        "n|col|public.project_decisions.assignee_id",
+        "e|col|public.project_decisions.assignee_id"
+      ],
+      "reads": [
+        "n|tbl|public.project_decisions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_decisions",
+        "primary_issue_id"
+      ],
+      "writes": [
+        "s|col|public.project_decisions.primary_issue_id",
+        "n|col|public.project_decisions.primary_issue_id",
+        "e|col|public.project_decisions.primary_issue_id"
+      ],
+      "reads": [
+        "n|tbl|public.project_decisions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_decisions",
+        "human_response_required"
+      ],
+      "writes": [
+        "s|col|public.project_decisions.human_response_required",
+        "n|col|public.project_decisions.human_response_required",
+        "e|col|public.project_decisions.human_response_required"
+      ],
+      "reads": [
+        "n|tbl|public.project_decisions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_decisions",
+        "withdrawal_reason"
+      ],
+      "writes": [
+        "s|col|public.project_decisions.withdrawal_reason",
+        "n|col|public.project_decisions.withdrawal_reason",
+        "e|col|public.project_decisions.withdrawal_reason"
+      ],
+      "reads": [
+        "n|tbl|public.project_decisions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_decisions",
+        "withdrawn_at"
+      ],
+      "writes": [
+        "s|col|public.project_decisions.withdrawn_at",
+        "n|col|public.project_decisions.withdrawn_at",
+        "e|col|public.project_decisions.withdrawn_at"
+      ],
+      "reads": [
+        "n|tbl|public.project_decisions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_decisions",
+        "withdrawn_by_user_id"
+      ],
+      "writes": [
+        "s|col|public.project_decisions.withdrawn_by_user_id",
+        "n|col|public.project_decisions.withdrawn_by_user_id",
+        "e|col|public.project_decisions.withdrawn_by_user_id"
+      ],
+      "reads": [
+        "n|tbl|public.project_decisions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_decisions"
+      ],
+      "writes": [
+        "s|fk|public.project_decisions.project_decisions_Ok4ZsSmvdZbM_fkey",
+        "n|fk|public.project_decisions.project_decisions_Ok4ZsSmvdZbM_fkey",
+        "e|fk|public.project_decisions.project_decisions_Ok4ZsSmvdZbM_fkey",
+        "n|con|public.project_decisions.project_decisions_Ok4ZsSmvdZbM_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_decisions",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.project_decisions.organisation_id",
+        "n|col|public.project_decisions.assignee_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_decisions"
+      ],
+      "writes": [
+        "s|fk|public.project_decisions.project_decisions_CefCIoHDPw1T_fkey",
+        "n|fk|public.project_decisions.project_decisions_CefCIoHDPw1T_fkey",
+        "e|fk|public.project_decisions.project_decisions_CefCIoHDPw1T_fkey",
+        "n|con|public.project_decisions.project_decisions_CefCIoHDPw1T_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_decisions",
+        "n|sch|public",
+        "n|tbl|public.issues",
+        "n|sch|public",
+        "n|col|public.project_decisions.organisation_id",
+        "n|col|public.project_decisions.primary_issue_id",
+        "n|col|public.issues.organisation_id",
+        "n|col|public.issues.id",
+        "e|uniqueness|public.issues.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_decisions"
+      ],
+      "writes": [
+        "s|fk|public.project_decisions.project_decisions_4TuoIwyUn7K3_fkey",
+        "n|fk|public.project_decisions.project_decisions_4TuoIwyUn7K3_fkey",
+        "e|fk|public.project_decisions.project_decisions_4TuoIwyUn7K3_fkey",
+        "n|con|public.project_decisions.project_decisions_4TuoIwyUn7K3_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_decisions",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.project_decisions.organisation_id",
+        "n|col|public.project_decisions.withdrawn_by_user_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_decisions",
+        "name": "assignee_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_decisions",
+        "name": "primary_issue_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_decisions",
+        "name": "human_response_required",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_decisions",
+        "name": "withdrawal_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_decisions",
+        "name": "withdrawn_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_decisions",
+        "name": "withdrawn_by_user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_decisions",
+        "name": "project_decisions_Ok4ZsSmvdZbM_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "assignee_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_decisions",
+        "name": "project_decisions_CefCIoHDPw1T_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "primary_issue_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "issues",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_decisions",
+        "name": "project_decisions_4TuoIwyUn7K3_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "withdrawn_by_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

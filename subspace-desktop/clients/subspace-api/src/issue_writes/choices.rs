@@ -92,6 +92,23 @@ struct EstimateProject {
 
 // qual:allow(coupling, oi) reason: "The catalogue boundary pages service records and projects them to immutable picker values."
 impl Client {
+    pub fn decision_assignees(
+        &self,
+        project: &str,
+    ) -> Result<Vec<(String, String)>, IssueSaveError> {
+        let rows: Vec<User> = all_pages(|page| {
+            let mut query = page.parameters(MAX_LIST_PAGE_SIZE)?;
+            query.push(("project".into(), project.into()));
+            query.push(("decisionAssignees".into(), "true".into()));
+            self.get(&["users"], &query)
+        })?;
+        Ok(rows
+            .into_iter()
+            .filter(|person| person.kind == "human")
+            .map(|person| (person.display_name, person.id))
+            .collect())
+    }
+
     pub fn issue_choices(&self, source: &ChoiceSource) -> Result<Vec<IssueChoice>, IssueSaveError> {
         if self.backend == crate::Backend::Nett {
             return self.nett_choices(source);

@@ -4,7 +4,7 @@ import { Effect } from "effect";
 import { revokeIssuedInvites } from "../../identity";
 import { lockOrganisation } from "../../organisation-lock";
 import { auditLogs, organisations, users } from "../../schema";
-import { findSignedInMemberPostgres } from "../member-lookup/postgres";
+import { findMemberBySubjectPostgres, findSignedInMemberPostgres } from "../member-lookup/postgres";
 import { providerOrganisationClaimPostgres } from "../provider-organisations/postgres";
 import { allocateUsernameWith } from "../usernames/policy";
 import { usernameEditsPostgres } from "../usernames/postgres";
@@ -43,13 +43,7 @@ export function memberEditsPostgres(tx: Db): MemberEdits {
         ([org]) => org!.id,
       ),
     memberBySubject: (organisationId, subject) =>
-      Effect.map(
-        tx
-          .select()
-          .from(users)
-          .where(and(eq(users.organisationId, organisationId), eq(users.subject, subject))),
-        ([row]) => row,
-      ),
+      findMemberBySubjectPostgres(tx, organisationId, subject),
     usernameOf: (memberId) =>
       Effect.map(
         tx.select({ username: users.username }).from(users).where(eq(users.id, memberId)),
@@ -68,9 +62,9 @@ export function memberEditsPostgres(tx: Db): MemberEdits {
       ),
     insertMember: (values) =>
       Effect.map(tx.insert(users).values(values).returning(), ([row]) => row!),
-    updateMember: (memberId, change) =>
+    updateMember: (member, change) =>
       Effect.map(
-        tx.update(users).set(change).where(eq(users.id, memberId)).returning(),
+        tx.update(users).set(change).where(eq(users.id, member.id)).returning(),
         ([row]) => row!,
       ),
     setTokenRole: (memberId, tokenRole) =>

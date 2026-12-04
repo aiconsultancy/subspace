@@ -71,7 +71,8 @@ export interface MemberEdits {
   /** Inserts a registered member, or returns undefined when another writer registered the subject. */
   readonly insertRegistered: (values: MemberValues) => Query<MemberRow | undefined>;
   readonly insertMember: (values: MemberValues) => Query<MemberRow>;
-  readonly updateMember: (memberId: string, change: MemberChange) => Query<MemberRow>;
+  /** Updates the member already read in this transaction, comparing its stored access columns. */
+  readonly updateMember: (member: MemberRow, change: MemberChange) => Query<MemberRow>;
   /** Records the token role, or returns undefined when the row already holds it. */
   readonly setTokenRole: (
     memberId: string,

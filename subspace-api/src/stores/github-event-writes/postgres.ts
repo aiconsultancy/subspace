@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import {
@@ -15,13 +15,14 @@ import {
 import { issueActivityInput } from "../issue-activity/activity";
 import { appendPostgresIssueActivity } from "../issue-activity/postgres";
 import { postgresTrackerRefreshStore } from "../tracker-refresh/postgres";
-import type { GithubEventStore } from "./contract";
+import type { GithubDeploymentStore, GithubEventStore } from "./contract";
 
 type Db = (typeof Database)["Service"];
 
 /** The PostgreSQL statements of a GitHub observation, on the caller's transaction or connection. */
 export function postgresGithubEventStore(db: Db, organisationId: string): GithubEventStore {
   const actor = { organisationId, id: null };
+  const trackers = postgresTrackerRefreshStore(db, actor);
   return {
     mappedProjects: (repository) =>
       db
@@ -115,20 +116,7 @@ export function postgresGithubEventStore(db: Db, organisationId: string): Github
         .from(states)
         .where(and(eq(states.organisationId, organisationId), eq(states.id, stateId)))
         .pipe(Effect.map(([row]) => row?.type)),
-    firstCompletedState: (projectId) =>
-      db
-        .select({ id: states.id })
-        .from(states)
-        .where(
-          and(
-            eq(states.organisationId, organisationId),
-            eq(states.projectId, projectId),
-            eq(states.type, "completed"),
-          ),
-        )
-        .orderBy(asc(states.position), asc(states.id))
-        .limit(1)
-        .pipe(Effect.map(([row]) => row)),
+    firstCompletedState: (projectId) => trackers.stateOfType(projectId, "completed"),
     completeIssue: (issueId, change) =>
       db
         .update(issues)
@@ -160,16 +148,21 @@ export function postgresGithubEventStore(db: Db, organisationId: string): Github
           ),
         )
         .pipe(Effect.asVoid),
-    insertDeployment: (row) =>
-      db
-        .insert(githubDeploymentStatuses)
-        .values({ organisationId, ...row })
-        .onConflictDoNothing()
-        .pipe(Effect.asVoid),
     recordActivity: (issueId, kind, data) =>
       appendPostgresIssueActivity(db, issueActivityInput(actor, issueId, kind, data)).pipe(
         Effect.asVoid,
       ),
-    trackers: postgresTrackerRefreshStore(db, actor),
+    trackers,
+  };
+}
+
+export function postgresDeploymentStore(db: Db): GithubDeploymentStore {
+  return {
+    hasMapping: (statement) =>
+      db
+        .execute<{ mapped: boolean }>(statement)
+        .pipe(Effect.map(({ rows: [row] }) => Boolean(row?.mapped))),
+    insertDeployment: (statement) => db.execute(statement).pipe(Effect.asVoid),
+    timestamp: (date) => sql`${sql.param(date, githubDeploymentStatuses.occurredAt)}`,
   };
 }

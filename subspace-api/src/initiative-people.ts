@@ -20,6 +20,7 @@ export const PeopleQuery = Schema.Struct({
   ...PageQuery,
   view: Schema.optional(Schema.Literal("initiativeAccess")),
   project: Schema.optional(Ref),
+  decisionAssignees: Schema.optional(Schema.Literal("true")),
   membership: Schema.optional(Schema.Literal("none")),
 });
 
@@ -74,7 +75,7 @@ export function listPeople(member: Member, query: typeof PeopleQuery.Type) {
     return listUsers(member, query);
   }
 
-  if (query.project)
+  if (query.project || query.decisionAssignees)
     return Effect.fail(problem(400, "The initiative access view is for the whole organisation."));
   return onBackend({
     postgres: (db) => listPeopleWith(rosterStorePostgres(db), member, query),

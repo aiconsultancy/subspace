@@ -42,6 +42,42 @@ type IssueQueryBindings = {
   nativeId: (id: string) => string;
 };
 
+type JoinTables =
+  | Pick<typeof postgres, "issues" | "projects" | "states" | "cycles">
+  | Pick<typeof sqlite, "issues" | "projects" | "states" | "cycles">;
+
+export function issueJoins({ issues, projects, states, cycles }: JoinTables, org: string) {
+  return {
+    project: and(eq(projects.organisationId, org), eq(projects.id, issues.projectId)),
+    state: and(
+      eq(states.organisationId, org),
+      eq(states.id, issues.stateId),
+      eq(states.projectId, issues.projectId),
+    ),
+    cycle: and(
+      eq(cycles.organisationId, org),
+      eq(cycles.id, issues.cycleId),
+      eq(cycles.projectId, issues.projectId),
+    ),
+  };
+}
+
+export const IssueCountLimit = 200;
+
+export function boundedIssueCount(tables: JoinTables, org: string, where: SQL | undefined) {
+  if (!where) throw new Error("Issue counts require a scoped predicate.");
+  const { issues, projects, states, cycles } = tables;
+  const joins = issueJoins(tables, org);
+  return sql`select cast(count(*) as integer) as count from (
+    select 1 from ${issues}
+    inner join ${projects} on ${joins.project}
+    inner join ${states} on ${joins.state}
+    left join ${cycles} on ${joins.cycle}
+    where ${where}
+    limit ${IssueCountLimit + 1}
+  ) as matches`;
+}
+
 /** Shared predicates retain native columns so Drizzle encodes dates and booleans per engine. */
 export function issueWhere(
   bindings: IssueQueryBindings,

@@ -1,7 +1,6 @@
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
-import { approveDesign, requestDesignChanges } from "../../decision-choices";
 import type { Member } from "../../identity";
 import {
   decisionIssues,
@@ -17,6 +16,8 @@ import {
 import { issueActivityInput } from "../issue-activity/activity";
 import { appendPostgresIssueActivity } from "../issue-activity/postgres";
 import type { HumanApprovalStore } from "./contract";
+import { humanApprovalDesignOutcomeQuery } from "./design-outcome-query";
+import { humanApprovalEvidenceQueries, readyImageCandidateFilter } from "./queries";
 
 type Db = (typeof Database)["Service"];
 type Writer = Pick<Member, "organisationId" | "source" | "relayedCrew"> & {
@@ -26,6 +27,8 @@ type Writer = Pick<Member, "organisationId" | "source" | "relayedCrew"> & {
 /** The PostgreSQL approval statements. The caller's transaction supplies the locks and snapshot. */
 export function humanApprovalStorePostgres(db: Db, member: Writer): HumanApprovalStore {
   const org = member.organisationId;
+  const evidence = humanApprovalEvidenceQueries({ issueDocuments, documentRevisions }, org);
+  const outcomes = humanApprovalDesignOutcomeQuery({ decisionIssues, decisions, users }, org);
   return {
     documents: (issueId, scope) =>
       db
@@ -38,29 +41,8 @@ export function humanApprovalStorePostgres(db: Db, member: Writer): HumanApprova
           title: documentRevisions.title,
         })
         .from(issueDocuments)
-        .innerJoin(
-          documentRevisions,
-          and(
-            eq(issueDocuments.organisationId, documentRevisions.organisationId),
-            eq(issueDocuments.id, documentRevisions.documentId),
-            eq(issueDocuments.currentRevision, documentRevisions.number),
-          ),
-        )
-        .where(
-          and(
-            eq(issueDocuments.organisationId, org),
-            eq(issueDocuments.issueId, issueId),
-            isNull(issueDocuments.archivedAt),
-            or(
-              and(
-                isNull(issueDocuments.documentTypeId),
-                inArray(issueDocuments.type, scope.builtIn),
-              ),
-              inArray(issueDocuments.documentTypeId, scope.custom),
-              scope.frontend ? eq(issueDocuments.type, "design") : sql`false`,
-            ),
-          ),
-        )
+        .innerJoin(documentRevisions, evidence.currentRevisionJoin)
+        .where(evidence.documents(issueId, scope))
         .orderBy(issueDocuments.reference),
     decisions: (issue) =>
       db
@@ -115,77 +97,23 @@ export function humanApprovalStorePostgres(db: Db, member: Writer): HumanApprova
           content: documentRevisions.content,
         })
         .from(issueDocuments)
-        .innerJoin(
-          documentRevisions,
-          and(
-            eq(documentRevisions.organisationId, issueDocuments.organisationId),
-            eq(documentRevisions.documentId, issueDocuments.id),
-            eq(documentRevisions.number, issueDocuments.currentRevision),
-          ),
-        )
-        .where(
-          and(
-            eq(issueDocuments.organisationId, org),
-            eq(issueDocuments.issueId, issueId),
-            eq(issueDocuments.type, "design"),
-            isNull(issueDocuments.archivedAt),
-          ),
-        );
+        .innerJoin(documentRevisions, evidence.currentRevisionJoin)
+        .where(evidence.designs(issueId));
       return lockEvidence ? designRows.for("share", { of: issueDocuments }) : designRows;
     },
     designOutcomes: (issue) =>
       db
         .select({ choices: decisions.choices, status: decisions.status })
         .from(decisionIssues)
-        .innerJoin(
-          decisions,
-          and(
-            eq(decisions.organisationId, decisionIssues.organisationId),
-            eq(decisions.id, decisionIssues.decisionId),
-          ),
-        )
-        .innerJoin(
-          users,
-          and(
-            eq(users.organisationId, decisions.organisationId),
-            eq(
-              users.id,
-              sql`coalesce(${decisions.acceptedByUserId}, ${decisions.rejectedByUserId})`,
-            ),
-          ),
-        )
-        .where(
-          and(
-            eq(decisionIssues.organisationId, org),
-            eq(decisionIssues.issueId, issue.id),
-            eq(decisions.projectId, issue.projectId),
-            or(
-              and(eq(decisions.status, "accepted"), eq(decisions.selectedOptionId, approveDesign)),
-              and(
-                eq(decisions.status, "rejected"),
-                eq(decisions.selectedOptionId, requestDesignChanges),
-              ),
-            ),
-            isNull(users.agentRank),
-          ),
-        )
-        .orderBy(
-          sql`coalesce(${decisions.acceptedAt}, ${decisions.rejectedAt}) desc`,
-          desc(decisions.id),
-        ),
+        .innerJoin(decisions, outcomes.decisionJoin)
+        .innerJoin(users, outcomes.answererJoin)
+        .where(outcomes.eligible(issue))
+        .orderBy(...outcomes.order),
     readyImage: (issueId, imageIds, lockEvidence) => {
       const imageRows = db
         .select({ id: uploads.id })
         .from(uploads)
-        .where(
-          and(
-            eq(uploads.organisationId, org),
-            eq(uploads.issueId, issueId),
-            eq(uploads.kind, "image"),
-            eq(uploads.state, "ready"),
-            inArray(uploads.id, imageIds),
-          ),
-        )
+        .where(readyImageCandidateFilter(uploads, org, issueId, imageIds))
         .limit(1);
       return (lockEvidence ? imageRows.for("share") : imageRows).pipe(
         Effect.map(([image]) => image !== undefined),

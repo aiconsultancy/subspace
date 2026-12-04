@@ -252,6 +252,7 @@ fn all_filters_encode_repeated_status_and_escaped_text() {
             DecisionStatus::Superseded,
         ],
         made_by_type: Some(DecisionMakerType::Human),
+        assigned_to_me: false,
         tag: Some("a&b".into()),
         q: Some("why this?".into()),
     };

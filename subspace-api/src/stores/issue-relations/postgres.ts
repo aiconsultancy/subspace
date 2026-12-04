@@ -1,26 +1,22 @@
 import { sql } from "drizzle-orm";
 import { type Database } from "../../db";
 import { issueRelations, issues } from "../../schema";
-import { linkedRelationQueries } from "./query";
-import type { LinkedRelationQuery } from "./selection";
+import { linkedRelationQuery } from "./query";
+import type { LinkedRelationQuery, LinkedRelationRow } from "./selection";
 
-type PgReader = Pick<(typeof Database)["Service"], "select">;
+type PgReader = Pick<(typeof Database)["Service"], "execute">;
 
 /**
  * Selects one issue's linked rows in explicit bytewise key order. The caller owns the
  * repeatable-read transaction, cursor scope and issue DTO enrichment.
  */
 export function selectLinkedRelationsPostgres(db: PgReader, query: LinkedRelationQuery) {
-  const linked = linkedRelationQueries(
-    { issueRelations, issues },
-    query,
-    (text) => sql<string>`${text} collate "C"`,
+  return db.execute<LinkedRelationRow>(
+    linkedRelationQuery(
+      { issueRelations, issues },
+      query,
+      (text) => sql<string>`${text} collate "C"`,
+    ),
+    "objects",
   );
-  return db
-    .select(linked.fields)
-    .from(issueRelations)
-    .innerJoin(issues, linked.join)
-    .where(linked.where)
-    .orderBy(linked.key)
-    .limit(query.limit);
 }

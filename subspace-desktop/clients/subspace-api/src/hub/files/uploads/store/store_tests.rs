@@ -308,6 +308,7 @@ fn uploads_kept_aside_are_never_shown_to_another_account() {
         user_id: "first".into(),
         kind: "human".into(),
         display_name: "Fixture".into(),
+        features: Vec::new(),
         is_admin: false,
         username: None,
     });

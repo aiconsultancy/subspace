@@ -63,11 +63,12 @@ export function planMoveWith(
     const policy = yield* reads.scopedPolicy(member);
     const initial = yield* reads.issue(org, reference);
     if (!initial) return yield* Effect.fail(problem(404, "Issue not found."));
-    if (!(yield* reads.project(org, initial.projectId, policy)))
-      return yield* Effect.fail(problem(404, "Issue not found."));
+    const initialSource = yield* reads.project(org, initial.projectId, policy);
+    if (!initialSource) return yield* Effect.fail(problem(404, "Issue not found."));
     const projectIds = [initial.projectId, input.destinationProjectId];
     if (lock) yield* reads.lockProjects(org, projectIds);
-    const source = yield* reads.project(org, initial.projectId, policy);
+    // Previews retain one snapshot; writes must reread after locking the projects.
+    const source = lock ? yield* reads.project(org, initial.projectId, policy) : initialSource;
     if (!source) return yield* Effect.fail(problem(404, "Project not found."));
     const destination = yield* reads.project(org, input.destinationProjectId, policy);
     if (!destination) return yield* Effect.fail(problem(404, "Project not found."));

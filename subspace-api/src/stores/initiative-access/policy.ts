@@ -215,7 +215,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
       (yield* load(member, undefined, accessMode)).waiting;
     return {
       ...publicProfile(member),
-      features: ["initiativeMembershipRoles"],
+      features: ["initiativeMembershipRoles", "decisionLifecycle"],
       initiativeAccessMode: accessMode,
       accessStatus: waiting ? ("waitingForInitiative" as const) : ("available" as const),
     };

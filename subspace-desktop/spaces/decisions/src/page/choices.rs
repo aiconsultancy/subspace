@@ -227,6 +227,11 @@ fn answer_buttons(
     let version = detail.version?;
     let approval_id = detail.id.clone();
     let rejection_id = detail.id.clone();
+    let rejection = selection
+        .filter(|_| detail.can_withdraw.is_some())
+        .and_then(|choice| choice.drafts.get(&choice.option))
+        .map(|field| DecisionReview::RejectWithComment(field.read(cx).value().to_string()))
+        .unwrap_or(DecisionReview::Reject);
     let alternate = picked
         .filter(|id| *id != choices.recommended_option_id)
         .and_then(|id| detail.option(id));
@@ -254,13 +259,7 @@ fn answer_buttons(
                     "Reject",
                 )
                 .on_click(cx.listener(move |board, _, window, cx| {
-                    board.review_displayed(
-                        &rejection_id,
-                        version,
-                        DecisionReview::Reject,
-                        window,
-                        cx,
-                    )
+                    board.review_displayed(&rejection_id, version, rejection.clone(), window, cx)
                 })),
             )
             .into_any_element(),
@@ -295,11 +294,15 @@ fn option_review(
 }
 
 pub(super) fn recorded_notes(detail: &DecisionDetail, tokens: &Tokens) -> Option<AnyElement> {
-    let notes = detail.answer_notes.as_ref()?;
+    let (label, notes) = if let Some(reason) = detail.withdrawal_reason.as_ref() {
+        ("Reason for withdrawal", reason)
+    } else {
+        ("Comment", detail.answer_notes.as_ref()?)
+    };
     Some(
         v_flex()
             .gap_1()
-            .child(div().text_color(tokens.fg_strong).child("Answer notes"))
+            .child(div().text_color(tokens.fg_strong).child(label))
             .children(
                 notes
                     .lines()

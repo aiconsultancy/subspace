@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, ne, or, sql, type SQLWrapper } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import { cursorTime } from "../../paging";
@@ -11,8 +11,9 @@ import type {
   AgentInsert,
   AgentRow,
   AgentUpdate,
-  NameClaim,
+  NameHolder,
 } from "./contract";
+import { agentClaimantsQuery } from "./queries";
 import type { AgentReadStore } from "./reads";
 
 type Db = (typeof Database)["Service"];
@@ -57,9 +58,6 @@ export function agentReadsPostgres(db: Db, organisationId: string): AgentReadSto
 
 const fleetSlug = sql<string | null>`coalesce(${fleets.slug}, ${users.agentFleet})`;
 
-/** A name's canonical form in SQL: the same key as the username and IRC nick unique index. */
-const nameAs = (column: SQLWrapper, key: string) => sql`${usernameKey(column)} = ${key}`;
-
 /**
  * The PostgreSQL operations of an agent write transaction, on the transaction the caller holds.
  * The caller's organisation lock serialises every change, so nothing is taken here.
@@ -81,7 +79,17 @@ export function agentEditsPostgres(tx: Db): AgentCatalogueEdits {
           ),
         ([row]) => row,
       ),
-    claimants: (organisationId, claim) => claimantsPostgres(tx, organisationId, claim),
+    claimants: (organisationId, claim) =>
+      tx.execute<NameHolder>(
+        agentClaimantsQuery(
+          { users, fleets },
+          usernameKey,
+          sql`lower(${users.displayName}) = lower(${claim.displayName})`,
+          organisationId,
+          claim,
+        ),
+        "objects",
+      ),
     retiredHolder: (organisationId, name, userId) =>
       retiredHolder(tx, organisationId, name, userId),
     insertAgent: (values: AgentInsert) =>
@@ -96,48 +104,6 @@ export function agentEditsPostgres(tx: Db): AgentCatalogueEdits {
         ([row]) => row,
       ),
   };
-}
-
-function claimantsPostgres(tx: Db, organisationId: string, claim: NameClaim) {
-  const { nameKey, nickKey } = claim;
-  return Effect.map(
-    tx
-      .select({
-        displayName: users.displayName,
-        agentRank: users.agentRank,
-        active: users.active,
-        subject: users.subject,
-        agentIrcNick: users.agentIrcNick,
-        username: users.username,
-        fleet: fleetSlug,
-      })
-      .from(users)
-      .leftJoin(fleets, eq(fleets.id, users.agentFleetId))
-      .where(
-        and(
-          eq(users.organisationId, organisationId),
-          claim.excludeId ? ne(users.id, claim.excludeId) : undefined,
-          or(
-            eq(users.subject, claim.subject),
-            and(
-              isNotNull(users.agentRank),
-              sql`lower(${users.displayName}) = lower(${claim.displayName})`,
-            ),
-            nickKey === null
-              ? undefined
-              : or(nameAs(users.agentIrcNick, nickKey), nameAs(users.username, nickKey)),
-            claim.newName
-              ? or(nameAs(users.agentIrcNick, nameKey), nameAs(users.username, nameKey))
-              : undefined,
-            claim.newNick && nickKey !== null
-              ? and(isNotNull(users.agentRank), nameAs(users.displayName, nickKey))
-              : undefined,
-          ),
-        ),
-      )
-      .limit(8),
-    (rows) => rows,
-  );
 }
 
 export function agentCataloguePostgres(db: Db): AgentCatalogueStore {

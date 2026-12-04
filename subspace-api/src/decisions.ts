@@ -94,6 +94,11 @@ const Decision = Schema.Struct({
   requiredApprover: Schema.optional(Schema.NullOr(DecisionMember)),
   hasChoices: Schema.optional(Schema.Boolean),
   canAnswer: Schema.Boolean,
+  canReassign: Schema.optional(Schema.Boolean),
+  canWithdraw: Schema.optional(Schema.Boolean),
+  assigneeId: Schema.optional(Schema.NullOr(Uuid)),
+  assignee: Schema.optional(Schema.NullOr(DecisionMember)),
+  primaryIssueId: Schema.optional(Schema.NullOr(Uuid)),
   answerNotes: NullableString,
   decidedOn: DateOnly,
   projectId: Uuid,
@@ -130,6 +135,9 @@ const Detail = Schema.Struct({
   acceptedByUserId: Schema.NullOr(Uuid),
   rejectedAt: Schema.NullOr(Timestamp),
   rejectedByUserId: Schema.NullOr(Uuid),
+  withdrawnAt: Schema.optional(Schema.NullOr(Timestamp)),
+  withdrawnByUserId: Schema.optional(Schema.NullOr(Uuid)),
+  withdrawalReason: Schema.optional(NullableString),
   provenance: Provenance,
   ...Decision.fields,
 }).annotate({ identifier: "DecisionDetail" });
@@ -153,6 +161,8 @@ const queryMaker = Schema.String.pipe(
 export const Query = Schema.Struct({
   ...PageQuery,
   issue: filterText,
+  assigneeId: Schema.optional(Uuid),
+  assignedToMe: Schema.optional(Schema.Literal("true")),
   project: filterText,
   status: Schema.optional(Schema.Array(queryStatus)),
   madeByType: Schema.optional(queryMaker),
@@ -166,6 +176,7 @@ const DecisionCounts = Schema.Struct({
   accepted: Schema.Int,
   rejected: Schema.Int,
   superseded: Schema.Int,
+  withdrawn: Schema.Int,
   total: Schema.Int,
 }).annotate({ identifier: "DecisionCounts" });
 export const NewDecision = Schema.Struct({
@@ -186,6 +197,8 @@ export const NewDecision = Schema.Struct({
     Schema.Array(Slug.check(Schema.isMaxLength(40))).check(Schema.isMaxLength(20)),
   ),
   issueIds: Schema.optional(Schema.Array(Uuid).check(Schema.isMaxLength(100))),
+  primaryIssueId: Schema.optional(Uuid),
+  assigneeId: Schema.optional(Schema.NullOr(Uuid)),
   supersedesId: Schema.optional(Schema.NullOr(Uuid)),
   madeByType: Schema.optional(Maker),
   madeByUserId: Schema.optional(Schema.NullOr(Uuid)),
@@ -209,11 +222,13 @@ export const DecisionEdit = Schema.Struct({
   chatAnswerWindowMinutes: NewDecision.fields.chatAnswerWindowMinutes,
   tags: NewDecision.fields.tags,
   issueIds: NewDecision.fields.issueIds,
+  assigneeId: NewDecision.fields.assigneeId,
   supersedesId: NewDecision.fields.supersedesId,
   version: Schema.optional(Version),
 });
 export const StatusChange = Schema.Struct({
-  status: Schema.Literals(["accepted", "rejected"]),
+  status: Schema.Literals(["accepted", "rejected", "withdrawn"]),
+  withdrawalReason: Schema.optional(Paragraph(2000)),
   ...ChoiceResolutionFields,
   approvalRuleVersion: Schema.optional(Uuid),
   answerNotes: Schema.optionalKey(Paragraph(2000)).annotateKey({
@@ -253,14 +268,34 @@ export function getDecision(member: Member, reference: string) {
 
 export const listDecisions = (member: Member, query: typeof Query.Type) =>
   onBackend({
-    postgres: (db) => listDecisionsPostgres(db, member, query),
-    sqlite: ({ db }) => listDecisionsSqlite(db, member, query),
+    postgres: (db) =>
+      listDecisionsPostgres(
+        db,
+        member,
+        query.assignedToMe ? { ...query, assigneeId: member.id } : query,
+      ),
+    sqlite: ({ db }) =>
+      listDecisionsSqlite(
+        db,
+        member,
+        query.assignedToMe ? { ...query, assigneeId: member.id } : query,
+      ),
   });
 
 export const countDecisions = (member: Member, query: typeof CountQuery.Type) =>
   onBackend({
-    postgres: (db) => countDecisionsPostgres(db, member, query),
-    sqlite: ({ db }) => countDecisionsSqlite(db, member, query),
+    postgres: (db) =>
+      countDecisionsPostgres(
+        db,
+        member,
+        query.assignedToMe ? { ...query, assigneeId: member.id } : query,
+      ),
+    sqlite: ({ db }) =>
+      countDecisionsSqlite(
+        db,
+        member,
+        query.assignedToMe ? { ...query, assigneeId: member.id } : query,
+      ),
   });
 
 export const createDecision = (member: Member, input: typeof NewDecision.Type) =>
@@ -390,6 +425,8 @@ function getRevision(member: Member, id: string, revisionId: string) {
         answerNotes: null,
         ...(result.snapshot as object),
         canAnswer: false,
+        canReassign: false,
+        canWithdraw: false,
       }),
     };
   });

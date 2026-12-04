@@ -21,26 +21,26 @@ pub(crate) fn render(board: &Decisions, cx: &mut Context<Decisions>) -> Option<A
     let tokens = Tokens::current(cx);
     let sending = matches!(editor.phase, Phase::Sending);
     let (title, submit, icon, intent) = words(&editor.mode);
-    let content =
-        v_flex()
-            .id("decision-author-body")
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap_3()
-            .children(progress(board, editor, &tokens, cx))
-            .child(match &editor.mode {
-                Mode::Draft { draft, .. } => super::form::render(draft, sending, cx),
-                Mode::Review { title, review, .. } => {
-                    let prompt = review_prompt(title, review);
-                    v_flex()
-                        .gap_3()
-                        .child(prompt)
-                        .children(editor.revision_notes.as_ref().map(|notes| {
-                            super::form::paragraph(notes, "Requested changes", sending)
-                        }))
-                        .into_any_element()
-                }
-            });
+    let loading_assignees = matches!(
+        &editor.mode,
+        Mode::Review {
+            review: DecisionReview::Reassign(_),
+            ..
+        }
+    ) && editor.assignee.is_none();
+
+    let content = v_flex()
+        .id("decision-author-body")
+        .min_h_0()
+        .overflow_y_scroll()
+        .gap_3()
+        .children(progress(board, editor, &tokens, cx))
+        .child(match &editor.mode {
+            Mode::Draft { draft, .. } => super::form::render(draft, sending, cx),
+            Mode::Review { title, review, .. } => {
+                review_fields(editor, title, review, loading_assignees, &tokens)
+            }
+        });
     let frame = dialog::frame(&tokens, DialogWidth::D600, title)
         .id("decision-author-dialog")
         .role(Role::Dialog)
@@ -61,13 +61,55 @@ pub(crate) fn render(board: &Decisions, cx: &mut Context<Decisions>) -> Option<A
                 )
                 .child(
                     dialog_button("decision-author-submit", intent, Some(icon), submit)
-                        .disabled(!matches!(editor.phase, Phase::Ready | Phase::Failed(_)))
+                        .disabled(
+                            loading_assignees
+                                || !matches!(editor.phase, Phase::Ready | Phase::Failed(_)),
+                        )
                         .on_click(
                             cx.listener(|this, _, window, cx| this.submit_author(window, cx)),
                         ),
                 ),
         );
     Some(dialog::backdrop(&tokens, frame))
+}
+
+fn review_fields(
+    editor: &Editor,
+    title: &str,
+    review: &DecisionReview,
+    loading_assignees: bool,
+    tokens: &Tokens,
+) -> AnyElement {
+    let sending = matches!(editor.phase, Phase::Sending);
+    let label = match review {
+        DecisionReview::RequestChanges(_) => "Requested changes",
+        DecisionReview::Withdraw(_) => "Reason for withdrawal",
+        _ => "Comment (optional)",
+    };
+    v_flex()
+        .gap_3()
+        .child(review_prompt(title, review))
+        .children(
+            (loading_assignees && matches!(editor.phase, Phase::Ready)).then(|| {
+                feedback::loading_line(
+                    tokens,
+                    "decision-eligible-people",
+                    "Loading eligible people…",
+                )
+            }),
+        )
+        .children(
+            editor
+                .response
+                .as_ref()
+                .map(|notes| super::form::paragraph(notes, label, sending)),
+        )
+        .children(
+            editor.assignee.as_ref().map(|picker| {
+                super::form::select(picker, "decision-assignee", "Assign to", sending)
+            }),
+        )
+        .into_any_element()
 }
 
 fn words(mode: &Mode) -> (&'static str, &'static str, IconName, Intent) {
@@ -104,7 +146,7 @@ fn words(mode: &Mode) -> (&'static str, &'static str, IconName, Intent) {
 
 fn review_words(review: &DecisionReview) -> (&'static str, &'static str, IconName, Intent) {
     match review {
-        DecisionReview::Accept => (
+        DecisionReview::Accept | DecisionReview::AcceptWithComment(_) => (
             "Accept decision?",
             "Accept decision",
             IconName::Check,
@@ -116,13 +158,25 @@ fn review_words(review: &DecisionReview) -> (&'static str, &'static str, IconNam
             IconName::Check,
             Intent::Accept,
         ),
+        DecisionReview::Withdraw(_) => (
+            "Withdraw proposal",
+            "Confirm withdrawal",
+            IconName::X,
+            Intent::Reject,
+        ),
+        DecisionReview::Reassign(_) => (
+            "Change decision assignment",
+            "Save assignment",
+            IconName::User,
+            Intent::Primary,
+        ),
         DecisionReview::RequestChanges(_) => (
             "Request changes",
             "Send request",
             IconName::Pencil,
             Intent::Primary,
         ),
-        DecisionReview::Reject => (
+        DecisionReview::Reject | DecisionReview::RejectWithComment(_) => (
             "Reject decision?",
             "Reject decision",
             IconName::X,
@@ -133,14 +187,16 @@ fn review_words(review: &DecisionReview) -> (&'static str, &'static str, IconNam
 
 fn review_prompt(title: &str, review: &DecisionReview) -> AnyElement {
     let message = match review {
-        DecisionReview::Accept => format!(
+        DecisionReview::Accept | DecisionReview::AcceptWithComment(_) => format!(
             "Accept “{title}”? If it replaces an accepted decision, that decision will be marked superseded."
         ),
         DecisionReview::Choose { label, .. } | DecisionReview::ChooseWithNotes { label, .. } => {
             format!("Select “{label}” for “{title}”?")
         }
+        DecisionReview::Withdraw(_) => format!("Withdraw “{title}” and close its approval links?"),
+        DecisionReview::Reassign(_) => format!("Who can answer “{title}”?"),
         DecisionReview::RequestChanges(_) => format!("What needs to change in “{title}”?"),
-        DecisionReview::Reject => format!(
+        DecisionReview::Reject | DecisionReview::RejectWithComment(_) => format!(
             "Reject “{title}”? The decision will stay in the log with its revision history."
         ),
     };

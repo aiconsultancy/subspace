@@ -11,7 +11,7 @@ import {
   type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { sqliteTrackerRefreshStore } from "../tracker-refresh/sqlite";
-import type { GithubEventStore } from "./contract";
+import type { GithubDeploymentStore, GithubEventStore } from "./contract";
 import { observePullWith, recordDeploymentWith } from "./policy";
 
 type DeploymentEvent = Parameters<typeof recordDeployment>[1];
@@ -31,6 +31,7 @@ export function sqliteGithubEventStore(
 ): GithubEventStore {
   const org = canonical(organisationId);
   const actor = { organisationId: org, id: null };
+  const trackers = sqliteTrackerRefreshStore(tx, actor, append);
   return {
     mappedProjects: (repository) =>
       tx
@@ -134,20 +135,7 @@ export function sqliteGithubEventStore(
         .from(sqlite.states)
         .where(and(eq(sqlite.states.organisationId, org), eq(sqlite.states.id, canonical(stateId))))
         .pipe(Effect.map(([row]) => row?.type)),
-    firstCompletedState: (projectId) =>
-      tx
-        .select({ id: sqlite.states.id })
-        .from(sqlite.states)
-        .where(
-          and(
-            eq(sqlite.states.organisationId, org),
-            eq(sqlite.states.projectId, canonical(projectId)),
-            eq(sqlite.states.type, "completed"),
-          ),
-        )
-        .orderBy(asc(sqlite.states.position), asc(sqlite.states.id))
-        .limit(1)
-        .pipe(Effect.map(([row]) => row)),
+    firstCompletedState: (projectId) => trackers.stateOfType(canonical(projectId), "completed"),
     completeIssue: (issueId, change) =>
       tx
         .update(sqlite.issues)
@@ -189,39 +177,19 @@ export function sqliteGithubEventStore(
           ),
         )
         .pipe(Effect.asVoid),
-    insertDeployment: (row) =>
-      tx
-        .insert(sqlite.githubDeploymentStatuses)
-        .values({ organisationId: org, ...row })
-        .onConflictDoNothing()
-        .pipe(Effect.asVoid),
     recordActivity: (issueId, kind, data) =>
       append(issueActivityInput(actor, issueId, kind, data)).pipe(Effect.asVoid),
-    trackers: sqliteTrackerRefreshStore(tx, actor, append),
+    trackers,
   };
 }
 
 /** The deployment statements, which need no transaction: each is a single read or insert. */
-function sqliteDeploymentStore(db: SqliteDatabase, organisationId: string) {
-  const org = canonical(organisationId);
+function sqliteDeploymentStore(db: SqliteDatabase): GithubDeploymentStore {
   return {
-    mappedProjects: (repository: string) =>
-      db
-        .select()
-        .from(sqlite.projectRepositories)
-        .where(
-          and(
-            eq(sqlite.projectRepositories.repository, repository),
-            eq(sqlite.projectRepositories.organisationId, org),
-          ),
-        )
-        .orderBy(asc(sqlite.projectRepositories.projectId)),
-    insertDeployment: (row: Parameters<GithubEventStore["insertDeployment"]>[0]) =>
-      db
-        .insert(sqlite.githubDeploymentStatuses)
-        .values({ organisationId: org, ...row })
-        .onConflictDoNothing()
-        .pipe(Effect.asVoid),
+    hasMapping: (statement) =>
+      db.all<{ mapped: number }>(statement).pipe(Effect.map(([row]) => Boolean(row?.mapped))),
+    insertDeployment: (statement) => db.run(statement).pipe(Effect.asVoid),
+    timestamp: (date) => sql`${sql.param(date, sqlite.githubDeploymentStatuses.occurredAt)}`,
   };
 }
 
@@ -250,7 +218,8 @@ export function recordDeploymentSqlite(
   organisationId: string,
 ) {
   return recordDeploymentWith(
-    sqliteDeploymentStore(db, organisationId),
+    sqliteDeploymentStore(db),
+    canonical(organisationId),
     event.repository.full_name.toLowerCase(),
     event,
   );

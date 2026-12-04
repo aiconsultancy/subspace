@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, ne, or, type SQLWrapper, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, type SQLWrapper, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { agentNameValues } from "../../db/sqlite-agent-name";
 import type { SqliteDatabase } from "../../db/sqlite";
@@ -12,8 +12,9 @@ import type {
   AgentInsert,
   AgentRow,
   AgentUpdate,
-  NameClaim,
+  NameHolder,
 } from "./contract";
+import { agentClaimantsQuery } from "./queries";
 import type { AgentReadStore } from "./reads";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -85,7 +86,21 @@ export function agentEditsSqlite(tx: SqliteTransaction): AgentCatalogueEdits {
           ),
         )
         .pipe(Effect.map(([row]) => row)),
-    claimants: (organisationId, claim) => claimantsSqlite(tx, organisationId, claim),
+    claimants: (organisationId, claim) =>
+      tx
+        .all<Omit<NameHolder, "active"> & { active: number }>(
+          agentClaimantsQuery(
+            sqlite,
+            lowerName,
+            eq(
+              sqlite.users.agentNameKey,
+              agentNameValues({ name: claim.displayName }).agentNameKey,
+            ),
+            organisationId,
+            claim,
+          ),
+        )
+        .pipe(Effect.map((rows) => rows.map((row) => ({ ...row, active: row.active === 1 })))),
     retiredHolder: (organisationId, name, userId) =>
       usernameEditsSqlite(tx).retiredHolder(organisationId, name, userId),
     insertAgent: (values: AgentInsert) =>
@@ -123,57 +138,6 @@ export function agentEditsSqlite(tx: SqliteTransaction): AgentCatalogueEdits {
           ),
         ),
   };
-}
-
-function claimantsSqlite(tx: SqliteTransaction, organisationId: string, claim: NameClaim) {
-  const { nameKey, nickKey } = claim;
-  return tx
-    .select({
-      displayName: sqlite.users.displayName,
-      agentRank: sqlite.users.agentRank,
-      active: sqlite.users.active,
-      subject: sqlite.users.subject,
-      agentIrcNick: sqlite.users.agentIrcNick,
-      username: sqlite.users.username,
-      fleet: fleetSlug,
-    })
-    .from(sqlite.users)
-    .leftJoin(sqlite.fleets, eq(sqlite.fleets.id, sqlite.users.agentFleetId))
-    .where(
-      and(
-        eq(sqlite.users.organisationId, organisationId),
-        claim.excludeId ? ne(sqlite.users.id, claim.excludeId) : undefined,
-        or(
-          eq(sqlite.users.subject, claim.subject),
-          and(
-            isNotNull(sqlite.users.agentRank),
-            eq(
-              sqlite.users.agentNameKey,
-              agentNameValues({ name: claim.displayName }).agentNameKey,
-            ),
-          ),
-          nickKey === null
-            ? undefined
-            : or(
-                eq(lowerName(sqlite.users.agentIrcNick), nickKey),
-                eq(lowerName(sqlite.users.username), nickKey),
-              ),
-          claim.newName
-            ? or(
-                eq(lowerName(sqlite.users.agentIrcNick), nameKey),
-                eq(lowerName(sqlite.users.username), nameKey),
-              )
-            : undefined,
-          claim.newNick && nickKey !== null
-            ? and(
-                isNotNull(sqlite.users.agentRank),
-                eq(lowerName(sqlite.users.displayName), nickKey),
-              )
-            : undefined,
-        ),
-      ),
-    )
-    .limit(8);
 }
 
 /** The columns PostgreSQL's access trigger compares: a change to any of them changes access. */

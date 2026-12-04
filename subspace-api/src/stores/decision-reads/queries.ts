@@ -9,43 +9,26 @@ type Tables = Pick<
   "decisions" | "decisionRevisions" | "projects" | "users" | "issues" | "decisionIssues"
 >;
 
-/** Projections retain the supplied tables' native date and JSON codecs. */
-export function decisionQueries<T extends Tables>(tables: T, organisationId: string) {
+/** Scalar reads share SQL; full decision and revision rows keep native codecs. */
+export function decisionQueries(tables: Tables, organisationId: string) {
   const { decisions, decisionRevisions, projects, users, issues, decisionIssues } = tables;
-  const summary: Pick<T["decisions"], "id" | "identifier" | "title" | "status"> = {
-    id: tables.decisions.id,
-    identifier: tables.decisions.identifier,
-    title: tables.decisions.title,
-    status: tables.decisions.status,
-  };
-  const links: Pick<T["decisionIssues"], "decisionId"> &
-    Pick<T["issues"], "id" | "identifier" | "title"> = {
-    decisionId: tables.decisionIssues.decisionId,
-    id: tables.issues.id,
-    identifier: tables.issues.identifier,
-    title: tables.issues.title,
-  };
   const issueJoin = and(
     eq(issues.organisationId, organisationId),
     eq(issues.id, decisionIssues.issueId),
   );
   return {
-    summary,
-    links,
     revisions: (decisionId: string) =>
       and(
         eq(decisionRevisions.organisationId, organisationId),
         eq(decisionRevisions.decisionId, decisionId),
       ),
-    scope: eq(decisions.organisationId, organisationId),
     projectJoin: and(
       eq(projects.organisationId, organisationId),
       eq(projects.id, decisions.projectId),
     ),
     actorJoin: and(eq(users.organisationId, organisationId), eq(users.id, decisions.recordedById)),
-    issueJoin,
     filter: (
-      { project, issue, madeByType }: DecisionFilterPlan,
+      { project, issue, madeByType, assigneeId }: DecisionFilterPlan,
       visibleProject: SQL | undefined,
       visibleIssue: SQL | undefined,
     ) =>
@@ -57,6 +40,7 @@ export function decisionQueries<T extends Tables>(tables: T, organisationId: str
             ? eq(decisions.projectId, project.id.toLowerCase())
             : eq(projects.key, project.key)
           : undefined,
+        assigneeId ? eq(decisions.assigneeId, assigneeId.toLowerCase()) : undefined,
         madeByType ? eq(decisions.madeByType, madeByType) : undefined,
         issue
           ? exists(sql`(select ${decisionIssues.issueId}
@@ -80,13 +64,32 @@ export function decisionQueries<T extends Tables>(tables: T, organisationId: str
           : eq(decisions.identifier, reference.toUpperCase()),
         project ? eq(decisions.projectId, project.toLowerCase()) : undefined,
       ),
-    linkedIssues: (ids: readonly string[], visible: SQL | undefined) =>
-      and(
+    linkedIssues: (ids: readonly string[], visible: SQL | undefined, identifierOrder: SQL) => sql`
+      select ${decisionIssues.decisionId} as "decisionId",
+        ${issues.id} as id, ${issues.identifier} as identifier, ${issues.title} as title,
+        ${issues.ownerId} as "ownerId", ${issues.projectId} as "projectId"
+      from ${decisionIssues}
+      inner join ${issues} on ${issueJoin}
+      where ${and(
         eq(decisionIssues.organisationId, organisationId),
         inArray(decisionIssues.decisionId, [...ids]),
         visible,
-      ),
-    visibleIssueIds: (ids: readonly string[], visibleProjects: SQL | undefined) =>
-      and(eq(issues.organisationId, organisationId), inArray(issues.id, [...ids]), visibleProjects),
+      )}
+      order by ${identifierOrder}, ${issues.id}
+    `,
+    relatedSummaries: (ids: readonly string[], visible: SQL | undefined) => sql`
+      select ${decisions.id} as id, ${decisions.identifier} as identifier,
+        ${decisions.title} as title, ${decisions.status} as status
+      from ${decisions}
+      where ${and(
+        eq(decisions.organisationId, organisationId),
+        inArray(decisions.id, [...ids]),
+        visible,
+      )}
+    `,
+    visibleIssueIds: (ids: readonly string[], visibleProjects: SQL | undefined) => sql`
+      select ${issues.id} as id from ${issues}
+      where ${and(eq(issues.organisationId, organisationId), inArray(issues.id, [...ids]), visibleProjects)}
+    `,
   };
 }

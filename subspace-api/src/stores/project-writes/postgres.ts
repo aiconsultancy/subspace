@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { validateApprovalApprovers } from "../../approval-approvers";
@@ -8,15 +8,23 @@ import { writeReviewRequirements } from "../../model-review-policy";
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { readProject, readProjectForWrite } from "../../projects";
 import { initiatives, issues, projects, states, users } from "../../schema";
+import { activeHumanScope } from "../approval-approvers/query";
 import { humanApprovalStorePostgres } from "../human-approvals/postgres";
 import { reconcileHumanApprovalReadinessWith } from "../human-approvals/policy";
 import { appendPostgresIssueActivity } from "../issue-activity/postgres";
-import { projectScope } from "../project-lookup/query";
+import { projectIdScope, projectScope } from "../project-lookup/query";
 import { takeIssueNumberPostgres } from "../project-operations/postgres";
-import type { ProjectWriteStore } from "./contract";
+import type { ProjectChanges, ProjectWriteStore } from "./contract";
 
 /** The PostgreSQL project statements. The caller's transaction supplies the locks and snapshot. */
 export function projectWritesPostgres(db: EffectPgDatabase): ProjectWriteStore {
+  const writeProject = (where: SQL | undefined, version: number, changes: ProjectChanges) =>
+    db
+      .update(projects)
+      .set({ ...changes, updatedAt: sql`now()`, version: version + 1 })
+      .where(and(where, eq(projects.version, version)))
+      .returning()
+      .pipe(Effect.map(([row]) => row));
   return {
     readProject: (member, reference) => readProject(db, member, reference),
     requireProjectWrite: (member, reference) => readProjectForWrite(db, member, reference),
@@ -24,27 +32,13 @@ export function projectWritesPostgres(db: EffectPgDatabase): ProjectWriteStore {
       db
         .select()
         .from(users)
-        .where(
-          and(
-            eq(users.id, leadId),
-            isNull(users.agentRank),
-            eq(users.organisationId, organisationId),
-            eq(users.active, true),
-          ),
-        )
+        .where(and(activeHumanScope({ users }, organisationId), eq(users.id, leadId)))
         .pipe(Effect.map(([row]) => row)),
     isActiveLead: (organisationId, leadId) =>
       db
         .select({ id: users.id })
         .from(users)
-        .where(
-          and(
-            eq(users.organisationId, organisationId),
-            eq(users.id, leadId),
-            isNull(users.agentRank),
-            eq(users.active, true),
-          ),
-        )
+        .where(and(activeHumanScope({ users }, organisationId), eq(users.id, leadId)))
         .pipe(Effect.map(([row]) => Boolean(row))),
     initiative: (organisationId, id) =>
       db
@@ -82,27 +76,9 @@ export function projectWritesPostgres(db: EffectPgDatabase): ProjectWriteStore {
     writeReviewRequirements: (member, projectId, version, input) =>
       writeReviewRequirements(db, member, projectId, version, input),
     updateProject: (organisationId, projectId, version, changes) =>
-      db
-        .update(projects)
-        .set({ ...changes, updatedAt: sql`now()`, version: version + 1 })
-        .where(
-          and(
-            eq(projects.organisationId, organisationId),
-            eq(projects.id, projectId),
-            eq(projects.version, version),
-          ),
-        )
-        .returning()
-        .pipe(Effect.map(([row]) => row)),
+      writeProject(projectIdScope(projects, organisationId, projectId), version, changes),
     assignProject: (organisationId, projectId, version, initiativeId) =>
-      db
-        .update(projects)
-        .set({ initiativeId, updatedAt: sql`now()`, version: version + 1 })
-        .where(
-          and(projectScope(projects, organisationId, projectId), eq(projects.version, version)),
-        )
-        .returning()
-        .pipe(Effect.map(([row]) => row)),
+      writeProject(projectScope(projects, organisationId, projectId), version, { initiativeId }),
     reconcileReadiness: (member, project) =>
       reconcileHumanApprovalReadinessWith(humanApprovalStorePostgres(db, member), project),
   };

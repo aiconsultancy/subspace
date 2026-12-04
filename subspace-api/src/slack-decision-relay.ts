@@ -53,7 +53,7 @@ const Answer = Schema.Struct({
   ...Actor,
   channel: SlackChannel,
   message: SlackTimestamp,
-  status: StatusChange.fields.status,
+  status: Schema.Literals(["accepted", "rejected"]),
   selectedOptionId: StatusChange.fields.selectedOptionId,
   version: Schema.Int,
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
@@ -61,7 +61,7 @@ const Card = Schema.Struct({
   identifier: DecisionRef,
   title: Schema.String,
   why: Schema.String,
-  status: Schema.Literals(["proposed", "accepted", "rejected", "superseded"]),
+  status: Schema.Literals(["proposed", "accepted", "rejected", "superseded", "withdrawn"]),
   choices: DecisionChoices,
   selectedOptionId: Schema.NullOr(Schema.String),
   chatExpiresAt: Timestamp,

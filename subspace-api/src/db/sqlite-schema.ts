@@ -131,7 +131,13 @@ const actorTypes = ["human", "agent", "integration"] as const;
 const uploadKinds = ["chat", "image", "file"] as const;
 const uploadStates = ["pending", "ready", "removed", "deleted"] as const;
 const relationKinds = ["blocks", "relatedTo", "duplicateOf"] as const;
-export const decisionStatuses = ["proposed", "accepted", "rejected", "superseded"] as const;
+export const decisionStatuses = [
+  "proposed",
+  "accepted",
+  "rejected",
+  "superseded",
+  "withdrawn",
+] as const;
 export const evidenceKinds = [
   "ircMessage",
   "teamsMessage",
@@ -1209,6 +1215,12 @@ export const decisions = sqliteTable(
     approvalProgress: json<ApprovalProgress>("approval_progress"),
     selectedOptionId: text("selected_option_id"),
     answerNotes: text("answer_notes"),
+    assigneeId: uuid("assignee_id"),
+    primaryIssueId: uuid("primary_issue_id"),
+    humanResponseRequired: bool("human_response_required").notNull().default(false),
+    withdrawalReason: text("withdrawal_reason"),
+    withdrawnAt: timestamp("withdrawn_at"),
+    withdrawnByUserId: uuid("withdrawn_by_user_id"),
     chatExpiresAt: timestamp("chat_expires_at"),
     chatAnswerSource: json<typeof ChatAnswerSource.Type>("chat_answer_source"),
     tags: json<readonly string[]>("tags").notNull().default([]),
@@ -1241,6 +1253,9 @@ export const decisions = sqliteTable(
       t.madeByUserId,
       t.acceptedByUserId,
       t.rejectedByUserId,
+      t.assigneeId,
+      t.primaryIssueId,
+      t.withdrawnByUserId,
     ),
     unique().on(t.organisationId, t.id),
     unique().on(t.organisationId, t.identifier),
@@ -1250,6 +1265,7 @@ export const decisions = sqliteTable(
       t.decidedOn,
     ),
     enumCheck("project_decisions", t.status, decisionStatuses),
+    boolCheck("project_decisions", t.humanResponseRequired),
     enumCheck("project_decisions", t.madeByType, decisionMakers),
     enumCheck("project_decisions", t.madeByAgentRank, agentRanks),
     enumCheck("project_decisions", t.evidenceKind, evidenceKinds),
@@ -1268,6 +1284,18 @@ export const decisions = sqliteTable(
     foreignKey({
       columns: [t.organisationId, t.projectId],
       foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.assigneeId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.primaryIssueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.withdrawnByUserId],
+      foreignColumns: [users.organisationId, users.id],
     }),
     foreignKey({
       columns: [t.organisationId, t.madeByUserId],

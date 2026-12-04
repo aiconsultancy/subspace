@@ -49,7 +49,7 @@ const label = (name: string, state?: LabelInput["state"]): LabelInput => ({
   color: "#123456",
 });
 
-function fixture() {
+function fixture(archived: boolean) {
   const org = crypto.randomUUID();
   const foreign = crypto.randomUUID();
   const admin = crypto.randomUUID();
@@ -74,6 +74,8 @@ function fixture() {
       createdByUserId: admin,
       defaultStateId: crypto.randomUUID(),
       requireFrontendDesignApproval: true,
+      archivedAt: archived ? new Date() : null,
+      archivedByUserId: archived ? admin : null,
     },
   };
 }
@@ -95,15 +97,19 @@ function auditFailure(store: LabelChanges): LabelChanges {
   };
 }
 
-function sqliteBackend(db: SqliteDatabase) {
+function sqliteBackend(db: SqliteDatabase, archived = false) {
   return Effect.gen(function* () {
-    const data = fixture();
+    const data = fixture(archived);
     yield* db.insert(sqlite.organisations).values(data.orgs);
     const [admin, editor, foreign] = yield* db
       .insert(sqlite.users)
       .values(data.members)
       .returning();
-    yield* db.insert(sqlite.projects).values(data.project);
+    const [project] = yield* db.insert(sqlite.projects).values(data.project).returning();
+    expect(project).toMatchObject({
+      archivedAt: data.project.archivedAt,
+      archivedByUserId: data.project.archivedByUserId,
+    });
     const inventory = labelInventorySqlite(db);
     return {
       admin: admin!,
@@ -126,15 +132,19 @@ function sqliteBackend(db: SqliteDatabase) {
   });
 }
 
-function postgresBackend(db: PgDb) {
+function postgresBackend(db: PgDb, archived = false) {
   return Effect.gen(function* () {
-    const data = fixture();
+    const data = fixture(archived);
     yield* db.insert(postgres.organisations).values(data.orgs);
     const [admin, editor, foreign] = yield* db
       .insert(postgres.users)
       .values(data.members)
       .returning();
-    yield* db.insert(postgres.projects).values(data.project);
+    const [project] = yield* db.insert(postgres.projects).values(data.project).returning();
+    expect(project).toMatchObject({
+      archivedAt: data.project.archivedAt,
+      archivedByUserId: data.project.archivedByUserId,
+    });
     return {
       admin: admin!,
       editor: editor!,
@@ -168,7 +178,12 @@ function postgresBackend(db: PgDb) {
   });
 }
 
-function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) => Promise<void>) {
+function cases(
+  run: (
+    use: (backend: Backend) => Effect.Effect<void, unknown>,
+    archived?: boolean,
+  ) => Promise<void>,
+) {
   test("lists and pages active labels, preserving exact names and organisation scope", () =>
     run(({ admin, foreign, create, list }) =>
       Effect.gen(function* () {
@@ -194,44 +209,75 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
       }),
     ));
 
-  test("enforces frontend rename authority and rolls back a failed audited change", () =>
-    run(({ admin, editor, foreign, create, list, change, auditCount }) =>
+  for (const archived of [false, true]) {
+    test(`enforces frontend rename authority and audit rollback with project archived=${archived}`, () =>
+      run(
+        ({ admin, editor, foreign, create, list, change, auditCount }) =>
+          Effect.gen(function* () {
+            const { id } = yield* create(admin, label("Frontend"));
+            yield* create(admin, label("Existing"));
+            expect(yield* Effect.flip(change(foreign, id, label("Other")))).toMatchObject({
+              status: 404,
+            });
+            expect(yield* Effect.flip(change(editor, id, label("Other")))).toMatchObject({
+              status: 403,
+            });
+            expect(yield* Effect.flip(change(admin, id, label("Existing")))).toMatchObject({
+              status: 409,
+            });
+            expect(yield* Effect.flip(change(admin, id, label("Changed"), true))).toBeInstanceOf(
+              EffectDrizzleQueryError,
+            );
+            expect((yield* list(admin, {})).items.find((row) => row.id === id)?.name).toBe(
+              "Frontend",
+            );
+            expect(yield* auditCount(admin)).toBe(0);
+            expect(yield* change(admin, id.toUpperCase(), label("Changed"))).toMatchObject({
+              id,
+              name: "Changed",
+            });
+            expect(yield* auditCount(admin)).toBe(1);
+          }),
+        archived,
+      ));
+  }
+
+  test("rename preflights preserve exact names, current-ID exclusion and organisation scope", () =>
+    run(({ admin, foreign, create, change }) =>
       Effect.gen(function* () {
-        const { id } = yield* create(admin, label("Frontend"));
-        yield* create(admin, label("Existing"));
-        expect(yield* Effect.flip(change(foreign, id, label("Other")))).toMatchObject({
-          status: 404,
+        const current = yield* create(admin, label("Café"));
+        yield* create(admin, label("café"));
+        yield* create(foreign, label("Foreign"));
+        const frontend = yield* create(foreign, label("Frontend"));
+
+        expect(yield* change(admin, current.id.toUpperCase(), label("Café"))).toMatchObject({
+          id: current.id,
+          name: "Café",
         });
-        expect(yield* Effect.flip(change(editor, id, label("Other")))).toMatchObject({
-          status: 403,
-        });
-        expect(yield* Effect.flip(change(admin, id, label("Existing")))).toMatchObject({
+        expect(yield* Effect.flip(change(admin, current.id, label("café")))).toMatchObject({
           status: 409,
         });
-        expect(yield* Effect.flip(change(admin, id, label("Changed"), true))).toBeInstanceOf(
-          EffectDrizzleQueryError,
-        );
-        expect((yield* list(admin, {})).items.find((row) => row.id === id)?.name).toBe("Frontend");
-        expect(yield* auditCount(admin)).toBe(0);
-        expect(yield* change(admin, id.toUpperCase(), label("Changed"))).toMatchObject({
-          id,
-          name: "Changed",
+        expect(yield* change(admin, current.id, label("CAFÉ"))).toMatchObject({ name: "CAFÉ" });
+        expect(yield* change(admin, current.id, label("Foreign"))).toMatchObject({
+          name: "Foreign",
         });
-        expect(yield* auditCount(admin)).toBe(1);
+        expect(yield* change(foreign, frontend.id, label("Other"))).toMatchObject({
+          name: "Other",
+        });
       }),
     ));
 }
 
 describe("SQLite labels", () => {
-  cases((use) => withSqlite((db) => Effect.flatMap(sqliteBackend(db), use)));
+  cases((use, archived) => withSqlite((db) => Effect.flatMap(sqliteBackend(db, archived), use)));
 });
 
 describe.skipIf(!testDatabase)("PostgreSQL labels", () => {
-  cases(async (use) => {
+  cases(async (use, archived) => {
     const database = await isolatedDatabase("labels_store");
     try {
       await Effect.runPromise(
-        Effect.flatMap(Database, (db) => Effect.flatMap(postgresBackend(db), use)).pipe(
+        Effect.flatMap(Database, (db) => Effect.flatMap(postgresBackend(db, archived), use)).pipe(
           Effect.provide(databaseLayer(database.url)),
         ),
       );

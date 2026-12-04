@@ -16,7 +16,10 @@ import { endpointErrors, problem, Unauthorised } from "./problems";
 import { Project } from "./projects";
 import { pullRequestLinks } from "./schema";
 import { observePullWith, recordDeploymentWith } from "./stores/github-event-writes/policy";
-import { postgresGithubEventStore } from "./stores/github-event-writes/postgres";
+import {
+  postgresDeploymentStore,
+  postgresGithubEventStore,
+} from "./stores/github-event-writes/postgres";
 import { recordDeploymentSqlite, sqlitePullRecorder } from "./stores/github-event-writes/sqlite";
 import type { GithubReadStore } from "./stores/github-read-settings/contract";
 import { githubReadSettingsPostgres } from "./stores/github-read-settings/postgres";
@@ -255,7 +258,8 @@ export function recordDeployment(
   organisationId: string,
 ) {
   return recordDeploymentWith(
-    postgresGithubEventStore(db, organisationId),
+    postgresDeploymentStore(db),
+    organisationId,
     event.repository.full_name.toLowerCase(),
     event,
   );

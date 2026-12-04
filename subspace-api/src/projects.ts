@@ -451,7 +451,7 @@ export const projectStates = (
 
 export const listUsers = (
   member: Member,
-  query: { cursor?: string; limit?: number; project?: string },
+  query: { cursor?: string; limit?: number; project?: string; decisionAssignees?: "true" },
 ) =>
   onBackend({
     postgres: (db) =>

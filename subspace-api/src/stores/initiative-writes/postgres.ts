@@ -8,16 +8,14 @@ import { recordAuditPostgres } from "../audit/postgres";
 import { fleetOwnershipPostgres } from "../fleet-ownership/postgres";
 import { requireInitiativeAdministrator } from "../initiative-members/policy";
 import { rosterEditsPostgres } from "../initiative-members/postgres";
+import { initiativeMembershipScope } from "../initiative-members/query";
 import { loadInitiativeRowsPostgres, readInitiativeInPostgres } from "../initiative-reads/postgres";
 import { initiativeRowsOf } from "../initiative-reads/reads";
 import type { InitiativeEdits, InitiativeWriteStore } from "./contract";
 
+const membershipScope = initiativeMembershipScope({ initiativeMemberships });
+
 function initiativeEditsPostgres(tx: EffectPgDatabase): InitiativeEdits {
-  const scope = (organisationId: string, initiativeId: string) =>
-    and(
-      eq(initiativeMemberships.organisationId, organisationId),
-      eq(initiativeMemberships.initiativeId, initiativeId),
-    );
   return {
     rows: (organisationId) => loadInitiativeRowsPostgres(tx, organisationId),
     policy: (member, rows) => loadInitiativePolicy(tx, member, initiativeRowsOf(rows)),
@@ -45,7 +43,7 @@ function initiativeEditsPostgres(tx: EffectPgDatabase): InitiativeEdits {
       tx
         .select({ userId: initiativeMemberships.userId, role: initiativeMemberships.role })
         .from(initiativeMemberships)
-        .where(scope(organisationId, initiativeId)),
+        .where(membershipScope(organisationId, initiativeId)),
     insertInitiative: (values) =>
       tx
         .insert(initiatives)
@@ -62,7 +60,7 @@ function initiativeEditsPostgres(tx: EffectPgDatabase): InitiativeEdits {
         .delete(initiativeMemberships)
         .where(
           and(
-            scope(organisationId, initiativeId),
+            membershipScope(organisationId, initiativeId),
             inArray(initiativeMemberships.userId, [...userIds]),
           ),
         )

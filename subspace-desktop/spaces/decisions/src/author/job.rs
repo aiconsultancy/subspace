@@ -47,6 +47,8 @@ pub(crate) enum Problem {
     Link,
     Empty,
     ChooseProject,
+    Assignees,
+    ChooseAssignee,
 }
 
 impl Problem {
@@ -56,6 +58,12 @@ impl Problem {
                 "Describe what needs to change in up to 2,000 characters.".to_owned()
             }
             Self::Write(error) => error.to_string(),
+            Self::Assignees => {
+                "Eligible people could not be loaded. Reopen the assignment to try again.".into()
+            }
+            Self::ChooseAssignee => {
+                "Choose a person or open the decision to eligible people.".into()
+            }
             Self::Link => "Choose up to 100 available issues from the decision’s project.".into(),
             Self::Empty => "Change a field before saving.".into(),
             Self::ChooseProject => "Choose the project for this decision.".into(),

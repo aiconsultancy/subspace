@@ -1326,6 +1326,14 @@ for (const engine of engines)
         const listed = yield* h.list("guest", "subject", { limit: 50 }, root.id);
         const order = listed.items.map(({ id }) => id);
         expect(order).toHaveLength(30);
+        for (let number = 0; number < 40; number++) {
+          const unrelated = yield* h.create("admin", "subject", comment(`Unrelated ${number}`));
+          yield* h.create(
+            "guest",
+            "subject",
+            comment("Other reply", { parentCommentId: unrelated.id }),
+          );
+        }
 
         const reply = yield* h.locate("guest", order[15]!);
         expect(reply).toMatchObject({
@@ -1334,6 +1342,11 @@ for (const engine of engines)
           root: { id: root.id, replyCount: 30 },
         });
         expect(reply.replies.map(({ id }) => id)).toEqual(order.slice(5, 25));
+        expect(reply.root).toMatchObject({
+          body: "Long thread",
+          actualAuthor: { userId: h.fx.people.admin },
+        });
+        expect(reply.replies).toEqual(listed.items.slice(5, 25));
         expect(reply.beforeCursor).toBe(`before:${order[5]}`);
         expect(reply.afterCursor).not.toBeNull();
         const rest = yield* h.list(
@@ -1350,8 +1363,32 @@ for (const engine of engines)
         expect(top.afterCursor).not.toBeNull();
 
         refusal(yield* Effect.flip(h.locate("guest", id())), 404, "Comment not found.");
+        const foreign = yield* h.create("foreign", "foreign", comment("Foreign thread"));
+        refusal(yield* Effect.flip(h.locate("guest", foreign.id)), 404, "Comment not found.");
         refusal(yield* Effect.flip(h.locate("foreign", root.id)), 404, "Comment not found.");
         refusal(yield* Effect.flip(h.get("foreign", "subject", root.id)), 404, "Issue not found.");
+        const removedReply = yield* h.change("guest", "subject", order[15]!, {
+          action: "remove",
+          version: 1,
+        });
+        const removedRoot = yield* h.change("admin", "subject", root.id, {
+          action: "remove",
+          version: 1,
+        });
+        const tombstone = yield* h.locate("guest", removedReply.id);
+        expect(tombstone.replies.map(({ id }) => id)).toEqual(order.slice(5, 25));
+        expect(tombstone.beforeCursor).toBe(reply.beforeCursor);
+        expect(tombstone.afterCursor).toBe(reply.afterCursor);
+        expect(removedReply.deletedAt).not.toBeNull();
+        expect(removedRoot.deletedAt).not.toBeNull();
+        expect(tombstone.root).toMatchObject({
+          id: root.id,
+          deletedAt: removedRoot.deletedAt,
+          replyCount: 30,
+        });
+        expect(tombstone.replies.find(({ id }) => id === removedReply.id)).toMatchObject({
+          deletedAt: removedReply.deletedAt,
+        });
       }),
     );
 

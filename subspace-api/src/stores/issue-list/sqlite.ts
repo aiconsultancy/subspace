@@ -4,6 +4,7 @@ import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import type { GroupQuery, IssueQuery } from "../../issue-contract";
+import type { IssueFilter } from "../../issue-filter";
 import { byKey } from "../../paging";
 import { problem } from "../../problems";
 import { issueCursorScope } from "../issue-page/cursor";
@@ -12,12 +13,28 @@ import { invalidParentSqlite } from "../issue-parent/sqlite";
 import { issueSnapshotSqlite } from "../issue-snapshot/sqlite";
 import { issueDto } from "../issue-summary/summary";
 import { issueConditionsSqlite } from "./filter";
+import { boundedIssueCount } from "./query";
 import { readIssueSqlite, resolveParentSqlite } from "./references";
 
 const terminalStateTypes: ReadonlySet<string> = new Set(["completed", "canceled", "duplicate"]);
 
 const stateOrder = (state: typeof sqlite.states.$inferSelect) =>
   `${sqlite.stateTypes.indexOf(state.type)}:${String(state.position).padStart(8, "0")}`;
+
+export function countIssuesSqlite(db: SqliteDatabase, member: Member, filters: IssueFilter) {
+  return sqliteReadSnapshot(
+    db.transaction((tx) =>
+      Effect.gen(function* () {
+        const parent = yield* resolveParentSqlite(tx, member, filters.parent);
+        const { where } = yield* issueConditionsSqlite(tx, member, filters, parent);
+        const [row] = yield* tx.all<{ count: number }>(
+          boundedIssueCount(sqlite, member.organisationId, where),
+        );
+        return row!.count;
+      }),
+    ),
+  );
+}
 
 export function listIssuesSqlite(
   db: SqliteDatabase,

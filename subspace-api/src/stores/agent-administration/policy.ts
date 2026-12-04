@@ -80,8 +80,7 @@ const registrationFields = (
           validationProblem("shipId", "Choose a ship in the selected fleet."),
         );
     } else if (fleet && shipName) {
-      yield* edits.insertShip(member.organisationId, fleet.id, shipName);
-      ship = yield* edits.lockShipNamed(fleet.id, shipName);
+      ship = yield* edits.placeShip(member.organisationId, fleet.id, shipName);
       if (!ship)
         return yield* Effect.fail(
           problem(409, "The ship name changed. Reload the fleet and retry."),

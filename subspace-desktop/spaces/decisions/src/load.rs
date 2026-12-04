@@ -31,6 +31,26 @@ pub(crate) struct Plan {
     pub(crate) next: Option<Arc<Continuation>>,
 }
 
+impl Plan {
+    fn for_lifecycle(&self, lifecycle_supported: bool) -> Self {
+        use crate::model::View;
+        use subspace_api_client::model::DecisionStatus;
+
+        let mut plan = self.clone();
+        if !lifecycle_supported
+            && (plan.query.assigned_to_me || plan.query.status.contains(&DecisionStatus::Withdrawn))
+        {
+            plan.query.assigned_to_me = false;
+            plan.query.status.clear();
+            plan.next = None;
+            if let Some(choice) = &mut plan.probe {
+                choice.view = View::All;
+            }
+        }
+        plan
+    }
+}
+
 /// Set when a newer read, or another account, supersedes a list read: the
 /// read stops before its next page, and its answer is dropped.
 #[derive(Clone, Default)]
@@ -221,6 +241,12 @@ fn read_list(plan: &Plan) -> Leased<Answer> {
         if let Some(Err(error)) = &directory {
             return refused(plan, *error);
         }
+        let plan = plan.for_lifecycle(
+            directory
+                .as_ref()
+                .and_then(|directory| directory.as_ref().ok())
+                .is_none_or(|directory| crate::state::supports_lifecycle(&directory.me)),
+        );
         let projects = directory
             .as_ref()
             .and_then(|directory| directory.as_ref().ok())
@@ -229,8 +255,8 @@ fn read_list(plan: &Plan) -> Leased<Answer> {
         let mut read = |query: &DecisionQuery, page: &subspace_api_client::PageRequest| {
             client.decisions(query, page)
         };
-        let found = scope::read(plan, projects, backend, &mut read).map(|mut found| {
-            found.reveal = reveal(plan, &found, |wider| {
+        let found = scope::read(&plan, projects, backend, &mut read).map(|mut found| {
+            found.reveal = reveal(&plan, &found, |wider| {
                 scope::first(wider, projects, backend, &mut read)
                     .ok()
                     .flatten()
@@ -331,6 +357,34 @@ mod tests {
 
     use super::{Failure, Leased, directory_projects, failure, leased};
     use crate::fixtures;
+
+    #[test]
+    fn restoring_a_lifecycle_view_on_an_older_server_reads_all_decisions() {
+        use crate::model::{Choice, View, query};
+
+        for view in [View::Withdrawn, View::AssignedToMe] {
+            let choice = Choice {
+                view,
+                ..Choice::default()
+            };
+            let plan = super::Plan {
+                query: query(&choice, "keep this search"),
+                probe: Some(choice),
+                directory: true,
+                stop: super::Stop::default(),
+                initiative: None,
+                projects: Arc::from([]),
+                next: None,
+            };
+            let supported = plan.for_lifecycle(true);
+            assert_eq!(supported.probe.unwrap().view, view);
+            let restored = plan.for_lifecycle(false);
+            assert!(restored.query.status.is_empty());
+            assert!(!restored.query.assigned_to_me);
+            assert_eq!(restored.query.q.as_deref(), Some("keep this search"));
+            assert_eq!(restored.probe.unwrap().view, View::All);
+        }
+    }
 
     #[test]
     fn a_project_directory_failure_is_independent_of_the_decisions_session() {

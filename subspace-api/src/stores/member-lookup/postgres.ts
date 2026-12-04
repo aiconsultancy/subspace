@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { fleets, memberIdentities, organisations, ships, users } from "../../schema";
@@ -13,6 +13,18 @@ import {
 } from "./lookup";
 
 const query = memberQueries(schema);
+
+/** The stored row, including inactive members and reserved subjects, in the caller's transaction. */
+export const findMemberBySubjectPostgres = (
+  db: EffectPgDatabase,
+  organisationId: string,
+  subject: string,
+) =>
+  db
+    .select()
+    .from(users)
+    .where(and(eq(users.organisationId, organisationId), eq(users.subject, subject)))
+    .pipe(Effect.map(([row]) => row));
 
 const registeredPostgres = (db: EffectPgDatabase, account: SignInAccount) =>
   db

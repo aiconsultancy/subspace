@@ -104,6 +104,32 @@ pub(crate) fn facts(
         detail.rejected_by_user_id.as_deref(),
         people,
     ));
+    if detail.can_reassign.is_some() || detail.required_approver.is_some() {
+        let recipient = detail
+            .required_approver
+            .as_ref()
+            .or(detail.assignee.as_ref());
+        facts.push((
+            "Assigned to",
+            recipient.map_or_else(
+                || {
+                    if detail.assignee_id.is_some() {
+                        "Unavailable"
+                    } else {
+                        "Open to eligible people"
+                    }
+                    .to_owned()
+                },
+                |person| person.display_name.clone(),
+            ),
+        ));
+    }
+    facts.extend(stamp(
+        "Withdrawn",
+        detail.withdrawn_at.as_deref(),
+        detail.withdrawn_by_user_id.as_deref(),
+        people,
+    ));
     facts.push(("Project", words::project_of(detail, projects)));
     facts.extend(tags(detail));
     facts.push(("Revision", detail.revision_number.to_string()));

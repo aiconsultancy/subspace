@@ -239,6 +239,39 @@ function chatUploadStoreTests(open: () => Promise<Store>) {
   const remove = (member: Member, reference: string) =>
     store.run(({ chats, reads }) => deleteChatWith(reads, chats, member, reference));
 
+  test("reads and deletes upload state by organisation and normalised row ID", async () => {
+    await store.run(({ chats }) =>
+      Effect.gen(function* () {
+        const row = yield* chats.reserve({
+          organisationId: fixture.org,
+          uploadedById: fixture.uploader.id,
+          clientId: id(),
+          fileName: "state.txt",
+          contentType: "text/plain",
+          sizeBytes: 1,
+          sha256: digest(Buffer.from("a")),
+          sourceIssueId: null,
+          chatSourceVerified: false,
+          expiresAt: new Date(Date.now() + dayMilliseconds),
+        });
+        expect(row).toBeDefined();
+        const identity = { organisationId: fixture.org, id: row!.id.toUpperCase() };
+        const foreign = { ...identity, organisationId: fixture.foreign.organisationId };
+        expect(yield* chats.stateOf(identity)).toBe("pending");
+        expect(yield* chats.stateOf(foreign)).toBeUndefined();
+        expect(yield* chats.stateOf({ ...identity, id: id() })).toBeUndefined();
+        yield* chats.markDeleted(foreign);
+        expect(yield* chats.stateOf(identity)).toBe("pending");
+        yield* chats.markReady(identity);
+        expect(yield* chats.stateOf(identity)).toBe("ready");
+        yield* chats.markDeleted(identity);
+        expect(yield* chats.stateOf(identity)).toBe("deleted");
+        yield* chats.markDeleted(identity);
+        expect(yield* chats.stateOf(identity)).toBe("deleted");
+      }),
+    );
+  });
+
   test("writes a chat upload and reads it whole and in ranges", async () => {
     const long = `${"a".repeat(32_768)}tail`;
     const created = await create(

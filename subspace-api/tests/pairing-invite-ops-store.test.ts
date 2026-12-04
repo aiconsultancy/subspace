@@ -505,22 +505,30 @@ function cases(open: () => Promise<Backend>) {
       Effect.gen(function* () {
         const organisationId = yield* fresh();
         const member = yield* pairedPerson(organisationId);
-        const instant = new Date(Date.UTC(2030, 0, 1));
+        const instant = new Date(Date.UTC(2030, 0, 1, 0, 0, 0, 123));
         const expiresBeforeInstant = newId();
+        const expiresAtInstant = newId();
         const expiresAfterInstant = newId();
         yield* b.admin.invite({
           id: expiresBeforeInstant,
           organisationId,
           userId: member.id,
           tokenHash: sha(expiresBeforeInstant),
-          expiresAt: new Date(Date.UTC(2029, 0, 1)),
+          expiresAt: new Date(instant.getTime() - 1),
+        });
+        yield* b.admin.invite({
+          id: expiresAtInstant,
+          organisationId,
+          userId: member.id,
+          tokenHash: sha(expiresAtInstant),
+          expiresAt: instant,
         });
         yield* b.admin.invite({
           id: expiresAfterInstant,
           organisationId,
           userId: member.id,
           tokenHash: sha(expiresAfterInstant),
-          expiresAt: new Date(Date.UTC(2031, 0, 1)),
+          expiresAt: new Date(instant.getTime() + 1),
         });
         const { invite, revokedInvites } = yield* issue(organisationId, member.id, {
           now: instant,
@@ -529,6 +537,12 @@ function cases(open: () => Promise<Backend>) {
         expect(invite.expiresAt).toEqual(new Date(instant.getTime() + 3600 * 1000));
         expect(yield* b.admin.inviteRecord(expiresBeforeInstant)).toMatchObject({
           revokedAt: null,
+        });
+        expect(yield* b.admin.inviteRecord(expiresAtInstant)).toMatchObject({
+          revokedAt: null,
+        });
+        expect(yield* b.admin.inviteRecord(expiresAfterInstant)).toMatchObject({
+          revokedAt: instant,
         });
       }),
     ));
@@ -678,6 +692,11 @@ function cases(open: () => Promise<Backend>) {
         expect(yield* signsIn(member, false)).toBe(false);
         const credential = yield* device(organisationId, member.id);
         expect(yield* signsIn(member, false)).toBe(true);
+        expect(
+          yield* b.transaction((edits) =>
+            edits.activeDevice(organisationId.toUpperCase(), member.id.toUpperCase()),
+          ),
+        ).toBe(true);
         yield* b.admin.revokeDevice(credential, new Date());
         expect(yield* signsIn(member, false)).toBe(false);
       }),
@@ -698,6 +717,11 @@ function cases(open: () => Promise<Backend>) {
         });
         expect(yield* signsIn(member, false)).toBe(true);
         expect(yield* signsIn(member, true)).toBe(false);
+        expect(
+          yield* b.transaction((edits) =>
+            edits.linkedAccount(organisationId.toUpperCase(), member.id.toUpperCase(), false),
+          ),
+        ).toBe(true);
         yield* b.admin.link({
           id: newId(),
           organisationId,
@@ -719,6 +743,12 @@ function cases(open: () => Promise<Backend>) {
         const workosPerson = yield* providerPerson(workos);
         const entraPerson = yield* providerPerson(entra);
         const pairingPerson = yield* providerPerson(pairing);
+        expect(
+          yield* b.transaction((edits) => edits.organisationProvider(workos.toUpperCase())),
+        ).toBe("workos");
+        expect(
+          yield* b.transaction((edits) => edits.organisationProvider(newId())),
+        ).toBeUndefined();
         expect(yield* signsIn(workosPerson, false)).toBe(true);
         expect(yield* signsIn(workosPerson, true)).toBe(false);
         expect(yield* signsIn(entraPerson, true)).toBe(true);

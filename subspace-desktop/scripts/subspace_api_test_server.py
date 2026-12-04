@@ -1603,6 +1603,12 @@ class FixtureServer(ThreadingHTTPServer):
                         ]),
                     )
                     if decision_scenario == 'answer-notes':
+                        assignee = dict(userId=ADA['userId'], displayName=ADA['displayName'],
+                                        kind='human', available=True)
+                        row.update(assigneeId=ADA['userId'], assignee=assignee,
+                                   canReassign=True, canWithdraw=True)
+                        detail.update(assigneeId=ADA['userId'], assignee=assignee,
+                                      canReassign=True, canWithdraw=True)
                         detail['choices']['options'][1].update(
                             label='Enable for all fleets with changes', notes='required',
                             description='Describe what to change before enabling the rollout.',
@@ -1810,6 +1816,8 @@ class Handler(BaseHTTPRequestHandler):
             return 200, dict(userId=ADA['userId'], kind='human', displayName=ADA['displayName'],
                              username=IRC_ACCOUNT, email='ada@example.test', agentName=None, agentRank=None,
                              fleet=None, ship=None,
+                             **(dict(features=['decisionLifecycle'])
+                                if self.server.decision_scenario == 'answer-notes' else {}),
                              **(dict(isAdmin=True) if self.server.headscale_settings or self.server.fleet_checkout else {}))
         if method == 'GET' and self.server.headscale_settings:
             if path == '/api/v1/me/pairing':

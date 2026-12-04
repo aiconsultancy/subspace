@@ -32,7 +32,7 @@ export type DecisionState = {
   readonly decision: DecisionRecord;
   readonly project: Pick<
     ProjectRow,
-    "archivedAt" | "initiativeId" | "humanApprovalApprovers" | "humanApprovalRules"
+    "archivedAt" | "leadId" | "initiativeId" | "humanApprovalApprovers" | "humanApprovalRules"
   >;
 };
 

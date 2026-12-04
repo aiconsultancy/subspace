@@ -371,6 +371,16 @@ function administrationTests(open: Open) {
           registration: registration({ name: "Spark", fleetId: data.beta.id, ship: "BEACON" }),
         });
         expect(spark).toMatchObject({ name: "Spark", ship: "Beacon" });
+        expect(spark.shipId).toBe(vega.shipId);
+        expect(yield* engine.shipNames(data.beta.id)).toEqual(["Beacon", "Lantern"]);
+
+        const nova = yield* engine.change(admin, {
+          kind: "register",
+          registration: registration({ name: "Nova", fleetId: data.alpha.id, ship: "BEACON" }),
+        });
+        expect(nova).toMatchObject({ fleet: "alpha", ship: "BEACON" });
+        expect(nova.shipId).not.toBe(vega.shipId);
+        expect(yield* engine.shipNames(data.alpha.id)).toEqual(["BEACON", "Bridge"]);
         expect(yield* engine.shipNames(data.beta.id)).toEqual(["Beacon", "Lantern"]);
       }),
     ));

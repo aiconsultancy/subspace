@@ -19,3 +19,7 @@ export function fleetReferenceQuery(fleets: Fleets, organisationId: string, refe
 export function fleetIdScope(fleets: Fleets, organisationId: string, fleetId: string) {
   return and(eq(fleets.organisationId, organisationId), eq(fleets.id, fleetId));
 }
+
+export function fleetExistsQuery(fleets: Fleets, organisationId: string, fleetId: string) {
+  return sql`select 1 from ${fleets} where ${fleetIdScope(fleets, organisationId, fleetId)}`;
+}

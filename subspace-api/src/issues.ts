@@ -7,6 +7,7 @@ import type { Member } from "./identity";
 import {
   readableProjectIds,
   scopedInitiativePolicy,
+  type InitiativePolicy,
   visibleProjectFilter,
 } from "./initiative-policy";
 import {
@@ -30,6 +31,7 @@ import {
   states,
   stateTypes,
 } from "./schema";
+import { boundedIssueCount, issueJoins } from "./stores/issue-list/query";
 import { issueActivityInput } from "./stores/issue-activity/activity";
 import { appendPostgresIssueActivity } from "./stores/issue-activity/postgres";
 import {
@@ -58,6 +60,7 @@ import {
 import { issueEditsPostgres } from "./stores/issue-edits/postgres";
 import { editIssueSqlite, setIssueArchivedSqlite } from "./stores/issue-edits/sqlite";
 import { lookupIssuePostgres } from "./stores/issue-lookup/postgres";
+import { lookupReadableIssuePostgres } from "./stores/initiative-access/postgres";
 import {
   finishIssuePage,
   issueCursorScope,
@@ -74,6 +77,7 @@ import { createIssueSqlite } from "./stores/issue-create/sqlite";
 import { issueCreatePostgres } from "./stores/issue-create/postgres";
 import { groupIssuesSqlite, listIssuesSqlite } from "./stores/issue-list/sqlite";
 import { selectLinkedRelationsPostgres } from "./stores/issue-relations/postgres";
+import { duplicateTargetQuery } from "./stores/issue-relations/query";
 import { issueSnapshotPostgres } from "./stores/issue-snapshot/postgres";
 import { issueDto, issueSummariesInOrder } from "./stores/issue-summary/summary";
 import { refreshTrackerStates, datesForState } from "./stores/tracker-refresh/policy";
@@ -97,24 +101,8 @@ export const readIssue = (db: Db, member: Member, reference: string) =>
     return row;
   });
 
-function issueJoins(org: string) {
-  return {
-    project: and(eq(projects.organisationId, org), eq(projects.id, issues.projectId)),
-    state: and(
-      eq(states.organisationId, org),
-      eq(states.id, issues.stateId),
-      eq(states.projectId, issues.projectId),
-    ),
-    cycle: and(
-      eq(cycles.organisationId, org),
-      eq(cycles.id, issues.cycleId),
-      eq(cycles.projectId, issues.projectId),
-    ),
-  };
-}
-
 function joinedIssues(db: Db, org: string) {
-  const joins = issueJoins(org);
+  const joins = issueJoins({ issues, projects, states, cycles }, org);
   return db
     .select({ issue: issues, project: projects, state: states, cycle: cycles })
     .from(issues)
@@ -133,17 +121,10 @@ export function detailFrom(db: Db, member: Member, id: string) {
     );
     if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
     const issue = row.issue;
-    const [duplicateLink] = yield* db
-      .select({ id: issueRelations.targetId })
-      .from(issueRelations)
-      .where(
-        and(
-          eq(issueRelations.organisationId, org),
-          eq(issueRelations.kind, "duplicateOf"),
-          eq(issueRelations.sourceId, id),
-        ),
-      )
-      .limit(1);
+    const [duplicateLink] = yield* db.execute<{ id: string }>(
+      duplicateTargetQuery({ issueRelations }, org, id),
+      "objects",
+    );
     const linkedIds = [issue.parentId, duplicateLink?.id].filter((target): target is string =>
       Boolean(target),
     );
@@ -152,8 +133,6 @@ export function detailFrom(db: Db, member: Member, id: string) {
           and(inOrg(member), readable, inArray(issues.id, linkedIds)),
         )
       : [];
-    const parent = linked.find(({ issue: target }) => target.id === issue.parentId);
-    const duplicate = linked.find(({ issue: target }) => target.id === duplicateLink?.id);
     const filters = { parent: id, order: "manual" } as const;
     const result = yield* issuePage(
       joinedIssues(db, org),
@@ -162,17 +141,24 @@ export function detailFrom(db: Db, member: Member, id: string) {
       filters.order,
     );
     const snapshot = yield* issueSnapshotPostgres(db, member, [row, ...result.items], row);
-    return issueDetailDto(row, { parent, duplicate }, result, {
+    return issueDetailDto(row, { rows: linked, duplicateId: duplicateLink?.id }, result, {
       snapshot,
       todos: yield* todoDtos(db, member, yield* todoRows(db, member, issue.id)),
     });
   });
 }
 
-export function issueRowsById(db: Db, member: Member, ids: readonly string[]) {
+/** A supplied policy must belong to the caller's fixed read snapshot; omit it on other reads. */
+export function issueRowsById(
+  db: Db,
+  member: Member,
+  ids: readonly string[],
+  snapshotPolicy?: InitiativePolicy | null,
+) {
   return Effect.gen(function* () {
     if (!ids.length) return [];
-    const policy = yield* scopedInitiativePolicy(db, member);
+    const policy =
+      snapshotPolicy === undefined ? yield* scopedInitiativePolicy(db, member) : snapshotPolicy;
     const rows = yield* joinedIssues(db, member.organisationId).where(
       and(
         inOrg(member),
@@ -180,7 +166,8 @@ export function issueRowsById(db: Db, member: Member, ids: readonly string[]) {
         inArray(issues.id, ids),
       ),
     );
-    const snapshot = yield* issueSnapshotPostgres(db, member, rows);
+    // Only an explicitly supplied snapshot policy skips the snapshot loader's own policy read.
+    const snapshot = yield* issueSnapshotPostgres(db, member, rows, undefined, snapshotPolicy);
     return issueSummariesInOrder(ids, rows, snapshot);
   });
 }
@@ -271,6 +258,21 @@ export const listIssuesPostgres = (db: Db, member: Member, query: typeof IssueQu
     );
   });
 
+export const countIssuesPostgres = (db: Db, member: Member, filters: IssueFilter) =>
+  db.transaction(
+    (tx) =>
+      Effect.gen(function* () {
+        const parent = yield* resolveParent(tx, member, filters.parent);
+        const { where } = yield* issueConditions(tx, member, filters, parent);
+        const [row] = yield* tx.execute<{ count: number }>(
+          boundedIssueCount({ issues, projects, states, cycles }, member.organisationId, where),
+          "objects",
+        );
+        return row!.count;
+      }),
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+
 export const listIssues = (member: Member, query: typeof IssueQuery.Type) =>
   onBackend({
     postgres: (db) => listIssuesPostgres(db, member, query),
@@ -298,7 +300,7 @@ const groupIssuesPostgres = (db: Db, member: Member, query: typeof GroupQuery.Ty
           const { where, project } = yield* issueConditions(tx, member, filters, parent);
           const scopedProject = groupBy === "state" ? project : null;
           const dimension = scopedProject ? states.id : states.type;
-          const joins = issueJoins(org);
+          const joins = issueJoins({ issues, projects, states, cycles }, org);
           const counts = yield* tx
             .select({ group: dimension, count: sql<number>`count(*)::int` })
             .from(issues)
@@ -494,9 +496,10 @@ export const listRelations = (
       db.transaction(
         (tx) =>
           Effect.gen(function* () {
-            const issue = yield* readIssue(tx, member, reference);
             const org = member.organisationId;
             const policy = yield* scopedInitiativePolicy(tx, member);
+            const issue = yield* lookupReadableIssuePostgres(tx, member, policy, reference);
+            if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
             const scope = { org, relations: issue.id };
             const anchor = yield* cursorAnchor(scope, query.cursor);
             const limit = query.limit ?? 50;
@@ -510,7 +513,7 @@ export const listRelations = (
                 : undefined,
             });
             return yield* linkedRelationPage(scope, linked, limit, (ids) =>
-              issueRowsById(tx, member, ids),
+              issueRowsById(tx, member, ids, policy),
             );
           }),
         { isolationLevel: "repeatable read", accessMode: "read only" },

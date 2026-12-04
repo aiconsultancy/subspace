@@ -78,6 +78,12 @@ function row(id: string, actor: Member, status: Row["decision"]["status"] = "pro
       approvalProgress: null,
       selectedOptionId: null,
       answerNotes: null,
+      assigneeId: null,
+      primaryIssueId: null,
+      humanResponseRequired: false,
+      withdrawnAt: null,
+      withdrawnByUserId: null,
+      withdrawalReason: null,
       chatExpiresAt: null,
       chatAnswerSource: null,
       tags: ["design"],
@@ -239,7 +245,7 @@ test("list items carry recordedBy and madeBy but not the detail's fields", async
 });
 
 test("the counts route is not taken by the decision ID route, nor the reverse", async () => {
-  const counts = { proposed: 1, accepted: 4, rejected: 1, superseded: 2, total: 8 };
+  const counts = { proposed: 1, accepted: 4, rejected: 1, superseded: 2, withdrawn: 0, total: 8 };
   reply = counts;
   const response = await get("/decisions/counts");
   expect(response.status).toBe(200);
@@ -256,7 +262,7 @@ test("the counts route is not taken by the decision ID route, nor the reverse", 
 });
 
 test("counts validate the list's filters and ignore parameters the list would not know", async () => {
-  reply = { proposed: 0, accepted: 0, rejected: 0, superseded: 0, total: 0 };
+  reply = { proposed: 0, accepted: 0, rejected: 0, superseded: 0, withdrawn: 0, total: 0 };
   for (const query of ["madeByType=robot", "tag=%00", "project=EX%00A", "q=%00"]) {
     const list = await get(`/decisions?${query}`);
     const counts = await get(`/decisions/counts?${query}`);

@@ -948,6 +948,40 @@ describe("the SQLite initiative read store", () => {
 
   defineScenarios(() => backend!);
 
+  test("decodes all organisation project settings before initiative and archival filtering", async () => {
+    const f = backend!.fixture;
+    const admin = await backend!.member(f.admin);
+    const writer = new SqliteFile(path!);
+    const original = writer
+      .query<{ cycle_settings: string }, [string]>(
+        "SELECT cycle_settings FROM projects WHERE id = ?",
+      )
+      .get(f.old)!.cycle_settings;
+    try {
+      writer.run("UPDATE projects SET cycle_settings = ? WHERE id = ?", [
+        JSON.stringify({
+          enabled: true,
+          lengthWeeks: 3,
+          startDay: "not-a-day",
+          cyclesAhead: 4,
+          carryOver: false,
+        }),
+        f.old,
+      ]);
+      // This archived project belongs to a different branch, but its invalid codec still dies.
+      await expect(backend!.projects(admin, f.bravo)).rejects.toThrow(
+        'Expected "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday"\n  at ["startDay"]',
+      );
+      const foreign = await backend!.member(f.foreignUser);
+      expect(
+        valueOf(await backend!.projects(foreign, f.foreignProgramme)).items.map(({ id }) => id),
+      ).toEqual([f.foreignPlan]);
+    } finally {
+      writer.run("UPDATE projects SET cycle_settings = ? WHERE id = ?", [original, f.old]);
+      writer.close();
+    }
+  });
+
   test("sorts mixed-case membership names bytewise, as on the pinned PostgreSQL image", async () => {
     const fixture = backend!.fixture;
     const writer = new SqliteFile(path!);
@@ -973,6 +1007,7 @@ describe("the SQLite initiative read store", () => {
       writer.run("PRAGMA busy_timeout = 100");
       writer.run("BEGIN IMMEDIATE");
       writer.run("UPDATE initiatives SET name = 'Uncommitted' WHERE id = ?", [ids.alpha]);
+      writer.run("UPDATE projects SET name = 'Uncommitted project' WHERE id = ?", [ids.launch]);
       writer.run(
         "INSERT INTO initiative_memberships (organisation_id, initiative_id, user_id) VALUES (?, ?, ?)",
         [backend!.fixture.org, ids.bravo, ids.owner],
@@ -984,6 +1019,11 @@ describe("the SQLite initiative read store", () => {
       ]);
       const admin = await backend!.member(ids.admin);
       expect(valueOf(await backend!.detail(admin, ids.alpha)).name).toBe("Alpha Programme");
+      expect(
+        valueOf(await backend!.projects(admin, ids.alpha, { scope: "direct" })).items.map(
+          ({ name }) => name,
+        ),
+      ).toEqual(["Alpha Launch"]);
     } finally {
       writer.run("ROLLBACK");
       writer.close();

@@ -1012,7 +1012,13 @@ export const issueRelations = pgTable(
   ],
 );
 
-export const decisionStatuses = ["proposed", "accepted", "rejected", "superseded"] as const;
+export const decisionStatuses = [
+  "proposed",
+  "accepted",
+  "rejected",
+  "superseded",
+  "withdrawn",
+] as const;
 export const evidenceKinds = [
   "ircMessage",
   "teamsMessage",
@@ -1044,6 +1050,12 @@ export const decisions = pgTable(
     approvalProgress: jsonb("approval_progress").$type<ApprovalProgress>(),
     selectedOptionId: text("selected_option_id"),
     answerNotes: text("answer_notes"),
+    assigneeId: uuid("assignee_id"),
+    primaryIssueId: uuid("primary_issue_id"),
+    humanResponseRequired: boolean("human_response_required").notNull().default(false),
+    withdrawalReason: text("withdrawal_reason"),
+    withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
+    withdrawnByUserId: uuid("withdrawn_by_user_id"),
     chatExpiresAt: timestamp("chat_expires_at", { withTimezone: true }),
     chatAnswerSource: jsonb("chat_answer_source").$type<typeof ChatAnswerSource.Type>(),
     tags: jsonb().$type<readonly string[]>().notNull().default([]),
@@ -1078,6 +1090,18 @@ export const decisions = pgTable(
     foreignKey({
       columns: [table.organisationId, table.projectId],
       foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
+      columns: [table.organisationId, table.assigneeId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [table.organisationId, table.primaryIssueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }),
+    foreignKey({
+      columns: [table.organisationId, table.withdrawnByUserId],
+      foreignColumns: [users.organisationId, users.id],
     }),
     foreignKey({
       columns: [table.organisationId, table.madeByUserId],
