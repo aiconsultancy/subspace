@@ -142,9 +142,24 @@ import { Effect } from "effect";
 import { migrateSqlite } from ${JSON.stringify(migrationModule)};
 ${
   gated
-    ? `const start = new Promise((resolve) => process.once("message", resolve));
-process.send("ready");
-await start;`
+    ? `import { Database } from "bun:sqlite";
+async function signalThenWait(message) {
+  const next = new Promise((resolve) => process.once("message", resolve));
+  process.send(message);
+  await next;
+}
+await signalThenWait("ready");
+const probe = new Database(${JSON.stringify(path)});
+try {
+  probe.run("PRAGMA busy_timeout = 0");
+  probe.run("BEGIN IMMEDIATE");
+  throw new Error("The write lock did not block the migration process.");
+} catch (error) {
+  if (error.code !== "SQLITE_BUSY") throw error;
+} finally {
+  probe.close();
+}
+await signalThenWait("contended");`
     : ""
 }
 const code = await Effect.runPromise(
@@ -164,12 +179,14 @@ process.exit(code);
 
 function startMigration(program: string) {
   const ready = Promise.withResolvers<void>();
+  const contended = Promise.withResolvers<void>();
   const child = Bun.spawn([process.execPath, "-e", program], {
     cwd: packageRoot,
     stdout: "pipe",
     stderr: "pipe",
     ipc(message) {
       if (message === "ready") ready.resolve();
+      if (message === "contended") contended.resolve();
     },
   });
   const result = Promise.all([
@@ -177,13 +194,21 @@ function startMigration(program: string) {
     new Response(child.stderr).text(),
     child.exited,
   ]).then(([stdout, , exitCode]) => ({ exitCode, stdout: stdout.trim() }));
-  const readyOrExited = Promise.race([
-    ready.promise,
-    child.exited.then((code) => {
-      throw new Error(`The migration process exited before it was ready with code ${code}.`);
-    }),
-  ]);
-  return { child, ready: readyOrExited, result };
+  const wait = (signal: Promise<void>) =>
+    Promise.race([
+      signal,
+      result.then(({ exitCode, stdout }) => {
+        throw new Error(
+          `The migration process exited before its lock test with code ${exitCode}: ${stdout}`,
+        );
+      }),
+    ]);
+  return {
+    child,
+    ready: () => wait(ready.promise),
+    contended: () => wait(contended.promise),
+    result,
+  };
 }
 
 describe("SQLite file lifecycle", () => {
@@ -306,12 +331,14 @@ describe("SQLite file lifecycle", () => {
       const migrations = [startMigration(program), startMigration(program)];
 
       try {
-        await Promise.all(migrations.map(({ ready }) => ready));
+        await Promise.all(migrations.map(({ ready }) => ready()));
         holder.run("BEGIN IMMEDIATE");
         try {
-          for (const { child } of migrations) child.send("start");
-          // Keep the write lock while the already-started processes contend, then
-          // release it well before the driver's busy timeout.
+          for (const { child } of migrations) child.send("probe");
+          await Promise.all(migrations.map(({ contended }) => contended()));
+          // Both processes saw SQLite reject their write lock. Start the real
+          // migrations, then release the lock within the driver's busy timeout.
+          for (const { child } of migrations) child.send("migrate");
           await Bun.sleep(200);
           expect(migrations.map(({ child }) => child.exitCode)).toEqual([null, null]);
         } finally {
