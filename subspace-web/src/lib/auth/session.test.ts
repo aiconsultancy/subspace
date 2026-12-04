@@ -6,9 +6,11 @@ import {
 } from "./adapter.ts";
 import { AuthSession, takeReturnUrl } from "./session.ts";
 import { PairingRefusedError } from "@/lib/pairing/refusals.ts";
+import { tabGroup } from "@/test/session-tabs.ts";
 
 import type { RuntimeConfigResult } from "@/lib/runtime-config.ts";
 import type { AuthAdapter } from "./adapter.ts";
+import type { TestTab } from "@/test/session-tabs.ts";
 
 const config: RuntimeConfigResult = {
   ok: true,
@@ -32,6 +34,7 @@ function fakeAdapter(overrides: Partial<AuthAdapter> = {}): AuthAdapter {
     signOut: vi.fn<AuthAdapter["signOut"]>(async () => {}),
     getAccessToken: vi.fn<AuthAdapter["getAccessToken"]>(async () => "token-1"),
     onUnauthorised: vi.fn<AuthAdapter["onUnauthorised"]>(() => "expired"),
+    forgetLocally: vi.fn<AuthAdapter["forgetLocally"]>(),
     ...overrides,
   };
 }
@@ -360,5 +363,140 @@ describe("AuthSession", () => {
     expect(
       globalThis.localStorage.getItem("subspace.auth.provider"),
     ).toBeNull();
+  });
+
+  describe("with other tabs of the browser", () => {
+    function sessionIn(tab: TestTab, adapter: AuthAdapter) {
+      return new AuthSession({
+        loadConfig: async () => config,
+        createAdapter: async () => adapter,
+        tabs: tab.tabs,
+      });
+    }
+
+    async function signedIn(tab: TestTab, adapter = fakeAdapter()) {
+      const auth = sessionIn(tab, adapter);
+
+      await auth.initialise();
+      await auth.signIn("dev", "/");
+
+      return { auth, adapter };
+    }
+
+    it("ends every other tab's session when one tab signs out", async () => {
+      const browser = tabGroup();
+      const here = await signedIn(browser.open());
+      const there = await signedIn(browser.open());
+      const ended = vi.fn<() => void>();
+      const expired = vi.fn<() => void>();
+
+      there.auth.onEnded(ended);
+      there.auth.onExpired(expired);
+
+      await here.auth.signOut();
+
+      expect([here.auth.getState(), there.auth.getState()]).toMatchObject([
+        { status: "signedOut", notice: null },
+        { status: "signedOut", notice: "signedOutElsewhere" },
+      ]);
+      // The other tab forgets the person's data and goes to sign in.
+      expect([ended.mock.calls, expired.mock.calls]).toStrictEqual([
+        [[]],
+        [[]],
+      ]);
+      await expect(there.auth.getAccessToken()).rejects.toBeInstanceOf(
+        AuthenticationRequiredError,
+      );
+      // Only the tab that signed out asks the provider; the other forgets locally.
+      expect([
+        vi.mocked(here.adapter.signOut).mock.calls.length,
+        vi.mocked(there.adapter.signOut).mock.calls.length,
+        vi.mocked(there.adapter.forgetLocally).mock.calls.length,
+      ]).toStrictEqual([1, 0, 1]);
+    });
+
+    it("ends a start-up that another tab's sign-out overtook", async () => {
+      const browser = tabGroup();
+
+      const { promise: restored, resolve: restore } =
+        Promise.withResolvers<Awaited<ReturnType<AuthAdapter["initialise"]>>>();
+
+      const adapter = fakeAdapter({ initialise: async () => restored });
+
+      globalThis.localStorage.setItem("subspace.auth.provider", "dev");
+
+      const there = sessionIn(browser.open(), adapter);
+      const starting = there.initialise();
+      const here = await signedIn(browser.open());
+
+      await here.auth.signOut();
+      restore({ name: "Ada Kim", username: "ada@example.com" });
+      await starting;
+
+      expect(there.getState()).toMatchObject({
+        status: "signedOut",
+        notice: "signedOutElsewhere",
+      });
+      expect(adapter.forgetLocally).toHaveBeenCalledWith();
+      await expect(there.getAccessToken()).rejects.toBeInstanceOf(
+        AuthenticationRequiredError,
+      );
+    });
+
+    it("drops the other tab's adapter, and whatever it holds in memory", async () => {
+      const browser = tabGroup();
+
+      const createAdapter = vi.fn<() => Promise<AuthAdapter>>(async () =>
+        fakeAdapter(),
+      );
+
+      const there = new AuthSession({
+        loadConfig: async () => config,
+        createAdapter,
+        tabs: browser.open().tabs,
+      });
+
+      await there.initialise();
+      await there.signIn("dev", "/");
+
+      const here = await signedIn(browser.open());
+
+      await here.auth.signOut();
+      await there.signIn("dev", "/");
+
+      expect(createAdapter).toHaveBeenCalledTimes(2);
+    });
+
+    it("ends the session when, back in view, the browser no longer holds it", async () => {
+      const tab = tabGroup().open();
+
+      const stillSignedIn = vi
+        .fn<NonNullable<AuthAdapter["stillSignedIn"]>>()
+        .mockResolvedValueOnce(true)
+        .mockRejectedValueOnce(new Error("storage is busy"))
+        .mockResolvedValue(false);
+
+      const { auth } = await signedIn(tab, fakeAdapter({ stillSignedIn }));
+
+      tab.resume();
+      await vi.waitFor(() => {
+        expect(stillSignedIn).toHaveBeenCalledTimes(1);
+      });
+      tab.resume();
+      await vi.waitFor(() => {
+        expect(stillSignedIn).toHaveBeenCalledTimes(2);
+      });
+
+      expect(auth.isSignedIn()).toBe(true);
+
+      tab.resume();
+
+      await vi.waitFor(() => {
+        expect(auth.getState()).toMatchObject({
+          status: "signedOut",
+          notice: "signedOutElsewhere",
+        });
+      });
+    });
   });
 });

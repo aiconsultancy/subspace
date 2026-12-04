@@ -62,6 +62,33 @@ The API's `/config.json` lists the ways to sign in: WorkOS, Microsoft
 Entra ID, development sign-in, and workstation pairing when it says
 `pairing: true`. Each provider's code loads only when it is used.
 
+**WorkOS and Microsoft Entra ID** send the browser back to
+`<origin>/auth/callback`; register that address as the redirect URI (with
+Entra, on the single-page application platform). MSAL renews Entra tokens
+silently in a hidden frame that comes back to the same address. There the
+page only hands Microsoft's answer to the app through MSAL's redirect bridge
+(`@azure/msal-browser/redirect-bridge`) and does not start the app, so no
+other address needs registering. If that renewal fails (the refresh token
+has expired and Microsoft wants the person), the app asks them to sign in
+again. Signing out comes back to `/auth/callback` too, which sends a
+signed-out visitor to the sign-in page: Entra accepts it as a registered
+redirect URI, while WorkOS keeps a separate list of sign-out redirects, so
+add `<origin>/auth/callback` there as well.
+
+Signing out in one tab signs out every tab of this browser: the tab tells
+the others over a `BroadcastChannel` (a `localStorage` key where there is
+none). They end their sessions and forget what they keep for them, in
+memory and in storage, without contacting the provider: the development
+token, MSAL's cache, AuthKit's refresh token and organisation, and the
+paired key while it is still theirs. A reload cannot bring the session
+back, and a tab still starting up ends signed out. Signing out removes only
+the paired key it signed in with, so a key another tab paired meanwhile
+stays. A paired tab also checks, whenever it is shown or focused
+again, that the browser still stores its key. Without a custom AuthKit
+domain, WorkOS keeps its refresh token in `localStorage`, shared by every
+tab, so each tab checks that every token it gets is still for the person it
+signed in as; a token for someone else signs the tab out.
+
 **Workstation pairing** signs in with a key that belongs to this browser.
 Someone signed in elsewhere creates a one-time invite (account menu, Pair
 another device), or an administrator issues one. On the sign-in page,

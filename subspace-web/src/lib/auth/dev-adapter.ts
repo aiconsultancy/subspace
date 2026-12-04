@@ -88,7 +88,11 @@ export function createDevAdapter(now: () => number = Date.now): AuthAdapter {
             Accept: "application/json",
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ name, email }),
+          // A blank field is left out, so the API uses its own default.
+          body: JSON.stringify({
+            ...(name !== null && { name }),
+            ...(email !== null && { email }),
+          }),
         },
       );
 
@@ -118,6 +122,11 @@ export function createDevAdapter(now: () => number = Date.now): AuthAdapter {
     },
 
     signOut() {
+      forget();
+    },
+
+    // The token lives in this tab's `sessionStorage`.
+    forgetLocally() {
       forget();
     },
 

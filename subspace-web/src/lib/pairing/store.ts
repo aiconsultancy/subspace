@@ -65,13 +65,21 @@ export interface PendingDevice extends DeviceCredential {
 /** Answers now (in memory) or later (IndexedDB); callers await either. */
 export interface PairingStore {
   readonly readPaired: () => Awaitable<PairedDevice | null>;
-  /** Saves the paired device and drops every pending key. */
+  /**
+   * Saves the paired device and drops the pending key it was confirmed
+   * from (the same fingerprint). Other pending keys stay: each waits for
+   * its own invite.
+   */
   readonly writePaired: (device: PairedDevice) => Awaitable<void>;
   readonly listPending: () => Awaitable<PendingDevice[]>;
   readonly writePending: (device: PendingDevice) => Awaitable<void>;
   readonly removePending: (fingerprint: string) => Awaitable<void>;
-  /** Forgets everything: the paired device and every pending key. */
-  readonly clear: () => Awaitable<void>;
+  /**
+   * Forgets the paired device if it is still the one with `fingerprint`.
+   * Another tab may have paired this browser again meanwhile; that key, and
+   * every pending key, stays.
+   */
+  readonly removePaired: (fingerprint: string) => Awaitable<void>;
 }
 
 const pairedKey = "paired";
@@ -174,7 +182,7 @@ export function memoryPairingStore(): PairingStore {
     readPaired: () => paired,
     writePaired: (device) => {
       paired = device;
-      pending.clear();
+      pending.delete(device.fingerprint);
     },
     listPending: () => [...pending.values()],
     writePending: (device) => {
@@ -183,9 +191,8 @@ export function memoryPairingStore(): PairingStore {
     removePending: (fingerprint) => {
       pending.delete(fingerprint);
     },
-    clear: () => {
-      paired = null;
-      pending.clear();
+    removePaired: (fingerprint) => {
+      if (paired?.fingerprint === fingerprint) paired = null;
     },
   };
 }
@@ -295,7 +302,7 @@ export function indexedDbPairingStore(
       readPairedDevice(await read((store) => store.get(pairedKey))) ?? null,
     writePaired: async (device) => {
       await write((store) => {
-        store.delete(pendingRange());
+        store.delete(pendingKey(device.fingerprint));
         store.put(device, pairedKey);
       });
     },
@@ -318,9 +325,15 @@ export function indexedDbPairingStore(
         store.delete(pendingKey(fingerprint));
       });
     },
-    clear: async () => {
+    removePaired: async (fingerprint) => {
+      // Read and delete in one transaction, so a key saved meanwhile stays.
       await write((store) => {
-        store.clear();
+        const current = store.get(pairedKey);
+
+        current.addEventListener("success", () => {
+          if (readPairedDevice(current.result)?.fingerprint === fingerprint)
+            store.delete(pairedKey);
+        });
       });
     },
   };

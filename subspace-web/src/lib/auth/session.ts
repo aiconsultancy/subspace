@@ -14,6 +14,10 @@ import type {
 } from "@/lib/runtime-config.ts";
 import type { PairingRefusal } from "@/lib/pairing/refusals.ts";
 import type { AuthAccount, AuthAdapter, SignInDetails } from "./adapter.ts";
+import type { SessionTabs } from "./session-tabs.ts";
+
+// The app's composition root builds the session and its tabs from here.
+export { browserSessionTabs } from "./session-tabs.ts";
 
 export type AuthStatus =
   /** Reading the configuration and restoring a session. */
@@ -34,13 +38,18 @@ export type AuthStatus =
  * Why the person is back on the sign-in page. `unpaired`: the API refused
  * this browser's paired key, which was then forgotten. `pairingChanged`:
  * the API stopped pairing, or expects keys for a new address; the key is
- * kept.
+ * kept. `signedOutElsewhere`: another tab of this browser signed out, or
+ * the browser no longer holds what this tab signed in with.
+ * `accountChanged`: the provider renewed the session as someone else, who
+ * signed in in another tab.
  */
 export type AuthNotice =
+  | "accountChanged"
   | "cancelled"
   | "expired"
   | "failed"
   | "pairingChanged"
+  | "signedOutElsewhere"
   | "unpaired";
 
 export interface AuthState {
@@ -62,6 +71,11 @@ export interface AuthSessionOptions {
   readonly createAdapter: (provider: SignInProvider) => Promise<AuthAdapter>;
   /** The wait before the configuration is loaded again after `attempt` failures. */
   readonly retryDelayMs?: (attempt: number) => number;
+  /**
+   * The other tabs of this browser: a sign-out here ends their sessions,
+   * and theirs ends this one. Without it the session keeps to this tab.
+   */
+  readonly tabs?: SessionTabs;
 }
 
 const retryFirstMs = 1000;
@@ -79,6 +93,18 @@ type Listener = () => void;
 
 function notify(listeners: ReadonlySet<Listener>) {
   for (const listener of listeners) listener();
+}
+
+/**
+ * Forgets what a tab keeps for its session after another tab signed out;
+ * storage that has gone away holds nothing to restore.
+ */
+async function forgetLocally(adapter: AuthAdapter) {
+  try {
+    await adapter.forgetLocally();
+  } catch {
+    // Nothing is left to restore.
+  }
 }
 
 /** The notice, or the pairing refusal, for a sign-in that failed. */
@@ -114,12 +140,24 @@ export class AuthSession {
   private readonly expiryListeners = new Set<Listener>();
   private initialising: Promise<void> | null = null;
   private checking: Promise<void> | null = null;
+  private resuming = false;
+  /**
+   * Another tab signed out while this one had no session to end: a start-up
+   * under way, or still to come, must not restore one.
+   */
+  private signedOutElsewhere = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retries = 0;
   private readonly options: AuthSessionOptions;
 
   public constructor(options: AuthSessionOptions) {
     this.options = options;
+    options.tabs?.onSignOut(() => {
+      this.endHere();
+    });
+    options.tabs?.onResume(() => {
+      void this.checkStillSignedIn();
+    });
   }
 
   public readonly subscribe = (listener: Listener) => {
@@ -194,6 +232,7 @@ export class AuthSession {
 
     writeStored("session", returnKey, safeReturnUrl(returnUrl));
     writeStored("local", providerKey, kind);
+    this.signedOutElsewhere = false;
     this.update({
       status: "signingIn",
       provider: kind,
@@ -211,7 +250,10 @@ export class AuthSession {
     }
   }
 
-  /** Ends the session. The app then shows the sign-in page. */
+  /**
+   * Ends the session, here and in the other tabs of this browser. The app
+   * then shows the sign-in page.
+   */
   public async signOut() {
     const { adapter } = this;
 
@@ -219,6 +261,7 @@ export class AuthSession {
     writeStored("local", providerKey, null);
     this.update({ status: "signedOut", account: null, notice: null });
     notify(this.endListeners);
+    this.options.tabs?.announceSignOut();
 
     await adapter?.signOut();
   }
@@ -292,6 +335,59 @@ export class AuthSession {
     this.expire(notice);
   }
 
+  /**
+   * Another tab signed out, or this browser no longer holds what the
+   * session signs in with. The adapter goes, after forgetting what this tab
+   * keeps for the session (in memory and in storage, so a reload cannot
+   * bring it back), and the session ends here as if it had expired. The
+   * provider is not asked: the other tab already did. A start-up under way
+   * ends signed out once it settles; a sign-in the person started in this
+   * tab is left to finish.
+   */
+  private endHere() {
+    const { status } = this.state;
+
+    if (status === "signingIn") return;
+
+    const { adapter } = this;
+
+    this.adapter = null;
+
+    if (adapter) void forgetLocally(adapter);
+
+    if (status === "signedIn") this.expire("signedOutElsewhere");
+    else this.signedOutElsewhere = true;
+  }
+
+  /**
+   * Asks the adapter whether the browser still holds this session; one
+   * check at a time.
+   */
+  private async checkStillSignedIn() {
+    const { adapter } = this;
+
+    if (
+      !adapter?.stillSignedIn ||
+      this.state.status !== "signedIn" ||
+      this.resuming
+    )
+      return;
+
+    this.resuming = true;
+
+    let current = true;
+
+    try {
+      current = await adapter.stillSignedIn();
+    } catch {
+      // Storage could not be read just now; the API will tell.
+    } finally {
+      this.resuming = false;
+    }
+
+    if (!current && this.adapter === adapter) this.endHere();
+  }
+
   /** The session ended without the person asking. Repeated calls do nothing. */
   private expire(notice: AuthNotice) {
     if (this.state.status !== "signedIn") return;
@@ -336,6 +432,7 @@ export class AuthSession {
     this.update({ providers, provider: provider?.kind ?? null });
 
     if (!provider) {
+      this.signedOutElsewhere = false;
       this.update({ status: "signedOut" });
 
       return;
@@ -345,13 +442,26 @@ export class AuthSession {
       const adapter = await this.adapterFor(provider);
       const account = await adapter.initialise();
 
-      this.update(
-        account
-          ? { status: "signedIn", account }
-          : { status: "signedOut", account: null },
-      );
+      if (account && this.signedOutElsewhere) {
+        // Another tab signed out while this one was restoring.
+        if (this.adapter === adapter) this.adapter = null;
+
+        await forgetLocally(adapter);
+        this.update({
+          status: "signedOut",
+          account: null,
+          notice: "signedOutElsewhere",
+        });
+      } else
+        this.update(
+          account
+            ? { status: "signedIn", account }
+            : { status: "signedOut", account: null },
+        );
     } catch (error) {
       this.update({ status: "signedOut", account: null, ...failure(error) });
+    } finally {
+      this.signedOutElsewhere = false;
     }
   }
 

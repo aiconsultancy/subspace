@@ -399,9 +399,17 @@ export class LiveUpdates {
     }
   }
 
-  /** Reloads identity, then emits: listeners see the new access. */
+  /**
+   * Reloads identity, then emits: listeners see the new access. When the
+   * reload fails the event still goes out, so pages refetch what they show.
+   */
   private async afterIdentity(event: LiveEvent) {
-    await this.options.reloadIdentity();
+    try {
+      await this.options.reloadIdentity();
+    } catch {
+      // Identity keeps its last good value until the next reload.
+    }
+
     this.emit(event);
   }
 
@@ -457,15 +465,31 @@ export class LiveUpdates {
     this.schedule(this.nextBackoff());
   }
 
+  /**
+   * After a 404: leaves out the keys that are no longer readable, then
+   * reconnects with back-off, whether or not identity and the directory
+   * could be reloaded. A reload that fails (a brief outage) leaves the keys
+   * as they are; the next 404 tries again.
+   */
   private async leaveOutUnreadable(keys: readonly string[]) {
     const { attempt } = this;
+
+    try {
+      await this.dropUnreadable(keys);
+    } catch {
+      // Nothing was reloaded; the next connection asks again.
+    }
+
+    if (this.running && attempt === this.attempt)
+      this.schedule(this.nextBackoff());
+  }
+
+  private async dropUnreadable(keys: readonly string[]) {
     const known = this.options.readableKeys();
     const expected = known ? keys.filter((key) => !known.has(key)) : [];
 
     if (expected.length > 0) {
       this.leaveOut(expected);
-
-      if (attempt === this.attempt) this.schedule(this.nextBackoff());
 
       return;
     }
@@ -483,8 +507,6 @@ export class LiveUpdates {
     const gone = readable ? keys.filter((key) => !readable.has(key)) : [];
 
     if (gone.length > 0) this.leaveOut(gone);
-
-    if (attempt === this.attempt) this.schedule(this.nextBackoff());
   }
 
   private leaveOut(keys: readonly string[]) {

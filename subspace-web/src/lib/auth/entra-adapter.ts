@@ -28,7 +28,12 @@ export interface EntraClient<Account extends EntraAccount> {
   readonly getAllAccounts: () => Account[];
   readonly setActiveAccount: (account: Account | null) => void;
   readonly loginRedirect: (request: { scopes: string[] }) => Promise<void>;
-  readonly logoutRedirect: (request: { account?: Account }) => Promise<void>;
+  readonly logoutRedirect: (request: {
+    account?: Account;
+    postLogoutRedirectUri: string;
+  }) => Promise<void>;
+  /** Removes accounts and tokens from MSAL's cache, without signing out at Microsoft. */
+  readonly clearCache: () => Promise<void>;
   readonly acquireTokenSilent: (request: {
     scopes: string[];
     account: Account;
@@ -42,6 +47,56 @@ export interface EntraLibrary<Account extends EntraAccount> {
   readonly isCancellation: (error: unknown) => boolean;
   /** A token needs the person to sign in again. */
   readonly needsInteraction: (error: unknown) => boolean;
+}
+
+/** The MSAL error classes the adapter reads, so tests can pass MSAL's own. */
+export interface MsalErrorClasses {
+  readonly AuthError: new (...args: never[]) => { readonly errorCode: string };
+  readonly InteractionRequiredAuthError: new (...args: never[]) => object;
+}
+
+/**
+ * MSAL's codes for a silent renewal that cannot succeed without the
+ * person. MSAL renews in a hidden frame only once the refresh token has
+ * stopped working (expired, revoked or missing), so a frame that fails is
+ * the end of the session: it timed out (`timed_out`: the bridge never
+ * answered, or Microsoft wanted the person), came back empty or broken, or
+ * another renewal's frame failed and MSAL rethrew the refresh token's own
+ * error.
+ */
+const renewalFailures: ReadonlySet<string> = new Set([
+  "timed_out",
+  "redirect_bridge_empty_response",
+  "iframe_closed_prematurely",
+  "empty_response",
+  "block_iframe_reload",
+  "hash_empty_error",
+  "no_state_in_hash",
+  "hash_does_not_contain_known_properties",
+  "unable_to_parse_state",
+  "state_interaction_type_mismatch",
+  "invalid_grant",
+  "token_refresh_required",
+  "no_tokens_found",
+  "refresh_token_expired",
+]);
+
+/** The readers for MSAL's errors, over MSAL's own error classes. */
+export function msalErrorReaders({
+  AuthError,
+  InteractionRequiredAuthError,
+}: MsalErrorClasses): Pick<
+  EntraLibrary<EntraAccount>,
+  "isCancellation" | "needsInteraction"
+> {
+  return {
+    isCancellation: (error) =>
+      error instanceof AuthError &&
+      ["user_cancelled", "access_denied"].includes(error.errorCode),
+    needsInteraction: (error) =>
+      error instanceof InteractionRequiredAuthError ||
+      (error instanceof AuthError && renewalFailures.has(error.errorCode)),
+  };
 }
 
 function accountOf(account: EntraAccount | null): AuthAccount | null {
@@ -111,7 +166,18 @@ export function entraAdapter<Account extends EntraAccount>(
 
       const current = account();
 
-      await client.logoutRedirect(current ? { account: current } : {});
+      // Back to the registered redirect URI, which sends a signed-out visitor to sign in.
+      await client.logoutRedirect({
+        ...(current && { account: current }),
+        postLogoutRedirectUri: redirectUri(),
+      });
+    },
+
+    // MSAL's cache is in this tab's `sessionStorage`; a reload would restore it.
+    async forgetLocally() {
+      await ready();
+      client.setActiveAccount(null);
+      await client.clearCache();
     },
 
     async getAccessToken() {
@@ -157,17 +223,9 @@ export async function createEntraAdapter(
       clientId: provider.clientId,
       authority: `https://login.microsoftonline.com/${provider.tenantId}`,
       redirectUri: redirectUri(),
-      postLogoutRedirectUri: `${globalThis.location.origin}/sign-in`,
     },
     cache: { cacheLocation: "sessionStorage" },
   });
 
-  return entraAdapter(provider, {
-    client,
-    isCancellation: (error) =>
-      error instanceof msal.AuthError &&
-      ["user_cancelled", "access_denied"].includes(error.errorCode),
-    needsInteraction: (error) =>
-      error instanceof msal.InteractionRequiredAuthError,
-  });
+  return entraAdapter(provider, { client, ...msalErrorReaders(msal) });
 }

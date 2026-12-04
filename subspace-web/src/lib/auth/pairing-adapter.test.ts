@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { memoryPairingStore } from "@/lib/pairing/store.ts";
-import { sampleInvite } from "@/mocks/pairing-state.ts";
+import { mintSampleInvite, sampleInvite } from "@/mocks/pairing-state.ts";
 import { setAuthMode, setPersona } from "@/mocks/state.ts";
 import { server } from "@/test/msw-server.ts";
 import {
@@ -51,6 +51,53 @@ describe("the pairing adapter", () => {
     await expect(again.getAccessToken()).resolves.toMatch(
       /^[\w-]+\.[\w-]+\.[\w-]+$/u,
     );
+  });
+
+  it("forgets its own key, and only that, when another tab signs out", async () => {
+    const { adapter, store } = adapterWith();
+
+    await adapter.signIn({
+      kind: "pairing",
+      invite: sampleInvite,
+      label: null,
+    });
+    await adapter.forgetLocally();
+
+    await expect(pairedIn(store)).resolves.toBeNull();
+    await expect(adapter.getAccessToken()).rejects.toBeInstanceOf(
+      AuthenticationRequiredError,
+    );
+
+    const otherTab = adapterWith(store).adapter;
+
+    await otherTab.signIn({
+      kind: "pairing",
+      invite: mintSampleInvite(),
+      label: null,
+    });
+    await adapter.forgetLocally();
+
+    await expect(pairedIn(store)).resolves.not.toBeNull();
+  });
+
+  it("finds out when another tab signed out and forgot the key", async () => {
+    const { adapter, store } = adapterWith();
+
+    await adapter.signIn({
+      kind: "pairing",
+      invite: sampleInvite,
+      label: null,
+    });
+
+    const otherTab = adapterWith(store).adapter;
+
+    await otherTab.initialise();
+
+    await expect(otherTab.stillSignedIn?.()).resolves.toBe(true);
+
+    await adapter.signOut();
+
+    await expect(otherTab.stillSignedIn?.()).resolves.toBe(false);
   });
 
   describe("after the API refused a token", () => {

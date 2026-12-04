@@ -4,7 +4,11 @@
  * tests build their own with `createServices`.
  */
 import { createApiClient } from "@/lib/api/client.ts";
-import { AuthSession, createAdapter } from "@/lib/auth/session.ts";
+import {
+  AuthSession,
+  browserSessionTabs,
+  createAdapter,
+} from "@/lib/auth/session.ts";
 import { LiveUpdates } from "@/lib/live/live-updates.ts";
 import { createFetchTransport } from "@/lib/live/transport.ts";
 import { createQueryClient } from "@/lib/query-client.ts";
@@ -34,6 +38,8 @@ export interface ServicesOptions {
   readonly loadConfig?: AuthSessionOptions["loadConfig"];
   readonly createAdapter?: AuthSessionOptions["createAdapter"];
   readonly configRetryDelayMs?: AuthSessionOptions["retryDelayMs"];
+  /** The other tabs of this browser; the browser's own by default. */
+  readonly tabs?: AuthSessionOptions["tabs"];
   readonly transport?: UpdateTransport;
 }
 
@@ -44,6 +50,7 @@ export function createServices(options: ServicesOptions = {}): Services {
   const auth = new AuthSession({
     loadConfig: options.loadConfig ?? (async () => loadRuntimeConfig()),
     createAdapter: options.createAdapter ?? createAdapter,
+    tabs: options.tabs ?? browserSessionTabs(),
     ...(options.configRetryDelayMs && {
       retryDelayMs: options.configRetryDelayMs,
     }),

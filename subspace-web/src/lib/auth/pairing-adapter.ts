@@ -74,6 +74,14 @@ export function createPairingAdapter(
       await pairing.signOut();
     },
 
+    /*
+     * The other tab revokes the device and forgets its key; this tab drops
+     * the key from memory and from storage, while it is still this key.
+     */
+    async forgetLocally() {
+      await forgetQuietly(pairing);
+    },
+
     async getAccessToken() {
       if (!pairing.current()) throw new AuthenticationRequiredError();
 
@@ -88,6 +96,11 @@ export function createPairingAdapter(
           "pairingChanged",
         );
       }
+    },
+
+    /** Another tab may have signed out and forgotten the key: read it again. */
+    async stillSignedIn() {
+      return pairing.stillStored();
     },
 
     /**

@@ -41,6 +41,57 @@ async function storedDevice(page: Page): Promise<unknown> {
   return page.evaluate(readStoredDevice);
 }
 
+/** A fingerprint for a pending key that some other invite left behind. */
+const otherFingerprint = "ab".repeat(32);
+
+/**
+ * Stores a pending key for another invite, as an earlier redemption in
+ * this browser whose outcome was never confirmed leaves one.
+ */
+const storeOtherPendingKey = `new Promise(async (resolve, reject) => {
+  const keyPair = await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]);
+  const open = indexedDB.open("subspace-pairing", 1);
+  open.onupgradeneeded = () => {
+    if (!open.result.objectStoreNames.contains("devices")) open.result.createObjectStore("devices");
+  };
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const write = open.result.transaction("devices", "readwrite");
+    write.objectStore("devices").put({
+      version: 1,
+      kind: "pending",
+      keyPair,
+      algorithm: "EdDSA",
+      certificate: "-----BEGIN CERTIFICATE-----",
+      fingerprint: "${otherFingerprint}",
+      label: null,
+      profile: {
+        type: "subspace-device+jwt",
+        issuer: "subspace-device",
+        audience: location.origin,
+        algorithms: ["EdDSA"],
+        maxLifetimeSeconds: 300,
+        clockToleranceSeconds: 5,
+      },
+      inviteHash: "cd".repeat(32),
+      createdAt: new Date().toISOString(),
+    }, "pending:${otherFingerprint}");
+    write.oncomplete = () => resolve(null);
+    write.onerror = () => reject(write.error);
+  };
+})`;
+
+/** The names of the pending keys stored in this browser. */
+const readPendingKeys = `new Promise((resolve, reject) => {
+  const open = indexedDB.open("subspace-pairing");
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const read = open.result.transaction("devices").objectStore("devices").getAllKeys();
+    read.onerror = () => reject(read.error);
+    read.onsuccess = () => resolve(read.result.filter((key) => String(key).startsWith("pending:")));
+  };
+})`;
+
 async function pairThisBrowser(page: Page, label = "Test browser") {
   await page.goto("/pair?auth=pairing&latency=0");
   await page.getByLabel("Invite").fill(sampleInvite);
@@ -83,6 +134,23 @@ test.describe("workstation pairing", () => {
     ).toBeVisible();
   });
 
+  test("keeps another invite's pending key when it pairs", async ({ page }) => {
+    await page.goto("/pair?auth=pairing&latency=0");
+    await page.evaluate(storeOtherPendingKey);
+    await page.getByLabel("Invite").fill(sampleInvite);
+    await page.getByRole("button", { name: "Pair this browser" }).click();
+    await expect(
+      page.getByRole("button", { name: /^Account:/u }),
+    ).toBeVisible();
+
+    await expect(page.evaluate(readPendingKeys)).resolves.toStrictEqual([
+      `pending:${otherFingerprint}`,
+    ]);
+    await expect(storedDevice(page)).resolves.toMatchObject({
+      fingerprint: expect.not.stringMatching(otherFingerprint),
+    });
+  });
+
   test("refuses an invite that has been used", async ({ page }) => {
     await pairThisBrowser(page);
     await signOut(page);
@@ -100,6 +168,27 @@ test.describe("workstation pairing", () => {
 
     await expect(page).toHaveURL(/\/(?:sign-in|pair)\b/u);
     await expect(storedDevice(page)).resolves.toBeNull();
+  });
+
+  test("signing out in one tab signs the other tabs out", async ({ page }) => {
+    await pairThisBrowser(page);
+
+    // A tab opened from this one shares its mock API state and its key.
+    const [other] = await Promise.all([
+      page.context().waitForEvent("page"),
+      page.evaluate(`window.open("/issues/mine?latency=0")`),
+    ]);
+
+    await expect(
+      other.getByRole("button", { name: /^Account:/u }),
+    ).toBeVisible();
+
+    await signOut(page);
+
+    await expect(other).toHaveURL(/\/(?:sign-in|pair)\b/u);
+    await expect(
+      other.getByText("You were signed out in another tab of this browser."),
+    ).toBeVisible();
   });
 
   test("pairs another device from the account menu", async ({ page }) => {

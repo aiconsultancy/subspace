@@ -9,6 +9,8 @@ import { memoryPairingStore } from "@/lib/pairing/store.ts";
 import { mintSampleInvite } from "@/mocks/pairing-state.ts";
 import { setAuthMode, setPersona } from "@/mocks/state.ts";
 
+import { soleTab } from "./session-tabs.ts";
+
 import type { ServicesOptions, Services } from "@/app/services.ts";
 import type { SignInProvider } from "@/lib/runtime-config.ts";
 import type { UpdateTransport } from "@/lib/live/transport.ts";
@@ -76,6 +78,8 @@ export function createTestServices(options: ServicesOptions = {}) {
     createAdapter: createTestAdapter,
     // Tests ask to load the configuration again; they never wait for it.
     configRetryDelayMs: () => 60 * 60 * 1000,
+    // No other tabs unless a test opens them.
+    tabs: soleTab(),
     ...options,
   });
 

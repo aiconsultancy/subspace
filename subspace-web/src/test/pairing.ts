@@ -65,6 +65,34 @@ export const dropRedeem: Intercept = (path) =>
 export const cutOffAfterRedeem: Intercept = (path, send) =>
   path.startsWith("/api/v1/me") ? failToFetch() : loseRedeemAnswer(path, send);
 
+/**
+ * Holds requests, once `hold` is called, until `release`: an API that is
+ * slow to answer.
+ */
+export function heldRequests() {
+  const { promise, resolve } = Promise.withResolvers<null>();
+  let holding = false;
+
+  const intercept: Intercept = (_path, send) =>
+    holding
+      ? (async () => {
+          await promise;
+
+          return send();
+        })()
+      : undefined;
+
+  return {
+    intercept,
+    hold: () => {
+      holding = true;
+    },
+    release: () => {
+      resolve(null);
+    },
+  };
+}
+
 /** Every request fails while `online()` is false. */
 export function whileOnline(online: () => boolean): Intercept {
   return () => (online() ? undefined : failToFetch());
