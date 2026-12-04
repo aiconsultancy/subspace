@@ -107,7 +107,7 @@ export function approvalItemsWith(
           title: doc.title,
           revision: doc.revision,
           status:
-            !hasEvidence && outcome?.option !== requestDesignChanges
+            !hasEvidence && (decision || outcome?.option !== requestDesignChanges)
               ? "missing"
               : approved
                 ? "approved"

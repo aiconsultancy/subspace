@@ -20,6 +20,10 @@ API grants permission to manage the project policy. For NETT, Projects Settings
 opens the approval editor. In Decisions, the progress count shows how many
 required votes the current revision has received.
 
+On Subspace, use **Frontend Design approval** for the separate frontend
+requirement. Use **Human approval** in the Design row to apply the policy to
+all Design documents.
+
 ## Delivery and verification
 
 The API persists project policy and records version-specific Decisions. The desktop uses the shared editor and the existing Decisions board. Validation covers project writes, model review matching, required document approvals, and issue readiness against PostgreSQL. The native fixture checks both editor entry points and saving a switch.
@@ -31,6 +35,8 @@ These captures use fictional data and the Twilight Two theme.
 - [Projects Settings before](evidence/settings-before.png) and [Projects Settings with shared approval controls](evidence/settings-after.png)
 - [Edit project before](evidence/edit-project-before.png) and [Edit project with shared approval controls](evidence/edit-project-after.png)
 - [Issue awaiting approval](evidence/issue.png) and [specification approval in Decisions](evidence/decision.png)
+- [Approval settings on main](evidence/named-reviewers-before.png), [all named reviewers](evidence/named-reviewers-all.png) and [any named reviewer](evidence/named-reviewers-any.png)
+- [Decision on main](evidence/named-review-progress-before.png) and [decision with one of two required approvals](evidence/named-review-progress.png)
 
 ## Board checklist
 

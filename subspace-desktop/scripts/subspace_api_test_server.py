@@ -26,7 +26,8 @@ TERMINAL = ('completed', 'canceled', 'duplicate')
 STATE_NAMES = ('Triage', 'Backlog', 'Todo', 'In progress', 'Done', 'Cancelled', 'Duplicate')
 DECISIONS_PATH = '/api/v1/decisions'
 DECISION_SCENARIOS = ('normal', 'missing', 'forbidden', 'unavailable', 'conflict', 'paging', 'choices',
-                      'choices-expired', 'answer-notes', 'design-approval', 'document-approval')
+                      'choices-expired', 'answer-notes', 'design-approval', 'document-approval',
+                      'named-approval-group')
 DECISION_TEXT = ('decision', 'context', 'why', 'implications', 'alternatives')
 
 
@@ -1638,8 +1639,10 @@ class FixtureServer(ThreadingHTTPServer):
                         ], designApproval=dict(issueId=issue['id'], documentId=uid('design-doc'),
                                                documentReference='SUB-DOC-3', documentRevision=2)),
                     )
-        if decision_scenario == 'document-approval':
+        if decision_scenario in ('document-approval', 'named-approval-group'):
             self.approval_document = self.seed_document_approval()
+        if decision_scenario == 'named-approval-group':
+            self.seed_named_approval_group()
         self.fixture.decision_revisions = {}
         self.fixture.decision_conflicts = set()
         for row, detail in self.fixture.decisions.values():
@@ -1651,6 +1654,19 @@ class FixtureServer(ThreadingHTTPServer):
         # Seconds GET /me/initiatives waits before answering, as a waking API.
         self.initiatives_delay = initiatives_delay
         super().__init__(('127.0.0.1', port), Handler)
+
+    def seed_named_approval_group(self):
+        project = next(project for project in self.fixture.projects if project['key'] == 'SUB')
+        rule = dict(mode='all', approvers=[ADA['userId'], GRACE['userId']],
+                    ruleVersion=uid('spec-approval-rule'))
+        project.update(humanApprovalApprovers={}, humanApprovalRules={'spec': rule})
+        row, detail = next(
+            (row, detail) for row, detail in self.fixture.decisions.values()
+            if row['identifier'] == 'D-00003-SUB'
+        )
+        progress = dict(rule, approvedBy=[GRACE['userId']])
+        row.update(approvalProgress=progress, canAnswer=True)
+        detail.update(approvalProgress=progress, canAnswer=True)
 
     def seed_document_approval(self):
         issue = self.fixture.find_issue('SUB-4')
@@ -1871,7 +1887,7 @@ class Handler(BaseHTTPRequestHandler):
                 dict(id='47d093d1-2498-4943-b0fd-b816d3b83425', name='Observatory', status='active', archived=False),
             ], query, 'initiatives')
         candidates = re.fullmatch(r'/api/v1/projects/([^/]+)/human-approval-candidates', path)
-        if method == 'GET' and candidates and self.server.decision_scenario == 'answer-notes':
+        if method == 'GET' and candidates and self.server.decision_scenario in ('answer-notes', 'named-approval-group'):
             if not any(candidates[1] in (row['id'], row['key']) for row in fixture.projects):
                 raise Problem(404, 'Project not found.')
             return 200, {'items': [{key: person[key] for key in ('userId', 'displayName')} for person in (ADA, GRACE)]}

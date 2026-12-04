@@ -728,6 +728,17 @@ function cases(run: Harness) {
         expect((yield* b.status(ids.issue)).items).toMatchObject([
           { status: "changesRequested", decisionReference: result.identifier },
         ]);
+        yield* b.revise(ids.designDoc, 2, "Design without a screenshot");
+        yield* b.decide({
+          n: 18,
+          status: "proposed",
+          kind: "design",
+          documentId: ids.designDoc,
+          revision: 2,
+        });
+        expect((yield* b.status(ids.issue)).items).toMatchObject([
+          { revision: 2, status: "missing", decisionReference: "D-00018-WEB" },
+        ]);
       }),
     ));
 
