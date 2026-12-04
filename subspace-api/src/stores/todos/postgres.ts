@@ -37,11 +37,11 @@ export function postgresTodoStore(db: Db): TodoStore {
         .select()
         .from(users)
         .where(and(eq(users.organisationId, organisationId), inArray(users.id, [...userIds]))),
-    lockIssue: (organisationId, issueId) =>
+    lockIssue: (organisationId, resolved) =>
       db
         .select()
         .from(issues)
-        .where(and(eq(issues.organisationId, organisationId), eq(issues.id, issueId)))
+        .where(and(eq(issues.organisationId, organisationId), eq(issues.id, resolved.id)))
         .for("update")
         .pipe(Effect.map(([row]) => row)),
     projectLookup: (organisationId, reference, policy) =>

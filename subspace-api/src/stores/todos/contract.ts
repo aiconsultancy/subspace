@@ -53,7 +53,7 @@ export type TodoReadStore = ProjectReads & {
  */
 export type TodoStore = TodoReadStore & {
   readonly lockIssues: (organisationId: string) => Query<void>;
-  readonly lockIssue: (organisationId: string, issueId: string) => Query<TodoIssue | undefined>;
+  readonly lockIssue: (organisationId: string, resolved: TodoIssue) => Query<TodoIssue | undefined>;
   readonly row: (
     organisationId: string,
     issueId: string,
