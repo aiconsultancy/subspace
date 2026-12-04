@@ -40,8 +40,11 @@ export type AuthStatus =
  * the API stopped pairing, or expects keys for a new address; the key is
  * kept. `signedOutElsewhere`: another tab of this browser signed out, or
  * the browser no longer holds what this tab signed in with.
+ * `accountChanged`: the provider renewed the session as someone else, who
+ * signed in in another tab.
  */
 export type AuthNotice =
+  | "accountChanged"
   | "cancelled"
   | "expired"
   | "failed"

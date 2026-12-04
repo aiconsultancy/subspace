@@ -4,6 +4,7 @@ import {
   AuthenticationRequiredError,
   TokenUnavailableError,
 } from "./adapter.ts";
+import { AuthSession } from "./session.ts";
 import { workosAdapter } from "./workos-adapter.ts";
 
 import type { WorkosProvider } from "@/lib/runtime-config.ts";
@@ -21,6 +22,20 @@ const provider: WorkosProvider = {
 
 class LoginRequired extends Error {}
 
+const ada: WorkosUser = {
+  id: "user_01EXAMPLEADA",
+  firstName: "Ada",
+  lastName: "Kim",
+  email: "ada@example.test",
+};
+
+/** Fake tokens name their subject: `<subject>:<serial>`. */
+function subjectOf(token: string) {
+  const [subject] = token.split(":");
+
+  return subject === undefined || subject === "" ? null : subject;
+}
+
 interface FakeOptions {
   /** The user the client has once built: on the callback, after the code exchange. */
   readonly user?: WorkosUser | null;
@@ -30,7 +45,7 @@ interface FakeOptions {
 /** AuthKit's `createClient`, building a client that signs in and gives tokens. */
 function fakeAuthKit({
   user = null,
-  token = async () => "token-1",
+  token = async () => `${ada.id}:1`,
 }: FakeOptions = {}) {
   const client = {
     getUser: () => user,
@@ -48,6 +63,7 @@ function fakeAuthKit({
   const adapter = workosAdapter(provider, {
     createClient,
     needsSignIn: (error) => error instanceof LoginRequired,
+    subjectOf,
   });
 
   return { client, createClient, adapter };
@@ -68,7 +84,7 @@ describe("the WorkOS adapter", () => {
 
   it("comes back to the registered callback after signing out", async () => {
     const { client, adapter } = fakeAuthKit({
-      user: { firstName: "Ada", lastName: "Kim", email: "ada@example.test" },
+      user: ada,
     });
 
     await adapter.initialise();
@@ -102,6 +118,7 @@ describe("the WorkOS adapter", () => {
     const adapter = workosAdapter(provider, {
       createClient,
       needsSignIn: () => false,
+      subjectOf,
     });
 
     await expect(adapter.initialise()).rejects.toThrow("offline");
@@ -112,14 +129,14 @@ describe("the WorkOS adapter", () => {
 
   it("completes the redirect back from WorkOS on the callback", async () => {
     const { adapter } = fakeAuthKit({
-      user: { firstName: "Ada", lastName: "Kim", email: "ada@example.test" },
+      user: ada,
     });
 
     await expect(adapter.initialise()).resolves.toStrictEqual({
       name: "Ada Kim",
       username: "ada@example.test",
     });
-    await expect(adapter.getAccessToken()).resolves.toBe("token-1");
+    await expect(adapter.getAccessToken()).resolves.toBe(`${ada.id}:1`);
   });
 
   it("uses a custom AuthKit domain when there is one", async () => {
@@ -129,7 +146,7 @@ describe("the WorkOS adapter", () => {
 
     await workosAdapter(
       { ...provider, apiHostname: "auth.example.com" },
-      { createClient, needsSignIn: () => false },
+      { createClient, needsSignIn: () => false, subjectOf },
     ).initialise();
 
     expect(createClient).toHaveBeenCalledWith("client_EXAMPLE", {
@@ -170,5 +187,57 @@ describe("the WorkOS adapter", () => {
     await expect(offline.getAccessToken()).rejects.toBeInstanceOf(
       TokenUnavailableError,
     );
+  });
+
+  it("refuses a renewed token that belongs to someone else", async () => {
+    const token = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce(`${ada.id}:1`)
+      .mockResolvedValue("user_01EXAMPLEBOB:2");
+
+    const { adapter } = fakeAuthKit({ user: ada, token });
+
+    await adapter.initialise();
+
+    await expect(adapter.getAccessToken()).resolves.toBe(`${ada.id}:1`);
+    await expect(adapter.getAccessToken()).rejects.toMatchObject({
+      name: "AuthenticationRequiredError",
+      notice: "accountChanged",
+    });
+  });
+
+  it("ends the session, as one teardown, when another tab signed someone else in", async () => {
+    const token = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValue("user_01EXAMPLEBOB:2");
+
+    const { adapter } = fakeAuthKit({ user: ada, token });
+
+    const auth = new AuthSession({
+      loadConfig: async () => ({
+        ok: true,
+        config: { version: 1, providers: [provider] },
+      }),
+      createAdapter: async () => adapter,
+    });
+
+    const ended = vi.fn<() => void>();
+
+    auth.onEnded(ended);
+    globalThis.localStorage.setItem("subspace.auth.provider", "workos");
+    await auth.initialise();
+
+    expect(auth.getState()).toMatchObject({
+      status: "signedIn",
+      account: { username: ada.email },
+    });
+    await expect(auth.getAccessToken()).rejects.toBeInstanceOf(
+      AuthenticationRequiredError,
+    );
+    expect(auth.getState()).toMatchObject({
+      status: "signedOut",
+      notice: "accountChanged",
+    });
+    expect(ended).toHaveBeenCalledTimes(1);
   });
 });

@@ -79,7 +79,10 @@ Signing out in one tab signs out every tab of this browser: the tab tells
 the others over a `BroadcastChannel` (a `localStorage` key where there is
 none), and they end their sessions and forget what they hold, a paired
 key included. A paired tab also checks, whenever it is shown or focused
-again, that the browser still stores its key.
+again, that the browser still stores its key. Without a custom AuthKit
+domain, WorkOS keeps its refresh token in `localStorage`, shared by every
+tab, so each tab checks that every token it gets is still for the person it
+signed in as; a token for someone else signs the tab out.
 
 **Workstation pairing** signs in with a key that belongs to this browser.
 Someone signed in elsewhere creates a one-time invite (account menu, Pair

@@ -2,6 +2,8 @@ import type { AuthNotice } from "@/lib/auth/session.ts";
 
 /** What the sign-in and pairing pages say about why the person is there. */
 export const signInNotices: Readonly<Record<AuthNotice, string>> = {
+  accountChanged:
+    "Someone else signed in to Subspace in another tab of this browser, so this tab was signed out. Sign in again to continue.",
   expired:
     "Your sign-in has expired, or Subspace did not accept it. Sign in again to continue.",
   cancelled: "Sign-in was cancelled.",
