@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { asc } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import type { Member } from "../../identity";
@@ -10,12 +10,11 @@ import {
   initiativeMemberships,
   initiativeStakeholders,
   initiatives,
-  projects,
   users,
 } from "../../schema";
 import { loadFleetReads, postgresRows } from "../fleet-reads/queries";
 import { fleetReadDtos } from "../fleet-reads/reads";
-import { projectLeadJoin } from "../project-lookup/query";
+import { listProjectRowsPostgres } from "../project-operations/postgres";
 import { initiativeReadQueries } from "./query";
 import {
   distinctFleets,
@@ -63,12 +62,7 @@ function initiativeReadsPostgres(db: EffectPgDatabase): InitiativeReads {
         .where(reads.membership(organisationId, userId))
         .pipe(Effect.map((rows) => rows.map(({ id }) => id))),
     rows: (organisationId) => loadInitiativeRowsPostgres(db, organisationId),
-    projects: (organisationId) =>
-      db
-        .select({ project: projects, lead: users })
-        .from(projects)
-        .innerJoin(users, projectLeadJoin(projects, users))
-        .where(eq(projects.organisationId, organisationId)),
+    projects: (organisationId) => listProjectRowsPostgres(db, organisationId),
     policy: (member, rows) => loadInitiativePolicy(db, member, rows),
   };
 }
