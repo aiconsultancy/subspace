@@ -48,27 +48,33 @@ function isElement(node: Node): node is Element {
   return node.nodeType === node.ELEMENT_NODE;
 }
 
-function isSkipped(element: Element): boolean {
+/** Elements a caller also wants left alone, such as mentions. */
+export type RefSkip = (element: Element) => boolean;
+
+function isSkipped(element: Element, skip: RefSkip): boolean {
   return (
     REF_SKIPPED_ELEMENTS.has(element.localName.toLowerCase()) ||
-    element.hasAttribute(REF_KIND_ATTRIBUTE)
+    element.hasAttribute(REF_KIND_ATTRIBUTE) ||
+    skip(element)
   );
 }
 
 /** The text nodes under `root` that may hold keys, in document order. */
-function textNodes(root: Node): Text[] {
+function textNodes(root: Node, skip: RefSkip): Text[] {
   const found: Text[] = [];
 
   for (const child of Array.from(root.childNodes)) {
     if (isText(child)) {
       found.push(child);
-    } else if (isElement(child) && !isSkipped(child)) {
-      found.push(...textNodes(child));
+    } else if (isElement(child) && !isSkipped(child, skip)) {
+      found.push(...textNodes(child, skip));
     }
   }
 
   return found;
 }
+
+const SKIP_NOTHING: RefSkip = () => false;
 
 function replaceKeys(
   text: Text,
@@ -112,19 +118,20 @@ function replaceKeys(
 /**
  * Replaces the keys in the text under `root` with the nodes `createTile`
  * makes, grouping touching punctuation in a `REF_GROUP_CLASS` span. Mark a
- * tile with `REF_KIND_ATTRIBUTE` so another pass skips it. Returns how
- * many tiles it placed.
+ * tile with `REF_KIND_ATTRIBUTE` so another pass skips it; `skip` leaves
+ * out more elements. Returns how many tiles it placed.
  */
 export function linkRefs(
   root: Node,
   pattern: RefPattern | null,
   createTile: (match: RefMatch) => Node,
+  skip: RefSkip = SKIP_NOTHING,
 ): number {
   if (pattern === null) return 0;
 
   let placed = 0;
 
-  for (const text of textNodes(root)) {
+  for (const text of textNodes(root, skip)) {
     const matches = findRefs(text.data, pattern);
 
     if (matches.length > 0) {

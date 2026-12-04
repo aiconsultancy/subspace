@@ -9,6 +9,7 @@ export {
   REF_KIND_ATTRIBUTE,
   REF_SKIPPED_ELEMENTS,
   linkRefs,
+  type RefSkip,
 } from "./ref-dom.ts";
 
 export {

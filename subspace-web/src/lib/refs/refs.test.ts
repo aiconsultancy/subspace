@@ -314,6 +314,21 @@ describe("linkRefs", () => {
     expect(linked(html)).toStrictEqual({ html, placed: 0 });
   });
 
+  it("leaves elements the caller skips alone", () => {
+    const root = document.createElement("p");
+
+    root.innerHTML = '<span class="mention">@PLAT-1</span> PLAT-2';
+
+    const placed = linkRefs(root, PATTERN, tile, (element) =>
+      element.classList.contains("mention"),
+    );
+
+    expect([placed, root.querySelector(".mention")?.innerHTML]).toStrictEqual([
+      1,
+      "@PLAT-1",
+    ]);
+  });
+
   it("leaves text as text, never markup", () => {
     const root = document.createElement("p");
 
