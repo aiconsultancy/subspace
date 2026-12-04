@@ -330,7 +330,7 @@ export const provisionMember = (
             );
         return existing
           ? yield* edits.updateMember(
-              existing.id,
+              existing,
               active ? { ...profile, role, active, username } : { active, username },
             )
           : yield* edits.insertMember({

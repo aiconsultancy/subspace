@@ -9,6 +9,7 @@ import { agentCatalogueSqlite, agentReadsSqlite } from "../src/stores/agent-cata
 import { agentAdministrationSqlite } from "../src/stores/agent-administration/sqlite";
 import { localMemberSqlite } from "../src/stores/dev-bootstrap/sqlite";
 import { memberRegistrationSqlite } from "../src/stores/member-registration/sqlite";
+import { provisionMember } from "../src/stores/member-registration/policy";
 import {
   type IssueActivityPublisher,
   sqliteIssueActivity,
@@ -149,19 +150,46 @@ describe("member registration publishes token and membership role changes after 
         const organisationId = yield* seedOrganisation(db);
         const member = yield* seedUser(db, organisationId);
         const store = memberRegistrationSqlite(activity);
-        const username = `ada-${member.slice(0, 8)}`;
-        yield* store.transaction((edits) =>
-          edits.updateMember(member, { displayName: "Renamed", active: true, username }),
-        );
+        const identity = {
+          provider: "dev" as const,
+          externalOrganisation: `access-${organisationId}`,
+          subject: `${member}@example.com`,
+        };
+        const profile = { displayName: "Renamed", email: "renamed@example.com" };
+        const renamed = yield* provisionMember(store, identity, profile, "member");
+        expect(renamed).toMatchObject({ id: member, ...profile, active: true, role: "member" });
         expect(events()).toEqual([]);
-        yield* store.transaction((edits) =>
-          edits.updateMember(member, { role: "admin", active: true, username }),
-        );
+        yield* provisionMember(store, identity, profile, "admin");
         expect(events()).toEqual([accessEvent(organisationId)]);
-        yield* store.transaction((edits) =>
-          edits.updateMember(member, { role: "admin", active: true, username }),
-        );
+        yield* provisionMember(store, identity, profile, "admin");
         expect(events()).toEqual([accessEvent(organisationId)]);
+      }),
+    ));
+
+  test("a rolled-back membership change restores the row and publishes nothing", () =>
+    withSqlite((db) =>
+      Effect.gen(function* () {
+        const { publish, events } = recorder();
+        const organisationId = yield* seedOrganisation(db);
+        const member = yield* seedUser(db, organisationId);
+        const exit = yield* Effect.exit(
+          memberRegistrationSqlite(sqliteIssueActivity(db, publish)).transaction((edits) =>
+            Effect.gen(function* () {
+              const before = yield* edits.memberBySubject(organisationId, `${member}@example.com`);
+              const changed = yield* edits.updateMember(before!, {
+                active: false,
+                username: before!.username!,
+              });
+              expect(changed.active).toBe(false);
+              expect(events()).toEqual([]);
+              return yield* Effect.fail("rolled back");
+            }),
+          ),
+        );
+        expect(Exit.isFailure(exit)).toBe(true);
+        expect(events()).toEqual([]);
+        const [stored] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, member));
+        expect(stored?.active).toBe(true);
       }),
     ));
 
