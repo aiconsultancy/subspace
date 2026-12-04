@@ -1,26 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import { call, request } from "@/test/mock-requests.ts";
+
 import { people } from "@/mocks/fixtures/people.ts";
 import { setPersona } from "@/mocks/state.ts";
-
-async function call(path: string, init: RequestInit = {}) {
-  const headers = new Headers(init.headers);
-
-  headers.set("Authorization", "Bearer mock");
-
-  if (init.body !== undefined) headers.set("Content-Type", "application/json");
-
-  return fetch(new URL(`/api/v1${path}`, globalThis.location.origin), {
-    ...init,
-    headers,
-  });
-}
-
-async function json<T>(path: string, init: RequestInit = {}) {
-  const response = await call(path, init);
-
-  return { status: response.status, body: (await response.json()) as T };
-}
 
 interface Row {
   readonly identifier: string;
@@ -47,7 +30,7 @@ describe("the issue mock", () => {
   it("keeps issues to the persona's projects", async () => {
     setPersona("viewer");
 
-    const { body } = await json<Page>("/issues?limit=200");
+    const { body } = await call<Page>("/issues?limit=200");
 
     expect(keys(body).some((key) => key.startsWith("MOB-"))).toBe(false);
     expect(keys(body)).toContain("PLAT-31");
@@ -56,7 +39,7 @@ describe("the issue mock", () => {
   it("filters by assignee, state type and search", async () => {
     setPersona("contributor");
 
-    const mine = await json<Page>("/issues?assignee=me&project=PLAT");
+    const mine = await call<Page>("/issues?assignee=me&project=PLAT");
 
     expect(keys(mine.body).toSorted()).toStrictEqual([
       "PLAT-12",
@@ -64,7 +47,7 @@ describe("the issue mock", () => {
       "PLAT-9",
     ]);
 
-    const backlog = await json<Page>(
+    const backlog = await call<Page>(
       "/issues?project=PLAT&stateType=backlog&order=manual",
     );
 
@@ -75,18 +58,18 @@ describe("the issue mock", () => {
       "PLAT-22",
     ]);
 
-    const found = await json<Page>("/issues?q=offline");
+    const found = await call<Page>("/issues?q=offline");
 
     expect(found.body.items.length).toBeGreaterThan(0);
   });
 
   it("counts by state type for the tabs", async () => {
-    const { body } = await json<{ groups: { count: number }[] }>(
+    const { body } = await call<{ groups: { count: number }[] }>(
       "/issues/groups?project=PLAT&groupBy=stateType&limitPerGroup=0",
     );
 
     const total = body.groups.reduce((sum, group) => sum + group.count, 0);
-    const listed = await json<Page>("/issues?project=PLAT&limit=200");
+    const listed = await call<Page>("/issues?project=PLAT&limit=200");
 
     expect(total).toBe(listed.body.items.length);
   });
@@ -94,52 +77,52 @@ describe("the issue mock", () => {
   it("answers 404 for an issue in a project the persona can't read", async () => {
     setPersona("viewer");
 
-    const response = await call("/issues/MOB-3");
+    const response = await request("/issues/MOB-3");
 
     expect(response.status).toBe(404);
   });
 
   it("checks the version and the persona's rights on edit", async () => {
-    const stale = await json<{ currentVersion: number }>("/issues/PLAT-31", {
+    const stale = await call<{ currentVersion: number }>("/issues/PLAT-31", {
       method: "PATCH",
-      body: JSON.stringify({ version: 9, title: "New" }),
+      body: { version: 9, title: "New" },
     });
 
     expect(stale).toMatchObject({ status: 409, body: { currentVersion: 1 } });
 
-    const blank = await json<{ errors: Record<string, string[]> }>(
+    const blank = await call<{ errors: Record<string, string[]> }>(
       "/issues/PLAT-31",
-      { method: "PATCH", body: JSON.stringify({ version: 1, title: " " }) },
+      { method: "PATCH", body: { version: 1, title: " " } },
     );
 
     expect(blank.status).toBe(422);
     expect(blank.body.errors).toHaveProperty("title");
 
-    const saved = await json<Row>("/issues/PLAT-31", {
+    const saved = await call<Row>("/issues/PLAT-31", {
       method: "PATCH",
-      body: JSON.stringify({ version: 1, title: "Stream issue changes" }),
+      body: { version: 1, title: "Stream issue changes" },
     });
 
     expect(saved).toMatchObject({ status: 200, body: { version: 2 } });
 
     setPersona("viewer");
 
-    const refused = await call("/issues/PLAT-31", {
+    const refused = await request("/issues/PLAT-31", {
       method: "PATCH",
-      body: JSON.stringify({ version: 2, title: "Other" }),
+      body: { version: 2, title: "Other" },
     });
 
     expect(refused.status).toBe(403);
   });
 
   it("creates an issue in the project's default state", async () => {
-    const { status, body } = await json<Row>("/issues", {
+    const { status, body } = await call<Row>("/issues", {
       method: "POST",
-      body: JSON.stringify({
+      body: {
         projectId: "00000000-0000-4000-8000-000000000201",
         title: "Show the stream's status",
         summary: "A small dot says whether pages refresh on their own.",
-      }),
+      },
     });
 
     expect(status).toBe(201);
@@ -150,7 +133,7 @@ describe("the issue mock", () => {
   });
 
   it("lists relations both ways", async () => {
-    const { body } = await json<{
+    const { body } = await call<{
       items: { identifier: string; kind: string }[];
     }>("/issues/PLAT-31/relations");
 
@@ -165,12 +148,12 @@ describe("the issue mock", () => {
   it("follows and unfollows through the subscription", async () => {
     setPersona("contributor");
 
-    await call("/issues/PLAT-31/subscription", {
+    await request("/issues/PLAT-31/subscription", {
       method: "PUT",
-      body: JSON.stringify({ subscribed: true }),
+      body: { subscribed: true },
     });
 
-    const { body } = await json<{ items: { userId: string }[] }>(
+    const { body } = await call<{ items: { userId: string }[] }>(
       "/issues/PLAT-31/subscribers",
     );
 
@@ -178,17 +161,17 @@ describe("the issue mock", () => {
   });
 
   it("ticks a to-do with its version", async () => {
-    const { body } = await json<{ todos: { id: string; version: number }[] }>(
+    const { body } = await call<{ todos: { id: string; version: number }[] }>(
       "/issues/PLAT-31",
     );
 
     const todo = at(body.todos, 1);
 
-    const ticked = await json<{ done: boolean }>(
+    const ticked = await call<{ done: boolean }>(
       `/issues/PLAT-31/todos/${todo.id}`,
       {
         method: "PATCH",
-        body: JSON.stringify({ version: todo.version, done: true }),
+        body: { version: todo.version, done: true },
       },
     );
 
@@ -196,36 +179,36 @@ describe("the issue mock", () => {
   });
 
   it("lets only the author edit a comment", async () => {
-    const { body } = await json<{ items: { id: string; version: number }[] }>(
+    const { body } = await call<{ items: { id: string; version: number }[] }>(
       "/issues/PLAT-31/comments",
     );
 
     const rootByRui = at(body.items, 0);
 
-    const asAdmin = await call(`/issues/PLAT-31/comments/${rootByRui.id}`, {
+    const asAdmin = await request(`/issues/PLAT-31/comments/${rootByRui.id}`, {
       method: "PUT",
-      body: JSON.stringify({ body: "Edited", version: 1 }),
+      body: { body: "Edited", version: 1 },
     });
 
     expect(asAdmin.status).toBe(403);
 
     setPersona("contributor");
 
-    const asAuthor = await call(`/issues/PLAT-31/comments/${rootByRui.id}`, {
+    const asAuthor = await request(`/issues/PLAT-31/comments/${rootByRui.id}`, {
       method: "PUT",
-      body: JSON.stringify({ body: "Edited", version: 1 }),
+      body: { body: "Edited", version: 1 },
     });
 
     expect(asAuthor.status).toBe(200);
   });
 
   it("serves attachment bytes with their type", async () => {
-    const { body } = await json<{
+    const { body } = await call<{
       items: { url: string; sizeBytes: number }[];
     }>("/issues/PLAT-31/attachments");
 
     const first = at(body.items, 0);
-    const response = await call(first.url.replace("/api/v1", ""));
+    const response = await request(first.url.replace("/api/v1", ""));
 
     expect(response.headers.get("Content-Type")).toBe("image/png");
     expect((await response.arrayBuffer()).byteLength).toBe(first.sizeBytes);

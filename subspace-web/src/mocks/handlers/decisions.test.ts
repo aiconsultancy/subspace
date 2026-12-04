@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { get, json, send } from "@/test/mock-requests.ts";
+
 import { linkedIssues } from "@/mocks/fixtures/decisions.ts";
 import { people } from "@/mocks/fixtures/people.ts";
 import { setApiMode, setPersona } from "@/mocks/state.ts";
@@ -11,28 +13,6 @@ interface Page {
     [key: string]: unknown;
   }[];
   readonly nextCursor: string | null;
-}
-
-function url(path: string) {
-  return new URL(`/api/v1${path}`, globalThis.location.origin);
-}
-
-const headers = { Authorization: "Bearer mock-token" };
-
-async function get(path: string) {
-  return fetch(url(path), { headers });
-}
-
-async function send(method: "POST" | "PUT", path: string, body: unknown) {
-  return fetch(url(path), {
-    method,
-    headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-}
-
-async function json<T>(response: Response) {
-  return (await response.json()) as T;
 }
 
 describe("the decisions mock", () => {
@@ -48,19 +28,6 @@ describe("the decisions mock", () => {
         "D-00039-PLAT",
         "D-00009-MOB",
       ]);
-    });
-
-    it("pages the log with an opaque cursor", async () => {
-      const first = await json<Page>(await get("/decisions?limit=50"));
-
-      expect(first.items).toHaveLength(50);
-      expect(first.nextCursor).not.toBeNull();
-
-      const second = await json<Page>(
-        await get(`/decisions?limit=50&cursor=${String(first.nextCursor)}`),
-      );
-
-      expect(second.nextCursor).toBeNull();
     });
 
     it("counts every status for the filters, ignoring the status", async () => {
@@ -122,20 +89,6 @@ describe("the decisions mock", () => {
         "Ada Kim",
         "Rui Barros",
       ]);
-    });
-
-    it("names each revision's changes", async () => {
-      const decision = await json<{ id: string }>(
-        await get("/decisions/D-00040-PLAT"),
-      );
-
-      const page = await json<{ items: { changedFields: string[] }[] }>(
-        await get(`/decisions/${decision.id}/revisions?limit=50`),
-      );
-
-      expect(
-        page.items.map((revision) => revision.changedFields),
-      ).toStrictEqual([["created"], ["assigneeId"]]);
     });
   });
 

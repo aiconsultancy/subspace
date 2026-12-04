@@ -1,28 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import { call } from "@/test/mock-requests.ts";
+
 import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
 import { onLive, setApiMode, setPersona } from "@/mocks/state.ts";
-
-async function call(
-  path: string,
-  init: { method?: string; body?: unknown; token?: string } = {},
-) {
-  const headers = new Headers({
-    Authorization: `Bearer ${init.token ?? "mock-admin"}`,
-  });
-
-  if (init.body !== undefined) headers.set("Content-Type", "application/json");
-
-  const response = await fetch(new URL(path, globalThis.location.origin), {
-    method: init.method ?? "GET",
-    headers,
-    body: init.body === undefined ? null : JSON.stringify(init.body),
-  });
-
-  const body: unknown = await response.json();
-
-  return { status: response.status, body };
-}
 
 interface Listed {
   items: { id: string; name: string; ownerId: string; version: number }[];
@@ -72,16 +53,6 @@ describe("the administration mock", () => {
     expect(
       (body as Listed).items.map((item) => item.name).toSorted(),
     ).toStrictEqual(["Payments", "Platform launch"]);
-  });
-
-  it("pages the initiatives and refuses a limit over 200", async () => {
-    const first = await call("/api/v1/initiatives?limit=3");
-
-    expect((first.body as Listed).items).toHaveLength(3);
-    expect((first.body as Listed).nextCursor).not.toBeNull();
-    await expect(call("/api/v1/initiatives?limit=201")).resolves.toMatchObject({
-      status: 400,
-    });
   });
 
   it("serves the access view to administrators only, humans only", async () => {

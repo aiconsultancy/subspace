@@ -1,19 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import { get, json } from "@/test/mock-requests.ts";
+
 import { initiativeIds } from "./fixtures/people.ts";
 import { setPersona } from "./state.ts";
-
-async function get(path: string) {
-  return fetch(new URL(path, globalThis.location.origin), {
-    headers: { Authorization: "Bearer mock-admin" },
-  });
-}
-
-async function json<T>(path: string) {
-  const response = await get(path);
-
-  return (await response.json()) as T;
-}
 
 const updates = `/api/v1/initiatives/${initiativeIds.platform}/daily-updates`;
 
@@ -24,13 +14,13 @@ interface UpdatePage {
 
 describe("the mock initiative pages", () => {
   it("pages daily updates back in time by report date", async () => {
-    const first = await json<UpdatePage>(`${updates}?limit=10`);
+    const first = await json<UpdatePage>(await get(`${updates}?limit=10`));
 
     expect(first.items).toHaveLength(10);
     expect(first.nextBefore).toBe("2026-11-21");
 
     const older = await json<UpdatePage>(
-      `${updates}?limit=10&before=2026-11-21`,
+      await get(`${updates}?limit=10&before=2026-11-21`),
     );
 
     expect(older.items.map((item) => item.reportDate)).toStrictEqual([
@@ -66,7 +56,7 @@ describe("the mock initiative pages", () => {
         path: readonly { name: string }[];
         access: { source: string } | null;
       }[];
-    }>("/api/v1/initiatives");
+    }>(await get("/api/v1/initiatives"));
 
     expect(
       page.items.map((item) => [
@@ -86,14 +76,18 @@ describe("the mock project and document pages", () => {
   it("counts a project's issues by state type", async () => {
     const page = await json<{
       groups: readonly { stateType: string; count: number }[];
-    }>("/api/v1/issues/groups?project=PLAT&groupBy=stateType&limitPerGroup=0");
+    }>(
+      await get(
+        "/api/v1/issues/groups?project=PLAT&groupBy=stateType&limitPerGroup=0",
+      ),
+    );
 
     expect(page.groups.reduce((sum, group) => sum + group.count, 0)).toBe(23);
   });
 
   it("lists a project's trackers only", async () => {
     const page = await json<{ items: readonly { identifier: string }[] }>(
-      "/api/v1/issues?project=PLAT&type=tracker",
+      await get("/api/v1/issues?project=PLAT&type=tracker"),
     );
 
     expect(page.items.map((item) => item.identifier)).toStrictEqual([
@@ -105,7 +99,7 @@ describe("the mock project and document pages", () => {
 
   it("lists revisions newest first, at most 100 a page", async () => {
     const page = await json<{ items: readonly { number: number }[] }>(
-      "/api/v1/documents/PLAT-DOC-4/revisions",
+      await get("/api/v1/documents/PLAT-DOC-4/revisions"),
     );
 
     expect(page.items.map((item) => item.number)).toStrictEqual([

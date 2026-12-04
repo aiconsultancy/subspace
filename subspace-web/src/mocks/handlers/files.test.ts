@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { get } from "@/test/mock-requests.ts";
+
 import { sampleFileUrl, sampleFiles } from "@/mocks/fixtures/files.ts";
 import { setPersona } from "@/mocks/state.ts";
 
@@ -9,12 +11,6 @@ function sample(fileName: string) {
   if (file === undefined) throw new Error(`No sample ${fileName}.`);
 
   return file;
-}
-
-async function get(path: string, signedIn = true) {
-  return fetch(`http://localhost${path}`, {
-    headers: signedIn ? { Authorization: "Bearer mock" } : {},
-  });
 }
 
 describe("the sample file routes", () => {
@@ -64,8 +60,8 @@ describe("the sample file routes", () => {
   });
 
   it("needs a session", async () => {
-    expect(
-      (await get(sampleFileUrl(sample("budget.xlsx")), false)).status,
-    ).toBe(401);
+    expect((await get(sampleFileUrl(sample("budget.xlsx")), null)).status).toBe(
+      401,
+    );
   });
 });

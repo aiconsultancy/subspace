@@ -1,18 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { call, request } from "@/test/mock-requests.ts";
+
 import { setAuthMode, setPersona } from "./state.ts";
-
-const bearer = { Authorization: "Bearer mock-token" };
-
-async function post(path: string, body: unknown, headers: HeadersInit = {}) {
-  const response = await globalThis.fetch(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...headers },
-    body: JSON.stringify(body),
-  });
-
-  return { status: response.status, body: (await response.json()) as unknown };
-}
 
 describe("the mock's pairing routes", () => {
   beforeEach(() => {
@@ -29,14 +19,18 @@ describe("the mock's pairing routes", () => {
     [{}, 201],
   ])("answers an own invite of %j with %d", async (body, status) => {
     await expect(
-      post("/api/v1/me/pairing/invites", body, bearer),
+      call("/api/v1/me/pairing/invites", { method: "POST", body }),
     ).resolves.toMatchObject({ status });
   });
 
   it("needs a session for an own invite", async () => {
-    await expect(post("/api/v1/me/pairing/invites", {})).resolves.toMatchObject(
-      { status: 401 },
-    );
+    await expect(
+      call("/api/v1/me/pairing/invites", {
+        method: "POST",
+        body: {},
+        token: null,
+      }),
+    ).resolves.toMatchObject({ status: 401 });
   });
 
   it.each([
@@ -47,7 +41,9 @@ describe("the mock's pairing routes", () => {
       { invite: "x", certificate: "y", label: "a\nb" },
     ],
   ])("refuses a redemption with %s", async (_, body) => {
-    await expect(post("/api/v1/pairing/redeem", body)).resolves.toMatchObject({
+    await expect(
+      call("/api/v1/pairing/redeem", { method: "POST", body, token: null }),
+    ).resolves.toMatchObject({
       status: 400,
       body: { type: "urn:subspace:problem:invalid-request" },
     });
@@ -57,16 +53,14 @@ describe("the mock's pairing routes", () => {
     setAuthMode("dev");
 
     await expect(
-      globalThis
-        .fetch("/api/v1/pairing")
-        .then(async (response) => response.json()),
-    ).resolves.toMatchObject({ enabled: false, deviceToken: null });
+      call("/api/v1/pairing", { token: null }),
+    ).resolves.toMatchObject({ body: { enabled: false, deviceToken: null } });
   });
 
   it("will not revoke someone else's device", async () => {
-    const response = await globalThis.fetch(
+    const response = await request(
       "/api/v1/me/devices/00000000-0000-4000-8000-00000000ffff",
-      { method: "DELETE", headers: bearer },
+      { method: "DELETE" },
     );
 
     expect(response.status).toBe(404);
