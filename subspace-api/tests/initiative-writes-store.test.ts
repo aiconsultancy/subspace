@@ -427,6 +427,63 @@ const ownersRefused = "Owners and new memberships require active organisation me
 const notFound = "Initiative not found.";
 
 function cases(harness: Harness) {
+  test("membership deltas retain defaults, reject conflicts and delete only the exact scope", () =>
+    harness((backend) =>
+      Effect.gen(function* () {
+        yield* backend.setup();
+        yield* backend.store.transaction(
+          (edits) =>
+            edits.insertMemberships(ids.org.toUpperCase(), ids.child.toUpperCase(), [
+              ids.admin.toUpperCase(),
+              ids.member.toUpperCase(),
+            ]),
+          ids.org,
+        );
+        expect(
+          yield* backend.store.transaction(
+            (edits) => edits.memberships(ids.org, ids.child),
+            ids.org,
+          ),
+        ).toEqual(
+          expect.arrayContaining(
+            [ids.admin, ids.member, ids.owner].map((userId) => ({
+              userId,
+              role: "contributor",
+            })),
+          ),
+        );
+        expect(
+          yield* fails(
+            backend.store.transaction(
+              (edits) => edits.insertMemberships(ids.org, ids.child, [ids.ada, ids.member]),
+              ids.org,
+            ),
+          ),
+        ).toBe(true);
+        expect(yield* backend.memberIds(ids.child)).toEqual(
+          [ids.admin, ids.member, ids.owner].sort(),
+        );
+        yield* backend.store.transaction(
+          (edits) => edits.deleteMemberships(ids.foreignOrg, ids.child, [ids.admin]),
+          ids.foreignOrg,
+        );
+        expect(yield* backend.memberIds(ids.child)).toEqual(
+          [ids.admin, ids.member, ids.owner].sort(),
+        );
+        yield* backend.store.transaction(
+          (edits) =>
+            edits.deleteMemberships(ids.org.toUpperCase(), ids.child.toUpperCase(), [
+              ids.admin.toUpperCase(),
+              ids.member.toUpperCase(),
+            ]),
+          ids.org,
+        );
+        expect(yield* backend.memberIds(ids.child)).toEqual([ids.owner]);
+        expect(yield* backend.memberIds(ids.bravo)).toEqual([ids.admin]);
+        expect(yield* backend.memberIds(ids.foreignProgramme)).toEqual([ids.foreignAdmin]);
+      }),
+    ));
+
   test("creates an initiative for an administrator, with its channels and members", () =>
     harness((backend) =>
       Effect.gen(function* () {

@@ -9,6 +9,19 @@ type RosterTables = Pick<
   "users" | "initiatives" | "initiativeMemberships" | "memberActivity"
 >;
 
+/** The exact membership key, with native UUID codecs for either store. */
+export function initiativeMembershipScope<
+  S extends Pick<typeof postgres | typeof sqlite, "initiativeMemberships">,
+>(tables: S) {
+  const memberships = column(tables, "initiativeMemberships");
+  return (organisationId: string, initiativeId: string, userId?: string) =>
+    and(
+      eq(memberships.organisationId, organisationId),
+      eq(memberships.initiativeId, initiativeId),
+      userId === undefined ? undefined : eq(memberships.userId, userId),
+    );
+}
+
 /** Share roster SQL. Each store supplies its column codecs and keeps its clock and display key. */
 export function rosterQueries<S extends RosterTables>(tables: S) {
   const users = column(tables, "users");
@@ -25,12 +38,7 @@ export function rosterQueries<S extends RosterTables>(tables: S) {
   const actor = (organisationId: string, userId: string) =>
     and(eq(users.organisationId, organisationId), eq(users.id, userId));
 
-  const membershipScope = (organisationId: string, initiativeId: string, userId?: string) =>
-    and(
-      eq(memberships.organisationId, organisationId),
-      eq(memberships.initiativeId, initiativeId),
-      userId === undefined ? undefined : eq(memberships.userId, userId),
-    );
+  const membershipScope = initiativeMembershipScope(tables);
 
   return {
     actorFields: {
