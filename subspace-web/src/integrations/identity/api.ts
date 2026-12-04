@@ -14,8 +14,7 @@ export async function fetchMe(api: ApiClient): Promise<Me> {
 /**
  * Loads `/me`, then `/me/initiatives`. The person waits for access when
  * `/me` says so, when the list answers "initiative access required", or, in
- * organisation mode (or before the access contract), when the list is
- * refused. Administrators never wait.
+ * organisation mode, when the list is refused. Administrators never wait.
  */
 export async function fetchIdentity(api: ApiClient): Promise<Identity> {
   const me = await fetchMe(api);

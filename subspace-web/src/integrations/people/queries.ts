@@ -10,14 +10,14 @@ import type { ApiClient } from "@/lib/api/client.ts";
 import type { UserChoice, UserQuery } from "./types.ts";
 
 /**
- * The awaiting-access count for the People badge. Only administrators on
- * an API with the access contract load it.
+ * The awaiting-access count for the People badge. Only administrators
+ * load it.
  */
 export function pendingAccessQuery(api: ApiClient, identity: Identity) {
   return queryOptions({
     queryKey: peopleKeys.pendingAccess,
     queryFn: async () => fetchPendingAccess(api, identity.me.userId),
-    enabled: identity.me.isAdmin && identity.contractSupported,
+    enabled: identity.me.isAdmin,
   });
 }
 
@@ -74,16 +74,15 @@ export function useDecisionMakers(enabled: boolean) {
 
 /**
  * Everyone who has signed in, for the administration pages, read afresh
- * whenever a page opens. With the access contract, the people view adds
- * each person's memberships and owned initiatives. Agents are left out.
+ * whenever a page opens, with each person's memberships and owned
+ * initiatives. Agents are left out.
  */
-export function usePeople(withAccess: boolean, enabled = true) {
+export function usePeople() {
   const { api } = useServices();
 
   return useQuery({
-    ...usersQuery(api, withAccess ? { view: "initiativeAccess" } : {}),
+    ...usersQuery(api, { view: "initiativeAccess" }),
     select: humans,
     staleTime: 0,
-    enabled,
   });
 }

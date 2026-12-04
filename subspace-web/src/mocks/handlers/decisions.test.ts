@@ -4,7 +4,7 @@ import { get, json, send } from "@/test/mock-requests.ts";
 
 import { linkedIssues } from "@/mocks/fixtures/decisions.ts";
 import { people } from "@/mocks/fixtures/people.ts";
-import { setApiMode, setPersona } from "@/mocks/state.ts";
+import { setPersona } from "@/mocks/state.ts";
 
 interface Page {
   readonly items: {
@@ -64,20 +64,6 @@ describe("the decisions mock", () => {
         canReassign: true,
         canWithdraw: true,
       });
-    });
-
-    it("leaves the lifecycle out when serving today's API", async () => {
-      setApiMode("today");
-
-      const detail = await json<Record<string, unknown>>(
-        await get("/decisions/D-00040-PLAT"),
-      );
-
-      const mine = await get("/decisions?assignedToMe=true");
-
-      expect(detail).not.toHaveProperty("assigneeId");
-      expect(detail).not.toHaveProperty("canReassign");
-      expect(mine.status).toBe(400);
     });
 
     it("lists the people a proposal can be assigned to", async () => {

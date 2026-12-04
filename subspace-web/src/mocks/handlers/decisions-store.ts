@@ -11,7 +11,7 @@ import {
   readableProjects,
   signedInPerson,
 } from "@/mocks/scope.ts";
-import { mockState, onMockReset } from "@/mocks/state.ts";
+import { onMockReset } from "@/mocks/state.ts";
 
 import type {
   Decision,
@@ -45,11 +45,6 @@ export function saveRecord(record: FixtureDecision) {
     index === -1 ? [record, ...records] : records.toSpliced(index, 1, record);
 }
 
-/** The API serves the lifecycle (assignment, withdrawal, comments) except before the contract. */
-export function lifecycleServed() {
-  return mockState().api !== "today";
-}
-
 export function projectOf(key: string): Project | undefined {
   return projects.find((project) => project.key === key.toUpperCase());
 }
@@ -64,9 +59,6 @@ export function canEditProject(project: Project) {
   if (project.initiativeId === null) return signedInPerson().isAdmin;
 
   const access = initiativeAccess(project.initiativeId);
-
-  // Before the access contract there are no roles: every member changes work.
-  if (access === null) return true;
 
   return access?.canEditWork === true;
 }
@@ -114,11 +106,7 @@ export function answerRefusal(record: FixtureDecision): string | null {
   if (!project || !canEditProject(project))
     return "Contributing to this project requires Contributor access.";
 
-  if (
-    lifecycleServed() &&
-    record.assigneeId !== null &&
-    record.assigneeId !== me.id
-  )
+  if (record.assigneeId !== null && record.assigneeId !== me.id)
     return "The assigned person must answer this decision.";
 
   if (
@@ -157,8 +145,6 @@ export function mayWithdraw(record: FixtureDecision) {
 }
 
 function lifecycleFields(record: FixtureDecision) {
-  if (!lifecycleServed()) return {};
-
   const primary = record.links.find(
     (link) => link.id === record.primaryIssueId && canReadKey(keyOf(link)),
   );

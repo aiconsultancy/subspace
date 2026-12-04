@@ -5,14 +5,13 @@ import { usePeople } from "@/integrations/people/queries.ts";
 
 /**
  * The two lists both administration pages act on, read afresh when the
- * page opens: every initiative, and everyone with their access when the
- * API serves it. A reconnection reads them again. With them, the signed-in
+ * page opens: every initiative, and everyone with their access. A reconnection reads them again. With them, the signed-in
  * person's identity.
  */
 export function useAdminLists() {
   const identity = useIdentity();
   const initiatives = useInitiatives(true);
-  const people = usePeople(identity.contractSupported);
+  const people = usePeople();
 
   useAdminLiveRefresh();
 

@@ -19,7 +19,6 @@ import {
   peopleCsvName,
   planRoleChange,
   replacedRole,
-  rolesServed,
   staleRoster,
   treeOrder,
 } from "./roster.ts";
@@ -388,11 +387,6 @@ describe("people awaiting access", () => {
     expect(
       awaitingAccess(rows, new Set(["d"]), new Set(["e"])).map((row) => row.id),
     ).toStrictEqual(["a"]);
-  });
-
-  it("knows whether the API serves access", () => {
-    expect(rolesServed(rows)).toBe(true);
-    expect(rolesServed([person({ initiativeMemberships: null })])).toBe(false);
   });
 });
 

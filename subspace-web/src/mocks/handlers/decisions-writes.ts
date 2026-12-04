@@ -12,7 +12,6 @@ import {
   answerRefusal,
   canEditProject,
   canReadKey,
-  lifecycleServed,
   mayReassign,
   mayWithdraw,
   projectOf,
@@ -77,9 +76,6 @@ function approvalField(record: FixtureDecision) {
 }
 
 function withdraw(record: FixtureDecision, body: DecisionStatusBody): Outcome {
-  if (!lifecycleServed())
-    return invalid("Withdrawal needs the decision lifecycle.");
-
   if (!mayWithdraw(record))
     return problem(
       403,

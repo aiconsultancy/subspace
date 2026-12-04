@@ -5,17 +5,12 @@
  */
 import type { InitiativeAccess, Me, MemberInitiative } from "./types.ts";
 
-/** The feature flag of the initiative access contract. */
-export const accessContractFeature = "initiativeMembershipRoles";
-
 export interface Identity {
   readonly me: Me;
   /** The person's initiatives, sorted by name. */
   readonly initiatives: readonly MemberInitiative[];
   /** Waiting for an administrator to add them to an initiative. Never true for administrators. */
   readonly waiting: boolean;
-  /** The API has the access contract: initiative roles and the access view. */
-  readonly contractSupported: boolean;
 }
 
 const nameCollator = new Intl.Collator("en-GB", { sensitivity: "base" });
@@ -45,7 +40,6 @@ export function identityFrom(
     me,
     initiatives: waiting ? [] : sortByName(initiatives ?? []),
     waiting,
-    contractSupported: me.features.includes(accessContractFeature),
   };
 }
 
@@ -123,7 +117,7 @@ const adminAccess: InitiativeAccess = {
 
 /**
  * What the person may do in an initiative. Administrators may do
- * everything; in organisation mode (or before the access contract) members
+ * everything; in organisation mode members
  * may edit work everywhere; in scoped mode it is the initiative's own
  * access, or null when they are not a member.
  */

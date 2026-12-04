@@ -15,10 +15,9 @@ export type Persona = "admin" | "contributor" | "viewer" | "waiting";
  * Which API the mock imitates:
  * - `accessContract`: scoped initiative access with roles (the default);
  * - `organisation`: the access contract in organisation mode, as deployed
- *   where everyone in the organisation sees every initiative;
- * - `today`: before the access contract (no roles, no access view).
+ *   where everyone in the organisation sees every initiative.
  */
-export type ApiMode = "accessContract" | "organisation" | "today";
+export type ApiMode = "accessContract" | "organisation";
 
 /**
  * How people sign in, which `/config.json` reports:
@@ -51,11 +50,7 @@ export const personas: readonly Persona[] = [
   "waiting",
 ];
 
-export const apiModes: readonly ApiMode[] = [
-  "accessContract",
-  "organisation",
-  "today",
-];
+export const apiModes: readonly ApiMode[] = ["accessContract", "organisation"];
 
 export const authModes: readonly AuthMode[] = ["dev", "pairing", "both"];
 

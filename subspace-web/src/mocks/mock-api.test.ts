@@ -86,13 +86,15 @@ describe("the mock API", () => {
 
   it("reads the persona, API mode, latency and failure from the address", () => {
     const signInAs = applyMockParams(
-      new URLSearchParams("as=viewer&api=today&latency=0&fail=500:/api/v1/me"),
+      new URLSearchParams(
+        "as=viewer&api=organisation&latency=0&fail=500:/api/v1/me",
+      ),
     );
 
     expect(signInAs).toBe("viewer");
     expect(mockState()).toMatchObject({
       persona: "viewer",
-      api: "today",
+      api: "organisation",
       latencyMs: 0,
     });
   });

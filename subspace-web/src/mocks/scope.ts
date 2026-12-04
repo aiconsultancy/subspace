@@ -28,12 +28,8 @@ export function accessMode() {
 /** The feature flag of the decision lifecycle (assignment, withdrawal, comments, primary issues). */
 export const decisionLifecycleFeature = "decisionLifecycle";
 
-/** `/me.features`: the API sends both flags together; before the contract, neither. */
-export function features(): string[] {
-  return mockState().api === "today"
-    ? []
-    : [accessContractFeature, decisionLifecycleFeature];
-}
+/** `/me.features`: the API always sends both flags. */
+export const features = [accessContractFeature, decisionLifecycleFeature];
 
 /** True when the persona belongs to no initiative and is not an admin. */
 export function waitsForAccess() {
@@ -72,8 +68,6 @@ function organisationAccess(admin: boolean) {
 export function initiativeAccess(initiativeId: string) {
   const person = signedInPerson();
   const { api } = mockState();
-
-  if (api === "today") return waitsForAccess() ? undefined : null;
 
   if (api === "organisation")
     return waitsForAccess() ? undefined : organisationAccess(person.isAdmin);

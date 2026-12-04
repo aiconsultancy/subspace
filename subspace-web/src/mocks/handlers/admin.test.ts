@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { call } from "@/test/mock-requests.ts";
 
 import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
-import { onLive, setApiMode, setPersona } from "@/mocks/state.ts";
+import { onLive, setPersona } from "@/mocks/state.ts";
 
 interface Listed {
   items: { id: string; name: string; ownerId: string; version: number }[];
@@ -79,17 +79,6 @@ describe("the administration mock", () => {
         token: "mock-contributor",
       }),
     ).resolves.toMatchObject({ status: 403 });
-  });
-
-  it("refuses the access view and rosters on the older API", async () => {
-    setApiMode("today");
-
-    await expect(
-      call("/api/v1/users?view=initiativeAccess"),
-    ).resolves.toMatchObject({ status: 400 });
-    await expect(
-      call(membersOf(initiativeIds.platform)),
-    ).resolves.toMatchObject({ status: 404 });
   });
 
   it("pages a roster, at most 100 a page, with cursors for one version", async () => {

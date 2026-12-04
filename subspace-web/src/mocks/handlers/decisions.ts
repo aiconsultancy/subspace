@@ -11,7 +11,6 @@ import {
   allRecords,
   canReadKey,
   findReadable,
-  lifecycleServed,
   projectOf,
   toDetail,
   toItem,
@@ -105,9 +104,6 @@ function queryProblem(url: URL) {
     return problem(400, "Use human or agent for madeByType.", {
       errors: { madeByType: ["Use human or agent."] },
     });
-
-  if (url.searchParams.get("assignedToMe") === "true" && !lifecycleServed())
-    return problem(400, "Unknown filter assignedToMe.");
 
   if (project !== null && project.trim() !== "" && !projectOf(project))
     return problem(404, "Project not found.");

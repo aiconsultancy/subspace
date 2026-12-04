@@ -328,11 +328,6 @@ export function accessRows(
   };
 }
 
-/** True when the rows carry initiative access (the API has the access view). */
-export function rolesServed(rows: readonly PersonRow[]) {
-  return rows.every((row) => Array.isArray(row.initiativeMemberships));
-}
-
 /**
  * People who signed in but reach nothing: no membership and no owned
  * initiative. Known administrators and people dismissed on this device are

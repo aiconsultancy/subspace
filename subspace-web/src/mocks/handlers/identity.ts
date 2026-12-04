@@ -32,7 +32,7 @@ function me(): Me {
     isAdmin: person.isAdmin,
     role: person.isAdmin ? "admin" : "member",
     roleSource: "token",
-    features: features(),
+    features,
     initiativeAccessMode: accessMode(),
     accessStatus:
       scoped && waitsForAccess() ? "waitingForInitiative" : "available",
@@ -48,7 +48,7 @@ export const handlers = [
   http.get(
     "*/api/v1/me/initiatives",
     mockRoute(() => {
-      // Before scoped access, someone in no initiative is simply refused.
+      // In organisation mode, someone in no initiative is simply refused.
       if (mockState().api !== "accessContract" && waitsForAccess())
         return problem(403, "You are not a member of any initiative.");
 

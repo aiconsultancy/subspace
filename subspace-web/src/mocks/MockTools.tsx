@@ -19,7 +19,6 @@ import type { ApiMode } from "./state.ts";
 const apiLabels: Readonly<Record<ApiMode, string>> = {
   accessContract: "Access contract (scoped)",
   organisation: "Access contract, organisation mode",
-  today: "Before the access contract",
 };
 
 export interface MockToolsProps {

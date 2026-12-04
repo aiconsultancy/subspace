@@ -111,7 +111,7 @@ function scopedRole(id: string) {
 function accessTo(
   id: string,
 ): NonNullable<Initiative["access"]> | null | undefined {
-  // Administrators, organisation mode and the older API follow the shared scope.
+  // Administrators and organisation mode follow the shared scope.
   if (signedInPerson().isAdmin || mockState().api !== "accessContract")
     return initiativeAccess(id);
 
@@ -221,9 +221,6 @@ function personRow(person: FixturePerson): PersonRow {
 
 /** The checks every roster route makes before it reads or writes. */
 function rosterFor(id: string) {
-  if (mockState().api === "today")
-    return { failure: problem(404, "No route matches this request.") };
-
   if (!signedInPerson().isAdmin) return { failure: problem(403, adminOnly) };
 
   const roster = rosters.get(id);
@@ -325,12 +322,6 @@ export function readableInitiatives(): Initiative[] {
  * and owned initiatives as the rosters have them now. Administrators only.
  */
 export function accessView(url: URL) {
-  if (mockState().api === "today")
-    return problem(
-      400,
-      "Value [initiativeAccess] is not valid for a [UserView] property!",
-    );
-
   if (
     url.searchParams.has("project") ||
     url.searchParams.has("decisionAssignees")

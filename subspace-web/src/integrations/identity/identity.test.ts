@@ -27,7 +27,6 @@ describe("fetchIdentity", () => {
     const identity = await identityOf("admin");
 
     expect(identity.waiting).toBe(false);
-    expect(identity.contractSupported).toBe(true);
     expect(identity.initiatives.map((item) => item.name)).toStrictEqual([
       "Mobile client",
       "Platform launch",
@@ -47,15 +46,6 @@ describe("fetchIdentity", () => {
     await expect(identityOf("waiting")).resolves.toMatchObject({
       waiting: true,
     });
-  });
-
-  it("makes someone wait before the access contract too", async () => {
-    setApiMode("today");
-
-    const identity = await identityOf("waiting");
-
-    expect(identity.waiting).toBe(true);
-    expect(identity.contractSupported).toBe(false);
   });
 
   it("passes on other failures", async () => {
@@ -80,8 +70,8 @@ describe("describeRole", () => {
     expect(describeRole(await identityOf(persona))).toBe(role);
   });
 
-  it("says Member where the API has no roles", async () => {
-    setApiMode("today");
+  it("says Member where the initiatives carry no role", async () => {
+    setApiMode("organisation");
 
     expect(describeRole(await identityOf("viewer"))).toBe("Member");
   });
