@@ -9,7 +9,10 @@ import { lockIssues } from "../src/issues";
 import * as postgres from "../src/schema";
 import { lookupIssuePostgres } from "../src/stores/issue-lookup/postgres";
 import { lookupIssueSqlite } from "../src/stores/issue-lookup/sqlite";
-import type { RelationReferences } from "../src/stores/issue-relation-writes/contract";
+import type {
+  IssueRelationWriteStore,
+  RelationReferences,
+} from "../src/stores/issue-relation-writes/contract";
 import { replaceIssueRelationsWith } from "../src/stores/issue-relation-writes/policy";
 import { issueRelationWritesPostgres } from "../src/stores/issue-relation-writes/postgres";
 import { issueRelationWritesSqlite } from "../src/stores/issue-relation-writes/sqlite";
@@ -87,6 +90,10 @@ type Fixture = {
 
 type Backend = {
   readonly seed: Effect.Effect<Fixture, unknown>;
+  readonly mutate: (
+    organisationId: string,
+    use: (store: IssueRelationWriteStore) => Effect.Effect<void, unknown>,
+  ) => Effect.Effect<void, unknown>;
   readonly link: (
     organisationId: string,
     kind: Kind,
@@ -402,6 +409,8 @@ function seedPostgres(db: (typeof Database)["Service"]): Effect.Effect<Fixture, 
 function sqliteBackend(db: SqliteDatabase): Backend {
   return {
     seed: seedSqlite(db),
+    mutate: (organisationId, use) =>
+      db.transaction((tx) => use(issueRelationWritesSqlite(tx, organisationId))),
     link: (organisationId, kind, sourceId, targetId) =>
       db
         .insert(sqlite.issueRelations)
@@ -462,6 +471,13 @@ function sqliteBackend(db: SqliteDatabase): Backend {
 function postgresBackend(db: (typeof Database)["Service"]): Backend {
   return {
     seed: seedPostgres(db),
+    mutate: (organisationId, use) =>
+      db.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* lockIssues(tx, { organisationId });
+          yield* use(issueRelationWritesPostgres(tx, organisationId));
+        }),
+      ),
     link: (organisationId, kind, sourceId, targetId) =>
       db
         .insert(postgres.issueRelations)
@@ -574,6 +590,93 @@ for (const engine of engines)
         () => engine.run((backend) => Effect.flatMap(backend.seed, (fx) => body(backend, fx))),
         60000,
       );
+
+    scenario(
+      "mutates only the exact tenant, kind and direction with mixed-case UUIDs",
+      (backend, fx) =>
+        Effect.gen(function* () {
+          const edge: Edge = {
+            kind: "blocks",
+            sourceId: fx.issue.A.id.toUpperCase(),
+            targetId: fx.issue.B.id.toUpperCase(),
+          };
+          yield* backend.mutate(fx.org.toUpperCase(), (store) =>
+            Effect.gen(function* () {
+              yield* store.addEdge(edge);
+              yield* store.addEdge(edge);
+              yield* store.addEdge({ ...edge, sourceId: edge.targetId, targetId: edge.sourceId });
+              yield* store.addDuplicateEdge(edge.sourceId, edge.targetId);
+            }),
+          );
+          yield* backend.mutate(fx.foreignOrg, (store) => store.deleteEdge(edge));
+          expect(shape(fx, yield* backend.edges(fx.org))).toEqual([
+            "blocks A>B",
+            "blocks B>A",
+            "duplicateOf A>B",
+          ]);
+          yield* backend.mutate(fx.org.toUpperCase(), (store) => store.deleteEdge(edge));
+          expect(shape(fx, yield* backend.edges(fx.org))).toEqual([
+            "blocks B>A",
+            "duplicateOf A>B",
+          ]);
+          yield* backend.mutate(fx.foreignOrg, (store) =>
+            store.deleteDuplicateEdges(edge.sourceId),
+          );
+          yield* backend.mutate(fx.org, (store) => store.deleteDuplicateEdges(edge.targetId));
+          expect(shape(fx, yield* backend.edges(fx.org))).toEqual([
+            "blocks B>A",
+            "duplicateOf A>B",
+          ]);
+          yield* backend.mutate(fx.org.toUpperCase(), (store) =>
+            store.deleteDuplicateEdges(edge.sourceId),
+          );
+          expect(shape(fx, yield* backend.edges(fx.org))).toEqual(["blocks B>A"]);
+        }),
+    );
+
+    scenario("keeps duplicate insertion strict and rolls back preceding mutations", (backend, fx) =>
+      Effect.gen(function* () {
+        yield* backend.link(fx.org, "duplicateOf", fx.issue.A.id, fx.issue.B.id);
+        const result = yield* Effect.result(
+          backend.mutate(fx.org.toUpperCase(), (store) =>
+            Effect.gen(function* () {
+              yield* store.addEdge({
+                kind: "blocks",
+                sourceId: fx.issue.B.id,
+                targetId: fx.issue.C.id,
+              });
+              yield* store.addDuplicateEdge(
+                fx.issue.A.id.toUpperCase(),
+                fx.issue.B.id.toUpperCase(),
+              );
+            }),
+          ),
+        );
+        expect(result._tag).toBe("Failure");
+        expect(shape(fx, yield* backend.edges(fx.org))).toEqual(["duplicateOf A>B"]);
+      }),
+    );
+
+    scenario(
+      "preserves distinct-issue and tenant foreign-key constraints in edge inserts",
+      (backend, fx) =>
+        Effect.gen(function* () {
+          for (const targetId of [fx.issue.A.id, fx.issue.FOREIGN.id]) {
+            const edge: Edge = { kind: "blocks", sourceId: fx.issue.A.id, targetId };
+            expect(
+              (yield* Effect.result(backend.mutate(fx.org, (store) => store.addEdge(edge))))._tag,
+            ).toBe("Failure");
+            expect(
+              (yield* Effect.result(
+                backend.mutate(fx.org, (store) =>
+                  store.addDuplicateEdge(edge.sourceId, edge.targetId),
+                ),
+              ))._tag,
+            ).toBe("Failure");
+          }
+          expect(yield* backend.edges(fx.org)).toEqual([]);
+        }),
+    );
 
     scenario(
       "stores blocks and blockedBy in their direction and leaves versions and records alone",
