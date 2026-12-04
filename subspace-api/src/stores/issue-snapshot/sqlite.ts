@@ -271,11 +271,15 @@ export function issueSnapshotSqlite(
   member: Member,
   rows: readonly SnapshotRow[],
   detail?: SnapshotRow,
+  snapshotPolicy?: InitiativePolicy | null,
 ) {
   return Effect.gen(function* () {
     const organisationId = member.organisationId;
     const ids = snapshotIssueIds(rows);
-    const policy = yield* sqliteInitiativeAuthorisation(db).scoped(member);
+    const policy =
+      snapshotPolicy === undefined
+        ? yield* sqliteInitiativeAuthorisation(db).scoped(member)
+        : snapshotPolicy;
     const facts = yield* readSqliteIssueFacts(db, member, policy, rows, ids);
     const members = yield* mentionPeopleSqlite(
       db,

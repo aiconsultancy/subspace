@@ -7,6 +7,7 @@ import type { Member } from "./identity";
 import {
   readableProjectIds,
   scopedInitiativePolicy,
+  type InitiativePolicy,
   visibleProjectFilter,
 } from "./initiative-policy";
 import {
@@ -147,10 +148,17 @@ export function detailFrom(db: Db, member: Member, id: string) {
   });
 }
 
-export function issueRowsById(db: Db, member: Member, ids: readonly string[]) {
+/** A supplied policy must belong to the caller's fixed read snapshot; omit it on other reads. */
+export function issueRowsById(
+  db: Db,
+  member: Member,
+  ids: readonly string[],
+  snapshotPolicy?: InitiativePolicy | null,
+) {
   return Effect.gen(function* () {
     if (!ids.length) return [];
-    const policy = yield* scopedInitiativePolicy(db, member);
+    const policy =
+      snapshotPolicy === undefined ? yield* scopedInitiativePolicy(db, member) : snapshotPolicy;
     const rows = yield* joinedIssues(db, member.organisationId).where(
       and(
         inOrg(member),
@@ -158,7 +166,8 @@ export function issueRowsById(db: Db, member: Member, ids: readonly string[]) {
         inArray(issues.id, ids),
       ),
     );
-    const snapshot = yield* issueSnapshotPostgres(db, member, rows);
+    // Only an explicitly supplied snapshot policy skips the snapshot loader's own policy read.
+    const snapshot = yield* issueSnapshotPostgres(db, member, rows, undefined, snapshotPolicy);
     return issueSummariesInOrder(ids, rows, snapshot);
   });
 }
@@ -504,7 +513,7 @@ export const listRelations = (
                 : undefined,
             });
             return yield* linkedRelationPage(scope, linked, limit, (ids) =>
-              issueRowsById(tx, member, ids),
+              issueRowsById(tx, member, ids, policy),
             );
           }),
         { isolationLevel: "repeatable read", accessMode: "read only" },

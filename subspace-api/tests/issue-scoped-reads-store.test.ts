@@ -166,8 +166,58 @@ type Reads = {
   readonly list: () => Effect.Effect<readonly string[], unknown>;
   readonly detail: (reference: string) => Effect.Effect<Detail, unknown>;
   readonly relations: (reference: string) => Effect.Effect<readonly string[], unknown>;
+  readonly relationPage: (cursor?: string) => Effect.Effect<
+    {
+      readonly items: readonly {
+        readonly identifier: string;
+        readonly parentId: string | null;
+        readonly kind: string;
+        readonly blocked: boolean;
+        readonly pullRequestSummary: { readonly total: number } | null;
+      }[];
+      readonly nextCursor: string | null;
+    },
+    unknown
+  >;
   readonly setMode: (mode: "scoped" | "organisation") => Effect.Effect<void, unknown>;
 };
+
+function expectPopulatedRelations(reads: Reads) {
+  return Effect.gen(function* () {
+    const first = yield* reads.relationPage();
+    expect(first.items).toMatchObject([
+      {
+        identifier: "OPEN-2",
+        parentId: null,
+        kind: "blocks",
+        blocked: true,
+        pullRequestSummary: { total: 1 },
+      },
+    ]);
+    expect(first.items).toHaveLength(1);
+    expect(first.nextCursor).toBeString();
+    const second = yield* reads.relationPage(first.nextCursor!);
+    expect(second.items).toMatchObject([
+      {
+        identifier: "OPEN-2",
+        parentId: null,
+        kind: "relatedTo",
+        blocked: true,
+        pullRequestSummary: { total: 1 },
+      },
+    ]);
+    expect(second.items).toHaveLength(1);
+    expect(second.nextCursor).toBeNull();
+  });
+}
+
+const visibleRelationKinds: readonly ("blocks" | "relatedTo")[] = ["blocks", "relatedTo"];
+const visibleRelations = visibleRelationKinds.map((kind) => ({
+  organisationId: ids.org,
+  sourceId: ids.visibleIssue,
+  targetId: ids.childOfHidden,
+  kind,
+}));
 
 const allIdentifiers = ["CLOSED-3", "CLOSED-4", "OPEN-1", "OPEN-2"];
 const visibleIdentifiers = ["OPEN-1", "OPEN-2"];
@@ -241,7 +291,14 @@ describe("scoped issue reads on SQLite", () => {
         yield* db.insert(sqlite.issueRelations).values(data.relation);
         yield* db.insert(sqlite.projectRepositories).values(data.repositories);
         yield* db.insert(sqlite.pullRequests).values(data.pulls);
-        yield* db.insert(sqlite.pullRequestLinks).values(data.pulls.map(pullLink));
+        yield* db
+          .insert(sqlite.pullRequestLinks)
+          .values(
+            data.pulls.flatMap((pull) => [
+              pullLink(pull),
+              { ...pullLink(pull), issueId: ids.childOfHidden },
+            ]),
+          );
         const grace = (yield* db
           .select()
           .from(sqlite.users)
@@ -253,6 +310,8 @@ describe("scoped issue reads on SQLite", () => {
               Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
             ),
           detail: (reference) => getIssueSqlite(db, grace, reference),
+          relationPage: (cursor) =>
+            listRelationsSqlite(db, grace, ids.visibleIssue, { limit: 1, cursor }),
           relations: (reference) =>
             listRelationsSqlite(db, grace, reference, {}).pipe(
               Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
@@ -265,6 +324,11 @@ describe("scoped issue reads on SQLite", () => {
               .pipe(Effect.asVoid),
         };
         yield* expectScopedReads(reads);
+        yield* db.insert(sqlite.issueRelations).values(visibleRelations);
+        yield* expectPopulatedRelations(reads);
+        yield* db
+          .delete(sqlite.issueRelations)
+          .where(eq(sqlite.issueRelations.targetId, ids.childOfHidden));
         const summaryIds = [
           ids.childOfHidden,
           ids.hiddenParent,
@@ -293,6 +357,14 @@ describe("scoped issue reads on SQLite", () => {
         );
         yield* reads.setMode("organisation");
         yield* expectOrganisationReads(reads);
+        yield* db.insert(sqlite.issueRelations).values(visibleRelations);
+        expect((yield* reads.relationPage()).items).toMatchObject([
+          {
+            identifier: "OPEN-2",
+            parentId: ids.hiddenParent,
+            pullRequestSummary: { total: 2 },
+          },
+        ]);
         yield* db.transaction((tx) =>
           Effect.gen(function* () {
             const summaries = yield* cycleReadsSqlite(tx, grace).issueSummaries(summaryIds);
@@ -327,7 +399,14 @@ describe.skipIf(!testDatabase)("scoped issue reads on PostgreSQL", () => {
           yield* db.insert(postgres.issueRelations).values(data.relation);
           yield* db.insert(postgres.projectRepositories).values(data.repositories);
           yield* db.insert(postgres.pullRequests).values(data.pulls);
-          yield* db.insert(postgres.pullRequestLinks).values(data.pulls.map(pullLink));
+          yield* db
+            .insert(postgres.pullRequestLinks)
+            .values(
+              data.pulls.flatMap((pull) => [
+                pullLink(pull),
+                { ...pullLink(pull), issueId: ids.childOfHidden },
+              ]),
+            );
           const grace = (yield* db
             .select()
             .from(postgres.users)
@@ -341,6 +420,8 @@ describe.skipIf(!testDatabase)("scoped issue reads on PostgreSQL", () => {
                 Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
               ),
             detail: (reference) => onPostgres(getIssue(grace, reference)),
+            relationPage: (cursor) =>
+              onPostgres(listRelations(grace, ids.visibleIssue, { limit: 1, cursor })),
             relations: (reference) =>
               onPostgres(listRelations(grace, reference, {})).pipe(
                 Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
@@ -353,8 +434,21 @@ describe.skipIf(!testDatabase)("scoped issue reads on PostgreSQL", () => {
                 .pipe(Effect.asVoid),
           };
           yield* expectScopedReads(reads);
+          yield* db.insert(postgres.issueRelations).values(visibleRelations);
+          yield* expectPopulatedRelations(reads);
+          yield* db
+            .delete(postgres.issueRelations)
+            .where(eq(postgres.issueRelations.targetId, ids.childOfHidden));
           yield* reads.setMode("organisation");
           yield* expectOrganisationReads(reads);
+          yield* db.insert(postgres.issueRelations).values(visibleRelations);
+          expect((yield* reads.relationPage()).items).toMatchObject([
+            {
+              identifier: "OPEN-2",
+              parentId: ids.hiddenParent,
+              pullRequestSummary: { total: 2 },
+            },
+          ]);
         }).pipe(Effect.provide(databaseLayer(database.url))),
       );
     } finally {

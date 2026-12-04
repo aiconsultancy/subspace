@@ -181,11 +181,13 @@ export function issueSnapshotPostgres(
   member: Member,
   rows: readonly SnapshotRow[],
   detail?: SnapshotRow,
+  snapshotPolicy?: InitiativePolicy | null,
 ) {
   return Effect.gen(function* () {
     const organisationId = member.organisationId;
     const ids = snapshotIssueIds(rows);
-    const policy = yield* scopedInitiativePolicy(db, member);
+    const policy =
+      snapshotPolicy === undefined ? yield* scopedInitiativePolicy(db, member) : snapshotPolicy;
     const visible = policy ? readableProjectIds(member, policy) : undefined;
     const facts = yield* readPostgresIssueFacts(db, member, policy, rows, ids, visible);
     const members = yield* mentionPeople(db, member, snapshotPeopleIds(rows, facts.heads, detail));
