@@ -1,0 +1,80 @@
+/**
+ * A live stream for page tests: it records each opened connection, and
+ * `change` sends an issue change on the newest one.
+ */
+import { renderApp } from "@/test/render.tsx";
+import { createTestServices } from "@/test/services.ts";
+
+import type { UpdateRequest, UpdateTransport } from "@/lib/live/transport.ts";
+import type { RenderAppOptions } from "@/test/render.tsx";
+
+export function liveTestTransport() {
+  const streams: UpdateRequest[] = [];
+
+  const transport: UpdateTransport = {
+    open: async (request) => {
+      const { promise, resolve } = Promise.withResolvers<undefined>();
+
+      request.signal.addEventListener("abort", () => {
+        resolve(undefined);
+      });
+      streams.push(request);
+      request.onEvent({ event: "ready", data: "{}", id: null });
+
+      await promise;
+    },
+  };
+
+  return {
+    transport,
+    /** The project keys the newest connection watches. */
+    watched: () => streams.at(-1)?.projectKeys ?? [],
+    change: (projectKey: string, issueId: string, identifier: string) => {
+      streams.at(-1)?.onEvent({
+        event: "issueChanged",
+        data: JSON.stringify({
+          projectKey,
+          issueId,
+          identifier,
+          parentIdentifier: null,
+          version: 2,
+          action: "updated",
+          actorType: "user",
+          occurredAt: "2026-12-04T09:00:00Z",
+        }),
+        id: null,
+      });
+    },
+  };
+}
+
+/** Counts the requests whose path is exactly `path`. */
+export function countRequests(
+  events: {
+    readonly on: (
+      type: "request:start",
+      listener: (args: { readonly request: Request }) => void,
+    ) => void;
+  },
+  path: string,
+) {
+  let count = 0;
+
+  events.on("request:start", ({ request }) => {
+    if (new URL(request.url).pathname === path) count += 1;
+  });
+
+  return () => count;
+}
+
+/** Renders the app at `path` with a live stream the test drives. */
+export async function renderLive(path: string, options: RenderAppOptions = {}) {
+  const live = liveTestTransport();
+
+  const result = await renderApp(path, {
+    ...options,
+    services: createTestServices({ transport: live.transport }),
+  });
+
+  return { live, ...result };
+}

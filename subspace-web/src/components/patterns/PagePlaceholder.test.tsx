@@ -2,16 +2,18 @@ import { screen } from "@testing-library/react";
 import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
 
-import { renderApp } from "@/test/render.tsx";
+import { renderWithRouter } from "@/test/router.tsx";
+
+import { PagePlaceholder } from "./PagePlaceholder.tsx";
 
 describe("PagePlaceholder", () => {
-  it("puts the page title in the top bar and says the page is coming", async () => {
-    const { container } = await renderApp("/projects");
+  it("says the page is coming", async () => {
+    const { container } = await renderWithRouter(
+      <PagePlaceholder title="Example" description="An example page." />,
+    );
 
-    await expect(
-      screen.findByRole("heading", { level: 1, name: "Projects" }),
-    ).resolves.toBeVisible();
     expect(screen.getByText("Coming soon")).toBeVisible();
+    expect(screen.getByText("This page is not built yet.")).toBeVisible();
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 });
