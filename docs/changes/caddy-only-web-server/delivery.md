@@ -1,0 +1,237 @@
+---
+from: spec.md
+status: approved
+created: "2026-12-04"
+approval:
+  by: Jack (delegated to the agent, "make the best choices")
+  date: "2026-12-04"
+work-items: []
+---
+
+# Delivery: One web server on fleet VMs: Caddy
+
+## Outcome and scope
+
+The installer runs one Caddy process, `subspace-fleet-web.service` as the
+`ss-fleet-web` account, from one rendered `/etc/subspace-fleet/web/Caddyfile`.
+It serves mockup previews, the officer code view, operator sites declared
+in `fleet.json` and, on a local demo VM, the demo API's name. The installer's
+nginx helper (`./install.sh cliproxy-management`), every nginx instruction in
+the installer and its fleet-VM docs, the Desktop network helper's Go
+`cmd/fleet-gateway`, the local demo's own Caddy and the Teams page's "another
+HTTPS reverse proxy" are removed (approved spec: every web server is in scope).
+The private-network haproxy stays: it is a TCP pass-through and does not
+terminate HTTP.
+
+In scope: REQ-01 to REQ-08. Out of scope: REQ-09 (AICD migration) and REQ-10
+(`saturn` install), which use this delivery once it ships.
+
+## Implementation approach
+
+**Operator sites in `fleet.json`.** A new top-level `sites` array:
+
+```json
+"sites": [
+  {
+    "name": "fleet-api",
+    "hosts": ["stargate.fleet.example.com"],
+    "address": "10.20.0.6",
+    "port": 443,
+    "upstream": "stargate",
+    "certificate": "fleet.crt",
+    "key": "fleet.key",
+    "allow": ["10.20.1.5/32", "10.20.1.6/32"],
+    "paths": ["/api/"],
+    "methods": ["GET", "OPTIONS"],
+    "readGateway": {"sources": ["10.20.0.6/32"], "credential": "stargate-read-token"},
+    "management": {"fleetId": "00000000-0000-4000-8000-000000000001", "apiOrigin": "https://api.example.com"}
+  }
+]
+```
+
+- `name`: unique label used in messages and file names (`[a-z0-9-]`, up to 32).
+- `hosts`: one or more lowercase DNS names.
+- `address`, `port` (default 443): a private IPv4 address (10/8, 172.16/12,
+  192.168/16, 100.64/10) or IPv6 ULA (fc00::/7), or a loopback address for a
+  site with `overlayUser`. The port may not be a fleet service port.
+- `overlayUser` (optional): the Linux account of the overlay node whose TCP
+  forwarding publishes the site (amended REQ-02). Only such a site listens on
+  loopback; the fleet firewall lets only that account, root and the operators
+  reach that listener (address and port), and one listener has one overlay
+  account. The account must exist when the installer checks the host, except
+  in a dry run that `subspace-setup` runs before creating it
+  (`SUBSPACE_PLANNED_ACCOUNTS`).
+- `upstream`: `stargate` (Stargate's Fleet API, needs `stargate.api`),
+  `dashboard` (Stargate's read-only dashboard, amended REQ-02),
+  `agentsview` (needs it on), `cliproxy`, `previews` (needs previews on),
+  `api` (the Subspace API on this VM: `memory.localApi` or a loopback
+  `api.url` on port 3000; `/api/v1/auth/dev` always gets 404 and the API sees
+  the client's `Host`) or a loopback port number that is not a fleet
+  service's. `api` and `overlayUser` are approved (spec REQ-02).
+- `certificate`, `key`: file names in `<secrets-dir>/sites/`. Installed as
+  root-only copies in `/etc/subspace-fleet/sites/`; a rerun without a secrets
+  directory keeps the installed copies, like other secrets.
+- `allow`: non-empty list of CIDRs. Requests from other sources get 403.
+- `paths` (optional): allowed path prefixes; others get 404.
+- `methods` (optional): allowed methods; others get 403. `GET` implies `HEAD`.
+- `readGateway` (optional): `sources` (each must also be in `allow`, amended REQ-05) and
+  `credential`, a bearer token file in `<secrets-dir>/sites/`. Not for
+  `previews` or a `management` site.
+- `management` (optional, `cliproxy` only): turns on the paired CLIProxyAPI
+  panel (REQ-06).
+
+**One process, one config.** `lib/web.py` renders the Caddyfile: one global
+block (`admin off`, `persist_config off`, `auto_https disable_redirects`,
+`servers { protocols h1 h2 }`), then the loopback preview block
+(`http://:<port>` bound to `127.0.0.1`), the officer code blocks and one block
+per operator site. `lib/mockups.py` and `lib/officer_code.py` return only
+their site blocks. Caddy merges blocks on the same address and port into one
+listener and picks the certificate by SNI. The Caddyfile adapter always adds
+a catch-all TLS connection policy, which would complete the handshake for an
+undeclared name that a loaded certificate covers (a wildcard or another SAN),
+so the render adapts the Caddyfile with the pinned Caddy, drops that policy
+and runs the resulting `caddy.json`; unknown SNI then fails in the
+handshake. Each TLS site uses `tls <cert> <key> { protocols tls1.2 tls1.3 }`.
+The unit gets `CAP_NET_BIND_SERVICE` when it has a TLS listener.
+
+The old `preview` and `officer-code` units retire through the existing
+retired-units path. The officer code proxy mode (`proxyPort`, `proxyUser`) and
+`mockupPreviews.proxyUser` (`--preview-proxy-user`) only existed for a second
+server in front of Caddy and are removed; the validator names the replacement.
+
+Previews stay published by `preview-publisher` as `ss-fleet-preview`. Its
+store becomes readable by the web server through the group: the preview home
+is `2750 ss-fleet-preview:ss-fleet-web`, the publisher runs with `UMask=0027`,
+and each run converges existing entries to that group and mode. A `previews`
+site serves the same files directly (`/p/*` file server, everything else 404),
+so there is no loopback hop.
+
+**Site block order** (one `route`): source not in `allow` (or read-gateway
+sources) → 403; path outside `paths` → 404; method outside `methods` → 403;
+read-gateway source with a method other than GET, HEAD or OPTIONS → 403;
+read-gateway source → upstream with `Authorization: Bearer <token>` and
+`Cookie` and `X-API-Key` removed; otherwise → upstream with the client's own
+headers. Proxied loopback upstreams get `Host` set to the upstream address,
+as nginx's default `proxy_pass` did; the dashboard requires it.
+
+**CLIProxyAPI panel (REQ-06).** A `cliproxy` site with `management` renders
+the nginx include's routes in Caddy:
+
+- `/paired-management.html`: the session check is a `reverse_proxy` to
+  `<apiOrigin>/api/v1/fleets/<fleet>/management-session/check` with the
+  `subspace_management_session` cookie as the bearer (as the officer code view
+  does). Denied → 302 to `/subspace-management/sign-in-required`; allowed →
+  CLIProxyAPI's `/management.html` with the bootstrap script inserted after
+  the first `<head>`. Stock Caddy has no `sub_filter`, so a `templates` page
+  fetches the panel with `httpInclude` (an internal request, matched by its
+  `Caddy-Templates-Include` header and loopback source) and splits it at the
+  first `<head>`. Unusual template delimiters and an empty template root keep
+  the panel's own text inert.
+- `/subspace-management/bootstrap.js`: the existing script, `private, no-store`.
+- `/subspace-management/sign-in-required`: 401.
+- `/v0/management*` and `/v8/management*` with `Authorization: Bearer
+  subspace-managed-session`: same-origin check for non-GET/HEAD, session
+  check, then CLIProxyAPI with the management key, `X-Management-Key`,
+  `Cookie` and upstream `Set-Cookie` removed; other credentials pass through
+  with `Cookie` removed.
+
+The management key is the installer's existing `proxy-management-key`
+(amended REQ-06): the one CLIProxyAPI is configured with. It is generated when absent, embedded only
+in the root-owned, `0640 root:ss-fleet-web` Caddyfile, never printed. With a
+management site the installer turns CLIProxyAPI's control panel on.
+
+**Validation (REQ-03).** `validate()` refuses structural problems (non-private
+or unspecified address, unknown upstream, empty `allow`, duplicate hostname on
+an address and port, including the officer code names). Prepare and the dry
+run then read each site's files and refuse a missing or non-owner-only file,
+an unparsable or expired certificate, one that does not cover a host, a key
+that does not match, an address the VM does not own (bind test) or a port
+another process listens on (`ss -ltnpe`; the refusal names the process; fleet
+accounts' own listeners are not conflicts). Both run before `install.sh`
+changes anything.
+
+**Firewall and audit (REQ-07).** `network.rules` admits `ss-fleet-web` only to
+the loopback ports of the fleet services its sites name. The render writes
+`/etc/subspace-fleet/web-listeners` (one `address port` per TLS listener);
+`audit.sh` reports each Caddy listener found there as PASS when private and
+FAIL otherwise.
+
+**Overlay sites replace `cmd/fleet-gateway` (REQ-01, REQ-02).** The Go gateway
+served per-hostname services on a loopback TLS listener that an overlay node
+publishes, read-only (GET, HEAD, OPTIONS), with its own bearer per service and
+the client's `Authorization`, cookies and `X-API-Key` removed; Stargate only
+under `/api/v1/`. The same is now a set of loopback operator sites with
+`overlayUser`, `allow` and `readGateway.sources` both `127.0.0.1/32` (every
+forwarded request arrives from loopback) and the service token as the
+`credential`; the Stargate site adds `paths: ["/api/v1/"]`. Refused methods get
+403 where the gateway sent 404 (approved: 403 everywhere a method is refused).
+The gateway's undocumented `subspace-api` kind maps to the `api` upstream. The
+gateway was never built or packaged: the helper's build script builds and
+tests only the module root package's binary (`go build .`, `go test ./...`).
+
+**Local demo (REQ-01, A1b).** `subspace-setup` adds a `local-demo-api` site
+(`api.subspace.test` on `127.0.0.1:18444`, `overlayUser`
+`subspace-local-network`, upstream `api`, `allow` `127.0.0.1/32`) and
+generates its certificate (EC P-256, CA:FALSE, as the demo script did) in
+`/root/fleet/fleet.secrets/sites/`. It creates the overlay account before the
+installer, lets `ss-fleet-web` reach the API's port 3000 through
+`lockdown.sh isolate --port-user` once the installer has created the account
+(the existing second isolation pass), and removes the old
+`subspace-local-gateway.service` before the dry run so the port is free.
+`vm/local-demo-network.sh` no longer installs Caddy or a gateway unit; it
+checks the site exists, keeps `tailscale serve --tcp=443 tcp://127.0.0.1:18444`
+and its `/health` check against the new certificate, and the host installer
+fetches that certificate for the Desktop profile.
+
+**Teams (REQ-01).** `docs/teams.md` names only `cloudflared` for the public
+`/api/messages` path and says a site on the fleet's Caddy is not supported
+for it, because public listeners are excluded.
+
+**Docs (REQ-08).** `INSTALL.md`, `docs/private-access.md`, `docs/headscale.md`
+and the installer README describe operator sites; `fleet_setup.py`'s port hint
+and `audit.sh`'s comment drop nginx.
+
+## Acceptance criteria
+
+- [x] REQ-01: render produces one Caddy unit and one Caddyfile with the preview and officer code blocks; the old units retire (A1).
+- [x] REQ-01: the local demo's API name is a site of the one Caddy; the demo script installs no Caddy (A1b; rendering and setup tested, not run on a Lima VM).
+- [x] REQ-01: `cmd/fleet-gateway` is removed and `git grep -n cmd/fleet-gateway` finds nothing outside `docs/changes` (A1c); `docs/teams.md` names only `cloudflared`.
+- [x] REQ-02: loopback sites only with `overlayUser`, reachable only by that account, root and the operators.
+- [x] REQ-02: declared sites render; a removed site disappears from the Caddyfile; installed files survive a rerun without a secrets directory (A2, A3).
+- [x] REQ-03: refusals for `0.0.0.0`, a public address, an unowned address, a missing or non-owner-only file, an expired certificate, an uncovered host, a duplicate host, an unknown upstream, an empty allow list and an occupied port naming its process (A4–A6).
+- [x] REQ-04: Caddy refuses unknown SNI, a covered-but-undeclared name and TLS 1.1 server-side, answers 403 for other sources and methods and 404 for other paths (A7–A11).
+- [x] REQ-05: read-gateway sources get the stored token without cookie or API key; other methods 403; a new token replaces the old (A12–A14).
+- [x] REQ-06: the panel routes behave as the nginx include did, through every declared hostname; the key appears only in the web server's configuration. A15 itself moved to the AICD migration (REQ-09).
+- [x] REQ-07: firewall rules admit the web account only to named services; the audit lists site listeners (A16).
+- [x] REQ-08: `git grep -i nginx` finds nothing in the installer and fleet-VM docs outside `docs/changes/` (A17).
+
+## Verification
+
+- `shellcheck subspace-installer/*.sh subspace-installer/tests/*.sh subspace-installer/vm/*.sh`, `bash -n` on changed scripts.
+- Network helper: `bash subspace-desktop/scripts/build-network-helper.sh --test` (Go from `go.mod`), `go vet`, and a build for the host target.
+- Offline tests: `python3 -B subspace-installer/tests/<name>_test.py` for policy, headscale, private_network, sessions, setup, memory, medical, toolchains, officer_code_gateway, plus a new `web_test.py`.
+- `caddy validate` of rendered Caddyfiles with the pinned Caddy 2.11.9, and a live run of a rendered site (SNI, TLS 1.1, allow list, paths, methods, read gateway, panel injection) in `web_test.py` when Caddy is on `PATH`.
+- `subspace-installer/tests/smoke.sh` in Docker when available.
+
+Results are recorded in each task's Evidence. `smoke.sh` passed every step up to the local IRC scenario (`fixture.py local`), which fails with `Update the custom [agents.opencode] dirs to match the fleet sources.` on origin/main 7a4889657 as well, so the steps after it were not exercised.
+
+## Dependencies, risks, and release conditions
+
+- AICD's current `fleet.json` uses officer code proxy mode and `mockupPreviews.proxyUser`; the installer refuses both after this change, so REQ-09 must switch them in the same rollout.
+- The panel injection depends on Caddy's `templates` `httpInclude` behaviour (loopback remote address, `Caddy-Templates-Include` header), checked live in `web_test.py`.
+- Previews published while an old publisher is still running (between render and restart) keep `0600` modes until the next run converges them.
+- Release with the next installer release; operators must move nginx sites into `sites` before upgrading.
+- The development sign-in block relies on no other API route starting with `/api/v1/auth/dev`; a future route there would be refused by every `api` site.
+- The local demo was not run end to end (it needs a Lima VM and downloads Headscale); its parts are tested offline.
+- An existing local demo VM gets a new API certificate on its next setup run; the host installer refreshes the Desktop profile's `api_ca_pem` on the same run.
+
+## Tasks
+
+- [task-01-site-config.md](task-01-site-config.md): `sites` schema and structural validation.
+- [task-02-site-files-and-host-checks.md](task-02-site-files-and-host-checks.md): secrets files, certificate and host checks, staging.
+- [task-03-single-caddy.md](task-03-single-caddy.md): one Caddy unit and Caddyfile, site blocks, read gateway.
+- [task-04-cliproxy-panel.md](task-04-cliproxy-panel.md): CLIProxyAPI paired-management site.
+- [task-05-firewall-audit.md](task-05-firewall-audit.md): firewall and audit.
+- [task-06-docs.md](task-06-docs.md): documentation and nginx removal.
+- [task-07-overlay-sites-and-fleet-gateway.md](task-07-overlay-sites-and-fleet-gateway.md): loopback overlay sites and removal of `cmd/fleet-gateway`.
+- [task-08-local-demo-and-teams.md](task-08-local-demo-and-teams.md): the local demo's API on the one Caddy; Teams guidance.
