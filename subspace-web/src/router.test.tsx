@@ -1,0 +1,127 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
+import { render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import { createQueryClient } from "./lib/query-client.ts";
+import { createAppRouter } from "./router.tsx";
+
+function renderAt(path: string) {
+  const queryClient = createQueryClient();
+
+  const router = createAppRouter({
+    queryClient,
+    history: createMemoryHistory({ initialEntries: [path] }),
+  });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  return router;
+}
+
+/** One address for every page route, its route ID and its tab title. */
+const pages = [
+  ["/sign-in", "/sign-in", "Sign in"],
+  ["/auth/callback", "/auth/callback", "Signing in"],
+  ["/awaiting-access", "/awaiting-access", "Waiting for access"],
+  ["/problem", "/problem", "Something went wrong"],
+  ["/issues/mine", "/_shell/issues/mine", "My issues"],
+  ["/issues?project=SUB&view=board", "/_shell/issues/", "Issues"],
+  ["/issues/WEB-1", "/_shell/issues/$issueKey", "WEB-1"],
+  ["/projects?initiative=core", "/_shell/projects/", "Projects"],
+  ["/projects/SUB", "/_shell/projects/$projectKey/", "SUB"],
+  [
+    "/projects/SUB/documents/doc-1",
+    "/_shell/projects/$projectKey/documents/$documentId",
+    "doc-1",
+  ],
+  ["/documents/WEB-D-1?revision=2", "/_shell/documents/$reference", "WEB-D-1"],
+  ["/decisions?status=open", "/_shell/decisions/", "Decisions"],
+  ["/decisions/dec-1", "/_shell/decisions/$decisionId", "dec-1"],
+  ["/admin/people", "/_shell/admin/people", "People"],
+  [
+    "/admin/access?initiative=core",
+    "/_shell/admin/access",
+    "Initiatives and access",
+  ],
+  ["/no/such/page", "/_shell/$", "Page not found"],
+] as const;
+
+/** Routes that only redirect, and the layout that only wraps pages. */
+const redirects = ["/_shell/", "/_shell/admin/"];
+const layouts: readonly string[] = ["__root__", "/_shell"];
+
+describe("routes", () => {
+  it.each(pages)("%s sets the tab title", async (path, routeId, title) => {
+    const router = renderAt(path);
+
+    await waitFor(() => {
+      expect(document.title).toBe(`${title} · Subspace`);
+    });
+    expect(router.state.matches.at(-1)?.routeId).toBe(routeId);
+  });
+
+  it("gives every page route a head with its title", () => {
+    const router = renderAt("/sign-in");
+
+    const missing = Object.values(router.routesById)
+      .filter((route) => !layouts.includes(route.id))
+      .filter((route) => route.options.head === undefined)
+      .map((route) => route.id);
+
+    expect(missing).toStrictEqual([]);
+  });
+
+  it("covers every route in the title table", () => {
+    const router = renderAt("/sign-in");
+
+    const listed = [
+      ...pages.map(([, routeId]) => routeId),
+      ...redirects,
+      ...layouts,
+    ];
+
+    expect(Object.keys(router.routesById).toSorted()).toStrictEqual(
+      listed.toSorted(),
+    );
+  });
+
+  it("redirects /admin to People", async () => {
+    const router = renderAt("/admin");
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/people");
+    });
+  });
+
+  it("sends / to My issues", async () => {
+    const router = renderAt("/");
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/issues/mine");
+    });
+    await expect(
+      screen.findByRole("heading", { level: 1, name: "My issues" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("parses known search values to their types", async () => {
+    const router = renderAt(
+      "/decisions?status=open&assignedToMe=true&extra=1&q=%20",
+    );
+
+    await waitFor(() => {
+      expect(router.state.matches.at(-1)?.search).toMatchObject({
+        status: "open",
+        project: undefined,
+        maker: undefined,
+        assignedToMe: true,
+        q: undefined,
+      });
+    });
+  });
+});
