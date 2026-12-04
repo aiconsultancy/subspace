@@ -1449,15 +1449,8 @@
                               }
                             ]
                           },
-                          "answerNotes": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ]
+                          "hasAnswerNotes": {
+                            "type": "boolean"
                           },
                           "revisionNotes": {
                             "anyOf": [
@@ -1475,7 +1468,8 @@
                           "identifier",
                           "recordedByUserId",
                           "status",
-                          "createdAt"
+                          "createdAt",
+                          "hasAnswerNotes"
                         ],
                         "additionalProperties": false
                       }

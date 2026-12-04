@@ -763,7 +763,7 @@ or the Slack relay. An acceptance includes the ID of the selected option. Reject
 leaves the selection empty. An expired chat answer leaves the decision proposed
 and still available to resolve in Decisions. The usual decision-outcome feed
 notifies the captain who recorded it. The outcome includes the selected option
-and any answer notes.
+and whether answer notes are available.
 
 In Decisions, a human can add `answerNotes` with either an accepted or
 rejected outcome. Use `notes: "required"` on an option that needs a comment
@@ -775,9 +775,11 @@ request carries its required feedback in `revisionNotes`.
 An agent proposing a decision on an issue links it in `issueIds`. Supply
 `primaryIssueId` when linking several issues on creation or in a versioned
 edit that sets the primary issue. To select an existing link, send the primary
-issue without replacing the link list. If the primary issue moves to another
-project, an authorised editor can select a different one. The proposal is assigned to
-the primary issue's human owner. Standalone proposals can be open. The
+issue without replacing the link list. When an edit supplies `issueIds`, it
+replaces the links visible to the editor and retains any links outside the
+editor's access. If the primary issue moves to another project, an authorised
+editor can select a different one. The proposal is assigned to the primary
+issue's human owner. Standalone proposals can be open. The
 current assignee, primary issue owner, project lead or administrator can send
 `assigneeId` and the current `version` to `PUT /decisions/{id}`; a null ID
 opens it to eligible people. Supply the current version when answering an
@@ -851,7 +853,10 @@ name order, and its ships in name order. The deprecated leadership fields
 The active rear admiral can read its fleet's pending decision outcomes with
 `GET /api/v1/fleets/{fleetId}/decision-outcomes`. It supports the usual `limit`
 and `cursor` and returns `id`, `identifier`, `recordedByUserId`, `status` and
-`createdAt` per item. Subspace queues an outcome when a proposal recorded by
+`createdAt` per item. The `hasAnswerNotes` boolean signals whether answer notes
+are present and visible under the caller's approval access. The proposal's
+recorder can read the notes with `subspace_get_recorded_decision_response`.
+Subspace queues an outcome when a proposal recorded by
 an active captain becomes `accepted` or `rejected`. The record and its outcome
 are saved in the same transaction. Rear-admiral outcomes are saved for future
 delivery. After the IRC server echoes the captain's DM, the

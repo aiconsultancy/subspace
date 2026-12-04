@@ -19,7 +19,7 @@ export const DecisionOutcome = Schema.Struct({
   designDocument: Schema.optional(Schema.String),
   designRevision: Schema.optional(Schema.Int),
   selectedOptionId: Schema.optional(Schema.String),
-  answerNotes: Schema.optional(Schema.String),
+  hasAnswerNotes: Schema.Boolean,
   revisionNotes: Schema.optional(Schema.String),
 });
 

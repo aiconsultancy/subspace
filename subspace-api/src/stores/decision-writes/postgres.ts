@@ -158,16 +158,21 @@ export function decisionWritesPostgres(db: Db, member: Member): DecisionWriteSto
         .set({ ...values, updatedAt: sql`now()` })
         .where(and(orgScope, eq(decisions.id, id)))
         .pipe(Effect.asVoid),
-    replaceLinks: (decisionId, issueIds) =>
+    editLinks: (decisionId, add, remove) =>
       Effect.gen(function* () {
-        yield* db
-          .delete(decisionIssues)
-          .where(
-            and(eq(decisionIssues.organisationId, org), eq(decisionIssues.decisionId, decisionId)),
-          );
-        if (issueIds.length)
+        if (remove.length)
+          yield* db
+            .delete(decisionIssues)
+            .where(
+              and(
+                eq(decisionIssues.organisationId, org),
+                eq(decisionIssues.decisionId, decisionId),
+                inArray(decisionIssues.issueId, remove),
+              ),
+            );
+        if (add.length)
           yield* db.insert(decisionIssues).values(
-            issueIds.map((issueId) => ({
+            add.map((issueId) => ({
               organisationId: org,
               decisionId,
               issueId,
