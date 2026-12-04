@@ -69,47 +69,42 @@ export function bareFileName(name: string | null | undefined): string | null {
   return last;
 }
 
-/** The extensions each type's files may have; the first is the one to add. */
-const TYPE_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
-  "application/pdf": ["pdf"],
-  "application/vnd.openxmlformats-officedocument.presentationml.presentation": [
+/** The extension to add to a name of each type that has none. */
+const TYPE_EXTENSIONS: Readonly<Record<string, string>> = {
+  "application/pdf": "pdf",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation":
     "pptx",
-  ],
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ["xlsx"],
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
     "docx",
-  ],
-  "image/avif": ["avif"],
-  "image/bmp": ["bmp"],
-  "image/gif": ["gif"],
-  "image/jpeg": ["jpg", "jpeg"],
-  "image/png": ["png"],
-  "image/svg+xml": ["svg"],
-  "image/webp": ["webp"],
-  "text/markdown": ["md", "markdown"],
-  "text/plain": ["txt"],
+  "image/avif": "avif",
+  "image/bmp": "bmp",
+  "image/gif": "gif",
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/svg+xml": "svg",
+  "image/webp": "webp",
+  "text/markdown": "md",
+  "text/plain": "txt",
 };
 
 /**
- * The name with an extension that matches its type, so the computer opens
- * the saved file in the right app: `plan` served as a PDF becomes
- * `plan.pdf`. A name that already has a matching extension, or a type with
- * no known extension, is left as it is.
+ * The name with an extension for its type when it has none, so the computer
+ * opens the saved file in the right app: `plan` served as a PDF becomes
+ * `plan.pdf`. A name that already has an extension is left as it is, since
+ * the API serves many kinds of text (`notes.text`, `deploy.yaml`, `main.ts`)
+ * as `text/plain`; so is a name whose type has no known extension.
  */
 export function withExtension(
   fileName: string,
   contentType: string | null | undefined,
 ): string {
-  const extensions = TYPE_EXTENSIONS[baseContentType(contentType)];
+  const extension = TYPE_EXTENSIONS[baseContentType(contentType)];
 
-  if (
-    extensions === undefined ||
-    extensions.includes(fileExtension(fileName))
-  ) {
+  if (extension === undefined || fileExtension(fileName) !== "")
     return fileName;
-  }
 
-  return `${fileName}.${extensions[0] ?? ""}`;
+  return `${fileName}.${extension}`;
 }
 
 /** Shortens a long name, keeping its extension. */

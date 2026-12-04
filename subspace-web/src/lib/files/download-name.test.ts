@@ -57,6 +57,16 @@ describe("withExtension", () => {
     expect(withExtension("blob", "application/octet-stream")).toBe("blob");
     expect(withExtension("blob", null)).toBe("blob");
   });
+
+  it("keeps any extension the name already has", () => {
+    // The API stores `.text` and code files as plain text.
+    expect(withExtension("notes.text", "text/plain")).toBe("notes.text");
+    expect(withExtension("deploy.yaml", "text/plain")).toBe("deploy.yaml");
+    expect(withExtension("main.ts", "text/plain; charset=utf-8")).toBe(
+      "main.ts",
+    );
+    expect(safeDownloadName("rates.csv", "text/plain")).toBe("rates.csv");
+  });
 });
 
 describe("safeDownloadName", () => {
