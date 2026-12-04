@@ -2,6 +2,7 @@ import { and, eq, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { cycles, issues, projects, states } from "../../db/sqlite-schema";
+import { issueJoins } from "../issue-list/query";
 import { finishIssuePage, issuePagePosition, issueSortFields, type IssueOrder } from "./cursor";
 
 const keys = {
@@ -12,19 +13,7 @@ const keys = {
 };
 
 export function issueJoinsSqlite(organisationId: string) {
-  return {
-    project: and(eq(projects.organisationId, organisationId), eq(projects.id, issues.projectId)),
-    state: and(
-      eq(states.organisationId, organisationId),
-      eq(states.id, issues.stateId),
-      eq(states.projectId, issues.projectId),
-    ),
-    cycle: and(
-      eq(cycles.organisationId, organisationId),
-      eq(cycles.id, issues.cycleId),
-      eq(cycles.projectId, issues.projectId),
-    ),
-  };
+  return issueJoins({ issues, projects, states, cycles }, organisationId);
 }
 
 export function joinedIssuesSqlite(db: Pick<SqliteDatabase, "select">, organisationId: string) {
