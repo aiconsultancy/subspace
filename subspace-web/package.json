@@ -36,6 +36,8 @@
     "@workos-inc/authkit-js": "0.20.5",
     "class-variance-authority": "0.7.1",
     "cn": "0.5.2",
+    "dompurify": "3.5.1",
+    "jszip": "3.10.2",
     "lucide-react": "1.86.0",
     "marked": "18.4.0",
     "openapi-fetch": "0.17.0",
