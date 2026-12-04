@@ -248,8 +248,13 @@ export function toItem(record: FixtureDecision): Decision {
   };
 }
 
+/* A superseded decision was accepted first, and keeps that answer. */
 function answered(record: FixtureDecision, status: Decision["status"]) {
-  return record.status === status
+  const reached =
+    record.status === status ||
+    (status === "accepted" && record.status === "superseded");
+
+  return reached
     ? { at: record.answeredAt, by: record.answeredById }
     : { at: null, by: null };
 }

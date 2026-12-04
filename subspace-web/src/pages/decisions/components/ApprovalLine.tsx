@@ -26,8 +26,8 @@ export function ApprovalLine({
       ) : (
         <>
           {`${what} for `}
-          <RefText text={reference} />
-          {` ${revision}.`}
+          {/* One tile for the revision, linking to that revision. */}
+          <RefText text={`${reference} ${revision}`} />.
         </>
       )}
     </p>

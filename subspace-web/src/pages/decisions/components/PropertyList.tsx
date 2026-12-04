@@ -58,11 +58,9 @@ export function PropertyList({
   const proposed = decision.status === "proposed";
   const assigned = decision.requiredApprover ?? decision.assignee ?? null;
 
-  // An answered decision shows an assignee only if it had one.
+  // Shown whenever the API serves assignment (the lifecycle), answered or not.
   const showsAssignee =
-    ("assigneeId" in decision &&
-      (proposed || (decision.assigneeId ?? null) !== null)) ||
-    (decision.requiredApprover ?? null) !== null;
+    "assigneeId" in decision || (decision.requiredApprover ?? null) !== null;
 
   // Only a proposed, ordinary proposal has a primary issue row.
   const primaryRow = lifecycle && proposed && approvalOf(decision) === null;

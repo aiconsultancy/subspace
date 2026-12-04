@@ -66,6 +66,11 @@ describe("a decision", () => {
       await expect(
         screen.findByText("Changed status and notes"),
       ).resolves.toBeVisible();
+      expect(
+        within(
+          screen.getByRole("complementary", { name: "Decision properties" }),
+        ).getByText("Open to eligible people"),
+      ).toBeVisible();
       await expect(axe(container)).resolves.toHaveNoViolations();
     });
 
@@ -76,6 +81,22 @@ describe("a decision", () => {
       expect(
         screen.getAllByRole("link", { name: "D-00038-PLAT" }),
       ).toHaveLength(2);
+      expect(screen.getByRole("region", { name: "Outcome" })).toHaveTextContent(
+        /Supersededby Ada Kimon 30 Oct 2026/u,
+      );
+    });
+
+    it("names the approval's document revision as one reference", async () => {
+      await opened("/decisions/D-00041-PLAT");
+
+      const line = within(answerSection()).getByText(/^Design approval for/u);
+
+      expect(line).toHaveTextContent(
+        "Design approval for PLAT-DOC-4 revision 5.",
+      );
+      await expect(
+        within(line).findByRole("link", { name: /PLAT-DOC-4 revision 5/u }),
+      ).resolves.toBeVisible();
     });
 
     it("says when a decision is missing", async () => {
