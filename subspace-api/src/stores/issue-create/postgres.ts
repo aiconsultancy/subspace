@@ -19,6 +19,7 @@ import { takeIssueNumberPostgres } from "../project-operations/postgres";
 import { postgresTrackerRefreshStore } from "../tracker-refresh/postgres";
 import { postgresScopes } from "../workflow/scopes";
 import type { IssueCreateStore } from "./contract";
+import { issueCreationQuery } from "./creation-query";
 import { issueLabelQueries } from "./label-queries";
 
 type Db = (typeof Database)["Service"];
@@ -38,14 +39,9 @@ export function issueCreatePostgres(db: Db, member: Member): IssueCreateStore {
     ),
     creation: (createdById, idempotencyKey) =>
       db
-        .select({ id: issues.id, projectId: issues.projectId })
-        .from(issues)
-        .where(
-          and(
-            eq(issues.organisationId, org),
-            eq(issues.createdById, createdById),
-            eq(issues.idempotencyKey, idempotencyKey),
-          ),
+        .execute<{ id: string; projectId: string }>(
+          issueCreationQuery(issues, org, createdById, idempotencyKey),
+          "objects",
         )
         .pipe(Effect.map(([row]) => row)),
     projectLookup: (organisationId, reference, policy) =>
