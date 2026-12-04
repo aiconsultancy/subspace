@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Member } from "../../identity";
 import * as sqlite from "../../db/sqlite-schema";
@@ -6,6 +6,7 @@ import { issueActivityInput } from "../issue-activity/activity";
 import type { AppendSqliteIssueActivity, SqliteIssueTransaction } from "../issue-activity/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { canonicalId, sqliteScopes } from "../workflow/scopes";
+import { activeChildStateScope } from "./active-child-state";
 import type { TrackerRefreshStore } from "./contract";
 
 /**
@@ -20,26 +21,15 @@ export function sqliteTrackerRefreshStore(
   const org = canonicalId(member.organisationId);
   return {
     issue: (issueId) => lookupIssueSqlite(tx, org, issueId),
-    activeChildStates: (issueId) =>
-      tx
+    activeChildStates: (issueId) => {
+      const scope = activeChildStateScope(sqlite, org, canonicalId(issueId));
+      return tx
         .select({ type: sqlite.states.type })
         .from(sqlite.issues)
-        .innerJoin(
-          sqlite.states,
-          and(
-            eq(sqlite.states.organisationId, org),
-            eq(sqlite.states.id, sqlite.issues.stateId),
-            eq(sqlite.states.projectId, sqlite.issues.projectId),
-          ),
-        )
-        .where(
-          and(
-            eq(sqlite.issues.organisationId, org),
-            eq(sqlite.issues.parentId, canonicalId(issueId)),
-            isNull(sqlite.issues.archivedAt),
-          ),
-        )
-        .pipe(Effect.map((rows) => rows.map(({ type }) => type))),
+        .innerJoin(sqlite.states, scope.join)
+        .where(scope.where)
+        .pipe(Effect.map((rows) => rows.map(({ type }) => type)));
+    },
     stateOfType: (projectId, type) =>
       tx
         .select({ id: sqlite.states.id })

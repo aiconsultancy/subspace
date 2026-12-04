@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { type Member } from "../../identity";
@@ -7,6 +7,7 @@ import { issueActivityInput } from "../issue-activity/activity";
 import { appendPostgresIssueActivity } from "../issue-activity/postgres";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { postgresScopes } from "../workflow/scopes";
+import { activeChildStateScope } from "./active-child-state";
 import type { TrackerRefreshStore } from "./contract";
 
 type Db = (typeof Database)["Service"];
@@ -19,26 +20,15 @@ export function postgresTrackerRefreshStore(
   const org = member.organisationId;
   return {
     issue: (issueId) => lookupIssuePostgres(db, org, issueId),
-    activeChildStates: (issueId) =>
-      db
+    activeChildStates: (issueId) => {
+      const scope = activeChildStateScope({ issues, states }, org, issueId);
+      return db
         .select({ type: states.type })
         .from(issues)
-        .innerJoin(
-          states,
-          and(
-            eq(states.organisationId, org),
-            eq(states.id, issues.stateId),
-            eq(states.projectId, issues.projectId),
-          ),
-        )
-        .where(
-          and(
-            eq(issues.organisationId, org),
-            eq(issues.parentId, issueId),
-            isNull(issues.archivedAt),
-          ),
-        )
-        .pipe(Effect.map((rows) => rows.map(({ type }) => type))),
+        .innerJoin(states, scope.join)
+        .where(scope.where)
+        .pipe(Effect.map((rows) => rows.map(({ type }) => type)));
+    },
     stateOfType: (projectId, type) =>
       db
         .select({ id: states.id })
