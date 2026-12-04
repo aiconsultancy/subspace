@@ -678,6 +678,11 @@ function cases(open: () => Promise<Backend>) {
         expect(yield* signsIn(member, false)).toBe(false);
         const credential = yield* device(organisationId, member.id);
         expect(yield* signsIn(member, false)).toBe(true);
+        expect(
+          yield* b.transaction((edits) =>
+            edits.activeDevice(organisationId.toUpperCase(), member.id.toUpperCase()),
+          ),
+        ).toBe(true);
         yield* b.admin.revokeDevice(credential, new Date());
         expect(yield* signsIn(member, false)).toBe(false);
       }),
@@ -698,6 +703,11 @@ function cases(open: () => Promise<Backend>) {
         });
         expect(yield* signsIn(member, false)).toBe(true);
         expect(yield* signsIn(member, true)).toBe(false);
+        expect(
+          yield* b.transaction((edits) =>
+            edits.linkedAccount(organisationId.toUpperCase(), member.id.toUpperCase(), false),
+          ),
+        ).toBe(true);
         yield* b.admin.link({
           id: newId(),
           organisationId,
@@ -719,6 +729,12 @@ function cases(open: () => Promise<Backend>) {
         const workosPerson = yield* providerPerson(workos);
         const entraPerson = yield* providerPerson(entra);
         const pairingPerson = yield* providerPerson(pairing);
+        expect(
+          yield* b.transaction((edits) => edits.organisationProvider(workos.toUpperCase())),
+        ).toBe("workos");
+        expect(
+          yield* b.transaction((edits) => edits.organisationProvider(newId())),
+        ).toBeUndefined();
         expect(yield* signsIn(workosPerson, false)).toBe(true);
         expect(yield* signsIn(workosPerson, true)).toBe(false);
         expect(yield* signsIn(entraPerson, true)).toBe(true);

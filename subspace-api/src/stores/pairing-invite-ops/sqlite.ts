@@ -1,13 +1,14 @@
-import { and, eq, isNull, ne } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { allocateUsernameWith } from "../usernames/policy";
 import { usernameEditsSqlite } from "../usernames/sqlite";
 import type { PairingInviteEdits } from "./contract";
-import { pendingInvite } from "./query";
+import { pairingInviteQueries, pendingInvite } from "./query";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
+const queries = pairingInviteQueries(sqlite);
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
@@ -68,35 +69,17 @@ export function pairingInviteEditsSqlite(tx: SqliteTransaction): PairingInviteEd
         .pipe(Effect.map(([row]) => row!)),
     organisationProvider: (organisationId) =>
       tx
-        .select({ provider: sqlite.organisations.provider })
-        .from(sqlite.organisations)
-        .where(eq(sqlite.organisations.id, canonical(organisationId)))
+        .all<{ provider: string }>(queries.organisationProvider(canonical(organisationId)))
         .pipe(Effect.map(([row]) => row?.provider)),
     linkedAccount: (organisationId, userId, workosSignInDisabled) =>
       tx
-        .select({ id: sqlite.memberIdentities.id })
-        .from(sqlite.memberIdentities)
-        .where(
-          and(
-            eq(sqlite.memberIdentities.organisationId, canonical(organisationId)),
-            eq(sqlite.memberIdentities.userId, canonical(userId)),
-            workosSignInDisabled ? ne(sqlite.memberIdentities.provider, "workos") : undefined,
-          ),
+        .all(
+          queries.linkedAccount(canonical(organisationId), canonical(userId), workosSignInDisabled),
         )
-        .limit(1)
         .pipe(Effect.map((rows) => rows.length > 0)),
     activeDevice: (organisationId, userId) =>
       tx
-        .select({ id: sqlite.agentCredentials.id })
-        .from(sqlite.agentCredentials)
-        .where(
-          and(
-            eq(sqlite.agentCredentials.organisationId, canonical(organisationId)),
-            eq(sqlite.agentCredentials.userId, canonical(userId)),
-            isNull(sqlite.agentCredentials.revokedAt),
-          ),
-        )
-        .limit(1)
+        .all(queries.activeDevice(canonical(organisationId), canonical(userId)))
         .pipe(Effect.map((rows) => rows.length > 0)),
     issuingDevice: (organisationId, credentialId) =>
       tx
