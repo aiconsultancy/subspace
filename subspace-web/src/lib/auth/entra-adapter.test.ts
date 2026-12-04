@@ -88,6 +88,10 @@ function fakeMsal({
         needInitialised();
       },
     ),
+    clearCache: vi.fn<EntraClient<EntraAccount>["clearCache"]>(async () => {
+      needInitialised();
+      active = null;
+    }),
     acquireTokenSilent: vi.fn<EntraClient<EntraAccount>["acquireTokenSilent"]>(
       async () => {
         needInitialised();
@@ -235,5 +239,18 @@ describe("the Entra adapter", () => {
     expect(readers.isCancellation(new BrowserAuthError("timed_out", ""))).toBe(
       false,
     );
+  });
+
+  it("clears this tab's MSAL cache when another tab signs out", async () => {
+    const { client, adapter } = fakeMsal({
+      redirect: async () => ({ account: ada }),
+    });
+
+    await adapter.initialise();
+    await adapter.forgetLocally();
+
+    expect(client.clearCache).toHaveBeenCalledTimes(1);
+    expect(client.logoutRedirect).not.toHaveBeenCalled();
+    await expect(adapter.initialise()).resolves.toBeNull();
   });
 });

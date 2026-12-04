@@ -1,3 +1,5 @@
+import { writeStored } from "@/lib/storage.ts";
+
 import {
   AuthenticationRequiredError,
   TokenUnavailableError,
@@ -22,6 +24,8 @@ export interface WorkosClient {
   readonly getUser: () => WorkosUser | null;
   readonly signIn: () => Promise<void>;
   readonly signOut: (options: { returnTo: string }) => void;
+  /** Stops renewing and forgets the session AuthKit holds in memory. */
+  readonly dispose: () => void;
   readonly getAccessToken: (options: {
     forceRefresh: boolean;
   }) => Promise<string>;
@@ -47,6 +51,12 @@ export interface WorkosLibrary {
   readonly needsSignIn: (error: unknown) => boolean;
   /** The subject (`sub`) of an access token, or null when it has none. */
   readonly subjectOf: (accessToken: string) => string | null;
+  /**
+   * Removes what AuthKit keeps in this browser's storage for the client:
+   * the refresh token (without a custom domain) and this tab's
+   * organisation.
+   */
+  readonly clearStored: (clientId: string) => void;
 }
 
 function accountOf(client: WorkosClient): AuthAccount | null {
@@ -74,7 +84,7 @@ function accountOf(client: WorkosClient): AuthAccount | null {
  */
 export function workosAdapter(
   provider: WorkosProvider,
-  { createClient, needsSignIn, subjectOf }: WorkosLibrary,
+  { createClient, needsSignIn, subjectOf, clearStored }: WorkosLibrary,
 ): AuthAdapter {
   let forceRefresh = false;
   /** Whose session this page holds: the user ID it started with. */
@@ -119,6 +129,14 @@ export function workosAdapter(
        * in. WorkOS checks it against its list of sign-out redirects.
        */
       client.signOut({ returnTo: redirectUri() });
+    },
+
+    async forgetLocally() {
+      const client = await ready();
+
+      client.dispose();
+      clearStored(provider.clientId);
+      subject = null;
     },
 
     async getAccessToken() {
@@ -172,6 +190,13 @@ export async function createWorkosAdapter(
       error instanceof authKit.LoginRequiredError ||
       error instanceof authKit.NoSessionError ||
       (error instanceof authKit.RefreshError && !error.isTransient),
+    clearStored: (clientId) => {
+      // AuthKit's own storage keys, as its sign-out removes them.
+      writeStored("local", `workos:refresh-token:${clientId}`, null);
+      writeStored("local", "workos:refresh-token", null);
+      writeStored("session", `workos-org-id:${clientId}`, null);
+      writeStored("session", "workos_organization_id", null);
+    },
     subjectOf: (accessToken) => {
       try {
         return authKit.getClaims(accessToken).sub;

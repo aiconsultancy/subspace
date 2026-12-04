@@ -52,6 +52,7 @@ function fakeAuthKit({
     signIn: vi.fn<WorkosClient["signIn"]>(async () => {}),
     signOut: vi.fn<WorkosClient["signOut"]>(),
     getAccessToken: vi.fn<WorkosClient["getAccessToken"]>(token),
+    dispose: vi.fn<WorkosClient["dispose"]>(),
   } satisfies WorkosClient;
 
   const createClient = vi.fn<WorkosLibrary["createClient"]>(async () => {
@@ -60,13 +61,16 @@ function fakeAuthKit({
     return client;
   });
 
+  const clearStored = vi.fn<WorkosLibrary["clearStored"]>();
+
   const adapter = workosAdapter(provider, {
     createClient,
     needsSignIn: (error) => error instanceof LoginRequired,
     subjectOf,
+    clearStored,
   });
 
-  return { client, createClient, adapter };
+  return { client, createClient, adapter, clearStored };
 }
 
 describe("the WorkOS adapter", () => {
@@ -119,6 +123,7 @@ describe("the WorkOS adapter", () => {
       createClient,
       needsSignIn: () => false,
       subjectOf,
+      clearStored: vi.fn<WorkosLibrary["clearStored"]>(),
     });
 
     await expect(adapter.initialise()).rejects.toThrow("offline");
@@ -146,7 +151,12 @@ describe("the WorkOS adapter", () => {
 
     await workosAdapter(
       { ...provider, apiHostname: "auth.example.com" },
-      { createClient, needsSignIn: () => false, subjectOf },
+      {
+        createClient,
+        needsSignIn: () => false,
+        subjectOf,
+        clearStored: vi.fn<WorkosLibrary["clearStored"]>(),
+      },
     ).initialise();
 
     expect(createClient).toHaveBeenCalledWith("client_EXAMPLE", {
@@ -239,5 +249,16 @@ describe("the WorkOS adapter", () => {
       notice: "accountChanged",
     });
     expect(ended).toHaveBeenCalledTimes(1);
+  });
+
+  it("forgets AuthKit's session here when another tab signs out", async () => {
+    const { client, adapter, clearStored } = fakeAuthKit({ user: ada });
+
+    await adapter.initialise();
+    await adapter.forgetLocally();
+
+    expect(client.dispose).toHaveBeenCalledTimes(1);
+    expect(clearStored).toHaveBeenCalledWith("client_EXAMPLE");
+    expect(client.signOut).not.toHaveBeenCalled();
   });
 });

@@ -50,4 +50,15 @@ describe("development sign-in", () => {
     ]);
     expect(adapter.getAccessToken()).toBe("dev-token");
   });
+
+  it("forgets this tab's token when another tab signs out", async () => {
+    captureBodies();
+
+    const adapter = createDevAdapter();
+
+    await adapter.signIn({ kind: "dev" });
+    await adapter.forgetLocally();
+
+    expect(createDevAdapter().initialise()).toBeNull();
+  });
 });

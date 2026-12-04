@@ -77,8 +77,13 @@ add `<origin>/auth/callback` there as well.
 
 Signing out in one tab signs out every tab of this browser: the tab tells
 the others over a `BroadcastChannel` (a `localStorage` key where there is
-none), and they end their sessions and forget what they hold, a paired
-key included. A paired tab also checks, whenever it is shown or focused
+none). They end their sessions and forget what they keep for them, in
+memory and in storage, without contacting the provider: the development
+token, MSAL's cache, AuthKit's refresh token and organisation, and the
+paired key while it is still theirs. A reload cannot bring the session
+back, and a tab still starting up ends signed out. Signing out removes only
+the paired key it signed in with, so a key another tab paired meanwhile
+stays. A paired tab also checks, whenever it is shown or focused
 again, that the browser still stores its key. Without a custom AuthKit
 domain, WorkOS keeps its refresh token in `localStorage`, shared by every
 tab, so each tab checks that every token it gets is still for the person it

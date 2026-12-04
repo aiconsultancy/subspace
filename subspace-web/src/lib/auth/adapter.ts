@@ -48,6 +48,13 @@ export interface AuthAdapter {
   /** Ends the session here and, where the provider has one, there. */
   readonly signOut: () => Awaitable<void>;
   /**
+   * Another tab of this browser signed out: forget this page's session and
+   * everything this tab keeps for it, so a reload cannot bring it back.
+   * Never asks the provider and never leaves the page; the other tab did
+   * that.
+   */
+  readonly forgetLocally: () => Awaitable<void>;
+  /**
    * A bearer token for the API. Rejects with `AuthenticationRequiredError`
    * when the person must sign in again, or `TokenUnavailableError` when a
    * refresh failed for a reason that may pass.

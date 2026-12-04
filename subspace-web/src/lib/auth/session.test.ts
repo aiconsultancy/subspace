@@ -34,6 +34,7 @@ function fakeAdapter(overrides: Partial<AuthAdapter> = {}): AuthAdapter {
     signOut: vi.fn<AuthAdapter["signOut"]>(async () => {}),
     getAccessToken: vi.fn<AuthAdapter["getAccessToken"]>(async () => "token-1"),
     onUnauthorised: vi.fn<AuthAdapter["onUnauthorised"]>(() => "expired"),
+    forgetLocally: vi.fn<AuthAdapter["forgetLocally"]>(),
     ...overrides,
   };
 }
@@ -406,11 +407,40 @@ describe("AuthSession", () => {
       await expect(there.auth.getAccessToken()).rejects.toBeInstanceOf(
         AuthenticationRequiredError,
       );
-      // Only the tab that signed out asks the provider.
+      // Only the tab that signed out asks the provider; the other forgets locally.
       expect([
         vi.mocked(here.adapter.signOut).mock.calls.length,
         vi.mocked(there.adapter.signOut).mock.calls.length,
-      ]).toStrictEqual([1, 0]);
+        vi.mocked(there.adapter.forgetLocally).mock.calls.length,
+      ]).toStrictEqual([1, 0, 1]);
+    });
+
+    it("ends a start-up that another tab's sign-out overtook", async () => {
+      const browser = tabGroup();
+
+      const { promise: restored, resolve: restore } =
+        Promise.withResolvers<Awaited<ReturnType<AuthAdapter["initialise"]>>>();
+
+      const adapter = fakeAdapter({ initialise: async () => restored });
+
+      globalThis.localStorage.setItem("subspace.auth.provider", "dev");
+
+      const there = sessionIn(browser.open(), adapter);
+      const starting = there.initialise();
+      const here = await signedIn(browser.open());
+
+      await here.auth.signOut();
+      restore({ name: "Ada Kim", username: "ada@example.com" });
+      await starting;
+
+      expect(there.getState()).toMatchObject({
+        status: "signedOut",
+        notice: "signedOutElsewhere",
+      });
+      expect(adapter.forgetLocally).toHaveBeenCalledWith();
+      await expect(there.getAccessToken()).rejects.toBeInstanceOf(
+        AuthenticationRequiredError,
+      );
     });
 
     it("drops the other tab's adapter, and whatever it holds in memory", async () => {

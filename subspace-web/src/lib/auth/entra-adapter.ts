@@ -32,6 +32,8 @@ export interface EntraClient<Account extends EntraAccount> {
     account?: Account;
     postLogoutRedirectUri: string;
   }) => Promise<void>;
+  /** Removes accounts and tokens from MSAL's cache, without signing out at Microsoft. */
+  readonly clearCache: () => Promise<void>;
   readonly acquireTokenSilent: (request: {
     scopes: string[];
     account: Account;
@@ -169,6 +171,13 @@ export function entraAdapter<Account extends EntraAccount>(
         ...(current && { account: current }),
         postLogoutRedirectUri: redirectUri(),
       });
+    },
+
+    // MSAL's cache is in this tab's `sessionStorage`; a reload would restore it.
+    async forgetLocally() {
+      await ready();
+      client.setActiveAccount(null);
+      await client.clearCache();
     },
 
     async getAccessToken() {

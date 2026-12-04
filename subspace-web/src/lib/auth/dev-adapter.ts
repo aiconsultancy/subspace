@@ -125,6 +125,11 @@ export function createDevAdapter(now: () => number = Date.now): AuthAdapter {
       forget();
     },
 
+    // The token lives in this tab's `sessionStorage`.
+    forgetLocally() {
+      forget();
+    },
+
     getAccessToken() {
       const session = readSession();
 

@@ -95,6 +95,18 @@ function notify(listeners: ReadonlySet<Listener>) {
   for (const listener of listeners) listener();
 }
 
+/**
+ * Forgets what a tab keeps for its session after another tab signed out;
+ * storage that has gone away holds nothing to restore.
+ */
+async function forgetLocally(adapter: AuthAdapter) {
+  try {
+    await adapter.forgetLocally();
+  } catch {
+    // Nothing is left to restore.
+  }
+}
+
 /** The notice, or the pairing refusal, for a sign-in that failed. */
 function failure(error: unknown) {
   if (error instanceof PairingRefusedError)
@@ -129,6 +141,11 @@ export class AuthSession {
   private initialising: Promise<void> | null = null;
   private checking: Promise<void> | null = null;
   private resuming = false;
+  /**
+   * Another tab signed out while this one had no session to end: a start-up
+   * under way, or still to come, must not restore one.
+   */
+  private signedOutElsewhere = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retries = 0;
   private readonly options: AuthSessionOptions;
@@ -215,6 +232,7 @@ export class AuthSession {
 
     writeStored("session", returnKey, safeReturnUrl(returnUrl));
     writeStored("local", providerKey, kind);
+    this.signedOutElsewhere = false;
     this.update({
       status: "signingIn",
       provider: kind,
@@ -319,18 +337,26 @@ export class AuthSession {
 
   /**
    * Another tab signed out, or this browser no longer holds what the
-   * session signs in with. The adapter goes, and with it anything it held
-   * in memory (a paired browser's key), and the session ends here as if it
-   * had expired. The provider is not asked: the other tab already did.
-   * A start-up or sign-in under way in this tab is left to finish.
+   * session signs in with. The adapter goes, after forgetting what this tab
+   * keeps for the session (in memory and in storage, so a reload cannot
+   * bring it back), and the session ends here as if it had expired. The
+   * provider is not asked: the other tab already did. A start-up under way
+   * ends signed out once it settles; a sign-in the person started in this
+   * tab is left to finish.
    */
   private endHere() {
     const { status } = this.state;
 
-    if (status === "initialising" || status === "signingIn") return;
+    if (status === "signingIn") return;
+
+    const { adapter } = this;
 
     this.adapter = null;
-    this.expire("signedOutElsewhere");
+
+    if (adapter) void forgetLocally(adapter);
+
+    if (status === "signedIn") this.expire("signedOutElsewhere");
+    else this.signedOutElsewhere = true;
   }
 
   /**
@@ -406,6 +432,7 @@ export class AuthSession {
     this.update({ providers, provider: provider?.kind ?? null });
 
     if (!provider) {
+      this.signedOutElsewhere = false;
       this.update({ status: "signedOut" });
 
       return;
@@ -415,13 +442,26 @@ export class AuthSession {
       const adapter = await this.adapterFor(provider);
       const account = await adapter.initialise();
 
-      this.update(
-        account
-          ? { status: "signedIn", account }
-          : { status: "signedOut", account: null },
-      );
+      if (account && this.signedOutElsewhere) {
+        // Another tab signed out while this one was restoring.
+        if (this.adapter === adapter) this.adapter = null;
+
+        await forgetLocally(adapter);
+        this.update({
+          status: "signedOut",
+          account: null,
+          notice: "signedOutElsewhere",
+        });
+      } else
+        this.update(
+          account
+            ? { status: "signedIn", account }
+            : { status: "signedOut", account: null },
+        );
     } catch (error) {
       this.update({ status: "signedOut", account: null, ...failure(error) });
+    } finally {
+      this.signedOutElsewhere = false;
     }
   }
 
