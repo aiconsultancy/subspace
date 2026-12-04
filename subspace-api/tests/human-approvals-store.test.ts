@@ -68,7 +68,7 @@ type Decision = {
   readonly by?: string;
 };
 type Backend = {
-  readonly setup: () => Effect.Effect<void, unknown>;
+  readonly setup: (frontendLabelState?: "active" | "archived") => Effect.Effect<void, unknown>;
   readonly policy: (policy: Policy) => Effect.Effect<void, unknown>;
   readonly revise: (
     documentId: string,
@@ -426,7 +426,7 @@ function cases(run: Harness) {
   test("frontend design approval needs a human approval and a ready screenshot", () =>
     run((b) =>
       Effect.gen(function* () {
-        yield* b.setup();
+        yield* b.setup("archived");
         yield* b.policy({ types: [], frontend: true });
         yield* b.setContent(ids.designDoc, 1, picture(ids.validImage));
         yield* b.upload({ id: ids.validImage, issueId: ids.issue, kind: "image", state: "ready" });
@@ -645,7 +645,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
     .where(eq(sqlite.projects.id, ids.project))
     .pipe(Effect.map(([row]) => row!));
   return {
-    setup: () =>
+    setup: (frontendLabelState = "active") =>
       Effect.gen(function* () {
         yield* db
           .insert(sqlite.organisations)
@@ -718,7 +718,13 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           identifier: "WEB-99",
         });
         yield* db.insert(sqlite.labels).values([
-          { id: ids.frontend, organisationId: ids.org, name: "Frontend", color: "#123456" },
+          {
+            id: ids.frontend,
+            organisationId: ids.org,
+            name: "Frontend",
+            color: "#123456",
+            state: frontendLabelState,
+          },
           { id: ids.backend, organisationId: ids.org, name: "Backend", color: "#654321" },
         ]);
         yield* db.insert(sqlite.issueLabels).values([
@@ -908,7 +914,7 @@ function postgresBackend(db: PgDb): Backend {
       .where(eq(postgres.projects.id, ids.project))
       .pipe(Effect.map(([row]) => row!));
   return {
-    setup: () =>
+    setup: (frontendLabelState = "active") =>
       Effect.gen(function* () {
         yield* db
           .insert(postgres.organisations)
@@ -983,7 +989,13 @@ function postgresBackend(db: PgDb): Backend {
           identifier: "WEB-99",
         });
         yield* db.insert(postgres.labels).values([
-          { id: ids.frontend, organisationId: ids.org, name: "Frontend", color: "#123456" },
+          {
+            id: ids.frontend,
+            organisationId: ids.org,
+            name: "Frontend",
+            color: "#123456",
+            state: frontendLabelState,
+          },
           { id: ids.backend, organisationId: ids.org, name: "Backend", color: "#654321" },
         ]);
         yield* db.insert(postgres.issueLabels).values([

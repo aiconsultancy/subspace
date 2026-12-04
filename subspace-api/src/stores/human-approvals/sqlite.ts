@@ -21,7 +21,11 @@ import {
   reconcileHumanApprovalReadinessWith,
 } from "./policy";
 import { humanApprovalDesignOutcomeQuery } from "./design-outcome-query";
-import { humanApprovalEvidenceQueries, readyImageCandidateFilter } from "./queries";
+import {
+  frontendLabelFilter,
+  humanApprovalEvidenceQueries,
+  readyImageCandidateFilter,
+} from "./queries";
 
 type Writer = Pick<Member, "organisationId" | "source" | "relayedCrew"> & {
   readonly id: string | null;
@@ -102,13 +106,7 @@ export function humanApprovalReadsSqlite(
       tx
         .select({ id: sqlite.labels.id })
         .from(sqlite.labels)
-        .where(
-          and(
-            eq(sqlite.labels.organisationId, org),
-            inArray(sqlite.labels.id, labelIds.map(canonical)),
-            sql`lower(${sqlite.labels.name}) = 'frontend'`,
-          ),
-        )
+        .where(frontendLabelFilter(sqlite.labels, org, labelIds.map(canonical)))
         .limit(1)
         .pipe(Effect.map(([label]) => label !== undefined)),
     designs: (issueId) =>
