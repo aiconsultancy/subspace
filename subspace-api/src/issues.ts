@@ -19,18 +19,10 @@ import {
 } from "./issue-contract";
 import { issueConditions, type IssueFilter } from "./issue-filter";
 import { issuePriorityOrder, issueTimeOrder } from "./issue-order";
+import { lockInitiativeWrites } from "./organisation-lock";
 import { byKey, cursorAnchor } from "./paging";
 import { problem } from "./problems";
-import {
-  comments,
-  cycles,
-  issueRelations,
-  organisations,
-  issues,
-  projects,
-  states,
-  stateTypes,
-} from "./schema";
+import { comments, cycles, issueRelations, issues, projects, states, stateTypes } from "./schema";
 import { boundedIssueCount, issueJoins } from "./stores/issue-list/query";
 import { issueActivityInput } from "./stores/issue-activity/activity";
 import { appendPostgresIssueActivity } from "./stores/issue-activity/postgres";
@@ -480,11 +472,7 @@ export const issueTimeline = (
   });
 
 export const lockIssues = (db: Db, member: Pick<Member, "organisationId">) =>
-  db
-    .select({ id: organisations.id })
-    .from(organisations)
-    .where(eq(organisations.id, member.organisationId))
-    .for("update");
+  lockInitiativeWrites(db, member.organisationId);
 
 export const listRelations = (
   member: Member,
