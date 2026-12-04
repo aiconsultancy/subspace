@@ -5,10 +5,10 @@ import { problem } from "../../problems";
 import { ReservedUsernames } from "../../usernames";
 import { shipDto, shipDtos } from "../fleet-reads/reads";
 import {
-  createFleetWith,
   createShipWith,
+  prepareFleetCreation,
+  prepareFleetUpdate,
   renameShipWith,
-  updateFleetWith,
 } from "../fleet-writes/policy";
 import { BootstrapRefused } from "../owner-bootstrap/policy";
 import type { FleetProvisionInput, FleetProvisioningEdits, FleetRef } from "./contract";
@@ -48,9 +48,10 @@ function reconcileFleet(
   return Effect.gen(function* () {
     const { organisationId } = owner;
     const old = yield* edits.findFleet(organisationId, spec.slug);
-    const saved = yield* old
-      ? updateFleetWith(edits.fleetWrites, owner, old.id, { ...spec, version: old.version })
-      : createFleetWith(edits.fleetWrites, owner, spec);
+    const save = yield* old
+      ? prepareFleetUpdate(owner, old.id, { ...spec, version: old.version })
+      : prepareFleetCreation(owner, spec);
+    const saved = yield* edits.fleetWrites(save);
     if (!old || saved.version !== old.version)
       yield* edits.audit(organisationId, {
         action: old ? "fleetUpdated" : "fleetCreated",

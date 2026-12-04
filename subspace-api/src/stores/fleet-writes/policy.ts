@@ -37,25 +37,45 @@ export const createFleetWith = (
   payload: typeof CreateFleet.Type,
 ) =>
   Effect.gen(function* () {
+    const create = yield* prepareFleetCreation(member, payload);
+    return yield* transact((store) =>
+      Effect.flatMap(create(store), (row) => fleetResponse(store, member.organisationId, row)),
+    );
+  });
+
+export const prepareFleetCreation = (member: Member, payload: typeof CreateFleet.Type) =>
+  Effect.gen(function* () {
     if (member.role !== "admin" || member.agentRank)
       return yield* Effect.fail(
         problem(403, "Fleet creation requires a human Subspace administrator."),
       );
     const fields = normaliseFields(payload);
-    return yield* transact((store) =>
+    const { organisationId } = member;
+    return (store: FleetWriteStore) =>
       Effect.gen(function* () {
         // Take the organisation lock before the insert, so a concurrent creator does not hold
         // its slug while waiting on a provisioning transaction.
-        yield* store.lockOrganisation(member.organisationId);
-        const row = yield* store.insertFleet({ ...fields, organisationId: member.organisationId });
+        yield* store.lockOrganisation(organisationId);
+        const row = yield* store.insertFleet({ ...fields, organisationId });
         if (!row) return yield* Effect.fail(problem(409, duplicateFleet));
-        return yield* fleetResponse(store, member.organisationId, row);
-      }),
-    );
+        return row;
+      });
   });
 
 export const updateFleetWith = (
   transact: FleetWriteTransaction,
+  member: Member,
+  reference: string,
+  payload: typeof UpdateFleet.Type,
+) =>
+  Effect.gen(function* () {
+    const update = yield* prepareFleetUpdate(member, reference, payload);
+    return yield* transact((store) =>
+      Effect.flatMap(update(store), (row) => fleetResponse(store, member.organisationId, row)),
+    );
+  });
+
+export const prepareFleetUpdate = (
   member: Member,
   reference: string,
   payload: typeof UpdateFleet.Type,
@@ -67,19 +87,19 @@ export const updateFleetWith = (
     const fields: FleetChanges = normaliseFields(given);
     if (!Object.keys(fields).length)
       return yield* Effect.fail(validationProblem("fleet", "Supply at least one fleet field."));
-    return yield* transact((store) =>
+    const { organisationId } = member;
+    return (store: FleetWriteStore) =>
       Effect.gen(function* () {
-        const old = yield* store.findFleet(member.organisationId, reference, true);
+        const old = yield* store.findFleet(organisationId, reference, true);
         if (!old) return yield* Effect.fail(problem(404, "Fleet not found."));
         if (version !== undefined && version !== old.version)
           return yield* Effect.fail(stale("fleet", old.version));
         if (Object.entries(fields).every(([key, value]) => old[key as keyof FleetRow] === value))
-          return yield* fleetResponse(store, member.organisationId, old);
+          return old;
         const row = yield* store.updateFleet(old.id, old.version, fields);
         if (!row) return yield* Effect.fail(problem(409, duplicateFleet));
-        return yield* fleetResponse(store, member.organisationId, row);
-      }),
-    );
+        return row;
+      });
   });
 
 export const createShipWith = (
