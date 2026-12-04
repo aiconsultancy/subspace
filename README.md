@@ -260,7 +260,8 @@ per fleet.
 - **Web app** ([`subspace-web/`](subspace-web/README.md)). A React app for the
   browser with the tracker's issues, projects, documents and decisions and
   administration pages. The API serves it at its own address, so it needs no
-  server of its own, and it signs in with the API's identity providers.
+  server of its own, and it signs in with the API's identity providers or by
+  pairing the browser with a one-time invite.
 - **API** ([`subspace-api/`](subspace-api/README.md)). A TypeScript service on
   Bun, Effect and Drizzle with PostgreSQL. It holds the issue tracker,
   initiatives and their stakeholders, fleets and which initiatives belong to

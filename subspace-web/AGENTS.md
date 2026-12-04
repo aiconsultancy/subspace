@@ -119,6 +119,10 @@ mise run e2e        # when routes, the shell or the theme change
   `services.accessResets.register(fn)`. Resets run on sign-out, when the
   session expires and on every access change. The shared file-blob cache's
   `clearAll()` is registered there when the file libraries are merged.
+- **Tokens.** Get a bearer token from `services.auth.getAccessToken()` for
+  each request, through the API client or the live stream; never cache or
+  reuse one. A paired browser's token is valid for one request. Tokens and
+  pairing invites never go in addresses, logs or error reports.
 - **Errors.** Every API failure is an `ApiError` with a `kind`
   (`unauthorised`, `accessRequired`, `forbidden`, `notFound`,
   `versionConflict`, `invalid`, `refused`, `gone`, `unavailable`, `server`,

@@ -43,14 +43,57 @@ address takes mock-only parameters:
 | ----------------------- | ------------------------------------------------------------------------------------------ |
 | `?as=<persona>`         | Sign in at once as `admin`, `contributor`, `viewer` or `waiting` (in no initiative).       |
 | `?api=<mode>`           | Imitate the API: `accessContract` (scoped access), `organisation`, or `today` (no roles).  |
+| `?auth=<mode>`          | Offer sign-in by `dev` (the default), `pairing` alone, or `both`.                          |
 | `?latency=<ms>`         | Delay every response (default 120).                                                        |
 | `?fail=<status>:<path>` | Fail the next request under `path` with 403, 409, 422, 500, 503, or `0` (network failure). |
 
-The persona and mode last for the browser tab; the account menu and the
-sign-in page also switch them.
+The persona and modes last for the browser tab; the account menu and the
+sign-in page also switch them. With `?auth=pairing`, `?as=` pairs the
+browser instead of using development sign-in. To pair by hand in mock
+mode, paste the sample invite, which works once per tab:
+`spair1.EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEx`.
 
 The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
 License; the licences are in `public/licenses/`.
+
+## Signing in
+
+The API's `/config.json` lists the ways to sign in: WorkOS, Microsoft
+Entra ID, development sign-in, and workstation pairing when it says
+`pairing: true`. Each provider's code loads only when it is used.
+
+**Workstation pairing** signs in with a key that belongs to this browser.
+Someone signed in elsewhere creates a one-time invite (account menu, Pair
+another device), or an administrator issues one. On the sign-in page,
+Pair this browser takes the invite and an optional name. The browser then:
+
+1. makes a non-extractable WebCrypto key pair: Ed25519, or ECDSA P-256
+   where the browser has no Ed25519, and only an algorithm the API lists
+   at `GET /api/v1/pairing`;
+2. builds a self-signed X.509 certificate for it, whose SHA-256
+   fingerprint identifies the device;
+3. redeems the invite with the certificate at `POST /api/v1/pairing/redeem`;
+4. signs a short device token (a JWT with a fresh `jti`) for every API
+   request, since the API accepts each token once.
+
+What is stored, and where:
+
+| Where                                               | What                                                                                                                                                                                                                             |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| IndexedDB `subspace-pairing`, store `devices`       | The key pair as `CryptoKey` objects (the private key cannot be read out), the certificate, fingerprint, credential, member and organisation IDs, the name, and the token profile. A pending key keeps the invite's SHA-256 only. |
+| `localStorage` `subspace.pairing.inviteIssuedUntil` | When the last invite created in this browser expires; never the invite.                                                                                                                                                          |
+
+Invites and tokens never appear in addresses or logs, and the invite field
+is never filled from the address. Clearing the site's data forgets the key;
+the browser must then be paired again.
+
+Signing out forgets the key, and first revokes this browser's device unless
+that would revoke more than this browser: for an administrator, while an
+invite created here may still be unused, or when another device was paired
+with this browser's invite. Remove such a device from Pair another device
+on another browser. If the API refuses this browser's token, it was
+removed or its person can no longer sign in: the key is forgotten and the
+sign-in page says so.
 
 ## Checks
 
