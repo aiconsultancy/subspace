@@ -18,7 +18,8 @@ import {
   type IssueActivityPublisher,
   sqliteIssueActivity,
 } from "../src/stores/issue-activity/sqlite";
-import { createIssueSqlite } from "../src/stores/issue-create/sqlite";
+import { createIssueSqlite, issueCreateSqlite } from "../src/stores/issue-create/sqlite";
+import { issueCreatePostgres } from "../src/stores/issue-create/postgres";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { isIssueChange } from "./issue-channel";
 import { isolatedSqliteDatabase } from "./local-sqlite";
@@ -116,6 +117,7 @@ type Counts = {
 
 type Harness = {
   readonly fx: Fixture;
+  readonly blockedParent: (parentId: string, movingId?: string) => Effect.Effect<boolean, unknown>;
   readonly create: (who: Who, payload: Payload, key?: string) => Effect.Effect<Summary, unknown>;
   /** Two creations under one key, started together. */
   readonly race: (
@@ -565,6 +567,12 @@ function sqliteHarness(
   };
   return {
     fx,
+    blockedParent: (parentId, movingId) =>
+      sqliteIssueActivity(db, publish).withIssueActivity((tx, append) =>
+        Effect.flatMap(memberOf("admin"), (member) =>
+          issueCreateSqlite(tx, member, append).blockedParent(parentId, movingId),
+        ),
+      ),
     create: (who, body, key) => createOn(db, who, body, key),
     race: (who, body, key) =>
       Effect.all([createOn(db, who, body, key), createOn(other, who, body, key)], {
@@ -678,6 +686,12 @@ function postgresHarness(fx: Fixture, url: string, readEvents: Harness["events"]
     });
   return {
     fx,
+    blockedParent: (parentId, movingId) =>
+      onDb((db) =>
+        Effect.flatMap(memberOf(db, "admin"), (member) =>
+          issueCreatePostgres(db, member).blockedParent(parentId, movingId),
+        ),
+      ),
     create: (who, body, key) => createOn(who, body, key),
     race: (who, body, key) =>
       Effect.all([createOn(who, body, key), createOn(who, body, key)], {
@@ -818,6 +832,17 @@ function untouched(h: Harness) {
 for (const engine of engines)
   describe.skipIf(engine.skip)(`issue creation on ${engine.name}`, () => {
     const scenario = (title: string, body: Body) => test(title, () => engine.run(body), 60000);
+
+    scenario("scopes parent ancestry and rejects archived and self parents", (h) =>
+      Effect.gen(function* () {
+        const { parent, retired, foreign } = h.fx.issues;
+        expect(yield* h.blockedParent(id())).toBe(false);
+        expect(yield* h.blockedParent(foreign.id, foreign.id)).toBe(false);
+        expect(yield* h.blockedParent(parent.id)).toBe(false);
+        expect(yield* h.blockedParent(retired.id)).toBe(true);
+        expect(yield* h.blockedParent(parent.id.toUpperCase(), parent.id.toUpperCase())).toBe(true);
+      }),
+    );
 
     scenario("numbers, links, labels, mentions and publishes one event for a new issue", (h) =>
       Effect.gen(function* () {

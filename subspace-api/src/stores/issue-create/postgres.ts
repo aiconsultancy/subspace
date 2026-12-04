@@ -1,4 +1,4 @@
-import { and, eq, inArray, type SQL } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import type { Member } from "../../identity";
@@ -94,9 +94,7 @@ export function issueCreatePostgres(db: Db, member: Member): IssueCreateStore {
     issue: (reference) => lookupIssuePostgres(db, org, reference),
     blockedParent: (parentId, movingId) =>
       db
-        .select({ id: issues.id })
-        .from(issues)
-        .where(and(eq(issues.id, parentId), invalidParentPostgres(org, parentId, movingId)))
+        .execute(sql`select 1 where ${invalidParentPostgres(org, parentId, movingId)}`, "objects")
         .pipe(Effect.map((rows) => rows.length > 0)),
     takeIssueNumber: (projectId) => takeIssueNumberPostgres(db, org, projectId),
     insert: (values) =>
