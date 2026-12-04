@@ -192,6 +192,12 @@ function expectScopedReads(reads: Reads) {
     expect(parent.children.items).toEqual([]);
     expect(parent.pullRequestSummary?.total).toBe(1);
     expect(yield* reads.relations(ids.visibleIssue)).toEqual([]);
+    for (const reference of [ids.hiddenParent, "CLOSED-3", uuid(999)]) {
+      expect(yield* Effect.flip(reads.relations(reference))).toMatchObject({
+        status: 404,
+        detail: "Issue not found.",
+      });
+    }
     const hidden = yield* Effect.flip(reads.detail(ids.hiddenParent));
     expect(isProblem(hidden) && hidden.status).toBe(404);
   });
