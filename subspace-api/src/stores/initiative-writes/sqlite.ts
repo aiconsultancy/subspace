@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { recordAuditSqlite } from "../audit/sqlite";
+import { fleetExistsSqlite } from "../fleet-lookup/sqlite";
 import { fleetOwnershipSqlite } from "../fleet-ownership/sqlite";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { requireInitiativeAdministrator } from "../initiative-members/policy";
@@ -66,17 +67,7 @@ export function initiativeEditsSqlite(
             inArray(sqlite.users.id, ids.map(canonical)),
           ),
         ),
-    fleet: (organisationId, id) =>
-      tx
-        .select({ id: sqlite.fleets.id })
-        .from(sqlite.fleets)
-        .where(
-          and(
-            eq(sqlite.fleets.organisationId, canonical(organisationId)),
-            eq(sqlite.fleets.id, canonical(id)),
-          ),
-        )
-        .pipe(Effect.map(([row]) => row)),
+    fleetExists: (organisationId, id) => fleetExistsSqlite(tx, organisationId, id),
     memberships: (organisationId, initiativeId) =>
       tx
         .select({

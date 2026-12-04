@@ -3,8 +3,9 @@ import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { loadInitiativePolicy } from "../../initiative-policy";
 import { lockInitiativeWrites } from "../../organisation-lock";
-import { fleets, initiativeMemberships, initiatives, users } from "../../schema";
+import { initiativeMemberships, initiatives, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
+import { fleetExistsPostgres } from "../fleet-lookup/postgres";
 import { fleetOwnershipPostgres } from "../fleet-ownership/postgres";
 import { requireInitiativeAdministrator } from "../initiative-members/policy";
 import { rosterEditsPostgres } from "../initiative-members/postgres";
@@ -33,12 +34,7 @@ function initiativeEditsPostgres(tx: EffectPgDatabase): InitiativeEdits {
             inArray(users.id, [...ids]),
           ),
         ),
-    fleet: (organisationId, id) =>
-      tx
-        .select({ id: fleets.id })
-        .from(fleets)
-        .where(and(eq(fleets.organisationId, organisationId), eq(fleets.id, id)))
-        .pipe(Effect.map(([row]) => row)),
+    fleetExists: (organisationId, id) => fleetExistsPostgres(tx, organisationId, id),
     memberships: (organisationId, initiativeId) =>
       tx
         .select({ userId: initiativeMemberships.userId, role: initiativeMemberships.role })

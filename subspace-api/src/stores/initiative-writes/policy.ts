@@ -205,7 +205,7 @@ export function assignFleetWith(
             return yield* Effect.fail(
               problem(409, "Unarchive the initiative branch before editing."),
             );
-          if (fleetId && !(yield* edits.fleet(organisationId, fleetId)))
+          if (fleetId && !(yield* edits.fleetExists(organisationId, fleetId)))
             return yield* Effect.fail(problem(404, "Fleet not found."));
           yield* edits.requireAdmin(member);
           if (row.fleetId !== fleetId)
