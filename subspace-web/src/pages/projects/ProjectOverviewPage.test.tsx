@@ -42,6 +42,49 @@ describe("a project's overview", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
+  it("shows the project's description with its references", async () => {
+    await renderApp("/projects/PLAT");
+
+    const description = await screen.findByRole("region", {
+      name: "Description",
+    });
+
+    expect(description).toHaveTextContent(/^The public API for issues/u);
+    await expect(
+      within(description).findByRole("link", { name: /PLAT-12/u }),
+    ).resolves.toHaveAttribute("href", "/issues/PLAT-12");
+  });
+
+  it("opens an archived project with what it has", async () => {
+    const { container } = await renderApp("/projects/LEG");
+
+    await expect(
+      screen.findByRole("heading", { level: 2, name: "Legacy importer" }),
+    ).resolves.toBeVisible();
+    expect(screen.getByRole("region", { name: "Description" })).toBeVisible();
+    await expect(
+      screen.findByText("No milestones yet."),
+    ).resolves.toBeVisible();
+    expect(screen.queryByRole("region", { name: "Trackers" })).toBeNull();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("shows an archived project's properties and its issues", async () => {
+    await renderApp("/projects/LEG");
+
+    const aside = await screen.findByRole("complementary", {
+      name: "Project properties",
+    });
+
+    expect(within(aside).getByText("No priority")).toBeVisible();
+    expect(within(aside).getByText("No update")).toBeVisible();
+    expect(screen.getByRole("link", { name: "View issues" })).toHaveAttribute(
+      "href",
+      "/issues?project=LEG",
+    );
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
   it("lists the milestones in date order, then those without a date", async () => {
     await renderApp("/projects/PLAT");
 
