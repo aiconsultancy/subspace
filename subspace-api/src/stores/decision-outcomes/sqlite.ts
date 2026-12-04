@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { decisionOutcomes, decisions, epochMilliseconds, users } from "../../db/sqlite-schema";
@@ -10,8 +10,10 @@ import {
   readableProjectIdsSqlite,
 } from "../initiative-access/sqlite";
 import type { DecisionOutcomeStore, OutcomeAcknowledgement, OutcomeSelection } from "./policy";
+import { decisionOutcomeQuery } from "./query";
 
 type SqliteTransaction = Pick<SqliteDatabase, "all" | "select" | "update">;
+const selection = decisionOutcomeQuery({ decisionOutcomes, decisions, users });
 
 /**
  * Selects one fleet's pending captain outcomes, newest first, with milliseconds for the cursor. A
@@ -40,32 +42,14 @@ function selectDecisionOutcomesSqlite(
         createdAt: decisionOutcomes.createdAt,
       })
       .from(decisionOutcomes)
-      .innerJoin(
-        decisions,
-        and(
-          eq(decisions.organisationId, decisionOutcomes.organisationId),
-          eq(decisions.id, decisionOutcomes.decisionId),
-        ),
-      )
-      .innerJoin(
-        users,
-        and(
-          eq(users.organisationId, decisionOutcomes.organisationId),
-          eq(users.id, decisionOutcomes.recordedById),
-          eq(users.agentFleetId, decisionOutcomes.fleetId),
-        ),
-      )
+      .innerJoin(decisions, selection.decisionJoin)
+      .innerJoin(users, selection.captainJoin)
       .where(
         and(
-          eq(decisionOutcomes.organisationId, member.organisationId),
-          eq(decisionOutcomes.fleetId, fleetId),
+          selection.pending(member.organisationId, fleetId),
           policy
             ? inArray(decisions.projectId, readableProjectIdsSqlite(member, policy))
             : undefined,
-          eq(decisionOutcomes.recordedByRank, "captain"),
-          eq(users.active, true),
-          eq(users.agentRank, "captain"),
-          isNull(decisionOutcomes.deliveredAt),
           after &&
             or(
               lt(decisionOutcomes.createdAt, after.createdAt),
@@ -76,7 +60,7 @@ function selectDecisionOutcomesSqlite(
             ),
         ),
       )
-      .orderBy(desc(decisionOutcomes.createdAt), desc(decisionOutcomes.decisionId))
+      .orderBy(...selection.order)
       .limit(limit + 1);
     return rows.map((row) => ({
       ...row,
