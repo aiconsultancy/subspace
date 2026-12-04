@@ -105,8 +105,14 @@ export function checkProjectsWith(
       repositories,
     );
     const checks = [];
+    // The project and its tenant-FK ancestry stay locked throughout this read-only loop.
+    const owners = new Map<string, string | null>();
     for (const project of references) {
-      const fleetId = yield* lockProjectFleetWith(store.ownership, organisationId, project.id);
+      let fleetId = owners.get(project.id);
+      if (fleetId === undefined) {
+        fleetId = yield* lockProjectFleetWith(store.ownership, organisationId, project.id);
+        owners.set(project.id, fleetId);
+      }
       checks.push({ ...project, fleetId });
     }
     return checks;
