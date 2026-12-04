@@ -15,8 +15,9 @@ FROM node:26.5.0-trixie-slim@sha256:715e55e4b84e4bb0ff48e49b398a848f08e55daed8eb
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 CI=true
 RUN npm install --global corepack@0.36.0 && corepack enable pnpm
 WORKDIR /web
-# The manifest and lockfile first, so the installed packages stay cached until they change.
-COPY --from=web package.json pnpm-lock.yaml pnpm-workspace.yam[l] .npmr[c] ./
+# The manifest, lockfile and install settings first, so the installed packages stay cached until
+# they change. pnpm refuses a frozen install when the lockfile's .pnpmfile.cjs checksum has no file.
+COPY --from=web package.json pnpm-lock.yaml pnpm-workspace.yam[l] .pnpmfile.cj[s] .npmr[c] ./
 RUN pnpm install --frozen-lockfile
 # Never the host's installed packages or an earlier build, whatever the context's .dockerignore.
 COPY --from=web --exclude=node_modules --exclude=dist . ./
