@@ -3,7 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "@/lib/api/errors.ts";
 import { renderApp } from "@/test/render.tsx";
+import { createTestServices, idleTransport } from "@/test/services.ts";
+
+import type { UpdateTransport } from "@/lib/live/transport.ts";
 
 async function shellAt(path: string, persona = "admin" as const) {
   const rendered = await renderApp(path, { persona });
@@ -44,6 +48,47 @@ describe("the shell", () => {
     expect(
       within(rail).getByRole("link", { name: "My issues" }),
     ).toHaveAttribute("aria-current", "page");
+  });
+
+  it("says when live updates are on, and when they are paused", async () => {
+    const live: UpdateTransport = {
+      open: async (request) => {
+        request.onEvent({ event: "ready", data: "null", id: null });
+        await idleTransport.open(request);
+      },
+    };
+
+    const paused: UpdateTransport = {
+      open: async () => {
+        throw new ApiError({
+          kind: "unavailable",
+          status: 503,
+          problem: null,
+          correlationId: null,
+        });
+      },
+    };
+
+    const first = await renderApp("/issues/mine", {
+      services: createTestServices({ transport: live }),
+    });
+
+    await expect(
+      within(
+        await screen.findByRole("navigation", { name: "Main menu" }),
+      ).findByText("Live updates on"),
+    ).resolves.toBeVisible();
+    first.unmount();
+
+    await renderApp("/issues/mine", {
+      services: createTestServices({ transport: paused }),
+    });
+
+    await expect(
+      within(
+        await screen.findByRole("navigation", { name: "Main menu" }),
+      ).findByText("Live updates paused"),
+    ).resolves.toBeVisible();
   });
 
   it("sends someone waiting for access to the waiting page", async () => {
