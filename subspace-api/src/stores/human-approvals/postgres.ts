@@ -17,7 +17,11 @@ import { issueActivityInput } from "../issue-activity/activity";
 import { appendPostgresIssueActivity } from "../issue-activity/postgres";
 import type { HumanApprovalStore } from "./contract";
 import { humanApprovalDesignOutcomeQuery } from "./design-outcome-query";
-import { humanApprovalEvidenceQueries, readyImageCandidateFilter } from "./queries";
+import {
+  frontendLabelFilter,
+  humanApprovalEvidenceQueries,
+  readyImageCandidateFilter,
+} from "./queries";
 
 type Db = (typeof Database)["Service"];
 type Writer = Pick<Member, "organisationId" | "source" | "relayedCrew"> & {
@@ -80,13 +84,7 @@ export function humanApprovalStorePostgres(db: Db, member: Writer): HumanApprova
       db
         .select({ id: labels.id })
         .from(labels)
-        .where(
-          and(
-            eq(labels.organisationId, org),
-            inArray(labels.id, labelIds),
-            sql`lower(${labels.name}) = 'frontend'`,
-          ),
-        )
+        .where(frontendLabelFilter(labels, org, labelIds))
         .limit(1)
         .pipe(Effect.map(([label]) => label !== undefined)),
     designs: (issueId, lockEvidence) => {
