@@ -105,11 +105,15 @@ fn decision_control(open: &IssueSnapshot) -> (&'static str, &'static str, bool, 
 
 fn failure(rows: Rows, open: &IssueSnapshot, id: &str, kind: &str, tokens: &Tokens) -> Div {
     if !matches!(rows, Rows::Decisions) {
-        return div().child(failure_notice(
-            id,
-            failure_label(kind, has_rows(rows, open)),
-            tokens,
-        ));
+        let message = if matches!(rows, Rows::Relations)
+            && open.relations_first_page_failed()
+            && has_rows(rows, open)
+        {
+            "Couldn't refresh relations".into()
+        } else {
+            failure_label(kind, has_rows(rows, open))
+        };
+        return div().child(failure_notice(id, message, tokens));
     }
     let message = if open.decisions_refresh_failed() {
         "Couldn’t refresh decisions"

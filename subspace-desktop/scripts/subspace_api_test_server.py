@@ -7,6 +7,7 @@ import copy
 import hashlib
 import hmac
 import json
+import os
 import queue
 import re
 import secrets
@@ -25,6 +26,7 @@ STATE_TYPES = ('triage', 'backlog', 'unstarted', 'started', 'completed', 'cancel
 TERMINAL = ('completed', 'canceled', 'duplicate')
 STATE_NAMES = ('Triage', 'Backlog', 'Todo', 'In progress', 'Done', 'Cancelled', 'Duplicate')
 DECISIONS_PATH = '/api/v1/decisions'
+RELATIONS_UNAVAILABLE = os.environ.get('CAPTURE_RELATIONS_UNAVAILABLE') == '1'
 DECISION_SCENARIOS = ('normal', 'missing', 'forbidden', 'unavailable', 'conflict', 'paging', 'choices',
                       'choices-expired', 'answer-notes', 'design-approval', 'document-approval',
                       'named-approval-group')
@@ -1184,7 +1186,7 @@ class Fixture(IssueWrites):
                     canceledAt=None, archivedBy=ADA if row['archivedAt'] else None, todos=self.todos.get(row['id'], []), mentions=[],
                     parent=reference(parent), duplicateOf=None,
                     children=dict(items=children[:20], nextCursor=None),
-                    relations=dict(items=self.relations(row), nextCursor=None),
+                    relations=None if RELATIONS_UNAVAILABLE else dict(items=self.relations(row), nextCursor=None),
                     subscription=dict(explicitChoice=False, subscribed=False))
 
     def post(self, row, payload):
@@ -2087,6 +2089,8 @@ class Handler(BaseHTTPRequestHandler):
                          dict(descriptor(m), removal=fixture.attachment_removal(row, m)) for m in rows]
                 return 200, page(items, query, row['id'] + suffix, maximum=100)
         if method == 'GET' and suffix == '/relations':
+            if RELATIONS_UNAVAILABLE:
+                raise Problem(503, 'Relations are temporarily unavailable.')
             rows = fixture.relations(row)
             if 'kind' in query:
                 rows = [r for r in rows if r['kind'] in query['kind']]

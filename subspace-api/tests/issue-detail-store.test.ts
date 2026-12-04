@@ -67,6 +67,7 @@ const ARCHIVED_CHILD = uuid(0x48);
 const FOREIGN_ISSUE = uuid(0x49);
 const TODO_ONE = uuid(0x50);
 const TODO_TWO = uuid(0x51);
+const PAGED_RELATIONS = uuid(0x52);
 const CHILDREN = Array.from({ length: 51 }, (_, index) => uuid(0x100 + index));
 const CHILD_IDENTIFIERS = CHILDREN.map((_, index) => `DET-${100 + index}`);
 
@@ -110,6 +111,7 @@ type Fixture = {
   readonly aliases: Insert<typeof postgres.issueAliases>[];
   readonly relations: Insert<typeof postgres.issueRelations>[];
   readonly todos: Insert<typeof postgres.todos>[];
+  readonly subscriptions: Insert<typeof postgres.issueSubscriptions>[];
 };
 
 function fixture(): Fixture {
@@ -229,6 +231,7 @@ function fixture(): Fixture {
       issue(DUPLICATED_BY, 20, { stateId: DUPLICATE }),
       issue(ARCHIVED_CHILD, 99, { archivedAt: ARCHIVED_AT, archivedById: ADA }),
       ...CHILDREN.map((id, index) => issue(id, 100 + index)),
+      issue(PAGED_RELATIONS, 98),
       {
         id: FOREIGN_ISSUE,
         organisationId: FOREIGN_ORG,
@@ -257,6 +260,28 @@ function fixture(): Fixture {
       { organisationId: ORG, sourceId: DETAIL, targetId: BLOCKS_EARLY, kind: "blocks" },
       { organisationId: ORG, sourceId: BLOCKER, targetId: DETAIL, kind: "blocks" },
       { organisationId: ORG, sourceId: DETAIL, targetId: RELATED, kind: "relatedTo" },
+      ...CHILDREN.slice(0, 21).map((targetId) => ({
+        organisationId: ORG,
+        sourceId: PAGED_RELATIONS,
+        targetId,
+        kind: "blocks" as const,
+      })),
+    ],
+    subscriptions: [
+      {
+        organisationId: ORG,
+        issueId: PAGED_RELATIONS,
+        userId: ADA,
+        subscribed: true,
+        explicitChoice: false,
+      },
+      {
+        organisationId: ORG,
+        issueId: PAGED_RELATIONS,
+        userId: BO,
+        subscribed: false,
+        explicitChoice: true,
+      },
     ],
     todos: [
       {
@@ -294,6 +319,7 @@ function seedPostgres(db: PgDatabase, f: Fixture) {
     );
     yield* db.insert(postgres.issueAliases).values(f.aliases);
     yield* db.insert(postgres.issueRelations).values(f.relations);
+    yield* db.insert(postgres.issueSubscriptions).values(f.subscriptions);
     yield* db.insert(postgres.todos).values(f.todos);
   });
 }
@@ -314,6 +340,7 @@ function seedSqlite(db: SqliteDatabase, f: Fixture) {
     );
     yield* db.insert(sqlite.issueAliases).values(f.aliases);
     yield* db.insert(sqlite.issueRelations).values(f.relations);
+    yield* db.insert(sqlite.issueSubscriptions).values(f.subscriptions);
     yield* db.insert(sqlite.todos).values(f.todos);
   });
 }
@@ -447,6 +474,37 @@ function defineScenarios(getBackend: () => Backend) {
     expect(statusOf(await relations(local, "FOR-1"))).toBe(404);
     expect(value(await relations(local, "OLD-2"))).toEqual(value(await relations(local, DETAIL)));
     expect(value(await relations(foreign, "old-2"))).toEqual({ items: [], nextCursor: null });
+  }, 20000);
+
+  test("embedded relation pages continue on the relations route", async () => {
+    const { detail, relations } = getBackend();
+    const first = value(await detail(local, PAGED_RELATIONS)).relations;
+    expect(first.items.map(({ identifier }) => identifier)).toEqual(CHILD_IDENTIFIERS.slice(0, 20));
+    expect(first.nextCursor).toEqual(expect.any(String));
+    expect(first).toEqual(value(await relations(local, PAGED_RELATIONS, { limit: 20 })));
+    expect(
+      value(await relations(local, PAGED_RELATIONS, { cursor: first.nextCursor! })),
+    ).toMatchObject({
+      items: [{ identifier: CHILD_IDENTIFIERS[20], kind: "blocks" }],
+      nextCursor: null,
+    });
+    expect(value(await detail(local, PARENT)).relations).toEqual({ items: [], nextCursor: null });
+  }, 20000);
+
+  test("detail returns the viewer's own implicit, explicit or absent subscription", async () => {
+    const { detail } = getBackend();
+    expect(value(await detail(local, PAGED_RELATIONS)).subscription).toEqual({
+      subscribed: true,
+      explicitChoice: false,
+    });
+    expect(value(await detail({ ...local, id: BO }, PAGED_RELATIONS)).subscription).toEqual({
+      subscribed: false,
+      explicitChoice: true,
+    });
+    expect(value(await detail({ ...local, id: DAN }, PAGED_RELATIONS)).subscription).toEqual({
+      subscribed: false,
+      explicitChoice: false,
+    });
   }, 20000);
 
   test("relation pages keep directed kinds, key order and cursors", async () => {

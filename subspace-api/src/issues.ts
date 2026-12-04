@@ -22,7 +22,16 @@ import { issuePriorityOrder, issueTimeOrder } from "./issue-order";
 import { lockInitiativeWrites } from "./organisation-lock";
 import { byKey, cursorAnchor } from "./paging";
 import { problem } from "./problems";
-import { comments, cycles, issueRelations, issues, projects, states, stateTypes } from "./schema";
+import {
+  comments,
+  cycles,
+  issueRelations,
+  issueSubscriptions,
+  issues,
+  projects,
+  states,
+  stateTypes,
+} from "./schema";
 import { boundedIssueCount, issueJoins } from "./stores/issue-list/query";
 import { issueActivityInput } from "./stores/issue-activity/activity";
 import { appendPostgresIssueActivity } from "./stores/issue-activity/postgres";
@@ -40,6 +49,7 @@ import {
 } from "./stores/issue-comments/sqlite";
 import {
   issueDetailDto,
+  issueDetailRelationsLimit,
   linkedRelationPage,
   visibleApprovalStatus,
 } from "./stores/issue-detail/response";
@@ -133,9 +143,27 @@ export function detailFrom(db: Db, member: Member, id: string) {
       filters.order,
     );
     const snapshot = yield* issueSnapshotPostgres(db, member, [row, ...result.items], row);
+    const [subscription] = yield* db
+      .select({
+        subscribed: issueSubscriptions.subscribed,
+        explicitChoice: issueSubscriptions.explicitChoice,
+      })
+      .from(issueSubscriptions)
+      .where(
+        and(
+          eq(issueSubscriptions.organisationId, org),
+          eq(issueSubscriptions.issueId, issue.id),
+          eq(issueSubscriptions.userId, member.id),
+        ),
+      )
+      .limit(1);
     return issueDetailDto(row, { rows: linked, duplicateId: duplicateLink?.id }, result, {
       snapshot,
       todos: yield* todoDtos(db, member, yield* todoRows(db, member, issue.id)),
+      relations: yield* relationPagePostgres(db, member, policy, issue.id, {
+        limit: issueDetailRelationsLimit,
+      }),
+      subscription,
     });
   });
 }
@@ -474,6 +502,31 @@ export const issueTimeline = (
 export const lockIssues = (db: Db, member: Pick<Member, "organisationId">) =>
   lockInitiativeWrites(db, member.organisationId);
 
+function relationPagePostgres(
+  db: Db,
+  member: Member,
+  policy: InitiativePolicy | null,
+  issueId: string,
+  query: { readonly limit?: number; readonly cursor?: string },
+) {
+  return Effect.gen(function* () {
+    const org = member.organisationId;
+    const scope = { org, relations: issueId };
+    const anchor = yield* cursorAnchor(scope, query.cursor);
+    const limit = query.limit ?? 50;
+    const linked = yield* selectLinkedRelationsPostgres(db, {
+      organisationId: org,
+      issueId,
+      anchor,
+      limit: limit + 1,
+      visible: policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
+    });
+    return yield* linkedRelationPage(scope, linked, limit, (ids) =>
+      issueRowsById(db, member, ids, policy),
+    );
+  });
+}
+
 export const listRelations = (
   member: Member,
   reference: string,
@@ -484,25 +537,10 @@ export const listRelations = (
       db.transaction(
         (tx) =>
           Effect.gen(function* () {
-            const org = member.organisationId;
             const policy = yield* scopedInitiativePolicy(tx, member);
             const issue = yield* lookupReadableIssuePostgres(tx, member, policy, reference);
             if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
-            const scope = { org, relations: issue.id };
-            const anchor = yield* cursorAnchor(scope, query.cursor);
-            const limit = query.limit ?? 50;
-            const linked = yield* selectLinkedRelationsPostgres(tx, {
-              organisationId: org,
-              issueId: issue.id,
-              anchor,
-              limit: limit + 1,
-              visible: policy
-                ? inArray(issues.projectId, readableProjectIds(member, policy))
-                : undefined,
-            });
-            return yield* linkedRelationPage(scope, linked, limit, (ids) =>
-              issueRowsById(tx, member, ids, policy),
-            );
+            return yield* relationPagePostgres(tx, member, policy, issue.id, query);
           }),
         { isolationLevel: "repeatable read", accessMode: "read only" },
       ),

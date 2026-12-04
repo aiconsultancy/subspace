@@ -99,7 +99,7 @@ impl Issues {
                     .is_some_and(|p| p.next_cursor.is_some()));
         [
             (
-                relations && !issue.relations_loading(),
+                (relations || issue.relations_failed()) && !issue.relations_loading(),
                 if issue.relations_failed() {
                     "Retry relations"
                 } else {

@@ -158,6 +158,7 @@ type Detail = {
   readonly parent: unknown;
   readonly duplicateOf: unknown;
   readonly children: { readonly items: readonly unknown[] };
+  readonly relations: { readonly items: readonly unknown[]; readonly nextCursor: string | null };
   readonly pullRequestSummary: { readonly total: number } | null;
 };
 
@@ -240,6 +241,7 @@ function expectScopedReads(reads: Reads) {
     const parent = yield* reads.detail(ids.visibleIssue);
     expect(parent.duplicateOf).toBeNull();
     expect(parent.children.items).toEqual([]);
+    expect(parent.relations).toEqual({ items: [], nextCursor: null });
     expect(parent.pullRequestSummary?.total).toBe(1);
     expect(yield* reads.relations(ids.visibleIssue)).toEqual([]);
     for (const reference of [ids.hiddenParent, "CLOSED-3", uuid(999)]) {

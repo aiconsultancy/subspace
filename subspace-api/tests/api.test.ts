@@ -1082,6 +1082,18 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
     expect(links.items.map(({ id, kind }) => ({ id, kind }))).toEqual([
       { id: root.id, kind: "blockedBy" },
     ]);
+    const relatedPath = `/issues/${related.identifier}`;
+    expect(await json(200, relatedPath, ordinary)).toMatchObject({
+      relations: links,
+      subscription: { subscribed: false, explicitChoice: false },
+    });
+    await json(200, `${relatedPath}/subscription`, ordinary, "PUT", { subscribed: false });
+    expect(await json(200, relatedPath, ordinary)).toMatchObject({
+      subscription: { subscribed: false, explicitChoice: true },
+    });
+    expect(await json(200, relatedPath, admin)).toMatchObject({
+      subscription: { subscribed: true, explicitChoice: false },
+    });
     const destination = await json<Item>(201, "/projects", admin, "POST", {
       key: "NEXT",
       name: "Destination project",

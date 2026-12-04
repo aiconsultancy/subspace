@@ -87,34 +87,83 @@ impl Hub {
     pub fn load_more_relations(&self) -> Result<(), HubError> {
         let mut state = lock(&self.0.state);
         state.running()?;
-        let Some(issue) = state.snapshot.issue.as_mut() else {
+        let Some(issue) = state.snapshot.issue.as_ref() else {
             return Ok(());
         };
-        if issue.relations_loading {
+        let Some(detail) = issue.detail.as_ref() else {
+            return Ok(());
+        };
+        let cursor = detail
+            .relations
+            .as_ref()
+            .and_then(|page| page.next_cursor.clone());
+        if issue.relations_first_page_failed() {
+            queue_first_relations(&self.0, &mut state);
             return Ok(());
         }
-        let Some(cursor) = issue
-            .detail
-            .as_ref()
-            .and_then(|detail| detail.relations.as_ref())
-            .and_then(|page| page.next_cursor.clone())
-        else {
+        let Some(cursor) = cursor else {
             return Ok(());
         };
-        let task = Task::Relations(
-            issue.identifier.clone(),
-            PageRequest {
-                cursor: Some(cursor),
-                ..PageRequest::default()
-            },
-            issue.epochs.relations,
-        );
-        issue.relations_loading = true;
-        issue.relations_failed = false;
-        state.changed();
-        self.0.enqueue(&mut state, task, ReadPriority::LaterPage);
+        queue_relations(&self.0, &mut state, Some(cursor));
         Ok(())
     }
+}
+
+pub(super) fn initial_relations_page() -> PageRequest {
+    PageRequest {
+        limit: 20,
+        cursor: None,
+    }
+}
+
+/// Keep the current relation page visible while a server that omits it is read again.
+pub(super) fn retain_legacy_relations(
+    shared: &Shared,
+    issue: &mut IssueSnapshot,
+    detail: &mut crate::model::IssueDetail,
+) -> bool {
+    if shared.client.service() != crate::Backend::Subspace || detail.relations.is_some() {
+        return false;
+    }
+    if let Some(previous) = issue
+        .detail
+        .as_mut()
+        .filter(|previous| previous.fields.id == detail.fields.id)
+    {
+        detail.relations = previous.relations.take();
+    }
+    true
+}
+
+pub(super) fn queue_first_relations(shared: &Shared, state: &mut State) {
+    queue_relations(shared, state, None);
+}
+
+fn queue_relations(shared: &Shared, state: &mut State, cursor: Option<String>) {
+    let Some(issue) = state.snapshot.issue.as_mut() else {
+        return;
+    };
+    if issue.relations_loading {
+        return;
+    }
+    let priority = if cursor.is_none() {
+        ReadPriority::Visible
+    } else {
+        ReadPriority::LaterPage
+    };
+    let page = if cursor.is_none() {
+        initial_relations_page()
+    } else {
+        PageRequest {
+            cursor,
+            ..PageRequest::default()
+        }
+    };
+    let task = Task::Relations(issue.identifier.clone(), page, issue.epochs.relations);
+    issue.relations_loading = true;
+    issue.relations_failure = None;
+    state.changed();
+    shared.enqueue(state, task, priority);
 }
 
 impl Shared {
@@ -141,7 +190,7 @@ impl Shared {
         issue.children_loading = false;
         issue.children_failed = false;
         issue.relations_loading = false;
-        issue.relations_failed = false;
+        issue.relations_failure = None;
         issue.pull_requests.loading = false;
         issue.pull_requests.error = None;
         issue.todos.loading = false;

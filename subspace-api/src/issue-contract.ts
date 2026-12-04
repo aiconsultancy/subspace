@@ -116,6 +116,14 @@ export const IssueReference = Schema.Struct({
   state: StateSummary,
   archived: Schema.Boolean,
 }).annotate({ identifier: "IssueReference" });
+export const Relation = Schema.Struct({
+  ...IssueFields.fields,
+  kind: Schema.Literals(["blocks", "blockedBy", "relatedTo", "duplicateOf", "duplicatedBy"]),
+}).annotate({ identifier: "IssueRelation" });
+export const IssueSubscriptionState = Schema.Struct({
+  subscribed: Schema.Boolean,
+  explicitChoice: Schema.Boolean,
+});
 export const IssueDetail = Schema.Struct({
   ...IssueFields.fields,
   description: NullableString,
@@ -129,7 +137,8 @@ export const IssueDetail = Schema.Struct({
   parent: Schema.NullOr(IssueReference),
   duplicateOf: Schema.NullOr(IssueReference),
   children: Schema.NullOr(pageOf(IssueFields)),
-  relations: Schema.Null,
+  relations: pageOf(Relation),
+  subscription: IssueSubscriptionState,
   humanApproval: Schema.optional(HumanApprovalStatus),
 }).annotate({ identifier: "IssueDetail" });
 const editable = {
@@ -155,10 +164,6 @@ export const RelationList = Schema.Struct({
   relatedTo: referenceList,
 });
 const DuplicateTarget = Schema.optional(Schema.NullOr(Ref));
-export const Relation = Schema.Struct({
-  ...IssueFields.fields,
-  kind: Schema.Literals(["blocks", "blockedBy", "relatedTo", "duplicateOf", "duplicatedBy"]),
-}).annotate({ identifier: "IssueRelation" });
 
 export const NewIssue = Schema.Struct({
   relations: Schema.optional(

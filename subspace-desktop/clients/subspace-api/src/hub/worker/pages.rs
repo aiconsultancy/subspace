@@ -3,14 +3,14 @@
 //! re-read is installed whole and nothing shown is kept from an older read.
 use crate::{Error, model::Page};
 
-/// Appends the rows not already held, by id.
+/// Appends the rows not already held under the caller’s identity rule.
 pub(in crate::hub) fn extend_unique<T>(
     items: &mut Vec<T>,
     incoming: Vec<T>,
-    id: impl Fn(&T) -> &str,
+    same: impl Fn(&T, &T) -> bool,
 ) {
     for item in incoming {
-        if !items.iter().any(|loaded| id(loaded) == id(&item)) {
+        if !items.iter().any(|loaded| same(loaded, &item)) {
             items.push(item);
         }
     }
@@ -33,7 +33,7 @@ pub(in crate::hub) fn fill<T>(
     cursor: &mut Option<String>,
     extent: Extent,
     mut next: impl FnMut(&str) -> Result<Page<T>, Error>,
-    id: impl Fn(&T) -> &str,
+    same: impl Fn(&T, &T) -> bool,
 ) -> Result<(), Error> {
     let mut budget = extent
         .rows
@@ -46,11 +46,7 @@ pub(in crate::hub) fn fill<T>(
         let page = next(&at)?;
         budget -= 1;
         *cursor = page.next_cursor;
-        for item in page.items {
-            if !items.iter().any(|loaded| id(loaded) == id(&item)) {
-                items.push(item);
-            }
-        }
+        extend_unique(items, page.items, &same);
     }
     Ok(())
 }
@@ -86,7 +82,7 @@ mod tests {
                 reads += 1;
                 served(at)
             },
-            String::as_str,
+            String::eq,
         )
         .unwrap();
         (items, cursor, reads)
@@ -109,6 +105,6 @@ mod tests {
         let mut items = vec!["1".to_owned()];
         let mut cursor = Some("gone".to_owned());
         let extent = Extent { rows: 3, size: 2 };
-        assert!(fill(&mut items, &mut cursor, extent, served, String::as_str).is_err());
+        assert!(fill(&mut items, &mut cursor, extent, served, String::eq).is_err());
     }
 }

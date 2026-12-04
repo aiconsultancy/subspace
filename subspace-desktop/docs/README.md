@@ -182,6 +182,9 @@ shared quick-start fragments live in `subspace/includes/`.
 
 ## Change records
 
+- [Read issue relations](changes/issue-relations-read/README.md) records
+  first-page compatibility, with retry when the relations route is unavailable.
+
 - [Decision assignment and comments](changes/decision-assignment/README.md)
   records decision assignment, responses and withdrawal.
 
