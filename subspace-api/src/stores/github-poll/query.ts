@@ -16,6 +16,20 @@ export function pollQueries({
   pullRequestLinks,
 }: Tables) {
   const repositories = (org: string) => eq(projectRepositories.organisationId, org);
+  const visibleRepositories = (org: string, visible?: SQL) =>
+    and(repositories(org), visible ? inArray(projectRepositories.projectId, visible) : undefined);
+  const visiblePullRequests = (org: string, visible?: SQL) =>
+    and(
+      eq(pullRequests.organisationId, org),
+      visible
+        ? sql`exists (select 1 from ${pullRequestLinks} where ${and(
+            eq(pullRequestLinks.organisationId, org),
+            eq(pullRequestLinks.pullRequestId, pullRequests.id),
+            eq(pullRequestLinks.active, true),
+            inArray(pullRequestLinks.issueId, visible),
+          )})`
+        : undefined,
+    );
   return {
     repositories,
     activeProjectJoin: and(
@@ -28,19 +42,11 @@ export function pollQueries({
         eq(githubPollCheckpoints.organisationId, org),
         eq(githubPollCheckpoints.repository, repository),
       ),
-    visibleRepositories: (org: string, visible?: SQL) =>
-      and(repositories(org), visible ? inArray(projectRepositories.projectId, visible) : undefined),
-    visiblePullRequests: (org: string, visible?: SQL) =>
-      and(
-        eq(pullRequests.organisationId, org),
-        visible
-          ? sql`exists (select 1 from ${pullRequestLinks} where ${and(
-              eq(pullRequestLinks.organisationId, org),
-              eq(pullRequestLinks.pullRequestId, pullRequests.id),
-              eq(pullRequestLinks.active, true),
-              inArray(pullRequestLinks.issueId, visible),
-            )})`
-          : undefined,
-      ),
+    repositoryCount: (org: string, visible?: SQL) =>
+      sql`select cast(count(distinct ${projectRepositories.repository}) as integer) as total
+        from ${projectRepositories} where ${visibleRepositories(org, visible)}`,
+    pullRequestCount: (org: string, visible?: SQL) =>
+      sql`select cast(count(*) as integer) as total
+        from ${pullRequests} where ${visiblePullRequests(org, visible)}`,
   };
 }

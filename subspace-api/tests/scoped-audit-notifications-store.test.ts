@@ -306,6 +306,7 @@ function seedRows(ids: Ids) {
       linkRow(ids, ids.issueA, ids.pulls.alpha),
       linkRow(ids, ids.issueA, ids.pulls.beta),
       linkRow(ids, ids.issueB, ids.pulls.gamma),
+      { ...linkRow(ids, ids.issueA, ids.pulls.gamma), active: false },
     ],
     notifications: [
       noticeRow(ids, ids.notifications.graceA, ids.grace, ids.issueA, ids.projectA),
@@ -628,7 +629,7 @@ function scopedTests(open: () => Promise<Backend>) {
       ]);
     }));
 
-  test("the status counts only the scope's repositories and pull requests, and hides poll errors", () =>
+  test("the status counts distinct scoped repositories and actively linked readable pulls, and hides poll errors", () =>
     withScenario(async ({ run, scenario }) => {
       const state = {
         configured: false,
