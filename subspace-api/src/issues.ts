@@ -30,6 +30,7 @@ import {
   states,
   stateTypes,
 } from "./schema";
+import { issueJoins } from "./stores/issue-list/query";
 import { issueActivityInput } from "./stores/issue-activity/activity";
 import { appendPostgresIssueActivity } from "./stores/issue-activity/postgres";
 import {
@@ -97,24 +98,8 @@ export const readIssue = (db: Db, member: Member, reference: string) =>
     return row;
   });
 
-function issueJoins(org: string) {
-  return {
-    project: and(eq(projects.organisationId, org), eq(projects.id, issues.projectId)),
-    state: and(
-      eq(states.organisationId, org),
-      eq(states.id, issues.stateId),
-      eq(states.projectId, issues.projectId),
-    ),
-    cycle: and(
-      eq(cycles.organisationId, org),
-      eq(cycles.id, issues.cycleId),
-      eq(cycles.projectId, issues.projectId),
-    ),
-  };
-}
-
 function joinedIssues(db: Db, org: string) {
-  const joins = issueJoins(org);
+  const joins = issueJoins({ issues, projects, states, cycles }, org);
   return db
     .select({ issue: issues, project: projects, state: states, cycle: cycles })
     .from(issues)
@@ -298,7 +283,7 @@ const groupIssuesPostgres = (db: Db, member: Member, query: typeof GroupQuery.Ty
           const { where, project } = yield* issueConditions(tx, member, filters, parent);
           const scopedProject = groupBy === "state" ? project : null;
           const dimension = scopedProject ? states.id : states.type;
-          const joins = issueJoins(org);
+          const joins = issueJoins({ issues, projects, states, cycles }, org);
           const counts = yield* tx
             .select({ group: dimension, count: sql<number>`count(*)::int` })
             .from(issues)

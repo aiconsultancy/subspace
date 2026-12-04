@@ -42,6 +42,26 @@ type IssueQueryBindings = {
   nativeId: (id: string) => string;
 };
 
+type JoinTables =
+  | Pick<typeof postgres, "issues" | "projects" | "states" | "cycles">
+  | Pick<typeof sqlite, "issues" | "projects" | "states" | "cycles">;
+
+export function issueJoins({ issues, projects, states, cycles }: JoinTables, org: string) {
+  return {
+    project: and(eq(projects.organisationId, org), eq(projects.id, issues.projectId)),
+    state: and(
+      eq(states.organisationId, org),
+      eq(states.id, issues.stateId),
+      eq(states.projectId, issues.projectId),
+    ),
+    cycle: and(
+      eq(cycles.organisationId, org),
+      eq(cycles.id, issues.cycleId),
+      eq(cycles.projectId, issues.projectId),
+    ),
+  };
+}
+
 /** Shared predicates retain native columns so Drizzle encodes dates and booleans per engine. */
 export function issueWhere(
   bindings: IssueQueryBindings,
