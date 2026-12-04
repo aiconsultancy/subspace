@@ -9,6 +9,14 @@ export const textareaClass =
 
 export const labelClass = "text-[13px] font-semibold text-strong";
 
+/** A text link in the page's accent. */
+export const linkClass =
+  "rounded-sm text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring";
+
+/** A link inside a sentence or a callout: underlined, in the text's colour. */
+export const inTextLinkClass =
+  "rounded-sm font-semibold text-strong underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring";
+
 /** A panel on the decision page: a bordered, padded section. */
 export const panelClass =
   "rounded-lg border border-line bg-background p-4 sm:p-6";

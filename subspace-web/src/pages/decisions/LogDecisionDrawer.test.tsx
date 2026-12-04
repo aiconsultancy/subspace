@@ -77,6 +77,9 @@ describe("Log a decision", () => {
         expect(router.state.location.pathname).toBe("/decisions/D-00013-MOB");
       });
       expect(router.state.location.state.decisionLogged).toBe(true);
+      await expect(
+        screen.findByText("Decision logged."),
+      ).resolves.toBeVisible();
     });
 
     it("links issues looked up by key", async () => {
