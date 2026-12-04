@@ -1,15 +1,8 @@
-import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
-import {
-  decisionIssues,
-  decisionRevisions,
-  decisions,
-  issues,
-  projects,
-  users,
-} from "../../db/sqlite-schema";
+import { decisionRevisions, decisions, issues, projects, users } from "../../db/sqlite-schema";
 import { cursorTimeFromDate, encodeCursor, readCursor } from "../../paging";
 import * as schema from "../../db/sqlite-schema";
 import { decisionQueries } from "./queries";
@@ -84,19 +77,14 @@ export function linkedIssuesSqlite(
 ) {
   if (!ids.length) return Effect.succeed(new Map<string, DecisionIssueLink[]>());
   return Effect.gen(function* () {
-    const query = decisionQueries(schema, member.organisationId);
     // The pinned PostgreSQL image orders identifiers bytewise.
-    const rows = yield* db
-      .select(query.links)
-      .from(decisionIssues)
-      .innerJoin(issues, query.issueJoin)
-      .where(
-        query.linkedIssues(
-          ids,
-          policy ? inArray(issues.projectId, readableProjectIdsSqlite(member, policy)) : undefined,
-        ),
-      )
-      .orderBy(sql`${issues.identifier} collate binary`, asc(issues.id));
+    const rows = yield* db.all<DecisionIssueLink & { decisionId: string }>(
+      decisionQueries(schema, member.organisationId).linkedIssues(
+        ids,
+        policy ? inArray(issues.projectId, readableProjectIdsSqlite(member, policy)) : undefined,
+        sql`${issues.identifier} collate binary`,
+      ),
+    );
     return groupDecisionLinks(rows);
   });
 }
@@ -110,18 +98,14 @@ function relatedSummariesSqlite(
   const ids = relatedDecisionIds(rows);
   return ids.length
     ? Effect.map(
-        db
-          .select(decisionQueries(schema, member.organisationId).summary)
-          .from(decisions)
-          .where(
-            and(
-              eq(decisions.organisationId, member.organisationId),
-              inArray(decisions.id, ids),
-              policy
-                ? inArray(decisions.projectId, readableProjectIdsSqlite(member, policy))
-                : undefined,
-            ),
+        db.all<DecisionSummaryRow>(
+          decisionQueries(schema, member.organisationId).relatedSummaries(
+            ids,
+            policy
+              ? inArray(decisions.projectId, readableProjectIdsSqlite(member, policy))
+              : undefined,
           ),
+        ),
         (found) => new Map(found.map((row) => [row.id, row])),
       )
     : Effect.succeed(new Map<string, DecisionSummaryRow>());
@@ -368,9 +352,7 @@ function visibleIssueIdsSqlite(
 ) {
   if (!ids.length) return Effect.succeed(new Set<string>());
   return db
-    .select({ id: issues.id })
-    .from(issues)
-    .where(
+    .all<{ id: string }>(
       decisionQueries(schema, member.organisationId).visibleIssueIds(
         ids,
         policy ? inArray(issues.projectId, readableProjectIdsSqlite(member, policy)) : undefined,

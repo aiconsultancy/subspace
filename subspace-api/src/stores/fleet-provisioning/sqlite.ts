@@ -1,9 +1,8 @@
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
-import * as sqlite from "../../db/sqlite-schema";
 import { agentEditsSqlite } from "../agent-catalogue/sqlite";
 import { insertEnrolmentTokenSqlite } from "../enrolment-tokens/sqlite";
-import { readFleetShipsSqlite } from "../fleet-reads/sqlite";
+import { readFleetShips, sqliteRows } from "../fleet-reads/queries";
 import { fleetWritesSqlite } from "../fleet-writes/sqlite";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import { ensureOrganisationSqlite, ensureOwnerSqlite } from "../owner-bootstrap/sqlite";
@@ -34,24 +33,13 @@ export function fleetProvisioningEditsSqlite(
     findFleet: (organisationId, slug) => fleets.findFleet(organisationId, slug, true),
     fleetWrites: (work) => work(fleets),
     ships: (organisationId, fleetId) =>
-      readFleetShipsSqlite(tx, canonical(organisationId), fleetId),
+      readFleetShips(sqliteRows(tx), canonical(organisationId), fleetId),
     agents: agentEditsSqlite(tx),
     initiative: (owner, fleet, spec) => reconcileInitiativeWith(placement, owner, fleet, spec),
     projects: (organisationId, repositories) =>
       checkProjectsWith(placement, organisationId, repositories),
     grant: (input) => insertEnrolmentTokenSqlite(tx, input),
-    audit: (organisationId, fields) =>
-      tx
-        .insert(sqlite.auditLogs)
-        .values({
-          ...fields,
-          organisationId: canonical(organisationId),
-          actorType: "integration",
-          actorId: null,
-          actorDisplayName: "Fleet provisioning",
-          source: "cli",
-        })
-        .pipe(Effect.asVoid),
+    audit: placement.audit,
   };
 }
 

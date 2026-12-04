@@ -8,10 +8,12 @@ import {
   type InitiativePolicy,
 } from "../../initiative-policy";
 import { documentRevisions, issueDocuments, users } from "../../schema";
-import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
+import {
+  lookupReadableIssuePostgres,
+  postgresInitiativeAuthorisation,
+} from "../initiative-access/postgres";
 import type { DocumentReadStore } from "./contract";
 import { documentQueries } from "./queries";
-import { visibleIssuePostgres } from "./visible-issue";
 
 type Db = (typeof Database)["Service"];
 
@@ -53,7 +55,7 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
     issueDocuments: (issueReference, filter) =>
       scoped((policy) =>
         Effect.gen(function* () {
-          const issue = yield* visibleIssuePostgres(db, member, policy, issueReference);
+          const issue = yield* lookupReadableIssuePostgres(db, member, policy, issueReference);
           if (!issue) return undefined;
           const rows = yield* documents().where(
             query.issueDocuments(issue.id, filter, visible(policy)),

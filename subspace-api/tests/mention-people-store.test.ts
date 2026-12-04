@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import * as sqlite from "../src/db/sqlite-schema";
+import type { Member } from "../src/identity";
 import {
   mentionPeople,
   mentionStatuses,
@@ -16,8 +17,17 @@ import { withSqlite } from "./local-sqlite";
 function fixture() {
   const org = crypto.randomUUID();
   const other = crypto.randomUUID();
+  const fleet = { id: crypto.randomUUID(), organisationId: org, slug: "current", name: "Current" };
+  const ship = {
+    id: crypto.randomUUID(),
+    organisationId: org,
+    fleetId: fleet.id,
+    name: "Current ship",
+  };
   return {
     org,
+    fleet,
+    ship,
     organisations: [org, other].map((id) => ({ id, externalId: id, provider: "dev" as const })),
     users: [
       {
@@ -26,6 +36,10 @@ function fixture() {
         subject: "active",
         displayName: "Active",
         active: true,
+        agentFleetId: fleet.id,
+        agentShipId: ship.id,
+        agentFleet: "legacy",
+        agentShip: "Legacy ship",
       },
       {
         id: "00000000-0000-4000-8000-0000000000fb",
@@ -33,6 +47,8 @@ function fixture() {
         subject: "inactive",
         displayName: "Inactive",
         active: false,
+        agentFleet: "historical",
+        agentShip: "Historical ship",
       },
       {
         id: "00000000-0000-4000-8000-0000000000fc",
@@ -46,6 +62,25 @@ function fixture() {
 }
 
 const mention = (id: string) => `@[Name](member:${id})`;
+
+function assertPlacement(people: readonly Member[]) {
+  expect(
+    people
+      .map(({ id, agentFleet, agentShip }) => ({ id, agentFleet, agentShip }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  ).toEqual([
+    {
+      id: "00000000-0000-4000-8000-0000000000fa",
+      agentFleet: "current",
+      agentShip: "Current ship",
+    },
+    {
+      id: "00000000-0000-4000-8000-0000000000fb",
+      agentFleet: "historical",
+      agentShip: "Historical ship",
+    },
+  ]);
+}
 
 type Validate = (body?: string, old?: string) => Effect.Effect<readonly string[], unknown>;
 
@@ -70,12 +105,15 @@ test("SQLite validates new mentions and renders unavailable members in old text"
       Effect.gen(function* () {
         const data = fixture();
         yield* tx.insert(sqlite.organisations).values(data.organisations);
+        yield* tx.insert(sqlite.fleets).values(data.fleet);
+        yield* tx.insert(sqlite.ships).values({ ...data.ship, nameKey: "current ship" });
         yield* tx.insert(sqlite.users).values([...data.users]);
         const read = (ids: string[]) => mentionPeopleSqlite(tx, data.org, ids);
         yield* assertNewMentions(data, (body, old) => validatedMentionsWith(read, body, old));
         const [active, inactive, foreign] = data.users;
         const people = yield* read([active.id, inactive.id, foreign.id]);
         expect(people.map(({ id }) => id).sort()).toEqual([active.id, inactive.id]);
+        assertPlacement(people);
         expect(
           mentionStatuses(mention(inactive.id), new Map(people.map((row) => [row.id, row]))),
         ).toEqual([
@@ -100,6 +138,8 @@ describe.skipIf(!testDatabase)("PostgreSQL mention people", () => {
           const db = yield* Database;
           const data = fixture();
           yield* db.insert(postgres.organisations).values(data.organisations);
+          yield* db.insert(postgres.fleets).values(data.fleet);
+          yield* db.insert(postgres.ships).values(data.ship);
           const [active, inactive] = data.users;
           const [member] = yield* db
             .insert(postgres.users)
@@ -112,6 +152,7 @@ describe.skipIf(!testDatabase)("PostgreSQL mention people", () => {
             data.users.map(({ id }) => id),
           );
           expect(people.map(({ id }) => id).sort()).toEqual([active.id, inactive.id]);
+          assertPlacement(people);
         }).pipe(Effect.provide(databaseLayer(database.url))),
       );
     } finally {

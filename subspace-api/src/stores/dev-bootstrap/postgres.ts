@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { fleets, initiativeMemberships, initiatives, organisations, users } from "../../schema";
+import { findMemberBySubjectPostgres } from "../member-lookup/postgres";
 import { usernameEditsPostgres } from "../usernames/postgres";
 import type { DevBootstrapEdits, DevSignIn } from "./contract";
 import { existingDevTokenAllowedWith, localMemberWith } from "./policy";
@@ -28,13 +29,7 @@ export function devBootstrapEditsPostgres(tx: EffectPgDatabase): DevBootstrapEdi
         return { id: existing!.id, created: false };
       }),
     memberWithSubject: (organisationId, subject) =>
-      Effect.map(
-        tx
-          .select()
-          .from(users)
-          .where(and(eq(users.organisationId, organisationId), eq(users.subject, subject))),
-        (rows) => rows[0],
-      ),
+      findMemberBySubjectPostgres(tx, organisationId, subject),
     addMember: (member) => Effect.map(tx.insert(users).values(member).returning(), ([row]) => row!),
     addFleet: (fleet) => Effect.map(tx.insert(fleets).values(fleet).returning(), ([row]) => row!),
     addInitiative: (initiative) =>

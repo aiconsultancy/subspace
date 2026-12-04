@@ -721,8 +721,14 @@ function mediaWriteTests(open: () => Promise<Store>, sqliteEngine: boolean) {
       status: 409,
       detail: "This attachment is already being saved.",
     });
-    await run(({ writes }) => writes.discardPending(first));
+    await run(({ writes }) => writes.discardPending({ ...first, organisationId: data.other }));
+    expect(await rowOf(data.plain, first.id)).toMatchObject({ state: "pending" });
+    await run(({ writes }) => writes.discardPending({ ...first, id: first.id.toUpperCase() }));
     expect(await rowOf(data.plain, first.id)).toMatchObject({ state: "deleted" });
+    await run(({ writes }) =>
+      writes.discardPending({ organisationId: data.org, id: data.removedFile }),
+    );
+    expect(await rowOf(data.plain, data.removedFile)).toMatchObject({ state: "removed" });
 
     const retry = await reserve();
     expect(retry.id).not.toBe(first.id);

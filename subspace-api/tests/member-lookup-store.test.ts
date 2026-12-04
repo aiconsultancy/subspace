@@ -9,9 +9,17 @@ import * as sqlite from "../src/db/sqlite-schema";
 import { shipNameValues } from "../src/db/sqlite-ship-name";
 import { findSignedInMember, keyOnlySubject, pairedSubject } from "../src/identity";
 import * as postgres from "../src/schema";
-import { type SignedInMember, type SignInAccount } from "../src/stores/member-lookup/lookup";
+import {
+  type MemberRow,
+  type SignedInMember,
+  type SignInAccount,
+} from "../src/stores/member-lookup/lookup";
 import { findSignedInMemberPostgres } from "../src/stores/member-lookup/postgres";
 import { findSignedInMemberSqlite } from "../src/stores/member-lookup/sqlite";
+import { memberEditsPostgres } from "../src/stores/member-registration/postgres";
+import { memberEditsSqlite } from "../src/stores/member-registration/sqlite";
+import { devBootstrapEditsPostgres } from "../src/stores/dev-bootstrap/postgres";
+import { devBootstrapEditsSqlite } from "../src/stores/dev-bootstrap/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
@@ -220,6 +228,7 @@ type Backend = {
   readonly fixture: Fixture;
   find(account: SignInAccount): Promise<SignedInMember | undefined>;
   findWithinTransaction(account: SignInAccount): Promise<SignedInMember | undefined>;
+  stored(organisationId: string, subject: string): Promise<readonly (MemberRow | undefined)[]>;
   close(): Promise<void>;
 };
 
@@ -242,6 +251,18 @@ async function sqliteBackend(): Promise<Backend> {
     find: (signIn) => run((db) => findSignedInMemberSqlite(db, signIn)),
     findWithinTransaction: (signIn) =>
       run((db) => db.transaction((tx) => findSignedInMemberSqlite(tx, signIn))),
+    stored: (organisationId, subject) =>
+      run((db) =>
+        db.transaction((tx) =>
+          Effect.all([
+            memberEditsSqlite(tx, () => Effect.void).memberBySubject(organisationId, subject),
+            devBootstrapEditsSqlite(tx, () => Effect.void).memberWithSubject(
+              organisationId,
+              subject,
+            ),
+          ]),
+        ),
+      ),
     close: drop,
   };
 }
@@ -261,6 +282,17 @@ async function postgresBackend() {
       run(
         Effect.flatMap(Database, (db) =>
           db.transaction((tx) => findSignedInMemberPostgres(tx, signIn)),
+        ),
+      ),
+    stored: (organisationId: string, subject: string) =>
+      run(
+        Effect.flatMap(Database, (db) =>
+          db.transaction((tx) =>
+            Effect.all([
+              memberEditsPostgres(tx).memberBySubject(organisationId, subject),
+              devBootstrapEditsPostgres(tx).memberWithSubject(organisationId, subject),
+            ]),
+          ),
         ),
       ),
     signIn: (identity: PrincipalIdentity) => run(findSignedInMember(identity)),
@@ -287,6 +319,31 @@ function lookupTests(open: () => Promise<Backend>) {
   });
   afterAll(async () => {
     await backend.close();
+  });
+
+  test("registration and development read exact stored subjects without sign-in filters or joins", async () => {
+    for (const [organisationId, subject, expected] of [
+      [f.org, "ada-sub", { id: f.ada, organisationId: f.org }],
+      [f.otherTenantOrg, "ada-sub", { id: f.adaInOtherTenant, organisationId: f.otherTenantOrg }],
+      [f.org, "bea-sub", { id: f.bea, active: false }],
+      [f.org, pairedSubject(f.paired), { id: f.paired }],
+      [f.org, keyOnlySubject(f.captain), { id: f.captain, agentRank: "captain" }],
+      [f.org, "placed-sub", { id: f.placed, agentFleet: "legacy-fleet", agentShip: "legacy-ship" }],
+    ] as const) {
+      const found = await backend.stored(organisationId, subject);
+      expect(found[0]).toEqual(found[1]);
+      for (const row of found) {
+        expect(row).toMatchObject({ ...expected, subject });
+        expect(row!.createdAt).toBeInstanceOf(Date);
+        expect(row!.updatedAt).toBeInstanceOf(Date);
+        expect(row).toHaveProperty("tokenRole");
+        expect(row).toHaveProperty("registeredById");
+      }
+    }
+    for (const subject of ["unknown-sub", "linked-sub", "lapsed-account-sub", "ADA-SUB"]) {
+      expect(await backend.stored(f.org, subject)).toEqual([undefined, undefined]);
+    }
+    expect(await backend.stored(f.otherTenantOrg, "bea-sub")).toEqual([undefined, undefined]);
   });
 
   test("finds the member registered under the account in its provider organisation", async () => {

@@ -62,12 +62,8 @@ export function sqliteTodoStore(
     ...sqliteTodoReadStore(tx),
     // BEGIN IMMEDIATE holds the write lock for the whole transaction, so the issue needs no row lock.
     lockIssues: () => Effect.void,
-    lockIssue: (organisationId, issueId) =>
-      tx
-        .select()
-        .from(sqlite.issues)
-        .where(and(eq(sqlite.issues.organisationId, organisationId), eq(sqlite.issues.id, issueId)))
-        .pipe(Effect.map(([row]) => row)),
+    // Resolution used this transaction and tenant; BEGIN IMMEDIATE keeps that row unchanged.
+    lockIssue: (_organisationId, resolved) => Effect.succeed(resolved),
     row: (organisationId, issueId, todoId) =>
       tx
         .select()

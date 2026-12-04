@@ -1,6 +1,17 @@
+import { Effect } from "effect";
 import { fleets } from "../../db/sqlite-schema";
 import type { SqliteDatabase } from "../../db/sqlite";
-import { fleetReferenceQuery } from "./query";
+import { fleetExistsQuery, fleetReferenceQuery } from "./query";
+
+export function fleetExistsSqlite(
+  db: Pick<SqliteDatabase, "all">,
+  organisationId: string,
+  fleetId: string,
+) {
+  return db
+    .all(fleetExistsQuery(fleets, organisationId.toLowerCase(), fleetId.toLowerCase()))
+    .pipe(Effect.map(([row]) => row !== undefined));
+}
 
 /** A database or one of its owning transactions; the lookup starts no transaction itself. */
 type SqliteReader = Pick<SqliteDatabase, "select">;

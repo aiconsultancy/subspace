@@ -730,21 +730,39 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
           stateId: b.states.open,
           milestoneId: later,
         });
+        const archived = yield* b.seedIssue({
+          projectId: web,
+          number: 3,
+          stateId: b.states.open,
+          milestoneId: launch,
+          archived: true,
+        });
 
         expect(
           yield* Effect.flip(b.change(admin, "WEB", launch, { version: 3, remove: true })),
         ).toMatchObject({ status: 409, currentVersion: 1 });
-        expect(yield* b.change(admin, "WEB", launch, { version: 1, remove: true })).toMatchObject({
+        expect(
+          yield* b.change(admin, "WEB", launch, {
+            version: 1,
+            remove: true,
+            move: "down",
+            name: "Ignored",
+          }),
+        ).toMatchObject({
           id: launch,
           name: "Launch",
         });
         expect((yield* b.list(admin, "WEB")).items.map(({ id }) => id)).toEqual([later]);
+        expect(yield* b.milestone(later)).toEqual({ name: "Later", sortOrder: 2, version: 1 });
         expect(yield* b.issue(linked)).toEqual({ milestoneId: null, version: 2 });
+        expect(yield* b.issue(archived)).toEqual({ milestoneId: null, version: 2 });
         expect(yield* b.issue(other)).toEqual({ milestoneId: later, version: 1 });
         expect(yield* b.activity(linked)).toEqual(["issue.changed"]);
+        expect(yield* b.activity(archived)).toEqual(["issue.changed"]);
         expect(yield* b.activity(other)).toEqual([]);
         expect(yield* b.audits()).toEqual(["milestoneDeleted"]);
         expect((yield* b.events(linked)).map(({ action }) => action)).toEqual(["issueUpdated"]);
+        expect((yield* b.events(archived)).map(({ action }) => action)).toEqual(["issueUpdated"]);
         expect(yield* b.events(other)).toEqual([]);
       }),
     ));
@@ -792,6 +810,17 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
           });
         }
         expect(yield* Effect.flip(b.list(foreign, "WEB"))).toMatchObject({ status: 404 });
+        for (const malformedId of ["", "not-a-uuid"]) {
+          expect(
+            yield* Effect.flip(b.change(admin, "WEB", malformedId, { version: 1, remove: true })),
+          ).toMatchObject({ status: 404, detail: "Milestone not found." });
+          expect(
+            yield* Effect.flip(b.change(admin, "OLD", malformedId, { version: 1, remove: true })),
+          ).toMatchObject({ status: 409 });
+          expect(
+            yield* Effect.flip(b.change(foreign, "WEB", malformedId, { version: 1, remove: true })),
+          ).toMatchObject({ status: 404, detail: "Project not found." });
+        }
         expect(
           yield* Effect.flip(
             b.change(foreign, "WEB", archivedMilestone, { version: 1, name: "Other" }),
@@ -818,6 +847,11 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
         expect(
           yield* Effect.flip(
             b.change(admin, "WEB", stored.toUpperCase(), { version: 1, name: "Upper" }),
+          ),
+        ).toMatchObject({ status: 404, detail: "Milestone not found." });
+        expect(
+          yield* Effect.flip(
+            b.change(admin, "WEB", stored.toUpperCase(), { version: 1, remove: true }),
           ),
         ).toMatchObject({ status: 404, detail: "Milestone not found." });
         expect(

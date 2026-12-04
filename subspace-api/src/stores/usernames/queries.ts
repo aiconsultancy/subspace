@@ -1,7 +1,10 @@
 import { and, eq, inArray, isNotNull, ne, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { column } from "../../db/column";
+import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
+import { Effect } from "effect";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
+import type { RetiredHolder, UsernameRecord } from "./contract";
 import { canonicalName } from "./rules";
 
 type Tables = Pick<typeof postgres | typeof sqlite, "users" | "retiredUsernames" | "fleets">;
@@ -27,9 +30,13 @@ export function takenNamesFrom(
 
 /**
  * The SQL that both username backends share. Each supplies its native schema and the SQL form of
- * its canonical name, so predicates and projections keep that backend's column types and rules.
+ * its canonical name, and reads run on the caller's transaction.
  */
-export function usernameQueries<S extends Tables>(tables: S, nameKey: (column: SQLWrapper) => SQL) {
+export function usernameQueries<S extends Tables>(
+  tables: S,
+  nameKey: (column: SQLWrapper) => SQL,
+  read: <Row extends object>(query: SQL) => Effect.Effect<Row[], EffectDrizzleQueryError>,
+) {
   const users = column(tables, "users");
   const retired = column(tables, "retiredUsernames");
   const fleets = column(tables, "fleets");
@@ -43,44 +50,67 @@ export function usernameQueries<S extends Tables>(tables: S, nameKey: (column: S
     and(eq(users.organisationId, org), ne(users.id, userId));
   const retiredName = (org: string, name: string) =>
     and(eq(retired.organisationId, org), eq(retired.name, canonicalName(name)));
+  const retiredByAnother = (org: string, name: string, userId?: string) =>
+    and(retiredName(org, name), userId ? ne(retired.userId, userId) : undefined);
+  const exists = (query: SQL) => read(query).pipe(Effect.map((rows) => rows.length > 0));
   return {
-    recordFields: {
-      id: column(users, "id"),
-      version: column(users, "version"),
-      username: column(users, "username"),
-      agentRank: column(users, "agentRank"),
-    },
-    record: (org: string, subject: string) =>
-      and(eq(users.organisationId, org), eq(users.subject, subject)),
-    heldFields: {
-      username: sql<string | null>`${username}`,
-      nick: sql<string | null>`${nick}`,
-      agentName: sql<string | null>`case when ${agent} then ${displayName} end`,
-    },
-    heldNames: (org: string, keys: readonly string[]) =>
-      and(
-        eq(users.organisationId, org),
-        anyHeldName((column) => inArray(column, keys)),
-      ),
+    recordOf: (org: string, subject: string) =>
+      read<UsernameRecord>(sql`
+        select ${users.id} as "id", ${users.version} as "version",
+          ${users.username} as "username", ${users.agentRank} as "agentRank"
+        from ${tables.users}
+        where ${and(eq(users.organisationId, org), eq(users.subject, subject))}
+      `).pipe(Effect.map(([row]) => row)),
     nameHeldByAnother: (org: string, key: string, userId: string) =>
-      and(
-        another(org, userId),
-        anyHeldName((column) => eq(column, key)),
-      ),
+      exists(sql`
+        select ${users.id} from ${tables.users}
+        where ${and(
+          another(org, userId),
+          anyHeldName((column) => eq(column, key)),
+        )}
+      `),
     usernameHeldByAnother: (org: string, key: string, userId: string) =>
-      and(another(org, userId), eq(username, key)),
-    retiredNames: (org: string, keys: readonly string[]) =>
-      and(eq(retired.organisationId, org), inArray(retired.name, keys)),
-    retiredName,
+      exists(sql`
+        select ${users.id} from ${tables.users}
+        where ${and(another(org, userId), eq(username, key))}
+      `),
+    takenNames: (org: string, keys: readonly string[]) =>
+      Effect.gen(function* () {
+        const held = yield* read<HeldNames>(sql`
+          select ${username} as "username", ${nick} as "nick",
+            case when ${agent} then ${displayName} end as "agentName"
+          from ${tables.users}
+          where ${and(
+            eq(users.organisationId, org),
+            anyHeldName((column) => inArray(column, keys)),
+          )}
+        `);
+        const retiredRows = yield* read<{ name: string }>(sql`
+          select ${retired.name} as "name" from ${tables.retiredUsernames}
+          where ${and(eq(retired.organisationId, org), inArray(retired.name, keys))}
+        `);
+        return takenNamesFrom(held, retiredRows, keys);
+      }),
     retiredByAnother: (org: string, name: string, userId?: string) =>
-      and(retiredName(org, name), userId ? ne(retired.userId, userId) : undefined),
-    holderFields: {
-      displayName: column(users, "displayName"),
-      agentRank: column(users, "agentRank"),
-      active: column(users, "active"),
-      fleet: sql<string | null>`coalesce(${fleets.slug}, ${users.agentFleet})`,
-    },
-    holderJoin: and(eq(users.organisationId, retired.organisationId), eq(users.id, retired.userId)),
-    holderFleetJoin: eq(fleets.id, users.agentFleetId),
+      exists(sql`
+        select ${retired.name} from ${tables.retiredUsernames}
+        where ${retiredByAnother(org, name, userId)}
+      `),
+    retiredHolder: (org: string, name: string, userId?: string) =>
+      read<Omit<RetiredHolder, "active"> & { active: boolean | number }>(sql`
+        select ${users.displayName} as "displayName", ${users.agentRank} as "agentRank",
+          ${users.active} as "active", coalesce(${fleets.slug}, ${users.agentFleet}) as "fleet"
+        from ${tables.retiredUsernames}
+        inner join ${tables.users}
+          on ${and(eq(users.organisationId, retired.organisationId), eq(users.id, retired.userId))}
+        left join ${tables.fleets} on ${eq(fleets.id, users.agentFleetId)}
+        where ${retiredByAnother(org, name, userId)}
+        limit 1
+      `).pipe(
+        Effect.map(([row]) =>
+          row ? { ...row, active: row.active === true || row.active === 1 } : undefined,
+        ),
+      ),
+    retiredName,
   };
 }

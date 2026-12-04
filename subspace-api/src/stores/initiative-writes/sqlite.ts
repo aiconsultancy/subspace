@@ -7,12 +7,14 @@ import { fleetOwnershipSqlite } from "../fleet-ownership/sqlite";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { requireInitiativeAdministrator } from "../initiative-members/policy";
 import { rosterEditsSqlite } from "../initiative-members/sqlite";
+import { initiativeMembershipScope } from "../initiative-members/query";
 import { initiativeRowsOf } from "../initiative-reads/reads";
 import { loadInitiativeRowsSqlite, readInitiativeInSqlite } from "../initiative-reads/sqlite";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import type { InitiativeChanges, InitiativeEdits, InitiativeWriteStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
+const membershipScope = initiativeMembershipScope(sqlite);
 
 // SQLite stores canonical lower-case UUIDs; PostgreSQL compares them without regard to case.
 const canonical = (id: string) => id.toLowerCase();
@@ -45,11 +47,6 @@ export function initiativeEditsSqlite(
   tx: SqliteTransaction,
   accessChanged: Effect.Effect<void>,
 ): InitiativeEdits {
-  const scope = (organisationId: string, initiativeId: string) =>
-    and(
-      eq(sqlite.initiativeMemberships.organisationId, canonical(organisationId)),
-      eq(sqlite.initiativeMemberships.initiativeId, canonical(initiativeId)),
-    );
   return {
     rows: (organisationId) => loadInitiativeRowsSqlite(tx, organisationId),
     policy: (member, rows) =>
@@ -87,7 +84,7 @@ export function initiativeEditsSqlite(
           role: sqlite.initiativeMemberships.role,
         })
         .from(sqlite.initiativeMemberships)
-        .where(scope(organisationId, initiativeId)),
+        .where(membershipScope(organisationId, initiativeId)),
     insertInitiative: (values) =>
       tx
         .insert(sqlite.initiatives)
@@ -106,21 +103,15 @@ export function initiativeEditsSqlite(
     insertMemberships: (organisationId, initiativeId, userIds) =>
       tx
         .insert(sqlite.initiativeMemberships)
-        .values(
-          userIds.map((userId) => ({
-            organisationId: canonical(organisationId),
-            initiativeId: canonical(initiativeId),
-            userId: canonical(userId),
-          })),
-        )
+        .values(userIds.map((userId) => ({ organisationId, initiativeId, userId })))
         .pipe(Effect.asVoid, Effect.andThen(accessChanged)),
     deleteMemberships: (organisationId, initiativeId, userIds) =>
       tx
         .delete(sqlite.initiativeMemberships)
         .where(
           and(
-            scope(organisationId, initiativeId),
-            inArray(sqlite.initiativeMemberships.userId, userIds.map(canonical)),
+            membershipScope(organisationId, initiativeId),
+            inArray(sqlite.initiativeMemberships.userId, [...userIds]),
           ),
         )
         .pipe(Effect.asVoid, Effect.andThen(accessChanged)),

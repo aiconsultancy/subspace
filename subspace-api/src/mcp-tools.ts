@@ -157,6 +157,7 @@ import {
 type ToolProblem = (typeof endpointErrors)[number]["Type"];
 type ToolServices =
   | SelectedDatabase
+  | import("./stores/fleet-reads/queries").FleetReads
   | GithubIntegration
   | Storage
   | import("./stores/audit/contract").AuditReader

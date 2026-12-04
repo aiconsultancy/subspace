@@ -2,8 +2,8 @@ import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { uploads } from "../../db/sqlite-schema";
-import type { ChatUploadStore, UploadIdentity } from "./contract";
-import { uploadRowFilter } from "../uploads/query";
+import type { ChatUploadStore, UploadIdentity, UploadState } from "./contract";
+import { setUploadState, uploadRowFilter, uploadStateQuery } from "../uploads/query";
 
 export function markUploadReadySqlite(db: Pick<SqliteDatabase, "update">, row: UploadIdentity) {
   return db
@@ -14,16 +14,14 @@ export function markUploadReadySqlite(db: Pick<SqliteDatabase, "update">, row: U
     .pipe(Effect.map(([ready]) => ready));
 }
 
-export function uploadStateSqlite(db: Pick<SqliteDatabase, "select">, row: UploadIdentity) {
+export function uploadStateSqlite(db: Pick<SqliteDatabase, "all">, row: UploadIdentity) {
   return db
-    .select({ state: uploads.state })
-    .from(uploads)
-    .where(uploadRowFilter(uploads, row))
+    .all<{ state: UploadState }>(uploadStateQuery(uploads, row))
     .pipe(Effect.map(([found]) => found?.state));
 }
 
 export function chatUploadStoreSqlite(
-  db: Pick<SqliteDatabase, "insert" | "select" | "update">,
+  db: Pick<SqliteDatabase, "insert" | "select" | "update" | "all" | "run">,
 ): ChatUploadStore {
   return {
     reserve: (input) =>
@@ -51,12 +49,7 @@ export function chatUploadStoreSqlite(
         )
         .pipe(Effect.map(([row]) => row)),
     markReady: (row) => markUploadReadySqlite(db, row),
-    markDeleted: (row) =>
-      db
-        .update(uploads)
-        .set({ state: "deleted" })
-        .where(uploadRowFilter(uploads, row))
-        .pipe(Effect.asVoid),
+    markDeleted: (row) => db.run(setUploadState(uploads, row, "deleted")).pipe(Effect.asVoid),
     stateOf: (row) => uploadStateSqlite(db, row),
   };
 }

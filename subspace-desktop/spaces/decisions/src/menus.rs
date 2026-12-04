@@ -69,11 +69,11 @@ fn option(section: &'static str, value: String, label: String, checked: bool) ->
 pub(crate) fn view_options(
     choice: &Choice,
     projects: &[Project],
-    assignment_supported: bool,
+    lifecycle_supported: bool,
 ) -> Vec<MenuOption> {
     let views = View::ALL
         .into_iter()
-        .filter(|view| *view != View::AssignedToMe || assignment_supported)
+        .filter(|view| view.available(lifecycle_supported))
         .map(|view| {
             let value = format!("{VIEW_PREFIX}{}", view.key());
             option("Views", value, view.label().to_owned(), view == choice.view)
@@ -163,7 +163,7 @@ pub(crate) fn open(
                 view_options(
                     &this.choice,
                     &this.session.projects,
-                    this.session.supports_assignment(),
+                    this.session.supports_lifecycle(),
                 ),
             ),
         ),
@@ -229,6 +229,13 @@ mod tests {
             .filter(|option| option.checked)
             .map(|option| option.value.as_ref())
             .collect()
+    }
+
+    #[test]
+    fn older_servers_hide_lifecycle_views_in_the_menu() {
+        let options = view_options(&Choice::default(), &fixtures::projects(), false);
+        assert!(!labels(&options).contains(&"Withdrawn"));
+        assert!(!labels(&options).contains(&"Assigned to me"));
     }
 
     #[test]

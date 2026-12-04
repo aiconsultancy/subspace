@@ -1,6 +1,6 @@
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Effect, type Scope } from "effect";
 import {
   changeDecision,
@@ -40,7 +40,10 @@ type Document = {
   readonly type: string;
   readonly currentRevision: number;
 };
-type Revision = { readonly number: number; readonly changedFields: readonly string[] };
+type Revision = {
+  readonly number: number;
+  readonly changedFields: readonly string[];
+};
 type Outcome = {
   readonly status: string;
   readonly recordedByRank: string;
@@ -98,6 +101,10 @@ type Backend = {
     unknown
   >;
   readonly revisions: (decisionId: string) => Effect.Effect<readonly Revision[], unknown>;
+  readonly snapshots: (decisionId: string) => Effect.Effect<readonly unknown[], unknown>;
+  readonly statusAudits: (
+    decisionId: string,
+  ) => Effect.Effect<readonly Record<string, unknown>[], unknown>;
   readonly outcomes: (decisionId: string) => Effect.Effect<readonly Outcome[], unknown>;
   readonly counts: () => Effect.Effect<Counts, unknown>;
   readonly setActive: (userId: string, active: boolean) => Effect.Effect<void, unknown>;
@@ -513,6 +520,24 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
             rows.map((row) => ({ number: row.number, changedFields: row.changedFields })),
           ),
         ),
+    snapshots: (decisionId) =>
+      db
+        .select({ snapshot: sqlite.decisionRevisions.snapshot })
+        .from(sqlite.decisionRevisions)
+        .where(eq(sqlite.decisionRevisions.decisionId, decisionId))
+        .orderBy(sqlite.decisionRevisions.number)
+        .pipe(Effect.map((rows) => rows.map((row) => row.snapshot))),
+    statusAudits: (decisionId) =>
+      db
+        .select({ changes: sqlite.auditLogs.changes })
+        .from(sqlite.auditLogs)
+        .where(
+          and(
+            eq(sqlite.auditLogs.entityId, decisionId),
+            eq(sqlite.auditLogs.action, "decisionStatusChanged"),
+          ),
+        )
+        .pipe(Effect.map((rows) => rows.map((row) => row.changes))),
     outcomes: (decisionId) =>
       db
         .select({
@@ -634,6 +659,24 @@ function postgresBackend(db: PgDb): Backend {
             rows.map((row) => ({ number: row.number, changedFields: row.changedFields })),
           ),
         ),
+    snapshots: (decisionId) =>
+      db
+        .select({ snapshot: postgres.decisionRevisions.snapshot })
+        .from(postgres.decisionRevisions)
+        .where(eq(postgres.decisionRevisions.decisionId, decisionId))
+        .orderBy(postgres.decisionRevisions.number)
+        .pipe(Effect.map((rows) => rows.map((row) => row.snapshot))),
+    statusAudits: (decisionId) =>
+      db
+        .select({ changes: postgres.auditLogs.changes })
+        .from(postgres.auditLogs)
+        .where(
+          and(
+            eq(postgres.auditLogs.entityId, decisionId),
+            eq(postgres.auditLogs.action, "decisionStatusChanged"),
+          ),
+        )
+        .pipe(Effect.map((rows) => rows.map((row) => row.changes))),
     outcomes: (decisionId) =>
       db
         .select({
@@ -1196,6 +1239,13 @@ function contract(harness: Harness) {
           withdrawalReason: "Withdraw the test approval.",
         });
         expect(withdrawn.status).toBe("withdrawn");
+        expect((yield* b.decision(first.id)).withdrawalReason).toBe("Withdraw the test approval.");
+        expect((yield* b.snapshots(first.id)).at(-1)).toMatchObject({
+          withdrawalReason: "Withdraw the test approval.",
+        });
+        expect(yield* b.statusAudits(first.id)).toEqual([
+          { before: "proposed", after: "withdrawn" },
+        ]);
         expect(yield* b.outcomes(first.id)).toEqual([]);
         const second = yield* b.queue(captain, ids.nav, designDocument);
         expect(second.id).not.toBe(first.id);

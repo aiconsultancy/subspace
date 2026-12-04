@@ -3,7 +3,7 @@ import type { Member } from "../../identity";
 import { byKey, page } from "../../paging";
 import { problem } from "../../problems";
 import { milestoneDto } from "../../projects";
-import { today } from "../../validation";
+import { isUuid, today } from "../../validation";
 import type { ProjectReads } from "../project-access/contract";
 import { readProjectForWriteWith, readProjectWith } from "../project-access/policy";
 import { issueActivityInput } from "../issue-activity/activity";
@@ -176,7 +176,10 @@ export function changeMilestoneWith(
   return Effect.gen(function* () {
     const organisationId = member.organisationId;
     const project = yield* writableProject(store, member, reference);
-    const rows = [...(yield* store.orderedRows(organisationId, project.id))];
+    // Non-UUID internal input keeps the old path rather than binding an unsafe UUID shape.
+    const rows = yield* isUuid(id) && (input.remove || !input.move)
+      ? store.listRows(organisationId, project.id, id)
+      : store.orderedRows(organisationId, project.id);
     const index = rows.findIndex((row) => row.id === id);
     const before = rows[index];
     if (!before) return yield* Effect.fail(problem(404, "Milestone not found."));

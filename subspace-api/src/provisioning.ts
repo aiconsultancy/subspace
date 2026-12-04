@@ -1,20 +1,17 @@
 import { Effect, Schema } from "effect";
 import { AgentName, IrcNick } from "./agents";
 import { agentTokenAudience, authProviders, pairingAudience, reservedUsernames } from "./config";
-import { type AuditFields } from "./audit";
 import { Database } from "./db";
 import { onBackend } from "./db/selected";
 import { databaseSelection } from "./db/settings";
 import { insertEnrolmentToken, maxEnrolmentChecks } from "./enrolment";
 import { CreateFleet, IrcChannel, ShipName } from "./fleets";
 import { SetRepos } from "./github";
-import { type Member } from "./identity";
 import { ensureOrganisation, ensureOwner, PairingOrganisationId } from "./pairing-owner";
-import { auditLogs } from "./schema";
 import { checkProjectsWith, reconcileInitiativeWith } from "./stores/provisioning-placement/policy";
 import { provisioningPlacementPostgres } from "./stores/provisioning-placement/postgres";
 import { agentEditsPostgres } from "./stores/agent-catalogue/postgres";
-import { listFleetShipsPostgres } from "./stores/fleet-reads/postgres";
+import { postgresRows, readFleetShips } from "./stores/fleet-reads/queries";
 import { fleetWritesPostgres, runFleetWritesPostgres } from "./stores/fleet-writes/postgres";
 import type { FleetProvisioningEdits } from "./stores/fleet-provisioning/contract";
 import { provisionFleetWith, validateRoster } from "./stores/fleet-provisioning/policy";
@@ -41,25 +38,6 @@ export const FleetProvisionSpec = Schema.Struct({
 
 type Spec = typeof FleetProvisionSpec.Type;
 type Db = (typeof Database)["Service"];
-type Fleet = { organisationId: string; id: string; slug: string };
-
-const audit = (tx: Db, organisationId: string, fields: AuditFields) =>
-  tx.insert(auditLogs).values({
-    ...fields,
-    organisationId,
-    actorType: "integration",
-    actorId: null,
-    actorDisplayName: "Fleet provisioning",
-    source: "cli",
-  });
-
-function reconcileInitiative(tx: Db, owner: Member, fleet: Fleet, spec: Spec) {
-  return reconcileInitiativeWith(provisioningPlacementPostgres(tx), owner, fleet, spec);
-}
-
-function checkProjects(tx: Db, organisationId: string, repositories: readonly string[]) {
-  return checkProjectsWith(provisioningPlacementPostgres(tx), organisationId, repositories);
-}
 
 /**
  * The API settings the provisioning command needs, checked as the API checks them before the
@@ -84,17 +62,19 @@ export function provisioningConfiguration(env: NodeJS.ProcessEnv) {
 
 function fleetProvisioningEditsPostgres(tx: Db): FleetProvisioningEdits {
   const fleets = fleetWritesPostgres(tx);
+  const placement = provisioningPlacementPostgres(tx);
   return {
     organisation: (externalId) => ensureOrganisation(tx, externalId, "update"),
     owner: (organisationId, request) => ensureOwner(tx, organisationId, request),
     findFleet: (organisationId, slug) => fleets.findFleet(organisationId, slug, true),
     fleetWrites: runFleetWritesPostgres(tx),
-    ships: (organisationId, fleetId) => listFleetShipsPostgres(tx, organisationId, fleetId),
+    ships: (organisationId, fleetId) => readFleetShips(postgresRows(tx), organisationId, fleetId),
     agents: agentEditsPostgres(tx),
-    initiative: (owner, fleet, spec) => reconcileInitiative(tx, owner, fleet, spec),
-    projects: (organisationId, repositories) => checkProjects(tx, organisationId, repositories),
+    initiative: (owner, fleet, spec) => reconcileInitiativeWith(placement, owner, fleet, spec),
+    projects: (organisationId, repositories) =>
+      checkProjectsWith(placement, organisationId, repositories),
     grant: (input) => insertEnrolmentToken(tx, input),
-    audit: (organisationId, fields) => Effect.asVoid(audit(tx, organisationId, fields)),
+    audit: placement.audit,
   };
 }
 

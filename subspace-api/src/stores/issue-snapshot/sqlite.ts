@@ -23,7 +23,7 @@ import {
 } from "./contract";
 import { scopeWorkReferencesWith } from "../../work-references";
 import { sqliteWorkReferenceStore } from "../work-references/sqlite";
-import { snapshotQueries, type SnapshotQueries } from "./query";
+import { snapshotQueries, trackerProgressClassifications, type SnapshotQueries } from "./query";
 
 type SqliteReader = Pick<SqliteDatabase, "select" | "selectDistinct" | "all">;
 type ReadableProjects = ReturnType<typeof readableProjectIdsSqlite>;
@@ -239,10 +239,10 @@ function progressBatch(
     const rows = yield* db.all<ProgressRow>(sql`
       with recursive ${trackerRanking(organisationId, batch, visible)}
       select root_id as "issueId",
-        count(*) filter (where type = 'issue' and state_type not in ('canceled', 'duplicate')) as total,
-        count(*) filter (where type = 'issue' and state_type = 'completed') as done,
-        count(*) filter (where type = 'issue' and state_type = 'canceled') as canceled,
-        count(*) filter (where type = 'issue' and state_type = 'duplicate') as duplicate,
+        count(*) filter (where ${trackerProgressClassifications.total}) as total,
+        count(*) filter (where ${trackerProgressClassifications.done}) as done,
+        count(*) filter (where ${trackerProgressClassifications.canceled}) as canceled,
+        count(*) filter (where ${trackerProgressClassifications.duplicate}) as duplicate,
         count(*) filter (where type = 'issue') as "issueRows",
         json_group_array(json_object('id', id, 'stateType', state_type) order by rank)
           filter (where type = 'issue' and rank <= ${maxProgressSamples}) as "sampleJson"
@@ -271,11 +271,15 @@ export function issueSnapshotSqlite(
   member: Member,
   rows: readonly SnapshotRow[],
   detail?: SnapshotRow,
+  snapshotPolicy?: InitiativePolicy | null,
 ) {
   return Effect.gen(function* () {
     const organisationId = member.organisationId;
     const ids = snapshotIssueIds(rows);
-    const policy = yield* sqliteInitiativeAuthorisation(db).scoped(member);
+    const policy =
+      snapshotPolicy === undefined
+        ? yield* sqliteInitiativeAuthorisation(db).scoped(member)
+        : snapshotPolicy;
     const facts = yield* readSqliteIssueFacts(db, member, policy, rows, ids);
     const members = yield* mentionPeopleSqlite(
       db,

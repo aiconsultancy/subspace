@@ -49,21 +49,11 @@ export function rosterEditsPostgres(tx: EffectPgDatabase): RosterEdits {
         .pipe(Effect.map(([row]) => row)),
     upsertMembership: (organisationId, initiativeId, userId, role) =>
       tx
-        .insert(initiativeMemberships)
-        .values({ organisationId, initiativeId, userId, role })
-        .onConflictDoUpdate({
-          target: [
-            initiativeMemberships.organisationId,
-            initiativeMemberships.initiativeId,
-            initiativeMemberships.userId,
-          ],
-          set: { role },
-        })
+        .execute(query.upsertMembership(organisationId, initiativeId, userId, role), "objects")
         .pipe(Effect.asVoid),
     deleteMembership: (organisationId, initiativeId, userId) =>
       tx
-        .delete(initiativeMemberships)
-        .where(query.membership(organisationId, initiativeId, userId))
+        .execute(query.deleteMembership(organisationId, initiativeId, userId), "objects")
         .pipe(Effect.asVoid),
     setVersion: (organisationId, id, version) =>
       tx

@@ -6,7 +6,8 @@ import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import { postgresScopes } from "../workflow/scopes";
-import type { IssueRelationWriteStore, RelationEdge } from "./contract";
+import type { IssueRelationWriteStore } from "./contract";
+import { relationMutations } from "./mutations";
 
 type Db = (typeof Database)["Service"];
 
@@ -15,13 +16,7 @@ export function issueRelationWritesPostgres(
   db: Db,
   organisationId: string,
 ): IssueRelationWriteStore {
-  const edgeScope = (edge: RelationEdge) =>
-    and(
-      eq(issueRelations.organisationId, organisationId),
-      eq(issueRelations.kind, edge.kind),
-      eq(issueRelations.sourceId, edge.sourceId),
-      eq(issueRelations.targetId, edge.targetId),
-    );
+  const mutations = relationMutations(issueRelations, organisationId);
   return {
     issue: (reference) => lookupIssuePostgres(db, organisationId, reference),
     ...projectAccessPostgres(db),
@@ -51,29 +46,12 @@ export function issueRelationWritesPostgres(
             eq(issueRelations.kind, "duplicateOf"),
           ),
         ),
-    deleteEdge: (edge) => db.delete(issueRelations).where(edgeScope(edge)).pipe(Effect.asVoid),
-    addEdge: (edge) =>
-      db
-        .insert(issueRelations)
-        .values({ organisationId, ...edge })
-        .onConflictDoNothing()
-        .pipe(Effect.asVoid),
+    deleteEdge: (edge) => db.execute(mutations.deleteEdge(edge), "objects").pipe(Effect.asVoid),
+    addEdge: (edge) => db.execute(mutations.addEdge(edge), "objects").pipe(Effect.asVoid),
     deleteDuplicateEdges: (issueId) =>
-      db
-        .delete(issueRelations)
-        .where(
-          and(
-            eq(issueRelations.organisationId, organisationId),
-            eq(issueRelations.kind, "duplicateOf"),
-            eq(issueRelations.sourceId, issueId),
-          ),
-        )
-        .pipe(Effect.asVoid),
+      db.execute(mutations.deleteDuplicateEdges(issueId), "objects").pipe(Effect.asVoid),
     addDuplicateEdge: (sourceId, targetId) =>
-      db
-        .insert(issueRelations)
-        .values({ organisationId, sourceId, targetId, kind: "duplicateOf" })
-        .pipe(Effect.asVoid),
+      db.execute(mutations.addDuplicateEdge(sourceId, targetId), "objects").pipe(Effect.asVoid),
     setState: (issueId, stateId) =>
       db
         .update(issues)

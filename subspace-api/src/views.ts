@@ -4,8 +4,9 @@ import { onBackend } from "./db/selected";
 import { CurrentMember, type Member } from "./identity";
 import { waitingForInitiative } from "./initiative-policy";
 import { Version } from "./initiative-contract";
-import { IssueFilter, IssueQuery } from "./issue-contract";
-import { listIssuesPostgres } from "./issues";
+import { IssueFilter } from "./issue-contract";
+import type { IssueFilter as IssueFilters } from "./issue-filter";
+import { countIssuesPostgres } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
@@ -21,7 +22,8 @@ import {
   type ViewRecord,
 } from "./stores/issue-views/contract";
 import type { InitiativePolicy } from "./stores/initiative-access/policy";
-import { listIssuesSqlite } from "./stores/issue-list/sqlite";
+import { countIssuesSqlite } from "./stores/issue-list/sqlite";
+import { IssueCountLimit } from "./stores/issue-list/query";
 import { issueViewReadsPostgres, issueViewStorePostgres } from "./stores/issue-views/postgres";
 import { issueViewReadsSqlite, issueViewStoreSqlite } from "./stores/issue-views/sqlite";
 import {
@@ -130,15 +132,11 @@ const referenceFilters: ReferenceFilter[] = [
   "cycles",
 ];
 
-/** The issue list that counts a view's matches, supplied by the backend that serves the request. */
+/** Counts at most 201 matches using the backend that serves the request. */
 export type CountIssues<E, R> = (
   member: Member,
-  query: typeof IssueQuery.Type,
-) => Effect.Effect<
-  { readonly items: readonly unknown[]; readonly nextCursor: string | null },
-  E,
-  R
->;
+  query: IssueFilters,
+) => Effect.Effect<number, E, R>;
 
 function referenceOptions(
   reads: IssueViewReads,
@@ -257,7 +255,7 @@ function issueFilter(member: Member, definition: ViewDefinition) {
     stateType?.length === 0 ||
     (ownAssigned && !includesMe(filters?.assignees)) ||
     (ownCreated && !includesMe(filters?.creators));
-  const query: typeof IssueQuery.Type = {
+  const query: IssueFilters = {
     project: definition.projectId,
     projectIds: filters?.projects?.filter(isUuid),
     q: definition.q,
@@ -281,7 +279,6 @@ function issueFilter(member: Member, definition: ViewDefinition) {
     updatedSince,
     activitySince: parsedInstant(filters?.activitySince),
     completedSince: parsedInstant(filters?.completedSince),
-    limit: 200,
   };
   return { matchesNone, query };
 }
@@ -337,10 +334,13 @@ export function listViewsWith<E, R>(
         const view = yield* viewDto(reads, member, policy, row, owner);
         const { matchesNone, query: filters } = issueFilter(member, view.effectiveDefinition);
         const empty = matchesNone || view.resolution.unavailable.some((ref) => ref.wholeFilter);
-        const matches = empty ? { items: [], nextCursor: null } : yield* count(member, filters);
+        const matches = empty ? 0 : yield* count(member, filters);
         return {
           ...view,
-          issueCount: { value: matches.items.length, atLeast: matches.nextCursor !== null },
+          issueCount: {
+            value: Math.min(matches, IssueCountLimit),
+            atLeast: matches > IssueCountLimit,
+          },
         };
       }),
     );
@@ -460,11 +460,11 @@ export const listViews = (member: Member, query: { limit?: number; cursor?: stri
   onBackend({
     postgres: (db) =>
       listViewsWith(issueViewReadsPostgres(db), member, query, (scope, filters) =>
-        listIssuesPostgres(db, scope, filters),
+        countIssuesPostgres(db, scope, filters),
       ),
     sqlite: ({ db }) =>
       listViewsWith(issueViewReadsSqlite(db), member, query, (scope, filters) =>
-        listIssuesSqlite(db, scope, filters),
+        countIssuesSqlite(db, scope, filters),
       ),
   });
 

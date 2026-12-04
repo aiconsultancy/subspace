@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import type { Member } from "../../identity";
@@ -13,10 +13,13 @@ import {
 import { appendPostgresIssueActivity, touchIssuePostgres } from "../issue-activity/postgres";
 import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
+import { projectVersionCas } from "../project-version-cas/query";
 import type { IssueReviewStore, ModelReviewReads, ProjectReviewStore } from "./contract";
 import { reviewQueries } from "./queries";
 
 type Db = (typeof Database)["Service"];
+
+const versionCas = projectVersionCas(projects, sql`now()`);
 
 /** The PostgreSQL review reads for one member's organisation, on a handle or the caller's transaction. */
 export function modelReviewReadsPostgres(db: Db, member: Member): ModelReviewReads {
@@ -54,16 +57,10 @@ export function projectReviewStorePostgres(db: Db, member: Member): ProjectRevie
     lockIssues: () => lockInitiativeWrites(db, member.organisationId).pipe(Effect.asVoid),
     advanceProjectVersion: (projectId, expected, next) =>
       db
-        .update(projects)
-        .set({ version: next, updatedAt: sql`now()` })
-        .where(
-          and(
-            eq(projects.organisationId, member.organisationId),
-            eq(projects.id, projectId),
-            eq(projects.version, expected),
-          ),
+        .execute<{ version: number }>(
+          versionCas(member.organisationId, projectId, expected, next),
+          "objects",
         )
-        .returning({ id: projects.id })
         .pipe(Effect.map((rows) => rows.length > 0)),
     writeRequirements: (projectId, version, input) =>
       writeReviewRequirements(db, member, projectId, version, input),

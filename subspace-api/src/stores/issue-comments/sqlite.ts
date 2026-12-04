@@ -42,17 +42,18 @@ export function sqliteIssueCommentReadStore(
   const org = member.organisationId;
   const query = commentQueries(sqlite, org);
   const { scoped } = sqliteInitiativeAuthorisation(tx);
+  const commentSelection = () =>
+    tx
+      .select({ comment: sqlite.comments, author: sqlite.users })
+      .from(sqlite.comments)
+      .innerJoin(sqlite.users, query.authorJoin);
   return {
     issueByReference: (reference) =>
       Effect.flatMap(scoped(member), (policy) =>
         lookupReadableIssueSqlite(tx, member, policy, reference),
       ),
-    commentRows: (issueId, commentId) =>
-      tx
-        .select({ comment: sqlite.comments, author: sqlite.users })
-        .from(sqlite.comments)
-        .innerJoin(sqlite.users, query.authorJoin)
-        .where(query.rows(issueId, commentId)),
+    commentRows: (issueId, commentId) => commentSelection().where(query.rows(issueId, commentId)),
+    threadRows: (issueId, rootId) => commentSelection().where(query.thread(issueId, rootId)),
     rootComment: (issueId, commentId) =>
       tx
         .select()

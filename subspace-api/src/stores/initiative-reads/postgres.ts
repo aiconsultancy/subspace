@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { asc } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import type { Member } from "../../identity";
@@ -10,12 +10,11 @@ import {
   initiativeMemberships,
   initiativeStakeholders,
   initiatives,
-  projects,
   users,
 } from "../../schema";
-import { loadFleetReadsPostgres } from "../fleet-reads/postgres";
+import { loadFleetReads, postgresRows } from "../fleet-reads/queries";
 import { fleetReadDtos } from "../fleet-reads/reads";
-import { projectLeadJoin } from "../project-lookup/query";
+import { listProjectRowsPostgres } from "../project-operations/postgres";
 import { initiativeReadQueries } from "./query";
 import {
   distinctFleets,
@@ -27,7 +26,7 @@ import {
   readInitiativeWith,
 } from "./reads";
 
-type PgReader = Pick<EffectPgDatabase, "select">;
+type PgReader = Pick<EffectPgDatabase, "select" | "execute">;
 
 const repeatableRead = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
 const reads = initiativeReadQueries(schema);
@@ -48,7 +47,7 @@ export function loadInitiativeRowsPostgres(db: PgReader, organisationId: string)
       .where(reads.contacts(organisationId))
       .orderBy(asc(initiativeStakeholders.name), asc(initiativeStakeholders.id));
     const fleetDtos = fleetReadDtos(
-      yield* loadFleetReadsPostgres(db, organisationId, distinctFleets(rows)),
+      yield* loadFleetReads(postgresRows(db), organisationId, distinctFleets(rows)),
     );
     return joinInitiativeRows(rows, contacts, fleetDtos);
   });
@@ -63,12 +62,7 @@ function initiativeReadsPostgres(db: EffectPgDatabase): InitiativeReads {
         .where(reads.membership(organisationId, userId))
         .pipe(Effect.map((rows) => rows.map(({ id }) => id))),
     rows: (organisationId) => loadInitiativeRowsPostgres(db, organisationId),
-    projects: (organisationId) =>
-      db
-        .select({ project: projects, lead: users })
-        .from(projects)
-        .innerJoin(users, projectLeadJoin(projects, users))
-        .where(eq(projects.organisationId, organisationId)),
+    projects: (organisationId) => listProjectRowsPostgres(db, organisationId),
     policy: (member, rows) => loadInitiativePolicy(db, member, rows),
   };
 }

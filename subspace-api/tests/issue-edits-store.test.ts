@@ -64,6 +64,7 @@ type Fixture = {
     readonly retired: string;
     readonly frontend: string;
     readonly foreign: string;
+    readonly bulk: readonly string[];
   };
   readonly documents: { readonly gate: string };
   readonly issues: Record<Named, { readonly id: string; readonly identifier: string }>;
@@ -228,7 +229,13 @@ function plan(): Fixture {
     initiatives: { alpha: id(), beta: id(), loose: id() },
     projects: Object.fromEntries(projects.map((project) => [project, id()])) as Fixture["projects"],
     states,
-    labels: { backend: id(), retired: id(), frontend: id(), foreign: id() },
+    labels: {
+      backend: id(),
+      retired: id(),
+      frontend: id(),
+      foreign: id(),
+      bulk: Array.from({ length: 98 }, id),
+    },
     documents: { gate: id() },
     issues: Object.fromEntries(
       names.map((name) => [name, { id: id(), identifier: identifiers[name] }]),
@@ -405,6 +412,13 @@ function rows(fx: Fixture) {
         : steps.map((step) => state(name, step, fx.org, fx.projects[name])),
     ),
     labels: [
+      ...fx.labels.bulk.map((id, index) => ({
+        id,
+        organisationId: fx.org,
+        name: `Bulk ${index}`,
+        color: "#2563eb",
+        state: "active" as const,
+      })),
       {
         id: fx.labels.backend,
         organisationId: fx.org,
@@ -1122,6 +1136,57 @@ for (const engine of engines)
       }),
     );
 
+    scenario("keeps omitted labels, rejects an invalid replacement and clears an empty set", (h) =>
+      Effect.gen(function* () {
+        const fx = h.fx;
+        const assigned = yield* h.edit(
+          "admin",
+          "subject",
+          edit(1, { labelIds: [fx.labels.backend.toUpperCase(), fx.labels.frontend] }),
+        );
+        expect(sorted(assigned.labelIds)).toEqual(sorted([fx.labels.backend, fx.labels.frontend]));
+        const omitted = yield* h.edit("admin", "subject", edit(2, { title: "Labels retained" }));
+        expect(omitted.labelIds).toEqual(assigned.labelIds);
+        const before = yield* untouched(h);
+        for (const invalid of [fx.labels.foreign, fx.labels.retired, id()]) {
+          refusal(
+            yield* Effect.flip(
+              h.edit("admin", "subject", edit(3, { labelIds: [fx.labels.backend, invalid] })),
+            ),
+            400,
+            "Labels must be active and belong to the organisation.",
+          );
+          expect(yield* untouched(h)).toEqual(before);
+        }
+        const cleared = yield* h.edit("admin", "subject", edit(3, { labelIds: [] }));
+        expect(cleared.labelIds).toEqual([]);
+        // Replacing the subject's labels must not clear the frontend issue's assignment.
+        expect((yield* h.counts()).labels).toBe(1);
+        expect(yield* h.audits("subject")).toEqual([
+          "issueUpdated|labelIds",
+          "issueUpdated|labelIds",
+          "issueUpdated|title",
+        ]);
+      }),
+    );
+
+    scenario("replaces the maximum 100 labels without accumulating assignments", (h) =>
+      Effect.gen(function* () {
+        const fx = h.fx;
+        const ids = [fx.labels.backend, fx.labels.frontend, ...fx.labels.bulk];
+        const assigned = yield* h.edit("admin", "subject", edit(1, { labelIds: ids }));
+        expect(sorted(assigned.labelIds)).toEqual(sorted(ids));
+        expect((yield* h.counts()).labels).toBe(101);
+        const replaced = yield* h.edit(
+          "admin",
+          "subject",
+          edit(2, { labelIds: [fx.labels.backend, fx.labels.backend] }),
+        );
+        expect(replaced.labelIds).toEqual([fx.labels.backend]);
+        expect((yield* h.counts()).labels).toBe(2);
+      }),
+    );
+
     scenario("refuses a stale version and writes nothing", (h) =>
       Effect.gen(function* () {
         const before = yield* untouched(h);
@@ -1474,7 +1539,7 @@ for (const engine of engines)
       }),
     );
 
-    scenario("stores upper-case identifiers in canonical form and records no state change", (h) =>
+    scenario("stores upper-case identifiers and retains or clears sparse UUID fields", (h) =>
       Effect.gen(function* () {
         const fx = h.fx;
         const edited = yield* h.edit(
@@ -1483,15 +1548,29 @@ for (const engine of engines)
           edit(1, {
             stateId: fx.states.main.todo.toUpperCase(),
             assigneeId: fx.people.assignee.toUpperCase(),
+            parentId: fx.issues.tracker.id.toUpperCase(),
           }),
         );
         expect(edited).toMatchObject({
           stateId: fx.states.main.todo,
           assigneeId: fx.people.assignee,
+          parent: "MAIN-4",
           version: 2,
         });
-        expect(yield* h.audits("subject")).toEqual(["issueUpdated|assigneeId,stateId"]);
+        expect(yield* h.audits("subject")).toEqual(["issueUpdated|assigneeId,parentId,stateId"]);
         expect(yield* h.events()).toEqual(["MAIN-1 issueUpdated"]);
+        const retained = yield* h.edit(
+          "admin",
+          "subject",
+          edit(2, { title: "Sparse edit", assigneeId: undefined }),
+        );
+        expect(retained).toMatchObject({ assigneeId: fx.people.assignee, parent: "MAIN-4" });
+        const cleared = yield* h.edit(
+          "admin",
+          "subject",
+          edit(3, { assigneeId: null, parentId: null }),
+        );
+        expect(cleared).toMatchObject({ assigneeId: null, parent: null, version: 4 });
       }),
     );
 

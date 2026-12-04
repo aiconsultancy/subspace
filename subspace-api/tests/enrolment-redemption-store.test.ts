@@ -429,6 +429,36 @@ function cases(open: () => Promise<Backend>) {
 
   const auditActions = (rows: readonly AuditState[]) => rows.map((row) => row.action).sort();
 
+  test("check and locked fleet reads accept UUID casing and keep organisation scope", () =>
+    run(
+      Effect.gen(function* () {
+        const ids = yield* fresh();
+        const foreign = yield* fresh();
+        const organisationId = ids.organisation.toUpperCase();
+        const fleetId = ids.alpha.toUpperCase();
+        const checked = yield* b.store.read((tx) => tx.fleet(organisationId, fleetId));
+        expect(checked).toMatchObject({
+          id: ids.alpha,
+          organisationId: ids.organisation,
+          slug: "alpha",
+          version: 1,
+          createdAt: expect.any(Date),
+        });
+        const locked = yield* b.store.transaction(ids.organisation, (tx) =>
+          tx.lockFleet(organisationId, fleetId),
+        );
+        expect(locked).toEqual(checked);
+        expect(
+          yield* b.store.read((tx) => tx.fleet(foreign.organisation, fleetId)),
+        ).toBeUndefined();
+        expect(
+          yield* b.store.transaction(foreign.organisation, (tx) =>
+            tx.lockFleet(foreign.organisation, fleetId),
+          ),
+        ).toBeUndefined();
+      }),
+    ));
+
   test("a grant registers a captain with its ship, key, use and audit rows in one transaction", () =>
     run(
       Effect.gen(function* () {

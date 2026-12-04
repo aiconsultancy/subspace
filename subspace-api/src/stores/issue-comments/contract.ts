@@ -44,6 +44,8 @@ export type IssueCommentReadStore = {
   readonly issueByReference: (reference: string) => Query<CommentIssue | undefined, ScopeProblem>;
   /** The comments on an issue, or the one comment with `commentId`, each with its author. */
   readonly commentRows: (issueId?: string, commentId?: string) => Query<readonly CommentRecord[]>;
+  /** A root and its direct replies, including removed comments, each with its author. */
+  readonly threadRows: (issueId: string, rootId: string) => Query<readonly CommentRecord[]>;
   /** The live root comment that a reply names as its parent. */
   readonly rootComment: (issueId: string, commentId: string) => Query<CommentRow | undefined>;
   /** Every reply to a root, including removed ones. */

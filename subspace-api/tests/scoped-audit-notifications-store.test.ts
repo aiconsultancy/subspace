@@ -33,6 +33,11 @@ import { githubReadSettingsSqlite } from "../src/stores/github-read-settings/sql
 import type { GithubPollStore } from "../src/stores/github-poll/contract";
 import { postgresGithubPollStore } from "../src/stores/github-poll/postgres";
 import { sqliteGithubPollStore } from "../src/stores/github-poll/sqlite";
+import { postgresInitiativeAuthorisation } from "../src/stores/initiative-access/postgres";
+import { sqliteInitiativeAuthorisation } from "../src/stores/initiative-access/sqlite";
+import type { WorkReferenceStore } from "../src/stores/work-references/contract";
+import { postgresWorkReferenceStore } from "../src/stores/work-references/postgres";
+import { sqliteWorkReferenceStore } from "../src/stores/work-references/sqlite";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
 type Stores = {
@@ -40,6 +45,8 @@ type Stores = {
   readonly notifications: NotificationStore;
   readonly reads: GithubReadStore;
   readonly poll: GithubPollStore;
+  readonly references: WorkReferenceStore;
+  readonly authorisation: ReturnType<typeof postgresInitiativeAuthorisation>;
 };
 
 type Scenario = {
@@ -53,6 +60,7 @@ type Scenario = {
   readonly issueB: string;
   readonly graceA: string;
   readonly adaB: string;
+  readonly documents: readonly string[];
   readonly graceB: string;
 };
 
@@ -99,6 +107,7 @@ function scenarioIds() {
   const stateB = id();
   const issueA = id();
   const issueB = id();
+  const documents = [id(), id(), id(), id()];
   const pulls = { alpha: id(), beta: id(), gamma: id() };
   const notifications = { graceA: id(), graceB: id(), adaA: id(), adaB: id() };
   return {
@@ -114,6 +123,7 @@ function scenarioIds() {
     stateB,
     issueA,
     issueB,
+    documents,
     pulls,
     notifications,
   };
@@ -278,6 +288,15 @@ function seedRows(ids: Ids) {
       { organisationId: ids.org, projectId: ids.projectB, repository: "example/shared" },
       { organisationId: ids.org, projectId: ids.projectB, repository: "example/beta" },
     ],
+    documents: ids.documents.map((documentId, index) => ({
+      id: documentId,
+      organisationId: ids.org,
+      issueId: index % 2 === 0 ? ids.issueA : ids.issueB,
+      originalProjectId: index < 2 ? ids.projectA : ids.projectB,
+      reference: `DOC-${index + 1}`,
+      type: "general" as const,
+      authorId: ids.ada,
+    })),
     pulls: [
       pullRow(ids, ids.pulls.alpha, "example/alpha", 1),
       pullRow(ids, ids.pulls.beta, "example/beta", 2),
@@ -287,6 +306,7 @@ function seedRows(ids: Ids) {
       linkRow(ids, ids.issueA, ids.pulls.alpha),
       linkRow(ids, ids.issueA, ids.pulls.beta),
       linkRow(ids, ids.issueB, ids.pulls.gamma),
+      { ...linkRow(ids, ids.issueA, ids.pulls.gamma), active: false },
     ],
     notifications: [
       noticeRow(ids, ids.notifications.graceA, ids.grace, ids.issueA, ids.projectA),
@@ -324,6 +344,7 @@ function scenarioFrom(ids: Ids): Scenario {
     graceA: ids.notifications.graceA,
     graceB: ids.notifications.graceB,
     adaB: ids.notifications.adaB,
+    documents: ids.documents,
   };
 }
 
@@ -354,6 +375,7 @@ async function sqliteBackend(): Promise<Backend> {
         .insert(sqlite.issues)
         .values(rows.issues.map((issue) => ({ ...issue, ...issueTextValues(issue) })));
       yield* db.insert(sqlite.projectRepositories).values(rows.repositories);
+      yield* db.insert(sqlite.issueDocuments).values(rows.documents);
       yield* db.insert(sqlite.pullRequests).values(rows.pulls);
       yield* db.insert(sqlite.pullRequestLinks).values(rows.links);
       yield* db.insert(sqlite.issueNotifications).values(rows.notifications);
@@ -373,6 +395,8 @@ async function sqliteBackend(): Promise<Backend> {
           notifications: sqliteNotificationStore(db),
           reads: githubReadSettingsSqlite(db),
           poll: sqliteGithubPollStore(db),
+          references: sqliteWorkReferenceStore(db),
+          authorisation: sqliteInitiativeAuthorisation(db),
         }),
       ),
     setLead: (projectId, leadId) =>
@@ -399,6 +423,8 @@ async function postgresBackend(): Promise<Backend> {
           notifications: postgresNotificationStore(db),
           reads: githubReadSettingsPostgres(db),
           poll: postgresGithubPollStore(db),
+          references: postgresWorkReferenceStore(db),
+          authorisation: postgresInitiativeAuthorisation(db),
         }),
       ).pipe(Effect.provide(layer)),
     );
@@ -416,6 +442,7 @@ async function postgresBackend(): Promise<Backend> {
         yield* db.insert(postgres.states).values(rows.states);
         yield* db.insert(postgres.issues).values(rows.issues);
         yield* db.insert(postgres.projectRepositories).values(rows.repositories);
+        yield* db.insert(postgres.issueDocuments).values(rows.documents);
         yield* db.insert(postgres.pullRequests).values(rows.pulls);
         yield* db.insert(postgres.pullRequestLinks).values(rows.links);
         yield* db.insert(postgres.issueNotifications).values(rows.notifications);
@@ -459,6 +486,39 @@ function scopedTests(open: () => Promise<Backend>) {
     organisationId: undefined,
     installationId: undefined,
   };
+
+  test("work references require both original document project and current issue scope, and retain exact repository pairs", () =>
+    withScenario(async ({ run, scenario }) => {
+      const visible = (who: AuditActor) =>
+        run(({ references, authorisation }) =>
+          Effect.gen(function* () {
+            const policy = yield* authorisation.load(who);
+            return yield* references.visible(who, policy, {
+              projects: [scenario.projectA, scenario.projectB],
+              documents: scenario.documents,
+              decisions: [],
+              states: [],
+              cycles: [],
+              milestones: [],
+              repositories: ["example/alpha", "example/beta"],
+              eventProjects: [scenario.projectA, scenario.projectB],
+            });
+          }),
+        );
+      const grace = await visible(scenario.grace);
+      expect(grace.projects).toEqual([scenario.projectA]);
+      expect(grace.documents).toEqual([scenario.documents[0]!]);
+      expect(grace.repositories).toHaveLength(2);
+      expect(grace.repositories).toEqual(
+        expect.arrayContaining([
+          { name: "example/alpha", projectId: scenario.projectA },
+          { name: "example/beta", projectId: scenario.projectB },
+        ]),
+      );
+      expect((await visible(scenario.ada)).documents.toSorted()).toEqual(
+        scenario.documents.toSorted(),
+      );
+    }));
 
   test("audit shows a viewer only the projects their initiative reaches, and hides membership changes", () =>
     withScenario(async ({ run, scenario }) => {
@@ -569,7 +629,7 @@ function scopedTests(open: () => Promise<Backend>) {
       ]);
     }));
 
-  test("the status counts only the scope's repositories and pull requests, and hides poll errors", () =>
+  test("the status counts distinct scoped repositories and actively linked readable pulls, and hides poll errors", () =>
     withScenario(async ({ run, scenario }) => {
       const state = {
         configured: false,

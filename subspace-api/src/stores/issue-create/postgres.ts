@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import type { Member } from "../../identity";
@@ -19,6 +19,7 @@ import { takeIssueNumberPostgres } from "../project-operations/postgres";
 import { postgresTrackerRefreshStore } from "../tracker-refresh/postgres";
 import { postgresScopes } from "../workflow/scopes";
 import type { IssueCreateStore } from "./contract";
+import { issueLabelQueries } from "./label-queries";
 
 type Db = (typeof Database)["Service"];
 
@@ -30,6 +31,11 @@ export function issueCreatePostgres(db: Db, member: Member): IssueCreateStore {
   const org = member.organisationId;
   return {
     ...projectAccessPostgres(db),
+    ...issueLabelQueries(
+      <Row extends object>(query: SQL) => db.execute<Row>(query, "objects"),
+      { labels, issueLabels },
+      org,
+    ),
     creation: (createdById, idempotencyKey) =>
       db
         .select({ id: issues.id, projectId: issues.projectId })
@@ -88,32 +94,8 @@ export function issueCreatePostgres(db: Db, member: Member): IssueCreateStore {
     issue: (reference) => lookupIssuePostgres(db, org, reference),
     blockedParent: (parentId, movingId) =>
       db
-        .select({ id: issues.id })
-        .from(issues)
-        .where(and(eq(issues.id, parentId), invalidParentPostgres(org, parentId, movingId)))
+        .execute(sql`select 1 where ${invalidParentPostgres(org, parentId, movingId)}`, "objects")
         .pipe(Effect.map((rows) => rows.length > 0)),
-    activeLabels: (ids) =>
-      db
-        .select({ id: labels.id })
-        .from(labels)
-        .where(
-          and(
-            eq(labels.organisationId, org),
-            eq(labels.state, "active"),
-            inArray(labels.id, [...ids]),
-          ),
-        )
-        .pipe(Effect.map((rows) => rows.map(({ id }) => id))),
-    replaceLabels: (issueId, ids) =>
-      Effect.gen(function* () {
-        yield* db
-          .delete(issueLabels)
-          .where(and(eq(issueLabels.organisationId, org), eq(issueLabels.issueId, issueId)));
-        if (ids.length)
-          yield* db
-            .insert(issueLabels)
-            .values(ids.map((labelId) => ({ organisationId: org, issueId, labelId })));
-      }),
     takeIssueNumber: (projectId) => takeIssueNumberPostgres(db, org, projectId),
     insert: (values) =>
       db

@@ -3,16 +3,11 @@ import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { agentCredentials, fleets, users } from "../../schema";
 import type { ManagementReads } from "./reads";
-import { fleetIdScope } from "../fleet-lookup/query";
+import { fleetExistsPostgres } from "../fleet-lookup/postgres";
 
 export function managementReadsPostgres(db: EffectPgDatabase): ManagementReads {
   return {
-    fleetExists: (organisationId, fleetId) =>
-      db
-        .select({ id: fleets.id })
-        .from(fleets)
-        .where(fleetIdScope(fleets, organisationId, fleetId))
-        .pipe(Effect.map(([row]) => row !== undefined)),
+    fleetExists: (organisationId, fleetId) => fleetExistsPostgres(db, organisationId, fleetId),
     pairedMember: (fleetId, deviceId) =>
       db
         .select({ role: users.role, tokenRole: users.tokenRole, agentRank: users.agentRank })

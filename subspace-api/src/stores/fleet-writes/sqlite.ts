@@ -4,9 +4,8 @@ import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { shipNameChanges, shipNameValues } from "../../db/sqlite-ship-name";
 import { hasConstraint } from "../../fleets";
-import { findFleetSqlite } from "../fleet-lookup/sqlite";
-import { fleetIdScope } from "../fleet-lookup/query";
-import { loadFleetReadsSqlite } from "../fleet-reads/sqlite";
+import { findFleetSqlite, fleetExistsSqlite } from "../fleet-lookup/sqlite";
+import { loadFleetReads, sqliteRows } from "../fleet-reads/queries";
 import type { FleetWriteStore, FleetWriteTransaction } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -27,12 +26,7 @@ export function fleetWritesSqlite(tx: SqliteTransaction): FleetWriteStore {
     lockOrganisation: () => Effect.void,
     findFleet: (organisationId, reference) =>
       findFleetSqlite(tx, canonical(organisationId), reference).pipe(Effect.map(([row]) => row)),
-    fleetExists: (organisationId, fleetId) =>
-      tx
-        .select({ id: sqlite.fleets.id })
-        .from(sqlite.fleets)
-        .where(fleetIdScope(sqlite.fleets, canonical(organisationId), canonical(fleetId)))
-        .pipe(Effect.map(([row]) => Boolean(row))),
+    fleetExists: (organisationId, fleetId) => fleetExistsSqlite(tx, organisationId, fleetId),
     insertFleet: (fields) =>
       tx
         .insert(sqlite.fleets)
@@ -55,7 +49,8 @@ export function fleetWritesSqlite(tx: SqliteTransaction): FleetWriteStore {
             () => Effect.succeed(null),
           ),
         ),
-    loadFleets: (organisationId, rows) => loadFleetReadsSqlite(tx, canonical(organisationId), rows),
+    loadFleets: (organisationId, rows) =>
+      loadFleetReads(sqliteRows(tx), canonical(organisationId), rows),
     lockShip: (organisationId, shipId) =>
       tx
         .select()

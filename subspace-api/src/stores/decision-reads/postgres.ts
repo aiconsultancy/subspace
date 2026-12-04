@@ -5,14 +5,7 @@ import { Effect } from "effect";
 import type { Database } from "../../db";
 import { readableProjectIds, visibleProjectFilter } from "../../initiative-policy";
 import { cursorTime, encodeCursor, readCursor } from "../../paging";
-import {
-  decisionIssues,
-  decisionRevisions,
-  decisions,
-  issues,
-  projects,
-  users,
-} from "../../schema";
+import { decisionRevisions, decisions, issues, projects, users } from "../../schema";
 import * as schema from "../../schema";
 import { decisionQueries } from "./queries";
 import { decisionMissingWith } from "../decision-access/policy";
@@ -48,7 +41,6 @@ type Db = (typeof Database)["Service"];
 type Reader = Db;
 
 const queries = (member: DecisionScope) => decisionQueries(schema, member.organisationId);
-const orgScope = (member: DecisionScope) => queries(member).scope;
 const projectJoin = (member: DecisionScope) => queries(member).projectJoin;
 const actorJoin = (member: DecisionScope) => queries(member).actorJoin;
 
@@ -97,18 +89,14 @@ export function linkedIssues(
 ) {
   if (!ids.length) return Effect.succeed(new Map<string, DecisionIssueLink[]>());
   return Effect.gen(function* () {
-    const query = queries(member);
-    const rows = yield* db
-      .select(query.links)
-      .from(decisionIssues)
-      .innerJoin(issues, query.issueJoin)
-      .where(
-        query.linkedIssues(
-          ids,
-          policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
-        ),
-      )
-      .orderBy(issues.identifier, issues.id);
+    const rows = yield* db.execute<DecisionIssueLink & { decisionId: string }>(
+      queries(member).linkedIssues(
+        ids,
+        policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
+        sql`${issues.identifier}`,
+      ),
+      "objects",
+    );
     return groupDecisionLinks(rows);
   });
 }
@@ -122,16 +110,13 @@ function relatedSummaries(
   const ids = relatedDecisionIds(rows);
   return ids.length
     ? Effect.map(
-        db
-          .select(queries(member).summary)
-          .from(decisions)
-          .where(
-            and(
-              orgScope(member),
-              inArray(decisions.id, ids),
-              policy ? inArray(decisions.projectId, readableProjectIds(member, policy)) : undefined,
-            ),
+        db.execute<DecisionSummaryRow>(
+          queries(member).relatedSummaries(
+            ids,
+            policy ? inArray(decisions.projectId, readableProjectIds(member, policy)) : undefined,
           ),
+          "objects",
+        ),
         (found) => new Map(found.map((row) => [row.id, row])),
       )
     : Effect.succeed(new Map<string, DecisionSummaryRow>());
@@ -342,13 +327,12 @@ function visibleIssueIdsPostgres(
 ): Effect.Effect<ReadonlySet<string>, EffectDrizzleQueryError> {
   if (!ids.length) return Effect.succeed(new Set<string>());
   return db
-    .select({ id: issues.id })
-    .from(issues)
-    .where(
+    .execute<{ id: string }>(
       queries(member).visibleIssueIds(
         ids,
         policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
       ),
+      "objects",
     )
     .pipe(Effect.map((rows) => new Set(rows.map(({ id }) => id))));
 }

@@ -189,7 +189,7 @@ impl Decisions {
     /// The Space follows one answer: the account first, then the list.
     fn apply(&mut self, answer: Answer, turn: Turn, now: Instant, cx: &mut Context<Self>) {
         if let Some(directory) = answer.directory {
-            self.apply_directory(directory);
+            self.apply_directory(directory, cx);
         }
         match answer.found {
             Ok(found) => self.apply_found(found, turn, now),
@@ -200,11 +200,19 @@ impl Decisions {
 
     /// A failed directory read fails the list read too, which decides what
     /// stays (`apply_failure`).
-    fn apply_directory(&mut self, directory: Result<Directory, Error>) {
+    fn apply_directory(&mut self, directory: Result<Directory, Error>, cx: &mut Context<Self>) {
         let Ok(directory) = directory else {
             return;
         };
         self.session.account = Some(directory.me);
+        if !self
+            .choice
+            .view
+            .available(self.session.supports_lifecycle())
+        {
+            self.choice.view = View::All;
+            prefs::set(cx, VIEW_PREF, View::All.key());
+        }
         self.session.projects = directory.projects.into();
         self.keep_project_in_initiative();
         self.session.people = directory.people;
@@ -299,6 +307,9 @@ impl Decisions {
     }
 
     pub(crate) fn choose_view(&mut self, view: View, cx: &mut Context<Self>) {
+        if !view.available(self.session.supports_lifecycle()) {
+            return;
+        }
         self.select_choice(
             Choice {
                 view,

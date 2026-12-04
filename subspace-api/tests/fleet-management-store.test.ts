@@ -46,7 +46,7 @@ function fixture() {
       scopes: ["api" as const],
     },
     fleets: [
-      { id: fleetId, organisationId, name: "Owned fleet", slug: "owned" },
+      { id: fleetId, organisationId, name: "Owned fleet", slug: foreignFleetId },
       { id: foreignFleetId, organisationId: otherOrg, name: "Foreign fleet", slug: "foreign" },
     ],
   };
@@ -62,8 +62,11 @@ function verify(
 ) {
   return Effect.gen(function* () {
     const { organisationId, fleetId, foreignFleetId, deviceId } = data;
-    expect(yield* store.fleetExists(organisationId, fleetId.toUpperCase())).toBe(true);
+    expect(yield* store.fleetExists(organisationId.toUpperCase(), fleetId.toUpperCase())).toBe(
+      true,
+    );
     expect(yield* store.fleetExists(organisationId, foreignFleetId)).toBe(false);
+    expect(yield* store.fleetExists(organisationId, crypto.randomUUID())).toBe(false);
     const check = (fleet: string, device: string, entraAdminRole: string | null = "Admins") =>
       canManageFleet(store, { entraAdminRole }, fleet, device);
     expect(yield* check(fleetId.toUpperCase(), deviceId.toUpperCase())).toBe(true);

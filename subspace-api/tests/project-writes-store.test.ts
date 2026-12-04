@@ -1,6 +1,7 @@
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
+import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
@@ -13,6 +14,7 @@ import * as postgres from "../src/schema";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { takeIssueNumberPostgres } from "../src/stores/project-operations/postgres";
 import { takeIssueNumberSqlite } from "../src/stores/project-operations/sqlite";
+import type { ProjectWriteStore } from "../src/stores/project-writes/contract";
 import { createProjectWith, editProjectWith } from "../src/stores/project-writes/policy";
 import { projectWritesPostgres } from "../src/stores/project-writes/postgres";
 import {
@@ -83,6 +85,8 @@ type Backend = {
   readonly seedReadyIssue: (projectId: string, stateId: string) => Effect.Effect<void, unknown>;
   readonly readiness: () => Effect.Effect<Readiness, unknown>;
   readonly readyChanges: () => Effect.Effect<number, unknown>;
+  readonly checkVersionWrites: (projectId: string) => Effect.Effect<void, unknown>;
+  readonly checkReferenceBoundary: () => Effect.Effect<void, unknown>;
 };
 type Harness = (use: (backend: Backend) => Effect.Effect<void, unknown>) => Promise<void>;
 
@@ -136,6 +140,8 @@ function cases(harness: Harness) {
           key: "WEB",
           name: "Web",
           leadId: ids.owner,
+          leadName: "Owner",
+          leadAvailable: true,
           version: 1,
           archived: false,
           initiativeId: null,
@@ -162,7 +168,10 @@ function cases(harness: Harness) {
     harness((backend) =>
       Effect.gen(function* () {
         yield* backend.setup();
-        for (const leadId of [ids.foreign, ids.inactive, ids.captain, id(99)])
+        for (const leadId of [ids.foreign, ids.inactive, ids.captain, id(99)].flatMap((id) => [
+          id,
+          id.toUpperCase(),
+        ]))
           yield* refusedWith({ status: 400, detail: "Project lead must be an active member." })(
             backend.create(ids.owner, { key: "LEAD", name: "Lead", leadId }),
           );
@@ -228,6 +237,8 @@ function cases(harness: Harness) {
         });
         expect(created).toMatchObject({
           leadId: ids.lead,
+          leadName: "Lead",
+          leadAvailable: true,
           initiativeId: ids.planned,
           requiredHumanApprovalTypes: [ids.runbook],
         });
@@ -270,6 +281,30 @@ function cases(harness: Harness) {
         expect(
           yield* backend.assign(ids.owner, created.id, { initiativeId: null, version: 2 }),
         ).toMatchObject({ initiativeId: null, version: 3 });
+      }),
+    ));
+
+  test("guards both versioned writes by tenant, project id and stored version", () =>
+    harness((backend) =>
+      Effect.gen(function* () {
+        yield* backend.setup();
+        const created = yield* backend.create(ids.owner, { key: "WEB", name: "Web" });
+        yield* backend.checkVersionWrites(created.id);
+        expect(yield* backend.project("WEB")).toMatchObject({
+          name: "Updated",
+          initiativeId: null,
+          version: 3,
+        });
+      }),
+    ));
+
+  test("preserves the stores' project key versus UUID write boundaries", () =>
+    harness((backend) =>
+      Effect.gen(function* () {
+        yield* backend.setup();
+        yield* backend.create(ids.owner, { key: "WEB", name: "Web" });
+        yield* backend.checkReferenceBoundary();
+        expect(yield* backend.project("WEB")).toMatchObject({ name: "Web" });
       }),
     ));
 
@@ -329,7 +364,10 @@ function cases(harness: Harness) {
             fields: { name: "Web app", reviewRequirements: { spec: [] } },
           }),
         );
-        for (const leadId of [ids.foreign, ids.inactive, ids.captain])
+        for (const leadId of [ids.foreign, ids.inactive, ids.captain, id(99)].flatMap((id) => [
+          id,
+          id.toUpperCase(),
+        ]))
           yield* refusedWith({
             status: 400,
             detail: "The project lead must be an active organisation member.",
@@ -337,6 +375,16 @@ function cases(harness: Harness) {
         expect(
           yield* backend.edit(ids.owner, "WEB", { fields: { name: "Admin rename", version: 2 } }),
         ).toMatchObject({ name: "Admin rename", version: 3, leadId: ids.lead });
+        expect(
+          yield* backend.edit(ids.owner, "WEB", {
+            fields: { name: "Admin rename", leadId: ids.editor.toUpperCase(), version: 3 },
+          }),
+        ).toMatchObject({
+          version: 4,
+          leadId: ids.editor,
+          leadName: "Editor",
+          leadAvailable: true,
+        });
       }),
     ));
 
@@ -466,6 +514,42 @@ describe.skipIf(!testDatabase)("PostgreSQL project writes", () => {
   });
 });
 
+function checkVersionWrites(store: ProjectWriteStore, projectId: string) {
+  return Effect.gen(function* () {
+    for (const [organisationId, targetId, version] of [
+      [ids.foreignOrg, projectId, 1],
+      [ids.org, id(99), 1],
+      [ids.org, projectId, 2],
+    ] as const) {
+      expect(
+        yield* store.updateProject(organisationId, targetId, version, { name: "Wrong" }),
+      ).toBeUndefined();
+      expect(
+        yield* store.assignProject(organisationId, targetId, version, ids.planned),
+      ).toBeUndefined();
+    }
+    const updated = yield* store.updateProject(ids.org.toUpperCase(), projectId.toUpperCase(), 1, {
+      name: "Updated",
+    });
+    expect(updated).toMatchObject({ id: projectId, name: "Updated", version: 2 });
+    expect(updated?.updatedAt).toBeInstanceOf(Date);
+    const assigned = yield* store.assignProject(
+      ids.org.toUpperCase(),
+      projectId.toUpperCase(),
+      2,
+      null,
+    );
+    expect(assigned).toMatchObject({
+      id: projectId,
+      name: "Updated",
+      leadId: ids.owner,
+      initiativeId: null,
+      version: 3,
+    });
+    expect(assigned?.updatedAt).toBeInstanceOf(Date);
+  });
+}
+
 function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
   const publish = (payload: string) =>
     Effect.sync(() => {
@@ -479,6 +563,21 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
       .where(eq(sqlite.users.id, id))
       .pipe(Effect.map(([row]) => row!));
   return {
+    checkReferenceBoundary: () =>
+      activity.withIssueActivity((tx, append) =>
+        Effect.gen(function* () {
+          const store = projectWritesSqlite(tx, append, activity.publishAccessChanged);
+          expect(yield* store.updateProject(ids.org, "WEB", 1, { name: "Wrong" })).toBeUndefined();
+          expect(yield* store.assignProject(ids.org, "WEB", 1, ids.planned)).toBeUndefined();
+        }),
+      ),
+    checkVersionWrites: (projectId) =>
+      activity.withIssueActivity((tx, append) =>
+        checkVersionWrites(
+          projectWritesSqlite(tx, append, activity.publishAccessChanged),
+          projectId,
+        ),
+      ),
     setup: () =>
       Effect.gen(function* () {
         yield* db.insert(sqlite.organisations).values([
@@ -665,6 +764,19 @@ function postgresBackend(db: PgDb): Backend {
   const served = <A>(work: Effect.Effect<A, unknown, SelectedDatabase>) =>
     work.pipe(Effect.provideService(SelectedDatabase, { backend: "postgres", db }));
   return {
+    checkReferenceBoundary: () =>
+      Effect.gen(function* () {
+        const store = projectWritesPostgres(db);
+        expect(yield* store.assignProject(ids.org, "web", 1, ids.planned)).toMatchObject({
+          initiativeId: ids.planned,
+          version: 2,
+        });
+        expect(
+          yield* Effect.flip(store.updateProject(ids.org, "WEB", 2, { name: "Wrong" })),
+        ).toBeInstanceOf(EffectDrizzleQueryError);
+      }),
+    checkVersionWrites: (projectId) =>
+      db.transaction((tx) => checkVersionWrites(projectWritesPostgres(tx), projectId)),
     setup: () =>
       Effect.gen(function* () {
         yield* db.insert(postgres.organisations).values([

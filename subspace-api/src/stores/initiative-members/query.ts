@@ -2,11 +2,25 @@ import { and, asc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { column } from "../../db/column";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
+import type { MembershipRole } from "./contract";
 
 type RosterTables = Pick<
   typeof postgres | typeof sqlite,
   "users" | "initiatives" | "initiativeMemberships" | "memberActivity"
 >;
+
+/** The exact membership key, with native UUID codecs for either store. */
+export function initiativeMembershipScope<
+  S extends Pick<typeof postgres | typeof sqlite, "initiativeMemberships">,
+>(tables: S) {
+  const memberships = column(tables, "initiativeMemberships");
+  return (organisationId: string, initiativeId: string, userId?: string) =>
+    and(
+      eq(memberships.organisationId, organisationId),
+      eq(memberships.initiativeId, initiativeId),
+      userId === undefined ? undefined : eq(memberships.userId, userId),
+    );
+}
 
 /** Share roster SQL. Each store supplies its column codecs and keeps its clock and display key. */
 export function rosterQueries<S extends RosterTables>(tables: S) {
@@ -14,15 +28,17 @@ export function rosterQueries<S extends RosterTables>(tables: S) {
   const initiatives = column(tables, "initiatives");
   const memberships = column(tables, "initiativeMemberships");
   const activity = column(tables, "memberActivity");
+  const membershipKey = sql.join(
+    [memberships.organisationId, memberships.initiativeId, memberships.userId].map((key) =>
+      sql.identifier(key.name),
+    ),
+    sql`, `,
+  );
+  const membershipRole = sql.identifier(memberships.role.name);
   const actor = (organisationId: string, userId: string) =>
     and(eq(users.organisationId, organisationId), eq(users.id, userId));
 
-  const membershipScope = (organisationId: string, initiativeId: string, userId?: string) =>
-    and(
-      eq(memberships.organisationId, organisationId),
-      eq(memberships.initiativeId, initiativeId),
-      userId === undefined ? undefined : eq(memberships.userId, userId),
-    );
+  const membershipScope = initiativeMembershipScope(tables);
 
   return {
     actorFields: {
@@ -51,6 +67,20 @@ export function rosterQueries<S extends RosterTables>(tables: S) {
       ),
     membershipFields: { role: column(memberships, "role") },
     membership: membershipScope,
+    upsertMembership: (
+      organisationId: string,
+      initiativeId: string,
+      userId: string,
+      role: MembershipRole,
+    ) => sql`
+      insert into ${memberships} (${membershipKey}, ${membershipRole})
+      values (${sql.param(organisationId, memberships.organisationId)},
+        ${sql.param(initiativeId, memberships.initiativeId)},
+        ${sql.param(userId, memberships.userId)}, ${sql.param(role, memberships.role)})
+      on conflict (${membershipKey}) do update set ${membershipRole} = excluded.${membershipRole}
+    `,
+    deleteMembership: (organisationId: string, initiativeId: string, userId: string) =>
+      sql`delete from ${memberships} where ${membershipScope(organisationId, initiativeId, userId)}`,
     activeUserFields: {
       userId: column(users, "id"),
       displayName: column(users, "displayName"),

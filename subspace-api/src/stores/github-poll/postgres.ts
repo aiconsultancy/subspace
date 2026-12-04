@@ -1,4 +1,3 @@
-import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { recordPullRequest } from "../../github";
@@ -14,13 +13,13 @@ import {
   pullRequestLinks,
   pullRequests,
 } from "../../schema";
+import { mappedRepositoriesQuery } from "../mapped-repositories";
 import type { GithubPollStore, GithubPull } from "./contract";
 import { pollQueries } from "./query";
 
 type Db = (typeof Database)["Service"];
 const queries = pollQueries({
   projectRepositories,
-  projects,
   githubPollCheckpoints,
   pullRequests,
   pullRequestLinks,
@@ -32,12 +31,10 @@ export function postgresGithubPollStore(db: Db): GithubPollStore {
     scope: (member) => scopedInitiativePolicy(db, member),
     mappedRepositories: (organisationId) =>
       db
-        .selectDistinct({
-          repository: projectRepositories.repository,
-        })
-        .from(projectRepositories)
-        .innerJoin(projects, queries.activeProjectJoin)
-        .where(queries.repositories(organisationId))
+        .execute<{ repository: string }>(
+          mappedRepositoriesQuery({ projectRepositories, projects }, organisationId),
+          "objects",
+        )
         .pipe(Effect.map((rows) => rows.map(({ repository }) => repository))),
     checkpoint: (organisationId, repository) =>
       db
@@ -47,39 +44,26 @@ export function postgresGithubPollStore(db: Db): GithubPollStore {
         .pipe(Effect.map(([previous]) => previous?.observedThrough ?? null)),
     advanceCheckpoint: (organisationId, repository, observedThrough) =>
       db
-        .insert(githubPollCheckpoints)
-        .values({ organisationId, repository, observedThrough })
-        .onConflictDoUpdate({
-          target: [githubPollCheckpoints.organisationId, githubPollCheckpoints.repository],
-          set: {
-            observedThrough: sql`greatest(${githubPollCheckpoints.observedThrough}, ${observedThrough.toISOString()}::timestamptz)`,
-          },
-        })
+        .execute(queries.advanceCheckpoint(organisationId, repository, observedThrough))
         .pipe(Effect.asVoid),
     repositoryCount: (organisationId, policy) =>
       db
-        .select({
-          total: sql<number>`count(distinct ${projectRepositories.repository})::int`,
-        })
-        .from(projectRepositories)
-        .where(
-          queries.visibleRepositories(
+        .execute<{ total: number }>(
+          queries.repositoryCount(
             organisationId,
             policy ? readableProjectIds({ organisationId }, policy) : undefined,
           ),
+          "objects",
         )
         .pipe(Effect.map(([repository]) => repository?.total ?? 0)),
     pullRequestCount: (organisationId, policy) =>
       db
-        .select({
-          total: sql<number>`count(*)::int`,
-        })
-        .from(pullRequests)
-        .where(
-          queries.visiblePullRequests(
+        .execute<{ total: number }>(
+          queries.pullRequestCount(
             organisationId,
             policy ? readableIssueIds({ organisationId }, policy) : undefined,
           ),
+          "objects",
         )
         .pipe(Effect.map(([pulls]) => pulls?.total ?? 0)),
   };

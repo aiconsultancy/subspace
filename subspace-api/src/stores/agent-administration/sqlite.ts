@@ -2,10 +2,10 @@ import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
-import { shipNameValues } from "../../db/sqlite-ship-name";
 import { agentReadsSqlite, publishingAgentEditsSqlite } from "../agent-catalogue/sqlite";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
+import { placeShipSqlite } from "../ship-placement/sqlite";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -47,24 +47,7 @@ export function agentAdministrationEditsSqlite(
         .from(sqlite.ships)
         .where(and(eq(sqlite.ships.fleetId, fleetId), eq(sqlite.ships.id, shipId)))
         .pipe(Effect.map(([row]) => row)),
-    lockShipNamed: (fleetId, name) =>
-      tx
-        .select()
-        .from(sqlite.ships)
-        .where(
-          and(
-            eq(sqlite.ships.fleetId, fleetId),
-            eq(sqlite.ships.nameKey, shipNameValues({ name }).nameKey),
-          ),
-        )
-        .pipe(Effect.map(([row]) => row)),
-    insertShip: (organisationId, fleetId, name) =>
-      Effect.asVoid(
-        tx
-          .insert(sqlite.ships)
-          .values({ ...shipNameValues({ name }), organisationId, fleetId })
-          .onConflictDoNothing({ target: [sqlite.ships.fleetId, sqlite.ships.nameKey] }),
-      ),
+    placeShip: placeShipSqlite(tx),
     agentById: (organisationId, id) =>
       tx
         .select()

@@ -1,12 +1,16 @@
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { Database as SqliteFile } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { sql } from "drizzle-orm";
+import { Effect, Layer } from "effect";
 import { Database as PostgresDatabase, databaseLayer } from "../src/db";
-import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
+import type { SelectedDatabase } from "../src/db/selected";
+import { openSqlite } from "../src/db/sqlite";
+import { sqliteRuntimeLayer } from "../src/db/sqlite-runtime";
 import * as sqlite from "../src/db/sqlite-schema";
 import { shipNameValues } from "../src/db/sqlite-ship-name";
 import * as postgres from "../src/schema";
+import { FleetReads, fleetReadsLayer } from "../src/stores/fleet-reads/queries";
 import {
   fleetReadDto,
   fleetReadDtos,
@@ -15,21 +19,10 @@ import {
   type FleetReadPage,
   type ShipRow,
 } from "../src/stores/fleet-reads/reads";
-import {
-  findFleetPagePostgres,
-  findFleetReadPostgres,
-  listFleetShipsPostgres,
-} from "../src/stores/fleet-reads/postgres";
-import {
-  findFleetPageSqlite,
-  findFleetReadSqlite,
-  listFleetShipsSqlite,
-} from "../src/stores/fleet-reads/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
-// One read surface, two native stores. Every scenario runs against a migrated SQLite file and a
-// fresh PostgreSQL database holding the same fleets, ships and agents.
+// The same fleet store scenarios run against a migrated SQLite file and a fresh PostgreSQL database.
 
 type PgDb = (typeof PostgresDatabase)["Service"];
 
@@ -67,6 +60,23 @@ type Backend = {
   ships(organisationId: string, fleetId: string): Promise<readonly ShipRow[] | null>;
   close(): Promise<void>;
 };
+
+function fleetBackend<E>(
+  fixture: Fixture,
+  close: Backend["close"],
+  database: Layer.Layer<SelectedDatabase, E>,
+): Backend {
+  const store = fleetReadsLayer.pipe(Layer.provide(database));
+  const run = <A, F>(read: (fleetReads: FleetReads["Service"]) => Effect.Effect<A, F>) =>
+    Effect.runPromise(Effect.flatMap(FleetReads, read).pipe(Effect.provide(store)));
+  return {
+    fixture,
+    close,
+    page: (org, limit, cursor) => run((reads) => reads.page(org, limit, cursor)),
+    fleet: (org, reference) => run((reads) => reads.find(org, reference)),
+    ships: (org, id) => run((reads) => reads.ships(org, id)),
+  };
+}
 
 const id = () => crypto.randomUUID();
 
@@ -142,7 +152,7 @@ function fleetRows(fixture: Fixture) {
     {
       id: fixture.bravo,
       organisationId: fixture.org,
-      slug: "bravo",
+      slug: fixture.alpha,
       name: "Bravo fleet",
       version: 2,
       createdAt: fixture.tieTime,
@@ -346,23 +356,12 @@ async function openSqliteBackend() {
       ),
     ),
   );
-  const run = <A, E>(use: (db: SqliteDatabase) => Effect.Effect<A, E>) =>
-    Effect.runPromise(Effect.scoped(Effect.flatMap(openSqlite(path), use)));
-  const backend: Backend = {
-    fixture,
-    page: (organisationId, limit, cursor) =>
-      run((db) => findFleetPageSqlite(db, organisationId, limit, cursor)),
-    fleet: (organisationId, reference) =>
-      run((db) => findFleetReadSqlite(db, organisationId, reference)),
-    ships: (organisationId, fleetId) =>
-      run((db) => listFleetShipsSqlite(db, organisationId, fleetId)),
-    close: drop,
-  };
-  return { backend, path };
+  return { backend: fleetBackend(fixture, drop, sqliteRuntimeLayer(path)), path };
 }
 
 async function openPostgresBackend() {
   const database = await isolatedDatabase("fleet_reads");
+  const layer = databaseLayer(database.url, 2);
   const fixture = fleetFixture();
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -371,23 +370,11 @@ async function openPostgresBackend() {
       yield* db.insert(postgres.fleets).values(fleetRows(fixture));
       yield* db.insert(postgres.ships).values(shipRows(fixture));
       yield* db.insert(postgres.users).values(userRows(fixture));
-    }).pipe(Effect.provide(databaseLayer(database.url, 2))),
+    }).pipe(Effect.provide(layer)),
   );
   const run = <A, E>(use: (db: PgDb) => Effect.Effect<A, E>) =>
-    Effect.runPromise(
-      Effect.flatMap(PostgresDatabase, use).pipe(Effect.provide(databaseLayer(database.url, 2))),
-    );
-  const backend: Backend = {
-    fixture,
-    page: (organisationId, limit, cursor) =>
-      run((db) => findFleetPagePostgres(db, organisationId, limit, cursor)),
-    fleet: (organisationId, reference) =>
-      run((db) => findFleetReadPostgres(db, organisationId, reference)),
-    ships: (organisationId, fleetId) =>
-      run((db) => listFleetShipsPostgres(db, organisationId, fleetId)),
-    close: () => database.drop(),
-  };
-  return { backend };
+    Effect.runPromise(Effect.flatMap(PostgresDatabase, use).pipe(Effect.provide(layer)));
+  return { backend: fleetBackend(fixture, () => database.drop(), layer), run };
 }
 
 function cursorParts(cursor: string) {
@@ -531,6 +518,11 @@ function defineScenarios(getBackend: () => Backend) {
     expect((await fleet(fixture.org, fixture.alpha.toUpperCase()))?.fleet.id).toBe(fixture.alpha);
   });
 
+  test("prefers an ID over another fleet's matching slug", async () => {
+    const { fixture, fleet } = getBackend();
+    expect((await fleet(fixture.org, fixture.alpha))?.fleet.id).toBe(fixture.alpha);
+  });
+
   test("returns nothing for a missing or foreign fleet", async () => {
     const { fixture, fleet } = getBackend();
     expect(await fleet(fixture.org, "missing")).toBeNull();
@@ -610,13 +602,52 @@ describe("the SQLite fleet read store", () => {
 });
 
 describe.skipIf(!testDatabase)("the PostgreSQL fleet read store", () => {
-  let backend: Backend | undefined;
+  let postgresBackend: Awaited<ReturnType<typeof openPostgresBackend>> | undefined;
   beforeAll(async () => {
-    ({ backend } = await openPostgresBackend());
+    postgresBackend = await openPostgresBackend();
   });
   afterAll(async () => {
-    await backend?.close();
+    await postgresBackend?.backend.close();
   });
 
-  defineScenarios(() => backend!);
+  defineScenarios(() => postgresBackend!.backend);
+
+  test("continues between PostgreSQL fleet timestamps in the same millisecond", async () => {
+    const { backend, run } = postgresBackend!;
+    const organisationId = id();
+    const newer = "00000000-0000-4000-8000-000000000001";
+    const older = "00000000-0000-4000-8000-000000000002";
+    await run((db) =>
+      Effect.andThen(
+        db.insert(postgres.organisations).values({
+          id: organisationId,
+          provider: "dev",
+          externalId: `fleet-reads-${organisationId}`,
+        }),
+        db.insert(postgres.fleets).values([
+          {
+            id: newer,
+            organisationId,
+            name: "Newer",
+            slug: "newer",
+            createdAt: sql`'2026-02-02T00:00:00.500002Z'::timestamptz`,
+          },
+          {
+            id: older,
+            organisationId,
+            name: "Older",
+            slug: "older",
+            createdAt: sql`'2026-02-02T00:00:00.500001Z'::timestamptz`,
+          },
+        ]),
+      ),
+    );
+
+    const first = await backend.page(organisationId, 1);
+    expect(first.reads.map(({ fleet }) => fleet.id)).toEqual([newer]);
+    expect(cursorParts(first.nextCursor!).time).toBe("2026-02-02T00:00:00.5000020+00:00");
+    const second = await backend.page(organisationId, 1, first.nextCursor!);
+    expect(second.reads.map(({ fleet }) => fleet.id)).toEqual([older]);
+    expect(second.nextCursor).toBeNull();
+  });
 });

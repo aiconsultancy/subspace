@@ -26,17 +26,19 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn supports_assignment(&self) -> bool {
-        self.account.as_ref().is_some_and(|me| {
-            me.features
-                .iter()
-                .any(|feature| feature == "decisionLifecycle")
-        })
+    pub(crate) fn supports_lifecycle(&self) -> bool {
+        self.account.as_ref().is_some_and(supports_lifecycle)
     }
 
     pub(crate) fn account_name(&self) -> Option<&str> {
         self.account.as_ref().map(|me| me.display_name.as_str())
     }
+}
+
+pub(crate) fn supports_lifecycle(me: &Me) -> bool {
+    me.features
+        .iter()
+        .any(|feature| feature == "decisionLifecycle")
 }
 
 /// How the last read went.

@@ -49,10 +49,15 @@ fn mark(
     })
 }
 
-pub(crate) fn views(current: View, loaded: Option<Loaded<'_>>) -> Vec<Entry<View>> {
+pub(crate) fn views(
+    current: View,
+    loaded: Option<Loaded<'_>>,
+    lifecycle_supported: bool,
+) -> Vec<Entry<View>> {
     let every = current == View::All;
     View::ALL
         .into_iter()
+        .filter(|view| view.available(lifecycle_supported))
         .map(|view| Entry {
             value: view,
             label: view.label().to_owned(),
@@ -158,11 +163,8 @@ pub(crate) fn render(this: &Decisions, cx: &Context<Decisions>) -> workspace::Na
     let navigator = workspace::Navigator::new(Decisions::TITLE)
         .section("Views")
         .rows(
-            views(this.choice.view, loaded)
+            views(this.choice.view, loaded, this.session.supports_lifecycle())
                 .into_iter()
-                .filter(|entry| {
-                    entry.value != View::AssignedToMe || this.session.supports_assignment()
-                })
                 .map(|entry| view_row(entry, cx)),
         )
         .section("Made by")

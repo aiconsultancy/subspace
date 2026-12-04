@@ -40,6 +40,7 @@ type Snapshot = {
   readonly initiatives: readonly { id: string; name: string; fleetId: string | null }[];
   readonly grants: number;
   readonly audits: readonly string[];
+  readonly auditRows: readonly (typeof postgres.auditLogs.$inferSelect)[];
 };
 
 type Adapter = {
@@ -60,6 +61,7 @@ const emptySnapshot: Snapshot = {
   initiatives: [],
   grants: 0,
   audits: [],
+  auditRows: [],
 };
 
 function specFor(organisation: string, slug = "example"): FleetProvisionInput {
@@ -105,7 +107,7 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
       if (!organisation) return emptySnapshot;
       const org = organisation.id;
       const audits = yield* db
-        .select({ action: sqlite.auditLogs.action })
+        .select()
         .from(sqlite.auditLogs)
         .where(eq(sqlite.auditLogs.organisationId, org));
       const users = yield* db
@@ -153,6 +155,7 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
         initiatives: byId(initiatives.map((i) => ({ id: i.id, name: i.name, fleetId: i.fleetId }))),
         grants: grants.length,
         audits: audits.map((row) => row.action).toSorted(),
+        auditRows: byId(audits),
       } satisfies Snapshot;
     });
   return {
@@ -202,7 +205,7 @@ function postgresAdapter(url: string): Adapter {
         if (!organisation) return emptySnapshot;
         const org = organisation.id;
         const audits = yield* db
-          .select({ action: postgres.auditLogs.action })
+          .select()
           .from(postgres.auditLogs)
           .where(eq(postgres.auditLogs.organisationId, org));
         const users = yield* db
@@ -252,6 +255,7 @@ function postgresAdapter(url: string): Adapter {
           ),
           grants: grants.length,
           audits: audits.map((row) => row.action).toSorted(),
+          auditRows: byId(audits),
         } satisfies Snapshot;
       }),
     );
@@ -306,6 +310,37 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
           "memberRegistered",
           "shipCreated",
         ]);
+        for (const row of afterFirst.auditRows.filter(
+          (row) => row.action !== "initiative.memberAdded",
+        )) {
+          expect(row).toMatchObject({
+            organisationId: first.organisationId,
+            actorType: "integration",
+            actorId: null,
+            actorDisplayName: "Fleet provisioning",
+            actorRank: null,
+            source: "cli",
+            projectId: null,
+          });
+        }
+        expect(afterFirst.auditRows.find((row) => row.action === "fleetCreated")).toMatchObject({
+          entityType: "Fleet",
+          entityId: first.fleetId,
+          summary: "Reconciled the fleet on the API host.",
+          changes: { slug: spec.fleet.slug, version: 1 },
+        });
+        expect(
+          afterFirst.auditRows.find((row) => row.action === "enrolmentTokenCreated"),
+        ).toMatchObject({
+          entityType: "EnrolmentToken",
+          entityId: first.grant.id,
+          summary: "Issued a fleet enrolment grant on the API host.",
+          changes: {
+            fleetId: first.fleetId,
+            expiresAt: first.grant.expiresAt,
+            maxUses: first.grant.maxUses,
+          },
+        });
 
         const rerun = yield* a.provision({ ...spec, owner: undefined });
         expect(rerun).toMatchObject({
@@ -318,9 +353,10 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
         expect(rerun.grant.id).not.toBe(first.grant.id);
         const afterRerun = yield* a.snapshot(externalId);
         expect(afterRerun.grants).toBe(afterFirst.grants + 1);
-        expect({ ...afterRerun, audits: [], grants: 0 }).toEqual({
+        expect({ ...afterRerun, audits: [], auditRows: [], grants: 0 }).toEqual({
           ...afterFirst,
           audits: [],
+          auditRows: [],
           grants: 0,
         });
         expect(afterRerun.audits).toEqual(

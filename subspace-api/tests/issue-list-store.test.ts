@@ -8,10 +8,15 @@ import type { SqliteDatabase } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { GroupQuery, IssueQuery } from "../src/issue-contract";
-import { groupIssues, listIssues } from "../src/issues";
+import { countIssuesPostgres, groupIssues, listIssues } from "../src/issues";
+import type { IssueFilter } from "../src/issue-filter";
 import type { Member } from "../src/identity";
 import * as postgres from "../src/schema";
-import { groupIssuesSqlite, listIssuesSqlite } from "../src/stores/issue-list/sqlite";
+import {
+  countIssuesSqlite,
+  groupIssuesSqlite,
+  listIssuesSqlite,
+} from "../src/stores/issue-list/sqlite";
 import { today } from "../src/validation";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
@@ -388,16 +393,19 @@ type Groups = {
   }[];
 };
 type Engine = {
+  count: (filters: IssueFilter) => Effect.Effect<number, unknown>;
   list: (query: typeof IssueQuery.Type) => Effect.Effect<Page, unknown>;
   group: (query: typeof GroupQuery.Type) => Effect.Effect<Groups, unknown>;
 };
 
 const sqliteEngine = (db: SqliteDatabase, member: Member): Engine => ({
+  count: (filters) => countIssuesSqlite(db, member, filters),
   list: (query) => listIssuesSqlite(db, member, query),
   group: (query) => groupIssuesSqlite(db, member, query),
 });
 
 const postgresEngine = (db: (typeof Database)["Service"], member: Member): Engine => ({
+  count: (filters) => countIssuesPostgres(db, member, filters),
   list: (query) =>
     listIssues(member, query).pipe(
       Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
@@ -1017,8 +1025,13 @@ function exercise(engine: Engine, names: ReadonlyMap<string, string>) {
   return Effect.gen(function* () {
     const results: Record<string, unknown> = {};
     const cursors: Record<string, string | null> = {};
-    for (const { name, query } of listCases)
+    for (const { name, query, expected } of listCases) {
       results[name] = yield* outcome(engine.list(query), identifiers);
+      if (!query.parentFor) {
+        const count = yield* outcome(engine.count(query), (value) => value);
+        expect(count).toEqual(Array.isArray(expected) ? expected.length : expected);
+      }
+    }
     for (const { name, query } of groupCases)
       results[name] = yield* outcome(engine.group(query), groupViews(names));
 

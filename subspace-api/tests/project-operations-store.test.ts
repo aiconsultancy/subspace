@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { fileURLToPath } from "node:url";
-import { and, eq } from "drizzle-orm";
+import { and, eq, getTableColumns } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
@@ -91,6 +91,7 @@ type Corpus = {
     createdAt: Date;
     updatedAt: Date;
     archivedAt: Date | null;
+    cycleSettings: typeof postgres.projects.$inferSelect.cycleSettings;
   }[];
 };
 
@@ -119,6 +120,13 @@ const projectRow = (
     createdAt: new Date(Date.UTC(2026, 10, 1, 9, index)),
     updatedAt: new Date(Date.UTC(2026, 10, 1, 9, index)),
     archivedAt: fields.archived ? new Date("2026-11-05T12:00:00.000Z") : null,
+    cycleSettings: {
+      enabled: true,
+      lengthWeeks: 3,
+      startDay: "friday",
+      cyclesAhead: 4,
+      carryOver: false,
+    },
   };
 };
 
@@ -495,7 +503,7 @@ function listOf(store: Store, organisation: string, query: ListQuery = {}) {
 const keysOf = (page: { readonly items: readonly { readonly key: string }[] }) =>
   page.items.map((item) => item.key);
 
-function listingTests(open: () => Promise<Store>) {
+function listingTests(open: () => Promise<Store>, tables: typeof sqlite | typeof postgres) {
   let store: Store;
   beforeAll(async () => {
     store = await open();
@@ -507,6 +515,19 @@ function listingTests(open: () => Promise<Store>) {
   test("lists only the organisation's projects", async () => {
     const keys = (await store.rows(ids.org)).map((row) => row.project.key).sort();
     expect(keys).toEqual(["ALP", "BET", "DEL", "GAM", "SAM", "SAN"]);
+  });
+
+  test("returns every native project and lead column, including decoded settings and dates", async () => {
+    for (const { project, lead } of await store.rows(ids.org)) {
+      expect(Object.keys(project).sort()).toEqual(
+        Object.keys(getTableColumns(tables.projects)).sort(),
+      );
+      expect(Object.keys(lead).sort()).toEqual(Object.keys(getTableColumns(tables.users)).sort());
+      expect(project).toMatchObject(corpus.projects.find(({ id }) => id === project.id)!);
+      expect(lead).toMatchObject(corpus.users.find(({ id }) => id === project.leadId)!);
+      expect(project.createdAt).toBeInstanceOf(Date);
+      expect(project.updatedAt).toBeInstanceOf(Date);
+    }
   });
 
   test("pairs each project with its own lead's name and availability", async () => {
@@ -635,7 +656,7 @@ function reservationTests(open: () => Promise<Store>) {
 }
 
 describe("project list on a migrated SQLite file", () => {
-  listingTests(sqliteStore);
+  listingTests(sqliteStore, sqlite);
 });
 
 describe("issue numbers on a migrated SQLite file", () => {
@@ -643,7 +664,10 @@ describe("issue numbers on a migrated SQLite file", () => {
 });
 
 describe.skipIf(!testDatabase)("project list on a fresh PostgreSQL database", () => {
-  listingTests(async () => postgresStore(await isolatedDatabase("project_operations_list")));
+  listingTests(
+    async () => postgresStore(await isolatedDatabase("project_operations_list")),
+    postgres,
+  );
 });
 
 describe.skipIf(!testDatabase)("issue numbers on a fresh PostgreSQL database", () => {

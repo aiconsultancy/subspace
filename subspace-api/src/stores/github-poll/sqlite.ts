@@ -1,4 +1,3 @@
-import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -8,6 +7,7 @@ import {
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
 import type { GithubPollStore } from "./contract";
+import { mappedRepositoriesQuery } from "../mapped-repositories";
 import { pollQueries } from "./query";
 
 const queries = pollQueries(sqlite);
@@ -22,12 +22,7 @@ export function sqliteGithubPollStore(db: SqliteDatabase): GithubPollStore {
     scope: (member) => sqliteInitiativeAuthorisation(db).scoped(member),
     mappedRepositories: (organisationId) =>
       db
-        .selectDistinct({
-          repository: sqlite.projectRepositories.repository,
-        })
-        .from(sqlite.projectRepositories)
-        .innerJoin(sqlite.projects, queries.activeProjectJoin)
-        .where(queries.repositories(organisationId))
+        .all<{ repository: string }>(mappedRepositoriesQuery(sqlite, organisationId))
         .pipe(Effect.map((rows) => rows.map(({ repository }) => repository))),
     checkpoint: (organisationId, repository) =>
       db
@@ -37,26 +32,12 @@ export function sqliteGithubPollStore(db: SqliteDatabase): GithubPollStore {
         .pipe(Effect.map(([previous]) => previous?.observedThrough ?? null)),
     advanceCheckpoint: (organisationId, repository, observedThrough) =>
       db
-        .insert(sqlite.githubPollCheckpoints)
-        .values({ organisationId, repository, observedThrough })
-        .onConflictDoUpdate({
-          target: [
-            sqlite.githubPollCheckpoints.organisationId,
-            sqlite.githubPollCheckpoints.repository,
-          ],
-          set: {
-            observedThrough: sql`max(${sqlite.githubPollCheckpoints.observedThrough}, excluded.observed_through)`,
-          },
-        })
+        .run(queries.advanceCheckpoint(organisationId, repository, observedThrough))
         .pipe(Effect.asVoid),
     repositoryCount: (organisationId, policy) =>
       db
-        .select({
-          total: sql<number>`count(distinct ${sqlite.projectRepositories.repository})`,
-        })
-        .from(sqlite.projectRepositories)
-        .where(
-          queries.visibleRepositories(
+        .all<{ total: number }>(
+          queries.repositoryCount(
             organisationId,
             policy ? readableProjectIdsSqlite({ organisationId }, policy) : undefined,
           ),
@@ -64,12 +45,8 @@ export function sqliteGithubPollStore(db: SqliteDatabase): GithubPollStore {
         .pipe(Effect.map(([repository]) => repository?.total ?? 0)),
     pullRequestCount: (organisationId, policy) =>
       db
-        .select({
-          total: sql<number>`count(*)`,
-        })
-        .from(sqlite.pullRequests)
-        .where(
-          queries.visiblePullRequests(
+        .all<{ total: number }>(
+          queries.pullRequestCount(
             organisationId,
             policy ? readableIssueIdsSqlite({ organisationId }, policy) : undefined,
           ),

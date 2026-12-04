@@ -8,7 +8,10 @@ import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
 import * as sqlite from "../src/db/sqlite-schema";
 import { pairedSubject } from "../src/identity";
 import * as postgres from "../src/schema";
-import type { HeadscalePolicy } from "../src/stores/headscale-reconcile/contract";
+import type {
+  HeadscalePolicy,
+  HeadscaleReconcileStore,
+} from "../src/stores/headscale-reconcile/contract";
 import { postgresHeadscaleReconcileStore } from "../src/stores/headscale-reconcile/postgres";
 import { sqliteHeadscaleReconcileStore } from "../src/stores/headscale-reconcile/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
@@ -34,6 +37,7 @@ type Admin = {
   readonly state: (id: string) => Effect.Effect<InviteState, unknown>;
 };
 type Backend = {
+  readonly scan: HeadscaleReconcileStore["scan"];
   readonly reconcile: (
     config: Coordinator,
     policy: HeadscalePolicy,
@@ -146,6 +150,7 @@ async function sqliteBackend(): Promise<Backend> {
   const db = await open();
   const admin = sqliteAdmin(await open());
   return {
+    scan: sqliteHeadscaleReconcileStore(db).scan,
     reconcile: (config, policy) =>
       reconcileHeadscaleWith(Effect.succeed(sqliteHeadscaleReconcileStore(db)), config, policy),
     admin,
@@ -181,6 +186,10 @@ async function postgresBackend(): Promise<Backend> {
   const withDb = <A>(use: (db: PgDb) => Effect.Effect<A, unknown>) =>
     Effect.flatMap(Database, use).pipe(Effect.provide(adminLayer));
   return {
+    scan: (scan) =>
+      Effect.flatMap(Database, (db) => postgresHeadscaleReconcileStore(db).scan(scan)).pipe(
+        Effect.provide(reconcileLayer),
+      ),
     reconcile: (config, policy) =>
       reconcileHeadscaleWith(
         Effect.map(Database, postgresHeadscaleReconcileStore),
@@ -425,6 +434,40 @@ function cases(open: () => Promise<Backend>) {
       coordinator.observe = undefined;
     }
   });
+
+  test.each(["organisationId", "after"] as const)(
+    "candidate scopes encode mixed-case %s",
+    async (field) => {
+      const organisationId = await fresh();
+      const userId = await person(organisationId);
+      const prefix = newId().slice(0, 24);
+      const first = await invite(organisationId, userId, {
+        id: `${prefix}a00000000001`,
+        expiresAt: past(),
+      });
+      const cursor = await invite(organisationId, userId, {
+        id: `${prefix}a00000000002`,
+        expiresAt: past(),
+      });
+      const last = await invite(organisationId, userId, {
+        id: `${prefix}b00000000001`,
+        expiresAt: past(),
+      });
+      const scan = {
+        organisationId,
+        coordinator: coordinator.url,
+        after: cursor.id,
+        policy,
+      };
+      const expected = [{ id: last.id, keyId: last.headscaleKeyId }];
+
+      expect((await run(b.scan({ ...scan, [field]: scan[field].toUpperCase() }))).removals).toEqual(
+        expected,
+      );
+      expect(await state(first.id)).toEqual(untouched);
+      expect(await state(cursor.id)).toEqual(untouched);
+    },
+  );
 
   test("a batch cursor keeps its place across passes", async () => {
     coordinator.calls.length = 0;

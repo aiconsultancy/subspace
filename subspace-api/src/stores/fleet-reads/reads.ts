@@ -2,12 +2,23 @@ import type { fleets, ships, users } from "../../schema";
 import { dateTime } from "../../validation";
 
 export type FleetRow = typeof fleets.$inferSelect;
+export type FleetSummary = Omit<FleetRow, "legacyRearAdmiralName" | "legacyCaptainNames">;
 export type ShipRow = typeof ships.$inferSelect;
-export type AgentRow = typeof users.$inferSelect;
+export type AgentRow = Pick<
+  typeof users.$inferSelect,
+  | "id"
+  | "displayName"
+  | "agentFleetId"
+  | "agentShipId"
+  | "agentShip"
+  | "agentRank"
+  | "agentIrcNick"
+  | "active"
+>;
 
-/** One fleet with its ships and agents, as either backend reads them from its own schema. */
+/** One fleet with its ships and agents, before DTO mapping. */
 export type FleetRead = {
-  readonly fleet: FleetRow;
+  readonly fleet: FleetSummary;
   readonly ships: readonly ShipRow[];
   readonly agents: readonly AgentRow[];
 };

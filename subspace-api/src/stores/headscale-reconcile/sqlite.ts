@@ -1,8 +1,9 @@
-import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { pairingInviteEditsSqlite } from "../pairing-invite-ops/sqlite";
+import { candidateQueries } from "./candidates";
 import {
   headscaleBatchSize,
   type HeadscaleReconcileStore,
@@ -12,6 +13,8 @@ import { scanHeadscaleBatch } from "./policy";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
+const candidates = candidateQueries(sqlite);
+
 /**
  * The SQLite reconciliation statements, in the caller's `BEGIN IMMEDIATE` transaction. That lock is
  * the organisation's write lock, so the scan needs no row lock of its own.
@@ -19,7 +22,7 @@ type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]
 export function headscaleScanEditsSqlite(tx: SqliteTransaction): HeadscaleScanEdits {
   return {
     ...pairingInviteEditsSqlite(tx),
-    candidates: ({ organisationId, coordinator, after }) =>
+    candidates: (scan) =>
       tx
         .select({
           invite: sqlite.pairingInvites,
@@ -28,32 +31,10 @@ export function headscaleScanEditsSqlite(tx: SqliteTransaction): HeadscaleScanEd
           expired: sql<number>`${sqlite.pairingInvites.expiresAt} <= ${sqlite.epochMilliseconds}`,
         })
         .from(sqlite.pairingInvites)
-        .innerJoin(
-          sqlite.users,
-          and(
-            eq(sqlite.users.id, sqlite.pairingInvites.userId),
-            eq(sqlite.users.organisationId, sqlite.pairingInvites.organisationId),
-          ),
-        )
-        .leftJoin(
-          sqlite.agentCredentials,
-          eq(sqlite.agentCredentials.pairingInviteId, sqlite.pairingInvites.id),
-        )
-        .where(
-          and(
-            eq(sqlite.pairingInvites.organisationId, organisationId),
-            eq(sqlite.pairingInvites.headscaleCoordinator, coordinator),
-            isNotNull(sqlite.pairingInvites.headscaleKeyId),
-            isNull(sqlite.pairingInvites.headscaleRemovedAt),
-            after ? gt(sqlite.pairingInvites.id, after) : undefined,
-            or(
-              isNotNull(sqlite.agentCredentials.revokedAt),
-              isNotNull(sqlite.pairingInvites.revokedAt),
-              isNull(sqlite.pairingInvites.redeemedAt),
-            ),
-          ),
-        )
-        .orderBy(asc(sqlite.pairingInvites.id))
+        .innerJoin(sqlite.users, candidates.memberJoin)
+        .leftJoin(sqlite.agentCredentials, candidates.deviceJoin)
+        .where(candidates.scope(scan))
+        .orderBy(candidates.order)
         .limit(headscaleBatchSize)
         .pipe(
           Effect.map((rows) =>

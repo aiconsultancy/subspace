@@ -553,7 +553,6 @@ export function changeDecisionWith(
       yield* auditDecision(store, result, "decisionStatusChanged", {
         before: prior.status,
         after: status,
-        reason,
       });
       yield* notifyDecision(store, id, yield* store.linkedIssueIds(id), "decision.status-changed");
       return result;

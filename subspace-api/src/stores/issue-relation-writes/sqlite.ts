@@ -6,7 +6,8 @@ import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { canonicalId, sqliteScopes } from "../workflow/scopes";
-import type { IssueRelationWriteStore, RelationEdge } from "./contract";
+import type { IssueRelationWriteStore } from "./contract";
+import { relationMutations } from "./mutations";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
@@ -19,13 +20,7 @@ export function issueRelationWritesSqlite(
   organisationId: string,
 ): IssueRelationWriteStore {
   const org = canonicalId(organisationId);
-  const edgeScope = (edge: RelationEdge) =>
-    and(
-      eq(sqlite.issueRelations.organisationId, org),
-      eq(sqlite.issueRelations.kind, edge.kind),
-      eq(sqlite.issueRelations.sourceId, canonicalId(edge.sourceId)),
-      eq(sqlite.issueRelations.targetId, canonicalId(edge.targetId)),
-    );
+  const mutations = relationMutations(sqlite.issueRelations, org);
   return {
     issue: (reference) => lookupIssueSqlite(tx, org, reference),
     ...projectAccessSqlite(tx),
@@ -55,40 +50,12 @@ export function issueRelationWritesSqlite(
             eq(sqlite.issueRelations.kind, "duplicateOf"),
           ),
         ),
-    deleteEdge: (edge) =>
-      tx.delete(sqlite.issueRelations).where(edgeScope(edge)).pipe(Effect.asVoid),
-    addEdge: (edge) =>
-      tx
-        .insert(sqlite.issueRelations)
-        .values({
-          organisationId: org,
-          kind: edge.kind,
-          sourceId: canonicalId(edge.sourceId),
-          targetId: canonicalId(edge.targetId),
-        })
-        .onConflictDoNothing()
-        .pipe(Effect.asVoid),
+    deleteEdge: (edge) => tx.run(mutations.deleteEdge(edge)).pipe(Effect.asVoid),
+    addEdge: (edge) => tx.run(mutations.addEdge(edge)).pipe(Effect.asVoid),
     deleteDuplicateEdges: (issueId) =>
-      tx
-        .delete(sqlite.issueRelations)
-        .where(
-          and(
-            eq(sqlite.issueRelations.organisationId, org),
-            eq(sqlite.issueRelations.kind, "duplicateOf"),
-            eq(sqlite.issueRelations.sourceId, canonicalId(issueId)),
-          ),
-        )
-        .pipe(Effect.asVoid),
+      tx.run(mutations.deleteDuplicateEdges(issueId)).pipe(Effect.asVoid),
     addDuplicateEdge: (sourceId, targetId) =>
-      tx
-        .insert(sqlite.issueRelations)
-        .values({
-          organisationId: org,
-          sourceId: canonicalId(sourceId),
-          targetId: canonicalId(targetId),
-          kind: "duplicateOf",
-        })
-        .pipe(Effect.asVoid),
+      tx.run(mutations.addDuplicateEdge(sourceId, targetId)).pipe(Effect.asVoid),
     setState: (issueId, stateId) =>
       tx
         .update(sqlite.issues)

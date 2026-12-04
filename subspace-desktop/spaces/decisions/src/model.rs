@@ -66,6 +66,10 @@ impl View {
         Self::READS[self as usize].1
     }
 
+    pub(crate) fn available(self, lifecycle_supported: bool) -> bool {
+        lifecycle_supported || !matches!(self, Self::Withdrawn | Self::AssignedToMe)
+    }
+
     pub(crate) fn label(self) -> &'static str {
         if self == Self::AssignedToMe {
             "Assigned to me"
