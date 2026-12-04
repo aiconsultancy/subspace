@@ -45,6 +45,7 @@ export function Breadcrumbs({ items }: BreadcrumbsProps) {
                   <Link
                     to={item.to}
                     search={item.search ?? {}}
+                    activeOptions={{ exact: true }}
                     className="rounded-sm hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
                   >
                     {item.label}

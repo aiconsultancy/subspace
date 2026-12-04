@@ -15,12 +15,16 @@ export interface StatusLozengeProps {
   readonly tone?: Tone;
 }
 
+/*
+ * In the light theme a tinted fill takes the coloured text below 4.5:1, so
+ * the pill is outlined on the page colour there and tinted only in dark.
+ */
 const tones: Readonly<Record<Tone, string>> = {
   neutral: "bg-muted text-foreground ring-line",
-  info: "bg-info/12 text-info ring-info/35",
-  success: "bg-success/12 text-success ring-success/35",
-  warning: "bg-warning/12 text-warning ring-warning/35",
-  error: "bg-danger/12 text-danger ring-danger/35",
+  info: "bg-background text-info ring-info/35 dark:bg-info/12",
+  success: "bg-background text-success ring-success/35 dark:bg-success/12",
+  warning: "bg-background text-warning ring-warning/35 dark:bg-warning/12",
+  error: "bg-background text-danger ring-danger/35 dark:bg-danger/12",
 };
 
 /**
