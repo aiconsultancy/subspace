@@ -733,7 +733,10 @@ export function changeDecisionWith(
       primaryIssueId,
       assigneeId: defaultAssigneeId ?? fields.assigneeId?.toLowerCase() ?? fields.assigneeId,
       humanResponseRequired:
-        (!approval && !!issueIds?.length) || fields.assigneeId !== undefined ? true : undefined,
+        (!approval && !!issueIds?.length && input.version === prior.version) ||
+        fields.assigneeId !== undefined
+          ? true
+          : undefined,
       ...(status ? { status, ...statusFields(status, member.id) } : {}),
       ...resolution,
       ...attribution,
