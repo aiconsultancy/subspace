@@ -90,6 +90,11 @@ export function createPairingAdapter(
       }
     },
 
+    /** Another tab may have signed out and forgotten the key: read it again. */
+    async stillSignedIn() {
+      return pairing.stillStored();
+    },
+
     /**
      * A token from this key was refused. The key is forgotten only when a
      * fresh probe and a freshly signed `/me` are refused too; a change of

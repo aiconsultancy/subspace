@@ -75,6 +75,12 @@ signed-out visitor to the sign-in page: Entra accepts it as a registered
 redirect URI, while WorkOS keeps a separate list of sign-out redirects, so
 add `<origin>/auth/callback` there as well.
 
+Signing out in one tab signs out every tab of this browser: the tab tells
+the others over a `BroadcastChannel` (a `localStorage` key where there is
+none), and they end their sessions and forget what they hold, a paired
+key included. A paired tab also checks, whenever it is shown or focused
+again, that the browser still stores its key.
+
 **Workstation pairing** signs in with a key that belongs to this browser.
 Someone signed in elsewhere creates a one-time invite (account menu, Pair
 another device), or an administrator issues one. On the sign-in page,

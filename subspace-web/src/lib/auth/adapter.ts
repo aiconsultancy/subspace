@@ -59,6 +59,13 @@ export interface AuthAdapter {
    * when the adapter checked again and the session still works.
    */
   readonly onUnauthorised: () => Awaitable<AuthNotice | null>;
+  /**
+   * Whether the browser still holds what this page signs in with; false
+   * ends the session here. Checked when the tab is shown or focused again,
+   * so it must be cheap. Optional: providers whose session lives in this
+   * page alone need no check.
+   */
+  readonly stillSignedIn?: () => Awaitable<boolean>;
 }
 
 /**

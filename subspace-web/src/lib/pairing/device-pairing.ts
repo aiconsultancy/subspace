@@ -206,6 +206,20 @@ export class DevicePairing {
     return me === "unknown" ? "unknown" : "valid";
   }
 
+  /**
+   * Whether storage still holds the key this page signs with. False once
+   * another tab signed out (and forgot it) or paired another key.
+   */
+  public async stillStored() {
+    const { device } = this;
+
+    if (!device) return false;
+
+    const stored = await this.store.readPaired();
+
+    return stored?.fingerprint === device.fingerprint;
+  }
+
   /** Forgets the key and everything stored, here only. */
   public async forget() {
     this.device = null;

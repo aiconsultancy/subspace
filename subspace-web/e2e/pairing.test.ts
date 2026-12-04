@@ -170,6 +170,27 @@ test.describe("workstation pairing", () => {
     await expect(storedDevice(page)).resolves.toBeNull();
   });
 
+  test("signing out in one tab signs the other tabs out", async ({ page }) => {
+    await pairThisBrowser(page);
+
+    // A tab opened from this one shares its mock API state and its key.
+    const [other] = await Promise.all([
+      page.context().waitForEvent("page"),
+      page.evaluate(`window.open("/issues/mine?latency=0")`),
+    ]);
+
+    await expect(
+      other.getByRole("button", { name: /^Account:/u }),
+    ).toBeVisible();
+
+    await signOut(page);
+
+    await expect(other).toHaveURL(/\/(?:sign-in|pair)\b/u);
+    await expect(
+      other.getByText("You were signed out in another tab of this browser."),
+    ).toBeVisible();
+  });
+
   test("pairs another device from the account menu", async ({ page }) => {
     await pairThisBrowser(page);
     await page.getByRole("button", { name: /^Account:/u }).click();

@@ -53,6 +53,26 @@ describe("the pairing adapter", () => {
     );
   });
 
+  it("finds out when another tab signed out and forgot the key", async () => {
+    const { adapter, store } = adapterWith();
+
+    await adapter.signIn({
+      kind: "pairing",
+      invite: sampleInvite,
+      label: null,
+    });
+
+    const otherTab = adapterWith(store).adapter;
+
+    await otherTab.initialise();
+
+    await expect(otherTab.stillSignedIn?.()).resolves.toBe(true);
+
+    await adapter.signOut();
+
+    await expect(otherTab.stillSignedIn?.()).resolves.toBe(false);
+  });
+
   describe("after the API refused a token", () => {
     async function paired(fetch = mockHttp().fetch) {
       const store = memoryPairingStore();

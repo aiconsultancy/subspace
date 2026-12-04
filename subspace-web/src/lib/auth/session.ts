@@ -14,6 +14,10 @@ import type {
 } from "@/lib/runtime-config.ts";
 import type { PairingRefusal } from "@/lib/pairing/refusals.ts";
 import type { AuthAccount, AuthAdapter, SignInDetails } from "./adapter.ts";
+import type { SessionTabs } from "./session-tabs.ts";
+
+// The app's composition root builds the session and its tabs from here.
+export { browserSessionTabs } from "./session-tabs.ts";
 
 export type AuthStatus =
   /** Reading the configuration and restoring a session. */
@@ -34,13 +38,15 @@ export type AuthStatus =
  * Why the person is back on the sign-in page. `unpaired`: the API refused
  * this browser's paired key, which was then forgotten. `pairingChanged`:
  * the API stopped pairing, or expects keys for a new address; the key is
- * kept.
+ * kept. `signedOutElsewhere`: another tab of this browser signed out, or
+ * the browser no longer holds what this tab signed in with.
  */
 export type AuthNotice =
   | "cancelled"
   | "expired"
   | "failed"
   | "pairingChanged"
+  | "signedOutElsewhere"
   | "unpaired";
 
 export interface AuthState {
@@ -62,6 +68,11 @@ export interface AuthSessionOptions {
   readonly createAdapter: (provider: SignInProvider) => Promise<AuthAdapter>;
   /** The wait before the configuration is loaded again after `attempt` failures. */
   readonly retryDelayMs?: (attempt: number) => number;
+  /**
+   * The other tabs of this browser: a sign-out here ends their sessions,
+   * and theirs ends this one. Without it the session keeps to this tab.
+   */
+  readonly tabs?: SessionTabs;
 }
 
 const retryFirstMs = 1000;
@@ -114,12 +125,19 @@ export class AuthSession {
   private readonly expiryListeners = new Set<Listener>();
   private initialising: Promise<void> | null = null;
   private checking: Promise<void> | null = null;
+  private resuming = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retries = 0;
   private readonly options: AuthSessionOptions;
 
   public constructor(options: AuthSessionOptions) {
     this.options = options;
+    options.tabs?.onSignOut(() => {
+      this.endHere();
+    });
+    options.tabs?.onResume(() => {
+      void this.checkStillSignedIn();
+    });
   }
 
   public readonly subscribe = (listener: Listener) => {
@@ -211,7 +229,10 @@ export class AuthSession {
     }
   }
 
-  /** Ends the session. The app then shows the sign-in page. */
+  /**
+   * Ends the session, here and in the other tabs of this browser. The app
+   * then shows the sign-in page.
+   */
   public async signOut() {
     const { adapter } = this;
 
@@ -219,6 +240,7 @@ export class AuthSession {
     writeStored("local", providerKey, null);
     this.update({ status: "signedOut", account: null, notice: null });
     notify(this.endListeners);
+    this.options.tabs?.announceSignOut();
 
     await adapter?.signOut();
   }
@@ -290,6 +312,51 @@ export class AuthSession {
     if (notice === null || this.adapter !== adapter) return;
 
     this.expire(notice);
+  }
+
+  /**
+   * Another tab signed out, or this browser no longer holds what the
+   * session signs in with. The adapter goes, and with it anything it held
+   * in memory (a paired browser's key), and the session ends here as if it
+   * had expired. The provider is not asked: the other tab already did.
+   * A start-up or sign-in under way in this tab is left to finish.
+   */
+  private endHere() {
+    const { status } = this.state;
+
+    if (status === "initialising" || status === "signingIn") return;
+
+    this.adapter = null;
+    this.expire("signedOutElsewhere");
+  }
+
+  /**
+   * Asks the adapter whether the browser still holds this session; one
+   * check at a time.
+   */
+  private async checkStillSignedIn() {
+    const { adapter } = this;
+
+    if (
+      !adapter?.stillSignedIn ||
+      this.state.status !== "signedIn" ||
+      this.resuming
+    )
+      return;
+
+    this.resuming = true;
+
+    let current = true;
+
+    try {
+      current = await adapter.stillSignedIn();
+    } catch {
+      // Storage could not be read just now; the API will tell.
+    } finally {
+      this.resuming = false;
+    }
+
+    if (!current && this.adapter === adapter) this.endHere();
   }
 
   /** The session ended without the person asking. Repeated calls do nothing. */
