@@ -1,0 +1,226 @@
+import {
+  describedBy,
+  inputClass,
+  invalidWith,
+  labelClass,
+  textareaClass,
+} from "@/pages/decisions/field-styles.ts";
+import { titleLimit } from "@/pages/decisions/log-decision.ts";
+
+import { EvidenceFields } from "./EvidenceFields.tsx";
+import { Field } from "./Field.tsx";
+import { LinkedIssuesField } from "./LinkedIssuesField.tsx";
+
+import type { UserChoice } from "@/integrations/decisions/types.ts";
+import type { Project } from "@/integrations/projects/types.ts";
+import type { LogFieldsProps } from "@/pages/decisions/log-decision.ts";
+
+export interface LogDecisionFieldsProps extends LogFieldsProps {
+  readonly projects: readonly Project[];
+  readonly me: { readonly id: string; readonly name: string };
+  readonly makers: readonly UserChoice[];
+}
+
+type ExtraText = "why" | "context" | "alternatives" | "implications";
+
+const statusChoices = [
+  ["accepted", "Decided"],
+  ["proposed", "Proposed, still to decide"],
+] as const;
+
+function errorId(id: string, error: string | undefined) {
+  return describedBy(error !== undefined && `${id}-error`);
+}
+
+/** The Log a decision form's fields, in order. */
+export function LogDecisionFields(props: LogDecisionFieldsProps) {
+  const { values, edit, errors, projects, me, makers, disabled } = props;
+  const others = makers.filter((person) => person.id !== me.id);
+
+  const optionalText = (id: string, key: ExtraText, label: string) => (
+    <Field id={id} label={label}>
+      <textarea
+        id={id}
+        rows={3}
+        className={textareaClass}
+        value={values[key]}
+        readOnly={disabled}
+        onChange={(event) => {
+          edit.text(key, event.target.value);
+        }}
+      />
+    </Field>
+  );
+
+  return (
+    <div className="flex flex-col gap-4">
+      {projects.length > 1 ? (
+        <Field id="log-project" label="Project" error={errors.project}>
+          <select
+            id="log-project"
+            className={inputClass}
+            value={values.projectId}
+            disabled={disabled}
+            aria-invalid={invalidWith(errors.project)}
+            aria-describedby={errorId("log-project", errors.project)}
+            onChange={(event) => {
+              edit.text("projectId", event.target.value, "project");
+            }}
+          >
+            {projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+      ) : null}
+      <Field id="log-title" label="Title" error={errors.title}>
+        <input
+          id="log-title"
+          className={inputClass}
+          placeholder="What was decided, in one line"
+          maxLength={titleLimit}
+          value={values.title}
+          readOnly={disabled}
+          aria-required="true"
+          aria-invalid={invalidWith(errors.title)}
+          aria-describedby={errorId("log-title", errors.title)}
+          onChange={(event) => {
+            edit.text("title", event.target.value, "title");
+          }}
+        />
+      </Field>
+      <div className="grid grid-cols-1 gap-3.5 min-[521px]:grid-cols-2">
+        <fieldset className="flex min-w-0 flex-col gap-1.5">
+          <legend className={`${labelClass} mb-1.5`}>Status</legend>
+          {statusChoices.map(([value, label]) => (
+            <label key={value} className="flex items-center gap-2 text-[13px]">
+              <input
+                type="radio"
+                name="log-status"
+                value={value}
+                checked={values.status === value}
+                disabled={disabled}
+                className="size-4 accent-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring"
+                onChange={() => {
+                  edit.status(value);
+                }}
+              />
+              {label}
+            </label>
+          ))}
+        </fieldset>
+        <Field
+          id="log-date"
+          label={values.status === "proposed" ? "Proposed on" : "Decided on"}
+          error={errors.decidedOn}
+        >
+          <input
+            id="log-date"
+            type="date"
+            className={inputClass}
+            value={values.decidedOn}
+            readOnly={disabled}
+            aria-invalid={invalidWith(errors.decidedOn)}
+            aria-describedby={errorId("log-date", errors.decidedOn)}
+            onChange={(event) => {
+              edit.text("decidedOn", event.target.value, "decidedOn");
+            }}
+          />
+        </Field>
+      </div>
+      <Field id="log-maker" label="Made by" error={errors.maker}>
+        <select
+          id="log-maker"
+          className={inputClass}
+          value={values.makerId}
+          disabled={disabled}
+          aria-invalid={invalidWith(errors.maker)}
+          aria-describedby={errorId("log-maker", errors.maker)}
+          onChange={(event) => {
+            edit.text("makerId", event.target.value);
+          }}
+        >
+          <option value={me.id}>{`${me.name} (you)`}</option>
+          {others.map((person) => (
+            <option key={person.id} value={person.id}>
+              {person.displayName}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field
+        id="log-decision"
+        label="Decision"
+        error={errors.decision}
+        help="Markdown works, as in Subspace Desktop."
+      >
+        <textarea
+          id="log-decision"
+          rows={5}
+          className={textareaClass}
+          value={values.decision}
+          readOnly={disabled}
+          aria-required="true"
+          aria-invalid={invalidWith(errors.decision)}
+          aria-describedby={describedBy(
+            "log-decision-help",
+            errors.decision !== undefined && "log-decision-error",
+          )}
+          onChange={(event) => {
+            edit.text("decision", event.target.value, "decision");
+          }}
+        />
+      </Field>
+      {optionalText("log-why", "why", "Why")}
+      <details>
+        <summary className="cursor-pointer rounded-sm text-[13px] font-semibold text-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring">
+          Context, alternatives and implications
+        </summary>
+        <div className="mt-3.5 flex flex-col gap-3.5">
+          {optionalText("log-context", "context", "Context")}
+          {optionalText(
+            "log-alternatives",
+            "alternatives",
+            "Alternatives considered",
+          )}
+          {optionalText("log-implications", "implications", "Implications")}
+        </div>
+      </details>
+      <LinkedIssuesField
+        issues={values.issues}
+        error={errors.issues}
+        disabled={disabled}
+        onChange={(issues) => {
+          edit.issues(issues);
+        }}
+      />
+      <Field
+        id="log-supersedes"
+        label="Replaces an earlier decision (optional)"
+        error={errors.supersedes}
+      >
+        <input
+          id="log-supersedes"
+          className={inputClass}
+          placeholder="For example D-00042-PLAT"
+          autoComplete="off"
+          value={values.supersedes}
+          readOnly={disabled}
+          aria-invalid={invalidWith(errors.supersedes)}
+          aria-describedby={errorId("log-supersedes", errors.supersedes)}
+          onChange={(event) => {
+            edit.text("supersedes", event.target.value, "supersedes");
+          }}
+        />
+      </Field>
+      <EvidenceFields
+        values={values}
+        edit={edit}
+        errors={errors}
+        disabled={disabled}
+      />
+    </div>
+  );
+}
