@@ -1,0 +1,40 @@
+# Hooks for the Subspace web app. The repository root prek.toml adds file
+# hygiene and installs both hook types; prek runs in workspace mode, so
+# these hooks run here, on this project's files.
+#
+# Commits check formatting, lint and types, and scan for secrets. The push
+# hook runs `mise run check` through the root prek.toml.
+
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "web-fmt-check"
+name = "web: oxfmt --check"
+entry = "mise run fmt-check"
+language = "system"
+files = "\\.(ts|tsx|js|cjs|mjs|json|css|html|md|ya?ml)$"
+pass_filenames = false
+
+[[repos.hooks]]
+id = "web-lint"
+name = "web: lint lists and type-aware oxlint"
+entry = "mise run oxlint"
+language = "system"
+files = "\\.(ts|tsx)$|^\\.oxlintrc\\.json$|^tools/oxlint/"
+pass_filenames = false
+
+[[repos.hooks]]
+id = "web-typecheck"
+name = "web: tsrs type check"
+entry = "mise run typecheck"
+language = "system"
+files = "\\.(ts|tsx)$|^tsconfig(\\.[a-z]+)?\\.json$|^package\\.json$"
+pass_filenames = false
+
+[[repos]]
+repo = "https://github.com/gitleaks/gitleaks"
+rev = "v8.30.1"
+
+[[repos.hooks]]
+id = "gitleaks"
