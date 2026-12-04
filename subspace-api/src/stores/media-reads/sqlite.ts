@@ -1,14 +1,17 @@
-import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import { projects, uploads, users } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
-import { visibleProjectFilter } from "../initiative-access/query";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { mediaRemovalSqlite } from "../issue-media/sqlite";
 import type { MediaReadStore, MediaRow } from "./contract";
-import { issueMediaFilter, readyMediaFilter, uploaderJoin } from "./query";
+import {
+  issueMediaFilter,
+  mediaProjectVisibilityFilter,
+  readyMediaFilter,
+  uploaderJoin,
+} from "./query";
 
 /** An issue is readable when no initiative scope applies, or its project is visible to the member. */
 export function readableIssueSqlite(
@@ -25,11 +28,7 @@ export function readableIssueSqlite(
       .select({ id: projects.id })
       .from(projects)
       .where(
-        and(
-          eq(projects.organisationId, member.organisationId),
-          eq(projects.id, issue.projectId),
-          visibleProjectFilter(policy, projects.initiativeId),
-        ),
+        mediaProjectVisibilityFilter(projects, member.organisationId, issue.projectId, policy),
       );
     return visible ? issue : undefined;
   });
