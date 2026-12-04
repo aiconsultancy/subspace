@@ -1,8 +1,8 @@
 /**
- * The pairing routes, called with `fetch` directly: the probe and the
- * redemption take no token, and the calls signed with a device token run
- * before the app's session (and so its API client) is signed in. Requests
- * go to this origin only; nothing here logs a token or an invite.
+ * The two pairing routes that take no token, called with `fetch` directly:
+ * the probe and the redemption. Calls signed with a device token go through
+ * the typed API client (see `device-pairing.ts`). Requests go to this
+ * origin only; nothing here logs a token or an invite.
  */
 import { isRecord } from "@/lib/is-record.ts";
 
@@ -33,8 +33,6 @@ export type DevicePaired = Pick<
 >;
 
 const probePath = "/api/v1/pairing";
-const mePath = "/api/v1/me";
-const devicesPath = "/api/v1/me/devices";
 
 /** Below this, a difference is the `Date` header's one-second resolution. */
 const ignoredSkewSeconds = 2;
@@ -152,15 +150,6 @@ function redemptionBody({ invite, certificate, label }: Redemption) {
   return body;
 }
 
-/** Request options with a bearer token, and the abort signal if any. */
-function signedInit(token: string, signal: AbortSignal | undefined) {
-  const init: RequestInit = { headers: authorised(token), cache: "no-store" };
-
-  if (signal) init.signal = signal;
-
-  return init;
-}
-
 /**
  * `POST /api/v1/pairing/redeem`, with no bearer token: the invite in the
  * body is the authority. A refusal's problem `type` decides its reason;
@@ -204,127 +193,4 @@ export async function redeemInvite(
     typeof type === "string" ? redemptionProblemTypes[type] : undefined;
 
   return { kind: "refused", reason: byType ?? byStatus };
-}
-
-/** Who a device token signs in as, from `GET /api/v1/me`. */
-export interface SignedInMember {
-  readonly userId: string;
-  readonly displayName: string | null;
-  readonly username: string | null;
-  readonly isAdmin: boolean;
-}
-
-export type MeOutcome =
-  | { readonly kind: "ok"; readonly member: SignedInMember }
-  /** 401: the token proves nothing (unknown, revoked, or not yet committed). */
-  | { readonly kind: "unauthorised" }
-  /** No answer, or an answer that is neither. */
-  | { readonly kind: "unknown" };
-
-function authorised(token: string) {
-  return { Accept: "application/json", Authorization: `Bearer ${token}` };
-}
-
-/** A freshly signed `GET /api/v1/me`: signing in, as the API defines it. */
-export async function fetchMe(
-  http: PairingHttp,
-  token: string,
-): Promise<MeOutcome> {
-  let response: Response;
-
-  try {
-    response = await http.fetch(url(mePath), {
-      headers: authorised(token),
-      cache: "no-store",
-    });
-  } catch {
-    return { kind: "unknown" };
-  }
-
-  if (response.status === 401) return { kind: "unauthorised" };
-
-  if (!response.ok) return { kind: "unknown" };
-
-  const body = await readJson(response);
-
-  if (!isRecord(body) || typeof body["userId"] !== "string")
-    return { kind: "unknown" };
-
-  const { userId, displayName, username, isAdmin } = body;
-
-  return {
-    kind: "ok",
-    member: {
-      userId,
-      displayName: typeof displayName === "string" ? displayName : null,
-      username: typeof username === "string" ? username : null,
-      isAdmin: isAdmin === true,
-    },
-  };
-}
-
-/** The fields of `GET /api/v1/me/devices` this code reads. */
-export interface DeviceSummary {
-  readonly id: string;
-  readonly current: boolean;
-  readonly invitedByDeviceId: string | null;
-  readonly revokedAt: string | null;
-}
-
-/** `GET /api/v1/me/devices`; undefined when it cannot be read. */
-export async function listOwnDevices(
-  http: PairingHttp,
-  token: string,
-  signal?: AbortSignal,
-): Promise<DeviceSummary[] | undefined> {
-  try {
-    const response = await http.fetch(
-      url(devicesPath),
-      signedInit(token, signal),
-    );
-
-    if (!response.ok) return;
-
-    const body = await readJson(response);
-    const items = isRecord(body) ? body["items"] : undefined;
-
-    if (!Array.isArray(items)) return;
-
-    return items.flatMap((item: unknown) => {
-      if (!isRecord(item) || typeof item["id"] !== "string") return [];
-
-      const { invitedByDeviceId, revokedAt } = item;
-
-      return [
-        {
-          id: item["id"],
-          current: item["current"] === true,
-          invitedByDeviceId:
-            typeof invitedByDeviceId === "string" ? invitedByDeviceId : null,
-          revokedAt: typeof revokedAt === "string" ? revokedAt : null,
-        },
-      ];
-    });
-  } catch {
-    return;
-  }
-}
-
-/** `DELETE /api/v1/me/devices/{id}`; true when the API revoked it. */
-export async function revokeOwnDevice(
-  http: PairingHttp,
-  token: string,
-  id: string,
-  signal?: AbortSignal,
-) {
-  try {
-    const response = await http.fetch(
-      url(`${devicesPath}/${encodeURIComponent(id)}`),
-      { ...signedInit(token, signal), method: "DELETE" },
-    );
-
-    return response.ok;
-  } catch {
-    return false;
-  }
 }

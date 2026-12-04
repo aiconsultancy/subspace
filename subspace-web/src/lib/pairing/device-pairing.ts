@@ -14,25 +14,21 @@
  *   `jti` once. Tokens are dated by the API's clock, read from the probe's
  *   `Date` header, and use the probe's audience.
  */
+import { revokeOwnDevice } from "@/integrations/pairing/api.ts";
+
 import { createCertificate } from "./certificate.ts";
-import {
-  fetchMe,
-  listOwnDevices,
-  probePairing,
-  redeemInvite,
-  revokeOwnDevice,
-} from "./client.ts";
+import { probePairing, redeemInvite } from "./client.ts";
 import { signDeviceToken, tokenLifetimeSeconds } from "./device-token.ts";
 import { sha256Hex } from "./encoding.ts";
 import { generateDeviceKey } from "./keys.ts";
 import { PairingRefusedError } from "./refusals.ts";
 import { inviteStillPending } from "./issued-invites.ts";
+import { accountOf, devicesOf, signedApi, signerOf } from "./signed-api.ts";
 
 import type { DevicePaired, PairingHttp, Probe } from "./client.ts";
 import type { DeviceTokenProfile } from "./device-token.ts";
 import type {
   DeviceCredential,
-  PairedAccount,
   PairedDevice,
   PairingStore,
   PendingDevice,
@@ -65,13 +61,6 @@ function profileOf(probe: Probe) {
   if (!profile) throw new PairingRefusedError("unavailable");
 
   return profile;
-}
-
-function accountOf(member: {
-  readonly displayName: string | null;
-  readonly username: string | null;
-}): PairedAccount {
-  return { name: member.displayName, username: member.username };
 }
 
 /** The fields a device shares with the pending key it came from. */
@@ -228,18 +217,18 @@ export class DevicePairing {
 
     const probe = await this.currentProbe();
 
-    const sign = async () =>
-      this.sign(
-        device,
-        probe.capabilities.deviceToken ?? device.profile,
-        probe.clockOffsetSeconds,
-      );
+    const api = this.signedApi(
+      device,
+      probe.capabilities.deviceToken ?? device.profile,
+      probe.clockOffsetSeconds,
+      signal,
+    );
 
-    const me = await fetchMe(this.http, await sign());
+    const me = await signerOf(api);
 
-    if (me.kind !== "ok" || me.member.isAdmin) return;
+    if (typeof me === "string" || me.isAdmin) return;
 
-    const devices = await listOwnDevices(this.http, await sign(), signal);
+    const devices = await devicesOf(api);
     const current = devices?.find((item) => item.current);
 
     if (!devices || !current) return;
@@ -249,8 +238,24 @@ export class DevicePairing {
         item.invitedByDeviceId === current.id && item.revokedAt === null,
     );
 
-    if (!issued)
-      await revokeOwnDevice(this.http, await sign(), current.id, signal);
+    if (!issued) await revokeOwnDevice(api, current.id);
+  }
+
+  /**
+   * The typed API client, signing a fresh device token with `credential`
+   * for every request; `signal` aborts them all.
+   */
+  private signedApi(
+    credential: DeviceCredential,
+    profile: DeviceTokenProfile,
+    offsetSeconds: number,
+    signal?: AbortSignal,
+  ) {
+    return signedApi(
+      async () => this.sign(credential, profile, offsetSeconds),
+      this.http,
+      signal,
+    );
   }
 
   private async currentProbe() {
@@ -401,24 +406,21 @@ export class DevicePairing {
     probe: Probe,
   ): Promise<Confirmation> {
     const profile = profileOf(probe);
+    const api = this.signedApi(pending, profile, probe.clockOffsetSeconds);
+    const me = await signerOf(api);
 
-    const sign = async () =>
-      this.sign(pending, profile, probe.clockOffsetSeconds);
+    if (typeof me === "string") return me;
 
-    const me = await fetchMe(this.http, await sign());
-
-    if (me.kind !== "ok") return me.kind;
-
-    const devices = await listOwnDevices(this.http, await sign());
+    const devices = await devicesOf(api);
 
     return this.save({
       ...credentialOf(pending),
       profile,
       kind: "paired",
       credentialId: devices?.find((item) => item.current)?.id ?? null,
-      memberId: me.member.userId,
+      memberId: me.userId,
       organisationId: null,
-      account: accountOf(me.member),
+      account: accountOf(me),
       pairedAt: new Date(this.http.now()).toISOString(),
     });
   }
@@ -434,9 +436,8 @@ export class DevicePairing {
     if (paired.fingerprint.toLowerCase() !== pending.fingerprint)
       throw new PairingRefusedError("unconfirmed");
 
-    const me = await fetchMe(
-      this.http,
-      await this.sign(pending, profile, probe.clockOffsetSeconds),
+    const me = await signerOf(
+      this.signedApi(pending, profile, probe.clockOffsetSeconds),
     );
 
     return this.save({
@@ -447,9 +448,7 @@ export class DevicePairing {
       memberId: paired.memberId,
       organisationId: paired.organisationId,
       account:
-        me.kind === "ok"
-          ? accountOf(me.member)
-          : { name: null, username: null },
+        typeof me === "string" ? { name: null, username: null } : accountOf(me),
       pairedAt: new Date(this.http.now()).toISOString(),
     });
   }

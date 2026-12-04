@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  clockOffsetSeconds,
-  fetchMe,
-  listOwnDevices,
-  probePairing,
-  redeemInvite,
-  revokeOwnDevice,
-} from "./client.ts";
+import { clockOffsetSeconds, probePairing, redeemInvite } from "./client.ts";
 import { PairingRefusedError } from "./refusals.ts";
 
 import type { PairingHttp } from "./client.ts";
@@ -226,73 +219,3 @@ describe("redeemInvite", () => {
     ).resolves.toStrictEqual({ kind: "unknown" });
   });
 });
-
-describe("signed calls", () => {
-  it("reads who a token signs in as", async () => {
-    const { http, calls } = fakeHttp(() =>
-      json(200, {
-        userId: "u1",
-        displayName: "Sample Person",
-        username: null,
-        isAdmin: false,
-      }),
-    );
-
-    await expect(fetchMe(http, "token")).resolves.toStrictEqual({
-      kind: "ok",
-      member: {
-        userId: "u1",
-        displayName: "Sample Person",
-        username: null,
-        isAdmin: false,
-      },
-    });
-    expect(callAt(calls, 0).headers.get("Authorization")).toBe("Bearer token");
-  });
-
-  it("tells a refused token from no answer", async () => {
-    await expect(
-      fetchMe(fakeHttp(() => json(401, {})).http, "token"),
-    ).resolves.toStrictEqual({ kind: "unauthorised" });
-    await expect(
-      fetchMe(fakeHttp(() => json(502, {})).http, "token"),
-    ).resolves.toStrictEqual({ kind: "unknown" });
-  });
-
-  it("lists the person's devices and revokes one", async () => {
-    const { http, calls } = fakeHttp(devicesOrRevoke);
-
-    await expect(listOwnDevices(http, "token")).resolves.toStrictEqual([
-      { id: "d1", current: true, invitedByDeviceId: null, revokedAt: null },
-      {
-        id: "d2",
-        current: false,
-        invitedByDeviceId: "d1",
-        revokedAt: "2026-11-01",
-      },
-    ]);
-    await expect(revokeOwnDevice(http, "token", "d/1")).resolves.toBe(true);
-    expect(callAt(calls, 1)).toMatchObject({
-      method: "DELETE",
-      path: "/api/v1/me/devices/d%2F1",
-    });
-  });
-});
-
-/** Lists two devices, or accepts a revocation. */
-function devicesOrRevoke({ init }: Call) {
-  return init?.method === "DELETE"
-    ? json(200, {})
-    : json(200, {
-        items: [
-          {
-            id: "d1",
-            current: true,
-            invitedByDeviceId: null,
-            revokedAt: null,
-          },
-          { id: "d2", invitedByDeviceId: "d1", revokedAt: "2026-11-01" },
-          { nothing: true },
-        ],
-      });
-}

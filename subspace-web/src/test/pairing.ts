@@ -28,7 +28,8 @@ export function mockHttp(intercept?: Intercept): PairingHttp {
   return {
     fetch: async (input, init) => {
       const send = async () => globalThis.fetch(input, init);
-      const path = new URL(String(input), globalThis.location.origin).pathname;
+      const url = input instanceof Request ? input.url : String(input);
+      const path = new URL(url, globalThis.location.origin).pathname;
 
       return (await intercept?.(path, send)) ?? send();
     },
