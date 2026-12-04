@@ -41,7 +41,7 @@ export function postgresTrackerRefreshStore(
         .pipe(Effect.map((rows) => rows.map(({ type }) => type))),
     stateOfType: (projectId, type) =>
       db
-        .select()
+        .select({ id: states.id })
         .from(states)
         .where(postgresScopes.stateOfType(org, projectId, type))
         .orderBy(...postgresScopes.stateOrder)

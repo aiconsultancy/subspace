@@ -31,6 +31,7 @@ export function sqliteGithubEventStore(
 ): GithubEventStore {
   const org = canonical(organisationId);
   const actor = { organisationId: org, id: null };
+  const trackers = sqliteTrackerRefreshStore(tx, actor, append);
   return {
     mappedProjects: (repository) =>
       tx
@@ -134,20 +135,7 @@ export function sqliteGithubEventStore(
         .from(sqlite.states)
         .where(and(eq(sqlite.states.organisationId, org), eq(sqlite.states.id, canonical(stateId))))
         .pipe(Effect.map(([row]) => row?.type)),
-    firstCompletedState: (projectId) =>
-      tx
-        .select({ id: sqlite.states.id })
-        .from(sqlite.states)
-        .where(
-          and(
-            eq(sqlite.states.organisationId, org),
-            eq(sqlite.states.projectId, canonical(projectId)),
-            eq(sqlite.states.type, "completed"),
-          ),
-        )
-        .orderBy(asc(sqlite.states.position), asc(sqlite.states.id))
-        .limit(1)
-        .pipe(Effect.map(([row]) => row)),
+    firstCompletedState: (projectId) => trackers.stateOfType(canonical(projectId), "completed"),
     completeIssue: (issueId, change) =>
       tx
         .update(sqlite.issues)
@@ -191,7 +179,7 @@ export function sqliteGithubEventStore(
         .pipe(Effect.asVoid),
     recordActivity: (issueId, kind, data) =>
       append(issueActivityInput(actor, issueId, kind, data)).pipe(Effect.asVoid),
-    trackers: sqliteTrackerRefreshStore(tx, actor, append),
+    trackers,
   };
 }
 
