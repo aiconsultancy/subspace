@@ -404,6 +404,25 @@ function cases(run: Harness) {
       }),
     ));
 
+  test("evidence scopes keep custom types distinct and return current documents in reference order", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        yield* b.setup();
+        yield* b.policy({ types: ["general"], frontend: false });
+        expect((yield* b.status(ids.issue)).items).toEqual([]);
+
+        yield* b.revise(ids.specDoc, 2, "Revised spec");
+        yield* b.policy({ types: [ids.runbookType, "spec"], frontend: true });
+        const status = yield* b.status(ids.issue);
+        expect(status.items.map((item) => [item.documentReference, item.revision])).toEqual([
+          ["WEB-DOC-1", 2],
+          ["WEB-DOC-2", 1],
+          ["WEB-DOC-3", 1],
+        ]);
+        expect((yield* b.status(ids.plain)).items).toEqual([]);
+      }),
+    ));
+
   test("frontend design approval needs a human approval and a ready screenshot", () =>
     run((b) =>
       Effect.gen(function* () {

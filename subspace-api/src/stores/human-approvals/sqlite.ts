@@ -21,6 +21,7 @@ import {
   readHumanApprovalStatusWith,
   reconcileHumanApprovalReadinessWith,
 } from "./policy";
+import { humanApprovalEvidenceQueries } from "./queries";
 
 type Writer = Pick<Member, "organisationId" | "source" | "relayedCrew"> & {
   readonly id: string | null;
@@ -38,6 +39,7 @@ export function humanApprovalReadsSqlite(
   member: Pick<Member, "organisationId">,
 ): HumanApprovalReads {
   const org = canonical(member.organisationId);
+  const evidence = humanApprovalEvidenceQueries(sqlite, org);
   return {
     documents: (issueId, scope) =>
       tx
@@ -50,28 +52,12 @@ export function humanApprovalReadsSqlite(
           title: sqlite.documentRevisions.title,
         })
         .from(sqlite.issueDocuments)
-        .innerJoin(
-          sqlite.documentRevisions,
-          and(
-            eq(sqlite.issueDocuments.organisationId, sqlite.documentRevisions.organisationId),
-            eq(sqlite.issueDocuments.id, sqlite.documentRevisions.documentId),
-            eq(sqlite.issueDocuments.currentRevision, sqlite.documentRevisions.number),
-          ),
-        )
+        .innerJoin(sqlite.documentRevisions, evidence.currentRevisionJoin)
         .where(
-          and(
-            eq(sqlite.issueDocuments.organisationId, org),
-            eq(sqlite.issueDocuments.issueId, canonical(issueId)),
-            isNull(sqlite.issueDocuments.archivedAt),
-            or(
-              and(
-                isNull(sqlite.issueDocuments.documentTypeId),
-                inArray(sqlite.issueDocuments.type, scope.builtIn),
-              ),
-              inArray(sqlite.issueDocuments.documentTypeId, scope.custom.map(canonical)),
-              scope.frontend ? eq(sqlite.issueDocuments.type, "design") : sql`false`,
-            ),
-          ),
+          evidence.documents(canonical(issueId), {
+            ...scope,
+            custom: scope.custom.map(canonical),
+          }),
         )
         .orderBy(sqlite.issueDocuments.reference),
     decisions: (issue) =>
@@ -132,22 +118,8 @@ export function humanApprovalReadsSqlite(
           content: sqlite.documentRevisions.content,
         })
         .from(sqlite.issueDocuments)
-        .innerJoin(
-          sqlite.documentRevisions,
-          and(
-            eq(sqlite.documentRevisions.organisationId, sqlite.issueDocuments.organisationId),
-            eq(sqlite.documentRevisions.documentId, sqlite.issueDocuments.id),
-            eq(sqlite.documentRevisions.number, sqlite.issueDocuments.currentRevision),
-          ),
-        )
-        .where(
-          and(
-            eq(sqlite.issueDocuments.organisationId, org),
-            eq(sqlite.issueDocuments.issueId, canonical(issueId)),
-            eq(sqlite.issueDocuments.type, "design"),
-            isNull(sqlite.issueDocuments.archivedAt),
-          ),
-        ),
+        .innerJoin(sqlite.documentRevisions, evidence.currentRevisionJoin)
+        .where(evidence.designs(canonical(issueId))),
     designOutcomes: (issue) =>
       tx
         .select({ choices: sqlite.decisions.choices, status: sqlite.decisions.status })
