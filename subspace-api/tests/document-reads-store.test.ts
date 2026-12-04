@@ -39,6 +39,7 @@ type Harness = (use: (engine: Engine) => Effect.Effect<void, unknown>) => Promis
 
 const id = (n: number) => `00000000-0000-4000-8000-${(0xd0000 + n).toString(16).padStart(12, "0")}`;
 const at = (second: number) => new Date(Date.UTC(2026, 11, 2, 9, 0, second));
+const largeBody = "Document body.\n".repeat(32_768);
 
 const ids = {
   home: id(1),
@@ -261,7 +262,7 @@ function seedSqlite(db: SqliteDatabase) {
         documentId: ids.specDoc,
         number: 3,
         title: "Spec v3",
-        content: "Spec body three",
+        content: largeBody,
         note: null,
         authorId: ids.editor,
         createdAt: at(3),
@@ -513,7 +514,7 @@ function seedPostgres(db: PgDb) {
         documentId: ids.specDoc,
         number: 3,
         title: "Spec v3",
-        content: "Spec body three",
+        content: largeBody,
         note: null,
         authorId: ids.editor,
         createdAt: at(3),
@@ -835,7 +836,8 @@ function cases(run: Harness) {
         for (const item of revisions.items) {
           expect(JSON.parse(JSON.stringify(item))).not.toHaveProperty("content");
         }
-        expect(docDto(yield* requireDocument(reads, "NAV-DOC-1")).content).toBe("Spec body three");
+        expect(docDto(yield* requireDocument(reads, "NAV-DOC-1")).content).toBe(largeBody);
+        expect((yield* requireRevision(reads, ids.specDoc, 3)).content).toBe(largeBody);
         expect((yield* requireRevision(reads, ids.specDoc, 2)).content).toBe("Spec body two");
       }),
     ));
@@ -913,6 +915,14 @@ function cases(run: Harness) {
               expect(yield* requireRevision(reads, ids.specDoc, 4)).toMatchObject({
                 number: 4,
               });
+              expect(
+                (yield* listDocumentsWith(reads, ids.home, "NAV-7", {})).items.find(
+                  (item) => item.id === ids.specDoc,
+                ),
+              ).toMatchObject({ revision: 4, title: "Spec v4" });
+              expect(
+                (yield* listRevisionsWith(reads, ids.home, "NAV-DOC-1", {})).items[0],
+              ).toMatchObject({ number: 4, title: "Spec v4" });
               return yield* Effect.fail(new Error("roll back"));
             }),
           ),

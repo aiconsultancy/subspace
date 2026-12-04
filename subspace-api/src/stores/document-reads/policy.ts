@@ -3,7 +3,14 @@ import { byKey, page } from "../../paging";
 import { person } from "../../projects";
 import { problem } from "../../problems";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
-import type { DocumentReadStore, DocumentRow, ReviewKindValue, RevisionRow } from "./contract";
+import type {
+  DocumentReadStore,
+  DocumentRow,
+  DocumentMetadataRow,
+  ReviewKindValue,
+  RevisionRow,
+  RevisionMetadataRow,
+} from "./contract";
 
 type DocumentReference = { readonly kind: "id" | "reference"; readonly value: string };
 export type DocumentListQuery = {
@@ -21,7 +28,7 @@ export function documentReference(reference: string): DocumentReference {
     : { kind: "reference", value: reference.toUpperCase() };
 }
 
-export const docDto = ({ doc, rev, author }: DocumentRow) => ({
+const documentMetadataDto = ({ doc, rev, author }: DocumentMetadataRow) => ({
   id: doc.id,
   issueId: doc.issueId,
   reference: doc.reference,
@@ -29,7 +36,7 @@ export const docDto = ({ doc, rev, author }: DocumentRow) => ({
   subtype: doc.subtype,
   documentTypeId: doc.documentTypeId,
   title: rev.title,
-  content: rev.content,
+  content: undefined,
   revision: doc.currentRevision,
   authorUserId: author.id,
   author: person(author)!,
@@ -39,19 +46,30 @@ export const docDto = ({ doc, rev, author }: DocumentRow) => ({
   archivedAt: dateTimeOrNull(doc.archivedAt),
 });
 
-const revisionDto = ({ rev, author }: RevisionRow) => ({
+export const docDto = (row: DocumentRow) => ({
+  ...documentMetadataDto(row),
+  content: row.rev.content,
+});
+
+const revisionMetadataDto = ({ rev, author }: RevisionMetadataRow) => ({
   number: rev.number,
   title: rev.title,
   authorUserId: author.id,
   author: person(author)!,
   createdAt: dateTime(rev.createdAt),
   note: rev.note,
-  content: rev.content,
+  content: undefined,
 });
 
-const documentKey = ({ doc }: DocumentRow) =>
+const revisionDto = (row: RevisionRow) => ({
+  ...revisionMetadataDto(row),
+  content: row.rev.content,
+});
+
+const documentKey = ({ doc }: DocumentMetadataRow) =>
   `${String(Number.MAX_SAFE_INTEGER - doc.createdAt.valueOf()).padStart(16, "0")}:${doc.id}`;
-const revisionKey = ({ rev }: RevisionRow) => String(2147483647 - rev.number).padStart(10, "0");
+const revisionKey = ({ rev }: RevisionMetadataRow) =>
+  String(2147483647 - rev.number).padStart(10, "0");
 
 export function requireDocument(store: DocumentReadStore, reference: string) {
   return Effect.flatMap(store.document(reference), (row) =>
@@ -92,7 +110,7 @@ export function listDocumentsWith(
     );
     return {
       ...result,
-      items: result.items.map((row) => ({ ...docDto(row), content: undefined })),
+      items: result.items.map(documentMetadataDto),
     };
   });
 }
@@ -105,7 +123,7 @@ export function listRevisionsWith(
 ) {
   return Effect.gen(function* () {
     const { doc } = yield* requireDocument(store, reference);
-    const rows = yield* store.revisions(doc.id);
+    const rows = yield* store.revisionMetadata(doc.id);
     const result = yield* page(
       [...rows].sort(byKey(revisionKey)),
       { org: organisationId, doc: doc.id },
@@ -115,7 +133,7 @@ export function listRevisionsWith(
     );
     return {
       ...result,
-      items: result.items.map((row) => ({ ...revisionDto(row), content: undefined })),
+      items: result.items.map(revisionMetadataDto),
     };
   });
 }

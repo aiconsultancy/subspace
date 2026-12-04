@@ -13,7 +13,15 @@ export function documentQueries(
   organisationId: string,
 ) {
   const scope = eq(docs.organisationId, organisationId);
+  const documentMetadata = { title: sql`${revs.title}`.mapWith(revs.title) };
   return {
+    documentMetadata,
+    revisionMetadata: {
+      ...documentMetadata,
+      number: sql`${revs.number}`.mapWith(revs.number),
+      createdAt: sql`${revs.createdAt}`.mapWith(revs.createdAt),
+      note: sql`${revs.note}`.mapWith(revs.note),
+    },
     currentRevisionJoin: and(
       eq(revs.organisationId, organisationId),
       eq(revs.documentId, docs.id),

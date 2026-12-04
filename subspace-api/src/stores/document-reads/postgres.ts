@@ -57,12 +57,23 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
         Effect.gen(function* () {
           const issue = yield* lookupReadableIssuePostgres(db, member, policy, issueReference);
           if (!issue) return undefined;
-          const rows = yield* documents().where(
-            query.issueDocuments(issue.id, filter, visible(policy)),
-          );
+          const rows = yield* db
+            .select({ doc: issueDocuments, rev: query.documentMetadata, author: users })
+            .from(issueDocuments)
+            .innerJoin(documentRevisions, query.currentRevisionJoin)
+            .innerJoin(users, query.authorJoin)
+            .where(query.issueDocuments(issue.id, filter, visible(policy)));
           return { issueId: issue.id, rows };
         }),
       ),
     revisions: (documentId, number) => scoped((policy) => revisions(policy, documentId, number)),
+    revisionMetadata: (documentId) =>
+      scoped((policy) =>
+        db
+          .select({ rev: query.revisionMetadata, author: users })
+          .from(documentRevisions)
+          .innerJoin(users, query.revisionAuthorJoin)
+          .where(query.revisions(documentId, undefined, visible(policy))),
+      ),
   };
 }
