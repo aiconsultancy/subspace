@@ -50,6 +50,16 @@ const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set([
   "reversed",
 ]);
 
+/** Table parts, where HTML allows no text: their whitespace between rows and cells is dropped. */
+const TABLE_PARTS: ReadonlySet<string> = new Set([
+  "colgroup",
+  "table",
+  "tbody",
+  "tfoot",
+  "thead",
+  "tr",
+]);
+
 const REF_KINDS: readonly RefKind[] = ["decision", "document", "issue"];
 
 function readRefKind(value: string | null): RefKind | undefined {
@@ -83,8 +93,19 @@ function convertChildren(
 ): ReactNode[] {
   const nodes: ReactNode[] = [];
 
-  for (const [position, child] of Array.from(parent.childNodes).entries())
+  const inTablePart =
+    parent instanceof Element && TABLE_PARTS.has(parent.localName);
+
+  for (const [position, child] of Array.from(parent.childNodes).entries()) {
+    if (
+      inTablePart &&
+      child.nodeType === Node.TEXT_NODE &&
+      (child.textContent ?? "").trim() === ""
+    )
+      continue;
+
     nodes.push(convertNode(child, actions, `${path}.${position}`));
+  }
 
   return nodes;
 }

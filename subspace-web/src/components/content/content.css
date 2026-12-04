@@ -115,6 +115,11 @@
     font-weight: 600;
   }
 
+  /* Header cells line up with their column, as body cells do, unless the table aligns them. */
+  .markdown th:not([align]) {
+    text-align: start;
+  }
+
   /* A tile in a heading is smaller than the heading and sits a little higher. */
   :is(h1, h2, h3) .ref-tile {
     font-size: 0.62em;

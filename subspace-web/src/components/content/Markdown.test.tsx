@@ -1,7 +1,7 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { sampleFileUrl, sampleFiles } from "@/mocks/fixtures/files.ts";
 
@@ -35,6 +35,22 @@ describe("Markdown", () => {
     ).resolves.toBeVisible();
     expect(screen.queryByRole("link", { name: "PLAT-2" })).toBeNull();
     expect(screen.queryByRole("link", { name: "PLAT-404" })).toBeNull();
+  });
+
+  it("renders tables without stray text between rows and cells", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await renderMarkdown("| Ring | Share |\n| --- | ---: |\n| Canary | 5% |");
+
+    const table = screen.getByRole("table");
+
+    expect(within(table).getAllByRole("row")).toHaveLength(2);
+    expect(within(table).getByRole("cell", { name: "5%" })).toHaveAttribute(
+      "align",
+      "right",
+    );
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
   });
 
   it("opens issue-file links in the viewer", async () => {
