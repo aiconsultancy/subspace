@@ -5,7 +5,7 @@ import * as sqlite from "../../db/sqlite-schema";
 import { allocateUsernameWith } from "../usernames/policy";
 import { usernameEditsSqlite } from "../usernames/sqlite";
 import type { PairingInviteEdits } from "./contract";
-import { pairingInviteQueries, pendingInvite } from "./query";
+import { pairingInviteQueries } from "./query";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 const queries = pairingInviteQueries(sqlite);
@@ -42,17 +42,7 @@ export function pairingInviteEditsSqlite(tx: SqliteTransaction): PairingInviteEd
         .returning()
         .pipe(Effect.map(([row]) => row!)),
     revokePending: (organisationId, userId, now) =>
-      tx
-        .update(sqlite.pairingInvites)
-        .set({ revokedAt: now })
-        .where(
-          and(
-            eq(sqlite.pairingInvites.organisationId, organisationId),
-            eq(sqlite.pairingInvites.userId, userId),
-            pendingInvite(sqlite.pairingInvites, now),
-          ),
-        )
-        .returning({ id: sqlite.pairingInvites.id }),
+      tx.all<{ id: string }>(queries.revokePending(organisationId, userId, now)),
     insertInvite: (values) =>
       tx
         .insert(sqlite.pairingInvites)

@@ -11,10 +11,15 @@ import {
 import { allocateUsernameWith } from "../usernames/policy";
 import { usernameEditsPostgres } from "../usernames/postgres";
 import type { PairingInviteEdits } from "./contract";
-import { pairingInviteQueries, pendingInvite } from "./query";
+import { pairingInviteQueries } from "./query";
 
 type Db = (typeof Database)["Service"];
-const queries = pairingInviteQueries({ organisations, memberIdentities, agentCredentials });
+const queries = pairingInviteQueries({
+  organisations,
+  memberIdentities,
+  agentCredentials,
+  pairingInvites,
+});
 
 /**
  * The PostgreSQL operations of a pairing invite transaction, run in the caller's transaction. The
@@ -36,17 +41,10 @@ export function pairingInviteEditsPostgres(tx: Db): PairingInviteEdits {
     insertMember: (values) =>
       Effect.map(tx.insert(users).values(values).returning(), ([row]) => row!),
     revokePending: (organisationId, userId, now) =>
-      tx
-        .update(pairingInvites)
-        .set({ revokedAt: now })
-        .where(
-          and(
-            eq(pairingInvites.organisationId, organisationId),
-            eq(pairingInvites.userId, userId),
-            pendingInvite(pairingInvites, now),
-          ),
-        )
-        .returning({ id: pairingInvites.id }),
+      Effect.map(
+        tx.execute<{ id: string }>(queries.revokePending(organisationId, userId, now)),
+        ({ rows }) => rows,
+      ),
     insertInvite: (values) =>
       Effect.map(tx.insert(pairingInvites).values(values).returning(), ([row]) => row!),
     organisationProvider: (organisationId) =>

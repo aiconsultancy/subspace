@@ -8,9 +8,24 @@ export function pairingInviteQueries(tables: {
   organisations: typeof postgres.organisations | typeof sqlite.organisations;
   memberIdentities: typeof postgres.memberIdentities | typeof sqlite.memberIdentities;
   agentCredentials: typeof postgres.agentCredentials | typeof sqlite.agentCredentials;
+  pairingInvites: Invites;
 }) {
-  const { organisations, memberIdentities: identities, agentCredentials: devices } = tables;
+  const {
+    organisations,
+    memberIdentities: identities,
+    agentCredentials: devices,
+    pairingInvites: invites,
+  } = tables;
   return {
+    revokePending: (organisationId: string, userId: string, now: Date) =>
+      sql`update ${invites}
+          set ${sql.identifier(invites.revokedAt.name)} = ${sql.param(now, invites.revokedAt)}
+          where ${and(
+            eq(invites.organisationId, organisationId),
+            eq(invites.userId, userId),
+            pendingInvite(invites, now),
+          )}
+          returning ${invites.id}`,
     organisationProvider: (organisationId: string) =>
       sql`select ${organisations.provider} as provider from ${organisations}
           where ${eq(organisations.id, organisationId)}`,
