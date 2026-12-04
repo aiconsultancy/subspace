@@ -100,7 +100,15 @@ JWT = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 VAULT = re.compile(r"[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]")
 GATEWAY_USER = "ss-fleet-gateway"  # The fleet installer's shared Stargate gateway user (runtime.GATEWAY).
-LOCAL_DEMO_GATEWAY_USER = "subspace-local-gateway"
+# The local demo's overlay node (vm/local-demo-network.sh), which forwards the overlay's HTTPS port to the
+# fleet's web server, the only account besides root and the operators that may reach the demo API's site.
+LOCAL_DEMO_NETWORK_USER = "subspace-local-network"
+LOCAL_DEMO_API_TLS = ("local-demo-api.crt", "local-demo-api.key")
+LOCAL_DEMO_SITE = {
+    "name": "local-demo-api", "hosts": ["api.subspace.test"], "address": "127.0.0.1", "port": 18444,
+    "overlayUser": LOCAL_DEMO_NETWORK_USER, "upstream": "api", "certificate": LOCAL_DEMO_API_TLS[0],
+    "key": LOCAL_DEMO_API_TLS[1], "allow": ["127.0.0.1/32"],
+}
 LINUX_USER = re.compile(r"[a-z_][a-z0-9_.-]{0,31}")
 # Development sign-in is only the default: an operator who switches the API to WorkOS or Entra keeps it.
 DEV_AUTH = {"AUTH_PROVIDERS": "dev", "ENABLE_DEV_AUTH": "true", "NODE_ENV": "development"}
@@ -324,7 +332,6 @@ def parse_args(argv):
                         help="install the Impeccable skill for captains (default on; keeps the saved choice)")
     parser.add_argument("--preview-url", help="dedicated private HTTP or HTTPS preview origin; "
                                              "'tunnel' restores the SSH default")
-    parser.add_argument("--preview-proxy-user", help="Linux account of the local private gateway, allowed to reach Caddy")
     parser.add_argument("--fleet-api-url", help="the HTTPS address at which a desktop reaches Stargate's Fleet API, "
                         "such as a Tailscale or Cloudflare name, recorded in the Subspace API; 'tunnel' (the default) "
                         "records the SSH tunnel's end on the desktop, http://127.0.0.1:8484")
@@ -355,7 +362,7 @@ def parse_args(argv):
                         help="how you reach the VM; tailscale limits SSH to the tailnet, cloudflare to cloudflared")
     parser.add_argument("--ssh-from", help="comma-separated source addresses or CIDRs allowed to SSH in")
     parser.add_argument("--allow-port", help="comma-separated TCP ports to accept from private networks only, "
-                        "for example 443 for an nginx listener on the tailnet")
+                        "for example 443 for an operator site in fleet.json's sites")
     parser.add_argument("--private-network", metavar="NAME,INTERFACE,ADDRESS,CLIENT-CIDR",
                         help="serve HTTPS and TLS IRC on an existing private route; remembered on reruns (or set off)")
     parser.add_argument("--accept-officer-tracker-access-loss", action="store_true",
@@ -768,8 +775,6 @@ def gather(args, saved):
             preview["url"] = mockups.origin(args.preview_url)
         except fleet_records.Refused as error:
             raise SetupError(str(error)) from None
-    if args.preview_proxy_user is not None:
-        preview["proxyUser"] = args.preview_proxy_user or None
     answers["mockupPreviews"] = preview
     if args.impeccable is not None:
         answers["impeccable"] = args.impeccable
@@ -1422,13 +1427,16 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
     # Keep anything the operator added by hand, such as private repositories, GitHub Apps or stakeholders.
     for key in ("harness", "stakeholders", "usage", "medical", "maintenance",
                 "githubPolicy", "dashboard", "proxy", "agentsview", "screenshots", "memory", "officerCode",
-                "fleetCheckout"):
+                "sites", "fleetCheckout"):
         if key in previous:
             config[key] = previous[key]
+    if answers.get("localDemo"):
+        # The demo API's name on the overlay, served by the fleet's web server.
+        config["sites"] = [*(site for site in config.get("sites", []) if site.get("name") != LOCAL_DEMO_SITE["name"]),
+                           LOCAL_DEMO_SITE]
     preview = {**previous.get("mockupPreviews", {}), **answers.get("mockupPreviews", {})}
-    for key in ("url", "proxyUser"):
-        if preview.get(key) is None:
-            preview.pop(key, None)
+    if preview.get("url") is None:
+        preview.pop("url", None)
     config["mockupPreviews"] = {**preview, "enabled": preview.get("enabled", True) and len(members) > 1}
     config["impeccable"] = answers.get("impeccable", previous.get("impeccable", True))
     view = config.get("agentsview", {})
@@ -2034,14 +2042,24 @@ def local_irc_tls(leaf=False):
 
 def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
     """Run the fleet installer. quiet keeps its plan to itself, as a check whose plan would mislead does; what it
-    refuses still reaches the terminal."""
+    refuses still reaches the terminal. A dry run accepts the overlay accounts setup creates before the real run."""
     args = [INSTALLER / "install.sh", "--config", config_path]
     if secrets_dir:
         args += ["--secrets-dir", secrets_dir]
+    env = None
     if dry_run:
         args.append("--dry-run")
+        planned = planned_accounts(read_json(config_path, {}) or {})
+        if planned:
+            env = {**os.environ, runtime.PLANNED_ACCOUNTS: " ".join(planned)}
     say("running the fleet installer" + (" (dry run)" if dry_run else ""))
-    run(*args, capture=quiet)
+    run(*args, capture=quiet, env=env)
+
+
+def planned_accounts(config):
+    """The overlay accounts of the sites in config that setup itself creates: the local demo's."""
+    return sorted({site["overlayUser"] for site in config.get("sites", [])
+                   if isinstance(site, dict) and site.get("overlayUser") == LOCAL_DEMO_NETWORK_USER})
 
 
 def preflight(config, private, before="the API changes", quiet=False):
@@ -2058,18 +2076,24 @@ def preflight(config, private, before="the API changes", quiet=False):
 
 
 def planned_secrets(config, scratch):
-    """A local API issues the real enrolment token only after its fleet is registered."""
+    """The secrets directory a dry run checks. A local API issues the real enrolment token only after its fleet
+    is registered, and setup creates the local demo API's certificate only on the real run."""
     source = INPUTS / "fleet.secrets"
-    if not local_signed_api(config):
+    demo = any(isinstance(site, dict) and site.get("name") == LOCAL_DEMO_SITE["name"] for site in config.get("sites", []))
+    demo = demo and not all((source / runtime.web.SECRETS / name).is_file() for name in LOCAL_DEMO_API_TLS)
+    if not local_signed_api(config) and not demo:
         return source if source.is_dir() else None
     planned = scratch / "planned-secrets"
     if source.is_dir():
         shutil.copytree(source, planned, symlinks=True)
     else:
         planned.mkdir(mode=0o700)
-    token = planned / runtime.ENROLMENT_TOKEN
-    if not token.exists() and not token.is_symlink():
-        write_private(token, PLANNED_ENROLMENT_TOKEN + "\n")
+    if local_signed_api(config):
+        token = planned / runtime.ENROLMENT_TOKEN
+        if not token.exists() and not token.is_symlink():
+            write_private(token, PLANNED_ENROLMENT_TOKEN + "\n")
+    if demo:
+        local_demo_api_tls(planned / runtime.web.SECRETS)
     return planned
 
 
@@ -3941,6 +3965,10 @@ def configure(args):
                              answers["officerNames"] == "plain" else "fleet-prefixed, as installed; 'subspace-setup "
                              "rename-officers' gives them plain names") + "): "
         + ", ".join(person["account"] for person in members))
+    if answers.get("localDemo") and not args.dry_run:
+        # Before the preflight dry run, which checks the certificate and the free port; the dry run plans both.
+        local_demo_api_tls(INPUTS / "fleet.secrets" / runtime.web.SECRETS)
+        retire_local_demo_gateway()
     if local_irc and answers.get("ircAuth") == "certificate":
         local_irc_tls(leaf=answers.get("localDemo", False))
     elif answers.get("ircAuth") == "certificate":
@@ -3973,11 +4001,8 @@ def configure(args):
         write_json(secrets_path, private)
         if answers["agentDispatch"] and not config["agentDispatch"]["enabled"]:
             say("agent dispatch needs the API, which the dry run leaves out; the real run checks it")
-        if local_signed_api(config):
-            with tempfile.TemporaryDirectory(prefix="subspace-planned-secrets-") as scratch:
-                installer(config_path, dry_run=True, secrets_dir=planned_secrets(config, Path(scratch)))
-        else:
-            installer(config_path, dry_run=True)
+        with tempfile.TemporaryDirectory(prefix="subspace-planned-secrets-") as scratch:
+            installer(config_path, dry_run=True, secrets_dir=planned_secrets(config, Path(scratch)))
         ownership_check(answers, members, read_json(config_path, {}), adopt=bool(args.initiative))
         if answers["toolchains"] == "derive":
             propose_safely(read_json(config_path, {}), read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)
@@ -4013,10 +4038,10 @@ def configure(args):
     # This never blocks the operator, so it applies at once and is never rolled back.
     if answers.get("localDemo"):
         try:
-            pwd.getpwnam(LOCAL_DEMO_GATEWAY_USER)
+            pwd.getpwnam(LOCAL_DEMO_NETWORK_USER)
         except KeyError:
-            run("useradd", "--system", "--user-group", "--home-dir", f"/var/lib/{LOCAL_DEMO_GATEWAY_USER}",
-                "--shell", "/usr/sbin/nologin", LOCAL_DEMO_GATEWAY_USER)
+            run("useradd", "--system", "--user-group", "--home-dir", f"/var/lib/{LOCAL_DEMO_NETWORK_USER}",
+                "--shell", "/usr/sbin/nologin", LOCAL_DEMO_NETWORK_USER)
     run(HERE / "lockdown.sh", "isolate", *isolation_args(answers, ingress))
     api_block, token, history = None, "", None
     if answers["api"]:
@@ -4192,6 +4217,37 @@ def remote_irc_next_step(answers, operator):
             "'sudo subspace-setup irc-server add <file>' (the host installer does this with --irc-server).")
 
 
+def api_site(answers):
+    """Whether a site of the fleet's web server serves the local API: the local demo's, or one by hand."""
+    sites = (read_json(INPUTS / "fleet.json", {}) or {}).get("sites", [])
+    return bool(answers.get("localDemo")) or any(isinstance(site, dict) and site.get("upstream") == "api"
+                                                 for site in sites if isinstance(sites, list))
+
+
+def local_demo_api_tls(folder):
+    """The certificate for the demo API's name, in folder (a secrets directory's sites/), which the fleet's web
+    server presents through the overlay."""
+    certificate, key = (folder / name for name in LOCAL_DEMO_API_TLS)
+    if certificate.is_file() and key.is_file():
+        return
+    for path in (folder.parent, folder):
+        path.mkdir(mode=0o700, exist_ok=True)
+    run("openssl", "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+        "-days", "3650", "-subj", "/CN=Subspace local demo api", "-addext", "subjectAltName=DNS:api.subspace.test",
+        "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", key, "-out", certificate, capture=True)
+    for path in (certificate, key):
+        path.chmod(0o600)
+
+
+def retire_local_demo_gateway():
+    """The local demo's own Caddy, which held the demo API's port before the fleet's web server served it."""
+    unit = Path("/etc/systemd/system/subspace-local-gateway.service")
+    if unit.exists():
+        run("systemctl", "disable", "--now", unit.name)
+        unit.unlink()
+        run("systemctl", "daemon-reload")
+
+
 def isolation_args(answers, ingress=None):
     """lockdown.sh options that keep the agents away from operator-only ports and cloud metadata."""
     args = ["--operator", answers["operator"], "--protect-metadata"]
@@ -4199,8 +4255,13 @@ def isolation_args(answers, ingress=None):
         # The API (development sign-in) and PostgreSQL, also through their container addresses,
         # and still after a switch to --no-api in case stopping them failed.
         args += ["--operator-only-port", str(API_PORT)]
-        if answers.get("localDemo"):
-            args += ["--port-user", f"{API_PORT}:{LOCAL_DEMO_GATEWAY_USER}"]
+        if api_site(answers):
+            try:
+                pwd.getpwnam(runtime.web.USER)
+                # The fleet's web server serves the API to a site's clients.
+                args += ["--port-user", f"{API_PORT}:{runtime.web.USER}"]
+            except KeyError:
+                pass  # Not yet created: setup isolates again once the installer has run.
         if ingress:
             args += ingress.isolation_args
         if not answers.get("databaseUrlFile"):

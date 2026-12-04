@@ -34,8 +34,8 @@ loopback_address() {
     return 1
 }
 
-# Previously supported private listeners (for example shared Ergo or site nginx) must have an
-# explicit --allow-port rule in the live prerouting chain, not merely a private-looking address.
+# Other private listeners (for example a shared Ergo) must have an explicit --allow-port rule in
+# the live prerouting chain, not merely a private-looking address.
 allowed_ports=$(nft -n list chain inet subspace_lockdown prerouting 2>/dev/null | awk '
     $1 == "tcp" && $2 == "dport" && / ip saddr != .* drop$/ {
         sub(/^.*dport /, ""); sub(/ ip saddr.*/, ""); gsub(/[{},]/, " ");
@@ -89,6 +89,11 @@ ssh_ports=$(awk '$1 == "port" { print $2 } $1 == "listenaddress" { n = split($2,
 if systemctl is-active --quiet ssh.socket 2>/dev/null; then
     ssh_ports+=$'\n'$(systemctl show -p Listen --value ssh.socket 2>/dev/null | grep -oE '[0-9]+ \(Stream\)' | cut -d' ' -f1)
 fi
+# The web server's TLS listeners for fleet.json's sites and OfficerCode, as the installer recorded them.
+web_listeners=
+if [[ -f /etc/subspace-fleet/web-listeners ]]; then
+    web_listeners=$(cat /etc/subspace-fleet/web-listeners)
+fi
 listeners_ok=true
 if ! listeners=$(ss -H -tulpn 2>/dev/null); then
     fail 'Could not inspect listening sockets.'
@@ -112,6 +117,15 @@ while read -r proto _state _recv _send local _peer process; do
             "$private_https_port") private_api=true; continue ;;
             "$private_irc_port") private_irc=true; continue ;;
         esac
+    fi
+    if [[ $proto == tcp && $name == caddy ]] && grep -Fxq "$address $port" <<<"$web_listeners"; then
+        if private_address "$address"; then
+            pass "The web server listens for its sites on private address $local."
+        else
+            fail "The web server listens for its sites on non-private address $local."
+            listeners_ok=false
+        fi
+        continue
     fi
     if [[ $address == '*' || $address == 0.0.0.0 || $address == '::' ]]; then
         fail "$name listens on every interface ($proto $local). Bind it to 127.0.0.1."

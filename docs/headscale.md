@@ -168,9 +168,11 @@ scopes.
 On the fleet VM, add this block to the installer's `fleet.json`. Use the
 private operator gateway address advertised by the Headscale router. Arrange
 trusted certificates for the exact officer names or a wildcard for the
-configured suffix and set `apiOrigin` to an address the VM can reach. Caddy
-binds the private address on HTTPS port 443. Reapply the installer when the
-certificate is renewed so Caddy receives the updated files.
+configured suffix and set `apiOrigin` to an address the VM can reach. The
+fleet's web server binds the private address on HTTPS port 443, beside any
+[operator sites](../subspace-installer/README.md#operator-sites) there.
+Reapply the installer when the certificate is renewed so the web server
+receives the updated files.
 Use a distinct `domain` suffix for each fleet so their officer addresses can
 coexist in one Desktop profile.
 
@@ -185,14 +187,8 @@ coexist in one Desktop profile.
 }
 ```
 
-If the private gateway already terminates HTTPS on that address, use
-`"proxyPort": 8092, "proxyUser": "www-data"` in place of the two TLS
-fields. Caddy then binds loopback on that port. Configure an HTTPS virtual
-host for each generated name on the existing gateway and forward it to
-`127.0.0.1:8092`, preserving the request `Host`, cookies and streaming
-responses. Use the existing gateway's Linux service user in `proxyUser`.
 Keep port 443 private to operator devices. The browser sends the scoped
-Subspace session cookie, and only Caddy sends the engine password to the
+Subspace session cookie, and only the web server sends the engine password to the
 officer's loopback service.
 If the VM uses the guided installer's default inbound firewall, retain its
 private TCP 443 allowance or use the existing private ingress policy.
@@ -332,38 +328,56 @@ existing workstation after the upgrade.
 
 An operator can serve Stargate and AgentsView through the fleet's enrolled
 overlay node. Use the fleet's Headscale ACL to admit its enrolled workstations
-to the HTTPS listener. The upstream APIs bind to loopback. Keep their keys in
+to the HTTPS port. The upstream APIs bind to loopback. Keep their keys in
 owner-only files on the server.
 
-The `cmd/fleet-gateway` command in the Desktop network helper serves this
-configuration. Build it with the Go version in its module. On the backend node,
-publish its loopback TLS listener with the node's overlay TCP forwarding.
-Configure a TLS certificate that covers the public names the Desktop profile
-uses, even when those names only route through Headscale.
+The fleet's web server serves this as
+[operator sites](../subspace-installer/README.md#operator-sites) on a loopback
+listener that the overlay node publishes with its TCP forwarding, for example
+`tailscale serve --tcp=443 tcp://127.0.0.1:18444`. Every request then
+arrives from loopback, so each site gives loopback read-only access with the
+service's own credential. Name the overlay node's Linux account in
+`overlayUser`: the installer lets only that account, root and the operators
+reach the loopback port. Configure a TLS certificate that covers the names the
+Desktop profile uses, even when those names only route through Headscale, and
+put it with the service tokens in the secrets directory's `sites/` folder.
 
 ```json
-{
-  "listen": "127.0.0.1:18444",
-  "certificate": "/etc/subspace-gateway/tls.crt",
-  "private_key": "/etc/subspace-gateway/tls.key",
-  "services": {
-    "fleet.example.com": {
-      "kind": "stargate",
-      "upstream": "http://127.0.0.1:18081",
-      "bearer_file": "/etc/subspace-gateway/stargate-token"
-    },
-    "sessions.example.com": {
-      "kind": "agentsview",
-      "upstream": "http://127.0.0.1:18080",
-      "bearer_file": "/etc/subspace-gateway/agentsview-key"
-    }
+"sites": [
+  {
+    "name": "fleet-api",
+    "hosts": ["fleet.example.com"],
+    "address": "127.0.0.1",
+    "port": 18444,
+    "overlayUser": "subspace-headscale-router",
+    "upstream": "stargate",
+    "certificate": "fleet.crt",
+    "key": "fleet.key",
+    "allow": ["127.0.0.1/32"],
+    "paths": ["/api/v1/"],
+    "readGateway": { "sources": ["127.0.0.1/32"], "credential": "stargate-token" }
+  },
+  {
+    "name": "sessions",
+    "hosts": ["sessions.example.com"],
+    "address": "127.0.0.1",
+    "port": 18444,
+    "overlayUser": "subspace-headscale-router",
+    "upstream": "agentsview",
+    "certificate": "fleet.crt",
+    "key": "fleet.key",
+    "allow": ["127.0.0.1/32"],
+    "readGateway": { "sources": ["127.0.0.1/32"], "credential": "agentsview-key" }
   }
-}
+]
 ```
 
+Each site admits only GET, HEAD and OPTIONS (anything else gets 403), removes
+the client's `Authorization`, cookies and `X-API-Key`, and sends the stored
+token as `Authorization: Bearer`. The Stargate site serves only `/api/v1/`.
 Set the fleet's `fleetApiUrl` and `agentsViewUrl` to those HTTPS addresses.
 In the Desktop profile, list both origins in `operator_https` and
-`headscale_service_auth`. The latter tells Desktop the gateway supplies any
+`headscale_service_auth`. The latter tells Desktop the web server supplies any
 upstream credential. Both service routes admit read requests. For Subspace
 API traffic, the paired device authenticates as a specific member with a
 fresh signature on each request.
@@ -371,39 +385,46 @@ fresh signature on each request.
 ### CLIProxyAPI management
 
 CLIProxyAPI is optional. To enable paired administration in Desktop,
-configure the private CLIProxyAPI HTTPS listener and opt in its fleet ID
-using `FLEET_MANAGEMENT_FLEETS` on the Subspace API. Provide the API a
+serve the fleet's CLIProxyAPI on a private HTTPS name and opt in its fleet
+ID using `FLEET_MANAGEMENT_FLEETS` on the Subspace API. Provide the API a
 private random signing secret of at least 32 bytes through
 `FLEET_MANAGEMENT_SESSION_SECRET_FILE`.
 
-Run CLIProxyAPI on loopback. On the fleet VM, put the existing management
-key in a root-owned file with mode 0600. Generate an Nginx include for the
-dedicated private HTTPS virtual host.
+On the fleet VM, declare a `cliproxy`
+[operator site](../subspace-installer/README.md#operator-sites) with a
+`management` block in `fleet.json`:
 
-```sh
-sudo ./install.sh cliproxy-management \
-  --fleet FLEET_UUID --api https://api.example.com \
-  --panel https://proxy.fleet.example.com \
-  --key-file /run/secrets/cliproxy-management \
-  --output /etc/nginx/subspace-cli-proxy
+```json
+{
+  "name": "cliproxy",
+  "hosts": ["proxy.fleet.example.com"],
+  "address": "10.20.0.6",
+  "upstream": "cliproxy",
+  "certificate": "fleet.crt",
+  "key": "fleet.key",
+  "allow": ["10.20.1.5/32"],
+  "management": {
+    "fleetId": "00000000-0000-4000-8000-000000000001",
+    "apiOrigin": "https://api.example.com"
+  }
+}
 ```
 
-Include `gateway.conf` inside that fleet's HTTPS server block, replacing
-any existing management API location that overlaps it. Keep the include
-root-owned with mode 0600. If the output directory was created with a
-restrictive umask, grant the Nginx worker group search permission on
-that directory so it can serve `bootstrap.js`. Set `proxy_ssl_verify_depth`
-in the server block to match the API's trusted certificate chain if it
-has more than one intermediate.
+The installer turns on CLIProxyAPI's control panel and gives the web server
+the fleet's CLIProxyAPI management key, the secrets directory's
+`proxy-management-key` or one it generates. The key stays in the web server's
+root-owned configuration; it is never printed, logged or sent to the browser.
+The web server checks each paired session with the Subspace API, supplies the
+key to CLIProxyAPI on loopback, and refuses changes from other origins.
 
-Keep the host private. Run `nginx -t` before reloading and check that
-`/subspace-management/bootstrap.js` returns HTTP 200. An unauthenticated
-request to `/paired-management.html` redirects to sign-in.
+Review the dry run, apply, and check that
+`https://proxy.fleet.example.com/subspace-management/bootstrap.js` returns
+HTTP 200 and that an unauthenticated request to `/paired-management.html`
+redirects to sign-in.
 
 In the Desktop network profile for this fleet, set `cli_proxy_api` to
 `https://proxy.fleet.example.com/paired-management.html` and set
 `cli_proxy_session` to `true`. Include the origin in the operator HTTPS
-allowlist. A paired fleet administrator can then open the Space. The
-gateway checks the session with Subspace and supplies the management
-key to CLIProxyAPI locally. Browser administration at the standard
-management URL still uses CLIProxyAPI's own sign-in.
+allowlist. A paired fleet administrator can then open the Space.
+Browser administration at the standard management URL still uses
+CLIProxyAPI's own sign-in.

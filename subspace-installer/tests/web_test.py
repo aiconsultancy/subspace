@@ -1,0 +1,576 @@
+"""Operator sites: fleet.json checks, the secrets directory's site files, host checks and the rendered Caddy
+configuration, run against local fixtures when Caddy is on PATH."""
+
+from contextlib import contextmanager
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+from threading import Thread
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import warnings
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import mockups  # noqa: E402
+from toolchains import Invalid  # noqa: E402
+import web  # noqa: E402
+
+
+CADDY = os.environ.get("CADDY") or shutil.which("caddy")
+FLEET = "00000000-0000-4000-8000-000000000001"
+UPSTREAMS = {"stargate": 8484, "dashboard": 8070, "agentsview": 8080, "cliproxy": 8317, "previews": 8090, "api": 3000}
+RESERVED = {3000, 8070, 8080, 8090, 8317, 8484}
+HOSTS = ("stargate.fleet.example.com", "sessions.fleet.example.com", "previews.fleet.example.com",
+         "cpa.fleet.example.com", "cpa2.fleet.example.com", "unused.fleet.example.com")
+
+
+def site(**changes):
+    return {"name": "fleet-api", "hosts": ["stargate.fleet.example.com"], "address": "10.20.0.6",
+            "upstream": "stargate", "certificate": "fleet.crt", "key": "fleet.key",
+            "allow": ["10.20.1.5/32", "10.20.1.6/32"], **changes}
+
+
+def certificate(folder, hosts, name="fleet", days=2):
+    key, crt = folder / f"{name}.key", folder / f"{name}.crt"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt,
+                    "-days", str(days), "-subj", f"/CN={hosts[0]}",
+                    "-addext", "subjectAltName=" + ",".join(f"DNS:{host}" for host in hosts)],
+                   check=True, capture_output=True)
+    key.chmod(0o600)
+    crt.chmod(0o600)
+    return crt, key
+
+
+class ConfigTests(unittest.TestCase):
+    def check(self, *sites, officer=()):
+        return web.config(list(sites), UPSTREAMS, RESERVED, officer)
+
+    def test_a_site_is_normalised_and_get_allows_head(self):
+        [checked] = self.check(site(methods=["GET"], paths=["/api/"],
+                                    readGateway={"sources": ["10.20.0.6/32"], "credential": "stargate-token"},
+                                    allow=["10.20.1.5/32", "10.20.0.6/32"]))
+        self.assertEqual(checked["port"], 443)
+        self.assertEqual(checked["methods"], ["GET", "HEAD"])
+        self.assertEqual(checked["readGateway"]["sources"], ["10.20.0.6/32"])
+        self.assertEqual(self.check(), [])
+        self.assertEqual(web.config(None, UPSTREAMS, RESERVED), [])
+
+    def test_unsafe_or_incomplete_sites_are_refused_by_name(self):
+        cases = [
+            ({"address": "0.0.0.0"}, "Site fleet-api listens on 0.0.0.0, every address"),
+            ({"address": "::"}, "every address"),
+            ({"address": "203.0.113.4"}, "203.0.113.4 is not private"),
+            ({"address": "127.0.0.1"}, "127.0.0.1 is loopback: only a site with overlayUser"),
+            ({"overlayUser": "subspace-headscale-router"}, "has overlayUser, so it listens on a loopback address"),
+            ({"address": "127.0.0.1", "overlayUser": "ss-orion"}, "overlayUser must name the Linux account"),
+            ({"address": "127.0.0.1", "overlayUser": "root"}, "overlayUser must name the Linux account"),
+            ({"upstream": 3000}, "fleet service's port"),
+            ({"upstream": "apache"}, "unknown upstream 'apache'"),
+            ({"upstream": 8070}, "fleet service's port"),
+            ({"port": 8317}, "port 8317 is a fleet service's port"),
+            ({"allow": []}, "allow needs one or more CIDRs"),
+            ({"allow": ["10.20.1.5/24"]}, "allow: 10.20.1.5/24 has host bits set"),
+            ({"hosts": ["Stargate.example.com"]}, "lowercase DNS names"),
+            ({"certificate": "../fleet.crt"}, "file name in the secrets directory"),
+            ({"methods": ["CONNECT"]}, "methods must name HTTP methods"),
+            ({"paths": ["api"]}, "path prefixes"),
+            ({"listen": "10.20.0.6"}, "unknown field: listen"),
+            ({"management": {"fleetId": FLEET, "apiOrigin": "https://api.example.com"}}, "needs the cliproxy upstream"),
+            ({"readGateway": {"sources": ["10.20.0.9/32"], "credential": "token"}}, "not in allow"),
+            ({"upstream": "previews", "readGateway": {"sources": ["10.20.1.5/32"], "credential": "token"}},
+             "cannot combine readGateway"),
+        ]
+        for change, message in cases:
+            with self.subTest(change=change), self.assertRaisesRegex(Invalid, message):
+                self.check(site(**change))
+        with self.assertRaisesRegex(Invalid, "names agentsview, which is off"):
+            web.config([site(upstream="agentsview")], {**UPSTREAMS, "agentsview": None}, RESERVED)
+        with self.assertRaisesRegex(Invalid, "names api, which is off"):
+            web.config([site(upstream="api")], {**UPSTREAMS, "api": None}, RESERVED)
+
+    def test_an_overlay_site_listens_on_loopback_for_its_forwarding_account(self):
+        [checked] = self.check(site(address="127.0.0.1", port=18444, overlayUser="subspace-headscale-router",
+                                    allow=["127.0.0.1/32"],
+                                    readGateway={"sources": ["127.0.0.1/32"], "credential": "stargate-token"}))
+        self.assertEqual((checked["address"], checked["overlayUser"]), ("127.0.0.1", "subspace-headscale-router"))
+        overlay = {"address": "127.0.0.1", "port": 18444, "allow": ["127.0.0.1/32"]}
+        router = site(**overlay, overlayUser="subspace-headscale-router")
+        with self.assertRaisesRegex(Invalid, "Site other names overlayUser other-router on 127.0.0.1:18444, where site "
+                                    "fleet-api names subspace-headscale-router"):
+            self.check(router, site(**overlay, name="other", hosts=["other.fleet.example.com"],
+                                    overlayUser="other-router"))
+        # Another loopback address, or a private address, with the same port number is another listener.
+        self.assertEqual(len(self.check(
+            router, site(**{**overlay, "address": "127.0.0.2"}, name="other", overlayUser="other-router"),
+            site(name="private", port=18444))), 3)
+
+    def test_a_hostname_is_served_once_per_address_and_port(self):
+        with self.assertRaisesRegex(Invalid, "Site second repeats stargate.fleet.example.com on 10.20.0.6:443, which "
+                                    "site fleet-api already serves"):
+            self.check(site(), site(name="second"))
+        self.assertEqual(len(self.check(site(), site(name="second", port=8443))), 2)
+        with self.assertRaisesRegex(Invalid, "which the officer code view already serves"):
+            self.check(site(hosts=["atlas.code.example.com"]), officer=[("10.20.0.6", 443, "atlas.code.example.com")])
+        with self.assertRaisesRegex(Invalid, "declared twice"):
+            self.check(site(), site(port=8443))
+
+
+class FileTests(unittest.TestCase):
+    def setUp(self):
+        self.work = tempfile.TemporaryDirectory()
+        self.addCleanup(self.work.cleanup)
+        self.root = Path(self.work.name)
+        self.secrets = self.root / "fleet.secrets"
+        (self.secrets / "sites").mkdir(parents=True, mode=0o700)
+        self.secrets.chmod(0o700)
+        self.installed = self.root / "installed"
+        self.installed.mkdir(mode=0o700)
+        certificate(self.secrets / "sites", ["stargate.fleet.example.com"])
+        token = self.secrets / "sites" / "stargate-token"
+        token.write_text("fixture-service-token-0001\n")
+        token.chmod(0o600)
+        self.sites = web.config([site(readGateway={"sources": ["10.20.1.5/32"], "credential": "stargate-token"})],
+                                UPSTREAMS, RESERVED)
+
+    def test_files_come_from_the_secrets_directory_or_the_installed_copies(self):
+        files = web.site_files(self.sites, self.secrets, self.installed)
+        self.assertEqual(sorted(files), ["fleet.crt", "fleet.key", "stargate-token"])
+        web.check_files(self.sites, files)
+        for name, contents in files.items():
+            (self.installed / name).write_bytes(contents)
+            (self.installed / name).chmod(0o600)
+        self.assertEqual(web.site_files(self.sites, None, self.installed), files)
+
+    def test_missing_open_or_wrong_files_are_refused(self):
+        with self.assertRaisesRegex(Invalid, "Site fleet-api: supply its certificate fleet.crt"):
+            web.site_files(self.sites, None, self.installed)
+        (self.secrets / "sites" / "fleet.key").chmod(0o640)
+        with self.assertRaisesRegex(Invalid, "owner-only"):
+            web.site_files(self.sites, self.secrets, self.installed)
+        (self.secrets / "sites" / "fleet.key").chmod(0o600)
+        files = web.site_files(self.sites, self.secrets, self.installed)
+        with self.assertRaisesRegex(Invalid, "expired"):
+            web.check_files(self.sites, files, now=time.time() + 10 * 86400)
+        wider = web.config([site(hosts=["stargate.fleet.example.com", "sessions.fleet.example.com"])],
+                           UPSTREAMS, RESERVED)
+        with self.assertRaisesRegex(Invalid, "certificate fleet.crt does not cover sessions.fleet.example.com"):
+            web.check_files(wider, files)
+        other_crt, other_key = certificate(self.root, ["stargate.fleet.example.com"], "other")
+        with self.assertRaisesRegex(Invalid, "key fleet.key is not an unencrypted key for certificate"):
+            web.check_files(self.sites, {**files, "fleet.key": other_key.read_bytes()})
+        with self.assertRaisesRegex(Invalid, "not a PEM certificate"):
+            web.check_files(self.sites, {**files, "fleet.crt": b"not a certificate"})
+        with self.assertRaisesRegex(Invalid, "must hold one bearer token"):
+            web.check_files(self.sites, {**files, "stargate-token": b"short"})
+        self.assertTrue(web.covers("*.fleet.example.com", "stargate.fleet.example.com"))
+        self.assertFalse(web.covers("*.example.com", "stargate.fleet.example.com"))
+
+
+class HostTests(unittest.TestCase):
+    sites = web.config([site()], UPSTREAMS, RESERVED)
+
+    def test_an_address_the_vm_lacks_or_a_taken_port_is_refused(self):
+        with patch.object(web, "owned", return_value=False), \
+                self.assertRaisesRegex(Invalid, "Site fleet-api: this VM does not have the address 10.20.0.6"):
+            web.check_host(self.sites)
+        overlay = web.config([site(address="127.0.0.1", port=18444, overlayUser="subspace-missing-router",
+                                   allow=["127.0.0.1/32"])], UPSTREAMS, RESERVED)
+        with patch.object(web, "owned", return_value=True), \
+                self.assertRaisesRegex(Invalid, "overlayUser subspace-missing-router is not a Linux account"):
+            web.check_host(overlay)
+        ss = ("LISTEN 0 511 10.20.0.6:443 0.0.0.0:* users:((\"httpd\",pid=123,fd=6)) uid:0 ino:1 sk:1\n"
+              "LISTEN 0 511 [::]:80 [::]:* uid:0 ino:2 sk:2\n")
+        with patch.object(web, "owned", return_value=True), \
+                patch.object(web.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, ss, "")):
+            self.assertEqual(web.listening()[1], ("::", 80, None, 0))
+            with self.assertRaisesRegex(Invalid, r"httpd \(root\) already listens on 10.20.0.6:443"):
+                web.check_host(self.sites)
+        accounts = {0: "root", 33: "www-data", 997: "ss-fleet-officer-code", 999: "ss-fleet-web", 1001: "ss-orion"}
+
+        def check(line):
+            with patch.object(web, "owned", return_value=True), \
+                    patch.object(web.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, line, "")), \
+                    patch.object(web.pwd, "getpwuid", side_effect=lambda uid: SimpleNamespace(pw_name=accounts[uid])):
+                web.check_host(self.sites)
+
+        refused = [
+            ("LISTEN 0 4096 *:443 *:* uid:33", r"another process \(www-data\) already listens on \*:443"),
+            ("LISTEN 0 4096 0.0.0.0:443 0.0.0.0:*", "another process already listens on 0.0.0.0:443"),
+            # An officer, or any fleet account other than the web server's, holding the site's port is refused.
+            ('LISTEN 0 5 10.20.0.6:443 0.0.0.0:* users:(("python3",pid=7,fd=3)) uid:1001',
+             r"python3 \(ss-orion\) already listens on 10.20.0.6:443"),
+            ("LISTEN 0 5 10.20.0.6:443 0.0.0.0:* uid:1001", r"another process \(ss-orion\) already listens"),
+            ('LISTEN 0 5 10.20.0.6:443 0.0.0.0:* users:(("python3",pid=7,fd=3)) uid:999',
+             r"python3 \(ss-fleet-web\) already listens"),
+        ]
+        for line, message in refused:
+            with self.subTest(line=line), self.assertRaisesRegex(Invalid, message):
+                check(line)
+        # The fleet's own web server, or the OfficerCode server it replaces on an upgrade, holds the port on a rerun;
+        # a dry run without root sees only the account.
+        for line in ('LISTEN 0 4096 10.20.0.6:443 0.0.0.0:* users:(("caddy",pid=9,fd=7)) uid:999',
+                     'LISTEN 0 4096 10.20.0.6:443 0.0.0.0:* users:(("caddy",pid=9,fd=7)) uid:997',
+                     "LISTEN 0 4096 10.20.0.6:443 0.0.0.0:* uid:999"):
+            with self.subTest(line=line):
+                check(line)
+
+
+class RenderTests(unittest.TestCase):
+    def render(self, entry, token="fixture-service-token-0001"):
+        [checked] = web.config([entry], UPSTREAMS, RESERVED)
+        tokens = {checked["readGateway"]["credential"]: token} if "readGateway" in checked else {}
+        return web.site_block(checked, UPSTREAMS, Path("/tls/site.crt"), Path("/tls/site.key"), tokens,
+                              mockups.files(Path("/previews")), "fixture-management-key", Path("/static"))
+
+    def test_a_site_block_restricts_sources_paths_and_methods(self):
+        block = self.render(site(paths=["/api/"], methods=["GET"]))
+        self.assertIn("https://stargate.fleet.example.com {\n    bind 10.20.0.6\n", block)
+        self.assertIn("protocols tls1.2 tls1.3", block)
+        self.assertIn("@outside not remote_ip 10.20.1.5/32 10.20.1.6/32", block)
+        self.assertIn("@offPath not path /api/*", block)
+        self.assertIn("@offMethod not method GET HEAD", block)
+        self.assertIn("reverse_proxy 127.0.0.1:8484 {\n            header_up Host {upstream_hostport}", block)
+        self.assertNotIn("Authorization", block)
+
+    def test_a_read_gateway_sends_only_the_current_credential(self):
+        entry = site(readGateway={"sources": ["10.20.0.6/32"], "credential": "stargate-token"},
+                     allow=["10.20.1.5/32", "10.20.0.6/32"])
+        first = self.render(entry)
+        self.assertIn('header_up Authorization "Bearer fixture-service-token-0001"', first)
+        self.assertIn("not method GET HEAD OPTIONS", first)
+        replaced = self.render(entry, "fixture-service-token-0002")
+        self.assertIn("fixture-service-token-0002", replaced)
+        self.assertNotIn("fixture-service-token-0001", replaced)
+
+    def test_an_api_site_never_serves_development_sign_in(self):
+        block = self.render(site(name="demo-api", hosts=["api.subspace.test"], upstream="api"))
+        self.assertIn("@devSignIn path /api/v1/auth/dev*", block)
+        self.assertIn("respond @devSignIn 404", block)
+        self.assertIn("reverse_proxy 127.0.0.1:3000\n", block)
+        self.assertNotIn("upstream_hostport", block)
+
+    def test_a_previews_site_serves_the_published_files_without_a_proxy(self):
+        block = self.render(site(name="previews", hosts=["previews.fleet.example.com"], upstream="previews",
+                                 paths=["/p/"], methods=["GET"]))
+        self.assertIn("root * /previews/public", block)
+        self.assertNotIn("reverse_proxy", block)
+
+    @unittest.skipUnless(CADDY, "Validating the Caddyfile needs Caddy on PATH (or CADDY).")
+    def test_the_whole_configuration_adapts(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            crt, key = certificate(folder, list(HOSTS))
+            blocks = [mockups.block(folder, 8090)]
+            for entry in (site(readGateway={"sources": ["10.20.0.6/32"], "credential": "token"},
+                               allow=["10.20.1.5/32", "10.20.0.6/32"]),
+                          site(name="previews", hosts=["previews.fleet.example.com"], upstream="previews"),
+                          site(name="cpa", hosts=["cpa.fleet.example.com"], upstream="cliproxy",
+                               management={"fleetId": FLEET, "apiOrigin": "https://api.example.com"})):
+                [checked] = web.config([entry], UPSTREAMS, RESERVED)
+                blocks.append(web.site_block(checked, UPSTREAMS, crt, key, {"token": "fixture-service-token-0001"},
+                                             mockups.files(folder), "fixture-management-key", folder))
+            config = folder / "Caddyfile"
+            config.write_text(web.caddyfile(folder / "caddy", blocks))
+            adapted = web.adapt(CADDY, config)
+            text = json.dumps(adapted)
+            self.assertNotIn('"h3"', text)
+            self.assertNotIn("acme", text)
+            # Every TLS connection policy names its SNI: there is no catch-all for undeclared names.
+            policies = [policy for server in adapted["apps"]["http"]["servers"].values()
+                        for policy in server.get("tls_connection_policies", [])]
+            self.assertTrue(policies)
+            self.assertTrue(all(policy.get("match", {}).get("sni") for policy in policies))
+            config.write_text(config.read_text() + "\nbroken {\n")
+            with self.assertRaisesRegex(Invalid, "Caddy refused the web server configuration"):
+                web.adapt(CADDY, config)
+
+
+@contextmanager
+def fixture_server(reply):
+    """A loopback HTTP server: reply(method, path, headers, body) -> (status, headers, body)."""
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def handle_any(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b""
+            seen.append((self.command, self.path, dict(self.headers)))
+            status, headers, payload = reply(self.command, self.path, self.headers, body)
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        do_GET = do_POST = do_HEAD = do_PUT = handle_any
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as http:
+        worker = Thread(target=http.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield http.server_port, seen
+        finally:
+            http.shutdown()
+            worker.join()
+
+
+# Spellings of the development sign-in route (POST /api/v1/auth/dev/token) and its prefix.
+DEV_SIGN_IN_SPELLINGS = (
+    "/api/v1/auth/dev", "/api/v1/auth/dev/", "/api/v1/auth/dev/x", "//api/v1/auth/dev", "/api/v1//auth/dev",
+    "/api/v1/./auth/dev", "/api/v1/x/../auth/dev", "/api/v1/auth/%64ev", "/api/v1/auth/dev%2F", "/API/V1/AUTH/DEV",
+    "/api/v1/auth/dev;x", "/api/v1/auth/dev?x=1", "/api/v1/auth/dev/token", "/api/v1/auth/dev/token/",
+    "//api/v1/auth/dev/token", "/api/v1//auth/dev/token", "/api/v1/./auth/dev/token", "/api/v1/x/../auth/dev/token",
+    "/api/v1/auth/%64ev/token", "/api/v1/auth/dev%2Ftoken", "/api/v1/auth/dev/%74oken", "/API/V1/AUTH/DEV/TOKEN",
+    "/api/v1/auth/dev;x/token", "/api/v1/auth/dev/token;x", "/api/v1/auth/dev/token?x=1", "/api%2Fv1/auth/dev/token",
+    "/api/v1/auth%2Fdev/token", "/%61pi/v1/auth/dev/token", "/api/v1/auth/d%65v/token", "/api/v1/auth/D%45V/token",
+    "/api/v1/auth/dev/token%3Bx", "/api/v1/auth/dev/./token", "/api/v1/auth/dev/token/.", "/api/v1/auth/dev//token",
+    "/api/v1/auth/dev%2f%2Ftoken", "/api/v1/%2e/auth/dev/token", "/api/v1/x/%2e%2e/auth/dev/token",
+    "/api/v1\\auth\\dev\\token", "/api/v1/auth/dev\\token", "/api/v1/auth/dev;/token", "/api/v1/auth;/dev/token",
+    "/api/v1;x/auth/dev/token",
+)
+
+
+def raw_request(port, host, context, method, target):
+    """Send the request target byte for byte, as http.client would not, and return the status."""
+    with context.wrap_socket(socket.create_connection(("127.0.0.1", port), 5), server_hostname=host) as sock:
+        sock.sendall(f"{method} {target} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 2\r\n"
+                     "Connection: close\r\n\r\n{}".encode())
+        data = b""
+        while chunk := sock.recv(65536):
+            data += chunk
+    return int(data.split(b" ", 2)[1])
+
+
+class TLSConnection(HTTPConnection):
+    def __init__(self, port, sni, context):
+        super().__init__("127.0.0.1", port, timeout=5)
+        self.sni, self.context = sni, context
+
+    def connect(self):
+        self.sock = self.context.wrap_socket(socket.create_connection(("127.0.0.1", self.port), 5),
+                                             server_hostname=self.sni)
+
+
+def free_port():
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        return reservation.getsockname()[1]
+
+
+@unittest.skipUnless(CADDY, "This integration check needs Caddy on PATH (or CADDY).")
+class LiveSiteTests(unittest.TestCase):
+    """One Caddy with several sites on one loopback listener, as the fleet's private listener would have them."""
+
+    def test_sites_answer_as_declared(self):
+        session = "subspace_management_session=fixture-session"
+
+        def api(method, path, headers, body):
+            good = (path == f"/api/v1/fleets/{FLEET}/management-session/check"
+                    and headers.get("Authorization") == "Bearer fixture-session" and not body)
+            return (204 if good else 401), {}, b""
+
+        def upstream(method, path, headers, body):
+            if path == "/management.html":
+                return 200, {"Content-Type": "text/html"}, b"<!doctype html><html><head><title>Panel</title></head></html>"
+            return 200, {"Set-Cookie": "upstream=1"}, f"{method} {path}".encode()
+
+        with tempfile.TemporaryDirectory() as work, fixture_server(api) as (api_port, api_seen), \
+                fixture_server(upstream) as (service, seen):
+            folder = Path(work)
+            # The wildcard covers names that no site declares, which Caddy must still refuse.
+            crt, key = certificate(folder, [*HOSTS, "*.fleet.example.com"])
+            preview = folder / "previews"
+            (preview / "public/p/orion/demo").mkdir(parents=True)
+            (preview / "public/p/orion/demo/index.html").write_text("preview")
+            static = folder / "static"
+            static.mkdir()
+            (static / "bootstrap.js").write_text((Path(web.__file__).parent / "cliproxy-panel.js").read_text())
+            port = free_port()
+            ports = {name: service for name in UPSTREAMS}
+            entries = [
+                site(name="normal", port=port, address="127.0.0.1", allow=["127.0.0.1/32"], upstream="dashboard",
+                     paths=["/api/"]),
+                site(name="gateway", hosts=["sessions.fleet.example.com"], port=port, address="127.0.0.1",
+                     allow=["127.0.0.1/32"], upstream="agentsview",
+                     readGateway={"sources": ["127.0.0.1/32"], "credential": "token"}),
+                site(name="previews", hosts=["previews.fleet.example.com"], port=port, address="127.0.0.1",
+                     allow=["127.0.0.1/32"], upstream="previews", paths=["/p/"], methods=["GET"]),
+                site(name="api", hosts=["api.fleet.example.com"], port=port, address="127.0.0.1",
+                     allow=["127.0.0.1/32"], upstream="api"),
+                site(name="elsewhere", hosts=["unused.fleet.example.com"], port=port, address="127.0.0.1",
+                     allow=["127.0.0.2/32"], upstream="dashboard"),
+                site(name="cpa", hosts=["cpa.fleet.example.com", "cpa2.fleet.example.com"], port=port,
+                     address="127.0.0.1", allow=["127.0.0.1/32"], upstream="cliproxy",
+                     management={"fleetId": FLEET, "apiOrigin": "https://api.example.com"}),
+            ]
+            blocks = []
+            for entry in entries:
+                # Rendered without validate's address checks, on loopback for the test.
+                checked = dict(entry, methods=sorted(set(entry.get("methods", [])) | (
+                    {"HEAD"} if "GET" in entry.get("methods", []) else set())))
+                if not checked["methods"]:
+                    checked.pop("methods")
+                if "management" in checked:
+                    checked["management"] = {"fleetId": FLEET, "apiOrigin": f"http://127.0.0.1:{api_port}"}
+                blocks.append(web.site_block(checked, ports, crt, key, {"token": "fixture-service-token-0001"},
+                                             mockups.files(preview), "fixture-management-key", static))
+            source = folder / "Caddyfile"
+            source.write_text(web.caddyfile(folder / "caddy", blocks))
+            # The fleet runs the adapted JSON, as render_web writes it.
+            config = folder / "caddy.json"
+            config.write_text(json.dumps(web.adapt(CADDY, source)))
+            context = ssl.create_default_context(cafile=str(crt))
+
+            def request(host, path, method="GET", headers=None, body=None):
+                connection = TLSConnection(port, host, context)
+                try:
+                    connection.request(method, path, body=body, headers={"Host": host, **(headers or {})})
+                    response = connection.getresponse()
+                    return response.status, dict(response.getheaders()), response.read()
+                finally:
+                    connection.close()
+
+            with (folder / "caddy.log").open("w") as log:
+                process = subprocess.Popen([CADDY, "run", "--config", config], stdout=log, stderr=log)
+                try:
+                    deadline = time.monotonic() + 10
+                    while True:
+                        try:
+                            request("stargate.fleet.example.com", "/api/")
+                            break
+                        except (ConnectionRefusedError, ssl.SSLError, OSError):
+                            self.assertIsNone(process.poll(), (folder / "caddy.log").read_text())
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(0.1)
+                    seen.clear()
+                    # A7, A8: an allowed source reaches its upstream; another gets 403 without reaching it.
+                    status, _, body = request("stargate.fleet.example.com", "/api/fleet")
+                    self.assertEqual((status, body), (200, b"GET /api/fleet"))
+                    self.assertEqual(seen[-1][2]["Host"], f"127.0.0.1:{service}")
+                    self.assertEqual(request("stargate.fleet.example.com", "/other")[0], 404)
+                    count = len(seen)
+                    self.assertEqual(request("unused.fleet.example.com", "/")[0], 403)
+                    self.assertEqual(len(seen), count)
+                    # A9, A10: an undeclared name or TLS 1.1 is refused in the handshake by the server, even a
+                    # name the loaded certificate covers. The client does not verify, so only the server can refuse.
+                    trusting = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                    trusting.check_hostname = False
+                    trusting.verify_mode = ssl.CERT_NONE
+                    declared = TLSConnection(port, "stargate.fleet.example.com", trusting)
+                    declared.connect()
+                    declared.close()
+                    for name in ("unknown.example.com", "other.fleet.example.com"):
+                        with self.subTest(sni=name), self.assertRaisesRegex(ssl.SSLError, "(?i)alert"):
+                            TLSConnection(port, name, trusting).connect()
+                    old = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                    old.load_verify_locations(str(crt))
+                    old.set_ciphers("DEFAULT:@SECLEVEL=0")
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", DeprecationWarning)
+                        old.minimum_version = ssl.TLSVersion.TLSv1
+                        old.maximum_version = ssl.TLSVersion.TLSv1_1
+                    with self.assertRaises(ssl.SSLError):
+                        TLSConnection(port, "stargate.fleet.example.com", old).connect()
+                    # The API's site serves everything but development sign-in, under the client's name.
+                    # Every spelling the API's router (Effect 4.1.4 on Bun) would route to development sign-in gets
+                    # 404 here. The few that reach the API are paths its router answers 404 (`;` ends its path;
+                    # Caddy escapes a backslash as %5C).
+                    reaching = {}
+                    for target in DEV_SIGN_IN_SPELLINGS:
+                        count = len(seen)
+                        status = raw_request(port, "api.fleet.example.com", context, "POST", target)
+                        if len(seen) > count:
+                            reaching[target] = seen[-1][1]
+                        else:
+                            self.assertEqual(status, 404, target)
+                    self.assertEqual(reaching, {
+                        "/api/v1/auth;/dev/token": "/api/v1/auth;/dev/token",
+                        "/api/v1;x/auth/dev/token": "/api/v1;x/auth/dev/token",
+                        "/api/v1\\auth\\dev\\token": "/api/v1%5Cauth%5Cdev%5Ctoken",
+                    })
+                    self.assertEqual(request("api.fleet.example.com", "/health")[:3:2], (200, b"GET /health"))
+                    self.assertEqual(seen[-1][2]["Host"], "api.fleet.example.com")
+                    # A11: previews are files under /p/, GET only.
+                    self.assertEqual(request("previews.fleet.example.com", "/p/orion/demo/")[2], b"preview")
+                    self.assertEqual(request("previews.fleet.example.com", "/p/orion/demo/", "POST", body=b"")[0], 403)
+                    self.assertEqual(request("previews.fleet.example.com", "/")[0], 404)
+                    # A12, A13: the read gateway swaps in the stored token and drops cookies and API keys.
+                    count = len(seen)
+                    status, _, _ = request("sessions.fleet.example.com", "/api/v1/sessions", headers={
+                        "Cookie": "a=b", "X-API-Key": "client-key", "Authorization": "Bearer client"})
+                    self.assertEqual(status, 200)
+                    headers = seen[-1][2]
+                    self.assertEqual(headers["Authorization"], "Bearer fixture-service-token-0001")
+                    self.assertNotIn("Cookie", headers)
+                    self.assertNotIn("X-API-Key", headers)
+                    self.assertEqual(request("sessions.fleet.example.com", "/api/v1/sessions", "POST", body=b"")[0], 403)
+                    self.assertEqual(len(seen), count + 1)
+                    # A15: the paired CLIProxyAPI panel.
+                    status, headers, _ = request("cpa.fleet.example.com", "/paired-management.html")
+                    self.assertEqual((status, headers["Location"]), (302, "/subspace-management/sign-in-required"))
+                    self.assertEqual(request("cpa.fleet.example.com", "/subspace-management/sign-in-required")[0], 401)
+                    status, headers, body = request("cpa.fleet.example.com", "/paired-management.html",
+                                                    headers={"Cookie": session})
+                    self.assertEqual(status, 200, (folder / "caddy.log").read_text())
+                    self.assertEqual(body, b'<!doctype html><html><head><script src="/subspace-management/'
+                                           b'bootstrap.js" defer></script><title>Panel</title></head></html>')
+                    self.assertEqual(headers["Cache-Control"], "private, no-store")
+                    panel = [entry for entry in seen if entry[1] == "/management.html"][-1][2]
+                    self.assertNotIn("Cookie", panel)
+                    self.assertNotIn("Authorization", panel)
+                    status, headers, body = request("cpa.fleet.example.com", "/subspace-management/bootstrap.js")
+                    self.assertEqual((status, headers["Content-Type"]), (200, "application/javascript"))
+                    self.assertIn(b"subspace-managed-session", body)
+                    paired = {"Authorization": "Bearer subspace-managed-session", "Cookie": session,
+                              "X-Management-Key": "client"}
+                    status, headers, _ = request("cpa.fleet.example.com", "/v0/management/config", headers=paired)
+                    self.assertEqual(status, 200)
+                    self.assertNotIn("Set-Cookie", headers)
+                    upstream_headers = seen[-1][2]
+                    self.assertEqual(upstream_headers["Authorization"], "Bearer fixture-management-key")
+                    self.assertNotIn("Cookie", upstream_headers)
+                    self.assertNotIn("X-Management-Key", upstream_headers)
+                    self.assertEqual(request("cpa.fleet.example.com", "/v0/management/config", "PUT", paired, b"")[0],
+                                     403)
+                    # Writes need the origin of one of the site's own names, through whichever name it was opened.
+                    for host in ("cpa.fleet.example.com", "cpa2.fleet.example.com"):
+                        with self.subTest(panel=host):
+                            origin = {"Origin": f"https://{host}:{port}"}
+                            count = len(seen)
+                            self.assertEqual(request(host, "/v0/management/config", "PUT",
+                                                     {**paired, **origin}, b"{}")[0], 200)
+                            self.assertEqual(seen[-1][:2], ("PUT", "/v0/management/config"))
+                            self.assertEqual(len(seen), count + 1)
+                            for foreign in ("https://evil.example.com", f"https://{host}", f"http://{host}:{port}"):
+                                self.assertEqual(request(host, "/v0/management/config", "POST",
+                                                         {**paired, "Origin": foreign}, b"{}")[0], 403)
+                            self.assertEqual(len(seen), count + 1)
+                    self.assertEqual(request("cpa.fleet.example.com", "/v8/management/config", headers={
+                        **paired, "Cookie": "subspace_management_session=wrong"})[0], 401)
+                    status, _, _ = request("cpa.fleet.example.com", "/v0/management/config",
+                                           headers={"Authorization": "Bearer own-key", "Cookie": session})
+                    self.assertEqual(seen[-1][2]["Authorization"], "Bearer own-key")
+                    self.assertNotIn("Cookie", seen[-1][2])
+                    self.assertTrue(all("fixture-management-key" not in str(entry) for entry in api_seen))
+                    self.assertNotIn("fixture-management-key", (folder / "caddy.log").read_text())
+                finally:
+                    process.terminate()
+                    process.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    unittest.main()

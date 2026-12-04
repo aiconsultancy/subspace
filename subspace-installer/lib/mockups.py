@@ -42,30 +42,29 @@ def enabled(cfg, person):
     return cfg.get("mockupPreviews", {}).get("enabled", False) and person["role"] == "captain"
 
 
-def caddyfile(home, port):
-    return f"""{{
-    admin off
-    persist_config off
-    storage file_system {{
-        root {home / "caddy"}
-    }}
-}}
+def files(home):
+    """The handlers that serve published previews under /p/ and nothing else."""
+    return f"""handle /p/* {{
+            root * {home / "public"}
+            header {{
+                Cache-Control "no-store"
+                X-Content-Type-Options "nosniff"
+                Content-Security-Policy "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
+            }}
+            file_server
+        }}
+        handle {{
+            respond 404
+        }}"""
 
-http://:{port} {{
+
+def block(home, port):
+    """The loopback preview listener that links and tunnels use."""
+    return f"""http://:{port} {{
     bind {HOST}
 
-    handle /p/* {{
-        root * {home / "public"}
-        header {{
-            Cache-Control "no-store"
-            X-Content-Type-Options "nosniff"
-            Content-Security-Policy "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
-        }}
-        file_server
-    }}
-
-    handle {{
-        respond 404
+    route {{
+        {files(home)}
     }}
 }}
 """

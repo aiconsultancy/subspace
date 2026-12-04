@@ -1,12 +1,14 @@
-"""Run the generated Caddy routes against isolated HTTP fixtures."""
+"""Run the generated Caddy routes against isolated HTTP fixtures, over TLS as the web server serves them."""
 
 import base64
 from contextlib import contextmanager
-from http.client import HTTPConnection
+import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import os
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -16,9 +18,11 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import officer_code  # noqa: E402
+import web  # noqa: E402
+from web_test import TLSConnection, certificate  # noqa: E402
 
 
-CADDY = shutil.which("caddy")
+CADDY = os.environ.get("CADDY") or shutil.which("caddy")
 COOKIE = "subspace_officer_code_session=fixture"
 FLEET = "00000000-0000-4000-8000-000000000001"
 CHECK = f"/api/v1/fleets/{FLEET}/officer-code-session/check"
@@ -46,11 +50,11 @@ def server(reply):
             worker.join()
 
 
-def get(port, host, path="/api/session", cookie=None):
+def get(context, port, host, path="/api/session", cookie=None):
     headers = {"Host": host}
     if cookie:
         headers["Cookie"] = cookie
-    connection = HTTPConnection("127.0.0.1", port, timeout=1)
+    connection = TLSConnection(port, host, context)
     try:
         connection.request("GET", path, headers=headers)
         response = connection.getresponse()
@@ -86,36 +90,40 @@ class OfficerCodeGatewayTests(unittest.TestCase):
             with socket.socket() as reservation:
                 reservation.bind(("127.0.0.1", 0))
                 port = reservation.getsockname()[1]
-            routes = {officer: {"url": f"https://{officer}.code.example.com"} for officer in ("atlas", "cygnus")}
-            config = home / "OfficerCode.Caddyfile"
-            config.write_text(officer_code.caddyfile(
-                {"fleetId": FLEET, "apiOrigin": f"http://127.0.0.1:{api}", "proxyPort": port},
-                routes, {"atlas": atlas, "cygnus": cygnus}, lambda officer: f"fixture-{officer}",
-                home, None, None,
-            ))
+            routes = {officer: {"url": f"https://{officer}.code.example.com:{port}"}
+                      for officer in ("atlas", "cygnus")}
+            crt, key = certificate(home, ["atlas.code.example.com", "cygnus.code.example.com"])
+            context = ssl.create_default_context(cafile=str(crt))
+            source = home / "Caddyfile"
+            source.write_text(web.caddyfile(home / "caddy", [officer_code.caddyfile(
+                {"fleetId": FLEET, "apiOrigin": f"http://127.0.0.1:{api}", "address": "127.0.0.1"},
+                routes, {"atlas": atlas, "cygnus": cygnus}, lambda officer: f"fixture-{officer}", web.tls(crt, key),
+            )]))
+            config = home / "caddy.json"
+            config.write_text(json.dumps(web.adapt(CADDY, source)))
             with (home / "caddy.log").open("w") as log:
-                process = subprocess.Popen([CADDY, "run", "--adapter", "caddyfile", "--config", config],
+                process = subprocess.Popen([CADDY, "run", "--config", config],
                                            stdout=log, stderr=log)
                 try:
                     deadline = time.monotonic() + 5
                     while True:
                         try:
-                            self.assertEqual(get(port, "atlas.code.example.com")[0], 303)
+                            self.assertEqual(get(context, port, "atlas.code.example.com")[0], 303)
                             break
-                        except ConnectionRefusedError:
+                        except (ConnectionRefusedError, ssl.SSLError):
                             self.assertIsNone(process.poll(), (home / "caddy.log").read_text())
                             self.assertLess(time.monotonic(), deadline)
                             time.sleep(0.05)
                     self.assertEqual(hits, [])
                     sessions = "/api/session?limit=500&order=desc"
-                    self.assertEqual(get(port, "atlas.code.example.com", sessions, COOKIE),
+                    self.assertEqual(get(context, port, "atlas.code.example.com", sessions, COOKIE),
                                      (200, f"atlas {sessions}".encode()))
-                    self.assertEqual(get(port, "cygnus.code.example.com", cookie=COOKIE),
+                    self.assertEqual(get(context, port, "cygnus.code.example.com", cookie=COOKIE),
                                      (200, b"cygnus /api/session"))
                     grant_status = 403
-                    self.assertEqual(get(port, "atlas.code.example.com", cookie=COOKIE)[0], 303)
+                    self.assertEqual(get(context, port, "atlas.code.example.com", cookie=COOKIE)[0], 303)
                     grant_status = 200
-                    self.assertEqual(get(port, "atlas.code.example.com", cookie=COOKIE)[0], 503)
+                    self.assertEqual(get(context, port, "atlas.code.example.com", cookie=COOKIE)[0], 503)
                     self.assertEqual(hits, ["atlas", "cygnus"])
                 finally:
                     process.terminate()

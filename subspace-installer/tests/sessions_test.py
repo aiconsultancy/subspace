@@ -26,6 +26,7 @@ import runtime  # noqa: E402
 import sessions  # noqa: E402
 
 MANAGEMENT_KEY = {"proxy-management-key": "fixture-proxy-management-key"}
+FLEET_UUID = "00000000-0000-4000-8000-000000000001"
 
 GOLDEN = Path(__file__).resolve().parent / "golden" / "default-render.json"
 
@@ -404,7 +405,9 @@ class InstalledFleet(unittest.TestCase):
         for name in ("directory", "run", "configure_git", "install_toolchains", "install_screenshots"):
             self.start(patch.object(runtime, name))
         self.start(patch.object(runtime.subprocess, "run"))
-        self.start(patch.object(runtime, "account", side_effect=lambda user, home, mode=0o700: home))
+        self.start(patch.object(runtime, "account", side_effect=lambda user, home, mode=0o700, group=None: home))
+        self.start(patch.object(runtime, "share_previews"))
+        self.start(patch.object(runtime.web, "adapt", side_effect=lambda caddy, path: {"adapted": str(path)}))
         self.start(patch.object(runtime, "render_proxy", return_value="subspace-fleet-proxy.service"))
         self.start(patch.object(runtime, "render_view", return_value=["subspace-fleet-view.service"]))
         self.start(patch.object(runtime, "render_firewall", return_value=runtime.FIREWALL))
@@ -429,18 +432,79 @@ class InstalledFleet(unittest.TestCase):
         self.events.clear()
         runtime.render(runtime.validate(config, secrets), {"tokens": MANAGEMENT_KEY, "cloud": {}})
 
+    def test_one_web_server_serves_previews_officer_code_and_sites(self):
+        config, secrets = crew_fleet("orion")
+        config.pop("mockupPreviews")
+        crt, key = self.etc / "officer.crt", self.etc / "officer.key"
+        crt.write_text("officer certificate\n")
+        key.write_text("officer key\n")
+        config["officerCode"] = {"address": "10.20.0.6", "domain": "code.fleet.example.com", "fleetId": FLEET_UUID,
+                                 "apiOrigin": "https://api.example.com", "tlsCertificate": str(crt),
+                                 "tlsPrivateKey": str(key)}
+        sites = self.etc / "sites"
+        sites.mkdir()
+        for name, text in (("fleet.crt", "site certificate\n"), ("fleet.key", "site key\n"),
+                           ("view-token", "fixture-view-token-0001\n")):
+            (sites / name).write_text(text)
+        view = {"name": "sessions", "hosts": ["sessions.fleet.example.com"], "address": "10.20.0.6",
+                "upstream": "agentsview", "certificate": "fleet.crt", "key": "fleet.key",
+                "allow": ["10.20.1.5/32", "10.20.0.6/32"],
+                "readGateway": {"sources": ["10.20.0.6/32"], "credential": "view-token"}}
+        panel = {"name": "cpa", "hosts": ["cpa.fleet.example.com"], "address": "10.20.0.7", "port": 8443,
+                 "upstream": "cliproxy", "certificate": "fleet.crt", "key": "fleet.key", "allow": ["10.20.1.5/32"],
+                 "management": {"fleetId": FLEET_UUID, "apiOrigin": "https://api.example.com"}}
+        config["sites"] = [view, panel]
+        self.render(config, secrets)
+        units = (self.etc / "units").read_text().splitlines()
+        self.assertEqual([unit for unit in units if unit.startswith("subspace-fleet-web")], ["subspace-fleet-web.service"])
+        self.assertNotIn("subspace-fleet-officer-code.service", units)
+        caddyfile = (self.etc / "web/Caddyfile").read_text()
+        self.assertEqual(caddyfile.count("admin off"), 1)
+        for text in ("http://:8090 {", "https://orion.code.fleet.example.com {", "https://sessions.fleet.example.com {",
+                     "https://cpa.fleet.example.com:8443 {", 'Authorization "Bearer fixture-view-token-0001"',
+                     'Authorization "Bearer fixture-proxy-management-key"',
+                     f"tls {self.etc}/web/tls/site-fleet.crt {self.etc}/web/tls/site-fleet.key"):
+            self.assertIn(text, caddyfile)
+        self.assertEqual((self.etc / "web-listeners").read_text(), "10.20.0.6 443\n10.20.0.7 8443\n")
+        self.assertEqual((self.etc / "web/tls/officer-code.crt").read_text(), "officer certificate\n")
+        self.assertIn("bootstrap.js", os.listdir(self.etc / "web/static"))
+        unit = (self.systemd / "subspace-fleet-web.service").read_text()
+        self.assertIn("User=ss-fleet-web", unit)
+        self.assertIn(f"caddy run --config {self.etc}/web/caddy.json", unit)
+        self.assertEqual(json.loads((self.etc / "web/caddy.json").read_text()), {"adapted": f"{self.etc}/web/Caddyfile"})
+        self.assertIn("AmbientCapabilities=CAP_NET_BIND_SERVICE", unit)
+
+        # A replaced token is the only one sent; a removed site is no longer served.
+        (sites / "view-token").write_text("fixture-view-token-0002\n")
+        config["sites"] = [view]
+        self.render(config, secrets)
+        caddyfile = (self.etc / "web/Caddyfile").read_text()
+        self.assertIn("fixture-view-token-0002", caddyfile)
+        self.assertNotIn("fixture-view-token-0001", caddyfile)
+        self.assertNotIn("cpa.fleet.example.com", caddyfile)
+        self.assertEqual((self.etc / "web-listeners").read_text(), "10.20.0.6 443\n")
+        self.assertNotIn("bootstrap.js", os.listdir(self.etc / "web/static"))
+
+        config.pop("sites")
+        config.pop("officerCode")
+        config["mockupPreviews"] = {"enabled": False}
+        self.render(config, secrets)
+        self.assertFalse((self.etc / "web/Caddyfile").exists())
+        self.assertEqual(os.listdir(self.etc / "web/tls"), [])
+        self.assertIn("subspace-fleet-web.service", (self.etc / "retired-units").read_text().splitlines())
     def test_default_mockups_and_impeccable_are_wired_and_retire_independently(self):
         config, secrets = crew_fleet("orion")
         config.pop("mockupPreviews")
         config.pop("impeccable")
         self.render(config, secrets)
 
-        preview_unit = "subspace-fleet-preview.service"
+        preview_unit = "subspace-fleet-web.service"
         broker_unit = "subspace-fleet-preview-publisher.service"
         units = (self.etc / "units").read_text().splitlines()
         self.assertIn(preview_unit, units)
         self.assertIn(broker_unit, units)
-        self.assertIn("bind 127.0.0.1", (self.etc / "preview.Caddyfile").read_text())
+        self.assertIn("http://:8090 {\n    bind 127.0.0.1", (self.etc / "web/Caddyfile").read_text())
+        self.assertIn("UMask=0027", (self.systemd / broker_unit).read_text())
         self.assertIn("http://127.0.0.1:8090/", (self.systemd / broker_unit).read_text())
         engine = json.loads((self.etc / "opencode-orion.json").read_text())
         self.assertIn("officer-previews.ts", json.dumps(engine))
@@ -458,7 +522,7 @@ class InstalledFleet(unittest.TestCase):
         config["mockupPreviews"]["url"] = "HTTP://PREVIEWS.EXAMPLE.COM:8080/"
         self.render(config, secrets)
         self.assertIn("http://previews.example.com:8080/", (self.systemd / broker_unit).read_text())
-        self.assertIn("bind 127.0.0.1", (self.etc / "preview.Caddyfile").read_text())
+        self.assertIn("bind 127.0.0.1", (self.etc / "web/Caddyfile").read_text())
 
         config["mockupPreviews"]["enabled"] = False
         config["impeccable"] = True

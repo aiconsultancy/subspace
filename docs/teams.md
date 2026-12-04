@@ -79,9 +79,11 @@ ingress:
 
 In the dashboard, choose the **UNIX** service type with the same path and
 socket. `cloudflared` running as root can open the socket. If it runs as
-another user, put that user in a group and set `socketGroup` below. Another
-HTTPS reverse proxy works the same way: publish exactly that path to that
-socket, and nothing else.
+another user, put that user in a group and set `socketGroup` below. Publish
+exactly that path to that socket, and nothing else. Use `cloudflared` for
+this: the fleet's web server serves private names only, so a site on it
+cannot publish this public endpoint, and the fleet VM runs no other web
+server.
 
 ## 5. Configure the fleet
 

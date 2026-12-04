@@ -431,6 +431,19 @@ if [[ -d $scratch/irc-certs ]]; then
         install_file "$bundle" "$etc/irc-certs/${bundle##*/}" 0600
     done
 fi
+# The files fleet.json's sites name, which runtime.py prepare checked: this directory holds exactly them.
+install -d -m 0700 "$etc/sites"
+for file in "$etc/sites/"*; do
+    if [[ -f $file && ! -f $scratch/sites/${file##*/} ]]; then
+        rm -f -- "$file"
+        touch "$state/pending"
+    fi
+done
+if [[ -d $scratch/sites ]]; then
+    for file in "$scratch/sites/"*; do
+        install_file "$file" "$etc/sites/${file##*/}" 0600
+    done
+fi
 install_releases
 install_impeccable
 checkout_source stargate "${source[0]}" "${source[1]}"
@@ -445,9 +458,11 @@ if [[ ${source[2]} == local ]]; then
     checkout_source irc "${source[3]}" "${source[4]}"
     [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
-for program in runtime.py agentsview.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py medical.py sessions.py standard_channels.py fleet_records.py toolchains.py screenshots.py memory.py mockups.py officer_code.py crew_mapping.py fleet_checkout.py; do
+for program in runtime.py agentsview.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py medical.py sessions.py standard_channels.py fleet_records.py toolchains.py screenshots.py memory.py mockups.py officer_code.py web.py crew_mapping.py fleet_checkout.py; do
     install_file "$here/lib/$program" "$app/lib/$program" 0755
 done
+# The paired CLIProxyAPI panel's sign-in script, which the web server serves for a management site.
+install_file "$here/lib/cliproxy-panel.js" "$app/lib/cliproxy-panel.js" 0644
 install_file "$here/vm/postgres_check.py" "$app/lib/postgres_check.py" 0644
 # The screenshot tools' pinned versions and renderer, which runtime.py render installs from.
 install -d -m 0755 "$app/lib/screenshots"

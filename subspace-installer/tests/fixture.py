@@ -432,9 +432,21 @@ def write(example):
     cfg["operatorUsers"] = ["fixture-operator"]
     (WORK / "irc.pem").chmod(0o644)
     cfg["api"] = {"url": "http://127.0.0.1:3000/api", "initiatives": [INITIATIVE], "agentUrl": "http://127.0.0.1:3001"}
+    officer_crt, officer_key = certificate(WORK, "officer-code", ["*.code.fleet.example.com"])
     cfg["officerCode"] = {"address": "10.20.0.6", "domain": "code.fleet.example.com",
                           "fleetId": "00000000-0000-4000-8000-000000000001", "apiOrigin": "https://api.example.com",
-                          "proxyPort": 8092, "proxyUser": "www-data"}
+                          "tlsCertificate": str(officer_crt), "tlsPrivateKey": str(officer_key)}
+    # An operator site on the container's own private address, with a read gateway for that address.
+    address = site_address()
+    sites = WORK / "fleet.secrets" / "sites"
+    sites.mkdir(parents=True, mode=0o700)
+    certificate(sites, "fleet", ["sessions.fleet.example.com"])
+    (sites / "sessions-token").write_text("fixture-sessions-token-0001\n")
+    (sites / "sessions-token").chmod(0o600)
+    cfg["sites"] = [{"name": "sessions", "hosts": ["sessions.fleet.example.com"], "address": address,
+                     "upstream": "agentsview", "certificate": "fleet.crt", "key": "fleet.key",
+                     "allow": ["10.20.1.5/32", f"{address}/32"],
+                     "readGateway": {"sources": [f"{address}/32"], "credential": "sessions-token"}}]
     cfg["medical"].update(enabled=True, baseUrl="http://127.0.0.1:18081",
                           projects=["your-project", "other-project"], intervalSeconds=300)
     cfg["repositories"] = [
@@ -463,6 +475,21 @@ def write(example):
             file.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
             file.write_text(f"Synthetic read-only {name} for {agent}\n")
             file.chmod(0o600)
+
+
+def site_address():
+    return subprocess.run(["hostname", "-I"], check=True, capture_output=True, text=True).stdout.split()[0]
+
+
+def certificate(folder, name, hosts):
+    crt, key = folder / f"{name}.crt", folder / f"{name}.key"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt,
+                    "-days", "2", "-subj", f"/CN={hosts[0]}",
+                    "-addext", "subjectAltName=" + ",".join(f"DNS:{host}" for host in hosts)],
+                   check=True, capture_output=True)
+    for path in (crt, key):
+        path.chmod(0o600)
+    return crt, key
 
 
 def cloud_source(agent, name):
@@ -579,7 +606,8 @@ def check_shape(phase):
     firewall = (etc / "firewall.nft").read_text()
     operator = pwd.getpwnam("fixture-operator").pw_uid
     assert f'tcp dport 8070 meta skuid != {{ 0, {operator} }}' in firewall
-    view_users = {0, operator, pwd.getpwnam("ss-fleet-view").pw_uid}
+    # The fixture's sessions site names AgentsView, so the web server may reach it, and nothing else.
+    view_users = {0, operator, pwd.getpwnam("ss-fleet-view").pw_uid, pwd.getpwnam("ss-fleet-web").pw_uid}
     assert f'tcp dport 8080 meta skuid != {{ {", ".join(map(str, sorted(view_users)))} }}' in firewall
     model_uids = {0, operator, pwd.getpwnam("ss-fleet-gateway").pw_uid, *(pwd.getpwnam(f"ss-{agent}").pw_uid for agent in MEMBERS)}
     for worker in CREW:

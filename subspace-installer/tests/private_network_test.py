@@ -738,7 +738,7 @@ class RenderTests(unittest.TestCase):
 
 
 class AuditTests(unittest.TestCase):
-    def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False):
+    def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             bin_dir = root / "bin"
@@ -770,6 +770,9 @@ esac
             (root / "answers.json").touch(mode=0o600)
             (root / "subspace-private-network").mkdir()
             (root / "subspace-private-network/tls.pem").touch(mode=0o600)
+            if web_listeners is not None:
+                (root / "subspace-fleet").mkdir()
+                (root / "subspace-fleet/web-listeners").write_text(web_listeners)
             program = (VM / "audit.sh").read_text().replace("export PATH=", f'export PATH="{bin_dir}":', 1)
             program = re.sub(r"^\(\( EUID == 0 \)\).*$", "", program, flags=re.M)
             # Use only fixtures, never live host files or firewall. The fixture owns its answers, not root.
@@ -810,11 +813,26 @@ esac
                 self.assertIn("FAIL", result.stdout)
 
     def test_tunnel_and_explicit_site_listener_layouts_keep_working(self):
-        socket = 'tcp LISTEN 0 20 10.20.1.4:9443 0.0.0.0:* users:(("nginx",pid=123,fd=6))'
+        socket = 'tcp LISTEN 0 20 10.20.1.4:9443 0.0.0.0:* users:(("example-site",pid=123,fd=6))'
         for sockets in ("", socket):
             with self.subTest(sockets=sockets):
                 result = self.audit(sockets, choice="")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_web_server_passes_only_on_its_recorded_private_site_listeners(self):
+        sockets = ('tcp LISTEN 0 4096 10.20.2.4:443 0.0.0.0:* users:(("caddy",pid=7,fd=8))\n'
+                   'tcp LISTEN 0 4096 [fd00:20::4]:8443 [::]:* users:(("caddy",pid=7,fd=9))')
+        result = self.audit(sockets, choice="", web_listeners="10.20.2.4 443\nfd00:20::4 8443\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS  The web server listens for its sites on private address 10.20.2.4:443.", result.stdout)
+        self.assertIn("PASS  The web server listens for its sites on private address [fd00:20::4]:8443.", result.stdout)
+        unrecorded = self.audit(sockets, choice="", web_listeners="10.20.2.4 443\n")
+        self.assertEqual(unrecorded.returncode, 1)
+        self.assertIn("FAIL  caddy has an unexpected non-loopback listener (tcp [fd00:20::4]:8443).", unrecorded.stdout)
+        public = self.audit('tcp LISTEN 0 4096 203.0.113.4:443 0.0.0.0:* users:(("caddy",pid=7,fd=8))',
+                            choice="", web_listeners="203.0.113.4 443\n")
+        self.assertEqual(public.returncode, 1)
+        self.assertIn("FAIL  The web server listens for its sites on non-private address 203.0.113.4:443.", public.stdout)
 
     def test_ipv6_interface_suffix_is_not_part_of_the_listener_address(self):
         sockets = '\n'.join(f'tcp LISTEN 0 20 [fd00:20::4]%example0:{port} [::]:* users:(("haproxy",pid=1,fd=6))'

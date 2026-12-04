@@ -354,8 +354,8 @@ answer it now.
     can reach. These can already be hosted elsewhere. Keep emergency SSH
     private. If they want to route an operator HTTPS gateway over Headscale,
     collect its distinct private address and the approved operators.
-    Also offer nginx with internal host names if they want browser-friendly
-    addresses.
+    Also offer [private HTTPS names](docs/private-access.md#private-https-names)
+    if they want browser-friendly addresses.
 
     Tailscale and Cloudflare setup need the user in their browser to sign
     in, approve this computer, and create a one-off auth key or tunnel token.

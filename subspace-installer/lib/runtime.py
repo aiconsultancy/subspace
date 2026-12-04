@@ -43,6 +43,7 @@ import sessions
 import standard_channels
 import toolchains
 from toolchains import Invalid
+import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
 
@@ -116,6 +117,8 @@ SUBSPACE_DATABASE_PORT = 5432
 # Matches the Ergo container's service group in subspace-irc/Dockerfile.
 ERGO_GID = 10001
 ACCOUNT = r"[a-zA-Z][a-zA-Z0-9_-]{0,31}"
+# Linux accounts subspace-setup creates after its dry runs, which a planned site may name (web.check_host).
+PLANNED_ACCOUNTS = "SUBSPACE_PLANNED_ACCOUNTS"
 ERGO_ACCOUNT = r"[a-z][a-z0-9_-]{0,31}"
 UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 FAMILIES = {"claude": "claude-sonnet-5-5", "codex": "gpt-5.4"}
@@ -1434,7 +1437,7 @@ def require_reply_dispatch(dispatch, audit_channel):
 
 
 def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
-    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages repositories fleetCheckout stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
+    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages repositories fleetCheckout stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
     slug = pattern(cfg["slug"], r"[a-z0-9][a-z0-9-]{0,34}", "fleet slug")
     # Fleets written before plain names leave it out, and keep their fleet-prefixed accounts and ship channels.
     naming = pattern(cfg.get("officerNames", "prefixed"), "|".join(standard_channels.NAMING),
@@ -1550,7 +1553,11 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         listeners += [6667 if irc["tls"] else irc["port"], irc["compose"]["tlsPort"], 8097]
     api = api_config(cfg["api"]) if "api" in cfg else None
     memory_options = memory_config(memory.config, cfg.get("memory", {}))
-    previews = fields(cfg.get("mockupPreviews", {}), "mockupPreviews", "enabled port url proxyUser")
+    previews = cfg.get("mockupPreviews", {})
+    require(not isinstance(previews, dict) or "proxyUser" not in previews,
+            "mockupPreviews.proxyUser is gone: the fleet's web server serves previews on a private name itself. "
+            "Remove it and declare a previews site in sites.")
+    previews = fields(previews, "mockupPreviews", "enabled port url")
     previews = {**previews, "enabled": boolean(previews.get("enabled", True)) and bool(cfg["captains"]),
                 "port": port(previews.get("port", mockups.PORT))}
     if "url" in previews:
@@ -1558,8 +1565,6 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             previews["url"] = mockups.origin(previews["url"])
         except fleet_records.Refused as error:
             raise Invalid(str(error)) from None
-    if "proxyUser" in previews:
-        pattern(previews["proxyUser"], ACCOUNT, "preview proxy Linux user")
     officer_web = officer_code.config(cfg.get("officerCode"), check_files)
     occupied = ({SUBSPACE_API_PORT, SUBSPACE_AGENT_API_PORT, SUBSPACE_DATABASE_PORT}
                 if memory_options["localApi"] else set())
@@ -1573,13 +1578,20 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         require(previews["port"] >= 1024, "The unprivileged preview port must be at least 1024.")
         require(previews["port"] not in occupied, "The preview port conflicts with a local Subspace API service.")
         listeners.append(previews["port"])
+    officer_hosts = []
     if officer_web:
-        require(officer_code.roster(officer_web, agents), "OfficerCode needs at least one OpenCode officer.")
-        officer_port = officer_web.get("proxyPort", 443)
-        if "proxyPort" in officer_web:
-            require(officer_port not in occupied, "OfficerCode proxyPort conflicts with a local Subspace API service.")
-        listeners.append(officer_port)
+        routes = officer_code.roster(officer_web, agents)
+        require(routes, "OfficerCode needs at least one OpenCode officer.")
+        officer_hosts = [(officer_web["address"], 443, urlsplit(route["url"]).hostname) for route in routes.values()]
     require(len(set(listeners)) == len(listeners), "Fleet listeners need distinct ports.")
+    sites = web.config(cfg.get("sites"), {
+        "stargate": stargate_api and stargate_api["port"], "dashboard": dashboard["port"],
+        "agentsview": view["port"] if view["enabled"] else None, "cliproxy": proxy_port,
+        "previews": previews["port"] if previews["enabled"] else None,
+        "api": SUBSPACE_API_PORT if memory_options["localApi"] or loopback_api(api) else None,
+    }, set(listeners) | occupied, officer_hosts)
+    # The web server's private listeners: no engine may take their ports.
+    listeners.extend(sorted(({site["port"] for site in sites} | ({443} if officer_web else set())) - set(listeners)))
     require(not (api or {}).get("fleetApiUrl") or stargate_api,
             "api.fleetApiUrl is the address of Stargate's Fleet API, which is off: set stargate.api, or remove it.")
     checkout = fleet_checkout.settings(cfg.get("fleetCheckout"), local_repositories,
@@ -1732,7 +1744,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         # The base screenshot tools (lib/screenshots.py): on unless fleet.json says "screenshots": false.
         "screenshots": boolean(cfg.get("screenshots", True)),
         "mockupPreviews": previews, "impeccable": boolean(cfg.get("impeccable", True)),
-        "officerCode": officer_web,
+        "officerCode": officer_web, "sites": sites,
         "maintenance": maintenance_config(cfg.get("maintenance", {})),
         "stargate": {**source({key: stargate[key] for key in ("repo", "ref") if key in stargate},
                               "Stargate source", STARGATE_REPO, STARGATE_REF), "api": stargate_api},
@@ -1904,7 +1916,7 @@ def extra_snapshot(cfg, directory, previous, prune):
         tokens.pop(ENROLMENT_TOKEN, None)
     if "reportChannel" in cfg["integrations"]["usage"]:
         require("proxy-management-key" in tokens, "Supply a proxy management key in the secrets directory.")
-    if cfg["usageGuard"]["enabled"] and "proxy-management-key" not in tokens:
+    if (cfg["usageGuard"]["enabled"] or management_site(cfg)) and "proxy-management-key" not in tokens:
         tokens["proxy-management-key"] = secrets.token_hex(32)
     if "proxy-management-key" in tokens:
         require(tokens["proxy-management-key"] != cfg["proxy"]["key"], "Use distinct proxy management and model client keys.")
@@ -1942,7 +1954,7 @@ def directory(path, mode, owner="root", group=None):
         path.chmod(mode)
 
 
-def account(user, home, mode=0o700):
+def account(user, home, mode=0o700, group=None):
     registry = STATE / "identity"
     directory(registry, 0o700)
     record = registry / user
@@ -1955,19 +1967,19 @@ def account(user, home, mode=0o700):
         write(record, f"{current.pw_uid}\n")
         previous = str(current.pw_uid)
     require(previous == str(current.pw_uid) and current.pw_dir == str(home), f"Linux user {user} is outside this fleet. Resolve the account collision.")
-    directory(home, mode, user)
+    directory(home, mode, user, group)
     return home
 
 
 def serve_unit(name, description, command, user, after=(), env=None, user_paths=(), post_start=None, *,
-               oneshot=False, toolchain=True, credential=None, service_options=(), unit_options=()):
+               oneshot=False, toolchain=True, credential=None, service_options=(), unit_options=(), umask="0077"):
     dependencies = " ".join(["network-online.target", FIREWALL, *after])
     lines = [
         "[Unit]", f"Description={description}", f"After={dependencies}", f"Requires={FIREWALL}",
         f"Wants={' '.join(['network-online.target', *after])}", *unit_options,
         "", "[Service]", "Type=oneshot" if oneshot else "Type=simple", f"User={user}",
         *([f"Environment=PATH={FLEET_PATH}"] if toolchain else []), "LogNamespace=subspace-fleet",
-        "UMask=0077", "NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectSystem=strict",
+        f"UMask={umask}", "NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectSystem=strict",
         # Agent homes live under /var/lib, so /home and /root can be hidden.
         "ProtectHome=yes", "PrivateDevices=yes", "ProtectProc=invisible", "CapabilityBoundingSet=",
         "ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes",
@@ -3132,7 +3144,8 @@ def render_proxy(cfg, tokens):
         "server": {"host": LOOPBACK, "port": proxy["port"], "kv-store": {"disabled": True}},
         "oauth": {"auth-dir": str(home / "auth")},
         "access": {"api-keys": [proxy["key"]]},
-        "management": {"allow-remote": False, "disable-control-panel": True},
+        # The paired panel is CLIProxyAPI's own, served through the web server's management site.
+        "management": {"allow-remote": False, "disable-control-panel": not management_site(cfg)},
         "routing": {"retry": {"request-retry": proxy["requestRetries"]}},
         "plugins": {"enabled": False},
     }
@@ -3141,6 +3154,16 @@ def render_proxy(cfg, tokens):
     config_path = save_settings("proxy", options, PROXY)
     return serve_unit("proxy", "CLIProxyAPI model proxy", f"{APP}/bin/cli-proxy-api --local-model --config {config_path}", PROXY, user_paths=[home],
                       service_options=memory.SHARED_OPTIONS)
+
+
+def loopback_api(api):
+    """Whether the api block's Subspace API is this VM's, on its usual loopback port."""
+    parts = urlsplit((api or {}).get("url") or "")
+    return parts.hostname in {"localhost", LOOPBACK} and parts.port == SUBSPACE_API_PORT
+
+
+def management_site(cfg):
+    return any("management" in site for site in cfg["sites"])
 
 
 def officer_history_enabled(cfg):
@@ -3218,9 +3241,10 @@ def render_mockups(cfg):
     if not options["enabled"]:
         mockups.TMPFILES.unlink(missing_ok=True)
         return []
-    home = account(mockups.USER, STATE / "previews")
-    caddy_state = home / "caddy"
-    directory(caddy_state, 0o700, mockups.USER)
+    account(web.USER, STATE / "web")
+    # The web server reads the published previews through the group; nobody else can.
+    home = account(mockups.USER, STATE / "previews", 0o2750, web.USER)
+    share_previews(home)
     sockets = mockups.SOCKETS
     directory(sockets.parent, 0o711)
     directory(sockets, 0o711)
@@ -3237,48 +3261,102 @@ def render_mockups(cfg):
 
     broker = [*stargate_tool(cfg, mockups.SCRIPT), "broker", str(home), str(sockets),
               mockups.address(options) + "/", *captains]
-    publisher = serve_unit("preview-publisher", "Stargate mockup publisher", " ".join(broker), mockups.USER,
-                           user_paths=[home, *private_sockets], toolchain=False)
-    config = ETC / "preview.Caddyfile"
-    write(config, mockups.caddyfile(home, options["port"]), 0o644)
-    command = f"{APP}/bin/caddy run --adapter caddyfile --config {config}"
-    caddy = serve_unit("preview", "Caddy mockup preview server", command, mockups.USER, [publisher],
-                       user_paths=[caddy_state], toolchain=False)
-    return [publisher, caddy]
+    return [serve_unit("preview-publisher", "Stargate mockup publisher", " ".join(broker), mockups.USER,
+                       user_paths=[home, *private_sockets], toolchain=False, umask="0027")]
 
 
-def render_officer_code(cfg, ports, seed, engines):
-    options = cfg["officerCode"]
-    sites = ETC / "officer-code-sites.json"
-    network_profile = ETC / "officer-code-network.json"
-    settings = ETC / "officer-code"
-    caddy = settings / "Caddyfile"
-    certificate, key = settings / "tls.crt", settings / "tls.key"
+def share_previews(home):
+    """Give the web server's group read access to everything already published, as the publisher's UMask and
+    the setgid home do for new previews."""
+    gid = grp.getgrnam(web.USER).gr_gid
+    for root, folders, files in os.walk(home):
+        for name in [*folders, *files]:
+            path = Path(root) / name
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                continue
+            if info.st_gid != gid:
+                os.lchown(path, -1, gid)
+            mode = 0o2750 if stat.S_ISDIR(info.st_mode) else stat.S_IMODE(info.st_mode) & 0o700 | 0o040
+            if stat.S_IMODE(info.st_mode) != mode:
+                path.chmod(mode)
+
+
+def render_web(cfg, ports, seed, tokens, after):
+    """The fleet's one web server: previews, the officer code view and the operator's sites, in one Caddy."""
+    settings = ETC / "web"
+    caddy, listeners = settings / "Caddyfile", ETC / "web-listeners"
+    # What Caddy runs: the Caddyfile adapted to JSON, without a catch-all TLS policy (web.adapt).
+    adapted = settings / "caddy.json"
+    certificates = settings / "tls"
+    officer_sites, officer_network = ETC / "officer-code-sites.json", ETC / "officer-code-network.json"
+    options, sites, previews = cfg["officerCode"], cfg["sites"], cfg["mockupPreviews"]
+    # The separate preview and officer code servers' files, which this server replaces.
+    for path in (ETC / "preview.Caddyfile", *(ETC / "officer-code" / name for name in ("Caddyfile", "tls.crt", "tls.key"))):
+        path.unlink(missing_ok=True)
     if not options:
-        for path in (sites, network_profile, caddy, certificate, key):
+        officer_sites.unlink(missing_ok=True)
+        officer_network.unlink(missing_ok=True)
+    wanted = {}
+    if not (previews["enabled"] or options or sites):
+        for path in (caddy, adapted, listeners):
             path.unlink(missing_ok=True)
-        return []
-    user = officer_code.USER
-    home = account(user, STATE / "officer-code")
-    directory(home / "caddy", 0o700, user)
-    directory(settings, 0o750, group=user)
-    if "tlsCertificate" in options:
-        write(certificate, Path(options["tlsCertificate"]).read_text(), 0o640, user)
-        write(key, Path(options["tlsPrivateKey"]).read_text(), 0o640, user)
     else:
-        certificate.unlink(missing_ok=True)
-        key.unlink(missing_ok=True)
-    routes = officer_code.roster(options, cfg["members"])
-    write(caddy, officer_code.caddyfile(options, routes, ports, lambda officer: engine_password(seed, officer),
-                                       home / "caddy", certificate, key), 0o640, user)
-    write(sites, json_text({options["fleetId"]: {"officer_code": routes}}), 0o644)
-    write(network_profile, json_text({"operator_https": {route["url"]: options["address"] for route in routes.values()}}),
-          0o644)
-    launch = f"{APP}/bin/caddy run --adapter caddyfile --config {caddy}"
-    capability = ("CapabilityBoundingSet=CAP_NET_BIND_SERVICE", "AmbientCapabilities=CAP_NET_BIND_SERVICE")
-    return [serve_unit("officer-code", "OfficerCode private gateway", launch, user, engines,
-                       user_paths=[home / "caddy"], toolchain=False,
-                       service_options=capability if "tlsCertificate" in options else ())]
+        home = account(web.USER, STATE / "web")
+        directory(home / "caddy", 0o700, web.USER)
+        directory(settings, 0o750, group=web.USER)
+        directory(certificates, 0o750, group=web.USER)
+        blocks, endpoints = [], set()
+        if previews["enabled"]:
+            blocks.append(mockups.block(STATE / "previews", previews["port"]))
+        if options:
+            routes = officer_code.roster(options, cfg["members"])
+            for name, key in (("officer-code.crt", "tlsCertificate"), ("officer-code.key", "tlsPrivateKey")):
+                wanted[name] = Path(options[key]).read_text()
+            blocks.append(officer_code.caddyfile(
+                options, routes, ports, lambda officer: engine_password(seed, officer),
+                web.tls(certificates / "officer-code.crt", certificates / "officer-code.key")))
+            write(officer_sites, json_text({options["fleetId"]: {"officer_code": routes}}), 0o644)
+            write(officer_network, json_text({"operator_https": {route["url"]: options["address"]
+                                                                 for route in routes.values()}}), 0o644)
+            endpoints.add(f"{options['address']} 443")
+        upstreams = {"stargate": (cfg["stargate"]["api"] or {}).get("port"), "dashboard": cfg["dashboard"]["port"],
+                     "agentsview": cfg["agentsview"]["port"], "cliproxy": cfg["proxy"]["port"],
+                     "previews": previews["port"], "api": SUBSPACE_API_PORT}
+        static = settings / "static"
+        if management_site(cfg):
+            directory(static, 0o750, group=web.USER)
+            write(static / "bootstrap.js", (Path(__file__).resolve().parent / "cliproxy-panel.js").read_text(),
+                  0o640, web.USER)
+        for site in sites:
+            for kind in ("certificate", "key"):
+                wanted[f"site-{site[kind]}"] = (ETC / web.SECRETS / site[kind]).read_text()
+            credentials = {}
+            if gateway := site.get("readGateway"):
+                name = gateway["credential"]
+                credentials[name] = web.token((ETC / web.SECRETS / name).read_bytes(), f"Site {site['name']} {name}")
+            blocks.append(web.site_block(
+                site, upstreams, certificates / f"site-{site['certificate']}", certificates / f"site-{site['key']}",
+                credentials, mockups.files(STATE / "previews"), tokens.get("proxy-management-key"), static))
+            endpoints.add(f"{site['address']} {site['port']}")
+        for name, content in wanted.items():
+            write(certificates / name, content, 0o640, web.USER)
+        write(caddy, web.caddyfile(home / "caddy", blocks), 0o640, web.USER)
+        write(adapted, json_text(web.adapt(APP / "bin/caddy", caddy)), 0o640, web.USER)
+        write(listeners, "".join(f"{line}\n" for line in sorted(endpoints)), 0o644)
+    if certificates.is_dir():
+        for path in certificates.iterdir():
+            if path.name not in wanted:
+                path.unlink()
+    if not management_site(cfg):
+        (settings / "static" / "bootstrap.js").unlink(missing_ok=True)
+    if not caddy.exists():
+        return []
+    launch = f"{APP}/bin/caddy run --config {adapted}"
+    capability = (("CapabilityBoundingSet=CAP_NET_BIND_SERVICE", "AmbientCapabilities=CAP_NET_BIND_SERVICE")
+                  if options or sites else ())
+    return [serve_unit("web", "Caddy web server for previews, OfficerCode and operator sites", launch, web.USER,
+                       after, user_paths=[STATE / "web" / "caddy"], toolchain=False, service_options=capability)]
 
 
 def agent_egress(values):
@@ -3328,28 +3406,24 @@ def render_firewall(cfg):
         preview_clients = {officers[person["id"]] for person in cfg["members"] if mockups.enabled(cfg, person)}
         for uid in preview_clients:
             allowed.update(network.destinations(LOOPBACK, ports["previews"], uid))
-        if proxy_user := previews.get("proxyUser"):
+    # The web server reaches only the fleet services its sites name; previews it serves from their files.
+    services = {"stargate": "stargate-api", "dashboard": "dashboard", "agentsview": "agentsview", "cliproxy": "proxy"}
+    site_services = {services[site["upstream"]] for site in cfg["sites"] if site["upstream"] in services}
+    site_clients = {service: {pwd.getpwnam(web.USER).pw_uid} for service in site_services}
+    # A loopback site's listener is for its overlay node's forwarding alone, not for the VM's other local users.
+    loopback_sites = {}
+    for site in cfg["sites"]:
+        if user := site.get("overlayUser"):
             try:
-                proxy_uid = pwd.getpwnam(proxy_user).pw_uid
+                uid = pwd.getpwnam(user).pw_uid
             except KeyError:
-                raise Invalid("mockupPreviews.proxyUser must name an existing Linux account.") from None
-            require(proxy_uid not in service_ids, "mockupPreviews.proxyUser cannot be a fleet service account.")
-            preview_clients.add(proxy_uid)
-    officer_code_clients = set()
-    if officer_web := cfg["officerCode"]:
-        if "proxyPort" in officer_web:
-            ports["officer-code"] = officer_web["proxyPort"]
-            try:
-                proxy_uid = pwd.getpwnam(officer_web["proxyUser"]).pw_uid
-            except KeyError:
-                raise Invalid("OfficerCode proxyUser must name an existing Linux account.") from None
-            require(proxy_uid not in service_ids, "OfficerCode proxyUser must be an operator gateway account.")
-            officer_code_clients.add(proxy_uid)
+                raise Invalid(f"Site {site['name']} overlayUser {user} is not a Linux account on this VM.") from None
+            loopback_sites.setdefault((site["address"], site["port"]), set()).add(uid)
     config = ETC / "firewall.nft"
     write(config, network.rules(ports, admins, clients, pwd.getpwnam(VIEW).pw_uid,
                                 officers=officers.values(), dns=dns, allowed=allowed,
-                                preview_clients=preview_clients, officer_code_clients=officer_code_clients,
-                                history_reader=history_reader), 0o600)
+                                preview_clients=preview_clients, site_clients=site_clients,
+                                loopback_sites=loopback_sites, history_reader=history_reader), 0o600)
     write(SYSTEMD / FIREWALL, "\n".join([
         "[Unit]", "Description=Subspace fleet local service firewall",
         "After=nftables.service",
@@ -4300,7 +4374,7 @@ def render(cfg, extra, prune=False):
           json_text({**recorded_roots(), **{agent_id: root["mode"] for agent_id, root in roots.items()}}))
     tokens = {**extra["tokens"], **extra.get("slack", {}).get(cfg["members"][0]["id"], {})}
     guard_enabled = cfg["usageGuard"]["enabled"]
-    if not guard_enabled and "reportChannel" not in cfg["integrations"]["usage"]:
+    if not guard_enabled and "reportChannel" not in cfg["integrations"]["usage"] and not management_site(cfg):
         tokens.pop("proxy-management-key", None)
     units = [render_proxy(cfg, tokens), *repository_refresh_units(cfg)]
     # Every officer's memory and task limits, sized from this VM's memory and the fleet (lib/memory.py).
@@ -4537,8 +4611,9 @@ def render(cfg, extra, prune=False):
     else:
         for name in ("agentsview-postgres.env", "agentsview-reader.env", "agentsview-reader.toml"):
             (ETC / name).unlink(missing_ok=True)
-    units.extend(render_mockups(cfg))
-    units.extend(render_officer_code(cfg, ports, seed, engines))
+    previews = render_mockups(cfg)
+    units.extend(previews)
+    units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
     units.insert(0, render_firewall(cfg))
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
@@ -4825,6 +4900,13 @@ def main(args):
         keys = app_keys(cfg["members"], directory, saved_people)
         extra = extra_snapshot(cfg, directory, previous, prune)
         bundles = irc_bundles(cfg, directory)
+        # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
+        site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
+        web.check_files(cfg["sites"], site_files)
+        # A dry run before subspace-setup creates an overlay account (the local demo's) accepts it as planned; the
+        # real run needs it to exist.
+        planned = os.environ.get(PLANNED_ACCOUNTS, "").split() if verb == "plan" else ()
+        web.check_host(cfg["sites"], planned)
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
             check_remote_audit(cfg, bundles)
         for person in cfg["members"]:
@@ -4854,8 +4936,12 @@ def main(args):
             (stage / "screenshot-packages").write_text("".join(f"{name}\n" for name in wanted))
             if not cfg["agentsview"]["enabled"]:
                 (stage / "skip-agentsview").touch()
-            if not cfg["mockupPreviews"]["enabled"] and not cfg["officerCode"]:
+            if not cfg["mockupPreviews"]["enabled"] and not cfg["officerCode"] and not cfg["sites"]:
                 (stage / "skip-caddy").touch()
+            # Every file the sites name, which install.sh makes the whole of /etc/subspace-fleet/sites/.
+            for name, contents in site_files.items():
+                (stage / web.SECRETS).mkdir(mode=0o700, exist_ok=True)
+                (stage / web.SECRETS / name).write_bytes(contents)
             if not cfg["impeccable"] or len(cfg["members"]) == 1:
                 (stage / "skip-impeccable").touch()
             sources = [cfg["stargate"]["repo"], cfg["stargate"]["ref"], cfg["irc"]["mode"]]
@@ -4952,7 +5038,9 @@ def main(args):
                   if preview["enabled"] else "Captain previews are off.")
             if options := cfg["officerCode"]:
                 names = ", ".join(route["url"] for route in officer_code.roster(options, cfg["members"]).values())
-                print(f"OfficerCode serves {names} through the private gateway at {options['address']}.")
+                print(f"OfficerCode serves {names} on {options['address']}:443.")
+            for line in web.plan_lines(cfg["sites"]):
+                print(line)
             print("Captain Impeccable skill is " + ("on." if cfg["impeccable"] else "off."))
             for line in memory_lines(cfg, managed=managed):
                 print(line)
