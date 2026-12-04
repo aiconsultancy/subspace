@@ -1,7 +1,7 @@
 // Applies the person's stored theme before the first paint. It runs as an
-// External file because the content security policy forbids inline scripts.
+// external file because the content security policy forbids inline scripts.
 // Dark is the default whatever the system prefers; only an explicit choice
-// Of "light" switches it. Keep it in step with src/lib/theme.ts.
+// of "light" switches it. Keep it in step with src/lib/theme.ts.
 (function applyStoredTheme() {
   var theme = "dark";
 

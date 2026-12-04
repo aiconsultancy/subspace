@@ -668,7 +668,11 @@
         "unicorn/require-number-to-fixed-digits-argument": "error",
         "unicorn/switch-case-break-position": "error",
         "unicorn/text-encoding-identifier-case": "error",
-        "eslint/capitalized-comments": "error",
+        "eslint/capitalized-comments": [
+          "error",
+          "always",
+          { "ignoreConsecutiveComments": true }
+        ],
         "typescript/array-type": "error",
         "typescript/consistent-indexed-object-style": "error",
         "typescript/prefer-readonly": "error",

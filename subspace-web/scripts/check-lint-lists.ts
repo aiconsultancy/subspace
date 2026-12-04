@@ -205,7 +205,7 @@ function lint(run: Run, rules: RuleMap, files: readonly string[]) {
   );
 
   // Oxlint exits right after it writes, so a large report through a pipe
-  // Is cut short. A file receives all of it.
+  // is cut short. A file receives all of it.
   const outputPath = `${path}.out`;
   const sink = openSync(outputPath, "w");
 
@@ -534,7 +534,7 @@ function checkCeilings(plan: Plan, run: Run, findings: readonly Finding[]) {
     );
 
     // The nested-calls rule reports no number: probe below the listed
-    // Maximum until a place is found.
+    // maximum until a place is found.
     if (
       above.length > 0 &&
       above.every((finding) => finding.value === undefined)

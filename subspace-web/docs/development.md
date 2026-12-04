@@ -164,7 +164,9 @@ changes nothing, at most four rounds:
 1. six type-aware lint fixes: `eslint/capitalized-comments`,
    `typescript/array-type`, `typescript/consistent-indexed-object-style`,
    `typescript/prefer-readonly`, `unicorn/no-hex-escape`,
-   `unicorn/numeric-separators-style`;
+   `unicorn/numeric-separators-style`, each with the options the general
+   set gives it (`eslint/capitalized-comments` leaves the continuation lines
+   of a multi-line comment alone);
 2. the statement-spacing rule from the `anti-slop` plugin;
 3. `oxfmt --write`.
 

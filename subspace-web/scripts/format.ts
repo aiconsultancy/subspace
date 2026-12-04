@@ -66,6 +66,11 @@ const lintIgnores = [
 
 const scratch = mkdtempSync(join(tmpdir(), "subspace-web-format-"));
 
+/* Each rule runs with the options the general set gives it. */
+const generalRules =
+  config.overrides.find(({ excludeFiles }) => excludeFiles !== undefined)
+    ?.rules ?? {};
+
 function fixConfig(name: string, rules: readonly string[]) {
   const path = join(scratch, name);
 
@@ -82,7 +87,9 @@ function fixConfig(name: string, rules: readonly string[]) {
       plugins: config.plugins,
       categories: { correctness: "off" },
       jsPlugins: plugins,
-      rules: Object.fromEntries(rules.map((rule) => [rule, "error"])),
+      rules: Object.fromEntries(
+        rules.map((rule) => [rule, generalRules[rule] ?? "error"]),
+      ),
     }),
   );
 

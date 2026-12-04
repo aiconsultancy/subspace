@@ -124,7 +124,7 @@ export function createPairingAdapter(
       }
 
       // A fresh token from this key was refused, so the device was revoked or
-      // Its person can no longer sign in. The key is no use any more.
+      // its person can no longer sign in. The key is no use any more.
       notice = "unpaired";
       void forgetQuietly(pairing);
     },
