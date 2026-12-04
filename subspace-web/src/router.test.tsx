@@ -16,7 +16,7 @@ const pages = [
   [
     "/projects/SUB/documents/doc-1",
     "/_shell/projects/$projectKey/documents/$documentId",
-    "doc-1",
+    "Document",
   ],
   [
     "/documents/PLAT-DOC-4?revision=2",

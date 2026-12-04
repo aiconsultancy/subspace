@@ -1,0 +1,148 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { HttpResponse, delay, http } from "msw";
+import { describe, expect, it } from "vitest";
+
+import { failNext } from "@/mocks/state.ts";
+import { server } from "@/test/msw-server.ts";
+import { renderApp } from "@/test/render.tsx";
+
+const architecture =
+  "/projects/plat/documents/00000000-0000-4000-8000-000000000901";
+
+describe("a project document", () => {
+  it("shows the document with its trail and tab title", async () => {
+    const { container } = await renderApp(architecture);
+
+    await expect(
+      screen.findByRole("article", { name: "Platform API architecture" }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.getByRole("heading", {
+        level: 1,
+        name: "Platform API architecture",
+      }),
+    ).toBeVisible();
+    expect(
+      within(screen.getByRole("navigation", { name: "Breadcrumb" }))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toStrictEqual([
+      "Projects",
+      "PLAT · Platform API",
+      "Platform API architecture",
+    ]);
+    await waitFor(() => {
+      expect(document.title).toBe("Platform API architecture · Subspace");
+    });
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("marks only the document as the current page in the trail", async () => {
+    await renderApp(architecture.replace("plat", "PLAT"));
+
+    const trail = await screen.findByRole("navigation", { name: "Breadcrumb" });
+
+    expect(
+      within(trail).getByRole("link", { name: "Projects" }),
+    ).not.toHaveAttribute("aria-current");
+    expect(
+      within(trail).getByRole("link", { name: "PLAT · Platform API" }),
+    ).not.toHaveAttribute("aria-current");
+    expect(
+      within(trail).getByText("Platform API architecture"),
+    ).toHaveAttribute("aria-current", "page");
+  });
+
+  it("says an archived document is archived", async () => {
+    await renderApp(
+      "/projects/PLAT/documents/00000000-0000-4000-8000-000000000903",
+    );
+
+    await expect(
+      screen.findByText("This document is archived."),
+    ).resolves.toBeVisible();
+  });
+
+  it("says an empty document is empty", async () => {
+    await renderApp(
+      "/projects/MOB/documents/00000000-0000-4000-8000-000000000904",
+    );
+
+    await expect(
+      screen.findByText("This document is empty."),
+    ).resolves.toBeVisible();
+  });
+
+  it("tells a viewer what they can do", async () => {
+    await renderApp(architecture, { persona: "viewer" });
+
+    await expect(
+      screen.findByText("You can view Platform API."),
+    ).resolves.toBeVisible();
+  });
+
+  it("does not show a document outside the viewer's initiatives", async () => {
+    await renderApp(
+      "/projects/MOB/documents/00000000-0000-4000-8000-000000000904",
+      { persona: "viewer" },
+    );
+
+    await expect(
+      screen.findByRole("heading", { name: "Document not found" }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Document" }),
+    ).toBeVisible();
+  });
+
+  it("keeps a 403 as not allowed", async () => {
+    server.use(
+      http.get("*/api/v1/projects/:project/documents/:documentId", () =>
+        HttpResponse.json({ detail: "No." }, { status: 403 }),
+      ),
+    );
+    await renderApp(architecture);
+
+    await expect(
+      screen.findByRole("heading", { name: "Not allowed" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("says when the document did not load, and tries again", async () => {
+    const user = userEvent.setup();
+
+    for (const _attempt of [1, 2, 3])
+      failNext({ status: 503, path: "/documents/0000", method: "GET" });
+
+    await renderApp(architecture);
+
+    await expect(
+      screen.findByText(
+        "Subspace is briefly unavailable. Try again in a moment.",
+      ),
+    ).resolves.toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+
+    await expect(
+      screen.findByRole("article", { name: "Platform API architecture" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("shows a skeleton while the document loads", async () => {
+    server.use(
+      http.get("*/api/v1/projects/:project/documents/:documentId", async () => {
+        await delay("infinite");
+
+        return HttpResponse.json({});
+      }),
+    );
+    await renderApp(architecture);
+
+    await expect(
+      screen.findByText("Loading the document"),
+    ).resolves.toBeInTheDocument();
+  });
+});
