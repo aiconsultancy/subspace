@@ -2,7 +2,6 @@ import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
-import { approveDesign, requestDesignChanges } from "../../decision-choices";
 import type { Member } from "../../identity";
 import { issueActivityInput } from "../issue-activity/activity";
 import {
@@ -21,6 +20,7 @@ import {
   readHumanApprovalStatusWith,
   reconcileHumanApprovalReadinessWith,
 } from "./policy";
+import { humanApprovalDesignOutcomeQuery } from "./design-outcome-query";
 import { humanApprovalEvidenceQueries } from "./queries";
 
 type Writer = Pick<Member, "organisationId" | "source" | "relayedCrew"> & {
@@ -40,6 +40,7 @@ export function humanApprovalReadsSqlite(
 ): HumanApprovalReads {
   const org = canonical(member.organisationId);
   const evidence = humanApprovalEvidenceQueries(sqlite, org);
+  const outcomes = humanApprovalDesignOutcomeQuery(sqlite, org);
   return {
     documents: (issueId, scope) =>
       tx
@@ -124,45 +125,12 @@ export function humanApprovalReadsSqlite(
       tx
         .select({ choices: sqlite.decisions.choices, status: sqlite.decisions.status })
         .from(sqlite.decisionIssues)
-        .innerJoin(
-          sqlite.decisions,
-          and(
-            eq(sqlite.decisions.organisationId, sqlite.decisionIssues.organisationId),
-            eq(sqlite.decisions.id, sqlite.decisionIssues.decisionId),
-          ),
-        )
-        .innerJoin(
-          sqlite.users,
-          and(
-            eq(sqlite.users.organisationId, sqlite.decisions.organisationId),
-            eq(
-              sqlite.users.id,
-              sql`coalesce(${sqlite.decisions.acceptedByUserId}, ${sqlite.decisions.rejectedByUserId})`,
-            ),
-          ),
-        )
+        .innerJoin(sqlite.decisions, outcomes.decisionJoin)
+        .innerJoin(sqlite.users, outcomes.answererJoin)
         .where(
-          and(
-            eq(sqlite.decisionIssues.organisationId, org),
-            eq(sqlite.decisionIssues.issueId, canonical(issue.id)),
-            eq(sqlite.decisions.projectId, canonical(issue.projectId)),
-            or(
-              and(
-                eq(sqlite.decisions.status, "accepted"),
-                eq(sqlite.decisions.selectedOptionId, approveDesign),
-              ),
-              and(
-                eq(sqlite.decisions.status, "rejected"),
-                eq(sqlite.decisions.selectedOptionId, requestDesignChanges),
-              ),
-            ),
-            isNull(sqlite.users.agentRank),
-          ),
+          outcomes.eligible({ id: canonical(issue.id), projectId: canonical(issue.projectId) }),
         )
-        .orderBy(
-          sql`coalesce(${sqlite.decisions.acceptedAt}, ${sqlite.decisions.rejectedAt}) desc nulls first`,
-          desc(sqlite.decisions.id),
-        ),
+        .orderBy(...outcomes.order),
     readyImage: (issueId, imageIds) =>
       tx
         .select({ id: sqlite.uploads.id })
