@@ -4,10 +4,6 @@ import type { components, operations } from "@/lib/api/generated/schema.d.ts";
 /** One initiative as `GET /api/v1/initiatives` lists it. */
 export type Initiative = components["schemas"]["Initiative"];
 
-export type InitiativeQuery = NonNullable<
-  operations["initiatives.initiatives"]["parameters"]["query"]
->;
-
 /** One page of an initiative's roster. */
 export type RosterPage =
   operations["initiatives.listInitiativeMembers"]["responses"][200]["content"]["application/json"];
@@ -32,6 +28,10 @@ export interface InitiativeName {
   /** The initiative above it; null at the top. */
   readonly parentId: string | null;
 }
+
+/** An initiative as the administration pages use it. */
+export type AdminInitiative = InitiativeName &
+  Pick<Initiative, "ownerId" | "ownerName">;
 
 /** An initiative's whole roster at one version. */
 export interface Roster {

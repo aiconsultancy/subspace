@@ -1,17 +1,20 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 
+import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import {
-  decisionKeys,
   liveProjectKeys,
+  useProjectDirectory,
+} from "@/integrations/projects/directory.ts";
+import {
   useDecisionCounts,
   useDecisionList,
-  useIdentity,
+} from "@/integrations/decisions/queries.ts";
+import { useIdentity } from "@/integrations/identity/queries.ts";
+import {
   useLiveRefresh,
   useOnAccessChange,
-  useProjectDirectory,
-  useServices,
-} from "./data.ts";
+} from "@/integrations/live/hooks.ts";
+import { useServices } from "@/app/services-context.ts";
 import { byName, loggableProjects, viewOnlyInitiatives } from "./access.ts";
 import { lifecycleIn, readFilters, searchFor } from "./filters.ts";
 
@@ -31,8 +34,7 @@ export function useDecisionLog() {
   const search = route.useSearch();
   const navigate = route.useNavigate();
   const identity = useIdentity();
-  const { auth } = useServices();
-  const queryClient = useQueryClient();
+  const { auth, queryClient } = useServices();
   const directory = useProjectDirectory();
 
   const lifecycle = lifecycleIn(identity.me.features);
@@ -51,7 +53,7 @@ export function useDecisionLog() {
     if (change !== null) return;
 
     void queryClient.invalidateQueries({ queryKey: decisionKeys.lists });
-    void queryClient.invalidateQueries({ queryKey: ["decisions", "counts"] });
+    void queryClient.invalidateQueries({ queryKey: decisionKeys.allCounts });
   });
 
   // Access changed: what was shown may be out of reach now.

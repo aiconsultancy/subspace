@@ -2,13 +2,16 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { documentKeys } from "@/integrations/documents/keys.ts";
 import { accessFor } from "@/integrations/identity/identity.ts";
+import { issueKeys } from "@/integrations/issues/keys.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import {
   useLiveRefresh,
   useOnAccessChange,
 } from "@/integrations/live/hooks.ts";
-import { projectByKey } from "@/integrations/projects/directory.ts";
-import { useProjectDirectory } from "@/integrations/projects/queries.ts";
+import {
+  projectByKey,
+  useProjectDirectory,
+} from "@/integrations/projects/directory.ts";
 
 import { useDocumentReads } from "./use-document-reads.ts";
 
@@ -28,15 +31,23 @@ export function useDocumentPage(
   const directory = useProjectDirectory();
   const reads = useDocumentReads(reference, requested);
   const issue = reads.issue.data;
-  const queryKey = documentKeys.document(reference);
+  const issueId = reads.document.data?.issueId;
+
+  // The document's own reads, and its issue (read through the issue's key).
+  const queryKeys = [
+    documentKeys.document(reference),
+    ...(issueId === undefined ? [] : [issueKeys.detail(issueId)]),
+  ];
 
   useLiveRefresh(issue === undefined ? [] : [issue.projectKey], (change) => {
     if (change === null || change.issueId === issue?.id)
-      void queryClient.invalidateQueries({ queryKey });
+      for (const queryKey of queryKeys)
+        void queryClient.invalidateQueries({ queryKey });
   });
 
   useOnAccessChange(() => {
-    void queryClient.resetQueries({ queryKey });
+    for (const queryKey of queryKeys)
+      void queryClient.resetQueries({ queryKey });
   });
 
   const found =
@@ -53,7 +64,8 @@ export function useDocumentPage(
       project !== undefined &&
       accessFor(identity, project.initiativeId)?.canEditWork === false,
     handleRetry: () => {
-      void queryClient.refetchQueries({ queryKey });
+      for (const queryKey of queryKeys)
+        void queryClient.refetchQueries({ queryKey });
     },
   };
 }

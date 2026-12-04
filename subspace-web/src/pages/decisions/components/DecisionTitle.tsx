@@ -1,4 +1,6 @@
-import { Callout, DateText, RefText } from "@/pages/decisions/kit.ts";
+import { Callout } from "@/components/patterns/Callout.tsx";
+import { DateText } from "@/components/patterns/DateText.tsx";
+import { RefText } from "@/components/content";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 

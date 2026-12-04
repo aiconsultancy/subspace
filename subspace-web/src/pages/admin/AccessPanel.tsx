@@ -4,7 +4,7 @@ import { AccessPanelBody } from "./AccessPanelBody.tsx";
 import { panelClass } from "./styles.ts";
 
 import type { AccessPageState } from "./use-access-page.ts";
-import type { AdminInitiative } from "@/integrations/admin/api.ts";
+import type { AdminInitiative } from "@/integrations/admin/types.ts";
 
 export interface AccessPanelProps {
   readonly page: AccessPageState;

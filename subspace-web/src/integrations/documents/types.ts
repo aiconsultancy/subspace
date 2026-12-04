@@ -48,11 +48,3 @@ export type DocumentIssue = Pick<
   Json<"issues.issue">,
   "id" | "identifier" | "projectKey" | "title" | "state"
 >;
-
-export type ProjectDocumentQuery = NonNullable<
-  operations["projectDocuments.list"]["parameters"]["query"]
->;
-
-export type RevisionQuery = NonNullable<
-  operations["documents.revisions"]["parameters"]["query"]
->;

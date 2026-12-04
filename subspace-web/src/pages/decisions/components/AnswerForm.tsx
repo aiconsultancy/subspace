@@ -8,7 +8,7 @@ import {
   rejectDropsNotes,
 } from "@/pages/decisions/answering.ts";
 import { optionHintId } from "@/pages/decisions/answer-ids.ts";
-import { Button } from "@/pages/decisions/kit.ts";
+import { Button } from "@/components/ui/button.tsx";
 import { useAnswer } from "@/pages/decisions/use-answer.ts";
 
 import { ApprovalLine } from "./ApprovalLine.tsx";

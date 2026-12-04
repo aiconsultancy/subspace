@@ -1,12 +1,13 @@
 import { useId, useState } from "react";
 
-import { useIssueLookup } from "@/pages/decisions/data.ts";
+import { useIssueLookup } from "@/integrations/issues/queries.ts";
 import {
   describedBy,
   inputClass,
   labelClass,
 } from "@/pages/decisions/field-styles.ts";
-import { Button, Icon } from "@/pages/decisions/kit.ts";
+import { Button } from "@/components/ui/button.tsx";
+import { Icon } from "@/components/patterns/Icon.tsx";
 import { referenceProblem } from "@/pages/decisions/lifecycle.ts";
 
 import { FieldError } from "./FieldError.tsx";
@@ -52,7 +53,7 @@ export function LinkedIssuesField({
     setProblem(null);
 
     try {
-      const issue = await lookup.mutateAsync(wanted);
+      const issue = await lookup.lookUp(wanted);
 
       onChange([
         ...issues,

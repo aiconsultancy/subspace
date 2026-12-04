@@ -1,35 +1,24 @@
+import { collectPages } from "@/lib/api/pages.ts";
+
 import type { ApiClient } from "@/lib/api/client.ts";
-import type {
-  DailyUpdatePage,
-  DailyUpdateQuery,
-  Initiative,
-  InitiativeQuery,
-} from "./types.ts";
+import type { DailyUpdatePage, DailyUpdateQuery, Initiative } from "./types.ts";
 
 /** How many daily updates a page reads at a time. */
 export const dailyUpdatesPageSize = 10;
 
-async function collect(
+/** Every initiative the person can read, every page up to the cap. */
+export async function fetchInitiatives(
   api: ApiClient,
-  cursor: string | undefined,
-  found: readonly Initiative[],
 ): Promise<readonly Initiative[]> {
-  const query: InitiativeQuery = { limit: "200" };
-
-  if (cursor !== undefined) query.cursor = cursor;
-
-  const page = await api.unwrap(
-    api.client.GET("/api/v1/initiatives", { params: { query } }),
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/initiatives", {
+        params: { query: page },
+      }),
+    ),
   );
 
-  const all = [...found, ...page.items];
-
-  return page.nextCursor === null ? all : collect(api, page.nextCursor, all);
-}
-
-/** Every initiative the person can read, every page. */
-export async function fetchInitiatives(api: ApiClient) {
-  return collect(api, undefined, []);
+  return items;
 }
 
 /**

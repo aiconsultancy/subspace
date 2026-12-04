@@ -4,7 +4,8 @@ import {
   labelClass,
 } from "@/pages/decisions/field-styles.ts";
 import { lifecycleChanged } from "@/pages/decisions/lifecycle.ts";
-import { useAssignees, useUpdateDecision } from "@/pages/decisions/data.ts";
+import { useDecisionAssignees } from "@/integrations/people/queries.ts";
+import { useUpdateDecision } from "@/integrations/decisions/mutations.ts";
 import { useEditor } from "@/pages/decisions/use-editor.ts";
 import { byName } from "@/pages/decisions/access.ts";
 
@@ -18,7 +19,7 @@ import type { EditorProps } from "@/pages/decisions/use-editor.ts";
 /** Change assignment: anyone who may answer here, or open to eligible people. */
 export function AssignmentEditor(props: EditorProps) {
   const { decision, reference, version, onSaved, onCancel } = props;
-  const people = useAssignees(decision.projectKey, true);
+  const people = useDecisionAssignees(decision.projectKey, true);
   const update = useUpdateDecision(reference);
   const [value, setValue] = useState(decision.assigneeId ?? "");
 

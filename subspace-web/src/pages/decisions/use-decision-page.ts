@@ -1,21 +1,19 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { canChangeWork } from "./access.ts";
 import { answeredMeanwhile, outcomeHeading } from "./answering.ts";
 import {
-  decisionKeys,
-  decisionQuery,
-  projectByKey,
   useDecision,
   useDecisionRevisions,
-  useIdentity,
-  useLiveRefresh,
-  useOnAccessChange,
+} from "@/integrations/decisions/queries.ts";
+import {
+  projectByKey,
   useProjectDirectory,
-  useServices,
-} from "./data.ts";
+} from "@/integrations/projects/directory.ts";
+import { useIdentity } from "@/integrations/identity/queries.ts";
+import { useServices } from "@/app/services-context.ts";
 import { lifecycleIn } from "./filters.ts";
+import { useDecisionRefresh } from "./use-decision-refresh.ts";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 
@@ -26,8 +24,7 @@ import type { DecisionDetail } from "@/integrations/decisions/types.ts";
  * editors are dropped.
  */
 export function useDecisionPage(reference: string) {
-  const { api, auth } = useServices();
-  const queryClient = useQueryClient();
+  const { auth } = useServices();
   const identity = useIdentity();
   const directory = useProjectDirectory();
   const decision = useDecision(reference);
@@ -45,48 +42,14 @@ export function useDecisionPage(reference: string) {
       ? undefined
       : projectByKey(directory.data ?? [], projectKey);
 
-  const refreshHistory = async (id: string | undefined) => {
-    if (id !== undefined)
-      await queryClient.invalidateQueries({
-        queryKey: decisionKeys.revisions(id),
-      });
-  };
-
-  /** Reads the decision again, keeping it on screen; the latest, or null if gone. */
-  const reread = async () => {
-    try {
-      const latest = await queryClient.query({
-        ...decisionQuery(api, reference),
-        staleTime: 0,
-      });
-
-      await refreshHistory(latest.id);
-
-      return latest;
-    } catch {
-      return null;
-    }
-  };
-
-  // A reconnection may have missed changes; a linked issue's change may rename it.
-  useLiveRefresh(projectKey === undefined ? [] : [projectKey], (change) => {
-    const linked =
-      change === null ||
-      decision.data?.issues.items.some((issue) => issue.id === change.issueId);
-
-    if (linked !== true) return;
-
-    void queryClient.invalidateQueries({
-      queryKey: decisionKeys.detail(reference),
-    });
-    void refreshHistory(decision.data?.id);
-  });
-
   // Access changed: drop open editors, clear the page and read it again.
-  useOnAccessChange(() => {
-    setGeneration((value) => value + 1);
-    void queryClient.resetQueries({ queryKey: decisionKeys.all });
-  });
+  const { reread, reload } = useDecisionRefresh(
+    reference,
+    decision.data,
+    () => {
+      setGeneration((value) => value + 1);
+    },
+  );
 
   return {
     decision,
@@ -117,11 +80,7 @@ export function useDecisionPage(reference: string) {
     generation,
     reread,
     /** The decision is gone, or access to it: read it again from scratch. */
-    reload: () => {
-      void queryClient.resetQueries({
-        queryKey: decisionKeys.detail(reference),
-      });
-    },
+    reload,
     signIn: () => {
       auth.noteUnauthorised();
     },

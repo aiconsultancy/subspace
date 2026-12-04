@@ -7,7 +7,7 @@ import { useRosterReset } from "@/integrations/admin/mutations.ts";
 import { AccessMembers } from "./AccessMembers.tsx";
 
 import type { AccessPageState } from "./use-access-page.ts";
-import type { AdminInitiative } from "@/integrations/admin/api.ts";
+import type { AdminInitiative } from "@/integrations/admin/types.ts";
 
 export interface AccessPanelBodyProps {
   readonly page: AccessPageState;

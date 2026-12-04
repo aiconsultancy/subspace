@@ -6,7 +6,9 @@ import {
   textOf,
 } from "@/pages/decisions/answering.ts";
 import { panelClass } from "@/pages/decisions/field-styles.ts";
-import { DateText, RefText, StatusLozenge } from "@/pages/decisions/kit.ts";
+import { DateText } from "@/components/patterns/DateText.tsx";
+import { RefText } from "@/components/content";
+import { StatusLozenge } from "@/components/patterns/StatusLozenge.tsx";
 
 import { OutcomeDetail } from "./OutcomeDetail.tsx";
 

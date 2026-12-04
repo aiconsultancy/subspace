@@ -5,7 +5,6 @@ import { useServices } from "@/app/services-context.ts";
 import {
   fetchApprovals,
   fetchDocument,
-  fetchDocumentIssue,
   fetchProjectDocument,
   fetchProjectDocuments,
   fetchReviewStatus,
@@ -95,16 +94,6 @@ export function useReviewStatus(reference: string, revision: number | null) {
     queryKey: documentKeys.review(reference, revision ?? 0),
     queryFn: async () => fetchReviewStatus(api, reference, revision ?? 0),
     enabled: revision !== null,
-  });
-}
-
-export function useDocumentIssue(reference: string, issueId: string | null) {
-  const { api } = useServices();
-
-  return useQuery({
-    queryKey: documentKeys.issue(reference, issueId ?? ""),
-    queryFn: async () => fetchDocumentIssue(api, issueId ?? ""),
-    enabled: issueId !== null,
   });
 }
 

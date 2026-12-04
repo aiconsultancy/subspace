@@ -1,23 +1,23 @@
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { createContext, use, useMemo } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { useLiveRefresh } from "@/integrations/live/hooks.ts";
-import { projectDirectoryQuery } from "@/integrations/projects/queries.ts";
+import { projectDirectoryQuery } from "@/integrations/projects/directory.ts";
 import { compileRefPattern } from "@/lib/refs/ref-pattern.ts";
 
 import { apiRefResolver } from "./api.ts";
 import { refKeys } from "./keys.ts";
 
 import type { RefResolver, RefTarget } from "./types.ts";
-import type { Services } from "@/app/services.ts";
 import type { RefPattern } from "@/lib/refs/ref-pattern.ts";
 
 /**
  * Resolving keys for tiles. Each key is read once and shared by every tile
  * that shows it; a key that does not resolve stays plain text. On an access
- * change every resolved key is forgotten and read again, so a key the
- * reader can no longer open turns back into text.
+ * change every resolved key is forgotten and read again (the reset is
+ * registered in `app/services.ts`), so a key the reader can no longer open
+ * turns back into text.
  */
 
 /** How long a resolved key counts as fresh. */
@@ -29,28 +29,14 @@ const REF_STALE_MS = 60_000;
  */
 export const RefResolverContext = createContext<RefResolver | null>(null);
 
-const registered = new WeakSet<Services>();
-
-/** Forgets resolved keys on every access reset, once per set of services. */
-function registerRefReset(services: Services) {
-  if (registered.has(services)) return;
-
-  registered.add(services);
-  services.accessResets.register(() => {
-    void services.queryClient.resetQueries({ queryKey: refKeys.all });
-  });
-}
-
 /** The resolver in use: the injected one, else the API's. */
 export function useRefResolver(): RefResolver {
   const injected = use(RefResolverContext);
-  const services = useServices();
-
-  registerRefReset(services);
+  const { api, queryClient } = useServices();
 
   return useMemo(
-    () => injected ?? apiRefResolver(services.api),
-    [injected, services.api],
+    () => injected ?? apiRefResolver(api, queryClient),
+    [injected, api, queryClient],
   );
 }
 
@@ -97,7 +83,7 @@ export function useRefPattern(): RefPattern | null {
  * to an issue re-reads its tile, and a reconnection re-reads them all.
  */
 export function useLiveRefs(projectKeys: readonly string[]) {
-  const queryClient = useQueryClient();
+  const { queryClient } = useServices();
 
   useLiveRefresh(projectKeys, (change) => {
     void queryClient.invalidateQueries({

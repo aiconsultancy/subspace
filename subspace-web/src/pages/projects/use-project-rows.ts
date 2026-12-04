@@ -4,15 +4,11 @@ import {
   useLiveRefresh,
   useOnAccessChange,
 } from "@/integrations/live/hooks.ts";
-import { projectPageKeys } from "@/integrations/projects/project-keys.ts";
-import { useProgressFor } from "@/integrations/projects/project-queries.ts";
+import { projectKeys } from "@/integrations/projects/keys.ts";
+import { useProgressFor } from "@/integrations/projects/queries.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";
 import type { RowProgress } from "./components/IssuesCell.tsx";
-
-function isProgressKey(queryKey: readonly unknown[]) {
-  return queryKey[0] === "project" && queryKey[2] === "progress";
-}
 
 /**
  * Issue progress for the projects a table lists, in one parallel round.
@@ -30,23 +26,19 @@ export function useProjectRows(
 
   useLiveRefresh(keys, (change) => {
     if (change === null) {
-      void queryClient.invalidateQueries({
-        predicate: (query) => isProgressKey(query.queryKey),
-      });
+      void queryClient.invalidateQueries({ queryKey: projectKeys.perProject });
       onReconnect?.();
 
       return;
     }
 
     void queryClient.invalidateQueries({
-      queryKey: projectPageKeys.progress(change.projectKey),
+      queryKey: projectKeys.progress(change.projectKey),
     });
   });
 
   useOnAccessChange(() => {
-    void queryClient.resetQueries({
-      predicate: (query) => isProgressKey(query.queryKey),
-    });
+    void queryClient.resetQueries({ queryKey: projectKeys.perProject });
   });
 
   return (projectKey: string): RowProgress => {

@@ -6,7 +6,7 @@ import {
   inputClass,
   labelClass,
 } from "@/pages/decisions/field-styles.ts";
-import { Button } from "@/pages/decisions/kit.ts";
+import { Button } from "@/components/ui/button.tsx";
 import {
   linkAnother,
   usePrimaryIssue,

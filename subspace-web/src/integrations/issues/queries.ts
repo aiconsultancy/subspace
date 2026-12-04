@@ -5,20 +5,20 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 
+import { useCallback, useState } from "react";
+
 import { useServices } from "@/app/services-context.ts";
+import { decisionQuery } from "@/integrations/decisions/queries.ts";
 
 import {
   countIssues,
   fetchActivity,
-  fetchAssignable,
   fetchAttachments,
   fetchChildren,
-  fetchDecisionKey,
   fetchFollowing,
   fetchIssue,
   fetchIssues,
   fetchLabels,
-  fetchMilestones,
   fetchRelations,
   fetchThreads,
   fetchTrackers,
@@ -27,6 +27,7 @@ import {
 import { issueKeys } from "./keys.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
+import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 import type { IssueQuery } from "./types.ts";
 
 /** The rows of an issue list. Refreshes and new filters keep the last rows on screen. */
@@ -82,10 +83,11 @@ export function issueQuery(api: ApiClient, key: string) {
   });
 }
 
-export function useIssue(key: string) {
+/** One issue by its key or ID, while `enabled`. */
+export function useIssue(key: string, enabled = true) {
   const { api } = useServices();
 
-  return useQuery(issueQuery(api, key));
+  return useQuery({ ...issueQuery(api, key), enabled });
 }
 
 /** A tracker's sub-issues past the detail's first page. */
@@ -171,35 +173,14 @@ export function useLabels(enabled = true) {
   });
 }
 
-export function useAssignable(projectKey: string | null, enabled = true) {
-  const { api } = useServices();
-
-  return useQuery({
-    queryKey: issueKeys.assignable(projectKey ?? ""),
-    queryFn: async () => fetchAssignable(api, projectKey ?? ""),
-    enabled: enabled && projectKey !== null,
-    staleTime: 5 * 60_000,
-  });
-}
-
-export function useMilestones(projectKey: string | null, enabled = true) {
-  const { api } = useServices();
-
-  return useQuery({
-    queryKey: issueKeys.milestones(projectKey ?? ""),
-    queryFn: async () => fetchMilestones(api, projectKey ?? ""),
-    enabled: enabled && projectKey !== null,
-  });
-}
-
-/** Keys of the decisions an issue's activity logged, by id. */
+/** Keys of the decisions an issue's activity logged, by id, read through the decisions' cache. */
 export function useDecisionKeys(ids: readonly string[]) {
   const { api } = useServices();
 
   const results = useQueries({
     queries: ids.map((id) => ({
-      queryKey: issueKeys.decisionKey(id),
-      queryFn: async () => fetchDecisionKey(api, id),
+      ...decisionQuery(api, id),
+      select: (decision: DecisionDetail) => decision.identifier,
       staleTime: Number.POSITIVE_INFINITY,
       retry: false,
     })),
@@ -212,4 +193,26 @@ export function useDecisionKeys(ids: readonly string[]) {
       return key === undefined ? [] : [[id, key] as const];
     }),
   );
+}
+
+/**
+ * Looks an issue up by its key on demand (a form checking a key), through
+ * the issue's own cache entry. `lookUp` rejects with the API's error.
+ */
+export function useIssueLookup() {
+  const { api, queryClient } = useServices();
+  const [isPending, setIsPending] = useState(false);
+
+  const lookUp = useCallback(
+    async (key: string) => {
+      setIsPending(true);
+
+      return queryClient.query(issueQuery(api, key)).finally(() => {
+        setIsPending(false);
+      });
+    },
+    [api, queryClient],
+  );
+
+  return { lookUp, isPending };
 }

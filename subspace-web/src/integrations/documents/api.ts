@@ -1,40 +1,28 @@
+import { collectPages } from "@/lib/api/pages.ts";
+
 import type { ApiClient } from "@/lib/api/client.ts";
-import type {
-  DocumentRevision,
-  ProjectDocumentQuery,
-  ProjectDocumentSummary,
-  RevisionQuery,
-} from "./types.ts";
+import type { DocumentRevision, ProjectDocumentSummary } from "./types.ts";
 
-async function collectProjectDocuments(
-  api: ApiClient,
-  projectKey: string,
-  cursor: string | undefined,
-  found: readonly ProjectDocumentSummary[],
-): Promise<readonly ProjectDocumentSummary[]> {
-  const query: ProjectDocumentQuery = { limit: "200" };
+/** The largest page of a document's revisions the API accepts. */
+const revisionsPage = 100;
 
-  if (cursor !== undefined) query.cursor = cursor;
-
-  const page = await api.unwrap(
-    api.client.GET("/api/v1/projects/{project}/documents", {
-      params: { path: { project: projectKey }, query },
-    }),
-  );
-
-  const all = [...found, ...page.items];
-
-  return page.nextCursor === null
-    ? all
-    : collectProjectDocuments(api, projectKey, page.nextCursor, all);
-}
-
-/** Every document of a project, every page, archived ones included. */
+/** Every document of a project, archived ones included, every page up to the cap. */
 export async function fetchProjectDocuments(
   api: ApiClient,
   projectKey: string,
-) {
-  return collectProjectDocuments(api, projectKey, undefined, []);
+): Promise<readonly ProjectDocumentSummary[]> {
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/projects/{project}/documents", {
+        params: {
+          path: { project: projectKey },
+          query: page,
+        },
+      }),
+    ),
+  );
+
+  return items;
 }
 
 /** One project document with its Markdown. */
@@ -59,32 +47,25 @@ export async function fetchDocument(api: ApiClient, reference: string) {
   );
 }
 
-async function collectRevisions(
+/** Every revision's metadata, newest first, every page up to the cap. */
+export async function fetchRevisions(
   api: ApiClient,
   reference: string,
-  cursor: string | undefined,
-  found: readonly DocumentRevision[],
 ): Promise<readonly DocumentRevision[]> {
-  const query: RevisionQuery = { limit: "100" };
-
-  if (cursor !== undefined) query.cursor = cursor;
-
-  const page = await api.unwrap(
-    api.client.GET("/api/v1/documents/{reference}/revisions", {
-      params: { path: { reference }, query },
-    }),
+  const { items } = await collectPages(
+    async (page) =>
+      api.unwrap(
+        api.client.GET("/api/v1/documents/{reference}/revisions", {
+          params: {
+            path: { reference },
+            query: page,
+          },
+        }),
+      ),
+    { limit: revisionsPage },
   );
 
-  const all = [...found, ...page.items];
-
-  return page.nextCursor === null
-    ? all
-    : collectRevisions(api, reference, page.nextCursor, all);
-}
-
-/** Every revision's metadata, newest first. */
-export async function fetchRevisions(api: ApiClient, reference: string) {
-  return collectRevisions(api, reference, undefined, []);
+  return items;
 }
 
 /** One revision's snapshot; 404 when the revision does not exist. */
@@ -109,15 +90,6 @@ export async function fetchReviewStatus(
   return api.unwrap(
     api.client.GET("/api/v1/documents/{reference}/review-status", {
       params: { path: { reference }, query: { revision: String(revision) } },
-    }),
-  );
-}
-
-/** The document's issue; 404 when the reader cannot open it. */
-export async function fetchDocumentIssue(api: ApiClient, issueId: string) {
-  return api.unwrap(
-    api.client.GET("/api/v1/issues/{reference}", {
-      params: { path: { reference: issueId } },
     }),
   );
 }

@@ -4,7 +4,7 @@ import { membershipRoles, roleHelp, roleLabels } from "./roster.ts";
 import { selectClass } from "./styles.ts";
 
 import type { GrantForm, GrantPerson } from "./use-grant-form.ts";
-import type { AdminInitiative } from "@/integrations/admin/api.ts";
+import type { AdminInitiative } from "@/integrations/admin/types.ts";
 
 export interface GrantFieldsProps {
   readonly formId: string;

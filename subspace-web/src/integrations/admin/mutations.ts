@@ -58,7 +58,6 @@ export function useAfterRosterChange(selfId: string) {
   return useCallback(
     (userId: string) => {
       void queryClient.invalidateQueries({ queryKey: peopleKeys.all });
-      void queryClient.invalidateQueries({ queryKey: adminKeys.people });
 
       if (userId === selfId) void reloadIdentity(queryClient, api);
     },

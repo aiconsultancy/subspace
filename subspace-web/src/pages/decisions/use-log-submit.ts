@@ -1,8 +1,9 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
-import { decisionQuery, useLogDecision, useServices } from "./data.ts";
+import { decisionQuery } from "@/integrations/decisions/queries.ts";
+import { useLogDecision } from "@/integrations/decisions/mutations.ts";
+import { useServices } from "@/app/services-context.ts";
 import { loggedState } from "./history-state.ts";
 import { referenceProblem } from "./lifecycle.ts";
 import {
@@ -24,8 +25,7 @@ export function useLogSubmit(
   projectIds: readonly string[],
   onLogged: () => void,
 ) {
-  const { api } = useServices();
-  const queryClient = useQueryClient();
+  const { api, queryClient } = useServices();
   const navigate = useNavigate();
   const log = useLogDecision();
   const [errors, setErrors] = useState<LogErrors>({});

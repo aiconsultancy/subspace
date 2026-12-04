@@ -1,43 +1,43 @@
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 
-import { fetchProjectDirectory } from "./api.ts";
+import { fetchProgress, fetchProject } from "./api.ts";
 import { projectKeys } from "./keys.ts";
 
-import type { QueryClient } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
-import type { Project } from "./types.ts";
 
-/**
- * The project directory: every readable project, archived included. Pages
- * use it to resolve keys and names; live updates use it to know which keys
- * a stream may watch.
- */
-export function projectDirectoryQuery(api: ApiClient) {
+export function projectQuery(api: ApiClient, projectKey: string) {
   return queryOptions({
-    queryKey: projectKeys.directory,
-    queryFn: async () => fetchProjectDirectory(api),
+    queryKey: projectKeys.detail(projectKey),
+    queryFn: async () => fetchProject(api, projectKey),
   });
 }
 
-export function cachedProjectDirectory(queryClient: QueryClient) {
-  return queryClient.getQueryData<readonly Project[]>(projectKeys.directory);
-}
-
-/** Loads the directory afresh. */
-export async function reloadProjectDirectory(
-  queryClient: QueryClient,
-  api: ApiClient,
-) {
-  return queryClient.query({
-    ...projectDirectoryQuery(api),
-    staleTime: 0,
+export function progressQuery(api: ApiClient, projectKey: string) {
+  return queryOptions({
+    queryKey: projectKeys.progress(projectKey),
+    queryFn: async () => fetchProgress(api, projectKey),
   });
 }
 
-export function useProjectDirectory() {
+export function useProject(projectKey: string) {
   const { api } = useServices();
 
-  return useQuery(projectDirectoryQuery(api));
+  return useQuery(projectQuery(api, projectKey));
+}
+
+export function useProgress(projectKey: string) {
+  const { api } = useServices();
+
+  return useQuery(progressQuery(api, projectKey));
+}
+
+/** Issue progress for every listed project, read in one parallel round. */
+export function useProgressFor(keys: readonly string[]) {
+  const { api } = useServices();
+
+  return useQueries({
+    queries: keys.map((key) => progressQuery(api, key)),
+  });
 }

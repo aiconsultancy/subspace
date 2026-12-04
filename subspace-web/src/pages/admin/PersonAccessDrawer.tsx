@@ -7,7 +7,7 @@ import { PersonAccessLines } from "./PersonAccessLines.tsx";
 import { StatusNotice } from "./StatusNotice.tsx";
 
 import type { AccessPerson } from "./PersonAccessLines.tsx";
-import type { AdminInitiative } from "@/integrations/admin/api.ts";
+import type { AdminInitiative } from "@/integrations/admin/types.ts";
 
 export interface PersonAccessDrawerProps {
   readonly open: boolean;

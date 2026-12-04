@@ -5,8 +5,10 @@ import { useProjectDocument } from "@/integrations/documents/queries.ts";
 import { accessFor } from "@/integrations/identity/identity.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useOnAccessChange } from "@/integrations/live/hooks.ts";
-import { projectByKey } from "@/integrations/projects/directory.ts";
-import { useProjectDirectory } from "@/integrations/projects/queries.ts";
+import {
+  projectByKey,
+  useProjectDirectory,
+} from "@/integrations/projects/directory.ts";
 
 /**
  * A project document and the project it belongs to. The project's name

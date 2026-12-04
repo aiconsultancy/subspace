@@ -14,9 +14,12 @@ export function milestonesQuery(api: ApiClient, projectKey: string) {
   });
 }
 
-/** A project's milestones; `enabled` waits until the project has loaded. */
-export function useMilestones(projectKey: string, enabled = true) {
+/** A project's milestones, while `enabled` and once a project is known. */
+export function useMilestones(projectKey: string | null, enabled = true) {
   const { api } = useServices();
 
-  return useQuery({ ...milestonesQuery(api, projectKey), enabled });
+  return useQuery({
+    ...milestonesQuery(api, projectKey ?? ""),
+    enabled: enabled && projectKey !== null,
+  });
 }

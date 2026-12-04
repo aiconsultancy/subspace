@@ -2,7 +2,7 @@ import { useRosters } from "@/integrations/admin/queries.ts";
 import { accessRows, initiativeChain } from "./roster.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
-import type { AdminInitiative } from "@/integrations/admin/api.ts";
+import type { AdminInitiative } from "@/integrations/admin/types.ts";
 import type { AncestorRoster } from "./roster.ts";
 
 /**

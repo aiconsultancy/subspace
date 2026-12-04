@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { mayChoosePrimaryIssue } from "@/pages/decisions/lifecycle.ts";
-import { Button } from "@/pages/decisions/kit.ts";
+import { Button } from "@/components/ui/button.tsx";
 
 import { AssignmentEditor } from "./AssignmentEditor.tsx";
 import { PrimaryIssueEditor } from "./PrimaryIssueEditor.tsx";

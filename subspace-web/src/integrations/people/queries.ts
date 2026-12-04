@@ -2,11 +2,12 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 
-import { fetchPendingAccess } from "./api.ts";
+import { fetchPendingAccess, fetchUsers } from "./api.ts";
 import { peopleKeys } from "./keys.ts";
 
 import type { Identity } from "@/integrations/identity/identity.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
+import type { UserChoice, UserQuery } from "./types.ts";
 
 /**
  * The awaiting-access count for the People badge. Only administrators on
@@ -24,4 +25,65 @@ export function usePendingAccess(identity: Identity) {
   const { api } = useServices();
 
   return useQuery(pendingAccessQuery(api, identity));
+}
+
+/** `GET /users` for one query, every page. Each list below is one query of it. */
+export function usersQuery(api: ApiClient, query: UserQuery) {
+  return queryOptions({
+    queryKey: peopleKeys.users(query),
+    queryFn: async () => fetchUsers(api, query),
+  });
+}
+
+/** People only: the API lists agents too, and has no filter for kind. */
+function humans(items: readonly UserChoice[]) {
+  return items.filter((person) => person.kind === "human");
+}
+
+/** People and agents who can be assigned issues in a project. */
+export function useAssignable(projectKey: string | null, enabled = true) {
+  const { api } = useServices();
+
+  return useQuery({
+    ...usersQuery(api, { project: projectKey ?? "" }),
+    enabled: enabled && projectKey !== null,
+    staleTime: 5 * 60_000,
+  });
+}
+
+/** The people who may be assigned a proposal in a project, while `enabled`. */
+export function useDecisionAssignees(projectKey: string, enabled: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    ...usersQuery(api, {
+      project: projectKey.toUpperCase(),
+      decisionAssignees: "true",
+    }),
+    select: humans,
+    enabled,
+  });
+}
+
+/** People who may be named as a decision's maker, while `enabled`. */
+export function useDecisionMakers(enabled: boolean) {
+  const { api } = useServices();
+
+  return useQuery({ ...usersQuery(api, {}), select: humans, enabled });
+}
+
+/**
+ * Everyone who has signed in, for the administration pages, read afresh
+ * whenever a page opens. With the access contract, the people view adds
+ * each person's memberships and owned initiatives. Agents are left out.
+ */
+export function usePeople(withAccess: boolean, enabled = true) {
+  const { api } = useServices();
+
+  return useQuery({
+    ...usersQuery(api, withAccess ? { view: "initiativeAccess" } : {}),
+    select: humans,
+    staleTime: 0,
+    enabled,
+  });
 }

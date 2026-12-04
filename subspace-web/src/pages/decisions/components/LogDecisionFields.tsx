@@ -11,7 +11,7 @@ import { EvidenceFields } from "./EvidenceFields.tsx";
 import { Field } from "./Field.tsx";
 import { LinkedIssuesField } from "./LinkedIssuesField.tsx";
 
-import type { UserChoice } from "@/integrations/decisions/types.ts";
+import type { UserChoice } from "@/integrations/people/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 import type { LogFieldsProps } from "@/pages/decisions/log-decision.ts";
 

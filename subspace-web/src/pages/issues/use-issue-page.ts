@@ -4,8 +4,10 @@ import { useIdentity } from "@/integrations/identity/queries.ts";
 import { canEditProject } from "@/integrations/issues/access.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { useIssue, useWorkflow } from "@/integrations/issues/queries.ts";
-import { projectByKey } from "@/integrations/projects/directory.ts";
-import { useProjectDirectory } from "@/integrations/projects/queries.ts";
+import {
+  projectByKey,
+  useProjectDirectory,
+} from "@/integrations/projects/directory.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import { useIssueLive } from "./use-issue-live.ts";

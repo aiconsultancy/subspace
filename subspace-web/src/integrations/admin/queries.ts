@@ -1,36 +1,20 @@
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQueries } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
+import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { useLiveRefresh } from "@/integrations/live/hooks.ts";
+import { peopleKeys } from "@/integrations/people/keys.ts";
 
-import { fetchInitiatives, fetchPeople, fetchRoster } from "./api.ts";
+import { fetchRoster } from "./api.ts";
 import { adminKeys } from "./keys.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
 
 /*
- * Administration acts on whole lists, so every query here is read afresh
- * whenever a page or drawer opens (stale at once), keeping the last read on
- * screen meanwhile.
+ * Administration acts on whole lists, so its reads are fresh whenever a
+ * page or drawer opens (stale at once), keeping the last read on screen
+ * meanwhile. Initiatives and people come from their own areas.
  */
-
-/** Every initiative that is not archived. */
-export function initiativesQuery(api: ApiClient) {
-  return queryOptions({
-    queryKey: adminKeys.initiatives,
-    queryFn: async () => fetchInitiatives(api),
-    staleTime: 0,
-  });
-}
-
-/** Everyone who has signed in; with their access when the API serves it. */
-export function peopleQuery(api: ApiClient, withAccess: boolean) {
-  return queryOptions({
-    queryKey: [...adminKeys.people, withAccess ? "access" : "plain"] as const,
-    queryFn: async () => fetchPeople(api, withAccess),
-    staleTime: 0,
-  });
-}
 
 /** One initiative's whole roster. */
 export function rosterQuery(api: ApiClient, initiativeId: string) {
@@ -39,18 +23,6 @@ export function rosterQuery(api: ApiClient, initiativeId: string) {
     queryFn: async () => fetchRoster(api, initiativeId),
     staleTime: 0,
   });
-}
-
-export function useAdminInitiatives() {
-  const { api } = useServices();
-
-  return useQuery(initiativesQuery(api));
-}
-
-export function usePeople(withAccess: boolean, enabled = true) {
-  const { api } = useServices();
-
-  return useQuery({ ...peopleQuery(api, withAccess), enabled });
 }
 
 /** The rosters of several initiatives, in the order given. */
@@ -72,6 +44,11 @@ export function useAdminLiveRefresh() {
 
   useLiveRefresh([], (change) => {
     if (change === null)
-      void queryClient.invalidateQueries({ queryKey: adminKeys.all });
+      for (const queryKey of [
+        adminKeys.all,
+        initiativeKeys.all,
+        peopleKeys.all,
+      ])
+        void queryClient.invalidateQueries({ queryKey });
   });
 }

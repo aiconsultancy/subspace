@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-import { Button } from "@/pages/decisions/kit.ts";
+import { Button } from "@/components/ui/button.tsx";
 
 export interface DiscardFooterProps {
   readonly onKeep: () => void;

@@ -9,12 +9,12 @@ import { inWorkOrder } from "./workflow.ts";
 
 import type {
   EstimateScale,
-  Milestone,
   Person,
   StateSummary,
-  UserChoice,
   WorkflowState,
 } from "@/integrations/issues/types.ts";
+import type { Milestone } from "@/integrations/milestones/types.ts";
+import type { UserChoice } from "@/integrations/people/types.ts";
 
 /** One option: the value sent to the API and the text shown. */
 export interface Choice {

@@ -1,4 +1,5 @@
-import { Callout, RefText } from "@/pages/decisions/kit.ts";
+import { Callout } from "@/components/patterns/Callout.tsx";
+import { RefText } from "@/components/content";
 
 import { DecisionLink } from "./DecisionLink.tsx";
 

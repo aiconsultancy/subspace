@@ -5,12 +5,7 @@ import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
 import { server } from "@/test/msw-server.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
-import {
-  changeMember,
-  fetchInitiatives,
-  fetchPeople,
-  fetchRoster,
-} from "./api.ts";
+import { changeMember, fetchRoster } from "./api.ts";
 
 async function signedIn() {
   const services = createTestServices();
@@ -54,22 +49,6 @@ function conflictingRoster(counter: { firstPages: number; settleOn: number }) {
 }
 
 describe("the administration API", () => {
-  it("reads every initiative", async () => {
-    const api = await signedIn();
-
-    await expect(fetchInitiatives(api)).resolves.toHaveLength(4);
-  });
-
-  it("reads people with their access, leaving out agents", async () => {
-    const api = await signedIn();
-    const rows = await fetchPeople(api, true);
-
-    expect(rows.map((row) => row.kind)).not.toContain("agent");
-    expect(rows.find((row) => row.id === people.jonas.id)).toMatchObject({
-      ownedInitiativeIds: expect.arrayContaining([initiativeIds.mobile]),
-    });
-  });
-
   it("reads a whole roster", async () => {
     const api = await signedIn();
     const roster = await fetchRoster(api, initiativeIds.platform);

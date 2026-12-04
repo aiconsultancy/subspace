@@ -9,11 +9,9 @@ import {
 import { useServices } from "@/app/services-context.ts";
 
 import {
-  fetchAssignees,
   fetchDecision,
   fetchDecisionCounts,
   fetchDecisionPage,
-  fetchMakers,
   fetchRevisions,
 } from "./api.ts";
 import { decisionKeys } from "./keys.ts";
@@ -82,27 +80,5 @@ export function useDecisionRevisions(decisionId: string | undefined) {
     queryKey: decisionKeys.revisions(decisionId ?? ""),
     queryFn: async () => fetchRevisions(api, decisionId ?? ""),
     enabled: decisionId !== undefined,
-  });
-}
-
-/** The people who may be assigned a proposal in a project, while `enabled`. */
-export function useAssignees(projectKey: string, enabled: boolean) {
-  const { api } = useServices();
-
-  return useQuery({
-    queryKey: decisionKeys.assignees(projectKey),
-    queryFn: async () => fetchAssignees(api, projectKey),
-    enabled,
-  });
-}
-
-/** People who may be named as a decision's maker, while `enabled`. */
-export function useMakers(enabled: boolean) {
-  const { api } = useServices();
-
-  return useQuery({
-    queryKey: decisionKeys.makers,
-    queryFn: async () => fetchMakers(api),
-    enabled,
   });
 }

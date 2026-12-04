@@ -1,16 +1,12 @@
 import { useRef, useState } from "react";
 
 import { useAfterRosterChange } from "@/integrations/admin/mutations.ts";
-import {
-  useAdminInitiatives,
-  useAdminLiveRefresh,
-  usePeople,
-} from "@/integrations/admin/queries.ts";
 import { awaitingAccess, rolesServed } from "./roster.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
 import { exportPeople } from "./export-people.ts";
 import { useDismissedAccess } from "./use-dismissed-access.ts";
+import { useAdminLists } from "./use-admin-lists.ts";
 import { useDrawer } from "./use-drawer.ts";
 
 import type { GrantResult } from "./GrantDrawer.tsx";
@@ -32,8 +28,7 @@ function matches(person: PersonRow, text: string) {
 /** The People page's data, filters, drawers and what follows a change. */
 export function usePeoplePage() {
   const identity = useIdentity();
-  const people = usePeople(identity.contractSupported);
-  const initiatives = useAdminInitiatives();
+  const { people, initiatives } = useAdminLists(identity);
   const afterChange = useAfterRosterChange(identity.me.userId);
   const dismissed = useDismissedAccess();
   const [notice, setNotice] = useState<string | null>(null);
@@ -41,8 +36,6 @@ export function usePeoplePage() {
   const grant = useDrawer<PersonRow>();
   const change = useDrawer<PersonRow>();
   const noticeRef = useRef<HTMLOutputElement>(null);
-
-  useAdminLiveRefresh();
 
   // The API flags no administrators on these rows: only you are known.
   const adminIds: ReadonlySet<string> = new Set(

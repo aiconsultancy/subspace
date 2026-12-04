@@ -1,12 +1,12 @@
 import { TrackerCard } from "./TrackerCard.tsx";
 import { panelClass, panelHeadingClass } from "./panel.ts";
 
-import type { Tracker } from "@/integrations/projects/project-types.ts";
+import type { IssueSummary } from "@/integrations/issues/types.ts";
 
 export interface TrackersPanelProps {
   readonly projectName: string;
   /** Undefined while loading. */
-  readonly trackers: readonly Tracker[] | undefined;
+  readonly trackers: readonly IssueSummary[] | undefined;
   readonly failed: boolean;
 }
 

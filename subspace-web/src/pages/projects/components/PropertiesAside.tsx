@@ -8,8 +8,10 @@ import { StatusLozenge } from "@/components/patterns/StatusLozenge.tsx";
 import { LatestUpdate } from "./LatestUpdate.tsx";
 import { textLinkClass } from "./panel.ts";
 
-import type { Project } from "@/integrations/projects/types.ts";
-import type { ProjectProgress } from "@/integrations/projects/project-types.ts";
+import type {
+  Project,
+  ProjectProgress,
+} from "@/integrations/projects/types.ts";
 import type { LatestUpdateProps } from "./LatestUpdate.tsx";
 
 export interface PropertiesAsideProps {

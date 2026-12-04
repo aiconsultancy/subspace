@@ -3,10 +3,10 @@ import { Link } from "@tanstack/react-router";
 import { ProgressBar } from "@/components/patterns/ProgressBar.tsx";
 import { trackerCardTitle } from "@/pages/projects/tracker-title.ts";
 
-import type { Tracker } from "@/integrations/projects/project-types.ts";
+import type { IssueSummary } from "@/integrations/issues/types.ts";
 
 export interface TrackerCardProps {
-  readonly tracker: Tracker;
+  readonly tracker: IssueSummary;
   readonly projectName: string;
 }
 

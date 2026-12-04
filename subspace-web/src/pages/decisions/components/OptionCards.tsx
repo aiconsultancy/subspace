@@ -1,7 +1,8 @@
 import { cn } from "cn";
 
 import { optionErrorId, optionHintId } from "@/pages/decisions/answer-ids.ts";
-import { RefText, StatusLozenge } from "@/pages/decisions/kit.ts";
+import { RefText } from "@/components/content";
+import { StatusLozenge } from "@/components/patterns/StatusLozenge.tsx";
 
 import type { DecisionOption } from "@/integrations/decisions/types.ts";
 

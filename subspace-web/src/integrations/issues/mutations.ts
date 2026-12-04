@@ -26,11 +26,12 @@ import type {
   IssueTodo,
 } from "./types.ts";
 
-/** Lists and counts may show the issue: read them again. */
+/** Lists, counts and tracker lists may show the issue: read them again. */
 async function refreshLists(queryClient: QueryClient) {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: issueKeys.lists }),
     queryClient.invalidateQueries({ queryKey: issueKeys.counts }),
+    queryClient.invalidateQueries({ queryKey: issueKeys.allTrackers }),
   ]);
 }
 

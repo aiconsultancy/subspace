@@ -20,10 +20,17 @@ export function initiativesQuery(api: ApiClient) {
   });
 }
 
-export function useInitiatives() {
+/**
+ * Every readable initiative. `fresh` reads them again whenever the page
+ * opens, for the administration pages, which act on the whole list.
+ */
+export function useInitiatives(fresh = false) {
   const { api } = useServices();
 
-  return useQuery(initiativesQuery(api));
+  return useQuery({
+    ...initiativesQuery(api),
+    ...(fresh && { staleTime: 0 }),
+  });
 }
 
 /** An initiative's daily briefings, ten at a time, newest first. */

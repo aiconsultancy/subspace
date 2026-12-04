@@ -1,21 +1,13 @@
-import { useQueryClient } from "@tanstack/react-query";
-
 import { useProjectDocuments } from "@/integrations/documents/queries.ts";
 import { accessFor } from "@/integrations/identity/identity.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useInitiatives } from "@/integrations/initiatives/queries.ts";
-import {
-  useLiveRefresh,
-  useOnAccessChange,
-} from "@/integrations/live/hooks.ts";
+import { useTrackers } from "@/integrations/issues/queries.ts";
 import { useMilestones } from "@/integrations/milestones/queries.ts";
 import { useLatestUpdate } from "@/integrations/project-updates/queries.ts";
-import { projectPageKeys } from "@/integrations/projects/project-keys.ts";
-import {
-  useProgress,
-  useProject,
-  useTrackers,
-} from "@/integrations/projects/project-queries.ts";
+import { useProgress, useProject } from "@/integrations/projects/queries.ts";
+
+import { useProjectRefresh } from "./use-project-refresh.ts";
 
 /**
  * Everything a project's overview reads, all at once: the project, its
@@ -24,29 +16,19 @@ import {
  * everything in place; an access change clears and re-reads.
  */
 export function useProjectOverview(projectKey: string) {
-  const queryClient = useQueryClient();
   const identity = useIdentity();
   const project = useProject(projectKey);
   const milestones = useMilestones(projectKey);
   const documents = useProjectDocuments(projectKey);
   const latest = useLatestUpdate(projectKey);
-  const trackers = useTrackers(projectKey);
+  const trackers = useTrackers(projectKey, true);
   const progress = useProgress(projectKey);
   const initiatives = useInitiatives();
 
-  const live = project.data !== undefined && !project.data.archived;
-
-  useLiveRefresh(live ? [projectKey] : [], () => {
-    void queryClient.invalidateQueries({
-      queryKey: projectPageKeys.project(projectKey),
-    });
-  });
-
-  useOnAccessChange(() => {
-    void queryClient.resetQueries({
-      queryKey: projectPageKeys.project(projectKey),
-    });
-  });
+  const handleRetry = useProjectRefresh(
+    projectKey,
+    project.data !== undefined && !project.data.archived,
+  );
 
   const initiativeId = project.data?.initiativeId ?? null;
 
@@ -63,10 +45,6 @@ export function useProjectOverview(projectKey: string) {
     progress,
     initiativeName,
     readOnly: accessFor(identity, initiativeId)?.canEditWork === false,
-    handleRetry: () => {
-      void queryClient.refetchQueries({
-        queryKey: projectPageKeys.project(projectKey),
-      });
-    },
+    handleRetry,
   };
 }

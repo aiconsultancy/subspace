@@ -1,3 +1,6 @@
+import { decisionQuery } from "@/integrations/decisions/queries.ts";
+import { documentQuery } from "@/integrations/documents/queries.ts";
+import { issueQuery } from "@/integrations/issues/queries.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
 import type {
@@ -12,11 +15,12 @@ import type {
   ResolvedIssue,
   ResolvedRef,
 } from "./types.ts";
+import type { QueryClient } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
 
 /**
  * Reads issue, decision and document keys for tiles. Read-only: one `GET`
- * per key, by the key itself.
+ * per key, by the key itself, through the record's own query.
  */
 
 function person(
@@ -105,31 +109,27 @@ async function settle<Value>(pending: Promise<Value>): Promise<Value | null> {
   }
 }
 
-/** Resolves keys through the API, for the signed-in reader. */
-export function apiRefResolver(api: ApiClient): RefResolver {
+/**
+ * Resolves keys through each record's own query (issues, decisions,
+ * documents), so a tile and the record's page share one cache entry.
+ */
+export function apiRefResolver(
+  api: ApiClient,
+  queryClient: QueryClient,
+): RefResolver {
   async function resolve(target: RefTarget): Promise<ResolvedRef | null> {
     const { kind, key } = target;
 
     switch (kind) {
       case "issue": {
-        const issue = await settle(
-          api.unwrap(
-            api.client.GET("/api/v1/issues/{reference}", {
-              params: { path: { reference: key } },
-            }),
-          ),
-        );
+        const issue = await settle(queryClient.query(issueQuery(api, key)));
 
         return issue === null ? null : issueRef(issue);
       }
 
       case "decision": {
         const decision = await settle(
-          api.unwrap(
-            api.client.GET("/api/v1/decisions/{id}", {
-              params: { path: { id: key } },
-            }),
-          ),
+          queryClient.query(decisionQuery(api, key)),
         );
 
         return decision === null ? null : decisionRef(decision);
@@ -137,11 +137,7 @@ export function apiRefResolver(api: ApiClient): RefResolver {
 
       case "document": {
         const document = await settle(
-          api.unwrap(
-            api.client.GET("/api/v1/documents/{reference}", {
-              params: { path: { reference: key } },
-            }),
-          ),
+          queryClient.query(documentQuery(api, key)),
         );
 
         return document === null ? null : documentRef(document);

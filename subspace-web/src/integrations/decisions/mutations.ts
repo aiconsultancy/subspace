@@ -1,13 +1,8 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 
-import {
-  changeDecisionStatus,
-  fetchIssue,
-  logDecision,
-  updateDecision,
-} from "./api.ts";
+import { changeDecisionStatus, logDecision, updateDecision } from "./api.ts";
 import { decisionKeys } from "./keys.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
@@ -25,7 +20,7 @@ async function invalidateAround(
 ) {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: decisionKeys.lists }),
-    queryClient.invalidateQueries({ queryKey: ["decisions", "counts"] }),
+    queryClient.invalidateQueries({ queryKey: decisionKeys.allCounts }),
     queryClient.invalidateQueries({
       queryKey: decisionKeys.revisions(decision.id),
     }),
@@ -57,8 +52,7 @@ export function useLogDecision() {
 
 /** `PUT /decisions/{id}/status` for the decision read by `reference`. */
 export function useChangeDecisionStatus(reference: string) {
-  const { api } = useServices();
-  const queryClient = useQueryClient();
+  const { api, queryClient } = useServices();
 
   return useMutation({
     mutationFn: async (body: DecisionStatusBody) =>
@@ -72,8 +66,7 @@ export function useChangeDecisionStatus(reference: string) {
 
 /** `PUT /decisions/{id}` for the decision read by `reference`. */
 export function useUpdateDecision(reference: string) {
-  const { api } = useServices();
-  const queryClient = useQueryClient();
+  const { api, queryClient } = useServices();
 
   return useMutation({
     mutationFn: async (body: UpdateDecisionBody) =>
@@ -82,14 +75,5 @@ export function useUpdateDecision(reference: string) {
       storeDecision(queryClient, reference, decision);
       await invalidateAround(queryClient, decision);
     },
-  });
-}
-
-/** Looks up an issue by its key (a read, run on demand from a form). */
-export function useIssueLookup() {
-  const { api } = useServices();
-
-  return useMutation({
-    mutationFn: async (key: string) => fetchIssue(api, key),
   });
 }

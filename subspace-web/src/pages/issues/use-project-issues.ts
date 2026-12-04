@@ -5,7 +5,7 @@ import {
 } from "@/integrations/issues/access.ts";
 import { useWorkflow } from "@/integrations/issues/queries.ts";
 import { issueViews, projectIssuesQuery, readView } from "./query.ts";
-import { useProjectDirectory } from "@/integrations/projects/queries.ts";
+import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import { chooseProject } from "./project-choice.ts";

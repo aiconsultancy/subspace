@@ -7,8 +7,9 @@ export const issueKeys = {
   list: (query: IssueQuery) => ["issues", "list", query] as const,
   counts: ["issues", "count"] as const,
   count: (query: IssueQuery) => ["issues", "count", query] as const,
+  allTrackers: ["issues", "trackers"] as const,
   trackers: (projectKey: string | null) =>
-    ["issues", "trackers", projectKey] as const,
+    ["issues", "trackers", projectKey?.toUpperCase() ?? null] as const,
   details: ["issues", "detail"] as const,
   detail: (key: string) => ["issues", "detail", key] as const,
   children: (key: string) => ["issues", "detail", key, "children"] as const,
@@ -20,9 +21,4 @@ export const issueKeys = {
   following: (key: string) => ["issues", "detail", key, "following"] as const,
   workflow: (projectKey: string) => ["issues", "workflow", projectKey] as const,
   labels: ["issues", "labels"] as const,
-  assignable: (projectKey: string) =>
-    ["issues", "assignable", projectKey] as const,
-  milestones: (projectKey: string) =>
-    ["issues", "milestones", projectKey] as const,
-  decisionKey: (id: string) => ["issues", "decisionKey", id] as const,
 };

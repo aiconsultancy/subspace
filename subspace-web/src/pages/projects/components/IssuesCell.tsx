@@ -1,6 +1,6 @@
 import { ProgressBar } from "@/components/patterns/ProgressBar.tsx";
 
-import type { ProjectProgress } from "@/integrations/projects/project-types.ts";
+import type { ProjectProgress } from "@/integrations/projects/types.ts";
 
 /** One row's issue counts: still loading, failed, or loaded. */
 export type RowProgress =

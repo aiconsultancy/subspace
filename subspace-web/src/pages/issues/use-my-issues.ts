@@ -8,8 +8,10 @@ import {
 } from "@/integrations/issues/access.ts";
 import { useIssueCounts } from "@/integrations/issues/queries.ts";
 import { myIssuesQuery, myIssuesTabs } from "./query.ts";
-import { liveProjectKeys } from "@/integrations/projects/directory.ts";
-import { useProjectDirectory } from "@/integrations/projects/queries.ts";
+import {
+  liveProjectKeys,
+  useProjectDirectory,
+} from "@/integrations/projects/directory.ts";
 
 import { useIssueListView } from "./use-issue-list.ts";
 import { useListLive } from "./use-list-live.ts";

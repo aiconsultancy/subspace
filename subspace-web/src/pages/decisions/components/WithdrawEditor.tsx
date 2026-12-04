@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 
 import { notesLimit } from "@/pages/decisions/answering.ts";
-import { useChangeDecisionStatus } from "@/pages/decisions/data.ts";
+import { useChangeDecisionStatus } from "@/integrations/decisions/mutations.ts";
 import {
   describedBy,
   labelClass,

@@ -1,6 +1,6 @@
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useInitiatives } from "@/integrations/initiatives/queries.ts";
-import { useProjectDirectory } from "@/integrations/projects/queries.ts";
+import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 
 import { listNames } from "./initiative-view.ts";
 import { useProjectRows } from "./use-project-rows.ts";

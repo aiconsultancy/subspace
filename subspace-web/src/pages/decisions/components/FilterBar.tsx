@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { inputClass } from "@/pages/decisions/field-styles.ts";
-import { Button } from "@/pages/decisions/kit.ts";
+import { Button } from "@/components/ui/button.tsx";
 
 import type { DecisionFilters } from "@/integrations/decisions/types.ts";
 

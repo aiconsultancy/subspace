@@ -46,12 +46,6 @@ export type Label = Get<"/api/v1/labels">["items"][number];
 export type WorkflowState =
   Get<"/api/v1/projects/{reference}/workflow-states">["items"][number];
 
-export type Milestone =
-  Get<"/api/v1/projects/{reference}/milestones">["items"][number];
-
-/** Someone who can be assigned in a project. */
-export type UserChoice = Get<"/api/v1/users">["items"][number];
-
 export type Comment =
   Get<"/api/v1/issues/{reference}/comments">["items"][number];
 
@@ -63,9 +57,6 @@ export type IssueTodo = IssueDetail["todos"][number];
 
 export type Attachment =
   Get<"/api/v1/issues/{reference}/attachments">["items"][number];
-
-/** `GET /decisions/{id}`, read only to name a logged decision by its key. */
-export type DecisionDetail = Get<"/api/v1/decisions/{id}">;
 
 /** The query of `GET /issues`, writable for building. */
 export type IssueQuery = NonNullable<

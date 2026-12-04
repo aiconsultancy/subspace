@@ -1,82 +1,30 @@
 /** Calls to the issue endpoints and the lists issue pages choose from. */
+import { collectPages } from "@/lib/api/pages.ts";
+
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
   ActivityPage,
   Attachment,
   Comment,
   CreateIssueBody,
-  DecisionDetail,
   EditIssueBody,
   IssueDetail,
   IssueGroupsQuery,
   IssueQuery,
-  IssueRelation,
   IssueSummary,
   IssueTodo,
   Label,
-  Milestone,
-  Person,
-  UserChoice,
   WorkflowState,
 } from "./types.ts";
 
-interface Page<Item> {
-  readonly items: readonly Item[];
-  readonly nextCursor: string | null;
-}
-
-/**
- * Reads pages until the last or `maxPages`, whichever comes first. Pages
- * follow each other: each needs the cursor of the one before.
- */
-async function collect<Item>(
-  read: (cursor: string | undefined) => Promise<Page<Item>>,
-  maxPages: number,
-  cursor?: string,
-  found: readonly Item[] = [],
-): Promise<{ readonly items: readonly Item[]; readonly more: boolean }> {
-  if (maxPages === 0) return { items: found, more: true };
-
-  const result = await read(cursor);
-  const items = [...found, ...result.items];
-
-  return result.nextCursor === null
-    ? { items, more: false }
-    : collect(read, maxPages - 1, result.nextCursor, items);
-}
-
-const allPages = 50;
-
-/** One page of a list holds at most this many rows. */
-const listPageSize = 200;
-
-/** Lists read at most this many pages. */
-const maxListPages = 5;
-
-/** The paging part of a list query: the cursor only after the first page. */
-function pageQuery(limit: string, cursor: string | undefined) {
-  const query: { limit: string; cursor?: string } = { limit };
-
-  if (cursor !== undefined) query.cursor = cursor;
-
-  return query;
-}
-
-/** Every row an issue list shows, up to five pages of 200. */
+/** Every row an issue list shows, up to the page cap. */
 export async function fetchIssues(api: ApiClient, query: IssueQuery) {
-  const { items } = await collect(
-    async (cursor) =>
-      api.unwrap(
-        api.client.GET("/api/v1/issues", {
-          params: {
-            query: {
-              ...query,
-              ...pageQuery(String(listPageSize), cursor),
-            },
-          },
-        }),
-      ),
-    maxListPages,
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues", {
+        params: { query: { ...query, ...page } },
+      }),
+    ),
   );
 
   return items;
@@ -127,17 +75,17 @@ export async function fetchChildren(
 }
 
 export async function fetchRelations(api: ApiClient, reference: string) {
-  return collect<IssueRelation>(
-    async (cursor) =>
+  return collectPages(
+    async (page) =>
       api.unwrap(
         api.client.GET("/api/v1/issues/{reference}/relations", {
           params: {
             path: { reference },
-            query: pageQuery("200", cursor),
+            query: page,
           },
         }),
       ),
-    1,
+    { maxPages: 1 },
   );
 }
 
@@ -145,17 +93,15 @@ export async function fetchAttachments(
   api: ApiClient,
   reference: string,
 ): Promise<readonly Attachment[]> {
-  const { items } = await collect(
-    async (cursor) =>
-      api.unwrap(
-        api.client.GET("/api/v1/issues/{reference}/attachments", {
-          params: {
-            path: { reference },
-            query: pageQuery("200", cursor),
-          },
-        }),
-      ),
-    allPages,
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues/{reference}/attachments", {
+        params: {
+          path: { reference },
+          query: page,
+        },
+      }),
+    ),
   );
 
   return items;
@@ -179,17 +125,15 @@ export interface Thread {
 }
 
 async function fetchReplies(api: ApiClient, reference: string, root: string) {
-  const { items } = await collect<Comment>(
-    async (cursor) =>
-      api.unwrap(
-        api.client.GET("/api/v1/issues/{reference}/comments/{root}/replies", {
-          params: {
-            path: { reference, root },
-            query: pageQuery("200", cursor),
-          },
-        }),
-      ),
-    allPages,
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues/{reference}/comments/{root}/replies", {
+        params: {
+          path: { reference, root },
+          query: page,
+        },
+      }),
+    ),
   );
 
   return items;
@@ -200,17 +144,15 @@ export async function fetchThreads(
   api: ApiClient,
   reference: string,
 ): Promise<readonly Thread[]> {
-  const { items: roots } = await collect<Comment>(
-    async (cursor) =>
-      api.unwrap(
-        api.client.GET("/api/v1/issues/{reference}/comments", {
-          params: {
-            path: { reference },
-            query: pageQuery("200", cursor),
-          },
-        }),
-      ),
-    allPages,
+  const { items: roots } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues/{reference}/comments", {
+        params: {
+          path: { reference },
+          query: page,
+        },
+      }),
+    ),
   );
 
   const threads = await Promise.all(
@@ -235,17 +177,15 @@ export async function fetchFollowing(
   reference: string,
   userId: string,
 ) {
-  const { items } = await collect<Person>(
-    async (cursor) =>
-      api.unwrap(
-        api.client.GET("/api/v1/issues/{reference}/subscribers", {
-          params: {
-            path: { reference },
-            query: pageQuery("200", cursor),
-          },
-        }),
-      ),
-    allPages,
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues/{reference}/subscribers", {
+        params: {
+          path: { reference },
+          query: page,
+        },
+      }),
+    ),
   );
 
   return items.some((person) => person.userId === userId);
@@ -269,17 +209,15 @@ export async function fetchWorkflow(
   api: ApiClient,
   projectKey: string,
 ): Promise<readonly WorkflowState[]> {
-  const { items } = await collect(
-    async (cursor) =>
-      api.unwrap(
-        api.client.GET("/api/v1/projects/{reference}/workflow-states", {
-          params: {
-            path: { reference: projectKey },
-            query: pageQuery("200", cursor),
-          },
-        }),
-      ),
-    allPages,
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/projects/{reference}/workflow-states", {
+        params: {
+          path: { reference: projectKey },
+          query: page,
+        },
+      }),
+    ),
   );
 
   return items;
@@ -287,73 +225,19 @@ export async function fetchWorkflow(
 
 /** The label catalogue: active labels, by name. */
 export async function fetchLabels(api: ApiClient): Promise<readonly Label[]> {
-  const { items } = await collect(
-    async (cursor) =>
-      api.unwrap(
-        api.client.GET("/api/v1/labels", {
-          params: {
-            query: pageQuery("200", cursor),
-          },
-        }),
-      ),
-    allPages,
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/labels", {
+        params: {
+          query: page,
+        },
+      }),
+    ),
   );
 
   return items
     .filter((label) => label.state === "active")
     .toSorted((a, b) => a.name.localeCompare(b.name, "en-GB"));
-}
-
-/** People who can be assigned in a project. */
-export async function fetchAssignable(
-  api: ApiClient,
-  projectKey: string,
-): Promise<readonly UserChoice[]> {
-  const { items } = await collect(
-    async (cursor) =>
-      api.unwrap(
-        api.client.GET("/api/v1/users", {
-          params: {
-            query: {
-              project: projectKey,
-              ...pageQuery("200", cursor),
-            },
-          },
-        }),
-      ),
-    allPages,
-  );
-
-  return items;
-}
-
-export async function fetchMilestones(
-  api: ApiClient,
-  projectKey: string,
-): Promise<readonly Milestone[]> {
-  const { items } = await collect(
-    async (cursor) =>
-      api.unwrap(
-        api.client.GET("/api/v1/projects/{reference}/milestones", {
-          params: {
-            path: { reference: projectKey },
-            query: pageQuery("200", cursor),
-          },
-        }),
-      ),
-    allPages,
-  );
-
-  return items;
-}
-
-/** A decision's key, to name it in an activity line. */
-export async function fetchDecisionKey(api: ApiClient, id: string) {
-  const decision: DecisionDetail = await api.unwrap(
-    api.client.GET("/api/v1/decisions/{id}", { params: { path: { id } } }),
-  );
-
-  return decision.identifier;
 }
 
 export async function createIssue(api: ApiClient, body: CreateIssueBody) {

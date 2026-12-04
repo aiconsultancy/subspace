@@ -1,11 +1,9 @@
 import { describeStatus } from "@/lib/format/statuses.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-import {
-  Button,
-  EmptyState,
-  ProblemState,
-  Skeleton,
-} from "@/pages/decisions/kit.ts";
+import { Button } from "@/components/ui/button.tsx";
+import { EmptyState } from "@/components/patterns/EmptyState.tsx";
+import { ProblemState } from "@/components/patterns/ProblemState.tsx";
+import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 
 import { hasFilters } from "@/pages/decisions/filters.ts";
 import { DecisionRow } from "./DecisionRow.tsx";

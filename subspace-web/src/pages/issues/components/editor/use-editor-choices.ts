@@ -5,11 +5,11 @@ import {
   withCurrent,
 } from "@/pages/issues/choices.ts";
 import {
-  useAssignable,
   useLabels,
   useTrackers,
   useWorkflow,
 } from "@/integrations/issues/queries.ts";
+import { useAssignable } from "@/integrations/people/queries.ts";
 import { defaultState } from "@/pages/issues/workflow.ts";
 
 import type { EditorValues } from "./editor-model.ts";

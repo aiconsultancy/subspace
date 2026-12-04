@@ -1,6 +1,7 @@
 import { useState } from "react";
 
-import { useIssueLookup, useUpdateDecision } from "./data.ts";
+import { useIssueLookup } from "@/integrations/issues/queries.ts";
+import { useUpdateDecision } from "@/integrations/decisions/mutations.ts";
 import {
   choosePrimaryIssue,
   primaryCandidates,
@@ -97,7 +98,7 @@ export function usePrimaryIssue(
     }
 
     try {
-      const issue = await lookup.mutateAsync(wanted);
+      const issue = await lookup.lookUp(wanted);
       const next = { id: issue.id, identifier: issue.identifier };
 
       editor.clear();

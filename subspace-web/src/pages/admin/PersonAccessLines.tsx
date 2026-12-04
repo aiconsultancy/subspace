@@ -23,17 +23,17 @@ import { toApiError } from "@/lib/api/errors.ts";
 
 import { selectClass } from "./styles.ts";
 
-import type { AdminInitiative } from "@/integrations/admin/api.ts";
+import type {
+  AdminInitiative,
+  InitiativeName,
+  MembershipRole,
+  Roster,
+} from "@/integrations/admin/types.ts";
 import type {
   AncestorRoster,
   InheritedRole,
   InitiativeNode,
 } from "./roster.ts";
-import type {
-  InitiativeName,
-  MembershipRole,
-  Roster,
-} from "@/integrations/admin/types.ts";
 
 export interface AccessPerson {
   readonly id: string;

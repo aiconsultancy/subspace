@@ -15,9 +15,12 @@ import {
 import { toApiError } from "@/lib/api/errors.ts";
 
 import type { Notice } from "./StatusNotice.tsx";
-import type { AdminInitiative } from "@/integrations/admin/api.ts";
+import type {
+  AdminInitiative,
+  MembershipRole,
+  Roster,
+} from "@/integrations/admin/types.ts";
 import type { AncestorRoster } from "./roster.ts";
-import type { MembershipRole, Roster } from "@/integrations/admin/types.ts";
 
 export interface AccessTarget {
   readonly initiative: AdminInitiative;

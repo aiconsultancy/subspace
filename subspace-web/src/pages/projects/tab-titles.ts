@@ -5,7 +5,7 @@
  */
 import { documentKeys } from "@/integrations/documents/keys.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
-import { projectPageKeys } from "@/integrations/projects/project-keys.ts";
+import { projectKeys } from "@/integrations/projects/keys.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
@@ -32,7 +32,7 @@ export function projectsTitle(
 /** The project's name, or its key in capitals. */
 export function projectTitle(queryClient: QueryClient, projectKey: string) {
   const project = queryClient.getQueryData<Project>(
-    projectPageKeys.detail(projectKey),
+    projectKeys.detail(projectKey),
   );
 
   return project?.name ?? projectKey.trim().toUpperCase();

@@ -8,12 +8,9 @@ import {
   stateChoices,
   typeChoices,
 } from "@/pages/issues/choices.ts";
-import {
-  useAssignable,
-  useLabels,
-  useMilestones,
-  useTrackers,
-} from "@/integrations/issues/queries.ts";
+import { useLabels, useTrackers } from "@/integrations/issues/queries.ts";
+import { useMilestones } from "@/integrations/milestones/queries.ts";
+import { useAssignable } from "@/integrations/people/queries.ts";
 
 import type { Choice } from "@/pages/issues/choices.ts";
 import type { PropertyField } from "@/pages/issues/properties.ts";

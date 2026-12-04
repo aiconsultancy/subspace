@@ -10,7 +10,7 @@ import {
   defaultOptionId,
   optionById,
 } from "./answering.ts";
-import { useChangeDecisionStatus } from "./data.ts";
+import { useChangeDecisionStatus } from "@/integrations/decisions/mutations.ts";
 
 import type { AnswerProblem } from "./answering.ts";
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";

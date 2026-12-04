@@ -1,6 +1,8 @@
 import { Link } from "@tanstack/react-router";
 
-import { DateText, RefText, StatusLozenge } from "@/pages/decisions/kit.ts";
+import { DateText } from "@/components/patterns/DateText.tsx";
+import { RefText } from "@/components/content";
+import { StatusLozenge } from "@/components/patterns/StatusLozenge.tsx";
 import { listShowsNoPrimaryIssue } from "@/pages/decisions/lifecycle.ts";
 import { linkedCount, proposerOf } from "@/pages/decisions/wording.ts";
 

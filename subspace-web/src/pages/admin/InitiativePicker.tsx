@@ -1,6 +1,6 @@
 import { cn } from "cn";
 
-import type { AdminInitiative } from "@/integrations/admin/api.ts";
+import type { AdminInitiative } from "@/integrations/admin/types.ts";
 import type { InitiativeNode } from "./roster.ts";
 
 export interface InitiativePickerProps {

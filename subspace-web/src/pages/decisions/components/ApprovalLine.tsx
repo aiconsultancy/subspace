@@ -1,5 +1,5 @@
 import { approvalOf } from "@/pages/decisions/answering.ts";
-import { RefText } from "@/pages/decisions/kit.ts";
+import { RefText } from "@/components/content";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 

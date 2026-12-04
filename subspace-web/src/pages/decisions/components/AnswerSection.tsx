@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import { mayAnswer } from "@/pages/decisions/answering.ts";
 import { panelClass } from "@/pages/decisions/field-styles.ts";
-import { Callout } from "@/pages/decisions/kit.ts";
+import { Callout } from "@/components/patterns/Callout.tsx";
 
 import { AnswerForm } from "./AnswerForm.tsx";
 

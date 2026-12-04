@@ -13,8 +13,11 @@ import {
 } from "./roster.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
-import type { AdminInitiative } from "@/integrations/admin/api.ts";
-import type { MembershipRole, Roster } from "@/integrations/admin/types.ts";
+import type {
+  AdminInitiative,
+  MembershipRole,
+  Roster,
+} from "@/integrations/admin/types.ts";
 import type { ApiError } from "@/lib/api/errors.ts";
 
 /** Someone who can be given access. */

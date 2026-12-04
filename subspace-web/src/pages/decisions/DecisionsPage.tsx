@@ -1,6 +1,8 @@
 import { useState } from "react";
 
-import { Button, PageHeader, ReadOnlyNotice } from "./kit.ts";
+import { Button } from "@/components/ui/button.tsx";
+import { PageHeader } from "@/components/patterns/PageHeader.tsx";
+import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
 import { useDecisionLog } from "./use-decision-log.ts";
 import { DecisionList } from "./components/DecisionList.tsx";
 import { FilterBar } from "./components/FilterBar.tsx";

@@ -1,17 +1,13 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
 
 import { useRosterRefresh } from "@/integrations/admin/mutations.ts";
-import {
-  useAdminInitiatives,
-  useAdminLiveRefresh,
-  usePeople,
-} from "@/integrations/admin/queries.ts";
 import { initiativeTree, treeOrder } from "./roster.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { useProjectDirectory } from "@/integrations/projects/queries.ts";
+import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 
 import { useAccessRosters } from "./use-access-rosters.ts";
 import { useAccessWrite } from "./use-access-write.ts";
+import { useAdminLists } from "./use-admin-lists.ts";
 import { useDrawer } from "./use-drawer.ts";
 
 import type { GrantPerson, GrantResult } from "./GrantDrawer.tsx";
@@ -25,13 +21,10 @@ export function useAccessPage() {
   const navigate = useNavigate();
   const identity = useIdentity();
   const refreshRoster = useRosterRefresh();
-  const initiatives = useAdminInitiatives();
+  const { people, initiatives } = useAdminLists(identity);
   const projects = useProjectDirectory();
-  const people = usePeople(identity.contractSupported);
   const writes = useAccessWrite(identity.me.userId);
   const grant = useDrawer<GrantPerson | null>();
-
-  useAdminLiveRefresh();
 
   const list = initiatives.data ?? [];
   const tree = initiativeTree(list);

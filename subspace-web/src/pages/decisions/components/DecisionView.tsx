@@ -1,13 +1,11 @@
 import { Link } from "@tanstack/react-router";
 
 import { toApiError } from "@/lib/api/errors.ts";
-import {
-  Breadcrumbs,
-  Button,
-  PageHeader,
-  ProblemState,
-  Skeleton,
-} from "@/pages/decisions/kit.ts";
+import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
+import { Button } from "@/components/ui/button.tsx";
+import { PageHeader } from "@/components/patterns/PageHeader.tsx";
+import { ProblemState } from "@/components/patterns/ProblemState.tsx";
+import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { useDecisionPage } from "@/pages/decisions/use-decision-page.ts";
 
 import { DecisionContent } from "./DecisionContent.tsx";

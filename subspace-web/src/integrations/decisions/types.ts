@@ -61,8 +61,6 @@ export type DecisionStatusBody = NonNullable<
 
 export type IssueDetail = components["schemas"]["IssueDetail"];
 
-export type { UserChoice } from "@/integrations/people/types.ts";
-
 /** The decisions log's filters, as the list and counts send them. */
 export interface DecisionFilters {
   /** Null for every status. */

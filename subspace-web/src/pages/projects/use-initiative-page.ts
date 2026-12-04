@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { useInitiatives } from "@/integrations/initiatives/queries.ts";
-import { useProjectDirectory } from "@/integrations/projects/queries.ts";
+import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 
 import { useProjectRows } from "./use-project-rows.ts";
 import { useTabTitle } from "./use-tab-title.ts";

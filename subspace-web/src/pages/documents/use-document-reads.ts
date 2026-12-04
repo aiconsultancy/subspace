@@ -1,11 +1,11 @@
 import {
   useApprovals,
   useDocument,
-  useDocumentIssue,
   useReviewStatus,
   useRevision,
   useRevisions,
 } from "@/integrations/documents/queries.ts";
+import { useIssue } from "@/integrations/issues/queries.ts";
 
 import type { RequestedRevision } from "./document-view.ts";
 
@@ -39,7 +39,7 @@ export function useDocumentReads(
     revisions: useRevisions(reference, latest !== undefined),
     snapshot: useRevision(reference, older),
     review: useReviewStatus(reference, shown),
-    issue: useDocumentIssue(reference, issueId),
+    issue: useIssue(issueId ?? "", issueId !== null),
     approvals: useApprovals(
       reference,
       shown !== null && shown === latest ? issueId : null,

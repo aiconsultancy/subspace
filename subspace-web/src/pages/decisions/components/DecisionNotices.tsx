@@ -1,4 +1,4 @@
-import { ReadOnlyNotice } from "@/pages/decisions/kit.ts";
+import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
 
 import { SupersededCallout } from "./SupersededCallout.tsx";
 

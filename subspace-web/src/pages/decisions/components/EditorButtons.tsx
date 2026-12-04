@@ -1,4 +1,4 @@
-import { Button } from "@/pages/decisions/kit.ts";
+import { Button } from "@/components/ui/button.tsx";
 
 export interface EditorButtonsProps {
   readonly save: string;

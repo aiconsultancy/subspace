@@ -26,7 +26,7 @@ async function resolver() {
 
   await signInAs(services);
 
-  return apiRefResolver(services.api);
+  return apiRefResolver(services.api, services.queryClient);
 }
 
 describe("apiRefResolver", () => {

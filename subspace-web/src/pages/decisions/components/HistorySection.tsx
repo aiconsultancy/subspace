@@ -1,5 +1,6 @@
 import { panelClass } from "@/pages/decisions/field-styles.ts";
-import { DateText, Skeleton } from "@/pages/decisions/kit.ts";
+import { DateText } from "@/components/patterns/DateText.tsx";
+import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { describeRevision } from "@/pages/decisions/revisions.ts";
 
 import type { DecisionRevision } from "@/integrations/decisions/types.ts";
