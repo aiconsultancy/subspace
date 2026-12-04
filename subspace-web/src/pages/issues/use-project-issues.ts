@@ -1,8 +1,5 @@
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import {
-  canEditProject,
-  editableProjects,
-} from "@/integrations/issues/access.ts";
+import { editableProjects } from "@/integrations/issues/access.ts";
 import { useWorkflow } from "@/integrations/issues/queries.ts";
 import { issueViews, projectIssuesQuery, readView } from "./query.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
@@ -47,7 +44,10 @@ export function useProjectIssues(
     controls.handleCreatingChange(false);
   });
 
-  const canCreate = canEditProject(identity, project);
+  const editable = editableProjects(identity, projects);
+
+  const canCreate =
+    project !== undefined && editable.some((item) => item.key === project.key);
 
   return {
     view,
@@ -66,7 +66,7 @@ export function useProjectIssues(
     list,
     canCreate,
     readOnly: project !== undefined && !canCreate,
-    editable: editableProjects(identity, projects),
+    editable,
     handleRetry: () => {
       void directory.refetch();
       refresh();

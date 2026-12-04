@@ -8,6 +8,11 @@
  * every sub-initiative, whatever the memberships say. Otherwise the nearest
  * membership wins, walking up from the initiative to the top.
  */
+import {
+  compareNames,
+  roleNames,
+  sortByName,
+} from "@/integrations/identity/identity.ts";
 import { problemMessage } from "@/lib/api/messages.ts";
 
 import type {
@@ -38,9 +43,8 @@ export interface AncestorRoster {
 export type AccessRole = MembershipRole | "owner";
 
 export const roleLabels: Readonly<Record<AccessRole, string>> = {
-  viewer: "Viewer",
-  contributor: "Contributor",
-  owner: "Owner (contributor)",
+  ...roleNames,
+  owner: `${roleNames.owner} (contributor)`,
 };
 
 export const membershipRoles: readonly MembershipRole[] = [
@@ -53,12 +57,6 @@ export const roleHelp: Readonly<Record<MembershipRole, string>> = {
   contributor:
     "Also changes issues, comments and answers decisions they are asked to approve.",
 };
-
-const collator = new Intl.Collator("en-GB", { sensitivity: "base" });
-
-function byName(a: { readonly name: string }, b: { readonly name: string }) {
-  return collator.compare(a.name, b.name);
-}
 
 /**
  * Initiatives as a tree: top-level ones by name, each with its
@@ -85,13 +83,12 @@ export function initiativeTree<T extends InitiativeName>(
     parent: string | null,
     seen: ReadonlySet<string>,
   ): InitiativeNode<T>[] =>
-    (children.get(parent) ?? [])
-      .filter((item) => !seen.has(item.id))
-      .toSorted(byName)
-      .map((initiative) => ({
-        initiative,
-        children: build(initiative.id, new Set([...seen, initiative.id])),
-      }));
+    sortByName(
+      (children.get(parent) ?? []).filter((item) => !seen.has(item.id)),
+    ).map((initiative) => ({
+      initiative,
+      children: build(initiative.id, new Set([...seen, initiative.id])),
+    }));
 
   return build(null, new Set());
 }
@@ -299,7 +296,7 @@ export function accessRows(
       replaces: replacedRole(member.userId, ancestors),
     }))
     .toSorted((a, b) =>
-      collator.compare(a.member.displayName, b.member.displayName),
+      compareNames(a.member.displayName, b.member.displayName),
     );
 
   const excluded = new Set([
@@ -322,7 +319,7 @@ export function accessRows(
     owners,
     members,
     inherited: inherited.toSorted((a, b) =>
-      collator.compare(a.displayName, b.displayName),
+      compareNames(a.displayName, b.displayName),
     ),
   };
 }

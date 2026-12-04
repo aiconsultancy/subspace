@@ -4,10 +4,17 @@ import { accessFor } from "@/integrations/identity/identity.ts";
 import type { Identity } from "@/integrations/identity/identity.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 
-/** True when the person can change issues in the project: edit rights and not archived. */
-export function canEditProject(
+/**
+ * True when the person can change work (issues, comments, decisions) in
+ * the project: edit rights in its initiative, and the project is not
+ * archived.
+ */
+export function canEditWorkIn(
   identity: Identity,
-  project: Project | null | undefined,
+  project:
+    | { readonly archived: boolean; readonly initiativeId: string | null }
+    | null
+    | undefined,
 ) {
   if (!project || project.archived) return false;
 
@@ -19,7 +26,7 @@ export function editableProjects(
   identity: Identity,
   projects: readonly Project[],
 ) {
-  return projects.filter((project) => canEditProject(identity, project));
+  return projects.filter((project) => canEditWorkIn(identity, project));
 }
 
 /** True when the person can edit work in at least one initiative they see. */
@@ -47,12 +54,4 @@ export function viewedInitiativeNames(identity: Identity) {
       return parent === null || !listed.has(parent);
     })
     .map((initiative) => initiative.name);
-}
-
-/** The initiative's name for a project, for the read-only notice. */
-export function initiativeNameOf(identity: Identity, project: Project) {
-  return (
-    identity.initiatives.find((item) => item.id === project.initiativeId)
-      ?.name ?? null
-  );
 }

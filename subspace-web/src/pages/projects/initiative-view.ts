@@ -1,11 +1,7 @@
 /** Wording for the initiative page: roles, where they come from, project counts. */
-import type { InitiativeAccess } from "@/integrations/identity/types.ts";
+import { roleNames } from "@/integrations/identity/identity.ts";
 
-const roleNames = {
-  viewer: "Viewer",
-  contributor: "Contributor",
-  owner: "Owner",
-} as const;
+import type { InitiativeAccess } from "@/integrations/identity/types.ts";
 
 /** "Viewer", "Contributor" or "Owner"; null when the access has no role. */
 export function roleName(access: InitiativeAccess | null | undefined) {

@@ -2,26 +2,23 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 
 import { useRosterRefresh } from "@/integrations/admin/mutations.ts";
 import { initiativeTree, treeOrder } from "./roster.ts";
-import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 
 import { useAccessRosters } from "./use-access-rosters.ts";
 import { useAccessWrite } from "./use-access-write.ts";
 import { useAdminLists } from "./use-admin-lists.ts";
 import { useDrawer } from "./use-drawer.ts";
+import { compareNames } from "@/integrations/identity/identity.ts";
 
 import type { GrantPerson, GrantResult } from "./GrantDrawer.tsx";
 import type { InheritedMember } from "./roster.ts";
-
-const collator = new Intl.Collator("en-GB", { sensitivity: "base" });
 
 /** The Initiatives and access page: the selection, its roster and the writes. */
 export function useAccessPage() {
   const search = useSearch({ from: "/_shell/admin/access" });
   const navigate = useNavigate();
-  const identity = useIdentity();
   const refreshRoster = useRosterRefresh();
-  const { people, initiatives } = useAdminLists(identity);
+  const { identity, people, initiatives } = useAdminLists();
   const projects = useProjectDirectory();
   const writes = useAccessWrite(identity.me.userId);
   const grant = useDrawer<GrantPerson | null>();
@@ -73,7 +70,7 @@ export function useAccessPage() {
       (projects.data ?? [])
         .filter((project) => project.initiativeId === initiativeId)
         .map((project) => project.name)
-        .toSorted((a, b) => collator.compare(a, b))
+        .toSorted(compareNames)
         .join(", "),
     handleSelect: (id: string) => {
       writes.setNotice(null);

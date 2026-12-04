@@ -15,7 +15,11 @@ import {
   useOnAccessChange,
 } from "@/integrations/live/hooks.ts";
 import { useServices } from "@/app/services-context.ts";
-import { byName, loggableProjects, viewOnlyInitiatives } from "./access.ts";
+import {
+  loggableProjects,
+  projectChoices,
+  viewOnlyInitiatives,
+} from "./access.ts";
 import { lifecycleIn, readFilters, searchFor } from "./filters.ts";
 
 import type { DecisionFilters } from "@/integrations/decisions/types.ts";
@@ -76,7 +80,7 @@ export function useDecisionLog() {
     change,
     loggable: loggableProjects(identity, projects),
     viewOnly: viewOnlyInitiatives(identity),
-    projectChoices: byName(projects).map(({ key, name }) => ({ key, name })),
+    projectChoices: projectChoices(projects),
     severalProjects: projects.length > 1,
     signIn: () => {
       auth.noteUnauthorised();

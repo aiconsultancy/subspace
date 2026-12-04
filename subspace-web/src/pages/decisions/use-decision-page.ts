@@ -1,6 +1,5 @@
 import { useState } from "react";
 
-import { canChangeWork } from "./access.ts";
 import { answeredMeanwhile, outcomeHeading } from "./answering.ts";
 import {
   useDecision,
@@ -10,6 +9,7 @@ import {
   projectByKey,
   useProjectDirectory,
 } from "@/integrations/projects/directory.ts";
+import { accessFor } from "@/integrations/identity/identity.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useServices } from "@/app/services-context.ts";
 import { lifecycleIn } from "./filters.ts";
@@ -58,7 +58,9 @@ export function useDecisionPage(reference: string) {
     lifecycle,
     project,
     projectsLoaded: directory.data !== undefined,
-    viewOnly: project !== undefined && !canChangeWork(identity, project),
+    viewOnly:
+      project !== undefined &&
+      accessFor(identity, project.initiativeId)?.canEditWork !== true,
     announcement,
     announce: setAnnouncement,
     /** The person's own outcome, just after answering or withdrawing here. */

@@ -18,13 +18,18 @@ export interface Identity {
   readonly contractSupported: boolean;
 }
 
-const collator = new Intl.Collator("en-GB", { sensitivity: "base" });
+const nameCollator = new Intl.Collator("en-GB", { sensitivity: "base" });
 
-/** Sorts initiatives by name, as the rail lists them. */
+/** Compares two names the way every list in the app sorts them (British English, ignoring case and accents). */
+export function compareNames(a: string, b: string) {
+  return nameCollator.compare(a, b);
+}
+
+/** Sorts things by their `name` with `compareNames`, as the rail lists initiatives. */
 export function sortByName<T extends { readonly name: string }>(
   items: readonly T[],
 ) {
-  return items.toSorted((a, b) => collator.compare(a.name, b.name));
+  return items.toSorted((a, b) => compareNames(a.name, b.name));
 }
 
 /** Builds the identity from `/me` and the initiative list (null when refused). */
@@ -54,7 +59,8 @@ export function withAccessRequired(identity: Identity): Identity {
   return { ...identity, initiatives: [], waiting: true };
 }
 
-const roleNames = {
+/** The name of each initiative role, as every page shows it. */
+export const roleNames = {
   viewer: "Viewer",
   contributor: "Contributor",
   owner: "Owner",

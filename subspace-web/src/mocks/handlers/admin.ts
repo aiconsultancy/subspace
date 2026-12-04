@@ -8,6 +8,7 @@
  */
 import { HttpResponse, http } from "msw";
 
+import { compareNames } from "@/integrations/identity/identity.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { initiativeTree } from "@/mocks/fixtures/initiatives-tree.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
@@ -218,8 +219,6 @@ function personRow(person: FixturePerson): PersonRow {
   };
 }
 
-const collator = new Intl.Collator("en-GB", { sensitivity: "base" });
-
 /** The checks every roster route makes before it reads or writes. */
 function rosterFor(id: string) {
   if (mockState().api === "today")
@@ -357,7 +356,7 @@ export function accessView(url: URL) {
 
       return withoutMembership && !waiting ? [] : [row];
     })
-    .toSorted((a, b) => collator.compare(a.displayName, b.displayName));
+    .toSorted((a, b) => compareNames(a.displayName, b.displayName));
 
   return paginate(rows, url);
 }

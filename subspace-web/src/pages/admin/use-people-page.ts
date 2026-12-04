@@ -2,17 +2,15 @@ import { useRef, useState } from "react";
 
 import { useAfterRosterChange } from "@/integrations/admin/mutations.ts";
 import { awaitingAccess, rolesServed } from "./roster.ts";
-import { useIdentity } from "@/integrations/identity/queries.ts";
 
 import { exportPeople } from "./export-people.ts";
 import { useDismissedAccess } from "./use-dismissed-access.ts";
 import { useAdminLists } from "./use-admin-lists.ts";
 import { useDrawer } from "./use-drawer.ts";
+import { sortByName } from "@/integrations/identity/identity.ts";
 
 import type { GrantResult } from "./GrantDrawer.tsx";
 import type { PersonRow } from "@/integrations/admin/types.ts";
-
-const collator = new Intl.Collator("en-GB", { sensitivity: "base" });
 
 function matches(person: PersonRow, text: string) {
   const wanted = text.trim().toLocaleLowerCase("en-GB");
@@ -27,8 +25,7 @@ function matches(person: PersonRow, text: string) {
 
 /** The People page's data, filters, drawers and what follows a change. */
 export function usePeoplePage() {
-  const identity = useIdentity();
-  const { people, initiatives } = useAdminLists(identity);
+  const { identity, people, initiatives } = useAdminLists();
   const afterChange = useAfterRosterChange(identity.me.userId);
   const dismissed = useDismissedAccess();
   const [notice, setNotice] = useState<string | null>(null);
@@ -57,7 +54,7 @@ export function usePeoplePage() {
     shown: rows.filter((person) => matches(person, filter)),
     candidates: rows.filter((person) => !adminIds.has(person.id)),
     initiatives: initiativeList,
-    byName: initiativeList.toSorted((a, b) => collator.compare(a.name, b.name)),
+    byName: sortByName(initiativeList),
     adminIds,
     waiting,
     hidden: awaitingAccess(rows, adminIds, new Set()).length - waiting.length,

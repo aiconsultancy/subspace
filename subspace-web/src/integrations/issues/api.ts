@@ -1,5 +1,6 @@
 /** Calls to the issue endpoints and the lists issue pages choose from. */
 import { collectPages } from "@/lib/api/pages.ts";
+import { sortByName } from "@/integrations/identity/identity.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
@@ -235,9 +236,7 @@ export async function fetchLabels(api: ApiClient): Promise<readonly Label[]> {
     ),
   );
 
-  return items
-    .filter((label) => label.state === "active")
-    .toSorted((a, b) => a.name.localeCompare(b.name, "en-GB"));
+  return sortByName(items.filter((label) => label.state === "active"));
 }
 
 export async function createIssue(api: ApiClient, body: CreateIssueBody) {

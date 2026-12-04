@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 
 import { Icon } from "@/components/patterns/Icon.tsx";
+import { sortByName } from "@/integrations/identity/identity.ts";
 
 import { projectCount, roleName } from "@/pages/projects/initiative-view.ts";
 import { panelClass, panelHeadingClass } from "./panel.ts";
@@ -18,8 +19,6 @@ export interface SubInitiativesProps {
   readonly showRoles: boolean;
 }
 
-const collator = new Intl.Collator("en-GB", { sensitivity: "base" });
-
 /** The readable initiatives directly under one, by name; hidden when there are none. */
 export function SubInitiatives({
   parent,
@@ -27,9 +26,9 @@ export function SubInitiatives({
   projects,
   showRoles,
 }: SubInitiativesProps) {
-  const children = initiatives
-    .filter((initiative) => initiative.parentId === parent.id)
-    .toSorted((a, b) => collator.compare(a.name, b.name));
+  const children = sortByName(
+    initiatives.filter((initiative) => initiative.parentId === parent.id),
+  );
 
   if (children.length === 0) return null;
 

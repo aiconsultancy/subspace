@@ -7,7 +7,7 @@ import { lifecycleChanged } from "@/pages/decisions/lifecycle.ts";
 import { useDecisionAssignees } from "@/integrations/people/queries.ts";
 import { useUpdateDecision } from "@/integrations/decisions/mutations.ts";
 import { useEditor } from "@/pages/decisions/use-editor.ts";
-import { byName } from "@/pages/decisions/access.ts";
+import { sortByName } from "@/integrations/identity/identity.ts";
 
 import { EditorButtons } from "./EditorButtons.tsx";
 import { FieldError } from "./FieldError.tsx";
@@ -29,7 +29,7 @@ export function AssignmentEditor(props: EditorProps) {
 
   const saving = update.isPending;
 
-  const choices = byName(
+  const choices = sortByName(
     (people.data ?? []).map((person) => ({
       id: person.id,
       name: person.displayName,

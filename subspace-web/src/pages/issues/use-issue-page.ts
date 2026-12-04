@@ -1,7 +1,7 @@
 import { useServices } from "@/app/services-context.ts";
 import { accessFor } from "@/integrations/identity/identity.ts";
+import { canEditWorkIn } from "@/integrations/issues/access.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { canEditProject } from "@/integrations/issues/access.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { useIssue, useWorkflow } from "@/integrations/issues/queries.ts";
 import {
@@ -50,7 +50,7 @@ export function useIssuePage(key: string, onAccessChange: () => void) {
     /** The person may change the issue: edit rights, project and issue not archived. */
     canEdit:
       issue !== undefined &&
-      canEditProject(identity, project) &&
+      canEditWorkIn(identity, project) &&
       issue.archivedAt === null,
     /** The person views the project without edit rights. */
     viewer: !rights,
