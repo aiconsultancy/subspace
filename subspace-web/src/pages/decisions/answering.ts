@@ -27,6 +27,11 @@ export const notesLimit = 2000;
 export const notesRequired = "Add notes for this option.";
 export const notesNotTaken = "This answer doesn't take notes.";
 
+/** The option the person chose is no longer on the proposal. */
+export function optionGone(label: string) {
+  return `“${label}” is no longer offered. Choose another option.`;
+}
+
 export const changedWhileAnswering =
   "This decision changed while you were answering. Check it, then answer again.";
 

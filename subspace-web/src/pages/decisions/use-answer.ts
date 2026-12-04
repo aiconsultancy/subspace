@@ -9,6 +9,7 @@ import {
   changedWhileAnswering,
   defaultOptionId,
   optionById,
+  optionGone,
 } from "./answering.ts";
 import { useChangeDecisionStatus } from "./data.ts";
 
@@ -30,9 +31,19 @@ export interface AnswerOutcome {
   readonly onGone: () => void;
 }
 
+/** What the person started answering: the version they saw and their option. */
+interface Started {
+  readonly version: number;
+  readonly optionId: string | null;
+  /** The option's label, to name it if it disappears. */
+  readonly label: string | null;
+}
+
 /**
  * The answer form's state: the chosen option, a notes draft per option,
- * the problem to show and the action being saved.
+ * the problem to show and the action being saved. The answer is sent with
+ * the version the person started from, so a proposal edited meanwhile is
+ * a conflict; an option that disappears is named, never swapped silently.
  */
 export function useAnswer(
   decision: DecisionDetail,
@@ -40,16 +51,32 @@ export function useAnswer(
   outcome: AnswerOutcome,
 ) {
   const status = useChangeDecisionStatus(reference);
-  const [chosen, setChosen] = useState(() => defaultOptionId(decision));
+  const [started, setStarted] = useState<Started | null>(null);
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   const [problem, setProblem] = useState<AnswerProblem | null>(null);
   const [saving, setSaving] = useState<AnswerAction | null>(null);
 
-  // A re-read may drop the chosen option; fall back to the default.
-  const optionId =
-    chosen !== null && optionById(decision, chosen) === null
-      ? defaultOptionId(decision)
-      : chosen;
+  const startWith = (
+    optionId: string | null,
+    version: number | undefined,
+  ): Started => ({
+    version: version ?? decision.version,
+    optionId,
+    label: optionById(decision, optionId)?.label ?? null,
+  });
+
+  // Until the person starts, the form follows the proposal's default.
+  const chosen =
+    started === null ? defaultOptionId(decision) : started.optionId;
+
+  const gone = chosen !== null && optionById(decision, chosen) === null;
+  const optionId = gone ? null : chosen;
+
+  const shown: AnswerProblem | null =
+    problem ??
+    (gone && started !== null && started.label !== null
+      ? { field: "option", message: optionGone(started.label) }
+      : null);
 
   const draftKey = optionId ?? "";
   const notes = drafts[draftKey] ?? "";
@@ -67,9 +94,13 @@ export function useAnswer(
         const latest = await outcome.reread();
 
         if (latest === null) outcome.onGone();
-        else if (latest.status === "proposed")
+        else if (latest.status === "proposed") {
+          // They have been told to check it: the next answer is against it.
+          setStarted((current) =>
+            current === null ? null : { ...current, version: latest.version },
+          );
           outcome.onWarning(changedWhileAnswering);
-        else outcome.onAnsweredMeanwhile();
+        } else outcome.onAnsweredMeanwhile();
 
         break;
       }
@@ -103,7 +134,9 @@ export function useAnswer(
   const send = async (action: AnswerAction) => {
     if (saving !== null) return null;
 
-    const built = buildAnswer(decision, { action, optionId, notes });
+    const from = started ?? startWith(optionId, undefined);
+    const draft = { action, optionId, notes };
+    const built = buildAnswer({ ...decision, version: from.version }, draft);
 
     if (!built.ok) {
       setProblem(built.problem);
@@ -111,6 +144,7 @@ export function useAnswer(
       return built.problem;
     }
 
+    setStarted(from);
     setProblem(null);
     setSaving(action);
 
@@ -132,14 +166,18 @@ export function useAnswer(
   return {
     optionId,
     notes,
-    problem,
+    problem: shown,
     saving,
     send,
     choose: (id: string) => {
-      setChosen(id);
+      // Choosing again after an option went is answering the newer proposal.
+      setStarted((current) =>
+        startWith(id, current === null || gone ? undefined : current.version),
+      );
       setProblem(null);
     },
     write: (value: string) => {
+      setStarted((current) => current ?? startWith(optionId, undefined));
       setDrafts((current) => ({ ...current, [draftKey]: value }));
 
       if (problem?.field === "notes") setProblem(null);
