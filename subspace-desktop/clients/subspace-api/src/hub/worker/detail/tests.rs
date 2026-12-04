@@ -1,3 +1,5 @@
+mod relations;
+
 use super::{children, loaded, recheck::recheck, relations};
 use crate::{
     IssueQuery, PageRequest,

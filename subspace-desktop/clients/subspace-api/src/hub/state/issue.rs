@@ -11,6 +11,12 @@ pub enum IssueStatus {
     Error(ReadError),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::hub) enum RelationPageFailure {
+    First,
+    Continuation,
+}
+
 /// Memory-only open issue, independent of the list and IRC projection.
 #[derive(Clone)]
 // qual:allow(srp, god_struct) reason: "The snapshot carries the selected issue and every independently loaded panel; one revision fences their presentation."
@@ -29,7 +35,7 @@ pub struct IssueSnapshot {
     pub(in crate::hub) children_loading: bool,
     pub(in crate::hub) children_failed: bool,
     pub(in crate::hub) relations_loading: bool,
-    pub(in crate::hub) relations_failed: bool,
+    pub(in crate::hub) relations_failure: Option<RelationPageFailure>,
     /// Bumped whenever the sub-issue or relation page is replaced; a
     /// continuation applies only to the epoch it was asked for.
     pub(in crate::hub) epochs: Epochs,
@@ -90,9 +96,11 @@ impl IssueSnapshot {
     pub fn relations_loading(&self) -> bool {
         self.relations_loading
     }
-    // qual:allow(dry, boilerplate) reason: "Readers preserve the immutable snapshot boundary."
     pub fn relations_failed(&self) -> bool {
-        self.relations_failed
+        self.relations_failure.is_some()
+    }
+    pub fn relations_first_page_failed(&self) -> bool {
+        self.relations_failure == Some(RelationPageFailure::First)
     }
 
     pub(in crate::hub) fn new(identifier: &str, profile_id: &str, status: IssueStatus) -> Self {
@@ -109,7 +117,7 @@ impl IssueSnapshot {
             children_loading: false,
             children_failed: false,
             relations_loading: false,
-            relations_failed: false,
+            relations_failure: None,
             epochs: Default::default(),
             pull_requests: Default::default(),
             todos: Default::default(),

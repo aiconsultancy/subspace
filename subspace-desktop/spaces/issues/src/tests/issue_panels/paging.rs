@@ -1,6 +1,10 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use serde_json::json;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use super::{has, label, opened, render};
 use crate::tests::offline::{Offline, offline_with, settle_board};
@@ -70,4 +74,56 @@ pub(super) fn assert_first_page_failure(cx: &mut VisualTestContext, relations: b
         )
     };
     assert_eq!(label(cx, id).as_deref(), Some(message));
+}
+
+#[gpui_kit::test]
+fn retry_is_visible_when_legacy_detail_has_no_relations_page(cx: &mut TestAppContext) {
+    let fail = Arc::new(AtomicBool::new(true));
+    let fail_read = fail.clone();
+    let fixture = offline_with(move |request| match request.path.as_str() {
+        "/api/v1/issues/SUB-1" => {
+            let mut detail = crate::tests::offline::api(&request.path, &Default::default());
+            detail["relations"] = serde_json::Value::Null;
+            Some((200, detail.to_string()))
+        }
+        "/api/v1/issues/SUB-1/relations?limit=20" => Some(if fail_read.load(Ordering::Relaxed) {
+            (503, "{}".into())
+        } else {
+            (200, json!({"items":[], "nextCursor":null}).to_string())
+        }),
+        _ => None,
+    });
+    let (board, cx) = opened(&fixture, cx);
+    settle_board(&board, cx, |board| {
+        board
+            .issue_view
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .relations_failed()
+    });
+    render(cx);
+    assert!(has(cx, "issue-title"));
+    assert_first_page_failure(cx, true);
+    assert_eq!(
+        label(cx, "issue-more-relations").as_deref(),
+        Some("Retry relations")
+    );
+
+    fail.store(false, Ordering::Relaxed);
+    cx.update(|window, cx| window.click("issue-more-relations", cx));
+    settle_board(&board, cx, |board| {
+        board
+            .issue_view
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .detail()
+            .unwrap()
+            .relations
+            .is_some()
+    });
+    render(cx);
+    assert!(!has(cx, "issue-more-relations"));
+    assert!(has(cx, "issue-title"));
 }

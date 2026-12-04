@@ -1116,10 +1116,14 @@ agent proves who it is with a [key credential](#agent-key-credentials) instead.
 Neither listener serves the other's way in.
 
 Issue creators, assignees and commenters follow issues automatically unless
-they explicitly unsubscribe. A member can change their subscription under
-`/api/v1/issues/{reference}/subscription` and manage their own inbox at
+they explicitly unsubscribe. Issue detail returns the current member's
+`subscription` with `subscribed` and `explicitChoice`. A member can change their
+subscription under `/api/v1/issues/{reference}/subscription` and manage their own inbox at
 `/api/v1/notifications`. The API sends in-app notices for comments, linked
 Markdown mentions and state changes.
+
+Issue detail includes the first 20 visible relations. Continue from its
+`relations.nextCursor` with `GET /api/v1/issues/{reference}/relations`.
 
 ## Agent key credentials
 

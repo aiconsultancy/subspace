@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import type { HumanApprovalStatus } from "../../human-approvals";
+import type { IssueSubscriptionState, Relation } from "../../issue-contract";
 import { mentionStatuses } from "../../mentions";
 import { cursorAfter } from "../../paging";
 import { person } from "../../projects";
@@ -11,12 +12,22 @@ import { issueDto, issueReference, type SummaryRow } from "../issue-summary/summ
 export const visibleApprovalStatus = (approval?: typeof HumanApprovalStatus.Type) =>
   approval && (approval.items.length || approval.frontendDesignRequired) ? approval : undefined;
 
+export const issueDetailRelationsLimit = 20;
+
 /** Shapes an issue detail from rows that a backend has read on the caller's snapshot. */
 export function issueDetailDto<Todo>(
   row: SummaryRow,
   links: { readonly rows: readonly SummaryRow[]; readonly duplicateId?: string },
   children: { readonly items: readonly SummaryRow[]; readonly nextCursor: string | null },
-  facts: { readonly snapshot: IssueSnapshot; readonly todos: Todo },
+  facts: {
+    readonly snapshot: IssueSnapshot;
+    readonly todos: Todo;
+    readonly relations: {
+      readonly items: readonly (typeof Relation.Type)[];
+      readonly nextCursor: string | null;
+    };
+    readonly subscription: typeof IssueSubscriptionState.Type | undefined;
+  },
 ) {
   const { issue } = row;
   const { snapshot } = facts;
@@ -35,7 +46,8 @@ export function issueDetailDto<Todo>(
     parent: parent ? issueReference(parent) : null,
     duplicateOf: duplicate ? issueReference(duplicate) : null,
     children: { ...children, items: children.items.map((child) => issueDto(child, snapshot)) },
-    relations: null,
+    relations: facts.relations,
+    subscription: facts.subscription ?? { subscribed: false, explicitChoice: false },
   };
 }
 

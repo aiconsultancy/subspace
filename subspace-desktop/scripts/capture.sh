@@ -34,6 +34,7 @@
 #                              backend (SUBSPACE_BUILD_CONFIG naming {"api_backend": "none"}),
 #                              which refuses to start with them
 #   CAPTURE_NO_UPDATES_STREAM=1   the Subspace API fixture has no live updates stream
+#   CAPTURE_RELATIONS_UNAVAILABLE=1  omit embedded relations and refuse the separate read
 #   CAPTURE_DECISION_SCENARIO=<normal|missing|forbidden|unavailable|conflict|paging|choices>  Decisions fixture
 #   CAPTURE_IRC_CREDENTIAL=1   the Subspace API fixture issues fictional IRC sign-ins, so Channels
 #                              keeps a network for each server the fixture's fleets use

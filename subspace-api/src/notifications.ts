@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { CurrentMember } from "./identity";
+import { IssueSubscriptionState } from "./issue-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
@@ -33,8 +34,7 @@ const Notification = Schema.Struct({
 });
 const Subscription = Schema.Struct({
   issueId: Uuid,
-  subscribed: Schema.Boolean,
-  explicitChoice: Schema.Boolean,
+  ...IssueSubscriptionState.fields,
 });
 export const NotificationQuery = Schema.Struct({
   ...PageQuery,

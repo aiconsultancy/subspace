@@ -162,7 +162,7 @@ fn repage(
             &mut group.next_cursor,
             extent,
             next,
-            |row| &row.fields.id,
+            |a, b| a.fields.id == b.fields.id,
         )?;
     }
     Ok(fresh)
@@ -290,7 +290,9 @@ pub(super) fn page(shared: &Shared, job: &Job, request: (&ListQuery, usize, &Iss
                 .as_mut()
                 .and_then(|list| list.groups.get_mut(group))
             {
-                extend_unique(&mut target.items, page.items, |row| &row.fields.id);
+                extend_unique(&mut target.items, page.items, |a, b| {
+                    a.fields.id == b.fields.id
+                });
                 target.next_cursor = page.next_cursor;
             }
         }

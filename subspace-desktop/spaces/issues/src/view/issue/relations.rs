@@ -35,16 +35,30 @@ pub(in crate::view) fn render(
     cx: &mut Context<Issues>,
 ) -> AnyElement {
     let page = detail.relations.as_ref();
-    let empty = page.is_none_or(|p| p.items.is_empty());
+    let pending = open.is_some_and(IssueSnapshot::relations_loading);
+    let failed = open.is_some_and(IssueSnapshot::relations_failed);
+    let empty = page.is_some_and(|p| p.items.is_empty());
     let rows = panel::grid()
-        .when(empty, |col| col.child(panel::empty("No relations", tokens)))
+        .when(empty && !failed, |col| {
+            col.child(panel::empty("No relations", tokens))
+        })
+        .when(page.is_none() && !failed, |col| {
+            col.child(panel::empty(
+                if pending {
+                    "Loading relations…"
+                } else {
+                    "Relations unavailable"
+                },
+                tokens,
+            ))
+        })
         .children(
             page.into_iter()
                 .flat_map(|p| &p.items)
                 .map(|item| row(item, tokens, cx)),
         )
         .when(
-            page.is_some_and(|p| p.next_cursor.is_some()),
+            failed || page.is_some_and(|p| p.next_cursor.is_some()),
             |col| match open {
                 Some(open) if *open.status() == IssueStatus::Loaded => {
                     col.child(paging::render(Rows::Relations, open, tokens, cx))
