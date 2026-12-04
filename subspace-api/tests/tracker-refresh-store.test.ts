@@ -521,6 +521,31 @@ for (const engine of engines) {
     );
 
     test(
+      "uses a normal direct child's state rather than its descendant's state",
+      () =>
+        engine.run((h) =>
+          Effect.gen(function* () {
+            const tracker = yield* h.insert({ type: "tracker", state: "backlog" });
+            const direct = yield* h.insert({ state: "completed", parentId: tracker.id });
+            const descendant = yield* h.insert({ state: "started", parentId: direct.id });
+
+            yield* h.refresh(memberOf(h.fixture), [descendant.id]);
+
+            expect(yield* h.issue(tracker.id)).toMatchObject({
+              stateId: h.fixture.states.completed,
+              version: 2,
+            });
+            expect(yield* h.issue(direct.id)).toMatchObject({
+              stateId: h.fixture.states.completed,
+              version: 1,
+            });
+            expect(yield* h.activity(direct.id)).toEqual([]);
+          }),
+        ),
+      20000,
+    );
+
+    test(
       "ignores archived trackers and archived children without changing them",
       () =>
         engine.run((h) =>
