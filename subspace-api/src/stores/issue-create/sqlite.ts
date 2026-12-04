@@ -1,4 +1,4 @@
-import { and, eq, inArray, type SQL } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import * as sqlite from "../../db/sqlite-schema";
 import { issueTextValues } from "../../db/sqlite-issue-text";
@@ -104,14 +104,7 @@ export function issueCreateSqlite(
     issue: (reference) => lookupIssueSqlite(tx, org, reference),
     blockedParent: (parentId, movingId) =>
       tx
-        .select({ id: sqlite.issues.id })
-        .from(sqlite.issues)
-        .where(
-          and(
-            eq(sqlite.issues.id, canonicalId(parentId)),
-            invalidParentSqlite(org, parentId, movingId),
-          ),
-        )
+        .all(sql`select 1 where ${invalidParentSqlite(org, parentId, movingId)}`)
         .pipe(Effect.map((rows) => rows.length > 0)),
     takeIssueNumber: (projectId) => takeIssueNumberSqlite(tx, org, projectId),
     insert: (values) =>
