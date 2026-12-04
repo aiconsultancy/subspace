@@ -16,7 +16,7 @@ export function EditorProblemCallout({
   onLoad,
 }: EditorProblemCalloutProps) {
   return (
-    <Callout tone="error" className="mb-4">
+    <Callout tone={problem.note === true ? "info" : "error"} className="mb-4">
       <p>{problem.message}</p>
       {problem.others === undefined || problem.others.length === 0 ? null : (
         <ul className="mt-1 list-disc pl-5">
@@ -27,6 +27,7 @@ export function EditorProblemCallout({
       )}
       {problem.conflict === true ? (
         <Button
+          type="button"
           variant="outline"
           size="sm"
           className="mt-2"

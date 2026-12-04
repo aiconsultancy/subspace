@@ -7,7 +7,7 @@ import type { ApiError } from "@/lib/api/errors.ts";
 export function saveErrorText(error: ApiError) {
   switch (error.kind) {
     case "versionConflict": {
-      return "Someone else changed this issue. It has been reloaded; make your change again.";
+      return "Someone else changed this issue. Your change is kept on their version; save it again.";
     }
 
     case "refused": {

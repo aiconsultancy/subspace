@@ -44,13 +44,48 @@ describe("the decision lifecycle", () => {
     expect(within(aside()).getByText("Rui Barros")).toBeVisible();
   });
 
-  it("closes an editor whose decision changed meanwhile", async () => {
+  it("keeps an editor open with its choice when the decision changed meanwhile", async () => {
     const { user } = await opened();
 
-    failNext({ status: 409, path: "/decisions/D-00042-PLAT", method: "PUT" });
     await user.click(screen.getByRole("button", { name: "Change assignment" }));
+
+    const select = screen.getByLabelText("Assign to");
+
+    await within(select).findByRole("option", { name: "Rui Barros" });
+    await user.selectOptions(select, "Rui Barros");
+    failNext({ status: 409, path: "/decisions/D-00042-PLAT", method: "PUT" });
+    await user.click(screen.getByRole("button", { name: "Save assignment" }));
+
+    await expect(
+      within(aside()).findByText(
+        "This proposal changed while you were editing it. Check it, then try again.",
+      ),
+    ).resolves.toBeVisible();
+    expect(select).toHaveDisplayValue("Rui Barros");
+
+    await user.click(screen.getByRole("button", { name: "Save assignment" }));
+
+    await expect(
+      screen.findByRole("button", { name: "Change assignment" }),
+    ).resolves.toHaveFocus();
+    expect(within(aside()).getByText("Rui Barros")).toBeVisible();
+  });
+
+  it("keeps the withdrawal reason when the decision changed meanwhile", async () => {
+    const { user } = await opened();
+
+    await user.click(screen.getByRole("button", { name: "Withdraw proposal" }));
+
+    const reason = screen.getByLabelText("Reason for withdrawal");
+
+    await user.type(reason, "Overtaken.");
+    failNext({
+      status: 409,
+      path: "/decisions/D-00042-PLAT/status",
+      method: "PUT",
+    });
     await user.click(
-      await screen.findByRole("button", { name: "Save assignment" }),
+      screen.getByRole("button", { name: "Confirm withdrawal" }),
     );
 
     await expect(
@@ -58,9 +93,15 @@ describe("the decision lifecycle", () => {
         "This proposal changed while you were editing it. Check it, then try again.",
       ),
     ).resolves.toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Change assignment" }),
-    ).toHaveFocus();
+    expect(reason).toHaveValue("Overtaken.");
+
+    await user.click(
+      screen.getByRole("button", { name: "Confirm withdrawal" }),
+    );
+
+    await expect(
+      screen.findByRole("heading", { name: "Proposal withdrawn" }),
+    ).resolves.toHaveFocus();
   });
 
   it("asks for a reason, then withdraws the proposal", async () => {

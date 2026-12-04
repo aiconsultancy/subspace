@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { describe, expect, it, vi } from "vitest";
 
+import { editIssue, fetchIssue } from "@/integrations/issues/api.ts";
 import { failNext } from "@/mocks/state.ts";
 import { headerEdit, loaded } from "@/pages/issues/test-helpers.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -87,30 +88,53 @@ describe("the Edit drawer", () => {
     });
   });
 
-  it("offers their changes after a conflict", async () => {
-    const { user, drawer } = await openEdit();
+  it("keeps the person's changes on top of theirs after a conflict", async () => {
+    const { user, drawer, services } = await openEdit();
     const title = within(drawer).getByRole("textbox", { name: "Title" });
 
     await user.click(title);
     await user.paste(" now");
-    failNext({ status: 409, path: "/issues/PLAT-31", method: "PATCH" });
+
+    // Someone else renames the issue and lowers its priority meanwhile.
+    const current = await fetchIssue(services.api, "PLAT-31");
+
+    await editIssue(services.api, "PLAT-31", {
+      version: current.version,
+      title: "Stream issue changes over SSE",
+      priority: 4,
+    });
     await user.click(
       within(drawer).getByRole("button", { name: "Save changes" }),
     );
 
     await expect(within(drawer).findByRole("alert")).resolves.toHaveTextContent(
-      "Someone else changed this issue while you were editing.",
+      "Someone else changed this issue while you were editing. Load their changes: what you changed stays.",
     );
     await user.click(
       within(drawer).getByRole("button", { name: "Load their changes" }),
     );
 
+    await expect(
+      within(drawer).findByText(/You both changed: Title\./u),
+    ).resolves.toBeVisible();
+    expect(title).toHaveValue(
+      "Stream issue changes to the web app over server-sent events now",
+    );
+    expect(
+      within(drawer).getByRole("combobox", { name: "Priority" }),
+    ).toHaveDisplayValue("Low");
+
+    await user.click(
+      within(drawer).getByRole("button", { name: "Save changes" }),
+    );
+
     await waitFor(() => {
-      expect(title).toHaveValue(
-        "Stream issue changes to the web app over server-sent events",
-      );
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
-    expect(within(drawer).queryByRole("alert")).not.toBeInTheDocument();
+    await expect(fetchIssue(services.api, "PLAT-31")).resolves.toMatchObject({
+      title: "Stream issue changes to the web app over server-sent events now",
+      priority: 4,
+    });
   });
 
   it("puts the API's messages under the fields after a 422", async () => {

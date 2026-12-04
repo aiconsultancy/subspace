@@ -286,7 +286,7 @@ describe("the lifecycle", () => {
     ).toStrictEqual({ kind: "field", message: "A B" });
     expect(
       editorFailure(apiError("versionConflict", {}, "x", 4), [], "changed"),
-    ).toStrictEqual({ kind: "stale", message: "changed" });
+    ).toStrictEqual({ kind: "changed", message: "changed" });
   });
 });
 

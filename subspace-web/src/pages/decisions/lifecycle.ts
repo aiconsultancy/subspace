@@ -105,7 +105,9 @@ export function primaryIssueBody(
 export type EditorFailure =
   /** 400 or 422: beside the field. */
   | { readonly kind: "field"; readonly message: string }
-  /** 409 with a version, or 403: close, re-read and say why below the actions. */
+  /** 409 with a version: keep the editor and its input, re-read, say why. */
+  | { readonly kind: "changed"; readonly message: string }
+  /** 403: close, re-read and say why below the actions. */
   | { readonly kind: "stale"; readonly message: string }
   /** 404: the decision is gone, or access to it. */
   | { readonly kind: "gone" }
@@ -139,7 +141,7 @@ export function editorFailure(
     }
 
     case "versionConflict": {
-      return { kind: "stale", message: changed };
+      return { kind: "changed", message: changed };
     }
 
     case "forbidden": {

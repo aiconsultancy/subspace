@@ -116,7 +116,7 @@ describe("the conversation", () => {
     ).resolves.toBeInTheDocument();
   });
 
-  it("edits an own comment, and reloads after a conflict", async () => {
+  it("edits an own comment, keeping the text after a conflict", async () => {
     const { user, panel } = await activity();
     const own = article(panel, "Proxies buffer responses");
 
@@ -129,8 +129,9 @@ describe("the conversation", () => {
     await user.click(within(panel).getByRole("button", { name: "Save" }));
 
     await expect(within(panel).findByRole("alert")).resolves.toHaveTextContent(
-      "Someone else changed this comment while you were working.",
+      "Someone else changed this comment while you were working. It has been reloaded with your text kept; save it again.",
     );
+    expect(box).toHaveDisplayValue(/ Thanks\.$/u);
     await user.click(within(panel).getByRole("button", { name: "Save" }));
 
     await waitFor(() => {

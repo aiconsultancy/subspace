@@ -23,7 +23,7 @@ interface Editing {
   readonly version: number;
   readonly saving: boolean;
   readonly error: string | null;
-  /** A conflict: restart from the issue once a newer version arrives. */
+  /** A conflict: move onto the issue once a newer version arrives. */
   readonly reloading: boolean;
   /** Counts failed saves, so the control takes focus again after each. */
   readonly attempt: number;
@@ -31,8 +31,9 @@ interface Editing {
 
 /**
  * One property edited at a time, in place. The draft and its starting
- * version survive refreshes; a conflict restarts from the newer issue; a
- * refresh that makes the property read only ends the edit with a note.
+ * version survive refreshes; a conflict keeps the draft and moves its start
+ * and version onto the newer issue; a refresh that makes the property read
+ * only ends the edit with a note.
  */
 export function usePropertyEditor(
   issue: IssueDetail,
@@ -49,17 +50,13 @@ export function usePropertyEditor(
     setLost(editing.field);
   }
 
-  if (editing?.reloading === true && issue.version !== editing.version) {
-    const fresh = draftOf(editing.field, issue);
-
+  if (editing?.reloading === true && issue.version !== editing.version)
     setEditing({
       ...editing,
-      draft: fresh,
-      start: fresh,
+      start: draftOf(editing.field, issue),
       version: issue.version,
       reloading: false,
     });
-  }
 
   if (lost !== null && editable.has(lost)) setLost(null);
 

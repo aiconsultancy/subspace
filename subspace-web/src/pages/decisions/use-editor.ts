@@ -13,7 +13,9 @@ export interface EditorProps {
   readonly version: number;
   /** Saved: close, announce `message` and return focus to the opener. */
   readonly onSaved: (message: string) => void;
-  /** The decision changed (409) or the change was refused (403). */
+  /** The decision changed (409): read it again; the editor takes its version. */
+  readonly onChanged: () => void;
+  /** The change was refused (403): close and say why. */
   readonly onStale: (message: string) => void;
   /** The decision is gone, or access to it. */
   readonly onGone: () => void;
@@ -22,11 +24,15 @@ export interface EditorProps {
 
 /**
  * An editor's failures and focus: a field message focuses the field; a
- * stale version or a refusal closes the editor through `onStale`.
+ * stale version keeps the editor and its input open on the newer decision;
+ * a refusal closes the editor through `onStale`.
  */
 export function useEditor(
   field: RefObject<HTMLElement | null>,
-  props: Pick<EditorProps, "decision" | "version" | "onStale" | "onGone">,
+  props: Pick<
+    EditorProps,
+    "decision" | "version" | "onChanged" | "onStale" | "onGone"
+  >,
   fields: readonly string[],
   changed: string,
 ) {
@@ -51,11 +57,13 @@ export function useEditor(
       setFieldError(null);
       setFormError(null);
     },
-    /** True (and closes the editor) when the decision moved on since it opened. */
+    /** True (and says so) when the decision moved on since the editor's version. */
     stale: () => {
       if (props.decision.version === props.version) return false;
 
-      props.onStale(changed);
+      setFieldError(null);
+      setFormError(changed);
+      props.onChanged();
 
       return true;
     },
@@ -67,6 +75,13 @@ export function useEditor(
           setFieldError(failure.message);
           setFormError(null);
           field.current?.focus();
+          break;
+        }
+
+        case "changed": {
+          setFieldError(null);
+          setFormError(failure.message);
+          props.onChanged();
           break;
         }
 

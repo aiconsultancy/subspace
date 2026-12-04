@@ -25,7 +25,7 @@ export function OpenEditor({
   onChangedChange,
 }: IssueEditorDrawerProps) {
   const edit = mode.kind === "edit";
-  const { values, start, set, changed, restart } = useEditorForm(mode);
+  const { values, start, set, changed, rebase } = useEditorForm(mode);
 
   const { register, focusField } = useFieldFocus(
     edit || start.values.projectId !== "" ? "title" : "projectId",
@@ -41,7 +41,7 @@ export function OpenEditor({
     onSubmit,
     onReload,
     focusField,
-    restart,
+    rebase,
   });
 
   useLayoutEffect(() => {

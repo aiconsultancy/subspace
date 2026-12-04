@@ -181,16 +181,56 @@ export function editBody(
 
 const everyField: readonly EditorField[] = [...fieldOrder, "priority"];
 
+/** The fields' names as the drawer labels them. */
+export const fieldLabels: Readonly<Record<EditorField, string>> = {
+  projectId: "Project",
+  title: "Title",
+  summary: "Summary",
+  description: "Description",
+  type: "Type",
+  parentId: "Tracker",
+  stateId: "State",
+  priority: "Priority",
+  assigneeId: "Assignee",
+  labelIds: "Labels",
+};
+
+function differs(a: EditorValues, b: EditorValues, field: EditorField) {
+  const value = a[field];
+  const other = b[field];
+
+  return Array.isArray(value) && Array.isArray(other)
+    ? !sameList(value, other)
+    : value !== other;
+}
+
 /** True when any value differs from where the drawer started. */
 export function isChanged(values: EditorValues, initial: EditorValues) {
-  return everyField.some((field) => {
-    const value = values[field];
-    const start = initial[field];
+  return everyField.some((field) => differs(values, initial, field));
+}
 
-    return Array.isArray(value) && Array.isArray(start)
-      ? !sameList(value, start)
-      : value !== start;
-  });
+/**
+ * An edit moved onto a newer version of the issue: the fields the person
+ * changed keep their values, every other field takes the newer one.
+ * `both` lists the fields the other person changed too, differently.
+ */
+export function rebase(
+  values: EditorValues,
+  start: EditorValues,
+  theirs: EditorValues,
+) {
+  const mine = everyField.filter((field) => differs(values, start, field));
+
+  const merged: EditorValues = {
+    ...theirs,
+    ...Object.fromEntries(mine.map((field) => [field, values[field]])),
+  };
+
+  const both = mine.filter(
+    (field) => differs(theirs, start, field) && differs(values, theirs, field),
+  );
+
+  return { values: merged, both };
 }
 
 /** A 422's messages: under their fields, and the rest for the callout's list. */

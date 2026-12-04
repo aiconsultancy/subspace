@@ -22,7 +22,7 @@ import type {
 } from "@/integrations/issues/types.ts";
 
 const conflictText =
-  "Someone else changed this comment while you were working. It has been reloaded; make your change again.";
+  "Someone else changed this comment while you were working. It has been reloaded with your text kept; save it again.";
 
 /**
  * The Activity panel's data and state: activity lines, comment threads,
