@@ -18,17 +18,15 @@ export function useEditorForm(mode: EditorMode) {
   const values: EditorValues = useSelector(form.store, (state) => state.values);
 
   const set: Setter = (...[field, value]) => {
-    if (field === "labelIds") form.setFieldValue(field, value);
-    else if (field === "type") form.setFieldValue(field, value);
-    else form.setFieldValue(field, value);
+    form.setFieldValue(field, value);
   };
 
   return {
     values,
     start,
     set,
-    /** True when editing and a value differs from the issue. */
-    changed: mode.kind === "edit" && isChanged(values, start.values),
+    /** True when a value differs from where the drawer started. */
+    filledIn: isChanged(values, start.values),
     /**
      * Moves the edit onto the issue as it is now (after a conflict): the
      * person's changes stay on top of the newer values. Returns the fields

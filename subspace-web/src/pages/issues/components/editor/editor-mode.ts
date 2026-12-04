@@ -52,8 +52,6 @@ export interface IssueEditorDrawerProps {
   ) => Promise<void>;
   /** Edit: reads the issue again after a conflict; resolves with it. */
   readonly onReload?: (() => Promise<IssueDetail>) | undefined;
-  /** Edit: whether a field differs from the issue, for the leave guard. */
-  readonly onChangedChange?: ((changed: boolean) => void) | undefined;
 }
 
 export function initialStart(mode: EditorMode): EditorStart {

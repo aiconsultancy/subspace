@@ -191,11 +191,6 @@ describe("the Properties panel", () => {
   it("asks before leaving with a changed draft", async () => {
     const { user, panel, router } = await properties();
 
-    const confirm = vi
-      .spyOn(globalThis, "confirm")
-      .mockReturnValueOnce(false)
-      .mockReturnValue(true);
-
     await user.click(
       within(panel).getByRole("button", { name: "Edit priority" }),
     );
@@ -205,13 +200,23 @@ describe("the Properties panel", () => {
     );
     await user.click(screen.getByRole("link", { name: "My issues" }));
 
+    const ask = await screen.findByRole("alertdialog", {
+      name: "Leave this page?",
+    });
+
+    await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
+
     expect(router.state.location.pathname).toBe("/issues/PLAT-31");
 
     await user.click(screen.getByRole("link", { name: "My issues" }));
+    await user.click(
+      within(
+        await screen.findByRole("alertdialog", { name: "Leave this page?" }),
+      ).getByRole("button", { name: "Discard" }),
+    );
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/issues/mine");
     });
-    expect(confirm).toHaveBeenCalledTimes(2);
   });
 });

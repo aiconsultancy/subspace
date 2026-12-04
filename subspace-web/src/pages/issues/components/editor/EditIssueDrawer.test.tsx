@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { editIssue, fetchIssue } from "@/integrations/issues/api.ts";
 import { failNext } from "@/mocks/state.ts";
@@ -174,18 +174,21 @@ describe("the Edit drawer", () => {
   it("asks before leaving the page with a changed field", async () => {
     const { user, drawer, router } = await openEdit();
 
-    const confirm = vi.spyOn(globalThis, "confirm").mockReturnValue(false);
-
     await user.click(within(drawer).getByRole("textbox", { name: "Title" }));
     await user.paste(" now");
     void router.navigate({ to: "/issues/mine" });
 
-    await waitFor(() => {
-      expect(confirm).toHaveBeenCalledWith(
-        "You have changes you haven’t saved. Leave this page and lose them?",
-      );
-    });
+    await expect(within(drawer).findByRole("alert")).resolves.toHaveTextContent(
+      "Discard your changes? What you entered is lost.",
+    );
+
+    await user.click(
+      within(drawer).getByRole("button", { name: "Keep editing" }),
+    );
+
     expect(router.state.location.pathname).toBe("/issues/PLAT-31");
-    confirm.mockRestore();
+    expect(
+      within(drawer).getByRole("textbox", { name: "Title" }),
+    ).toHaveDisplayValue(/ now$/u);
   });
 });

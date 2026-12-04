@@ -1,4 +1,6 @@
+import { DiscardFooter } from "@/components/patterns/DiscardFooter.tsx";
 import { Drawer } from "@/components/patterns/Drawer.tsx";
+import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
 import { Button } from "@/components/ui/button.tsx";
 
 import { GrantFields } from "./GrantFields.tsx";
@@ -62,10 +64,20 @@ export function GrantDrawer({
     onStale,
   });
 
+  const guard = useDiscardGuard({
+    dirty: open && form.dirty && !form.busy,
+    onClose: () => {
+      onOpenChange(false);
+    },
+  });
+
   return (
     <Drawer
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => {
+        if (next) onOpenChange(true);
+        else guard.handleClose();
+      }}
       title={
         fixedPerson === null
           ? "Give access"
@@ -74,21 +86,27 @@ export function GrantDrawer({
       caption={fixedInitiative?.name}
       onCloseAutoFocus={onCloseAutoFocus}
       footer={
-        <>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              onOpenChange(false);
-            }}
-          >
-            Cancel
-          </Button>
-          <Button type="submit" form={formId} size="sm" disabled={form.busy}>
-            {submitLabel(form.busy, form.confirming)}
-          </Button>
-        </>
+        guard.asking ? (
+          <DiscardFooter
+            question="Discard this access change?"
+            onKeep={guard.handleKeep}
+            onDiscard={guard.handleDiscard}
+          />
+        ) : (
+          <>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={guard.handleClose}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" form={formId} size="sm" disabled={form.busy}>
+              {submitLabel(form.busy, form.confirming)}
+            </Button>
+          </>
+        )
       }
     >
       <GrantFields

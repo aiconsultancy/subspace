@@ -224,6 +224,11 @@ export function useGrantForm(options: GrantFormOptions) {
     field,
     roleError,
     message,
+    /** True when a choice differs from where the drawer started. */
+    dirty:
+      personId !== (options.fixedPerson?.id ?? "") ||
+      initiativeId !== (options.fixedInitiative?.id ?? "") ||
+      role !== "contributor",
     choosePerson: (id: string) => {
       setPersonId(id);
       clear();

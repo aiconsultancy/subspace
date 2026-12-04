@@ -1,6 +1,5 @@
-import { useLayoutEffect } from "react";
-
 import { Drawer } from "@/components/patterns/Drawer.tsx";
+import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
 
 import { EditorFooter } from "./EditorFooter.tsx";
 import { EditorProblemCallout } from "./EditorProblemCallout.tsx";
@@ -15,17 +14,19 @@ import type { IssueEditorDrawerProps } from "./editor-mode.ts";
 
 const formId = "issue-editor";
 
-/** The open drawer; mounted on open so each opening starts afresh. */
+/**
+ * The drawer, mounted afresh for each opening (see `IssueEditorDrawer`).
+ * Closing a filled-in draft asks first.
+ */
 export function OpenEditor({
   open,
   onOpenChange,
   mode,
   onSubmit,
   onReload,
-  onChangedChange,
 }: IssueEditorDrawerProps) {
   const edit = mode.kind === "edit";
-  const { values, start, set, changed, rebase } = useEditorForm(mode);
+  const { values, start, set, filledIn, rebase } = useEditorForm(mode);
 
   const { register, focusField } = useFieldFocus(
     edit || start.values.projectId !== "" ? "title" : "projectId",
@@ -44,14 +45,19 @@ export function OpenEditor({
     rebase,
   });
 
-  useLayoutEffect(() => {
-    onChangedChange?.(changed);
-  }, [changed, onChangedChange]);
+  const guard = useDiscardGuard({
+    dirty: open && filledIn && !save.submitting,
+    onClose: () => {
+      onOpenChange(false);
+    },
+  });
 
   return (
     <Drawer
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => {
+        if (!next) guard.handleClose();
+      }}
       size="lg"
       caption={choices.caption}
       title={drawerTitle(mode)}
@@ -60,9 +66,7 @@ export function OpenEditor({
           formId={formId}
           edit={edit}
           submitting={save.submitting}
-          onCancel={() => {
-            onOpenChange(false);
-          }}
+          guard={guard}
         />
       }
     >
