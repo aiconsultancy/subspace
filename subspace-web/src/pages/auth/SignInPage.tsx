@@ -1,9 +1,17 @@
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { Suspense, lazy, useId, useState, useSyncExternalStore } from "react";
+import {
+  Suspense,
+  lazy,
+  useEffect,
+  useId,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { useServices } from "@/app/services-context.ts";
+import { safeReturnUrl } from "@/lib/auth/return-url.ts";
 import { takeReturnUrl } from "@/lib/auth/session.ts";
 
 import { SignInLayout } from "./SignInLayout.tsx";
@@ -60,8 +68,20 @@ export function SignInPage() {
   const nameId = useId();
   const emailId = useId();
   const busy = state.status === "signingIn" || state.status === "initialising";
-  const broken = state.status === "error";
+  const unreachable = state.status === "unreachable";
+  const broken = state.status === "error" || unreachable;
   const returnUrl = search.returnUrl ?? "/";
+  const signedIn = state.status === "signedIn";
+
+  // Signed in here (development sign-in), or a session restored once the
+  // configuration loaded again: go on to where the person was going.
+  useEffect(() => {
+    if (!signedIn) return;
+
+    // The address the sign-in stored is this same one; forget it.
+    takeReturnUrl();
+    void navigate({ href: safeReturnUrl(returnUrl), replace: true });
+  }, [signedIn, navigate, returnUrl]);
 
   const otherProviders = state.providers.filter(
     (provider) => provider.kind !== "pairing",
@@ -71,15 +91,12 @@ export function SignInPage() {
   const onlyPairing = offersPairing && otherProviders.length === 0;
 
   const signIn = async (kind: ProviderKind) => {
+    // Redirect providers leave the page; development sign-in returns here.
     await auth.signIn(
       kind,
       returnUrl,
       kind === "dev" ? { kind, name: devName, email: devEmail } : undefined,
     );
-
-    // Redirect providers leave the page; development sign-in returns here.
-    if (auth.isSignedIn())
-      await navigate({ href: takeReturnUrl(), replace: true });
   };
 
   const onDevSubmit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -95,7 +112,25 @@ export function SignInPage() {
           ? "Pair this browser with an invite to sign in."
           : "Use your organisation account."}
       </p>
-      {broken ? (
+      {unreachable ? (
+        <Callout tone="warning" title="Cannot reach Subspace">
+          <p>
+            Subspace did not answer; it may be restarting. This page tries again
+            by itself.
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            className="mt-2"
+            onClick={() => {
+              void auth.retry();
+            }}
+          >
+            Try again
+          </Button>
+        </Callout>
+      ) : null}
+      {state.status === "error" ? (
         <Callout tone="error" title="Subspace is not set up correctly">
           {state.configError} Tell your Subspace administrator.
         </Callout>

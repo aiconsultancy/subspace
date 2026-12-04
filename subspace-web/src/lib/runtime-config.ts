@@ -48,7 +48,25 @@ export interface RuntimeConfig {
 
 export type RuntimeConfigResult =
   | { readonly ok: true; readonly config: RuntimeConfig }
-  | { readonly ok: false; readonly reason: string };
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      /**
+       * The API could not be reached, or answered for now that it cannot
+       * (as during a restart): trying again may work. Otherwise the
+       * configuration itself is wrong.
+       */
+      readonly transient: boolean;
+    };
+
+/** Statuses that say "not now" rather than "not set up". */
+const transientStatuses: ReadonlySet<number> = new Set([
+  408, 429, 500, 502, 503, 504,
+]);
+
+function setupError(reason: string): RuntimeConfigResult {
+  return { ok: false, reason, transient: false };
+}
 
 function text(value: unknown) {
   return typeof value === "string" && value.trim() !== ""
@@ -118,21 +136,15 @@ function readProvider(
 /** Reads a parsed `/config.json` body. */
 export function parseRuntimeConfig(body: unknown): RuntimeConfigResult {
   if (!isRecord(body))
-    return { ok: false, reason: "The configuration is not a JSON object." };
+    return setupError("The configuration is not a JSON object.");
 
   if (body["version"] !== 1)
-    return {
-      ok: false,
-      reason: "The configuration is a version this app does not read.",
-    };
+    return setupError("The configuration is a version this app does not read.");
 
   const listed = body["providers"];
 
   if (!Array.isArray(listed))
-    return {
-      ok: false,
-      reason: "The configuration lists no sign-in providers.",
-    };
+    return setupError("The configuration lists no sign-in providers.");
 
   const problems: string[] = [];
   const pairing = body["pairing"] === true;
@@ -146,19 +158,15 @@ export function parseRuntimeConfig(body: unknown): RuntimeConfigResult {
   );
 
   if (problems.length > 0)
-    return {
-      ok: false,
-      reason: `The configuration is incomplete: ${problems.join("; ")}.`,
-    };
+    return setupError(
+      `The configuration is incomplete: ${problems.join("; ")}.`,
+    );
 
   // A deployment may sign people in by pairing alone.
   if (pairing) providers.push({ kind: "pairing" });
 
   if (providers.length === 0)
-    return {
-      ok: false,
-      reason: "The configuration lists no sign-in providers.",
-    };
+    return setupError("The configuration lists no sign-in providers.");
 
   return { ok: true, config: { version: 1, providers } };
 }
@@ -180,7 +188,8 @@ export async function loadRuntimeConfig(
   } catch {
     return {
       ok: false,
-      reason: "The configuration could not be loaded or is not valid JSON.",
+      reason: "Subspace could not be reached.",
+      transient: true,
     };
   }
 
@@ -188,6 +197,7 @@ export async function loadRuntimeConfig(
     return {
       ok: false,
       reason: `The configuration could not be loaded (HTTP ${response.status}).`,
+      transient: transientStatuses.has(response.status),
     };
 
   let body: unknown;
@@ -195,10 +205,7 @@ export async function loadRuntimeConfig(
   try {
     body = await response.json();
   } catch {
-    return {
-      ok: false,
-      reason: "The configuration could not be loaded or is not valid JSON.",
-    };
+    return setupError("The configuration is not valid JSON.");
   }
 
   return parseRuntimeConfig(body);

@@ -22,6 +22,11 @@ export type AuthStatus =
   /** Waiting for a provider (or the development token). */
   | "signingIn"
   | "signedIn"
+  /**
+   * The configuration could not be loaded for now (no answer, or the API
+   * restarting). The session tries again by itself, with back-off.
+   */
+  | "unreachable"
   /** The configuration is missing or broken; nobody can sign in. */
   | "error";
 
@@ -55,6 +60,16 @@ export interface AuthState {
 export interface AuthSessionOptions {
   readonly loadConfig: () => Promise<RuntimeConfigResult>;
   readonly createAdapter: (provider: SignInProvider) => Promise<AuthAdapter>;
+  /** The wait before the configuration is loaded again after `attempt` failures. */
+  readonly retryDelayMs?: (attempt: number) => number;
+}
+
+const retryFirstMs = 1000;
+const retryMaxMs = 30_000;
+
+/** 1 s, 2 s, 4 s… up to 30 s. */
+function configRetryDelay(attempt: number) {
+  return Math.min(retryMaxMs, retryFirstMs * 2 ** attempt);
 }
 
 const providerKey = "subspace.auth.provider";
@@ -99,6 +114,8 @@ export class AuthSession {
   private readonly expiryListeners = new Set<Listener>();
   private initialising: Promise<void> | null = null;
   private checking: Promise<void> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retries = 0;
   private readonly options: AuthSessionOptions;
 
   public constructor(options: AuthSessionOptions) {
@@ -141,6 +158,21 @@ export class AuthSession {
     this.initialising ??= this.restore();
 
     return this.initialising;
+  }
+
+  /**
+   * Loads the configuration again now, when it could not be reached. The
+   * session also does this by itself, with back-off.
+   */
+  public async retry() {
+    if (this.state.status !== "unreachable") return;
+
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+
+    this.retryTimer = null;
+    this.update({ status: "initialising" });
+    this.initialising = this.restore();
+    await this.initialising;
   }
 
   public isSignedIn() {
@@ -272,11 +304,30 @@ export class AuthSession {
   private async restore() {
     const result = await this.options.loadConfig();
 
+    if (!result.ok && result.transient) {
+      this.update({ status: "unreachable", configError: result.reason });
+
+      const delay = (this.options.retryDelayMs ?? configRetryDelay)(
+        this.retries,
+      );
+
+      this.retries += 1;
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = null;
+        void this.retry();
+      }, delay);
+
+      return;
+    }
+
     if (!result.ok) {
       this.update({ status: "error", configError: result.reason });
 
       return;
     }
+
+    this.retries = 0;
+    this.update({ configError: null });
 
     const { providers } = result.config;
     const stored = readStored("local", providerKey);

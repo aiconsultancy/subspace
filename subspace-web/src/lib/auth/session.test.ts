@@ -15,6 +15,12 @@ const config: RuntimeConfigResult = {
   config: { version: 1, providers: [{ kind: "dev" }] },
 };
 
+const unreachable: RuntimeConfigResult = {
+  ok: false,
+  reason: "Subspace could not be reached.",
+  transient: true,
+};
+
 function fakeAdapter(overrides: Partial<AuthAdapter> = {}): AuthAdapter {
   return {
     kind: "dev",
@@ -145,6 +151,7 @@ describe("AuthSession", () => {
     const auth = sessionWith(fakeAdapter(), {
       ok: false,
       reason: "No providers.",
+      transient: false,
     });
 
     await auth.initialise();
@@ -153,6 +160,52 @@ describe("AuthSession", () => {
       status: "error",
       configError: "No providers.",
     });
+  });
+
+  it("tries again by itself while Subspace cannot be reached", async () => {
+    const loadConfig = vi
+      .fn<() => Promise<RuntimeConfigResult>>()
+      .mockResolvedValueOnce(unreachable)
+      .mockResolvedValueOnce({
+        ok: false,
+        reason: "The configuration could not be loaded (HTTP 503).",
+        transient: true,
+      })
+      .mockResolvedValue(config);
+
+    const auth = new AuthSession({
+      loadConfig,
+      createAdapter: async () => fakeAdapter(),
+      retryDelayMs: () => 0,
+    });
+
+    await auth.initialise();
+
+    expect(auth.getState().status).toBe("unreachable");
+
+    await vi.waitFor(() => {
+      expect(auth.getState()).toMatchObject({
+        status: "signedOut",
+        configError: null,
+      });
+    });
+    expect(loadConfig).toHaveBeenCalledTimes(3);
+  });
+
+  it("tries again at once when asked", async () => {
+    const auth = new AuthSession({
+      loadConfig: vi
+        .fn<() => Promise<RuntimeConfigResult>>()
+        .mockResolvedValueOnce(unreachable)
+        .mockResolvedValue(config),
+      createAdapter: async () => fakeAdapter(),
+      retryDelayMs: () => 60_000,
+    });
+
+    await auth.initialise();
+    await auth.retry();
+
+    expect(auth.getState().status).toBe("signedOut");
   });
 
   it("signs in, keeps a safe return address and gives tokens", async () => {

@@ -33,6 +33,7 @@ export interface ServicesOptions {
   readonly queryClient?: QueryClient;
   readonly loadConfig?: AuthSessionOptions["loadConfig"];
   readonly createAdapter?: AuthSessionOptions["createAdapter"];
+  readonly configRetryDelayMs?: AuthSessionOptions["retryDelayMs"];
   readonly transport?: UpdateTransport;
 }
 
@@ -43,6 +44,9 @@ export function createServices(options: ServicesOptions = {}): Services {
   const auth = new AuthSession({
     loadConfig: options.loadConfig ?? (async () => loadRuntimeConfig()),
     createAdapter: options.createAdapter ?? createAdapter,
+    ...(options.configRetryDelayMs && {
+      retryDelayMs: options.configRetryDelayMs,
+    }),
   });
 
   const getAccessToken = async () => auth.getAccessToken();

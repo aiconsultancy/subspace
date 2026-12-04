@@ -69,6 +69,29 @@ describe("sign in", () => {
     ).resolves.toBeVisible();
   });
 
+  it("offers to try again when Subspace cannot be reached", async () => {
+    server.use(
+      http.get("*/config.json", () => new HttpResponse(null, { status: 503 }), {
+        once: true,
+      }),
+    );
+
+    const user = userEvent.setup();
+
+    await renderApp("/sign-in", { persona: null });
+
+    await expect(
+      screen.findByText("Cannot reach Subspace"),
+    ).resolves.toBeVisible();
+    expect(screen.queryByText("Subspace is not set up correctly")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+
+    await expect(
+      screen.findByRole("button", { name: "Sign in for development" }),
+    ).resolves.toBeEnabled();
+  });
+
   it("brings someone whose session expired back to sign in", async () => {
     const { router, services } = await renderApp("/decisions");
 

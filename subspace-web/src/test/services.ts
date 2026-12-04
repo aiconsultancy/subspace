@@ -54,6 +54,8 @@ export function createTestServices(options: ServicesOptions = {}) {
   const services = createServices({
     transport: idleTransport,
     createAdapter: createTestAdapter,
+    // Tests ask to load the configuration again; they never wait for it.
+    configRetryDelayMs: () => 60 * 60 * 1000,
     ...options,
   });
 

@@ -97,28 +97,56 @@ describe("parseRuntimeConfig", () => {
       "The configuration is incomplete: workos has no clientId.",
     ],
   ])("refuses %j", (body, reason) => {
-    expect(parseRuntimeConfig(body)).toStrictEqual({ ok: false, reason });
+    expect(parseRuntimeConfig(body)).toStrictEqual({
+      ok: false,
+      reason,
+      transient: false,
+    });
   });
 });
 
 describe("loadRuntimeConfig", () => {
-  it("explains an HTTP failure", async () => {
+  it.each([502, 503, 504])("tries again after HTTP %i", async (status) => {
     server.use(
-      http.get("*/config.json", () => new HttpResponse(null, { status: 502 })),
+      http.get("*/config.json", () => new HttpResponse(null, { status })),
     );
 
     await expect(loadRuntimeConfig()).resolves.toStrictEqual({
       ok: false,
-      reason: "The configuration could not be loaded (HTTP 502).",
+      reason: `The configuration could not be loaded (HTTP ${status}).`,
+      transient: true,
     });
   });
 
-  it("explains a body that is not JSON", async () => {
+  it("tries again when Subspace cannot be reached", async () => {
+    server.use(http.get("*/config.json", () => HttpResponse.error()));
+
+    await expect(loadRuntimeConfig()).resolves.toStrictEqual({
+      ok: false,
+      reason: "Subspace could not be reached.",
+      transient: true,
+    });
+  });
+
+  it("calls a missing configuration a setup error", async () => {
+    server.use(
+      http.get("*/config.json", () => new HttpResponse(null, { status: 404 })),
+    );
+
+    await expect(loadRuntimeConfig()).resolves.toStrictEqual({
+      ok: false,
+      reason: "The configuration could not be loaded (HTTP 404).",
+      transient: false,
+    });
+  });
+
+  it("calls a body that is not JSON a setup error", async () => {
     server.use(http.get("*/config.json", () => HttpResponse.text("<html>")));
 
     await expect(loadRuntimeConfig()).resolves.toStrictEqual({
       ok: false,
-      reason: "The configuration could not be loaded or is not valid JSON.",
+      reason: "The configuration is not valid JSON.",
+      transient: false,
     });
   });
 });
