@@ -42,6 +42,25 @@ export function pollQueries({
         eq(githubPollCheckpoints.organisationId, org),
         eq(githubPollCheckpoints.repository, repository),
       ),
+    advanceCheckpoint: (org: string, repository: string, observedThrough: Date) =>
+      // NOT NULL rejects a null proposal before conflict handling; even unchanged times update.
+      sql`insert into ${githubPollCheckpoints} (
+          ${sql.identifier(githubPollCheckpoints.organisationId.name)},
+          ${sql.identifier(githubPollCheckpoints.repository.name)},
+          ${sql.identifier(githubPollCheckpoints.observedThrough.name)}
+        ) values (
+          ${sql.param(org, githubPollCheckpoints.organisationId)},
+          ${sql.param(repository, githubPollCheckpoints.repository)},
+          ${sql.param(observedThrough, githubPollCheckpoints.observedThrough)}
+        )
+        on conflict (
+          ${sql.identifier(githubPollCheckpoints.organisationId.name)},
+          ${sql.identifier(githubPollCheckpoints.repository.name)}
+        ) do update set ${sql.identifier(githubPollCheckpoints.observedThrough.name)} =
+          case when excluded.observed_through > ${githubPollCheckpoints.observedThrough}
+            then excluded.observed_through
+            else ${githubPollCheckpoints.observedThrough}
+          end`,
     repositoryCount: (org: string, visible?: SQL) =>
       sql`select cast(count(distinct ${projectRepositories.repository}) as integer) as total
         from ${projectRepositories} where ${visibleRepositories(org, visible)}`,

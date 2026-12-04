@@ -1,4 +1,3 @@
-import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { recordPullRequest } from "../../github";
@@ -47,14 +46,7 @@ export function postgresGithubPollStore(db: Db): GithubPollStore {
         .pipe(Effect.map(([previous]) => previous?.observedThrough ?? null)),
     advanceCheckpoint: (organisationId, repository, observedThrough) =>
       db
-        .insert(githubPollCheckpoints)
-        .values({ organisationId, repository, observedThrough })
-        .onConflictDoUpdate({
-          target: [githubPollCheckpoints.organisationId, githubPollCheckpoints.repository],
-          set: {
-            observedThrough: sql`greatest(${githubPollCheckpoints.observedThrough}, ${observedThrough.toISOString()}::timestamptz)`,
-          },
-        })
+        .execute(queries.advanceCheckpoint(organisationId, repository, observedThrough))
         .pipe(Effect.asVoid),
     repositoryCount: (organisationId, policy) =>
       db
