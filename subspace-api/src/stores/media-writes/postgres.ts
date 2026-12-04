@@ -7,7 +7,12 @@ import { uploads } from "../../schema";
 import { markUploadReadyPostgres, uploadStatePostgres } from "../chat-uploads/postgres";
 import { readableIssuePostgres } from "../media-reads/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
-import { originalAttachment, pendingUpload, uploadRowFilter } from "../uploads/query";
+import {
+  discardPendingUpload,
+  originalAttachment,
+  setUploadState,
+  uploadRowFilter,
+} from "../uploads/query";
 import type { MediaWriteOps, MediaWriteStore } from "./contract";
 import {
   publishIssueMedia,
@@ -49,7 +54,7 @@ function mediaWriteOpsPostgres(db: EffectPgDatabase): MediaWriteOps {
     },
     markReady: (row) => markUploadReadyPostgres(db, row),
     setState: (scope, state) =>
-      db.update(uploads).set({ state }).where(uploadRowFilter(uploads, scope)).pipe(Effect.asVoid),
+      db.execute(setUploadState(uploads, scope, state)).pipe(Effect.asVoid),
     removal: (issue, ids) => mediaRemoval(db, issue, ids),
   };
 }
@@ -63,12 +68,7 @@ export function mediaWriteStorePostgres(db: EffectPgDatabase): MediaWriteStore {
     publish: (member, row) =>
       db.transaction((tx) => publishIssueMedia(mediaWriteOpsPostgres(tx), member, row)),
     stateOf: (row) => uploadStatePostgres(db, row),
-    discardPending: (row) =>
-      db
-        .update(uploads)
-        .set({ state: "deleted" })
-        .where(pendingUpload(uploads, row))
-        .pipe(Effect.asVoid),
+    discardPending: (row) => db.execute(discardPendingUpload(uploads, row)).pipe(Effect.asVoid),
     remove: (member, id, kind, recoverable) =>
       db.transaction((tx) =>
         removeIssueMedia(mediaWriteOpsPostgres(tx), member, id, kind, recoverable),
