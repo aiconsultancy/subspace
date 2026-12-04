@@ -1,0 +1,37 @@
+import { Callout, DateText, RefText } from "@/pages/decisions/kit.ts";
+
+import type { DecisionDetail } from "@/integrations/decisions/types.ts";
+
+export interface DecisionTitleProps {
+  readonly decision: DecisionDetail;
+  /** Just logged: say so. */
+  readonly logged: boolean;
+}
+
+/** The title, its sub line, and the "Decision logged." flash. */
+export function DecisionTitle({ decision, logged }: DecisionTitleProps) {
+  const proposed = decision.status === "proposed";
+
+  return (
+    <>
+      <div>
+        <h2 className="text-[26px] leading-tight font-semibold wrap-break-word text-strong">
+          <RefText text={decision.title} />
+        </h2>
+        <p className="mt-1 text-[13px] text-muted-foreground">
+          {decision.identifier}
+          <span aria-hidden="true" className="mx-1.5">
+            ·
+          </span>
+          {proposed ? "Proposed " : "Decided "}
+          <DateText value={decision.decidedOn} />
+        </p>
+      </div>
+      {logged ? (
+        <output className="block">
+          <Callout tone="info">Decision logged.</Callout>
+        </output>
+      ) : null}
+    </>
+  );
+}

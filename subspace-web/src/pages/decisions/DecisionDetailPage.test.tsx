@@ -1,0 +1,261 @@
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { resetDecisionStore } from "@/mocks/fixtures/decisions-store.ts";
+import { failNext } from "@/mocks/state.ts";
+import { renderApp } from "@/test/render.tsx";
+
+async function opened(
+  path: string,
+  options: Parameters<typeof renderApp>[1] = {},
+) {
+  const rendered = await renderApp(path, options);
+
+  await screen.findByRole("heading", { level: 2 });
+
+  return { user: userEvent.setup(), ...rendered };
+}
+
+function answerSection() {
+  return screen.getByRole("region", { name: "Your answer" });
+}
+
+describe("a decision", () => {
+  afterEach(() => {
+    resetDecisionStore();
+  });
+
+  describe("reading", () => {
+    it("shows a proposal with its options, properties and actions", async () => {
+      const { container } = await opened("/decisions/D-00042-PLAT");
+
+      expect(
+        screen.getByRole("heading", {
+          level: 2,
+          name: "Rotate agent API tokens every 30 days",
+        }),
+      ).toBeVisible();
+      expect(
+        screen.getByRole("radio", { name: /Expire after 30 days/u }),
+      ).toBeChecked();
+      expect(screen.getByLabelText("Comment (optional)")).toBeVisible();
+      expect(
+        within(
+          screen.getByRole("complementary", { name: "Decision properties" }),
+        ).getAllByRole("button"),
+      ).toHaveLength(3);
+      await expect(axe(container)).resolves.toHaveNoViolations();
+    });
+
+    it("finds a decision by its ID in any case", async () => {
+      await opened("/decisions/d-00042-plat");
+
+      expect(
+        screen.getByRole("navigation", { name: "Breadcrumb" }),
+      ).toHaveTextContent("Decisions/D-00042-PLAT");
+    });
+
+    it("shows an accepted decision's outcome, evidence and history", async () => {
+      const { container } = await opened("/decisions/D-00038-PLAT");
+      const outcome = screen.getByRole("region", { name: "Outcome" });
+
+      expect(
+        within(outcome).getByText("Agreed. Index by project and time."),
+      ).toBeVisible();
+      expect(screen.getByRole("link", { name: "Open" })).toHaveAttribute(
+        "rel",
+        "noopener noreferrer",
+      );
+      await expect(
+        screen.findByText("Changed status and notes"),
+      ).resolves.toBeVisible();
+      await expect(axe(container)).resolves.toHaveNoViolations();
+    });
+
+    it("says which decision replaced a superseded one", async () => {
+      await opened("/decisions/D-00031-PLAT");
+
+      expect(screen.getByText("This decision was superseded.")).toBeVisible();
+      expect(
+        screen.getAllByRole("link", { name: "D-00038-PLAT" }),
+      ).toHaveLength(2);
+    });
+
+    it("says when a decision is missing", async () => {
+      const { container } = await renderApp("/decisions/D-09999-PLAT");
+
+      await expect(
+        screen.findByRole("heading", { name: "Decision not found" }),
+      ).resolves.toBeVisible();
+      expect(
+        screen.getByRole("link", { name: "All decisions" }),
+      ).toHaveAttribute("href", "/decisions?status=all");
+      await expect(axe(container)).resolves.toHaveNoViolations();
+    });
+
+    it("is read-only for a viewer", async () => {
+      const { container } = await opened("/decisions/D-00042-PLAT", {
+        persona: "viewer",
+      });
+
+      await expect(
+        within(answerSection()).findByText(
+          "You can read this decision. Answering it needs contributor access to Platform API.",
+        ),
+      ).resolves.toBeVisible();
+      expect(screen.getByText("You can view Platform API.")).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: "Change assignment" }),
+      ).not.toBeInTheDocument();
+      await expect(axe(container)).resolves.toHaveNoViolations();
+    });
+
+    it("says who is to answer a proposal assigned to someone else", async () => {
+      await opened("/decisions/D-00040-PLAT", { persona: "contributor" });
+
+      await expect(
+        within(answerSection()).findByText("Awaiting an answer from Ada Kim."),
+      ).resolves.toBeVisible();
+    });
+
+    it("leaves out the lifecycle on today's API", async () => {
+      await opened("/decisions/D-00040-PLAT", { api: "today" });
+
+      expect(screen.queryByText("Assigned to")).not.toBeInTheDocument();
+      expect(screen.queryByText("Primary issue")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("textbox", { name: /Comment/u }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Accept" })).toBeVisible();
+    });
+  });
+
+  describe("answering", () => {
+    it("answers with an option and shows the person's outcome", async () => {
+      const { user } = await opened("/decisions/D-00042-PLAT");
+
+      await user.click(
+        screen.getByRole("radio", { name: /Rotate on demand only/u }),
+      );
+      await user.type(screen.getByLabelText("Comment (optional)"), "Fine.");
+      await user.click(screen.getByRole("button", { name: "Answer" }));
+
+      const heading = await screen.findByRole("heading", {
+        name: "You answered: Rotate on demand only",
+      });
+
+      expect(heading).toHaveFocus();
+      expect(
+        screen.getByText("You answered: Rotate on demand only", {
+          selector: "output",
+        }),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Fine.")).toBeVisible();
+    });
+
+    it("asks for notes an option requires", async () => {
+      const { user } = await opened("/decisions/D-00042-PLAT");
+
+      await user.click(
+        screen.getByRole("radio", { name: /Expire after 7 days/u }),
+      );
+      await user.click(screen.getByRole("button", { name: "Answer" }));
+
+      const notes = screen.getByLabelText("Comment (required to answer)");
+
+      expect(notes).toHaveAccessibleDescription(/Add notes for this option\./u);
+      expect(notes).toHaveFocus();
+    });
+
+    it("keeps the draft and warns when the decision changed meanwhile", async () => {
+      const { user } = await opened("/decisions/D-00042-PLAT");
+
+      failNext({
+        status: 409,
+        path: "/decisions/D-00042-PLAT/status",
+        method: "PUT",
+      });
+      await user.type(screen.getByLabelText("Comment (optional)"), "Draft");
+      await user.click(screen.getByRole("button", { name: "Answer" }));
+
+      await expect(
+        within(answerSection()).findByText(
+          "This decision changed while you were answering. Check it, then answer again.",
+        ),
+      ).resolves.toBeVisible();
+      expect(screen.getByLabelText("Comment (optional)")).toHaveValue("Draft");
+    });
+
+    it("shows a refusal above the form", async () => {
+      const { user } = await opened("/decisions/D-00042-PLAT");
+
+      failNext({
+        status: 403,
+        path: "/decisions/D-00042-PLAT/status",
+        method: "PUT",
+      });
+      await user.click(screen.getByRole("button", { name: "Reject" }));
+
+      await expect(
+        within(answerSection()).findByText(
+          "You do not have permission to do that.",
+        ),
+      ).resolves.toBeVisible();
+    });
+
+    it("shows the API's message by the buttons", async () => {
+      const { user } = await opened("/decisions/D-00040-PLAT");
+
+      failNext({
+        status: 422,
+        path: "/decisions/D-00040-PLAT/status",
+        method: "PUT",
+      });
+      await user.click(screen.getByRole("button", { name: "Accept" }));
+
+      await expect(
+        within(answerSection()).findByRole("alert"),
+      ).resolves.toHaveTextContent("Enter a title.");
+    });
+
+    it("asks what should change on an approval", async () => {
+      const { user } = await opened("/decisions/D-00041-PLAT");
+
+      expect(
+        screen.queryByRole("button", { name: "Reject" }),
+      ).not.toBeInTheDocument();
+      await user.click(screen.getByRole("radio", { name: /Ask for changes/u }));
+      await user.click(screen.getByRole("button", { name: "Answer" }));
+
+      expect(
+        screen.getByLabelText("What should change? (required)"),
+      ).toHaveAccessibleDescription(/Say what should change\./u);
+
+      await user.type(
+        screen.getByLabelText("What should change? (required)"),
+        "Bigger buttons.",
+      );
+      await user.click(screen.getByRole("button", { name: "Answer" }));
+      await expect(
+        screen.findByRole("heading", { name: "You asked for changes" }),
+      ).resolves.toHaveFocus();
+    });
+
+    it("warns that rejecting drops notes without the lifecycle", async () => {
+      const { user } = await opened("/decisions/D-00042-PLAT", {
+        api: "today",
+      });
+
+      await user.click(
+        screen.getByRole("radio", { name: /Rotate on demand only/u }),
+      );
+      await user.type(screen.getByLabelText("Notes (optional)"), "Kept?");
+
+      expect(
+        screen.getByRole("button", { name: "Reject" }),
+      ).toHaveAccessibleDescription("Rejecting doesn’t keep your notes.");
+    });
+  });
+});

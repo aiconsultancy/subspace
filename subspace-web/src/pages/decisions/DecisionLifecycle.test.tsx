@@ -1,0 +1,196 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { HttpResponse, http } from "msw";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { resetDecisionStore } from "@/mocks/fixtures/decisions-store.ts";
+import { problem } from "@/mocks/http.ts";
+import { failNext } from "@/mocks/state.ts";
+import { server } from "@/test/msw-server.ts";
+import { renderApp } from "@/test/render.tsx";
+
+async function opened(path = "/decisions/D-00042-PLAT") {
+  const rendered = await renderApp(path);
+
+  await screen.findByRole("heading", { level: 2 });
+
+  return { user: userEvent.setup(), ...rendered };
+}
+
+function aside() {
+  return screen.getByRole("complementary", { name: "Decision properties" });
+}
+
+describe("the decision lifecycle", () => {
+  afterEach(() => {
+    resetDecisionStore();
+  });
+
+  it("changes the assignment and returns focus to its button", async () => {
+    const { user, container } = await opened();
+
+    await user.click(screen.getByRole("button", { name: "Change assignment" }));
+
+    const select = screen.getByLabelText("Assign to");
+
+    expect(select).toHaveFocus();
+    await expect(
+      within(select).findByRole("option", { name: "Rui Barros" }),
+    ).resolves.toBeInTheDocument();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+
+    await user.selectOptions(select, "Rui Barros");
+    await user.click(screen.getByRole("button", { name: "Save assignment" }));
+
+    await expect(
+      screen.findByRole("button", { name: "Change assignment" }),
+    ).resolves.toHaveFocus();
+    expect(within(aside()).getByText("Rui Barros")).toBeVisible();
+  });
+
+  it("closes an editor whose decision changed meanwhile", async () => {
+    const { user } = await opened();
+
+    failNext({ status: 409, path: "/decisions/D-00042-PLAT", method: "PUT" });
+    await user.click(screen.getByRole("button", { name: "Change assignment" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Save assignment" }),
+    );
+
+    await expect(
+      within(aside()).findByText(
+        "This proposal changed while you were editing it. Check it, then try again.",
+      ),
+    ).resolves.toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Change assignment" }),
+    ).toHaveFocus();
+  });
+
+  it("asks for a reason, then withdraws the proposal", async () => {
+    const { user } = await opened();
+
+    await user.click(screen.getByRole("button", { name: "Withdraw proposal" }));
+    await user.click(
+      screen.getByRole("button", { name: "Confirm withdrawal" }),
+    );
+
+    const reason = screen.getByLabelText("Reason for withdrawal");
+
+    expect(reason).toHaveAccessibleDescription(
+      "Enter a reason for withdrawing this proposal.",
+    );
+
+    await user.type(reason, "Overtaken by the new plan.");
+    await user.click(
+      screen.getByRole("button", { name: "Confirm withdrawal" }),
+    );
+
+    await expect(
+      screen.findByRole("heading", { name: "Proposal withdrawn" }),
+    ).resolves.toHaveFocus();
+    expect(screen.getByText("Overtaken by the new plan.")).toBeVisible();
+  });
+
+  it("shows a field message from the API", async () => {
+    server.use(
+      http.put("*/api/v1/decisions/:id/status", () =>
+        problem(400, "One or more fields are invalid.", {
+          errors: {
+            withdrawalReason: [
+              "Enter a withdrawal reason of up to 2,000 characters.",
+            ],
+          },
+        }),
+      ),
+    );
+
+    const { user } = await opened();
+
+    await user.click(screen.getByRole("button", { name: "Withdraw proposal" }));
+    await user.type(screen.getByLabelText("Reason for withdrawal"), "Gone.");
+    await user.click(
+      screen.getByRole("button", { name: "Confirm withdrawal" }),
+    );
+
+    await expect(
+      screen.findByText("Enter a withdrawal reason of up to 2,000 characters."),
+    ).resolves.toBeVisible();
+  });
+
+  it("sets a linked primary issue", async () => {
+    const { user, container } = await opened();
+
+    await user.click(screen.getByRole("button", { name: "Set primary issue" }));
+
+    const select = screen.getByLabelText("Primary issue");
+
+    expect(select).toHaveFocus();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+
+    await user.click(
+      screen.getByRole("button", { name: "Save primary issue" }),
+    );
+    expect(screen.getByText("Choose the primary issue.")).toBeVisible();
+
+    await user.selectOptions(
+      select,
+      "PLAT-12 · Issue short-lived API tokens to agents",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Save primary issue" }),
+    );
+
+    await expect(
+      within(aside()).findByRole("link", { name: "PLAT-12" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("finds another issue to link as primary", async () => {
+    server.use(
+      http.get("*/api/v1/issues/PLAT-24", () =>
+        HttpResponse.json({
+          id: "00000000-0000-4000-8000-000000005024",
+          identifier: "PLAT-24",
+          title: "Rate-limit the token endpoint",
+        }),
+      ),
+    );
+
+    const { user } = await opened();
+
+    await user.click(screen.getByRole("button", { name: "Set primary issue" }));
+    await user.selectOptions(
+      screen.getByLabelText("Primary issue"),
+      "Link another issue…",
+    );
+
+    const key = screen.getByLabelText("Issue key");
+
+    await waitFor(() => {
+      expect(key).toHaveFocus();
+    });
+    await user.type(key, "MOB-4{Enter}");
+    expect(
+      screen.getByText(
+        "MOB-4 is in another project. Choose an issue in Platform API.",
+      ),
+    ).toBeVisible();
+
+    await user.clear(key);
+    await user.type(key, "plat-24{Enter}");
+    await expect(
+      screen.findByText("Links PLAT-24: Rate-limit the token endpoint"),
+    ).resolves.toBeVisible();
+  });
+
+  it("offers no lifecycle actions to a contributor who may not use them", async () => {
+    await renderApp("/decisions/D-00042-PLAT", { persona: "contributor" });
+
+    await screen.findByRole("heading", { level: 2 });
+    expect(
+      screen.queryByRole("button", { name: "Withdraw proposal" }),
+    ).not.toBeInTheDocument();
+  });
+});

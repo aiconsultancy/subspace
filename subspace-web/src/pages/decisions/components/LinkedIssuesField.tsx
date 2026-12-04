@@ -1,0 +1,145 @@
+import { useId, useState } from "react";
+
+import { useIssueLookup } from "@/pages/decisions/data.ts";
+import {
+  describedBy,
+  inputClass,
+  labelClass,
+} from "@/pages/decisions/field-styles.ts";
+import { Button, Icon } from "@/pages/decisions/kit.ts";
+import { referenceProblem } from "@/pages/decisions/lifecycle.ts";
+
+import { FieldError } from "./FieldError.tsx";
+import { FieldHelp } from "./FieldHelp.tsx";
+
+import type { LinkedIssue } from "@/integrations/decisions/types.ts";
+
+export interface LinkedIssuesFieldProps {
+  readonly issues: readonly LinkedIssue[];
+  readonly onChange: (issues: readonly LinkedIssue[]) => void;
+  /** An error from the server for the links. */
+  readonly error: string | undefined;
+  readonly disabled: boolean;
+}
+
+/**
+ * Issues to link: type a key and press Add (or Enter); the key is looked
+ * up and shown as a chip that can be removed.
+ */
+export function LinkedIssuesField({
+  issues,
+  onChange,
+  error,
+  disabled,
+}: LinkedIssuesFieldProps) {
+  const id = useId();
+  const [key, setKey] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const lookup = useIssueLookup();
+  const message = problem ?? error;
+
+  const add = async () => {
+    const wanted = key.trim().toUpperCase();
+
+    if (wanted === "" || lookup.isPending) return;
+
+    if (issues.some((issue) => issue.identifier.toUpperCase() === wanted)) {
+      setKey("");
+
+      return;
+    }
+
+    setProblem(null);
+
+    try {
+      const issue = await lookup.mutateAsync(wanted);
+
+      onChange([
+        ...issues,
+        { id: issue.id, identifier: issue.identifier, title: issue.title },
+      ]);
+      setKey("");
+    } catch (error_) {
+      setProblem(referenceProblem(wanted, error_, "issue"));
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor="log-issue" className={labelClass}>
+        Linked issues
+      </label>
+      <div className="flex gap-2">
+        <input
+          id="log-issue"
+          className={inputClass}
+          placeholder="For example PLAT-12"
+          autoComplete="off"
+          value={key}
+          disabled={disabled}
+          aria-invalid={message === undefined ? undefined : true}
+          aria-describedby={describedBy(
+            `${id}-help`,
+            message !== undefined && `${id}-error`,
+          )}
+          onChange={(event) => {
+            setKey(event.target.value);
+            setProblem(null);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void add();
+            }
+          }}
+        />
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled || lookup.isPending}
+          onClick={() => {
+            void add();
+          }}
+        >
+          Add
+        </Button>
+      </div>
+      <FieldHelp id={`${id}-help`}>
+        Add each issue key, then press Add.
+      </FieldHelp>
+      {message === undefined ? null : (
+        <FieldError id={`${id}-error`}>{message}</FieldError>
+      )}
+      {issues.length > 0 ? (
+        <ul aria-label="Linked issues" className="flex flex-wrap gap-1.5">
+          {issues.map((issue) => (
+            <li
+              key={issue.id}
+              className="flex max-w-full items-center gap-1.5 rounded-md border border-line py-0.5 pr-0.5 pl-2 text-xs"
+            >
+              <strong className="font-semibold text-strong">
+                {issue.identifier}
+              </strong>
+              <span className="max-w-60 truncate text-muted-foreground">
+                {issue.title}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`Remove ${issue.identifier}`}
+                disabled={disabled}
+                onClick={() => {
+                  onChange(issues.filter((item) => item.id !== issue.id));
+                }}
+              >
+                <Icon name="close" size={12} />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}

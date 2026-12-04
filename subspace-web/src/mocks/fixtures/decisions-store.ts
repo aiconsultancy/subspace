@@ -1,0 +1,338 @@
+/**
+ * The mock's decisions: a copy of the fixtures that writes change, and how
+ * each record reads for the signed-in persona (scope, `canAnswer`, the
+ * lifecycle fields). Tests call `resetDecisionStore` between cases.
+ */
+import { everyone } from "./people.ts";
+import { projects } from "./projects.ts";
+import { decisions as seed } from "./decisions.ts";
+import {
+  initiativeAccess,
+  readableProjects,
+  signedInPerson,
+} from "@/mocks/scope.ts";
+import { mockState } from "@/mocks/state.ts";
+
+import type {
+  Decision,
+  DecisionDetail,
+  DecisionMember,
+  DecisionRevision,
+} from "@/integrations/decisions/types.ts";
+import type { Project } from "@/integrations/projects/types.ts";
+import type { FixtureDecision, FixtureLink } from "./decisions.ts";
+
+let records: FixtureDecision[] = [...seed];
+
+/** Back to the fixtures. */
+export function resetDecisionStore() {
+  records = [...seed];
+}
+
+export function allRecords(): readonly FixtureDecision[] {
+  return records;
+}
+
+export function saveRecord(record: FixtureDecision) {
+  const index = records.findIndex((item) => item.id === record.id);
+
+  records =
+    index === -1 ? [record, ...records] : records.toSpliced(index, 1, record);
+}
+
+/** The API serves the lifecycle (assignment, withdrawal, comments) except before the contract. */
+export function lifecycleServed() {
+  return mockState().api !== "today";
+}
+
+export function projectOf(key: string): Project | undefined {
+  return projects.find((project) => project.key === key.toUpperCase());
+}
+
+/** Can the persona read decisions in this project? Archived projects count. */
+export function canReadKey(key: string) {
+  return readableProjects().some((project) => project.key === key);
+}
+
+/** Can the persona change work (answer, log) in this project? */
+export function canEditProject(project: Project) {
+  if (project.initiativeId === null) return signedInPerson().isAdmin;
+
+  const access = initiativeAccess(project.initiativeId);
+
+  // Before the access contract there are no roles: every member changes work.
+  if (access === null) return true;
+
+  return access?.canEditWork === true;
+}
+
+/** Finds a decision by its UUID or identifier, ignoring case, if the persona can read it. */
+export function findReadable(reference: string) {
+  const wanted = reference.toUpperCase();
+
+  return records.find(
+    (record) =>
+      (record.id.toUpperCase() === wanted ||
+        record.identifier.toUpperCase() === wanted) &&
+      canReadKey(record.projectKey),
+  );
+}
+
+export function member(id: string | null): DecisionMember | null {
+  const person = everyone.find((item) => item.id === id);
+
+  if (!person) return null;
+
+  return {
+    userId: person.id,
+    displayName: person.displayName,
+    available: true,
+    kind: person.kind,
+  };
+}
+
+function keyOf(link: FixtureLink) {
+  return link.identifier.split("-")[0] ?? "";
+}
+
+function approvalOf(record: FixtureDecision) {
+  return (
+    record.choices?.designApproval ?? record.choices?.documentApproval ?? null
+  );
+}
+
+/** Whether the persona may answer: the API's own rules, simplified. */
+export function answerRefusal(record: FixtureDecision): string | null {
+  const me = signedInPerson();
+  const project = projectOf(record.projectKey);
+
+  if (!project || !canEditProject(project))
+    return "Contributing to this project requires Contributor access.";
+
+  if (
+    lifecycleServed() &&
+    record.assigneeId !== null &&
+    record.assigneeId !== me.id
+  )
+    return "The assigned person must answer this decision.";
+
+  if (
+    approvalOf(record) !== null &&
+    record.requiredApproverId !== null &&
+    record.requiredApproverId !== me.id
+  )
+    return "The project’s selected approver must resolve this decision.";
+
+  return null;
+}
+
+/** May the persona reassign the proposal or set its primary issue? */
+export function mayReassign(record: FixtureDecision) {
+  const me = signedInPerson();
+  const project = projectOf(record.projectKey);
+
+  const primary = record.links.find(
+    (link) => link.id === record.primaryIssueId,
+  );
+
+  return (
+    record.status === "proposed" &&
+    approvalOf(record) === null &&
+    project !== undefined &&
+    canEditProject(project) &&
+    (me.isAdmin ||
+      me.id === project.leadId ||
+      me.id === record.assigneeId ||
+      me.id === primary?.ownerId)
+  );
+}
+
+export function mayWithdraw(record: FixtureDecision) {
+  return record.status === "proposed" && signedInPerson().isAdmin;
+}
+
+function lifecycleFields(record: FixtureDecision) {
+  if (!lifecycleServed()) return {};
+
+  const primary = record.links.find(
+    (link) => link.id === record.primaryIssueId && canReadKey(keyOf(link)),
+  );
+
+  return {
+    assigneeId: record.assigneeId,
+    assignee: member(record.assigneeId),
+    primaryIssueId:
+      primary && keyOf(primary) === record.projectKey ? primary.id : null,
+    canReassign: mayReassign(record),
+    canWithdraw: mayWithdraw(record),
+  };
+}
+
+function related(id: string | null) {
+  const record = records.find((item) => item.id === id);
+
+  if (!record || !canReadKey(record.projectKey)) return null;
+
+  return {
+    id: record.id,
+    identifier: record.identifier,
+    title: record.title,
+    status: record.status,
+  };
+}
+
+/** A decision as `GET /decisions` lists it, for the persona. */
+export function toItem(record: FixtureDecision): Decision {
+  const project = projectOf(record.projectKey);
+  const visible = record.links.filter((link) => canReadKey(keyOf(link)));
+  const agent = record.madeByType === "agent";
+  const maker = member(record.madeById);
+  const proposed = record.status === "proposed";
+
+  return {
+    id: record.id,
+    identifier: record.identifier,
+    title: record.title,
+    status: record.status,
+    requiredApprover:
+      proposed && approvalOf(record) !== null
+        ? member(record.requiredApproverId)
+        : null,
+    hasChoices: record.choices !== null,
+    canAnswer: proposed && answerRefusal(record) === null,
+    ...lifecycleFields(record),
+    answerNotes: record.answerNotes,
+    decidedOn: record.decidedOn,
+    projectId: project?.id ?? "",
+    projectKey: record.projectKey,
+    project: {
+      id: project?.id ?? "",
+      name: project?.name ?? record.projectKey,
+      archived: project?.archived ?? false,
+    },
+    supersedesId: record.supersedesId,
+    supersededById: record.supersededById,
+    supersedes: related(record.supersedesId),
+    supersededBy: related(record.supersededById),
+    issues: {
+      items: visible.map(({ id, identifier, title }) => ({
+        id,
+        identifier,
+        title,
+      })),
+      count: record.links.length,
+    },
+    tags: [...record.tags],
+    madeByType: record.madeByType,
+    madeByUserId: record.madeById,
+    madeByAgentName: agent ? (maker?.displayName ?? null) : null,
+    madeByAgentRank: agent ? record.agentRank : null,
+    madeByAgentModel: agent ? record.agentModel : null,
+    evidenceKind: record.evidenceKind,
+    evidenceReference: record.evidenceReference,
+    evidenceExcerpt: record.evidenceExcerpt,
+    madeBy: maker,
+    recordedByUserId: record.recordedById,
+    recordedBy: member(record.recordedById) ?? {
+      userId: record.recordedById,
+      displayName: "Former member",
+      available: false,
+      kind: "human",
+    },
+    version: record.version,
+    revisionNumber: record.revisions.length,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+function answered(record: FixtureDecision, status: Decision["status"]) {
+  return record.status === status
+    ? { at: record.answeredAt, by: record.answeredById }
+    : { at: null, by: null };
+}
+
+/** A decision as `GET /decisions/{id}` returns it, for the persona. */
+export function toDetail(record: FixtureDecision): DecisionDetail {
+  const item = toItem(record);
+  const accepted = answered(record, "accepted");
+  const rejected = answered(record, "rejected");
+  const withdrawn = answered(record, "withdrawn");
+
+  return {
+    ...item,
+    decision: record.decision,
+    context: record.context,
+    why: record.why,
+    implications: record.implications,
+    alternatives: record.alternatives,
+    choices: record.choices,
+    selectedOptionId: record.selectedOptionId,
+    chatAnswerSource: record.chatAnswerSource,
+    acceptedAt: accepted.at,
+    acceptedByUserId: accepted.by,
+    rejectedAt: rejected.at,
+    rejectedByUserId: rejected.by,
+    withdrawnAt: withdrawn.at,
+    withdrawnByUserId: withdrawn.by,
+    withdrawalReason: record.withdrawalReason,
+    provenance: {
+      madeByType: item.madeByType,
+      madeByUserId: item.madeByUserId,
+      madeByAgentName: item.madeByAgentName,
+      madeByAgentRank: item.madeByAgentRank,
+      madeByAgentModel: item.madeByAgentModel,
+      evidenceKind: item.evidenceKind,
+      evidenceReference: item.evidenceReference,
+      evidenceExcerpt: item.evidenceExcerpt,
+    },
+  };
+}
+
+export function toRevisions(record: FixtureDecision): DecisionRevision[] {
+  return record.revisions.map((revision) => ({
+    // The decision's ID with the revision number in its fourth group.
+    id: record.id.replace(
+      "-8000-",
+      `-8${String(revision.number).padStart(3, "0")}-`,
+    ),
+    number: revision.number,
+    savedAt: revision.savedAt,
+    savedBy: member(revision.savedById) ?? {
+      userId: revision.savedById,
+      displayName: "Former member",
+      available: false,
+      kind: "human",
+    },
+    changedFields: [...revision.changedFields],
+  }));
+}
+
+/** Records a change: the next revision, a new version and `updatedAt`. */
+export function revise(
+  record: FixtureDecision,
+  changes: Partial<FixtureDecision>,
+  changedFields: readonly string[],
+): FixtureDecision {
+  const savedAt = new Date().toISOString();
+
+  const next: FixtureDecision = {
+    ...record,
+    ...changes,
+    version: record.version + 1,
+    updatedAt: savedAt,
+    revisions: [
+      ...record.revisions,
+      {
+        number: record.revisions.length + 1,
+        savedAt,
+        savedById: signedInPerson().id,
+        changedFields,
+      },
+    ],
+  };
+
+  saveRecord(next);
+
+  return next;
+}
