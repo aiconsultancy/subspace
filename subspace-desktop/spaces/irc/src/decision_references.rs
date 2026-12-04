@@ -226,6 +226,7 @@ fn status(status: DecisionStatus) -> (&'static str, SvgIcon, Tone) {
         DecisionStatus::Accepted => ("Accepted", IconName::CircleCheck, Tone::Green),
         DecisionStatus::Rejected => ("Rejected", IconName::CircleX, Tone::Red),
         DecisionStatus::Superseded => ("Superseded", IconName::ArrowLeftRight, Tone::Muted),
+        DecisionStatus::Withdrawn => ("Withdrawn", IconName::CircleDashed, Tone::Muted),
         _ => ("Unknown status", IconName::CircleDashed, Tone::Muted),
     }
 }

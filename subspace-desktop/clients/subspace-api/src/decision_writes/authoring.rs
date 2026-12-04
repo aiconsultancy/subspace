@@ -6,7 +6,7 @@ use ureq::http::StatusCode;
 
 use crate::{
     Backend, Client,
-    model::{DecisionDetail, DecisionEvidenceKind, DecisionOptionNotes},
+    model::{DecisionDetail, DecisionEvidenceKind},
     transport,
 };
 
@@ -14,6 +14,9 @@ use super::{
     DecisionWriteError, EXCERPT_LIMIT, ISSUE_LIMIT, REFERENCE_LIMIT, TEXT_LIMIT, invalid_line,
     invalid_text,
 };
+
+mod review;
+pub use review::DecisionReview;
 
 const DATE_LENGTH: usize = "YYYY-MM-DD".len();
 
@@ -88,59 +91,6 @@ impl DecisionAttribution {
             evidence_reference: reference,
             evidence_excerpt: excerpt,
         })
-    }
-}
-
-#[derive(Clone, Debug)]
-pub enum DecisionReview {
-    Accept,
-    Choose {
-        id: String,
-        label: String,
-    },
-    ChooseWithNotes {
-        id: String,
-        label: String,
-        mode: DecisionOptionNotes,
-        notes: String,
-    },
-    Reject,
-    RequestChanges(String),
-}
-
-impl DecisionReview {
-    pub fn valid_revision_notes(notes: &str) -> Option<&str> {
-        const MAX_REVISION_NOTES_LENGTH: usize = 2_000;
-        let notes = notes.trim();
-        (!notes.is_empty()
-            && notes.encode_utf16().count() <= MAX_REVISION_NOTES_LENGTH
-            && !notes.contains('\0'))
-        .then_some(notes)
-    }
-
-    pub fn answer_notes(
-        input: &str,
-        mode: DecisionOptionNotes,
-    ) -> Result<Option<&str>, DecisionWriteError> {
-        const MAX_ANSWER_NOTES_LENGTH: usize = 2_000;
-        if input.encode_utf16().count() > MAX_ANSWER_NOTES_LENGTH || input.contains('\0') {
-            return Err(DecisionWriteError::Invalid);
-        }
-        let notes = input.trim();
-        if notes.is_empty() {
-            return match mode {
-                DecisionOptionNotes::Optional => Ok(None),
-                DecisionOptionNotes::Required => Err(DecisionWriteError::Invalid),
-            };
-        }
-        Ok(Some(notes))
-    }
-
-    fn status(&self) -> &'static str {
-        match self {
-            Self::Accept | Self::Choose { .. } | Self::ChooseWithNotes { .. } => "accepted",
-            Self::Reject | Self::RequestChanges(_) => "rejected",
-        }
     }
 }
 
@@ -243,31 +193,17 @@ impl Client {
         if self.account_changed() {
             return Err(DecisionWriteError::SignIn);
         }
-        let mut body = json!({"version": version, "status": review.status()});
-        match review {
-            DecisionReview::Choose { id, .. } => body["selectedOptionId"] = json!(id),
-            DecisionReview::ChooseWithNotes {
-                id, notes, mode, ..
-            } => {
-                if irc_reference.is_some() {
-                    return Err(DecisionWriteError::Invalid);
-                }
-                body["selectedOptionId"] = json!(id);
-                if let Some(notes) = DecisionReview::answer_notes(&notes, mode)? {
-                    body["answerNotes"] = json!(notes);
-                }
+        if let DecisionReview::Reassign(assignee) = &review {
+            if irc_reference.is_some() {
+                return Err(DecisionWriteError::Invalid);
             }
-            DecisionReview::RequestChanges(notes) => {
-                let notes = DecisionReview::valid_revision_notes(&notes)
-                    .ok_or(DecisionWriteError::Invalid)?;
-                body["selectedOptionId"] = json!("request-changes");
-                body["revisionNotes"] = json!(notes);
-            }
-            DecisionReview::Accept | DecisionReview::Reject => {}
+            return self.write_decision(
+                &["decisions", id],
+                &json!({"version": version, "assigneeId": assignee}),
+                StatusCode::OK,
+            );
         }
-        if let Some(reference) = irc_reference {
-            body["chatAnswerSource"] = json!({"kind": "ircMessage", "reference": reference});
-        }
+        let body = review.status_body(version, irc_reference)?;
         self.write_decision(&["decisions", id, "status"], &body, StatusCode::OK)
     }
 

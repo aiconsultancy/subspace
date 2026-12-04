@@ -38,6 +38,7 @@ export function acknowledgeDecisionOutcomeStatement(
 /** Bind native tables once; projection codecs and cursor precision stay with the caller. */
 export function decisionOutcomeQuery({ decisionOutcomes, decisions, users }: OutcomeTables) {
   return {
+    hasAnswerNotes: sql<boolean>`${decisions.answerNotes} is not null`.mapWith(Boolean),
     decisionJoin: and(
       eq(decisions.organisationId, decisionOutcomes.organisationId),
       eq(decisions.id, decisionOutcomes.decisionId),

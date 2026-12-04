@@ -1842,6 +1842,13 @@ so, because it cannot run without them.
 
 ### Migrations
 
+Decision assignment and withdrawal need the updated API schema and agent
+skill. Use the same installer release for both. With an installer-managed
+database, setup installs the API and refreshes the fleet's tracker skill.
+For an existing PostgreSQL database, use the migration check and opt in
+to the migration for the upgrade as described below. An externally hosted
+API needs its matching release before officers use the new tools.
+
 The API's image migrates its database every time it starts. Against an
 existing PostgreSQL the API container starts without migrating
 (`bun src/main.ts`), and setup takes migrations as a separate step on every

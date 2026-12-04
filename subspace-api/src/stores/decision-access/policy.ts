@@ -15,6 +15,10 @@ type Proposal = Pick<
   typeof decisions.$inferSelect,
   "status" | "version" | "choices" | "projectId" | "madeByType" | "recordedById"
 >;
+type OwnedProposal = Proposal & {
+  readonly assigneeId?: string | null;
+  readonly humanResponseRequired?: boolean;
+};
 type Project = Pick<
   typeof projects.$inferSelect,
   "initiativeId" | "archivedAt" | "humanApprovalApprovers"
@@ -119,12 +123,36 @@ export function currentApprovalDocument(
   });
 }
 
+export function mayWithdrawDecision(member: Actor, decision: Pick<Proposal, "recordedById">) {
+  return (
+    isAdministrator(member) ||
+    ((member.agentRank === "captain" || member.agentRank === "rearAdmiral") &&
+      member.id === decision.recordedById)
+  );
+}
+
+export function mayReassignDecision(
+  member: Actor,
+  decision: OwnedProposal,
+  leadId: string,
+  issueOwnerId: string | null | undefined,
+) {
+  return (
+    !member.agentRank &&
+    !approvalTarget(decision.choices) &&
+    (isAdministrator(member) ||
+      member.id === leadId ||
+      member.id === issueOwnerId ||
+      member.id === decision.assigneeId)
+  );
+}
+
 /** Use the same answer rules for the client's canAnswer and the locked decision write. */
 export function requireDecisionAnswerWith(
   reads: ApprovalReads,
   member: Actor,
   policy: InitiativePolicy | null,
-  decision: Proposal,
+  decision: OwnedProposal,
   project: Project,
 ) {
   return Effect.gen(function* () {
@@ -142,6 +170,10 @@ export function requireDecisionAnswerWith(
       return yield* Effect.fail(
         problem(403, "Answer this proposal from the chat controls or Decisions."),
       );
+    if (decision.assigneeId && (member.agentRank || member.id !== decision.assigneeId))
+      return yield* Effect.fail(problem(403, "The assigned person must answer this decision."));
+    if (decision.humanResponseRequired && member.agentRank)
+      return yield* Effect.fail(problem(403, "A person must resolve this decision."));
     if (member.agentRank && (decision.choices || (policy && decision.madeByType === "human")))
       return yield* Effect.fail(problem(403, "A person must resolve this decision."));
     const approval = approvalTarget(decision.choices);
@@ -165,7 +197,7 @@ export function canAnswerDecisionWith(
   reads: ApprovalReads,
   member: Actor,
   policy: InitiativePolicy | null,
-  decision: Proposal,
+  decision: OwnedProposal,
   project: Project,
 ) {
   if (member.agentRank && decision.recordedById !== member.id) return Effect.succeed(false);

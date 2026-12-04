@@ -3,51 +3,8 @@ use chrono::NaiveDate;
 use serde::Deserialize;
 use std::ops::Deref;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub enum DecisionStatus {
-    Proposed,
-    Accepted,
-    Rejected,
-    Superseded,
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub enum DecisionMakerType {
-    Human,
-    Agent,
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub enum AgentRank {
-    RearAdmiral,
-    Captain,
-    Crew,
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub enum DecisionEvidenceKind {
-    IrcMessage,
-    TeamsMessage,
-    SubspaceComment,
-    DocumentOrUrl,
-    Meeting,
-    #[serde(other)]
-    Other,
-}
+mod kinds;
+pub use kinds::{AgentRank, DecisionEvidenceKind, DecisionMakerType, DecisionStatus};
 
 #[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,6 +19,12 @@ pub struct DecisionListItem {
     pub has_choices: bool,
     #[serde(default)]
     pub can_answer: Option<bool>,
+    pub can_reassign: Option<bool>,
+    pub can_withdraw: Option<bool>,
+    pub assignee_id: Option<String>,
+    pub assignee: Option<DecisionMember>,
+    pub required_approver: Option<DecisionMember>,
+    pub primary_issue_id: Option<String>,
     pub decided_on: String,
     pub project_id: String,
     pub project_key: String,
@@ -136,6 +99,9 @@ pub struct DecisionDetail {
     pub accepted_by_user_id: Option<String>,
     #[serde(default)]
     pub rejected_by_user_id: Option<String>,
+    pub withdrawn_at: Option<String>,
+    pub withdrawn_by_user_id: Option<String>,
+    pub withdrawal_reason: Option<String>,
     pub provenance: DecisionProvenance,
     pub recorded_by: DecisionMember,
 }

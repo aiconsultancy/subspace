@@ -28,7 +28,7 @@ export function decisionQueries(tables: Tables, organisationId: string) {
     ),
     actorJoin: and(eq(users.organisationId, organisationId), eq(users.id, decisions.recordedById)),
     filter: (
-      { project, issue, madeByType }: DecisionFilterPlan,
+      { project, issue, madeByType, assigneeId }: DecisionFilterPlan,
       visibleProject: SQL | undefined,
       visibleIssue: SQL | undefined,
     ) =>
@@ -40,6 +40,7 @@ export function decisionQueries(tables: Tables, organisationId: string) {
             ? eq(decisions.projectId, project.id.toLowerCase())
             : eq(projects.key, project.key)
           : undefined,
+        assigneeId ? eq(decisions.assigneeId, assigneeId.toLowerCase()) : undefined,
         madeByType ? eq(decisions.madeByType, madeByType) : undefined,
         issue
           ? exists(sql`(select ${decisionIssues.issueId}
@@ -65,7 +66,8 @@ export function decisionQueries(tables: Tables, organisationId: string) {
       ),
     linkedIssues: (ids: readonly string[], visible: SQL | undefined, identifierOrder: SQL) => sql`
       select ${decisionIssues.decisionId} as "decisionId",
-        ${issues.id} as id, ${issues.identifier} as identifier, ${issues.title} as title
+        ${issues.id} as id, ${issues.identifier} as identifier, ${issues.title} as title,
+        ${issues.ownerId} as "ownerId", ${issues.projectId} as "projectId"
       from ${decisionIssues}
       inner join ${issues} on ${issueJoin}
       where ${and(

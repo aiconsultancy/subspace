@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { type Member, memberKind } from "../../identity";
+import { isAdministrator, type Member, memberKind } from "../../identity";
 import { page } from "../../paging";
 import { validationProblem } from "../../problems";
 import type { decisions, projects } from "../../schema";
@@ -10,11 +10,14 @@ import {
   canReadDecisionApproval,
   decisionActionPolicyWith,
   decisionMissingWith,
+  mayReassignDecision,
+  mayWithdrawDecision,
   requiredApproverWith,
 } from "../decision-access/policy";
 import {
   type initiativeAuthorisation,
   type InitiativePolicy,
+  requireProjectContributor,
   waitingForInitiative,
 } from "../initiative-access/policy";
 
@@ -33,7 +36,7 @@ export type DecisionRecord = typeof decisions.$inferSelect;
 type DecisionActor = Pick<Member, "id" | "displayName" | "active" | "agentRank" | "agentIrcNick">;
 type DecisionProject = Pick<
   typeof projects.$inferSelect,
-  "id" | "key" | "name" | "archivedAt" | "initiativeId" | "humanApprovalApprovers"
+  "id" | "key" | "name" | "archivedAt" | "leadId" | "initiativeId" | "humanApprovalApprovers"
 >;
 
 /** A decision with its project, recorder and maker. `cursorTime` is the position its cursor encodes. */
@@ -46,6 +49,8 @@ export type DecisionJoin = {
 };
 
 export type DecisionIssueLink = {
+  readonly ownerId?: string | null;
+  readonly projectId?: string;
   readonly id: string;
   readonly identifier: string;
   readonly title: string;
@@ -61,6 +66,7 @@ export type DecisionFilters = {
   readonly issue?: string;
   readonly project?: string;
   readonly madeByType?: DecisionMaker;
+  readonly assigneeId?: string;
   readonly tag?: string;
   readonly q?: string;
 };
@@ -80,6 +86,7 @@ export type DecisionFilterPlan = {
   readonly project?: { readonly id: string } | { readonly key: string };
   readonly issue?: { readonly id: string } | { readonly identifier: string };
   readonly madeByType?: DecisionMaker;
+  readonly assigneeId?: string;
   readonly tag?: string;
   readonly search?: SearchPlan;
 };
@@ -147,6 +154,9 @@ export function decisionDto(
   canAnswer: boolean,
   exposeApproval = true,
   requiredApprover: ReturnType<typeof decisionMember> | null = null,
+  assignee: ReturnType<typeof decisionMember> | null = null,
+  canReassign = false,
+  canWithdraw = false,
 ) {
   const { decision: record, project, actor } = row;
   const provenance = {
@@ -168,6 +178,15 @@ export function decisionDto(
     hasChoices: record.choices !== null,
     requiredApprover,
     canAnswer,
+    canReassign,
+    canWithdraw,
+    primaryIssueId: links.some(
+      ({ id, projectId }) => id === record.primaryIssueId && projectId === project.id,
+    )
+      ? record.primaryIssueId
+      : null,
+    assigneeId: record.assigneeId,
+    assignee,
     projectId: project.id,
     projectKey: project.key,
     project: { id: project.id, name: project.name, archived: project.archivedAt !== null },
@@ -177,7 +196,12 @@ export function decisionDto(
       record.supersededById && related.has(record.supersededById) ? record.supersededById : null,
     supersedes: record.supersedesId ? (related.get(record.supersedesId) ?? null) : null,
     supersededBy: record.supersededById ? (related.get(record.supersededById) ?? null) : null,
-    issues: { items: links.slice(0, 50), count: links.length },
+    issues: {
+      items: links
+        .slice(0, 50)
+        .map(({ id, identifier, title }) => ({ id, identifier, title, decisionId: record.id })),
+      count: links.length,
+    },
     tags: record.tags,
     ...provenance,
     recordedByUserId: actor.id,
@@ -200,6 +224,9 @@ export function decisionDto(
     rejectedAt: dateTimeOrNull(record.rejectedAt),
     acceptedByUserId: record.acceptedByUserId,
     rejectedByUserId: record.rejectedByUserId,
+    withdrawnAt: dateTimeOrNull(record.withdrawnAt ?? null),
+    withdrawnByUserId: record.withdrawnByUserId,
+    withdrawalReason: exposeApproval ? record.withdrawalReason : null,
     provenance,
     recordedBy: decisionMember(actor),
     madeBy: row.maker ? decisionMember(row.maker) : null,
@@ -234,14 +261,34 @@ export function decisionViewWith(
       row.decision,
       row.project,
     );
-    return decisionDto(
+    const assigned = row.decision.assigneeId
+      ? yield* access.reads.member(row.decision.assigneeId)
+      : undefined;
+    const mayManage =
+      exposed &&
+      row.decision.status === "proposed" &&
+      !row.project.archivedAt &&
+      ((!row.project.initiativeId && isAdministrator(access.member)) ||
+        (yield* Effect.result(requireProjectContributor(access.actionPolicy, row.project)))._tag ===
+          "Success");
+    const primary = row.decision.primaryIssueId;
+    const issueOwner = links.find(
+      ({ id, projectId }) => id === primary && projectId === row.project.id,
+    )?.ownerId;
+    const view = decisionDto(
       row,
       links,
       related,
       canAnswer,
       exposed,
       requiredApprover ? decisionMember(requiredApprover) : null,
+      assigned ? decisionMember(assigned) : null,
+      mayManage && mayReassignDecision(access.member, row.decision, row.project.leadId, issueOwner),
+      mayManage && mayWithdrawDecision(access.member, row.decision),
     );
+    return access.member.agentRank && !mayWithdrawDecision(access.member, row.decision)
+      ? { ...view, answerNotes: null }
+      : view;
   });
 }
 
@@ -287,7 +334,7 @@ export function searchPlan(search: string): SearchPlan {
 }
 
 export function decisionFilterPlan(filters: DecisionFilters) {
-  const { project, issue, madeByType, tag, q } = filters;
+  const { project, issue, madeByType, assigneeId, tag, q } = filters;
   if (issue !== undefined && !isUuid(issue) && !/^.+-[1-9][0-9]*$/u.test(issue))
     return Effect.fail(validationProblem("issue", "Use an issue ID or identifier such as BIO-42."));
   const search = q?.trim().toLowerCase();
@@ -305,6 +352,7 @@ export function decisionFilterPlan(filters: DecisionFilters) {
           ? { id: issue }
           : { identifier: issue.toUpperCase() },
     madeByType,
+    assigneeId,
     tag,
     search: search ? searchPlan(search) : undefined,
   };
@@ -314,7 +362,7 @@ export function decisionFilterPlan(filters: DecisionFilters) {
 export function decisionCounts(
   rows: readonly { readonly status: DecisionStatus; readonly count: number }[],
 ) {
-  const counts = { proposed: 0, accepted: 0, rejected: 0, superseded: 0, total: 0 };
+  const counts = { proposed: 0, accepted: 0, rejected: 0, superseded: 0, withdrawn: 0, total: 0 };
   for (const { status, count } of rows) {
     counts[status] = count;
     counts.total += count;
@@ -385,6 +433,13 @@ function redactRevision(
   const supersededBy = saved.supersededById === current.supersededById ? saved.supersededBy : null;
   return {
     ...saved,
+    canReassign: false,
+    canWithdraw: false,
+    withdrawalReason: canReadApproval ? (saved.withdrawalReason ?? null) : null,
+    primaryIssueId:
+      saved.primaryIssueId && visibleIssueIds.has(saved.primaryIssueId)
+        ? saved.primaryIssueId
+        : null,
     choices: canReadApproval ? saved.choices : null,
     requiredApprover: canReadApproval ? saved.requiredApprover : null,
     selectedOptionId: canReadApproval ? saved.selectedOptionId : null,
@@ -413,7 +468,12 @@ export function revisionDetailWith<E>(
         access.member,
         "Decision revision not found.",
       );
-    const saved = withMadeBy(row.snapshot) as DecisionDto;
+    const legacy = withMadeBy(row.snapshot) as DecisionDto;
+    const saved =
+      access.member.agentRank &&
+      !mayWithdrawDecision(access.member, { recordedById: current.recordedByUserId })
+        ? { ...legacy, answerNotes: null }
+        : legacy;
     const snapshot: unknown = access.policy
       ? redactRevision(
           saved,

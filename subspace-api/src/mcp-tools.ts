@@ -68,6 +68,7 @@ import {
   setRequirements,
 } from "./reviews";
 import { type Member } from "./identity";
+import { Paragraph } from "./validation";
 import { Version } from "./initiative-contract";
 import { initiativeProfile } from "./initiative-policy";
 import { memberInitiatives } from "./initiatives";
@@ -161,6 +162,11 @@ type ToolServices =
   | Storage
   | import("./stores/audit/contract").AuditReader
   | import("./stores/notifications/contract").Notifications;
+
+function redactDecisionComment<T extends { answerNotes: unknown }>(decision: T) {
+  const { answerNotes: _answerNotes, ...visible } = decision;
+  return visible;
+}
 
 function tool<S extends Schema.Decoder<unknown>, A, E>(
   description: string,
@@ -609,7 +615,13 @@ export const mcpTools = {
     "List project decisions with optional filters.",
     true,
     Schema.Struct({ filters: Schema.optional(DecisionQuery) }),
-    (member, { filters }) => listDecisions(member, filters ?? {}),
+    (member, { filters }) =>
+      listDecisions(member, filters ?? {}).pipe(
+        Effect.map((page) => ({
+          ...page,
+          items: page.items.map(redactDecisionComment),
+        })),
+      ),
   ),
   subspace_count_decisions: tool(
     "Count project decisions by status with optional filters.",
@@ -621,38 +633,72 @@ export const mcpTools = {
     "Get the current project decision by UUID or identifier, such as D-00042-EXA.",
     true,
     Schema.Struct(decision),
-    (member, { decisionId }) => getDecision(member, decisionId),
+    (member, { decisionId }) =>
+      getDecision(member, decisionId).pipe(Effect.map(redactDecisionComment)),
+  ),
+  subspace_get_recorded_decision_response: tool(
+    "Read the private response comment on a decision you recorded as a fleet officer.",
+    true,
+    Schema.Struct(decision),
+    (member, { decisionId }) =>
+      Effect.gen(function* () {
+        const record = yield* getDecision(member, decisionId);
+        if (
+          record.recordedByUserId !== member.id ||
+          (member.agentRank !== "captain" && member.agentRank !== "rearAdmiral")
+        )
+          return yield* Effect.fail(problem(404, "Decision response not found."));
+        return {
+          identifier: record.identifier,
+          status: record.status,
+          selectedOptionId: record.selectedOptionId,
+          answerNotes: record.answerNotes,
+        };
+      }),
   ),
   subspace_log_decision: tool(
-    "Record a project decision. For a multiple-choice proposal, supply choices with stable option IDs and a recommendation. To ask in chat, set chatAnswerWindowMinutes and publish the returned decision reference.",
+    "Record a project decision. For agent proposals, link the work issue and supply primaryIssueId when linking several. Its human owner is assigned automatically. For a multiple-choice proposal, supply choices with stable option IDs and a recommendation. To ask in chat, set chatAnswerWindowMinutes and publish the returned decision reference.",
     false,
     Schema.Struct({ ...project, ...decisionFields }),
     (member, { project, ...input }) =>
       Effect.gen(function* () {
         const found = yield* readSelectedProject(member, project);
-        return yield* createDecision(member, { ...input, projectId: found.project.id });
+        return yield* createDecision(member, { ...input, projectId: found.project.id }).pipe(
+          Effect.map(redactDecisionComment),
+        );
       }),
   ),
   subspace_update_decision: tool(
     "Edit a proposed decision.",
     false,
     Schema.Struct({ ...decision, changes: DecisionEdit }),
-    (member, { decisionId, changes }) => changeDecision(member, decisionId, changes),
+    (member, { decisionId, changes }) =>
+      changeDecision(member, decisionId, changes).pipe(Effect.map(redactDecisionComment)),
   ),
   subspace_set_decision_status: tool(
     "Accept or reject a proposed decision.",
     false,
-    StatusChange.mapFields(
-      ({ status, selectedOptionId, revisionNotes, chatAnswerSource, version }) => ({
-        ...decision,
-        status,
-        selectedOptionId,
-        revisionNotes,
-        chatAnswerSource,
+    StatusChange.mapFields(({ selectedOptionId, revisionNotes, chatAnswerSource, version }) => ({
+      ...decision,
+      status: Schema.Literals(["accepted", "rejected"]),
+      selectedOptionId,
+      revisionNotes,
+      chatAnswerSource,
+      version,
+    })),
+    (member, { decisionId, ...input }) =>
+      changeDecision(member, decisionId, input).pipe(Effect.map(redactDecisionComment)),
+  ),
+  subspace_withdraw_decision: tool(
+    "Withdraw a pending proposal you recorded as an officer, or as an administrator. Supply its current version and a reason.",
+    false,
+    Schema.Struct({ ...decision, version: Version, reason: Paragraph(2000) }),
+    (member, { decisionId, version, reason }) =>
+      changeDecision(member, decisionId, {
+        status: "withdrawn",
         version,
-      }),
-    ),
-    (member, { decisionId, ...input }) => changeDecision(member, decisionId, input),
+        withdrawalReason: reason,
+      }).pipe(Effect.map(redactDecisionComment)),
   ),
   subspace_list_decision_revisions: tool(
     "List immutable decision revisions.",

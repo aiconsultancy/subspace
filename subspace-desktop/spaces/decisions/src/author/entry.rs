@@ -188,7 +188,7 @@ impl Decisions {
         );
     }
 
-    fn open_author(
+    pub(super) fn open_author(
         &mut self,
         mode: Mode,
         previous_focus: Option<FocusHandle>,
@@ -199,22 +199,11 @@ impl Decisions {
             return;
         };
         let focus = cx.focus_handle();
-        let revision_notes = matches!(
-            mode,
-            Mode::Review {
-                review: DecisionReview::RequestChanges(_),
-                ..
-            }
-        )
-        .then(|| super::draft::paragraph("", "Describe what needs to change", window, cx));
-        if let Some(notes) = &revision_notes {
-            notes.read(cx).focus_handle(cx).focus(window, cx);
-        } else if matches!(mode, Mode::Review { .. }) {
-            focus.focus(window, cx);
-        }
+        let response = self.review_field(&mode, &focus, window, cx);
         self.author = Some(Editor {
             mode,
-            revision_notes,
+            response,
+            assignee: None,
             phase: Phase::Ready,
             lease,
             focus,

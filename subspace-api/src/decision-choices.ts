@@ -94,12 +94,13 @@ export function resolveChoice(proposal: Proposal, answer: Resolution, isAgent: b
     const { choices, chatExpiresAt, version } = proposal;
     const { status, selectedOptionId, chatAnswerSource, revisionNotes, answerNotes } = answer;
     const option = choices?.options.find(({ id }) => id === selectedOptionId);
-    if (answerNotes !== undefined && (status !== "accepted" || !option?.notes || chatAnswerSource))
+    if (answerNotes !== undefined && chatAnswerSource)
       return yield* Effect.fail(problem(400, "This answer doesn't take notes."));
+    const notes = answerNotes?.trim() || null;
     if (!choices) {
       if (selectedOptionId || chatAnswerSource || revisionNotes !== undefined)
         return yield* Effect.fail(problem(400, "This decision does not have selectable options."));
-      return {};
+      return { answerNotes: notes };
     }
     if (isAgent) return yield* Effect.fail(problem(403, "A person must resolve this decision."));
     if (answer.version !== version)
@@ -114,12 +115,16 @@ export function resolveChoice(proposal: Proposal, answer: Resolution, isAgent: b
     const approval = approvalTarget(choices);
     if (approval) {
       if (status === "rejected" && selectedOptionId === requestDesignChanges) {
-        const notes = revisionNotes?.trim();
-        if (!notes) return yield* Effect.fail(problem(400, "Describe the requested changes."));
+        const feedback = revisionNotes?.trim();
+        if (!feedback) return yield* Effect.fail(problem(400, "Describe the requested changes."));
         return {
           selectedOptionId,
           chatAnswerSource: null,
-          choices: { ...choices, [approval.field]: { ...approval.target, revisionNotes: notes } },
+          choices: {
+            ...choices,
+            [approval.field]: { ...approval.target, revisionNotes: feedback },
+          },
+          answerNotes: notes,
         };
       }
       if (status !== "accepted" || selectedOptionId !== approval.approve)
@@ -136,7 +141,6 @@ export function resolveChoice(proposal: Proposal, answer: Resolution, isAgent: b
     const choice = selectedOptionId ?? null;
     if (choice && !option)
       return yield* Effect.fail(problem(400, "The selected option is not on this proposal."));
-    const notes = answerNotes?.trim() || null;
     if (option?.notes === "required" && !notes)
       return yield* Effect.fail(problem(400, "Add notes for this option."));
     return {

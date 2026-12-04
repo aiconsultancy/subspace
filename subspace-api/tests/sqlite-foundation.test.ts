@@ -136,10 +136,35 @@ function seedItemWithNote(path: string) {
   }
 }
 
-function migrationProgram(path: string, folder: string) {
+function migrationProgram(path: string, folder: string, gated = false) {
   return `
 import { Effect } from "effect";
 import { migrateSqlite } from ${JSON.stringify(migrationModule)};
+${
+  gated
+    ? `import { Database } from "bun:sqlite";
+const query = Database.prototype.query;
+Database.prototype.query = function (statement) {
+  if (statement === "BEGIN IMMEDIATE") {
+    const { timeout } = query.call(this, "PRAGMA busy_timeout").get();
+    query.call(this, "PRAGMA busy_timeout = 0").run();
+    try {
+      query.call(this, statement).run();
+      throw new Error("The write lock did not block the migration transaction.");
+    } catch (error) {
+      if (error.code !== "SQLITE_BUSY") throw error;
+      process.send("contended");
+    } finally {
+      query.call(this, "PRAGMA busy_timeout = " + timeout).run();
+    }
+  }
+  return query.call(this, statement);
+};
+const start = new Promise((resolve) => process.once("message", resolve));
+process.send("ready");
+await start;`
+    : ""
+}
 const code = await Effect.runPromise(
   migrateSqlite(${JSON.stringify(path)}, ${JSON.stringify(folder)}).pipe(
     Effect.match({
@@ -155,18 +180,40 @@ process.exit(code);
 `;
 }
 
-async function runChild(program: string) {
+function startMigration(program: string) {
+  const ready = Promise.withResolvers<void>();
+  const contended = Promise.withResolvers<void>();
   const child = Bun.spawn([process.execPath, "-e", program], {
     cwd: packageRoot,
     stdout: "pipe",
     stderr: "pipe",
+    timeout: 20000,
+    killSignal: "SIGKILL",
+    ipc(message) {
+      if (message === "ready") ready.resolve();
+      if (message === "contended") contended.resolve();
+    },
   });
-  const [stdout, , exitCode] = await Promise.all([
+  const result = Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
     child.exited,
-  ]);
-  return { exitCode, stdout: stdout.trim() };
+  ]).then(([stdout, , exitCode]) => ({ exitCode, stdout: stdout.trim() }));
+  const wait = (signal: Promise<void>) =>
+    Promise.race([
+      signal,
+      result.then(({ exitCode, stdout }) => {
+        throw new Error(
+          `The migration process exited before its lock test with code ${exitCode}: ${stdout}`,
+        );
+      }),
+    ]);
+  return {
+    child,
+    ready: () => wait(ready.promise),
+    contended: () => wait(contended.promise),
+    result,
+  };
 }
 
 describe("SQLite file lifecycle", () => {
@@ -282,17 +329,37 @@ describe("SQLite file lifecycle", () => {
     await withDirectory(async (dir) => {
       const path = join(dir, "subspace.db");
       const folder = join(dir, "migrations");
-      await writeMigrations(folder, [items, slow]);
-      const first = runChild(migrationProgram(path, folder));
-      await Bun.sleep(600);
-      const second = runChild(migrationProgram(path, folder));
-      const results = await Promise.all([first, second]);
-      expect(results).toEqual([
-        { exitCode: 0, stdout: "" },
-        { exitCode: 0, stdout: "" },
-      ]);
-      expect(ledger(path)).toEqual([items[0], slow[0]]);
-      expect(inspect<{ n: number }>(path, "SELECT count(*) AS n FROM bulk")[0]?.n).toBe(12000000);
+      await writeMigrations(folder, [items, colours]);
+      const holder = new Database(path, { create: true });
+      const migrations: ReturnType<typeof startMigration>[] = [];
+
+      try {
+        holder.run("PRAGMA journal_mode = WAL");
+        const program = migrationProgram(path, folder, true);
+        migrations.push(startMigration(program));
+        migrations.push(startMigration(program));
+        await Promise.all(migrations.map(({ ready }) => ready()));
+        holder.run("BEGIN IMMEDIATE");
+        try {
+          for (const { child } of migrations) child.send("start");
+          // Release the lock only after both migration connections observe SQLITE_BUSY
+          // at their transaction boundary. Their real attempt uses the driver's timeout.
+          await Promise.all(migrations.map(({ contended }) => contended()));
+        } finally {
+          holder.run("ROLLBACK");
+        }
+        expect(await Promise.all(migrations.map(({ result }) => result))).toEqual([
+          { exitCode: 0, stdout: "" },
+          { exitCode: 0, stdout: "" },
+        ]);
+        expect(ledger(path)).toEqual([items[0], colours[0]]);
+      } finally {
+        holder.close();
+        for (const { child } of migrations) {
+          if (child.exitCode === null) child.kill();
+        }
+        await Promise.all(migrations.map(({ result }) => result));
+      }
     });
   }, 60000);
 

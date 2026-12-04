@@ -30,7 +30,11 @@ export type EarlierApproval = {
 /** A decision with the archive state of its project, as the caller's transaction reads them. */
 export type DecisionState = {
   readonly decision: DecisionRecord;
-  readonly project: Pick<ProjectRow, "archivedAt" | "initiativeId" | "humanApprovalApprovers">;
+
+  readonly project: Pick<
+    ProjectRow,
+    "archivedAt" | "leadId" | "initiativeId" | "humanApprovalApprovers"
+  >;
 };
 
 /**
@@ -49,6 +53,7 @@ export type DecisionWriteStore = {
   ) => Query<DecisionState | undefined, ProblemError>;
   readonly detail: (reference: string) => Query<DecisionDto, ProblemError>;
   readonly snapshot: (decisionId: string) => Query<DecisionDto, ProblemError>;
+  readonly hasAssignmentRevision: (decisionId: string) => Query<boolean>;
   readonly linkedIssueIds: (decisionId: string) => Query<readonly string[], ProblemError>;
   readonly issue: (reference: string) => Query<IssueRow | undefined, ProblemError>;
   readonly humanMaker: (userId: string) => Query<{ readonly id: string } | undefined>;
@@ -75,7 +80,11 @@ export type DecisionWriteStore = {
    * proposal is first accepted or rejected, its outcome.
    */
   readonly updateDecision: (id: string, values: DecisionUpdate) => Query<void>;
-  readonly replaceLinks: (decisionId: string, issueIds: readonly string[]) => Query<void>;
+  readonly editLinks: (
+    decisionId: string,
+    add: readonly string[],
+    remove: readonly string[],
+  ) => Query<void>;
   readonly insertRevision: (values: RevisionInsert) => Query<void>;
   readonly touchIssue: (issueId: string) => Query<void>;
   readonly recordActivity: (

@@ -130,7 +130,7 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
     expect(identity.status).toBe(200);
     expect(await identity.json()).toMatchObject({
       initiativeAccessMode: "scoped",
-      features: ["initiativeMembershipRoles"],
+      features: ["initiativeMembershipRoles", "decisionLifecycle"],
       accessStatus: "waitingForInitiative",
     });
     const discovery = await api.call("/api/v1/me/initiatives", waiting.token);
@@ -180,6 +180,19 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
     );
     const issue = await api.call(`/api/v1/issues/${visibleIssue}`, viewer.token);
     expect(issue.status).toBe(200);
+  });
+
+  test("assignee lookup keeps archived projects in the caller's read scope", async () => {
+    const project = await createProject("ARC", hidden);
+    await database.client.query(
+      "UPDATE projects SET archived_at = now(), archived_by_user_id = $1 WHERE id = $2",
+      [admin.id, project],
+    );
+    const path = "/api/v1/users?kind=human&decisionAssignees=true&project=ARC";
+    expect((await api.call(path, viewer.token)).status).toBe(404);
+    const adminLookup = await api.call(path, admin.token);
+    expect(adminLookup.status).toBe(200);
+    expect(await adminLookup.json()).toMatchObject({ items: [] });
   });
 
   test("decision reads and writes agree on the caller's authority", async () => {

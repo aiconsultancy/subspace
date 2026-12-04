@@ -1,6 +1,6 @@
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Effect, type Scope } from "effect";
 import {
   changeDecision,
@@ -40,7 +40,10 @@ type Document = {
   readonly type: string;
   readonly currentRevision: number;
 };
-type Revision = { readonly number: number; readonly changedFields: readonly string[] };
+type Revision = {
+  readonly number: number;
+  readonly changedFields: readonly string[];
+};
 type Outcome = {
   readonly status: string;
   readonly recordedByRank: string;
@@ -98,8 +101,15 @@ type Backend = {
     unknown
   >;
   readonly revisions: (decisionId: string) => Effect.Effect<readonly Revision[], unknown>;
+  readonly snapshots: (decisionId: string) => Effect.Effect<readonly unknown[], unknown>;
+  readonly statusAudits: (
+    decisionId: string,
+  ) => Effect.Effect<readonly Record<string, unknown>[], unknown>;
   readonly outcomes: (decisionId: string) => Effect.Effect<readonly Outcome[], unknown>;
   readonly counts: () => Effect.Effect<Counts, unknown>;
+  readonly scopeProjectsForLead: () => Effect.Effect<void, unknown>;
+  readonly movePrimaryIssueToOtherProject: () => Effect.Effect<void, unknown>;
+  readonly markLegacyProposal: (decisionId: string) => Effect.Effect<void, unknown>;
   readonly setActive: (userId: string, active: boolean) => Effect.Effect<void, unknown>;
   readonly setRevision: (documentId: string, revision: number) => Effect.Effect<void, unknown>;
 };
@@ -143,12 +153,19 @@ const ids = {
   issueTwo: id(71),
   arcIssue: id(72),
   foreignIssue: id(73),
+  navInitiative: id(74),
+  arcInitiative: id(75),
   designDoc: id(80),
   specDoc: id(81),
   commentLive: id(90),
   commentDeleted: id(91),
   unknown: id(99),
 };
+
+const scopedInitiatives = [
+  { id: ids.navInitiative, organisationId: ids.org, ownerId: ids.ada, name: "Navigation" },
+  { id: ids.arcInitiative, organisationId: ids.org, ownerId: ids.owner, name: "Archive" },
+];
 
 const organisationRows = [
   { id: ids.org, provider: "dev" as const, externalId: "decision-writes-store" },
@@ -293,6 +310,7 @@ const issueRows = [
     summary: "Sign in",
     stateId: ids.navState,
     createdById: ids.owner,
+    ownerId: ids.owner,
   },
   {
     id: ids.issueTwo,
@@ -304,6 +322,7 @@ const issueRows = [
     summary: "Kiosk mode",
     stateId: ids.navState,
     createdById: ids.owner,
+    ownerId: ids.owner,
   },
   {
     id: ids.arcIssue,
@@ -315,6 +334,7 @@ const issueRows = [
     summary: "Old pages",
     stateId: ids.arcState,
     createdById: ids.owner,
+    ownerId: ids.owner,
   },
   {
     id: ids.foreignIssue,
@@ -510,6 +530,24 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
             rows.map((row) => ({ number: row.number, changedFields: row.changedFields })),
           ),
         ),
+    snapshots: (decisionId) =>
+      db
+        .select({ snapshot: sqlite.decisionRevisions.snapshot })
+        .from(sqlite.decisionRevisions)
+        .where(eq(sqlite.decisionRevisions.decisionId, decisionId))
+        .orderBy(sqlite.decisionRevisions.number)
+        .pipe(Effect.map((rows) => rows.map((row) => row.snapshot))),
+    statusAudits: (decisionId) =>
+      db
+        .select({ changes: sqlite.auditLogs.changes })
+        .from(sqlite.auditLogs)
+        .where(
+          and(
+            eq(sqlite.auditLogs.entityId, decisionId),
+            eq(sqlite.auditLogs.action, "decisionStatusChanged"),
+          ),
+        )
+        .pipe(Effect.map((rows) => rows.map((row) => row.changes))),
     outcomes: (decisionId) =>
       db
         .select({
@@ -549,6 +587,34 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
           .where(eq(sqlite.projects.id, ids.nav))
           .pipe(Effect.map(([r]) => r!.n)),
       }),
+    scopeProjectsForLead: () =>
+      Effect.gen(function* () {
+        yield* db.insert(sqlite.initiatives).values(scopedInitiatives);
+        yield* db
+          .update(sqlite.projects)
+          .set({ initiativeId: ids.navInitiative, leadId: ids.ada })
+          .where(eq(sqlite.projects.id, ids.nav));
+        yield* db
+          .update(sqlite.projects)
+          .set({ initiativeId: ids.arcInitiative })
+          .where(eq(sqlite.projects.id, ids.arc));
+        yield* db
+          .update(sqlite.organisations)
+          .set({ initiativeAccessMode: "scoped" })
+          .where(eq(sqlite.organisations.id, ids.org));
+      }),
+    movePrimaryIssueToOtherProject: () =>
+      db
+        .update(sqlite.issues)
+        .set({ projectId: ids.arc, stateId: ids.arcState, identifier: "ARC-2", number: 2 })
+        .where(eq(sqlite.issues.id, ids.issueOne))
+        .pipe(Effect.asVoid),
+    markLegacyProposal: (decisionId) =>
+      db
+        .update(sqlite.decisions)
+        .set({ humanResponseRequired: false })
+        .where(eq(sqlite.decisions.id, decisionId))
+        .pipe(Effect.asVoid),
     setActive: (userId, active) =>
       db
         .update(sqlite.users)
@@ -631,6 +697,24 @@ function postgresBackend(db: PgDb): Backend {
             rows.map((row) => ({ number: row.number, changedFields: row.changedFields })),
           ),
         ),
+    snapshots: (decisionId) =>
+      db
+        .select({ snapshot: postgres.decisionRevisions.snapshot })
+        .from(postgres.decisionRevisions)
+        .where(eq(postgres.decisionRevisions.decisionId, decisionId))
+        .orderBy(postgres.decisionRevisions.number)
+        .pipe(Effect.map((rows) => rows.map((row) => row.snapshot))),
+    statusAudits: (decisionId) =>
+      db
+        .select({ changes: postgres.auditLogs.changes })
+        .from(postgres.auditLogs)
+        .where(
+          and(
+            eq(postgres.auditLogs.entityId, decisionId),
+            eq(postgres.auditLogs.action, "decisionStatusChanged"),
+          ),
+        )
+        .pipe(Effect.map((rows) => rows.map((row) => row.changes))),
     outcomes: (decisionId) =>
       db
         .select({
@@ -667,6 +751,34 @@ function postgresBackend(db: PgDb): Backend {
           .where(eq(postgres.projects.id, ids.nav))
           .pipe(Effect.map(([r]) => r!.n)),
       }),
+    scopeProjectsForLead: () =>
+      Effect.gen(function* () {
+        yield* db.insert(postgres.initiatives).values(scopedInitiatives);
+        yield* db
+          .update(postgres.projects)
+          .set({ initiativeId: ids.navInitiative, leadId: ids.ada })
+          .where(eq(postgres.projects.id, ids.nav));
+        yield* db
+          .update(postgres.projects)
+          .set({ initiativeId: ids.arcInitiative })
+          .where(eq(postgres.projects.id, ids.arc));
+        yield* db
+          .update(postgres.organisations)
+          .set({ initiativeAccessMode: "scoped" })
+          .where(eq(postgres.organisations.id, ids.org));
+      }),
+    movePrimaryIssueToOtherProject: () =>
+      db
+        .update(postgres.issues)
+        .set({ projectId: ids.arc, stateId: ids.arcState, identifier: "ARC-2", number: 2 })
+        .where(eq(postgres.issues.id, ids.issueOne))
+        .pipe(Effect.asVoid),
+    markLegacyProposal: (decisionId) =>
+      db
+        .update(postgres.decisions)
+        .set({ humanResponseRequired: false })
+        .where(eq(postgres.decisions.id, decisionId))
+        .pipe(Effect.asVoid),
     setActive: (userId, active) =>
       db
         .update(postgres.users)
@@ -1029,31 +1141,34 @@ function contract(harness: Harness) {
         const rearAdmiral = yield* b.member(ids.rearAdmiral);
         const crew = yield* b.member(ids.crew);
         const accepted = yield* b.create(captain, proposal({ title: "Captain route" }));
-        yield* b.change(owner, accepted.id, { status: "accepted" });
+        yield* b.change(owner, accepted.id, { status: "accepted", version: accepted.version });
         expect(yield* b.outcomes(accepted.id)).toEqual([
           { status: "accepted", recordedByRank: "captain", fleetId: ids.alpha },
         ]);
         const rejected = yield* b.create(captain, proposal({ title: "Captain rejection" }));
-        yield* b.change(owner, rejected.id, { status: "rejected" });
+        yield* b.change(owner, rejected.id, { status: "rejected", version: rejected.version });
         expect(yield* b.outcomes(rejected.id)).toEqual([
           { status: "rejected", recordedByRank: "captain", fleetId: ids.alpha },
         ]);
         const rear = yield* b.create(rearAdmiral, proposal({ title: "Rear route" }));
-        yield* b.change(owner, rear.id, { status: "accepted" });
+        yield* b.change(owner, rear.id, { status: "accepted", version: rear.version });
         expect(yield* b.outcomes(rear.id)).toEqual([
           { status: "accepted", recordedByRank: "rearAdmiral", fleetId: ids.alpha },
         ]);
         const human = yield* b.create(owner, proposal({ title: "Human route" }));
-        yield* b.change(owner, human.id, { status: "accepted" });
+        yield* b.change(owner, human.id, { status: "accepted", version: human.version });
         const crewProposal = yield* b.create(crew, proposal({ title: "Crew route" }));
-        yield* b.change(owner, crewProposal.id, { status: "accepted" });
+        yield* b.change(owner, crewProposal.id, {
+          status: "accepted",
+          version: crewProposal.version,
+        });
         const createdAccepted = yield* b.create(
           captain,
           proposal({ title: "Born accepted", status: "accepted" }),
         );
         const retired = yield* b.create(captain, proposal({ title: "Retired route" }));
         yield* b.setActive(ids.captain, false);
-        yield* b.change(owner, retired.id, { status: "accepted" });
+        yield* b.change(owner, retired.id, { status: "accepted", version: retired.version });
         expect(yield* b.outcomes(human.id)).toEqual([]);
         expect(yield* b.outcomes(crewProposal.id)).toEqual([]);
         expect(yield* b.outcomes(createdAccepted.id)).toEqual([]);
@@ -1128,22 +1243,291 @@ function contract(harness: Harness) {
       }),
     ));
 
+  test("routes issue proposals to humans, records rejection comments and isolates withdrawal", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const ada = yield* b.member(ids.ada);
+        const captain = yield* b.member(ids.captain);
+        const rearAdmiral = yield* b.member(ids.rearAdmiral);
+        const work = { ...choicesProposal, issueIds: [ids.issueOne] };
+        const proposed = yield* b.create(captain, work);
+        expect(proposed).toMatchObject({ assigneeId: owner.id, primaryIssueId: ids.issueOne });
+        expect(
+          yield* Effect.flip(b.change(ada, proposed.id, { status: "rejected", version: 1 })),
+        ).toMatchObject({ status: 403 });
+        const reassigned = yield* b.change(owner, proposed.id, { assigneeId: ada.id, version: 1 });
+        expect(reassigned).toMatchObject({ assigneeId: ada.id, version: 2 });
+        const opened = yield* b.change(ada, proposed.id, { assigneeId: null, version: 2 });
+        expect(opened).toMatchObject({ assigneeId: null, version: 3 });
+        const rejected = yield* b.change(ada, proposed.id, {
+          status: "rejected",
+          version: 3,
+          answerNotes: "  Check the assumptions.  ",
+        });
+        expect(rejected).toMatchObject({
+          answerNotes: "Check the assumptions.",
+          status: "rejected",
+        });
+        const withdrawn = yield* b.create(captain, work);
+        const withdrawal = {
+          status: "withdrawn",
+          version: 1,
+          withdrawalReason: "Duplicate",
+        } as const;
+        expect(yield* Effect.flip(b.change(rearAdmiral, withdrawn.id, withdrawal))).toMatchObject({
+          status: 403,
+        });
+        expect(yield* b.change(captain, withdrawn.id, withdrawal)).toMatchObject({
+          status: "withdrawn",
+          withdrawnByUserId: captain.id,
+          withdrawalReason: "Duplicate",
+          version: 2,
+        });
+        expect(
+          yield* Effect.flip(
+            b.change(owner, withdrawn.id, {
+              status: "accepted",
+              version: 1,
+              selectedOptionId: "pilot",
+            }),
+          ),
+        ).toMatchObject({ status: 409 });
+        expect(yield* b.outcomes(withdrawn.id)).toEqual([]);
+      }),
+    ));
+
+  test("linking work later routes an open agent proposal to the issue owner", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const captain = yield* b.member(ids.captain);
+        const owner = yield* b.member(ids.owner);
+        const other = yield* b.member(ids.ada);
+        const open = yield* b.create(captain, proposal());
+        const routed = yield* b.change(owner, open.id, {
+          version: open.version,
+          issueIds: [ids.issueOne],
+        });
+        expect(routed).toMatchObject({ assigneeId: owner.id, primaryIssueId: ids.issueOne });
+        expect(
+          yield* Effect.flip(
+            b.change(other, open.id, { status: "accepted", version: routed.version }),
+          ),
+        ).toMatchObject({ status: 403 });
+        expect(yield* Effect.flip(b.change(owner, open.id, { status: "accepted" }))).toMatchObject({
+          status: 409,
+        });
+      }),
+    ));
+
+  test("linking work preserves a proposal’s selected human responder", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const captain = yield* b.member(ids.captain);
+        const owner = yield* b.member(ids.owner);
+        const chosen = yield* b.member(ids.ada);
+        yield* b.setActive(ids.former, true);
+        const contributor = yield* b.member(ids.former);
+        const open = yield* b.create(captain, proposal());
+        expect(
+          yield* Effect.flip(
+            b.change(contributor, open.id, {
+              version: open.version,
+              issueIds: [ids.issueOne],
+            }),
+          ),
+        ).toMatchObject({ status: 403 });
+        const assigned = yield* b.change(owner, open.id, {
+          version: open.version,
+          assigneeId: chosen.id,
+        });
+        expect(
+          yield* Effect.flip(b.change(owner, open.id, { issueIds: [ids.issueOne] })),
+        ).toMatchObject({ status: 409 });
+        expect(
+          yield* Effect.flip(
+            b.change(contributor, open.id, {
+              version: assigned.version,
+              issueIds: [ids.issueOne],
+              primaryIssueId: ids.issueOne,
+            }),
+          ),
+        ).toMatchObject({ status: 403 });
+        expect(
+          yield* Effect.flip(
+            b.change(owner, open.id, {
+              version: assigned.version,
+              issueIds: [ids.issueTwo],
+              primaryIssueId: ids.issueOne,
+            }),
+          ),
+        ).toMatchObject({ status: 400 });
+        const linked = yield* b.change(owner, open.id, {
+          version: assigned.version,
+          issueIds: [ids.issueOne, ids.issueTwo],
+          primaryIssueId: ids.issueOne,
+        });
+        expect(linked).toMatchObject({ assigneeId: chosen.id, primaryIssueId: ids.issueOne });
+      }),
+    ));
+
+  test("a scoped project lead can replace a moved primary without dropping its hidden link", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const captain = yield* b.member(ids.captain);
+        const proposalWithPrimary = yield* b.create(
+          captain,
+          proposal({
+            issueIds: [ids.issueOne],
+            primaryIssueId: ids.issueOne,
+          }),
+        );
+        yield* b.movePrimaryIssueToOtherProject();
+        yield* b.scopeProjectsForLead();
+        const lead = yield* b.member(ids.ada);
+        expect((yield* b.decision(proposalWithPrimary.id)).primaryIssueId).toBeNull();
+        expect((yield* b.writeReads(lead, proposalWithPrimary.id)).links).toEqual([]);
+        const updated = yield* b.change(lead, proposalWithPrimary.id, {
+          version: proposalWithPrimary.version,
+          issueIds: [ids.issueTwo],
+          primaryIssueId: ids.issueTwo,
+        });
+        expect(updated).toMatchObject({ primaryIssueId: ids.issueTwo, assigneeId: owner.id });
+        expect(updated.issues.items.map(({ id }) => id)).toEqual([ids.issueTwo]);
+        const visibleToAdmin = yield* b.writeReads(owner, proposalWithPrimary.id);
+        expect([...visibleToAdmin.links].sort()).toEqual([ids.issueOne, ids.issueTwo]);
+      }),
+    ));
+
+  test("choosing a primary from existing links keeps the link list", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const decision = yield* b.create(
+          owner,
+          proposal({ issueIds: [ids.issueOne, ids.issueTwo] }),
+        );
+        const updated = yield* b.change(owner, decision.id, {
+          version: decision.version,
+          primaryIssueId: ids.issueTwo,
+        });
+        expect(updated.primaryIssueId).toBe(ids.issueTwo);
+        expect(updated.issues.items.map(({ id }) => id).sort()).toEqual([
+          ids.issueOne,
+          ids.issueTwo,
+        ]);
+      }),
+    ));
+
+  test("link edits preserve legacy proposal answers", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const old = yield* b.create(owner, proposal({ issueIds: [ids.issueOne] }));
+        yield* b.markLegacyProposal(old.id);
+        const edited = yield* b.change(owner, old.id, { issueIds: [ids.issueOne] });
+        yield* b.change(owner, old.id, { version: edited.version, issueIds: [ids.issueOne] });
+        const accepted = yield* b.change(owner, old.id, { status: "accepted" });
+        expect(accepted.status).toBe("accepted");
+      }),
+    ));
+
+  test("opening an assigned proposal still requires the current version to answer", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const captain = yield* b.member(ids.captain);
+        const proposalWithoutIssue = yield* b.create(captain, proposal());
+        const assigned = yield* b.change(owner, proposalWithoutIssue.id, {
+          assigneeId: owner.id,
+          version: proposalWithoutIssue.version,
+        });
+        const opened = yield* b.change(owner, assigned.id, {
+          assigneeId: null,
+          version: assigned.version,
+        });
+        expect(
+          yield* Effect.flip(b.change(owner, opened.id, { status: "accepted" })),
+        ).toMatchObject({
+          status: 409,
+        });
+        const linked = yield* b.change(owner, opened.id, {
+          version: opened.version,
+          issueIds: [ids.issueOne],
+        });
+        expect(linked).toMatchObject({ assigneeId: null, primaryIssueId: ids.issueOne });
+        const accepted = yield* b.change(owner, linked.id, {
+          status: "accepted",
+          version: linked.version,
+        });
+        expect(accepted.status).toBe("accepted");
+      }),
+    ));
+
+  test("withdrawal leaves the same document revision available for a fresh approval", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const captain = yield* b.member(ids.captain);
+        const first = yield* b.queue(captain, ids.nav, designDocument);
+        const withdrawn = yield* b.change(captain, first.id, {
+          status: "withdrawn",
+          version: first.version,
+          withdrawalReason: "Withdraw the test approval.",
+        });
+        expect(withdrawn.status).toBe("withdrawn");
+        expect((yield* b.decision(first.id)).withdrawalReason).toBe("Withdraw the test approval.");
+        expect((yield* b.snapshots(first.id)).at(-1)).toMatchObject({
+          withdrawalReason: "Withdraw the test approval.",
+        });
+        expect(yield* b.statusAudits(first.id)).toEqual([
+          { before: "proposed", after: "withdrawn" },
+        ]);
+        expect(yield* b.outcomes(first.id)).toEqual([]);
+        const second = yield* b.queue(captain, ids.nav, designDocument);
+        expect(second.id).not.toBe(first.id);
+        expect(second).toMatchObject({ status: "proposed", selectedOptionId: null });
+      }),
+    ));
+
+  test("an answer and withdrawal at the same version cannot both commit", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const officer = yield* b.member(ids.captain);
+        const person = yield* b.member(ids.owner);
+        const proposed = yield* b.create(officer, choicesProposal);
+        const results = yield* Effect.all(
+          [
+            Effect.result(
+              b.change(officer, proposed.id, {
+                status: "withdrawn",
+                version: proposed.version,
+                withdrawalReason: "No longer needed.",
+              }),
+            ),
+            Effect.result(
+              b.change(person, proposed.id, {
+                status: "accepted",
+                version: proposed.version,
+                selectedOptionId: "pilot",
+              }),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect(results.filter((result) => result._tag === "Success")).toHaveLength(1);
+        const final = yield* b.decision(proposed.id);
+        expect(final.version).toBe(proposed.version + 1);
+        expect(yield* b.outcomes(proposed.id)).toHaveLength(final.status === "withdrawn" ? 0 : 1);
+      }),
+    ));
+
   test("trims answer notes onto the decision and its revision, and refuses misplaced ones", () =>
     harness((b) =>
       Effect.gen(function* () {
         const owner = yield* b.member(ids.owner);
         const captain = yield* b.member(ids.captain);
         const answered = yield* b.create(captain, notesProposal);
-        expect(
-          yield* Effect.flip(
-            b.change(owner, answered.id, {
-              status: "accepted",
-              selectedOptionId: "later",
-              answerNotes: "Not needed.",
-              version: 1,
-            }),
-          ),
-        ).toMatchObject({ status: 400, detail: "This answer doesn't take notes." });
         expect(
           yield* Effect.flip(
             b.change(owner, answered.id, {
@@ -1215,7 +1599,9 @@ function contract(harness: Harness) {
         const pending = yield* b.create(captain, proposal({ issueIds: [ids.issueOne] }));
         const before = yield* b.counts();
         expect(
-          yield* Effect.flip(b.failAfter.change(owner, pending.id, { status: "accepted" })),
+          yield* Effect.flip(
+            b.failAfter.change(owner, pending.id, { status: "accepted", version: pending.version }),
+          ),
         ).toMatchObject({ message: forced });
         expect(yield* b.decision(pending.id)).toMatchObject({ status: "proposed", version: 1 });
         expect(yield* b.outcomes(pending.id)).toEqual([]);
@@ -1299,9 +1685,9 @@ describe("SQLite decision write events", () => {
             const captain = yield* b.member(ids.captain);
             const proposed = yield* b.create(
               captain,
-              proposal({ issueIds: [ids.issueOne, ids.issueTwo] }),
+              proposal({ issueIds: [ids.issueOne, ids.issueTwo], primaryIssueId: ids.issueOne }),
             );
-            yield* b.change(owner, proposed.id, { status: "accepted" });
+            yield* b.change(owner, proposed.id, { status: "accepted", version: proposed.version });
             expect(published).toHaveLength(4);
             expect(published.slice(2).map((payload) => JSON.parse(payload))).toMatchObject([
               { identifier: "NAV-1", action: "issueUpdated" },

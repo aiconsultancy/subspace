@@ -3701,6 +3701,7 @@ class HostedApiSetupTests(unittest.TestCase):
                                      "api-enrolment-token; do"), 2)
         self.assertIn('api-enrolment-token) printf \'%s\' "$api_enrolment_token_file" ;;', shell)
         self.assertIn("@('api-enrolment-token', $ApiEnrolmentTokenFile)", powershell)
+        self.assertIn("'scripts/local-stack', 'agent-skills'", powershell)
         for text, check, first_copy in ((shell, "--api-url|--api-url=*) hosted=true", "database-url.new"),
                                         (powershell, "if ($hosted) {\n        if ($ApiTarget)", "database-url.new")):
             self.assertLess(text.index(check), text.index(first_copy))

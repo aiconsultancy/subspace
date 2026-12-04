@@ -21,7 +21,7 @@ fn every_view_counts_its_status_while_all_decisions_is_shown() {
         items: &items,
         more: false,
     });
-    let entries = views(View::All, loaded);
+    let entries = views(View::All, loaded, true);
     let labels: Vec<_> = entries.iter().map(|entry| entry.label.as_str()).collect();
     assert_eq!(
         labels,
@@ -30,12 +30,22 @@ fn every_view_counts_its_status_while_all_decisions_is_shown() {
             "Proposed",
             "Accepted",
             "Rejected",
-            "Superseded"
+            "Superseded",
+            "Withdrawn",
+            "Assigned to me",
         ]
     );
     assert_eq!(
         counts(&entries),
-        [Some("8"), Some("1"), Some("4"), Some("1"), Some("2")]
+        [
+            Some("8"),
+            Some("1"),
+            Some("4"),
+            Some("1"),
+            Some("2"),
+            Some("0"),
+            None
+        ]
     );
     assert_eq!(selected(&entries), [View::All]);
 }
@@ -50,12 +60,15 @@ fn a_status_view_counts_only_itself() {
         items: &items,
         more: true,
     });
-    let entries = views(View::Superseded, loaded);
-    assert_eq!(counts(&entries), [None, None, None, None, Some("2+")]);
+    let entries = views(View::Superseded, loaded, true);
+    assert_eq!(
+        counts(&entries),
+        [None, None, None, None, Some("2+"), None, None]
+    );
     assert_eq!(selected(&entries), [View::Superseded]);
     assert_eq!(
-        counts(&views(View::All, None)),
-        [None; 5],
+        counts(&views(View::All, None, true)),
+        [None; 7],
         "nothing read yet"
     );
 }
@@ -102,5 +115,15 @@ fn projects_list_every_project_then_each_active_one() {
         selected(&gone),
         [ProjectChoice::Project("GONE".into())],
         "a chosen project the account no longer lists still shows as chosen"
+    );
+}
+
+#[test]
+fn older_servers_hide_lifecycle_views_in_the_navigator() {
+    let offered = views(View::All, None, false);
+    assert!(
+        !offered
+            .iter()
+            .any(|entry| matches!(entry.value, View::AssignedToMe | View::Withdrawn))
     );
 }

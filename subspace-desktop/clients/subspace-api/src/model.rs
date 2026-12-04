@@ -18,7 +18,7 @@ pub use decision::{
 pub use initiative::{Fleet, FleetAgent, FleetShip, MemberInitiative};
 pub use media::IssueMedia;
 pub(crate) use media::MediaBinding;
-pub use person::{Agent, Person};
+pub use person::{Agent, Me, Person};
 mod pull_request;
 pub use activity::{
     ActivityActor, ActivityActorType, ActivityKind, ActivityPage, ActivityReferences,
@@ -277,21 +277,6 @@ pub struct Relation {
     #[serde(flatten)]
     pub issue: IssueListItem,
     pub kind: String,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct Me {
-    pub user_id: String,
-    pub kind: String,
-    pub display_name: String,
-    #[serde(default)]
-    pub is_admin: bool,
-    /// The person's username, which is also their IRC account name. `None`
-    /// from an API that does not allocate usernames.
-    #[serde(default)]
-    pub username: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]

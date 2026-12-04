@@ -206,6 +206,7 @@ test.skipIf(!testDatabase)(
         expect.objectContaining({
           id: choice.id,
           status: "accepted",
+          hasAnswerNotes: false,
         }),
       );
 
@@ -250,7 +251,8 @@ test.skipIf(!testDatabase)(
       const item = (await page()).items.find(
         (outcome: { id: string }) => outcome.id === withNotes.id,
       );
-      expect(item).toMatchObject({ selectedOptionId: "pilot", answerNotes: note });
+      expect(item).toMatchObject({ selectedOptionId: "pilot", hasAnswerNotes: true });
+      expect(item).not.toHaveProperty("answerNotes");
 
       const dismissed = await proposeChoice();
       const rejected = await api.call(
@@ -269,6 +271,21 @@ test.skipIf(!testDatabase)(
         selectedOptionId: null,
         chatAnswerSource: evidence,
       });
+      const dismissalWithNotes = await proposeChoice();
+      expect(
+        (
+          await api.call(`/api/v1/decisions/${dismissalWithNotes.id}/status`, ownerToken, "PUT", {
+            status: "rejected",
+            version: 1,
+            answerNotes: "Try a smaller pilot.",
+          })
+        ).status,
+      ).toBe(200);
+      const rejectedItem = (await page()).items.find(
+        (outcome: { id: string }) => outcome.id === dismissalWithNotes.id,
+      );
+      expect(rejectedItem).toMatchObject({ status: "rejected", hasAnswerNotes: true });
+      expect(rejectedItem).not.toHaveProperty("answerNotes");
 
       const slack = await proposeChoice();
       const slackRoute = `/api/v1/integrations/slack/decision-questions/${slack.identifier}`;

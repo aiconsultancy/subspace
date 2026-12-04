@@ -24,13 +24,7 @@ const MINUTES_PER_HOUR: u64 = 60;
 
 /// The word for a status, also its group's name.
 pub(crate) fn status(value: DecisionStatus) -> &'static str {
-    match value {
-        DecisionStatus::Proposed => "Proposed",
-        DecisionStatus::Accepted => "Accepted",
-        DecisionStatus::Rejected => "Rejected",
-        DecisionStatus::Superseded => "Superseded",
-        _ => "Unknown status",
-    }
+    value.label()
 }
 
 /// The glyph a status wears in the navigator, its group header and the

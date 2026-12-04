@@ -53,6 +53,9 @@ function insertValues(organisationId: string, values: DecisionInsert) {
     madeByUserId: canonicalOrNull(values.madeByUserId),
     acceptedByUserId: canonicalOrNull(values.acceptedByUserId),
     rejectedByUserId: canonicalOrNull(values.rejectedByUserId),
+    primaryIssueId: canonicalOrNull(values.primaryIssueId),
+    assigneeId: canonicalOrNull(values.assigneeId),
+    withdrawnByUserId: canonicalOrNull(values.withdrawnByUserId),
     ...decisionTextValues({
       title: values.title,
       decision: values.decision,
@@ -73,6 +76,9 @@ function updateValues(values: DecisionUpdate) {
     madeByUserId: canonicalOrNull(fields.madeByUserId),
     acceptedByUserId: canonicalOrNull(fields.acceptedByUserId),
     rejectedByUserId: canonicalOrNull(fields.rejectedByUserId),
+    primaryIssueId: canonicalOrNull(fields.primaryIssueId),
+    assigneeId: canonicalOrNull(fields.assigneeId),
+    withdrawnByUserId: canonicalOrNull(fields.withdrawnByUserId),
     ...decisionTextChanges({ title, decision, context, why, implications, alternatives }),
     updatedAt: sqlite.epochMilliseconds,
   };
@@ -117,9 +123,11 @@ export function decisionWritesSqlite(
         return row
           ? {
               decision: row.decision,
+
               project: {
                 archivedAt: row.project.archivedAt,
                 initiativeId: row.project.initiativeId,
+                leadId: row.project.leadId,
                 humanApprovalApprovers: row.project.humanApprovalApprovers,
               },
             }
@@ -127,6 +135,19 @@ export function decisionWritesSqlite(
       }),
     detail: (reference) => getDecisionSqlite(tx, member, reference),
     snapshot: (id) => decisionSnapshotSqlite(tx, member, id),
+    hasAssignmentRevision: (decisionId) =>
+      tx
+        .select({ id: sqlite.decisionRevisions.id })
+        .from(sqlite.decisionRevisions)
+        .where(
+          and(
+            eq(sqlite.decisionRevisions.organisationId, org),
+            eq(sqlite.decisionRevisions.decisionId, canonical(decisionId)),
+            sql`exists (select 1 from json_each(${sqlite.decisionRevisions.changedFields}) as field where field.value = 'assigneeId')`,
+          ),
+        )
+        .limit(1)
+        .pipe(Effect.map((rows) => rows.length > 0)),
     linkedIssueIds: (decisionId) =>
       Effect.gen(function* () {
         const policy = yield* authorisation.scoped(member);
@@ -264,20 +285,22 @@ export function decisionWritesSqlite(
           status: outcome,
         });
       }),
-    replaceLinks: (decisionId, issueIds) =>
+    editLinks: (decisionId, add, remove) =>
       Effect.gen(function* () {
         const decision = canonical(decisionId);
-        yield* tx
-          .delete(sqlite.decisionIssues)
-          .where(
-            and(
-              eq(sqlite.decisionIssues.organisationId, org),
-              eq(sqlite.decisionIssues.decisionId, decision),
-            ),
-          );
-        if (issueIds.length)
+        if (remove.length)
+          yield* tx
+            .delete(sqlite.decisionIssues)
+            .where(
+              and(
+                eq(sqlite.decisionIssues.organisationId, org),
+                eq(sqlite.decisionIssues.decisionId, decision),
+                inArray(sqlite.decisionIssues.issueId, remove),
+              ),
+            );
+        if (add.length)
           yield* tx.insert(sqlite.decisionIssues).values(
-            issueIds.map((issueId) => ({
+            add.map((issueId) => ({
               organisationId: org,
               decisionId: decision,
               issueId: canonical(issueId),

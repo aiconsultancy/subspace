@@ -293,8 +293,12 @@ the tracker when the choice applies to the whole work stream.
 When a choice needs human approval, use `subspace_list_decisions` to search
 for an existing decision first. A registered officer uses
 `subspace_log_decision` to record its recommendation under its own identity
-as a `proposed` decision. Link the affected issues or their tracker so the
-reply can be recorded there. Put these three short paragraphs at the top of
+as a `proposed` decision. Link the work issue. If there are several linked
+issues, set `primaryIssueId` to the issue that needs the decision. Subspace
+assigns an ordinary issue proposal to that issue's human owner. Leave a
+project-wide proposal open when any eligible human can answer. Use the
+decision's assignment to identify the person to ask. Document approvals use
+the configured document approver. Put these three short paragraphs at the top of
 the Decision field, before the details:
 
 - **Summary** Explain what needs deciding and why it matters now. Use plain
@@ -310,9 +314,9 @@ record. If the API returns no `identifier`, include the returned UUID and
 say that the short reference is unavailable. Use the UUID for input fields
 that specifically require it, such as `supersedesId`.
 
-Approval means accepting the exact recommendation shown. Any authenticated
-human operator or admiral of the fleet can approve it in chat when the
-channel verifies that sender's approval authority. Use the original message
+Approval means accepting the exact recommendation shown. Only the assigned
+human, or an eligible human for an open proposal, can approve through
+the verified chat controls. Use the original message
 and the channel's trusted identity, such as an authenticated IRC account.
 A display name, a copy of someone else's reply, chat context without approval
 authority or a message from an agent, including a rear admiral, cannot grant
@@ -333,19 +337,17 @@ For a structured proposal with options, the human must use the chat controls
 or open Decisions and choose an option there. If they answer in plain text,
 send the decision reference and ask them to record their answer in Decisions.
 
-For a proposal without options, the recording officer records a verified
-outcome on the linked issue or tracker before applying it. Include the
-decision reference, version, outcome,
-authenticated approver, original reply ID and time, and a short excerpt.
-Then call `subspace_set_decision_status` with the version the human saw. If it
-is stale, reread the record and ask again. The status update records the
-officer as the caller. The linked evidence records which human made the
-choice. A human can also use **Accept** or **Reject** in the Decisions Space.
-Use the existing GitHub and deployment gates for any work the decision
-approves.
+For a proposal without options, ask the human to use **Accept** or **Reject**
+in Decisions. A person can add a comment to either outcome. The issue
+owner, decision assignee, project lead or an administrator can change the
+assignment or open the decision to eligible people. A recording officer can
+withdraw their stale proposal with `subspace_withdraw_decision`, its current
+version and a reason. Withdrawal closes the question and keeps its history.
 
 When an outcome DM arrives from your rear admiral, open the decision by its
-reference and confirm the recorded outcome. If you are picking up work, say
+reference and confirm the recorded outcome. Use `subspace_get_recorded_decision_response`
+when available to check for a private comment under the identity that recorded
+the question. Keep the comment in the decision. If you are picking up work, say
 so with the reference in the original IRC thread. Use a tagged reply to the
 original question when your IRC tools can send there and you have its
 message ID. If you cannot reply in the thread, acknowledge in the

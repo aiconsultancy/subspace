@@ -998,7 +998,6 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
     const base = { version: first.version, status: "accepted" };
     const answer = (status: number, fields: object) =>
       call(status, `${path}/status`, "admin", "PUT", { ...base, ...fields });
-    await answer(400, { selectedOptionId: "sign", answerNotes: "No notes here." });
     await answer(400, { selectedOptionId: "changes", answerNotes: "  " });
     await answer(400, { selectedOptionId: "changes", answerNotes: "x".repeat(2001) });
     const chat = { kind: "ircMessage", reference: "fixture-msg" };
@@ -1429,7 +1428,10 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
       madeBy: Member | null;
       madeByAgentName: string | null;
     };
-    type Counts = Record<"proposed" | "accepted" | "rejected" | "superseded" | "total", number>;
+    type Counts = Record<
+      "proposed" | "accepted" | "rejected" | "superseded" | "withdrawn" | "total",
+      number
+    >;
     const project = await call<Versioned>(201, "/projects", "admin", "POST", {
       key: "CNT",
       name: "Counts fixture",
@@ -1513,13 +1515,15 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
         expected.proposed,
         expected.accepted,
       ]);
-      expect([tally("rejected"), tally("superseded")]).toEqual([
+      expect([tally("rejected"), tally("superseded"), tally("withdrawn")]).toEqual([
         expected.rejected,
         expected.superseded,
+        expected.withdrawn,
       ]);
     };
-    const none = { proposed: 0, accepted: 0, rejected: 0, superseded: 0, total: 0 };
+    const none = { proposed: 0, accepted: 0, rejected: 0, superseded: 0, withdrawn: 0, total: 0 };
     await expectCounts("project=CNT", {
+      ...none,
       proposed: 1,
       accepted: 2,
       rejected: 1,

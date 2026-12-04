@@ -18,7 +18,7 @@ export type OutcomeRow = {
   readonly identifier: string;
   readonly choices: typeof DecisionChoices.Type | null;
   readonly selectedOptionId: string | null;
-  readonly answerNotes: string | null;
+  readonly hasAnswerNotes: boolean;
   readonly recordedByUserId: string;
   readonly status: "accepted" | "rejected";
   readonly createdAt: Date;
@@ -66,7 +66,7 @@ function outcomeItem(row: OutcomeRow, exposeApproval: boolean) {
     status: row.status,
     createdAt: dateTime(row.createdAt),
     ...(exposeApproval && row.selectedOptionId && { selectedOptionId: row.selectedOptionId }),
-    ...(exposeApproval && row.answerNotes && { answerNotes: row.answerNotes }),
+    hasAnswerNotes: exposeApproval && row.hasAnswerNotes,
     ...(design && {
       designDocument: design.documentReference,
       designRevision: design.documentRevision,

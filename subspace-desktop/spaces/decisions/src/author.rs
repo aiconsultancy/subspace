@@ -6,6 +6,7 @@ mod evidence;
 mod form;
 mod job;
 mod picker;
+mod review;
 mod submission;
 mod suggestions;
 pub(crate) mod view;
@@ -63,7 +64,8 @@ enum Phase {
 
 pub(crate) struct Editor {
     mode: Mode,
-    revision_notes: Option<Entity<TextareaState>>,
+    response: Option<Entity<TextareaState>>,
+    assignee: Option<picker::Picker>,
     phase: Phase,
     lease: Lease,
     focus: FocusHandle,
@@ -87,18 +89,9 @@ impl Editor {
         let (draft, target) = match &self.mode {
             Mode::Draft { draft, target } => (draft, target),
             Mode::Review { target, review, .. } => {
-                let review = match &self.revision_notes {
-                    Some(input) => {
-                        let value = input.read(cx).value();
-                        let notes = DecisionReview::valid_revision_notes(&value)
-                            .ok_or(Problem::RevisionNotes)?;
-                        DecisionReview::RequestChanges(notes.to_owned())
-                    }
-                    None => review.clone(),
-                };
                 return Ok(Job::Review {
                     target: target.clone(),
-                    review,
+                    review: self.review(review, cx)?,
                 });
             }
         };

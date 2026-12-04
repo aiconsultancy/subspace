@@ -54,6 +54,7 @@ type Item = {
   readonly recordedByUserId: string;
   readonly status: "accepted" | "rejected";
   readonly createdAt: string;
+  readonly hasAnswerNotes: boolean;
   readonly designDocument?: string;
   readonly designRevision?: number;
   readonly revisionNotes?: string;
@@ -234,6 +235,7 @@ const pending: readonly [Item, Item, Item, Item] = [
     recordedByUserId: ids.captain,
     status: "accepted",
     createdAt: at(3).toISOString(),
+    hasAnswerNotes: false,
     designDocument: "design.md",
     designRevision: 2,
     revisionNotes: "Adds the cache",
@@ -244,6 +246,7 @@ const pending: readonly [Item, Item, Item, Item] = [
     recordedByUserId: ids.captain,
     status: "rejected",
     createdAt: at(2).toISOString(),
+    hasAnswerNotes: false,
   },
   {
     id: ids.tieLow,
@@ -251,6 +254,7 @@ const pending: readonly [Item, Item, Item, Item] = [
     recordedByUserId: ids.captain,
     status: "accepted",
     createdAt: at(2).toISOString(),
+    hasAnswerNotes: false,
   },
   {
     id: ids.oldest,
@@ -258,6 +262,7 @@ const pending: readonly [Item, Item, Item, Item] = [
     recordedByUserId: ids.captain,
     status: "rejected",
     createdAt: at(1).toISOString(),
+    hasAnswerNotes: false,
   },
 ];
 
@@ -500,7 +505,7 @@ function contract(harness: Harness) {
 }
 
 describe("SQLite decision outcome answer notes", () => {
-  test("projects the selected option and its notes, and leaves both out when there are none", async () => {
+  test("projects the selected option and whether there are answer notes", async () => {
     const notesChoices: (typeof sqlite.decisions.$inferInsert)["choices"] = {
       recommendedOptionId: "pilot",
       options: [
@@ -527,9 +532,13 @@ describe("SQLite decision outcome answer notes", () => {
             expect(page.items[0]).toMatchObject({
               identifier: "D-00010-NAV",
               selectedOptionId: "all",
-              answerNotes: "Keep the cache.",
+              hasAnswerNotes: true,
             });
-            expect(page.items[1]).toMatchObject({ identifier: "D-00001-NAV" });
+            expect(page.items[0]).not.toHaveProperty("answerNotes");
+            expect(page.items[1]).toMatchObject({
+              identifier: "D-00001-NAV",
+              hasAnswerNotes: false,
+            });
             expect(page.items[1]).not.toHaveProperty("selectedOptionId");
             expect(page.items[1]).not.toHaveProperty("answerNotes");
           }),
@@ -869,6 +878,7 @@ function scopeContract(harness: ScopeHarness) {
           recordedByUserId: ids.captain,
           status: "accepted",
           createdAt: at(50).toISOString(),
+          hasAnswerNotes: false,
         });
       }),
     );
@@ -880,11 +890,12 @@ function scopeContract(harness: ScopeHarness) {
         expect(page.items[0]).toMatchObject({
           id: scopeIds.redacted,
           selectedOptionId: "all",
-          answerNotes: "Keep the cache.",
+          hasAnswerNotes: true,
           designDocument: "design.md",
           designRevision: 2,
           revisionNotes: "Adds the cache",
         });
+        expect(page.items[0]).not.toHaveProperty("answerNotes");
       }),
     );
   });

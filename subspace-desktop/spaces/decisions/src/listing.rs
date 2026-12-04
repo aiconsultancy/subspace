@@ -9,11 +9,12 @@ use crate::model::View;
 use crate::words;
 
 /// The groups' order. A status the Space does not know follows them.
-pub(crate) const ORDER: [DecisionStatus; 4] = [
+pub(crate) const ORDER: [DecisionStatus; 5] = [
     DecisionStatus::Proposed,
     DecisionStatus::Accepted,
     DecisionStatus::Superseded,
     DecisionStatus::Rejected,
+    DecisionStatus::Withdrawn,
 ];
 const ROW_PREFIX: &str = "decision:";
 const GROUP_PREFIX: &str = "status:";
@@ -29,11 +30,12 @@ pub(crate) fn decision_id(key: &str) -> Option<&str> {
 }
 
 /// Each known status's part of its group key.
-const STATUS_KEYS: [(DecisionStatus, &str); 4] = [
+const STATUS_KEYS: [(DecisionStatus, &str); 5] = [
     (DecisionStatus::Proposed, "proposed"),
     (DecisionStatus::Accepted, "accepted"),
     (DecisionStatus::Superseded, "superseded"),
     (DecisionStatus::Rejected, "rejected"),
+    (DecisionStatus::Withdrawn, "withdrawn"),
 ];
 
 fn status_key(status: DecisionStatus) -> &'static str {
