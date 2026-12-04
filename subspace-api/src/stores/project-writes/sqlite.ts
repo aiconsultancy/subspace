@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { validateApprovalApproversSqlite } from "../../approval-approvers";
 import { issueTextValues, workflowStateNameValues } from "../../db/sqlite-issue-text";
@@ -10,6 +10,7 @@ import {
   type ProjectAssignment,
   type ProjectInput,
 } from "../../projects";
+import { activeHumanScope } from "../approval-approvers/query";
 import { reconcileHumanApprovalReadinessWith } from "../human-approvals/policy";
 import { humanApprovalStoreSqlite } from "../human-approvals/sqlite";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
@@ -42,10 +43,8 @@ export function projectWritesSqlite(
 ): ProjectWriteStore {
   const activeLeadScope = (organisationId: string, leadId: string) =>
     and(
+      activeHumanScope(sqlite, canonical(organisationId)),
       eq(sqlite.users.id, canonical(leadId)),
-      isNull(sqlite.users.agentRank),
-      eq(sqlite.users.organisationId, canonical(organisationId)),
-      eq(sqlite.users.active, true),
     );
   const updateProject: ProjectWriteStore["updateProject"] = (
     organisationId,

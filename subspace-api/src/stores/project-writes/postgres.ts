@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { validateApprovalApprovers } from "../../approval-approvers";
@@ -8,6 +8,7 @@ import { writeReviewRequirements } from "../../model-review-policy";
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { readProject, readProjectForWrite } from "../../projects";
 import { initiatives, issues, projects, states, users } from "../../schema";
+import { activeHumanScope } from "../approval-approvers/query";
 import { humanApprovalStorePostgres } from "../human-approvals/postgres";
 import { reconcileHumanApprovalReadinessWith } from "../human-approvals/policy";
 import { appendPostgresIssueActivity } from "../issue-activity/postgres";
@@ -31,27 +32,13 @@ export function projectWritesPostgres(db: EffectPgDatabase): ProjectWriteStore {
       db
         .select()
         .from(users)
-        .where(
-          and(
-            eq(users.id, leadId),
-            isNull(users.agentRank),
-            eq(users.organisationId, organisationId),
-            eq(users.active, true),
-          ),
-        )
+        .where(and(activeHumanScope({ users }, organisationId), eq(users.id, leadId)))
         .pipe(Effect.map(([row]) => row)),
     isActiveLead: (organisationId, leadId) =>
       db
         .select({ id: users.id })
         .from(users)
-        .where(
-          and(
-            eq(users.organisationId, organisationId),
-            eq(users.id, leadId),
-            isNull(users.agentRank),
-            eq(users.active, true),
-          ),
-        )
+        .where(and(activeHumanScope({ users }, organisationId), eq(users.id, leadId)))
         .pipe(Effect.map(([row]) => Boolean(row))),
     initiative: (organisationId, id) =>
       db
