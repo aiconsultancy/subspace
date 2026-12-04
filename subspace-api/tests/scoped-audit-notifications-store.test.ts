@@ -495,6 +495,7 @@ function scopedTests(open: () => Promise<Backend>) {
             const policy = yield* authorisation.load(who);
             return yield* references.visible(who, policy, {
               projects: [scenario.projectA, scenario.projectB],
+              issues: [scenario.issueA, scenario.issueB],
               documents: scenario.documents,
               decisions: [],
               states: [],
@@ -507,6 +508,7 @@ function scopedTests(open: () => Promise<Backend>) {
         );
       const grace = await visible(scenario.grace);
       expect(grace.projects).toEqual([scenario.projectA]);
+      expect(grace.issues).toEqual([scenario.issueA]);
       expect(grace.documents).toEqual([scenario.documents[0]!]);
       expect(grace.repositories).toHaveLength(2);
       expect(grace.repositories).toEqual(

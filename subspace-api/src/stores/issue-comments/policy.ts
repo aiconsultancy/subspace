@@ -202,15 +202,7 @@ export function issueTimelineWith(
       query.limit,
       query.cursor,
     );
-    const data = yield* store.visibleTimelineData(issue.projectId, result.items);
-    const ids = [
-      ...new Set(
-        data.flatMap(({ decisionId }) =>
-          typeof decisionId === "string" && isUuid(decisionId) ? [decisionId] : [],
-        ),
-      ),
-    ];
-    const decisions = ids.length ? yield* store.decisionRefs(ids) : [];
+    const { data, references } = yield* store.timelineContext(issue.projectId, result.items);
     const items = yield* Effect.forEach(result.items, ({ event, actor }, index) =>
       Effect.gen(function* () {
         const commentId = event.data.commentId;
@@ -226,7 +218,7 @@ export function issueTimelineWith(
         };
       }),
     );
-    return { ...result, items, references: { decisions } };
+    return { ...result, items, references };
   });
 }
 

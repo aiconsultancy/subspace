@@ -280,6 +280,25 @@ function verifySupportLists(
       authorisation,
     );
     expect(next.items.map(({ id }) => id)).toEqual([ids.ada]);
+    const humans = yield* listUsersInScopeWith(
+      inventory,
+      member,
+      { kind: "human", limit: 1 },
+      authorisation,
+    );
+    expect(humans.items.map(({ id, kind }) => [id, kind])).toEqual([
+      [support.activeUser.id, "human"],
+    ]);
+    expect(humans.nextCursor).not.toBeNull();
+    const wrongKind = yield* Effect.flip(
+      listUsersInScopeWith(
+        inventory,
+        member,
+        { kind: "agent", cursor: humans.nextCursor! },
+        authorisation,
+      ),
+    );
+    expect(wrongKind).toMatchObject({ status: 400 });
     const cycles = yield* listCyclesWith(inventory, ids.org, {});
     expect(cycles.items.map(({ projectId }) => projectId)).toEqual([ids.BET, ids.ALP]);
     const filtered = yield* listCyclesWith(inventory, ids.org, { project: "alp" });

@@ -177,6 +177,22 @@ issues without a dedicated tracker as children by setting their `parentId` to
 the tracker's ID or issue key. Keep its title so agents can find it. Its state follows
 its children, so completing all the children can close the tracker until new work is filed.
 
+## Planning and activity reads
+
+`GET /api/v1/projects/{project}/milestones` includes the project-wide
+`totalCount` and `doneCount` on each page, plus `today` and `timeZone` (UTC).
+Progress counts `canceled` and `duplicate` separately from work remaining.
+
+`GET /api/v1/users?kind=human` and `?kind=agent` filter the visible directory
+before pagination. Continue with the same kind filter.
+
+Issue activity pages include summaries for recorded actor, mention, issue,
+label, project and decision references, filtered to the reader's access.
+Issue creation and edits record the issue links and labels supplied by the
+write. Earlier entries contain the references recorded at the time. Stale
+document edits return 409 with `currentRevision` and the existing
+`currentVersion` alias. An archived document returns a 409 refusal.
+
 ## Issue attachments and recent project documents
 
 Projects can set `requireFrontendDesignApproval` and

@@ -1,13 +1,10 @@
-import { and, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
 
-type Tables = Pick<
-  typeof postgres | typeof sqlite,
-  "comments" | "users" | "issueActivity" | "decisions"
->;
+type Tables = Pick<typeof postgres | typeof sqlite, "comments" | "users" | "issueActivity">;
 
-export function commentQueries({ comments, users, issueActivity, decisions }: Tables, org: string) {
+export function commentQueries({ comments, users, issueActivity }: Tables, org: string) {
   const organisation = eq(comments.organisationId, org);
   const issue = (issueId: string) => and(organisation, eq(comments.issueId, issueId));
   const row = (issueId: string, commentId: string) =>
@@ -29,7 +26,5 @@ export function commentQueries({ comments, users, issueActivity, decisions }: Ta
     actorJoin: and(eq(users.organisationId, org), eq(users.id, issueActivity.actorId)),
     timeline: (issueId: string) =>
       and(eq(issueActivity.organisationId, org), eq(issueActivity.issueId, issueId)),
-    decisionRefs: (ids: readonly string[]) =>
-      and(eq(decisions.organisationId, org), inArray(decisions.id, ids)),
   };
 }

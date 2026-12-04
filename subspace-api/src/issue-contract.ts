@@ -308,15 +308,30 @@ export const ActivityEntry = Schema.Struct({
   displayAt: Timestamp,
   comment: Schema.NullOr(Comment),
 }).annotate({ identifier: "ActivityEntry" });
+export const ActivityReferences = Schema.Struct({
+  issues: Schema.Array(
+    Schema.Struct({
+      id: Uuid,
+      identifier: IssueReference.fields.identifier,
+      title: IssueReference.fields.title,
+      summary: IssueReference.fields.summary,
+      type: IssueReference.fields.type,
+      archived: Schema.Boolean,
+    }),
+  ),
+  people: Schema.Array(Person),
+  labels: Schema.Array(Label),
+  projects: Schema.Array(Schema.Struct({ id: Uuid, name: Line(200) })),
+  decisions: Schema.Array(
+    Schema.Struct({
+      id: Uuid,
+      identifier: Line(100),
+      title: Line(200),
+      status: Schema.Literals(["proposed", "accepted", "rejected", "superseded", "withdrawn"]),
+    }),
+  ),
+}).annotate({ identifier: "ActivityReferences" });
 export const ActivityPage = Schema.Struct({
   ...pageOf(ActivityEntry).fields,
-  references: Schema.Struct({
-    decisions: Schema.Array(
-      Schema.Struct({
-        id: Uuid,
-        title: Line(200),
-        status: Schema.Literals(["proposed", "accepted", "rejected", "superseded", "withdrawn"]),
-      }),
-    ),
-  }),
+  references: ActivityReferences,
 });

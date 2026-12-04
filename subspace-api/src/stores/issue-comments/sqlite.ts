@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { recordAuditSqlite } from "../audit/sqlite";
+import { sqliteReferenceIds } from "../../db/reference-ids";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
@@ -22,7 +23,9 @@ import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { sqliteWorkReferenceStore } from "../work-references/sqlite";
 import type { IssueCommentReadStore, IssueCommentStore } from "./contract";
+import { decisionApprovalReadsSqlite } from "../decision-access/sqlite";
 import { commentQueries } from "./query";
+import { decisionReferenceQuery, timelineReferences } from "./references";
 import {
   changeCommentWith,
   type CommentChange,
@@ -41,7 +44,8 @@ export function sqliteIssueCommentReadStore(
 ): IssueCommentReadStore {
   const org = member.organisationId;
   const query = commentQueries(sqlite, org);
-  const { scoped } = sqliteInitiativeAuthorisation(tx);
+  const authorisation = sqliteInitiativeAuthorisation(tx);
+  const decision = decisionReferenceQuery(sqlite.decisions, org);
   const commentSelection = () =>
     tx
       .select({ comment: sqlite.comments, author: sqlite.users })
@@ -49,7 +53,7 @@ export function sqliteIssueCommentReadStore(
       .innerJoin(sqlite.users, query.authorJoin);
   return {
     issueByReference: (reference) =>
-      Effect.flatMap(scoped(member), (policy) =>
+      Effect.flatMap(authorisation.scoped(member), (policy) =>
         lookupReadableIssueSqlite(tx, member, policy, reference),
       ),
     commentRows: (issueId, commentId) => commentSelection().where(query.rows(issueId, commentId)),
@@ -74,24 +78,36 @@ export function sqliteIssueCommentReadStore(
         .from(sqlite.issueActivity)
         .leftJoin(sqlite.users, query.actorJoin)
         .where(query.timeline(issueId)),
-    visibleTimelineData: (projectId, entries) =>
-      Effect.flatMap(scoped(member), (policy) =>
-        scopeWorkReferencesWith(
+    timelineContext: (projectId, entries) =>
+      Effect.gen(function* () {
+        const policy = yield* authorisation.scoped(member);
+        const data = yield* scopeWorkReferencesWith(
           sqliteWorkReferenceStore(tx),
           member,
           policy,
           entries.map(({ event }) => ({ projectId, data: event.data })),
-        ),
-      ),
-    decisionRefs: (ids) =>
-      tx
-        .select({
-          id: sqlite.decisions.id,
-          title: sqlite.decisions.title,
-          status: sqlite.decisions.status,
-        })
-        .from(sqlite.decisions)
-        .where(query.decisionRefs(ids)),
+        );
+        const references = yield* timelineReferences(
+          sqlite,
+          (query) => tx.all(query),
+          {
+            member,
+            includeIds: sqliteReferenceIds,
+            policy,
+            authorisation,
+            approvals: decisionApprovalReadsSqlite(tx, member),
+            readPeople: (ids) => mentionPeopleSqlite(tx, org, ids),
+            readDecisions: (ids, projects) =>
+              tx
+                .select(decision.selection)
+                .from(sqlite.decisions)
+                .where(decision.scope(ids, projects)),
+          },
+          data,
+          entries,
+        );
+        return { data, references };
+      }),
   };
 }
 

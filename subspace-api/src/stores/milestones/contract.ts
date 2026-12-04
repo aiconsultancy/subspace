@@ -9,7 +9,12 @@ import type { ProjectReads } from "../project-access/contract";
 export type MilestoneRow = typeof milestones.$inferSelect;
 /** A person who completed a milestone, as either backend returns them. */
 export type MilestoneUser = typeof users.$inferSelect;
-export type MilestoneProgress = { readonly total: number; readonly done: number };
+export type MilestoneProgress = {
+  readonly total: number;
+  readonly done: number;
+  readonly canceled: number;
+  readonly duplicate: number;
+};
 
 /** The metadata a milestone is created or renamed with. */
 export type MilestoneFields = {

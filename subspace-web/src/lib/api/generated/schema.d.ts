@@ -2548,6 +2548,7 @@ export interface components {
             } | null;
             currentVersion?: number | null;
             memberId?: string | null;
+            currentRevision?: number | null;
         };
         Problem404: {
             type: string;
@@ -3289,6 +3290,41 @@ export interface components {
                 reason: string | null;
             }[];
         };
+        ActivityReferences: {
+            issues: {
+                /** Format: uuid */
+                id: string;
+                identifier: string;
+                title: string;
+                summary: string | null;
+                /** @enum {string} */
+                type: "issue" | "tracker";
+                archived: boolean;
+            }[];
+            people: components["schemas"]["Person"][];
+            labels: components["schemas"]["Label"][];
+            projects: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+            }[];
+            decisions: {
+                /** Format: uuid */
+                id: string;
+                identifier: string;
+                title: string;
+                /** @enum {string} */
+                status: "proposed" | "accepted" | "rejected" | "superseded" | "withdrawn";
+            }[];
+        };
+        Label: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            color: string;
+            /** @enum {string} */
+            state: "active" | "archived";
+        };
         ActivityEntry: {
             /** Format: uuid */
             id: string;
@@ -3412,7 +3448,14 @@ export interface components {
                 items: components["schemas"]["IssueFields"][];
                 nextCursor: string | null;
             } | null;
-            relations: null;
+            relations: {
+                items: components["schemas"]["IssueRelation"][];
+                nextCursor: string | null;
+            };
+            subscription: {
+                subscribed: boolean;
+                explicitChoice: boolean;
+            };
             humanApproval?: {
                 items: {
                     /** Format: uuid */
@@ -3428,108 +3471,6 @@ export interface components {
                 allMet: boolean;
                 frontendDesignRequired: boolean;
             } | null;
-        };
-        IssueFields: {
-            /** Format: uuid */
-            id: string;
-            identifier: string;
-            /** Format: uuid */
-            projectId: string;
-            projectKey: string;
-            /** @enum {string} */
-            type: "issue" | "tracker";
-            title: string;
-            summary: string | null;
-            state: components["schemas"]["StateSummary"];
-            assignee: components["schemas"]["Person"] | null;
-            readyForAgents: boolean;
-            owner: components["schemas"]["Person"] | null;
-            priority: number;
-            estimate: number | null;
-            dueDate: string | null;
-            labels: components["schemas"]["Label"][];
-            milestoneId: string | null;
-            parentId: string | null;
-            blocked: boolean;
-            archivedAt: string | null;
-            createdAt: string;
-            updatedAt: string;
-            version: number;
-            progress: {
-                total: number;
-                done: number;
-                canceled: number;
-                duplicate: number;
-                sample: {
-                    /** Format: uuid */
-                    id: string;
-                    /** @enum {string} */
-                    stateType: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled" | "duplicate";
-                }[];
-                hasMore: boolean;
-            } | null;
-            commentCount: number;
-            todoCounts: {
-                total: number;
-                done: number;
-            };
-            lastActivityAt: string;
-            lastActivity: components["schemas"]["ActivityHead"] | null;
-            relayedCrew: {
-                name: string;
-                model: string;
-            } | null;
-            provenance: null;
-            cycle: components["schemas"]["CycleSummary"] | null;
-            cycleId: string | null;
-            pullRequestSummary: {
-                total: number;
-                open: number;
-                closed: number;
-                merged: number;
-                closingPending: number;
-                checksState: null;
-                lastObservedAt: string;
-            } | null;
-        };
-        CycleSummary: {
-            /** Format: uuid */
-            id: string;
-            number: number;
-            /** @enum {string} */
-            state: "current" | "upcoming" | "closed";
-        };
-        ActivityHead: {
-            kind: string;
-            occurredAt: string;
-            actor: components["schemas"]["ActivityActor"];
-            data: Record<string, never>;
-        };
-        Label: {
-            /** Format: uuid */
-            id: string;
-            name: string;
-            color: string;
-            /** @enum {string} */
-            state: "active" | "archived";
-        };
-        StateSummary: {
-            /** Format: uuid */
-            id: string;
-            /** @enum {string} */
-            type: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled" | "duplicate";
-            name: string;
-        };
-        IssueReference: {
-            /** Format: uuid */
-            id: string;
-            identifier: string;
-            title: string;
-            summary: string | null;
-            /** @enum {string} */
-            type: "issue" | "tracker";
-            state: components["schemas"]["StateSummary"];
-            archived: boolean;
         };
         IssueRelation: {
             /** Format: uuid */
@@ -3596,6 +3537,100 @@ export interface components {
             /** @enum {string} */
             kind: "blocks" | "blockedBy" | "relatedTo" | "duplicateOf" | "duplicatedBy";
         };
+        CycleSummary: {
+            /** Format: uuid */
+            id: string;
+            number: number;
+            /** @enum {string} */
+            state: "current" | "upcoming" | "closed";
+        };
+        ActivityHead: {
+            kind: string;
+            occurredAt: string;
+            actor: components["schemas"]["ActivityActor"];
+            data: Record<string, never>;
+        };
+        StateSummary: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            type: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled" | "duplicate";
+            name: string;
+        };
+        IssueFields: {
+            /** Format: uuid */
+            id: string;
+            identifier: string;
+            /** Format: uuid */
+            projectId: string;
+            projectKey: string;
+            /** @enum {string} */
+            type: "issue" | "tracker";
+            title: string;
+            summary: string | null;
+            state: components["schemas"]["StateSummary"];
+            assignee: components["schemas"]["Person"] | null;
+            readyForAgents: boolean;
+            owner: components["schemas"]["Person"] | null;
+            priority: number;
+            estimate: number | null;
+            dueDate: string | null;
+            labels: components["schemas"]["Label"][];
+            milestoneId: string | null;
+            parentId: string | null;
+            blocked: boolean;
+            archivedAt: string | null;
+            createdAt: string;
+            updatedAt: string;
+            version: number;
+            progress: {
+                total: number;
+                done: number;
+                canceled: number;
+                duplicate: number;
+                sample: {
+                    /** Format: uuid */
+                    id: string;
+                    /** @enum {string} */
+                    stateType: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled" | "duplicate";
+                }[];
+                hasMore: boolean;
+            } | null;
+            commentCount: number;
+            todoCounts: {
+                total: number;
+                done: number;
+            };
+            lastActivityAt: string;
+            lastActivity: components["schemas"]["ActivityHead"] | null;
+            relayedCrew: {
+                name: string;
+                model: string;
+            } | null;
+            provenance: null;
+            cycle: components["schemas"]["CycleSummary"] | null;
+            cycleId: string | null;
+            pullRequestSummary: {
+                total: number;
+                open: number;
+                closed: number;
+                merged: number;
+                closingPending: number;
+                checksState: null;
+                lastObservedAt: string;
+            } | null;
+        };
+        IssueReference: {
+            /** Format: uuid */
+            id: string;
+            identifier: string;
+            title: string;
+            summary: string | null;
+            /** @enum {string} */
+            type: "issue" | "tracker";
+            state: components["schemas"]["StateSummary"];
+            archived: boolean;
+        };
         IdempotentIssue: {
             relations?: {
                 blocks?: string[] | null;
@@ -3656,6 +3691,8 @@ export interface components {
             issueProgress?: {
                 total: number;
                 done: number;
+                canceled: number;
+                duplicate: number;
             } | null;
             completedAt: string | null;
             completedBy: components["schemas"]["Person"] | null;
@@ -3688,6 +3725,15 @@ export interface components {
             state: "current" | "upcoming" | "closed";
             startDate: string;
             endDate: string;
+        };
+        MilestonePage: {
+            items: components["schemas"]["Milestone"][];
+            nextCursor: string | null;
+            totalCount: number;
+            doneCount: number;
+            today: string;
+            /** @enum {string} */
+            timeZone: "UTC";
         };
         ProjectState: {
             /** Format: uuid */
@@ -8009,16 +8055,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Success */
+            /** @description MilestonePage */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["Milestone"][];
-                        nextCursor: string | null;
-                    };
+                    "application/json": components["schemas"]["MilestonePage"];
                 };
             };
             /** @description Problem400 */
@@ -8302,6 +8345,7 @@ export interface operations {
             query?: {
                 limit?: string;
                 cursor?: string;
+                kind?: "human" | "agent";
                 view?: "initiativeAccess";
                 project?: string;
                 decisionAssignees?: "true";
@@ -13538,15 +13582,7 @@ export interface operations {
                     "application/json": {
                         items: components["schemas"]["ActivityEntry"][];
                         nextCursor: string | null;
-                        references: {
-                            decisions: {
-                                /** Format: uuid */
-                                id: string;
-                                title: string;
-                                /** @enum {string} */
-                                status: "proposed" | "accepted" | "rejected" | "superseded" | "withdrawn";
-                            }[];
-                        };
+                        references: components["schemas"]["ActivityReferences"];
                     };
                 };
             };

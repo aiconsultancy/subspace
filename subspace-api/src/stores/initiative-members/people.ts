@@ -9,6 +9,7 @@ export type PeopleQueryInput = {
   readonly cursor?: string;
   readonly limit?: number;
   readonly membership?: "none";
+  readonly kind?: "human" | "agent";
 };
 
 /**
@@ -22,8 +23,14 @@ export function listPeopleWith(store: RosterStore, member: Member, query: People
       Effect.gen(function* () {
         yield* requireInitiativeAdministrator(edits, member);
         const organisationId = member.organisationId;
-        const filter = { organisationId, view: "initiativeAccess", membership: query.membership };
+        const filter = {
+          organisationId,
+          view: "initiativeAccess",
+          membership: query.membership,
+          kind: query.kind,
+        };
         const after = yield* cursorAnchor(filter, query.cursor);
+        if (query.kind === "agent") return { items: [], nextCursor: null };
         const limit = query.limit ?? 50;
         const people = yield* edits.people(
           organisationId,
