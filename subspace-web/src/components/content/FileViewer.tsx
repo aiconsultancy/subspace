@@ -1,4 +1,4 @@
-import { useId, useRef } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { closeFileViewer, moveFileViewer } from "./file-viewer-store.ts";
@@ -26,6 +26,17 @@ export interface FileViewerProps {
  */
 export function FileViewer({ items, index }: FileViewerProps) {
   const dialog = useRef<HTMLDialogElement>(null);
+
+  const [dialogElement, setDialogElement] = useState<HTMLDialogElement | null>(
+    null,
+  );
+
+  // Reference cards for tiles in the viewer go inside its dialog.
+  const attachDialog = useCallback((element: HTMLDialogElement | null) => {
+    dialog.current = element;
+    setDialogElement(element);
+  }, []);
+
   const closeButton = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const current = useViewerItem(items, index);
@@ -63,7 +74,7 @@ export function FileViewer({ items, index }: FileViewerProps) {
 
   return (
     <dialog
-      ref={dialog}
+      ref={attachDialog}
       aria-labelledby={titleId}
       tabIndex={-1}
       onCancel={(event) => {
@@ -111,6 +122,7 @@ export function FileViewer({ items, index }: FileViewerProps) {
           index={index}
           onMove={move}
           checkerboard={current.choice === "image"}
+          cardHost={dialogElement}
         >
           <ViewerStage
             item={item}

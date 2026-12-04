@@ -1,4 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  use,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 
 import {
@@ -7,6 +14,7 @@ import {
   closeRefCard,
   scheduleRefCardClose,
 } from "./ref-card-store.ts";
+import { RefCardHostContext } from "./ref-card-host.ts";
 import { isInViewport, placeRefCard } from "./ref-card-position.ts";
 import { RefCardBody } from "./RefCardBody.tsx";
 
@@ -30,9 +38,10 @@ function viewport() {
 }
 
 /**
- * The floating reference card, on `<body>`. A hover card closes when the
- * page scrolls; a focus card follows its tile and closes once the tile
- * leaves the viewport.
+ * The floating reference card, on `<body>`, or in the file viewer's dialog
+ * for a tile inside it (the page under a modal dialog is inert and
+ * covered). A hover card closes when the page scrolls; a focus card
+ * follows its tile and closes once the tile leaves the viewport.
  */
 export function RefCardFloat({
   tile,
@@ -43,6 +52,7 @@ export function RefCardFloat({
 }: RefCardFloatProps) {
   const card = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<CardPlace | null>(null);
+  const host = use(RefCardHostContext) ?? document.body;
   const ids = useId();
 
   useLayoutEffect(() => {
@@ -112,6 +122,6 @@ export function RefCardFloat({
         lineId={`${ids}-line`}
       />
     </div>,
-    document.body,
+    host,
   );
 }

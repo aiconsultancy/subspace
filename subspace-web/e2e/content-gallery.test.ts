@@ -332,6 +332,30 @@ test.describe("the file viewer", () => {
     await expect(dialog.getByRole("button", { name: "Previous" })).toBeHidden();
   });
 
+  test("a reference card inside the viewer shows above it", async ({
+    page,
+  }) => {
+    await openGallery(page);
+    await tile(page, "release-plan.md").click();
+
+    const dialog = viewer(page);
+    const key = dialog.getByRole("link", { name: "PLAT-1" });
+
+    await key.hover();
+
+    const card = dialog.locator("#ui-ref-card");
+
+    await expect(card).toBeVisible();
+
+    // A trial click fails when something else, such as the dialog, covers the card.
+    await card.click({ trial: true, timeout: 2000 });
+
+    await key.focus();
+    await page.keyboard.press("Escape");
+    await expect(card).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+  });
+
   test("zooms images with the keys and the toolbar", async ({ page }) => {
     await openGallery(page);
     await tile(page, "dashboard-mock-up.png").click();

@@ -2,6 +2,7 @@ import { cn } from "cn";
 
 import { Icon } from "@/components/patterns/Icon.tsx";
 
+import { RefCardHostContext } from "./ref-card-host.ts";
 import { ViewerStrip } from "./ViewerStrip.tsx";
 
 import type { ReactNode } from "react";
@@ -13,6 +14,8 @@ export interface ViewerBodyProps {
   readonly onMove: (index: number) => void;
   /** The stage shows a checkerboard behind images. */
   readonly checkerboard?: boolean;
+  /** Where reference cards for tiles on the stage go: the viewer's dialog. */
+  readonly cardHost?: Element | null;
   readonly children: ReactNode;
 }
 
@@ -28,6 +31,7 @@ export function ViewerBody({
   index,
   onMove,
   checkerboard = false,
+  cardHost = null,
   children,
 }: ViewerBodyProps) {
   const count = items.length;
@@ -70,7 +74,7 @@ export function ViewerBody({
             </button>
           </>
         ) : null}
-        {children}
+        <RefCardHostContext value={cardHost}>{children}</RefCardHostContext>
       </div>
       {several ? (
         <ViewerStrip items={items} index={index} onSelect={onMove} />
