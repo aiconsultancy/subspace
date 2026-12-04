@@ -537,11 +537,12 @@ send_payload() {
         cd "$root"
         if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
             git ls-files -z --cached --others --exclude-standard -- \
-                subspace-installer subspace-api subspace-irc scripts/local-stack agent-skills |
+                subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills |
                 COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --null -T - -czf -
         else
             COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --exclude node_modules --exclude .data --exclude .env \
-                -czf - subspace-installer subspace-api subspace-irc scripts/local-stack agent-skills
+                --exclude subspace-web/dist \
+                -czf - subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills
         fi
     ) | vm sudo -n sh -c "'rm -rf $payload_dir.new && mkdir -p $payload_dir.new && \
 tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $payload_dir.new && \
@@ -1186,7 +1187,7 @@ do_tunnel() {
     [ -z "$busy" ] || die "Ports already in use here:$busy. Stop whatever uses them (for example 'make stack-down') first."
     ssh_opts
     say "Forwarding 127.0.0.1 ports$SUBSPACE_PORTS to the fleet VM."
-    note "API http://127.0.0.1:3000  IRC 127.0.0.1:6667  dashboard http://127.0.0.1:8070"
+    note "API and web app http://127.0.0.1:3000  IRC 127.0.0.1:6667  dashboard http://127.0.0.1:8070"
     if [ "$SUBSPACE_AGENTSVIEW" != 0 ]; then
         note "AgentsView http://127.0.0.1:${SUBSPACE_AGENTSVIEW_PORT:-8080}"
     fi
