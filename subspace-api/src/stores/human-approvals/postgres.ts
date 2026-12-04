@@ -1,7 +1,6 @@
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
-import { approveDesign, requestDesignChanges } from "../../decision-choices";
 import type { Member } from "../../identity";
 import {
   decisionIssues,
@@ -17,6 +16,7 @@ import {
 import { issueActivityInput } from "../issue-activity/activity";
 import { appendPostgresIssueActivity } from "../issue-activity/postgres";
 import type { HumanApprovalStore } from "./contract";
+import { humanApprovalDesignOutcomeQuery } from "./design-outcome-query";
 import { humanApprovalEvidenceQueries } from "./queries";
 
 type Db = (typeof Database)["Service"];
@@ -28,6 +28,7 @@ type Writer = Pick<Member, "organisationId" | "source" | "relayedCrew"> & {
 export function humanApprovalStorePostgres(db: Db, member: Writer): HumanApprovalStore {
   const org = member.organisationId;
   const evidence = humanApprovalEvidenceQueries({ issueDocuments, documentRevisions }, org);
+  const outcomes = humanApprovalDesignOutcomeQuery({ decisionIssues, decisions, users }, org);
   return {
     documents: (issueId, scope) =>
       db
@@ -104,42 +105,10 @@ export function humanApprovalStorePostgres(db: Db, member: Writer): HumanApprova
       db
         .select({ choices: decisions.choices, status: decisions.status })
         .from(decisionIssues)
-        .innerJoin(
-          decisions,
-          and(
-            eq(decisions.organisationId, decisionIssues.organisationId),
-            eq(decisions.id, decisionIssues.decisionId),
-          ),
-        )
-        .innerJoin(
-          users,
-          and(
-            eq(users.organisationId, decisions.organisationId),
-            eq(
-              users.id,
-              sql`coalesce(${decisions.acceptedByUserId}, ${decisions.rejectedByUserId})`,
-            ),
-          ),
-        )
-        .where(
-          and(
-            eq(decisionIssues.organisationId, org),
-            eq(decisionIssues.issueId, issue.id),
-            eq(decisions.projectId, issue.projectId),
-            or(
-              and(eq(decisions.status, "accepted"), eq(decisions.selectedOptionId, approveDesign)),
-              and(
-                eq(decisions.status, "rejected"),
-                eq(decisions.selectedOptionId, requestDesignChanges),
-              ),
-            ),
-            isNull(users.agentRank),
-          ),
-        )
-        .orderBy(
-          sql`coalesce(${decisions.acceptedAt}, ${decisions.rejectedAt}) desc`,
-          desc(decisions.id),
-        ),
+        .innerJoin(decisions, outcomes.decisionJoin)
+        .innerJoin(users, outcomes.answererJoin)
+        .where(outcomes.eligible(issue))
+        .orderBy(...outcomes.order),
     readyImage: (issueId, imageIds, lockEvidence) => {
       const imageRows = db
         .select({ id: uploads.id })
