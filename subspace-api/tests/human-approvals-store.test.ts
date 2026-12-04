@@ -468,7 +468,16 @@ function cases(run: Harness) {
         expect(yield* Effect.flip(b.require(ids.issue))).toMatchObject({ detail: frontendMessage });
         expect(yield* b.status(ids.issue)).toMatchObject({ allMet: false });
 
-        yield* b.setContent(ids.designDoc, 1, picture(ids.validImage));
+        yield* b.setContent(ids.designDoc, 1, "No screenshot candidates.");
+        expect(yield* Effect.flip(b.require(ids.issue))).toMatchObject({ detail: frontendMessage });
+        const invalidCandidates = [ids.pendingImage, ids.fileUpload, ids.plainImage, id(999)];
+        yield* b.setContent(ids.designDoc, 1, invalidCandidates.map(picture).join("\n"));
+        expect(yield* Effect.flip(b.require(ids.issue))).toMatchObject({ detail: frontendMessage });
+        yield* b.setContent(
+          ids.designDoc,
+          1,
+          [...invalidCandidates, ids.validImage].map(picture).join("\n"),
+        );
         yield* b.require(ids.issue);
         expect(yield* b.status(ids.issue)).toMatchObject({
           allMet: true,

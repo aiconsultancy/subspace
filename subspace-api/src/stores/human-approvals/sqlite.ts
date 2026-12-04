@@ -21,7 +21,7 @@ import {
   reconcileHumanApprovalReadinessWith,
 } from "./policy";
 import { humanApprovalDesignOutcomeQuery } from "./design-outcome-query";
-import { humanApprovalEvidenceQueries } from "./queries";
+import { humanApprovalEvidenceQueries, readyImageCandidateFilter } from "./queries";
 
 type Writer = Pick<Member, "organisationId" | "source" | "relayedCrew"> & {
   readonly id: string | null;
@@ -135,15 +135,7 @@ export function humanApprovalReadsSqlite(
       tx
         .select({ id: sqlite.uploads.id })
         .from(sqlite.uploads)
-        .where(
-          and(
-            eq(sqlite.uploads.organisationId, org),
-            eq(sqlite.uploads.issueId, canonical(issueId)),
-            eq(sqlite.uploads.kind, "image"),
-            eq(sqlite.uploads.state, "ready"),
-            inArray(sqlite.uploads.id, imageIds),
-          ),
-        )
+        .where(readyImageCandidateFilter(sqlite.uploads, org, canonical(issueId), imageIds))
         .limit(1)
         .pipe(Effect.map(([image]) => image !== undefined)),
     readyIssues: (projectId) =>
