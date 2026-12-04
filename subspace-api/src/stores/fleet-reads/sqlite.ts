@@ -5,10 +5,9 @@ import * as sqlite from "../../db/sqlite-schema";
 import { cursorTimeFromDate, encodeCursor, readCursor } from "../../paging";
 import { findFleetSqlite } from "../fleet-lookup/sqlite";
 import type { FleetReadPage, FleetRow } from "./reads";
-import { fleetIdScope } from "../fleet-lookup/query";
-import { fleetRosterQuery, fleetRosters } from "./queries";
+import { loadFleetReads, readFleetShips, sqliteRows } from "./queries";
 
-type SqliteReader = Pick<SqliteDatabase, "select">;
+type SqliteReader = Pick<SqliteDatabase, "all">;
 
 /** Loads the ships and agents of the given fleets, within the organisation, in the caller's snapshot. */
 export function loadFleetReadsSqlite(
@@ -16,14 +15,7 @@ export function loadFleetReadsSqlite(
   organisationId: string,
   rows: readonly FleetRow[],
 ) {
-  return Effect.gen(function* () {
-    const ids = rows.map(({ id }) => id);
-    if (!ids.length) return [];
-    const query = fleetRosterQuery(sqlite, organisationId, ids);
-    const shipRows = yield* db.select().from(sqlite.ships).where(query.ships);
-    const agents = yield* db.select().from(sqlite.users).where(query.agents);
-    return fleetRosters(rows, shipRows, agents);
-  });
+  return loadFleetReads(sqliteRows(db), organisationId, rows);
 }
 
 /** One organisation's fleet page and cursor, read in one native snapshot. */
@@ -77,28 +69,7 @@ export function findFleetReadSqlite(db: SqliteDatabase, organisationId: string, 
 
 /** A fleet's ships in the caller's SQLite transaction, or null when it is missing there. */
 export function readFleetShipsSqlite(db: SqliteReader, organisationId: string, fleetId: string) {
-  const fleetKey = fleetId.toLowerCase();
-  return Effect.gen(function* () {
-    const [fleet] = yield* db
-      .select({ id: sqlite.fleets.id })
-      .from(sqlite.fleets)
-      .where(fleetIdScope(sqlite.fleets, organisationId, fleetKey));
-    if (!fleet) return null;
-    const { ships } = sqlite;
-    return yield* db
-      .select({
-        id: ships.id,
-        organisationId: ships.organisationId,
-        fleetId: ships.fleetId,
-        name: ships.name,
-        channel: ships.channel,
-        createdAt: ships.createdAt,
-        updatedAt: ships.updatedAt,
-        version: ships.version,
-      })
-      .from(ships)
-      .where(eq(ships.fleetId, fleetKey));
-  });
+  return readFleetShips(sqliteRows(db), organisationId, fleetId);
 }
 
 /** A fleet's ships, read in one snapshot. */

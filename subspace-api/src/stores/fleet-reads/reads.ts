@@ -3,7 +3,17 @@ import { dateTime } from "../../validation";
 
 export type FleetRow = typeof fleets.$inferSelect;
 export type ShipRow = typeof ships.$inferSelect;
-export type AgentRow = typeof users.$inferSelect;
+export type AgentRow = Pick<
+  typeof users.$inferSelect,
+  | "id"
+  | "displayName"
+  | "agentFleetId"
+  | "agentShipId"
+  | "agentShip"
+  | "agentRank"
+  | "agentIrcNick"
+  | "active"
+>;
 
 /** One fleet with its ships and agents, as either backend reads them from its own schema. */
 export type FleetRead = {
