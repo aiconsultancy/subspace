@@ -104,7 +104,7 @@ const seed = {
       organisationId: ids.org,
       ownerId: ids.admin,
       name: "Web work",
-      fleetId: ids.alpha,
+      parentId: ids.alphaInitiative,
     },
     { id: ids.looseInitiative, organisationId: ids.org, ownerId: ids.admin, name: "Loose work" },
   ],
@@ -172,6 +172,8 @@ const seed = {
     { organisationId: ids.org, projectId: ids.webProject, repository: "acme/api" },
     { organisationId: ids.org, projectId: ids.legacyProject, repository: "acme/legacy" },
     { organisationId: ids.org, projectId: ids.looseProject, repository: "acme/loose" },
+    { organisationId: ids.org, projectId: ids.webProject, repository: "acme/web-extra" },
+    { organisationId: ids.org, projectId: ids.looseProject, repository: "acme/loose-extra" },
   ],
 };
 
@@ -386,6 +388,26 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
         ).toEqual([
           { repository: "acme/api", id: ids.webProject, key: "WEB", fleetId: ids.alpha },
           { repository: "acme/loose", id: ids.looseProject, key: "LOO", fleetId: null },
+        ]);
+      }),
+  ],
+  [
+    "preserves every repository mapping in request order for inherited and unassigned projects",
+    (a) =>
+      Effect.gen(function* () {
+        const checks = yield* a.run((store) =>
+          checkProjectsWith(store, ids.org, [
+            "acme/loose",
+            "Acme/API",
+            "acme/loose-extra",
+            "acme/web-extra",
+          ]),
+        );
+        expect(checks).toEqual([
+          { repository: "acme/loose", id: ids.looseProject, key: "LOO", fleetId: null },
+          { repository: "acme/api", id: ids.webProject, key: "WEB", fleetId: ids.alpha },
+          { repository: "acme/loose-extra", id: ids.looseProject, key: "LOO", fleetId: null },
+          { repository: "acme/web-extra", id: ids.webProject, key: "WEB", fleetId: ids.alpha },
         ]);
       }),
   ],

@@ -1,13 +1,17 @@
-import { and, eq } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import type { Member } from "../../identity";
-import { scopedInitiativePolicy, visibleProjectFilter } from "../../initiative-policy";
+import { scopedInitiativePolicy } from "../../initiative-policy";
 import { mediaRemoval } from "../../issue-media";
 import { projects, uploads, users } from "../../schema";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import type { MediaReadStore, MediaRow } from "./contract";
-import { issueMediaFilter, readyMediaFilter, uploaderJoin } from "./query";
+import {
+  issueMediaFilter,
+  mediaProjectVisibilityFilter,
+  readyMediaFilter,
+  uploaderJoin,
+} from "./query";
 
 /** An issue is readable when no initiative scope applies, or its project is visible to the member. */
 export function readableIssuePostgres(db: EffectPgDatabase, member: Member, reference: string) {
@@ -20,11 +24,7 @@ export function readableIssuePostgres(db: EffectPgDatabase, member: Member, refe
       .select({ id: projects.id })
       .from(projects)
       .where(
-        and(
-          eq(projects.organisationId, member.organisationId),
-          eq(projects.id, issue.projectId),
-          visibleProjectFilter(policy, projects.initiativeId),
-        ),
+        mediaProjectVisibilityFilter(projects, member.organisationId, issue.projectId, policy),
       );
     return visible ? issue : undefined;
   });

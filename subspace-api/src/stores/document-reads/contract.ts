@@ -14,8 +14,18 @@ export type DocumentRow = {
   readonly author: UserRecord;
 };
 export type RevisionRow = { readonly rev: RevisionRecord; readonly author: UserRecord };
+export type DocumentMetadataRow = Omit<DocumentRow, "rev"> & {
+  readonly rev: Pick<RevisionRecord, "title">;
+};
+export type RevisionMetadataRow = {
+  readonly rev: Pick<RevisionRecord, "number" | "title" | "createdAt" | "note">;
+  readonly author: UserRecord;
+};
 export type DocumentFilter = { readonly type?: ReviewKindValue; readonly includeArchived: boolean };
-export type IssueDocuments = { readonly issueId: string; readonly rows: readonly DocumentRow[] };
+export type IssueDocuments = {
+  readonly issueId: string;
+  readonly rows: readonly DocumentMetadataRow[];
+};
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError | ReturnType<typeof problem>>;
 
@@ -30,5 +40,6 @@ export type DocumentReadStore = {
     issueReference: string,
     filter: DocumentFilter,
   ) => Query<IssueDocuments | undefined>;
-  readonly revisions: (documentId: string, number?: number) => Query<RevisionRow[]>;
+  readonly revisions: (documentId: string, number: number) => Query<RevisionRow[]>;
+  readonly revisionMetadata: (documentId: string) => Query<RevisionMetadataRow[]>;
 };

@@ -78,7 +78,7 @@ const original = Buffer.from("Original contents, checked by digest.\n");
 const altered = Buffer.from("Modified contents, checked by digest.\n");
 const outsideText = Buffer.from("Other organisation file.\n");
 
-function plan() {
+function plan(scope?: "placed" | "unplaced" | "hidden" | "waiting") {
   const org = id();
   const other = id();
   const uploader = id();
@@ -100,6 +100,8 @@ function plan() {
   const truncated = id();
   const tampered = id();
   const outside = id();
+  const initiative = id();
+  const otherInitiative = id();
   const upload = (row: UploadPlan) => row;
   return {
     org,
@@ -120,7 +122,12 @@ function plan() {
     tampered,
     outside,
     organisations: [
-      { id: org, provider: "dev" as const, externalId: `media-${org}` },
+      {
+        id: org,
+        provider: "dev" as const,
+        externalId: `media-${org}`,
+        initiativeAccessMode: scope ? ("scoped" as const) : ("organisation" as const),
+      },
       { id: other, provider: "dev" as const, externalId: `media-${other}` },
     ],
     users: [
@@ -146,6 +153,23 @@ function plan() {
         role: "admin" as const,
       },
     ],
+    initiatives: scope
+      ? [
+          { id: initiative, organisationId: org, ownerId: uploader, name: "Media scope" },
+          { id: otherInitiative, organisationId: org, ownerId: uploader, name: "Other scope" },
+        ]
+      : [],
+    memberships:
+      scope && scope !== "waiting"
+        ? [
+            {
+              organisationId: org,
+              initiativeId: scope === "placed" ? initiative : otherInitiative,
+              userId: colleague,
+              role: "viewer" as const,
+            },
+          ]
+        : [],
     projects: [
       {
         id: homeProject,
@@ -155,6 +179,8 @@ function plan() {
         leadId: uploader,
         createdByUserId: uploader,
         defaultStateId: homeState,
+        initiativeId: scope && scope !== "unplaced" ? initiative : null,
+        archivedAt: scope === "placed" ? at(9) : null,
       },
       {
         id: otherProject,
@@ -388,6 +414,9 @@ function seedSqlite(db: SqliteDatabase, data: Plan) {
   return Effect.gen(function* () {
     yield* db.insert(sqlite.organisations).values(data.organisations);
     yield* db.insert(sqlite.users).values(data.users);
+    if (data.initiatives.length) yield* db.insert(sqlite.initiatives).values(data.initiatives);
+    if (data.memberships.length)
+      yield* db.insert(sqlite.initiativeMemberships).values(data.memberships);
     yield* db.insert(sqlite.projects).values(data.projects);
     yield* db
       .insert(sqlite.states)
@@ -410,6 +439,9 @@ function seedPostgres(db: (typeof Database)["Service"], data: Plan) {
   return Effect.gen(function* () {
     yield* db.insert(postgres.organisations).values(data.organisations);
     yield* db.insert(postgres.users).values(data.users);
+    if (data.initiatives.length) yield* db.insert(postgres.initiatives).values(data.initiatives);
+    if (data.memberships.length)
+      yield* db.insert(postgres.initiativeMemberships).values(data.memberships);
     yield* db.insert(postgres.projects).values(data.projects);
     yield* db.insert(postgres.states).values(data.states);
     yield* db.insert(postgres.issues).values(data.issues);
@@ -499,6 +531,28 @@ const mediaIds = (items: readonly { readonly id?: string; readonly mediaId?: str
   items.map((item) => item.id ?? item.mediaId);
 
 function mediaReadTests(open: () => Promise<Store>) {
+  for (const scope of ["placed", "unplaced", "hidden", "waiting"] as const) {
+    test(`scoped media visibility preserves ${scope} project access`, async () => {
+      const scopedStore = await open();
+      try {
+        const fixture = plan(scope);
+        const { uploader, colleague } = await scopedStore.seed(fixture);
+        const readable = (member: Member, reference: string) =>
+          scopedStore.run(({ media }) => media.readableIssue(member, reference));
+        for (const reference of [fixture.issue.toUpperCase(), "med-9"]) {
+          expect((await readable(colleague, reference))?.id).toBe(
+            scope === "placed" ? fixture.issue : undefined,
+          );
+          expect((await readable(uploader, reference))?.id).toBe(fixture.issue);
+        }
+        expect(await readable(colleague, fixture.otherIssue)).toBeUndefined();
+        expect(await readable(colleague, "MED-404")).toBeUndefined();
+      } finally {
+        await scopedStore.close();
+      }
+    });
+  }
+
   let store: Store;
   let data: Plan;
   let members: Members;

@@ -4,6 +4,17 @@ import type * as sqlite from "../../db/sqlite-schema";
 import { issueMediaFilter } from "../media-reads/query";
 import type { ApprovalScope } from "./contract";
 
+export const frontendLabelFilter = (
+  labels: typeof postgres.labels | typeof sqlite.labels,
+  organisationId: string,
+  labelIds: readonly string[],
+) =>
+  and(
+    eq(labels.organisationId, organisationId),
+    inArray(labels.id, labelIds),
+    sql`lower(${labels.name}) = 'frontend'`,
+  );
+
 export const readyImageCandidateFilter = (
   uploads: typeof postgres.uploads | typeof sqlite.uploads,
   organisationId: string,
