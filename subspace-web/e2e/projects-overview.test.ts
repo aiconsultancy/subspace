@@ -1,15 +1,8 @@
-import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
-import type { Page } from "@playwright/test";
+import { expectNoViolations } from "./helpers.ts";
 
 const overview = "/projects/PLAT?as=admin&latency=0";
-
-async function expectNoViolations(page: Page) {
-  const results = await new AxeBuilder({ page }).analyze();
-
-  expect(results.violations).toStrictEqual([]);
-}
 
 for (const theme of ["dark", "light"] as const) {
   test.describe(`a project's overview in the ${theme} theme`, () => {

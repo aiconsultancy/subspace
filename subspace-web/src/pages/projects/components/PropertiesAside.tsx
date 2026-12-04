@@ -1,3 +1,4 @@
+import { panelClass, textLinkClass } from "@/components/patterns/classes.ts";
 import { Link } from "@tanstack/react-router";
 
 import { DateText } from "@/components/patterns/DateText.tsx";
@@ -6,7 +7,6 @@ import { Priority } from "@/components/patterns/Priority.tsx";
 import { StatusLozenge } from "@/components/patterns/StatusLozenge.tsx";
 
 import { LatestUpdate } from "./LatestUpdate.tsx";
-import { textLinkClass } from "./panel.ts";
 
 import type {
   Project,
@@ -41,7 +41,7 @@ export function PropertiesAside({
   return (
     <aside
       aria-label="Project properties"
-      className="rounded-lg border border-line bg-background p-4 sm:p-6 min-[981px]:sticky min-[981px]:top-20"
+      className={`${panelClass} min-[981px]:sticky min-[981px]:top-20`}
     >
       <h3 className="mb-3 text-heading font-semibold text-strong">
         Properties

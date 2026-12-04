@@ -1,7 +1,7 @@
+import { Textarea } from "@/components/ui/input.tsx";
 import { useId, useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
-import { textareaClass } from "@/pages/issues/components/fields.ts";
 
 /** Puts the caret in the box when the form opens. */
 function focusOnOpen(element: HTMLTextAreaElement | null) {
@@ -40,14 +40,14 @@ export function CommentForm({
       <label htmlFor={id} className="text-[13px] font-semibold">
         {label}
       </label>
-      <textarea
+      <Textarea
         id={id}
         ref={focusOnOpen}
         value={body}
         onChange={(event) => {
           setBody(event.target.value);
         }}
-        className={`${textareaClass} min-h-20`}
+        className="min-h-20"
       />
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onCancel}>

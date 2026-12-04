@@ -57,7 +57,7 @@ export function PeoplePage() {
           <Skeleton variant="rows" count={6} label="Loading people" />
         ) : null}
 
-        {ready && page.served ? (
+        {ready ? (
           <AwaitingAccess
             people={page.waiting}
             hidden={page.hidden}

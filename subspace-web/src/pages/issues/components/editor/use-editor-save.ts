@@ -1,10 +1,10 @@
 import { useState } from "react";
 
 import { toApiError } from "@/lib/api/errors.ts";
-import { writeErrorSentence } from "@/pages/issues/messages.ts";
+import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
 
-import { firstError, serverErrors, validate } from "./editor-model.ts";
-import { problemFor } from "./editor-mode.ts";
+import { apiFields, firstError, validate } from "./editor-model.ts";
+import { problemFor, rebasedNote } from "./editor-mode.ts";
 
 import type {
   EditorErrors,
@@ -27,14 +27,14 @@ export interface EditorSaveOptions {
   readonly onSubmit: IssueEditorDrawerProps["onSubmit"];
   readonly onReload: IssueEditorDrawerProps["onReload"];
   readonly focusField: (field: EditorField | null) => void;
-  /** Starts again from the issue as it is now (after a conflict). */
-  readonly restart: (issue: IssueDetail) => void;
+  /** Moves the edit onto the issue as it is now; the fields both people changed. */
+  readonly rebase: (issue: IssueDetail) => readonly EditorField[];
 }
 
 /**
  * Saving the drawer: client checks first, then the API. A 422 puts messages
- * under the fields; a conflict on edit offers the other person's changes;
- * nothing is ever sent again without the person.
+ * under the fields; a conflict on edit loads the other person's changes
+ * under the person's own; nothing is ever sent again without the person.
  */
 export function useEditorSave({
   edit,
@@ -44,7 +44,7 @@ export function useEditorSave({
   onSubmit,
   onReload,
   focusField,
-  restart,
+  rebase,
 }: EditorSaveOptions) {
   const [errors, setErrors] = useState<EditorErrors>({});
   const [problem, setProblem] = useState<EditorProblem | null>(null);
@@ -72,7 +72,9 @@ export function useEditorSave({
       const failure = toApiError(error);
 
       const server =
-        failure.kind === "invalid" ? serverErrors(failure).fields : {};
+        failure.kind === "invalid"
+          ? splitFieldErrors(failure, apiFields).fields
+          : {};
 
       setErrors(server);
       setProblem(problemFor(failure, edit));
@@ -87,12 +89,13 @@ export function useEditorSave({
     setReloading(true);
 
     try {
-      restart(await onReload());
+      const both = rebase(await onReload());
+
       setErrors({});
-      setProblem(null);
+      setProblem(rebasedNote(both));
       setReloading(false);
     } catch (error) {
-      setProblem({ message: writeErrorSentence(toApiError(error)) });
+      setProblem({ message: writeProblem(toApiError(error), "issue") });
       setReloading(false);
     }
   };

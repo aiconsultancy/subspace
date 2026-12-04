@@ -4,13 +4,15 @@ import { useState } from "react";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
 import { useLogDecision } from "@/integrations/decisions/mutations.ts";
 import { useServices } from "@/app/services-context.ts";
+import { toApiError } from "@/lib/api/errors.ts";
+import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
 import { loggedState } from "./history-state.ts";
 import { referenceProblem } from "./lifecycle.ts";
 import {
   checkFields,
   logBody,
-  logFailure,
   predecessorProblem,
+  serverFields,
   validateLog,
 } from "./log-decision.ts";
 
@@ -77,10 +79,32 @@ export function useLogSubmit(
         state: loggedState,
       });
     } catch (error) {
-      const failure = logFailure(error, draft.supersedes);
+      const apiError = toApiError(error);
+      const message = writeProblem(apiError, "project");
 
-      setErrors(failure.kind === "fields" ? failure.errors : {});
-      setFormError(failure.formError);
+      // A 409 with a predecessor: it was replaced or changed meanwhile.
+      if (
+        (apiError.kind === "refused" || apiError.kind === "versionConflict") &&
+        draft.supersedes.trim() !== ""
+      ) {
+        setErrors({ supersedes: message });
+        setFormError(checkFields);
+
+        return;
+      }
+
+      const { fields, others } = splitFieldErrors(apiError, serverFields);
+      const placed = Object.keys(fields).length > 0;
+
+      setErrors(fields);
+
+      if (others.length > 0) setFormError(others.join(" "));
+      else if (placed) setFormError(checkFields);
+      else if (apiError.kind === "forbidden")
+        setFormError(
+          `${message} You may only have view access to this project.`,
+        );
+      else setFormError(message);
     }
   };
 

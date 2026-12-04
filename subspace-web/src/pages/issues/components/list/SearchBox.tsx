@@ -1,3 +1,4 @@
+import { Input } from "@/components/ui/input.tsx";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { maxSearchLength } from "@/pages/issues/query.ts";
@@ -34,7 +35,7 @@ export function SearchBox({ placeholder, onSearch }: SearchBoxProps) {
   }, [text]);
 
   return (
-    <input
+    <Input
       type="search"
       aria-label="Search issues"
       placeholder={placeholder}
@@ -49,7 +50,7 @@ export function SearchBox({ placeholder, onSearch }: SearchBoxProps) {
         event.preventDefault();
         apply(text);
       }}
-      className="h-8 w-[280px] max-w-full rounded-md border border-input bg-background px-2.5 text-[13px] text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+      className="w-[280px] max-w-full"
     />
   );
 }

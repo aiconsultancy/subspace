@@ -1,7 +1,7 @@
+import { textLinkClass } from "@/components/patterns/classes.ts";
 import { Link } from "@tanstack/react-router";
 
 import { formatDate } from "@/lib/format/dates.ts";
-import { textLinkClass } from "@/pages/projects/components/panel.ts";
 
 import {
   authorName,

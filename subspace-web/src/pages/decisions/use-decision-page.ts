@@ -11,8 +11,6 @@ import {
 } from "@/integrations/projects/directory.ts";
 import { accessFor } from "@/integrations/identity/identity.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { useServices } from "@/app/services-context.ts";
-import { lifecycleIn } from "./filters.ts";
 import { useDecisionRefresh } from "./use-decision-refresh.ts";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
@@ -24,7 +22,6 @@ import type { DecisionDetail } from "@/integrations/decisions/types.ts";
  * editors are dropped.
  */
 export function useDecisionPage(reference: string) {
-  const { auth } = useServices();
   const identity = useIdentity();
   const directory = useProjectDirectory();
   const decision = useDecision(reference);
@@ -34,7 +31,6 @@ export function useDecisionPage(reference: string) {
   const [ownHeading, setOwnHeading] = useState<string | null>(null);
   const [focusOutcome, setFocusOutcome] = useState(false);
 
-  const lifecycle = lifecycleIn(identity.me.features);
   const projectKey = decision.data?.projectKey;
 
   const project =
@@ -55,7 +51,6 @@ export function useDecisionPage(reference: string) {
     decision,
     revisions,
     identity,
-    lifecycle,
     project,
     projectsLoaded: directory.data !== undefined,
     viewOnly:
@@ -83,9 +78,6 @@ export function useDecisionPage(reference: string) {
     reread,
     /** The decision is gone, or access to it: read it again from scratch. */
     reload,
-    signIn: () => {
-      auth.noteUnauthorised();
-    },
   };
 }
 

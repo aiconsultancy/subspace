@@ -13,7 +13,7 @@ import {
   useThreads,
 } from "@/integrations/issues/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-import { writeErrorSentence } from "@/pages/issues/messages.ts";
+import { writeProblem } from "@/lib/api/messages.ts";
 
 import type {
   Comment,
@@ -22,7 +22,7 @@ import type {
 } from "@/integrations/issues/types.ts";
 
 const conflictText =
-  "Someone else changed this comment while you were working. It has been reloaded; make your change again.";
+  "Someone else changed this comment while you were working. It has been reloaded with your text kept; save it again.";
 
 /**
  * The Activity panel's data and state: activity lines, comment threads,
@@ -48,7 +48,7 @@ export function useConversation(
     const problem = toApiError(error);
     const conflict = problem.kind === "versionConflict";
 
-    setNotice(conflict ? conflictText : writeErrorSentence(problem, "comment"));
+    setNotice(conflict ? conflictText : writeProblem(problem, "comment"));
 
     if (conflict || problem.kind === "forbidden")
       void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });

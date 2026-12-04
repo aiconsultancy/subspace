@@ -1,7 +1,5 @@
-import { inputClass } from "@/pages/issues/components/fields.ts";
-
-import { FieldError } from "./FieldError.tsx";
-import { FieldShell } from "./FieldShell.tsx";
+import { FormField } from "@/components/patterns/FormField.tsx";
+import { Input } from "@/components/ui/input.tsx";
 
 import type { EditorErrors } from "./editor-model.ts";
 import type { Register } from "./editor-types.ts";
@@ -24,8 +22,8 @@ export function TitleField({
   const error = errors.title;
 
   return (
-    <FieldShell label="Title" htmlFor={id}>
-      <input
+    <FormField id={id} label="Title" error={error}>
+      <Input
         id={id}
         ref={register("title")}
         type="text"
@@ -36,9 +34,7 @@ export function TitleField({
         onChange={(event) => {
           onChange(event.target.value);
         }}
-        className={inputClass}
       />
-      <FieldError id={`${id}-error`} text={error} />
-    </FieldShell>
+    </FormField>
   );
 }

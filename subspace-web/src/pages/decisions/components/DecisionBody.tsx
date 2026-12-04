@@ -1,5 +1,5 @@
+import { panelClass } from "@/components/patterns/classes.ts";
 import { textOf } from "@/pages/decisions/answering.ts";
-import { panelClass } from "@/pages/decisions/field-styles.ts";
 import { Markdown } from "@/components/content";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";

@@ -6,11 +6,13 @@
  *   without one; an option may ask for notes, optionally or always;
  * - a design or document approval is signed off with its approve option or
  *   sent back with "request-changes" and written notes; it has no Reject;
- * - with the decision lifecycle, Answer and Reject carry an optional
- *   comment on any proposal; without it only an option with notes does.
+ * - Answer and Reject carry an optional comment on any proposal, required
+ *   only by an option that asks for notes.
  *
  * Whether the person may answer at all is the API's `canAnswer`.
  */
+import { writeProblem } from "@/lib/api/messages.ts";
+
 import type { ApiError } from "@/lib/api/errors.ts";
 import type {
   ApprovalTarget,
@@ -27,13 +29,16 @@ export const notesLimit = 2000;
 export const notesRequired = "Add notes for this option.";
 export const notesNotTaken = "This answer doesn't take notes.";
 
+/** The option the person chose is no longer on the proposal. */
+export function optionGone(label: string) {
+  return `“${label}” is no longer offered. Choose another option.`;
+}
+
 export const changedWhileAnswering =
   "This decision changed while you were answering. Check it, then answer again.";
 
 export const answeredMeanwhile =
   "This decision was answered while you were answering.";
-
-export const rejectDropsNotes = "Rejecting doesn’t keep your notes.";
 
 export type AnswerKind = "plain" | "choices" | "approval";
 
@@ -109,17 +114,13 @@ function notesRule(option: DecisionOption | null) {
 export function notesAskedFor(
   decision: WithChoices,
   optionId: string | null,
-  lifecycle: boolean,
-): "optional" | "required" | null {
-  const kind = answerKind(decision);
+): "optional" | "required" {
+  if (answerKind(decision) === "approval" && optionId === requestChanges)
+    return "required";
 
-  if (kind === "approval" && optionId === requestChanges) return "required";
-
-  const rule = notesRule(optionById(decision, optionId));
-
-  if (lifecycle) return rule === "required" ? "required" : "optional";
-
-  return kind === "choices" ? rule : null;
+  return notesRule(optionById(decision, optionId)) === "required"
+    ? "required"
+    : "optional";
 }
 
 /** The notes box's label for a rule. */
@@ -127,17 +128,13 @@ export function notesLabel(
   decision: WithChoices,
   optionId: string | null,
   rule: "optional" | "required",
-  lifecycle: boolean,
 ) {
   if (answerKind(decision) === "approval" && optionId === requestChanges)
     return "What should change? (required)";
 
-  if (lifecycle)
-    return rule === "required"
-      ? "Comment (required to answer)"
-      : "Comment (optional)";
-
-  return rule === "required" ? "Notes (required)" : "Notes (optional)";
+  return rule === "required"
+    ? "Comment (required to answer)"
+    : "Comment (optional)";
 }
 
 export interface AnswerDraft {
@@ -212,7 +209,6 @@ function approvalAnswer(
 export function buildAnswer(
   decision: Pick<DecisionDetail, "choices" | "version">,
   draft: AnswerDraft,
-  lifecycle: boolean,
 ): BuiltAnswer {
   const approval = approvalOf(decision);
 
@@ -222,20 +218,14 @@ export function buildAnswer(
   const option = optionById(decision, draft.optionId);
   const notes = draft.notes.trim();
 
-  const sendsNotes =
-    lifecycle ||
-    (kind === "choices" &&
-      draft.action === "accept" &&
-      notesRule(option) !== null);
-
-  if (sendsNotes && tooLong(notes)) return fail("notes", tooLongMessage);
+  if (tooLong(notes)) return fail("notes", tooLongMessage);
 
   const body: DecisionStatusBody = {
     status: draft.action === "reject" ? "rejected" : "accepted",
     version: decision.version,
   };
 
-  if (sendsNotes && notes !== "") body.answerNotes = notes;
+  if (notes !== "") body.answerNotes = notes;
 
   if (kind === "plain" || draft.action === "reject") return { ok: true, body };
 
@@ -247,32 +237,36 @@ export function buildAnswer(
   return { ok: true, body: { ...body, selectedOptionId: option.id } };
 }
 
-/** Where a 400 or 422 from the status route belongs. */
-export function answerProblemFrom(error: ApiError): AnswerProblem {
-  const errors = error.fieldErrors;
+/**
+ * The API's `detail` for a 400 about the notes. It sends answer problems
+ * as a detail only, never as field errors (see the API's
+ * decision-choices); "invalid fields" is its schema check, which only the
+ * notes' 2,000-character limit can fail.
+ */
+const notesDetails = new Set([
+  notesRequired,
+  notesNotTaken,
+  "Describe the requested changes.",
+  "Send approval feedback with Request changes.",
+  "Revision notes belong to an approval changes request.",
+  "The request contains invalid fields.",
+]);
 
-  const named = (name: string) =>
-    Object.entries(errors).find(
-      ([key]) => key.toLowerCase() === name.toLowerCase(),
-    )?.[1] ?? [];
+/** Its `detail` for a 400 about the option. */
+const optionDetails = new Set([
+  "Choose an option to accept this proposal.",
+  "The selected option is not on this proposal.",
+]);
 
-  const notes = [...named("answerNotes"), ...named("revisionNotes")];
+/** Where a 400 from the status route belongs, from the API's detail. */
+export function answerProblem(error: ApiError): AnswerProblem {
+  const detail = error.problem?.detail ?? "";
 
-  if (notes.length > 0) return { field: "notes", message: notes.join(" ") };
+  if (notesDetails.has(detail)) return { field: "notes", message: detail };
 
-  const messages = Object.values(errors).flat();
+  if (optionDetails.has(detail)) return { field: "option", message: detail };
 
-  const known = [error.message, ...messages].find(
-    (message) => message === notesRequired || message === notesNotTaken,
-  );
-
-  if (known !== undefined) return { field: "notes", message: known };
-
-  const option = named("selectedOptionId");
-
-  if (option.length > 0) return { field: "option", message: option.join(" ") };
-
-  return { field: "action", message: messages[0] ?? error.message };
+  return { field: "action", message: writeProblem(error, "decision") };
 }
 
 /** The heading that replaces the form after the person's own answer. */

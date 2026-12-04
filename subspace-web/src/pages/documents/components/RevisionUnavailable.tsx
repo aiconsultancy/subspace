@@ -1,9 +1,5 @@
+import { panelClass, textLinkClass } from "@/components/patterns/classes.ts";
 import { Link } from "@tanstack/react-router";
-
-import {
-  panelClass,
-  textLinkClass,
-} from "@/pages/projects/components/panel.ts";
 
 import { revisionCount } from "@/pages/documents/document-view.ts";
 

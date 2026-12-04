@@ -149,18 +149,5 @@ describe("the decisions log", () => {
       expect(screen.getByText(/You can view Platform/u)).toBeVisible();
       await expect(axe(container)).resolves.toHaveNoViolations();
     });
-
-    it("leaves out the lifecycle on today's API", async () => {
-      await renderApp("/decisions?status=withdrawn", { api: "today" });
-
-      await expect(rows()).resolves.toHaveLength(6);
-      expect(
-        screen.queryByRole("button", { name: "Assigned to me" }),
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("button", { name: /^Withdrawn/u }),
-      ).not.toBeInTheDocument();
-      expect(screen.queryByText("No primary issue")).not.toBeInTheDocument();
-    });
   });
 });

@@ -7,9 +7,10 @@ import { rosterQuery } from "@/integrations/admin/queries.ts";
 import {
   describeRoleReplacement,
   describeRosterChange,
-  describeRosterProblem,
   describeRosterReadProblem,
+  grantFieldErrors,
   planRoleChange,
+  rosterWriteProblem,
 } from "./roster.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
@@ -53,29 +54,6 @@ export interface GrantFormOptions {
   readonly onStale: (initiativeId: string) => void;
 }
 
-/** What a failed write says, and where. */
-function failureOf(error: ApiError) {
-  const userId = error.fieldErrors["userId"];
-  const role = error.fieldErrors["role"];
-
-  if (error.kind === "invalid" && userId !== undefined)
-    return {
-      message: { tone: "error", text: userId.join(" ") } as const,
-      field: "person" as const,
-      roleError: null,
-    };
-
-  return {
-    message: {
-      tone: error.kind === "versionConflict" ? "warning" : "error",
-      text: describeRosterProblem(error),
-    } as const,
-    field: null,
-    roleError:
-      error.kind === "invalid" && role !== undefined ? role.join(" ") : null,
-  };
-}
-
 /**
  * The Give access form: its choices, its messages and the submit. The
  * roster is read before writing (unless the page shows it), and a role the
@@ -116,12 +94,20 @@ export function useGrantForm(options: GrantFormOptions) {
   }
 
   function fail(error: ApiError, id: string) {
-    const failure = failureOf(error);
+    const fields = grantFieldErrors(error);
+
+    const conflict = error.kind === "versionConflict";
 
     setConfirming(false);
-    setMessage(failure.message);
-    setField(failure.field);
-    setRoleError(failure.roleError);
+    setField(fields.person === undefined ? null : "person");
+    setRoleError(fields.person === undefined ? (fields.role ?? null) : null);
+
+    if (fields.person === undefined)
+      setMessage({
+        tone: conflict ? "warning" : "error",
+        text: rosterWriteProblem(error),
+      });
+    else setMessage({ tone: "error", text: fields.person });
 
     if (error.kind === "versionConflict" || error.kind === "forbidden")
       options.onStale(id);
@@ -240,6 +226,11 @@ export function useGrantForm(options: GrantFormOptions) {
     field,
     roleError,
     message,
+    /** True when a choice differs from where the drawer started. */
+    dirty:
+      personId !== (options.fixedPerson?.id ?? "") ||
+      initiativeId !== (options.fixedInitiative?.id ?? "") ||
+      role !== "contributor",
     choosePerson: (id: string) => {
       setPersonId(id);
       clear();

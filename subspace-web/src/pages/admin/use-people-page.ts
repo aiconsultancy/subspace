@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 
 import { useAfterRosterChange } from "@/integrations/admin/mutations.ts";
-import { awaitingAccess, rolesServed } from "./roster.ts";
+import { awaitingAccess } from "./roster.ts";
 
 import { exportPeople } from "./export-people.ts";
 import { useDismissedAccess } from "./use-dismissed-access.ts";
@@ -50,7 +50,6 @@ export function usePeoplePage() {
       (initiatives.data === undefined ? initiatives.error : null),
     refreshFailed: people.isRefetchError || initiatives.isRefetchError,
     rows,
-    served: people.data !== undefined && rolesServed(rows),
     shown: rows.filter((person) => matches(person, filter)),
     candidates: rows.filter((person) => !adminIds.has(person.id)),
     initiatives: initiativeList,

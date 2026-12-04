@@ -1,19 +1,21 @@
-import { writeErrorSentence } from "@/pages/issues/messages.ts";
+import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
 
-import { newValues, serverErrors, valuesOf } from "./editor-model.ts";
+import { apiFields, fieldLabels, newValues, valuesOf } from "./editor-model.ts";
 
-import type { EditorValues } from "./editor-model.ts";
+import type { EditorField, EditorValues } from "./editor-model.ts";
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 import type { ApiError } from "@/lib/api/errors.ts";
 
-/** What the drawer reports after a failed save. */
+/** What the drawer reports after a failed save, or after loading their changes. */
 export interface EditorProblem {
   readonly message: string;
   /** Other fields' messages from a 422, as a list. */
   readonly others?: readonly string[];
   /** Offer "Load their changes" (a version conflict on edit). */
   readonly conflict?: boolean;
+  /** A note, not a failure: their changes are loaded under the person's. */
+  readonly note?: boolean;
 }
 
 export type EditorMode =
@@ -50,8 +52,6 @@ export interface IssueEditorDrawerProps {
   ) => Promise<void>;
   /** Edit: reads the issue again after a conflict; resolves with it. */
   readonly onReload?: (() => Promise<IssueDetail>) | undefined;
-  /** Edit: whether a field differs from the issue, for the leave guard. */
-  readonly onChangedChange?: ((changed: boolean) => void) | undefined;
 }
 
 export function initialStart(mode: EditorMode): EditorStart {
@@ -69,17 +69,32 @@ export function problemFor(error: ApiError, edit: boolean): EditorProblem {
   if (error.kind === "invalid")
     return {
       message: "Check the highlighted fields.",
-      others: serverErrors(error).others,
+      others: splitFieldErrors(error, apiFields).others,
     };
 
   if (error.kind === "versionConflict" && edit)
     return {
       message:
-        "Someone else changed this issue while you were editing. Load their changes, then make yours again.",
+        "Someone else changed this issue while you were editing. Load their changes: what you changed stays.",
       conflict: true,
     };
 
-  return { message: writeErrorSentence(error) };
+  return { message: writeProblem(error, "issue") };
+}
+
+/** The note after loading their changes; `both` names fields both people changed. */
+export function rebasedNote(both: readonly EditorField[]): EditorProblem {
+  const kept = "Their changes are loaded, and what you changed is kept.";
+
+  if (both.length === 0)
+    return { message: `${kept} Save to apply your changes.`, note: true };
+
+  const names = both.map((field) => fieldLabels[field]).join(", ");
+
+  return {
+    message: `${kept} You both changed: ${names}. Check yours, then save.`,
+    note: true,
+  };
 }
 
 export function submitLabel(submitting: boolean, edit: boolean) {

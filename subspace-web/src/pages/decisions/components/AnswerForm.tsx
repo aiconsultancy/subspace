@@ -5,7 +5,6 @@ import {
   approvalOf,
   notesAskedFor,
   notesLabel,
-  rejectDropsNotes,
 } from "@/pages/decisions/answering.ts";
 import { optionHintId } from "@/pages/decisions/answer-ids.ts";
 import { Button } from "@/components/ui/button.tsx";
@@ -21,7 +20,6 @@ import type { AnswerOutcome } from "@/pages/decisions/use-answer.ts";
 export interface AnswerFormProps {
   readonly decision: DecisionDetail;
   readonly reference: string;
-  readonly lifecycle: boolean;
   readonly outcome: AnswerOutcome;
 }
 
@@ -34,18 +32,13 @@ const savingLabels = {
  * Answering a proposal: options (or an approval's two answers), the notes
  * or comment the rules ask for, and Accept or Answer with Reject.
  */
-export function AnswerForm({
-  decision,
-  reference,
-  lifecycle,
-  outcome,
-}: AnswerFormProps) {
-  const answer = useAnswer(decision, reference, lifecycle, outcome);
+export function AnswerForm({ decision, reference, outcome }: AnswerFormProps) {
+  const answer = useAnswer(decision, reference, outcome);
   const form = useRef<HTMLFormElement>(null);
   const notesRef = useRef<HTMLTextAreaElement>(null);
   const kind = answerKind(decision);
   const options = decision.choices?.options ?? [];
-  const rule = notesAskedFor(decision, answer.optionId, lifecycle);
+  const rule = notesAskedFor(decision, answer.optionId);
   const saving = answer.saving !== null;
   const { problem } = answer;
 
@@ -54,12 +47,6 @@ export function AnswerForm({
     ?.description?.trim()
     ? optionHintId(answer.optionId ?? "")
     : null;
-
-  const showsRejectHint =
-    !lifecycle &&
-    kind === "choices" &&
-    rule !== null &&
-    answer.notes.trim() !== "";
 
   // A problem moves focus to its field.
   useEffect(() => {
@@ -82,11 +69,7 @@ export function AnswerForm({
       ? savingLabels[action][kind === "plain" ? "plain" : "other"]
       : idle;
 
-  const actionProblem =
-    problem !== null &&
-    (problem.field === "action" || (problem.field === "notes" && rule === null))
-      ? problem.message
-      : null;
+  const actionProblem = problem?.field === "action" ? problem.message : null;
 
   return (
     <form
@@ -112,20 +95,18 @@ export function AnswerForm({
           }}
         />
       )}
-      {rule === null ? null : (
-        <NotesBox
-          ref={notesRef}
-          label={notesLabel(decision, answer.optionId, rule, lifecycle)}
-          required={rule === "required"}
-          value={answer.notes}
-          error={problem?.field === "notes" ? problem.message : null}
-          hintId={hint}
-          saving={saving}
-          onChange={(value) => {
-            answer.write(value);
-          }}
-        />
-      )}
+      <NotesBox
+        ref={notesRef}
+        label={notesLabel(decision, answer.optionId, rule)}
+        required={rule === "required"}
+        value={answer.notes}
+        error={problem?.field === "notes" ? problem.message : null}
+        hintId={hint}
+        saving={saving}
+        onChange={(value) => {
+          answer.write(value);
+        }}
+      />
       <div className="flex flex-wrap items-center gap-2">
         <Button
           type="submit"
@@ -140,23 +121,12 @@ export function AnswerForm({
             size="sm"
             variant="ghost"
             aria-disabled={saving ? true : undefined}
-            aria-describedby={
-              showsRejectHint ? "decision-reject-hint" : undefined
-            }
             onClick={() => {
               press("reject");
             }}
           >
             {label("reject", "Reject")}
           </Button>
-        ) : null}
-        {showsRejectHint ? (
-          <p
-            id="decision-reject-hint"
-            className="text-[13px] text-muted-foreground"
-          >
-            {rejectDropsNotes}
-          </p>
         ) : null}
       </div>
       {actionProblem === null ? null : (

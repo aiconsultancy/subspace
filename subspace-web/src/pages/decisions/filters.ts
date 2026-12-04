@@ -1,16 +1,12 @@
 /**
  * The decisions log's filters live in the address so a view can be linked:
  * `/decisions?status=accepted&project=PLAT&maker=agent&q=tokens`. No
- * `status` is the Proposed tab; `status=all` is every status. Withdrawn and
- * Assigned to me count only where the API serves the decision lifecycle.
+ * `status` is the Proposed tab; `status=all` is every status.
  */
 import type {
   DecisionFilters,
   DecisionStatus,
 } from "@/integrations/decisions/types.ts";
-
-/** The `/me.features` flag for assignment, withdrawal, comments and primary issues. */
-export const lifecycleFeature = "decisionLifecycle";
 
 export const defaultStatus: DecisionStatus = "proposed";
 
@@ -36,35 +32,22 @@ export interface DecisionsSearch {
   readonly q?: string | undefined;
 }
 
-/** Whether the API serves the decision lifecycle. */
-export function lifecycleIn(features: readonly string[]) {
-  return features.includes(lifecycleFeature);
-}
-
-function readStatus(value: string | undefined, lifecycle: boolean) {
+function readStatus(value: string | undefined) {
   if (value === allStatuses) return null;
 
-  const status = statuses.find((item) => item === value);
-
-  if (status === undefined || (status === "withdrawn" && !lifecycle))
-    return defaultStatus;
-
-  return status;
+  return statuses.find((item) => item === value) ?? defaultStatus;
 }
 
 /** The filters in the address; unknown values fall back to the defaults. */
-export function readFilters(
-  search: DecisionsSearch,
-  lifecycle: boolean,
-): DecisionFilters {
+export function readFilters(search: DecisionsSearch): DecisionFilters {
   const project = search.project?.trim().toUpperCase() ?? "";
   const maker = makers.find((item) => item === search.maker) ?? null;
 
   return {
-    status: readStatus(search.status, lifecycle),
+    status: readStatus(search.status),
     project: project === "" ? null : project,
     maker,
-    assignedToMe: lifecycle && search.assignedToMe === true,
+    assignedToMe: search.assignedToMe === true,
     q: search.q?.trim() ?? "",
   };
 }

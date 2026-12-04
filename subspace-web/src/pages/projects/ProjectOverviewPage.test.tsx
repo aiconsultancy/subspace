@@ -178,6 +178,37 @@ describe("a project's overview", () => {
     ).resolves.toBeVisible();
   });
 
+  it("says when the documents did not load, and tries again", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get("*/api/v1/projects/:project/documents", failingTimes(3, 500)),
+    );
+    await renderApp("/projects/PLAT");
+
+    const panel = await screen.findByRole("region", { name: "Documents" });
+
+    expect(panel).toHaveTextContent("The documents did not load.");
+    await user.click(within(panel).getByRole("button", { name: "Try again" }));
+
+    await expect(
+      within(panel).findByRole("list", { name: "Documents" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("keeps the project on screen when a refresh fails, and says so", async () => {
+    const { services } = await renderApp("/projects/PLAT");
+
+    await screen.findByRole("heading", { level: 1 });
+    server.use(http.get("*/api/v1/projects/:project", failingTimes(3, 503)));
+    await services.queryClient.refetchQueries({ type: "active" });
+
+    await expect(
+      screen.findByText(
+        "Showing what was last read: the latest could not be read. It will try again.",
+      ),
+    ).resolves.toBeVisible();
+  });
+
   it("says when the project did not load, and tries again", async () => {
     const user = userEvent.setup();
     server.use(http.get("*/api/v1/projects/:project", failingTimes(3, 503)));

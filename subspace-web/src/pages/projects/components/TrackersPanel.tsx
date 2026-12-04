@@ -1,5 +1,8 @@
+import {
+  panelClass,
+  panelHeadingClass,
+} from "@/components/patterns/classes.ts";
 import { TrackerCard } from "./TrackerCard.tsx";
-import { panelClass, panelHeadingClass } from "./panel.ts";
 
 import type { IssueSummary } from "@/integrations/issues/types.ts";
 

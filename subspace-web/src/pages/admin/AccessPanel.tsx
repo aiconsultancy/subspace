@@ -1,7 +1,7 @@
+import { panelFrameClass } from "@/components/patterns/classes.ts";
 import { Button } from "@/components/ui/button.tsx";
 
 import { AccessPanelBody } from "./AccessPanelBody.tsx";
-import { panelClass } from "./styles.ts";
 
 import type { AccessPageState } from "./use-access-page.ts";
 import type { AdminInitiative } from "@/integrations/admin/types.ts";
@@ -28,7 +28,7 @@ export function AccessPanel({ page, initiative }: AccessPanelProps) {
     .join(" ");
 
   return (
-    <section aria-labelledby="initiative-h" className={panelClass}>
+    <section aria-labelledby="initiative-h" className={panelFrameClass}>
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3 p-4 sm:p-5">
         <div className="flex min-w-0 flex-col gap-1.5 text-[13px] text-muted-foreground">
           <h2 id="initiative-h" className="text-lg font-semibold text-strong">

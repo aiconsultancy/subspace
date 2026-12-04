@@ -1,3 +1,4 @@
+import { panelFrameClass } from "@/components/patterns/classes.ts";
 import { Link } from "@tanstack/react-router";
 
 import { DateText } from "@/components/patterns/DateText.tsx";
@@ -45,7 +46,7 @@ export function ProjectsTable({
   return (
     <ScrollRegion
       label="Projects"
-      className="overflow-x-auto rounded-lg border border-line bg-background"
+      className={`${panelFrameClass} overflow-x-auto`}
     >
       <table className="w-full min-w-[720px] border-collapse text-left">
         <thead>

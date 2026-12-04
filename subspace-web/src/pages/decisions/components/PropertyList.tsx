@@ -16,7 +16,7 @@ import type {
   DecisionMember,
 } from "@/integrations/decisions/types.ts";
 
-import { linkClass } from "@/pages/decisions/field-styles.ts";
+import { valueLinkClass } from "@/components/patterns/classes.ts";
 
 function chip(person: DecisionMember | null | undefined) {
   return person
@@ -50,20 +50,18 @@ function agentLine(decision: DecisionDetail) {
 /** The decision's properties, as a definition list. */
 export function PropertyList({
   decision,
-  lifecycle,
 }: {
   readonly decision: DecisionDetail;
-  readonly lifecycle: boolean;
 }) {
   const proposed = decision.status === "proposed";
   const assigned = decision.requiredApprover ?? decision.assignee ?? null;
 
-  // Shown whenever the API serves assignment (the lifecycle), answered or not.
+  // Shown whenever the API sends the assignment, answered or not.
   const showsAssignee =
     "assigneeId" in decision || (decision.requiredApprover ?? null) !== null;
 
   // Only a proposed, ordinary proposal has a primary issue row.
-  const primaryRow = lifecycle && proposed && approvalOf(decision) === null;
+  const primaryRow = proposed && approvalOf(decision) === null;
 
   const primary = linkedPrimaryIssue(decision);
   const agent = decision.madeByType === "agent";
@@ -103,7 +101,7 @@ export function PropertyList({
           <Link
             to="/issues/$issueKey"
             params={{ issueKey: primary.identifier }}
-            className={linkClass}
+            className={valueLinkClass}
           >
             {primary.identifier}
           </Link>
@@ -128,7 +126,7 @@ export function PropertyList({
         <Link
           to="/projects/$projectKey"
           params={{ projectKey: decision.projectKey }}
-          className={linkClass}
+          className={valueLinkClass}
         >
           {decision.project.name
             ? `${decision.projectKey} · ${decision.project.name}`

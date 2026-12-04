@@ -1,3 +1,4 @@
+import { valueLinkClass } from "@/components/patterns/classes.ts";
 import { Link } from "@tanstack/react-router";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
@@ -9,9 +10,6 @@ export interface LinkValueProps {
   readonly project: Project | undefined;
 }
 
-const linkClass =
-  "rounded-sm text-primary hover:underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring";
-
 /** The project, or the parent tracker, as a link. */
 export function LinkValue({ row, issue, project }: LinkValueProps) {
   if (row === "project")
@@ -19,7 +17,7 @@ export function LinkValue({ row, issue, project }: LinkValueProps) {
       <Link
         to="/projects/$projectKey"
         params={{ projectKey: issue.projectKey }}
-        className={linkClass}
+        className={valueLinkClass}
       >
         {project ? `${issue.projectKey} · ${project.name}` : issue.projectKey}
       </Link>
@@ -34,7 +32,7 @@ export function LinkValue({ row, issue, project }: LinkValueProps) {
       to="/issues/$issueKey"
       params={{ issueKey: parent.identifier }}
       title={parent.title}
-      className={linkClass}
+      className={valueLinkClass}
     >
       {parent.identifier}
     </Link>

@@ -4,7 +4,7 @@ import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
-import { loaded } from "@/pages/issues/test-helpers.ts";
+import { loaded } from "@/test/issues.ts";
 import { renderApp } from "@/test/render.tsx";
 
 /** Puts text in a field in one go: typing key by key is slow in jsdom. */
@@ -150,7 +150,7 @@ describe("the New issue drawer", () => {
     ).toBeInTheDocument();
   });
 
-  it("closes on Cancel without asking, back to its button", async () => {
+  it("asks before discarding a filled-in draft, then closes back to its button", async () => {
     const { user, drawer } = await openDrawer();
 
     await fill(
@@ -158,11 +158,27 @@ describe("the New issue drawer", () => {
       within(drawer).getByRole("textbox", { name: "Title" }),
       "Draft",
     );
-    await user.click(within(drawer).getByRole("button", { name: "Cancel" }));
+    await user.keyboard("{Escape}");
+
+    expect(within(drawer).getByRole("alert")).toHaveTextContent(
+      "Discard this issue? What you entered is lost.",
+    );
+
+    await user.click(within(drawer).getByRole("button", { name: "Discard" }));
 
     expect(
       screen.queryByRole("dialog", { name: "New issue" }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "New issue" })).toHaveFocus();
+  });
+
+  it("closes an empty draft on Cancel without asking", async () => {
+    const { user, drawer } = await openDrawer();
+
+    await user.click(within(drawer).getByRole("button", { name: "Cancel" }));
+
+    expect(
+      screen.queryByRole("dialog", { name: "New issue" }),
+    ).not.toBeInTheDocument();
   });
 });

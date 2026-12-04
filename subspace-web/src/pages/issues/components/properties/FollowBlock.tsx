@@ -2,7 +2,7 @@ import { Button } from "@/components/ui/button.tsx";
 import { useSetFollowing } from "@/integrations/issues/mutations.ts";
 import { useFollowing } from "@/integrations/issues/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-import { writeErrorSentence } from "@/pages/issues/messages.ts";
+import { writeProblem } from "@/lib/api/messages.ts";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 
@@ -26,7 +26,7 @@ export function FollowBlock({ issue, userId, onNotice }: FollowBlockProps) {
     try {
       await change.mutateAsync(!on);
     } catch (error) {
-      onNotice(writeErrorSentence(toApiError(error)));
+      onNotice(writeProblem(toApiError(error), "issue"));
     }
   };
 

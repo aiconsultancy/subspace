@@ -13,7 +13,11 @@ import {
   roleNames,
   sortByName,
 } from "@/integrations/identity/identity.ts";
-import { problemMessage } from "@/lib/api/messages.ts";
+import {
+  problemMessage,
+  splitFieldErrors,
+  writeProblem,
+} from "@/lib/api/messages.ts";
 
 import type {
   InitiativeName,
@@ -441,37 +445,28 @@ export const staleRoster =
 export const busyRoster =
   "This initiative’s access kept changing while it was read. Try again in a moment.";
 
-const unavailableInitiative =
-  "This initiative isn’t available. It doesn’t exist, or you don’t have access to it.";
+/**
+ * Why a roster write failed: a conflict means the roster moved on, and a
+ * 422 gives the API's summary (its field messages go beside the fields).
+ */
+export function rosterWriteProblem(error: ApiError) {
+  if (error.kind === "versionConflict") return staleRoster;
 
-/** Why a roster write (or read) failed, in one sentence. */
-export function describeRosterProblem(error: ApiError) {
-  switch (error.kind) {
-    case "versionConflict": {
-      return staleRoster;
-    }
+  return error.kind === "invalid"
+    ? problemMessage(error, "initiative")
+    : writeProblem(error, "initiative");
+}
 
-    case "forbidden": {
-      const detail = error.problem?.detail ?? "";
-
-      return detail === "" ? problemMessage(error, "initiative") : detail;
-    }
-
-    case "notFound": {
-      return unavailableInitiative;
-    }
-
-    default: {
-      return problemMessage(error, "initiative");
-    }
-  }
+/** A failed grant: a message for the person or the role field, if any. */
+export function grantFieldErrors(error: ApiError) {
+  return splitFieldErrors(error, { userId: "person", role: "role" }).fields;
 }
 
 /** Why a roster read failed: a conflict here means it kept changing. */
 export function describeRosterReadProblem(error: ApiError) {
   return error.kind === "versionConflict"
     ? busyRoster
-    : describeRosterProblem(error);
+    : rosterWriteProblem(error);
 }
 
 /** The text an administrator's access reads in the table and the export. */

@@ -1,8 +1,4 @@
-import {
-  describedBy,
-  inputClass,
-  labelClass,
-} from "@/pages/decisions/field-styles.ts";
+import { NativeSelect } from "@/components/ui/input.tsx";
 import { lifecycleChanged } from "@/pages/decisions/lifecycle.ts";
 import { useDecisionAssignees } from "@/integrations/people/queries.ts";
 import { useUpdateDecision } from "@/integrations/decisions/mutations.ts";
@@ -10,7 +6,7 @@ import { useEditor } from "@/pages/decisions/use-editor.ts";
 import { sortByName } from "@/integrations/identity/identity.ts";
 
 import { EditorButtons } from "./EditorButtons.tsx";
-import { FieldError } from "./FieldError.tsx";
+import { FormField } from "@/components/patterns/FormField.tsx";
 
 import { useRef, useState } from "react";
 
@@ -25,7 +21,7 @@ export function AssignmentEditor(props: EditorProps) {
 
   const field = useRef<HTMLSelectElement>(null);
 
-  const editor = useEditor(field, props, ["assigneeId"], lifecycleChanged);
+  const editor = useEditor(field, props, lifecycleChanged);
 
   const saving = update.isPending;
 
@@ -66,35 +62,30 @@ export function AssignmentEditor(props: EditorProps) {
         );
       }}
     >
-      <label htmlFor="decision-assignee" className={labelClass}>
-        Assign to
-      </label>
-      <select
-        ref={field}
-        id="decision-assignee"
-        className={inputClass}
-        value={value}
-        disabled={saving}
-        aria-busy={people.isPending}
-        aria-invalid={editor.fieldError === null ? undefined : true}
-        aria-describedby={describedBy(
-          message !== null && "decision-assignee-error",
-        )}
-        onChange={(event) => {
-          setValue(event.target.value);
-          editor.clear();
-        }}
-      >
-        <option value="">Open to eligible people</option>
-        {choices.map((person) => (
-          <option key={person.id} value={person.id}>
-            {person.name}
-          </option>
-        ))}
-      </select>
-      {message === null ? null : (
-        <FieldError id="decision-assignee-error">{message}</FieldError>
-      )}
+      <FormField id="decision-assignee" label="Assign to" error={message}>
+        <NativeSelect
+          ref={field}
+          id="decision-assignee"
+          value={value}
+          disabled={saving}
+          aria-busy={people.isPending}
+          aria-invalid={editor.fieldError === null ? undefined : true}
+          aria-describedby={
+            message === null ? undefined : "decision-assignee-error"
+          }
+          onChange={(event) => {
+            setValue(event.target.value);
+            editor.clear();
+          }}
+        >
+          <option value="">Open to eligible people</option>
+          {choices.map((person) => (
+            <option key={person.id} value={person.id}>
+              {person.name}
+            </option>
+          ))}
+        </NativeSelect>
+      </FormField>
       {editor.formError === null ? null : (
         <p role="alert" className="text-[13px] text-danger">
           {editor.formError}

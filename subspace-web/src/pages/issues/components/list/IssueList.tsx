@@ -1,3 +1,4 @@
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
@@ -25,7 +26,6 @@ export interface IssueListProps {
   readonly filtered: boolean;
   readonly onShowSubIssues: () => void;
   readonly onRetry: () => void;
-  readonly onSignIn: () => void;
 }
 
 /**
@@ -43,17 +43,9 @@ export function IssueList({
   filtered,
   onShowSubIssues,
   onRetry,
-  onSignIn,
 }: IssueListProps) {
   if (model === undefined && error !== null)
-    return (
-      <ProblemState
-        error={error}
-        what={what}
-        onRetry={onRetry}
-        onSignIn={onSignIn}
-      />
-    );
+    return <ProblemState error={error} what={what} onRetry={onRetry} />;
 
   if (model === undefined)
     return (
@@ -62,11 +54,7 @@ export function IssueList({
 
   return (
     <div className="flex flex-col gap-4">
-      {refreshFailed ? (
-        <output className="text-[13px] text-muted-foreground">
-          The list could not refresh. It shows the issues as they were.
-        </output>
-      ) : null}
+      <RefreshNotice failed={refreshFailed} />
       {model.hiddenCount > 0 ? (
         <HiddenNote count={model.hiddenCount} onShow={onShowSubIssues} />
       ) : null}

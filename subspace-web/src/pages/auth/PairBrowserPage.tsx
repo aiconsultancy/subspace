@@ -1,3 +1,4 @@
+import { Input } from "@/components/ui/input.tsx";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useId, useRef, useState, useSyncExternalStore } from "react";
 
@@ -12,14 +13,10 @@ import {
   readInvite,
 } from "@/lib/pairing/invite.ts";
 
-import { refusalTexts } from "./pairing-refusals.ts";
-import { signInNotices } from "./sign-in-notices.ts";
+import { refusalTexts, signInNotices } from "./pairing-refusals.ts";
 import { SignInLayout } from "./SignInLayout.tsx";
 
 import type { SubmitEvent } from "react";
-
-const inputClass =
-  "h-9 w-full rounded-md border border-input bg-background px-3 text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring aria-invalid:border-danger";
 
 function browserLabel() {
   return (
@@ -122,7 +119,7 @@ export function PairBrowserPage() {
           <label htmlFor={inviteId} className="text-[13px] font-medium">
             Invite
           </label>
-          <input
+          <Input
             ref={inviteRef}
             id={inviteId}
             name="invite"
@@ -139,7 +136,7 @@ export function PairBrowserPage() {
               setInvite(event.target.value);
               setInviteInvalid(false);
             }}
-            className={`${inputClass} font-mono text-[13px]`}
+            className="font-mono"
           />
           {inviteInvalid ? (
             <p id={inviteErrorId} className="text-xs text-danger">
@@ -156,7 +153,7 @@ export function PairBrowserPage() {
           <label htmlFor={labelId} className="text-[13px] font-medium">
             Name for this browser (optional)
           </label>
-          <input
+          <Input
             id={labelId}
             name="label"
             autoComplete="off"
@@ -166,7 +163,6 @@ export function PairBrowserPage() {
             onChange={(event) => {
               setLabel(event.target.value);
             }}
-            className={inputClass}
           />
           <p id={labelHelpId} className="text-xs text-muted-foreground">
             Shown in your list of devices, so you can tell them apart.

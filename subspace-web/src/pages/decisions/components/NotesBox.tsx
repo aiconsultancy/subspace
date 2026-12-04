@@ -1,10 +1,8 @@
+import { Textarea } from "@/components/ui/input.tsx";
+import { Label } from "@/components/ui/label.tsx";
+import { describedBy } from "@/components/patterns/field-aria.ts";
 import { cn } from "cn";
 
-import {
-  describedBy,
-  labelClass,
-  textareaClass,
-} from "@/pages/decisions/field-styles.ts";
 import { notesLimit } from "@/pages/decisions/answering.ts";
 
 import type { Ref } from "react";
@@ -38,9 +36,7 @@ export function NotesBox({
 
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor="decision-notes" className={labelClass}>
-        {label}
-      </label>
+      <Label htmlFor="decision-notes">{label}</Label>
       {error === null ? null : (
         <p
           id="decision-notes-error"
@@ -50,12 +46,11 @@ export function NotesBox({
           {error}
         </p>
       )}
-      <textarea
+      <Textarea
         ref={ref}
         id="decision-notes"
         rows={4}
         maxLength={notesLimit}
-        className={textareaClass}
         value={value}
         readOnly={saving}
         aria-required={required ? true : undefined}

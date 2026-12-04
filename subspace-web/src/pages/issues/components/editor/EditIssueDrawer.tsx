@@ -13,7 +13,6 @@ export interface EditIssueDrawerProps {
   readonly issue: IssueDetail;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly onChangedChange: (changed: boolean) => void;
 }
 
 /**
@@ -24,7 +23,6 @@ export function EditIssueDrawer({
   issue,
   open,
   onOpenChange,
-  onChangedChange,
 }: EditIssueDrawerProps) {
   const { api, queryClient } = useServices();
   const key = issue.identifier;
@@ -35,7 +33,6 @@ export function EditIssueDrawer({
       open={open}
       onOpenChange={onOpenChange}
       mode={{ kind: "edit", issue }}
-      onChangedChange={onChangedChange}
       onSubmit={async (values, _effective, start) => {
         const body = editBody(
           values,

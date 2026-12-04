@@ -1,3 +1,4 @@
+import { panelFrameClass } from "@/components/patterns/classes.ts";
 import { describeStatus } from "@/lib/format/statuses.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { Button } from "@/components/ui/button.tsx";
@@ -18,7 +19,6 @@ export interface DecisionListProps {
   readonly decisions: readonly Decision[] | undefined;
   /** The first page or the counts failed, with nothing to show. */
   readonly error: unknown;
-  readonly lifecycle: boolean;
   readonly showProject: boolean;
   readonly hasMore: boolean;
   readonly loadingMore: boolean;
@@ -26,7 +26,6 @@ export interface DecisionListProps {
   readonly moreError: unknown;
   readonly onMore: () => void;
   readonly onRetry: () => void;
-  readonly onSignIn: () => void;
   readonly onClearFilters: () => void;
 }
 
@@ -78,24 +77,17 @@ export function DecisionList({
   filters,
   decisions,
   error,
-  lifecycle,
   showProject,
   hasMore,
   loadingMore,
   moreError,
   onMore,
   onRetry,
-  onSignIn,
   onClearFilters,
 }: DecisionListProps) {
   if (decisions === undefined && error !== null)
     return (
-      <ProblemState
-        error={toApiError(error)}
-        what="page"
-        onRetry={onRetry}
-        onSignIn={onSignIn}
-      />
+      <ProblemState error={toApiError(error)} what="page" onRetry={onRetry} />
     );
 
   if (decisions === undefined)
@@ -107,13 +99,12 @@ export function DecisionList({
     <>
       <ul
         aria-label="Decisions"
-        className="overflow-hidden rounded-lg border border-line bg-background"
+        className={`${panelFrameClass} overflow-hidden`}
       >
         {decisions.map((decision) => (
           <DecisionRow
             key={decision.id}
             decision={decision}
-            lifecycle={lifecycle}
             showProject={showProject}
           />
         ))}

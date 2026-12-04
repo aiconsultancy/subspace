@@ -15,12 +15,11 @@ type Editor = "assign" | "primary" | "withdraw";
 export interface LifecycleControlsProps {
   readonly decision: DecisionDetail;
   readonly reference: string;
-  readonly lifecycle: boolean;
   readonly projectName: string;
   /** Where focus goes when the opener is gone. */
   readonly heading: RefObject<HTMLHeadingElement | null>;
   readonly announce: (message: string) => void;
-  readonly reread: () => Promise<unknown>;
+  readonly reread: () => Promise<DecisionDetail | null>;
   readonly reload: () => void;
   readonly onWithdrawn: (saved: DecisionDetail) => void;
 }
@@ -33,13 +32,13 @@ const labels: Readonly<Record<Editor, string>> = {
 
 /**
  * The lifecycle actions under the properties, and the editor that
- * replaces them while open. A stale or refused save closes the editor
- * with its reason below the actions.
+ * replaces them while open. A save against a changed decision keeps the
+ * editor open on the newer version; a refused save closes it with its
+ * reason below the actions.
  */
 export function LifecycleControls({
   decision,
   reference,
-  lifecycle,
   projectName,
   heading,
   announce,
@@ -59,7 +58,7 @@ export function LifecycleControls({
 
   if (decision.canReassign === true) offered.push("assign");
 
-  if (mayChoosePrimaryIssue(decision, lifecycle)) offered.push("primary");
+  if (mayChoosePrimaryIssue(decision)) offered.push("primary");
 
   if (decision.canWithdraw === true) offered.push("withdraw");
 
@@ -87,6 +86,20 @@ export function LifecycleControls({
     close();
     setStale(message);
     void reread();
+  };
+
+  // The editor stays open with its input; it saves against the newer version.
+  const takeLatest = async () => {
+    const latest = await reread();
+
+    if (latest !== null)
+      setOpen((current) =>
+        current === null ? null : { ...current, version: latest.version },
+      );
+  };
+
+  const onChanged = () => {
+    void takeLatest();
   };
 
   const onGone = () => {
@@ -126,6 +139,7 @@ export function LifecycleControls({
           reference={reference}
           version={open.version}
           onSaved={onSaved}
+          onChanged={onChanged}
           onStale={onStale}
           onGone={onGone}
           onCancel={close}
@@ -136,6 +150,7 @@ export function LifecycleControls({
           decision={decision}
           reference={reference}
           version={open.version}
+          onChanged={onChanged}
           onStale={onStale}
           onGone={onGone}
           onCancel={close}
@@ -152,6 +167,7 @@ export function LifecycleControls({
           version={open.version}
           projectName={projectName}
           onSaved={onSaved}
+          onChanged={onChanged}
           onStale={onStale}
           onGone={onGone}
           onCancel={close}

@@ -1,16 +1,11 @@
-import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+
+import { expectNoViolations } from "./helpers.ts";
 
 import type { Page } from "@playwright/test";
 
 const asAdmin = "?as=admin&latency=0";
 const title = "Stream issue changes to the web app over server-sent events";
-
-async function expectNoViolations(page: Page) {
-  const results = await new AxeBuilder({ page }).analyze();
-
-  expect(results.violations).toStrictEqual([]);
-}
 
 async function openIssue(page: Page, key = "PLAT-31", query = asAdmin) {
   await page.goto(`/issues/${key}${query}`);

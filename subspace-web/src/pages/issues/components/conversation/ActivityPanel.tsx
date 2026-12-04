@@ -1,7 +1,6 @@
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
-import { Panel } from "@/pages/issues/components/detail/Panel.tsx";
-import { useSignInAgain } from "@/pages/issues/use-sign-in-again.ts";
+import { Panel } from "@/components/patterns/Panel.tsx";
 
 import { ActivityList } from "./ActivityList.tsx";
 import { CommentThreads } from "./CommentThreads.tsx";
@@ -29,7 +28,6 @@ export function ActivityPanel({
   userId,
 }: ActivityPanelProps) {
   const conversation = useConversation(issue, states);
-  const signIn = useSignInAgain();
   const { lines, threads, problem } = conversation;
 
   if (problem)
@@ -40,7 +38,6 @@ export function ActivityPanel({
           error={problem}
           what="issue"
           onRetry={conversation.handleRetry}
-          onSignIn={signIn}
         />
       </Panel>
     );

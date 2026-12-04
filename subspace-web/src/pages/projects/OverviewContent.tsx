@@ -1,6 +1,6 @@
-import { Markdown } from "@/components/content/index.ts";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
 
+import { DescriptionPanel } from "./components/DescriptionPanel.tsx";
 import { DocumentsPanel } from "./components/DocumentsPanel.tsx";
 import { PropertiesAside } from "./components/PropertiesAside.tsx";
 import { StatusSteps } from "./components/StatusSteps.tsx";
@@ -41,14 +41,7 @@ export function OverviewContent({ project, overview }: OverviewContentProps) {
           <div className="mt-4">
             <StatusSteps status={project.status} />
           </div>
-          {description === "" ? null : (
-            <section
-              aria-label="Description"
-              className="mb-4 rounded-lg border border-line bg-background p-4 sm:p-6"
-            >
-              <Markdown source={description} />
-            </section>
-          )}
+          <DescriptionPanel description={description} />
           <TimelinePanel
             project={project}
             milestones={overview.milestones.data}
@@ -66,7 +59,14 @@ export function OverviewContent({ project, overview }: OverviewContentProps) {
           />
           <DocumentsPanel
             projectKey={project.key}
-            documents={overview.documents.data ?? []}
+            documents={overview.documents.data}
+            failed={
+              overview.documents.data === undefined &&
+              overview.documents.isError
+            }
+            onRetry={() => {
+              void overview.documents.refetch();
+            }}
           />
         </div>
         <PropertiesAside

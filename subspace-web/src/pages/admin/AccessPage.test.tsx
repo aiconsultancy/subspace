@@ -183,6 +183,31 @@ describe("the Initiatives and access page", () => {
     });
   });
 
+  it("asks before discarding a chosen person", async () => {
+    const user = userEvent.setup();
+
+    await renderApp(`/admin/access?initiative=${initiativeIds.research}`);
+    await user.click(await screen.findByRole("button", { name: "Add person" }));
+
+    const drawer = await screen.findByRole("dialog", { name: "Give access" });
+
+    await user.selectOptions(
+      within(drawer).getByRole("combobox", { name: "Person" }),
+      "Mei Lin (mei.lin@example.test)",
+    );
+    await user.click(within(drawer).getByRole("button", { name: "Cancel" }));
+
+    expect(within(drawer).getByRole("alert")).toHaveTextContent(
+      "Discard this access change? What you entered is lost.",
+    );
+
+    await user.click(within(drawer).getByRole("button", { name: "Discard" }));
+
+    expect(
+      screen.queryByRole("dialog", { name: "Give access" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("adds a person, and the awaiting count follows", async () => {
     const user = userEvent.setup();
 
@@ -291,17 +316,6 @@ describe("the Initiatives and access page", () => {
     await expect(
       screen.findByRole("button", { name: "Try again" }),
     ).resolves.toBeVisible();
-  });
-
-  it("says when the API has no rosters", async () => {
-    const { container } = await renderApp("/admin/access", { api: "today" });
-
-    await expect(
-      screen.findByText(
-        /Initiative members aren’t available from this API yet/u,
-      ),
-    ).resolves.toBeVisible();
-    await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
   it("works the same in organisation mode", async () => {

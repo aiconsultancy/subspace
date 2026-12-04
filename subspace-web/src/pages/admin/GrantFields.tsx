@@ -1,7 +1,6 @@
+import { NativeSelect } from "@/components/ui/input.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { membershipRoles, roleHelp, roleLabels } from "./roster.ts";
-
-import { selectClass } from "./styles.ts";
 
 import type { GrantForm, GrantPerson } from "./use-grant-form.ts";
 import type { AdminInitiative } from "@/integrations/admin/types.ts";
@@ -49,9 +48,8 @@ export function GrantFields({
           <label htmlFor="grant-person" className="font-medium">
             Person
           </label>
-          <select
+          <NativeSelect
             id="grant-person"
-            className={selectClass}
             value={form.personId}
             aria-invalid={form.field === "person"}
             onChange={(event) => {
@@ -64,7 +62,7 @@ export function GrantFields({
                 {personLabel(item)}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </div>
       )}
 
@@ -73,9 +71,8 @@ export function GrantFields({
           <label htmlFor="grant-initiative" className="font-medium">
             Initiative
           </label>
-          <select
+          <NativeSelect
             id="grant-initiative"
-            className={selectClass}
             value={form.initiativeId}
             aria-invalid={form.field === "initiative"}
             onChange={(event) => {
@@ -88,7 +85,7 @@ export function GrantFields({
                 {item.name}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </div>
       )}
 

@@ -1,8 +1,8 @@
+import { textLinkClass } from "@/components/patterns/classes.ts";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { DateText } from "@/components/patterns/DateText.tsx";
-import { textLinkClass } from "@/pages/projects/components/panel.ts";
 
 import type { DocumentRevision } from "@/integrations/documents/types.ts";
 

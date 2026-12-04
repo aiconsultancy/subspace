@@ -2,9 +2,9 @@ import { useState } from "react";
 
 import { useToggleTodo } from "@/integrations/issues/mutations.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-import { writeErrorSentence } from "@/pages/issues/messages.ts";
+import { writeProblem } from "@/lib/api/messages.ts";
 
-import { Panel } from "./Panel.tsx";
+import { Panel } from "@/components/patterns/Panel.tsx";
 import { TodoItem } from "./TodoItem.tsx";
 
 import type { IssueDetail, IssueTodo } from "@/integrations/issues/types.ts";
@@ -38,7 +38,7 @@ export function TodosPanel({ issue, canEdit }: TodosPanelProps) {
       setError(
         problem.kind === "versionConflict"
           ? conflictText
-          : writeErrorSentence(problem),
+          : writeProblem(problem, "issue"),
       );
     }
 

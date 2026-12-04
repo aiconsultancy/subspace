@@ -1,3 +1,4 @@
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Link } from "@tanstack/react-router";
 
 import { toApiError } from "@/lib/api/errors.ts";
@@ -37,15 +38,15 @@ export function DecisionView({ reference, logged }: DecisionViewProps) {
       <output aria-live="polite" className="sr-only">
         {page.announcement}
       </output>
+      <RefreshNotice
+        failed={decision.data !== undefined && decision.isRefetchError}
+      />
       {failed ? (
         <ProblemState
           error={toApiError(decision.error)}
           what="decision"
           onRetry={() => {
             void decision.refetch();
-          }}
-          onSignIn={() => {
-            page.signIn();
           }}
           actions={
             toApiError(decision.error).kind === "notFound" ? (

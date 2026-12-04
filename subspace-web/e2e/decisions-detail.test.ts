@@ -1,15 +1,10 @@
-import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+
+import { expectNoViolations } from "./helpers.ts";
 
 import type { Page } from "@playwright/test";
 
 const asAdmin = "as=admin&latency=0";
-
-async function expectNoViolations(page: Page) {
-  const results = await new AxeBuilder({ page }).analyze();
-
-  expect(results.violations).toStrictEqual([]);
-}
 
 async function open(page: Page, identifier: string, query = asAdmin) {
   await page.goto(`/decisions/${identifier}?${query}`);
@@ -113,15 +108,5 @@ test.describe("a decision by keyboard", () => {
     await expect(
       page.getByRole("heading", { name: "Proposal withdrawn" }),
     ).toBeFocused();
-  });
-
-  test("serves today's API without the lifecycle", async ({ page }) => {
-    await open(page, "D-00040-PLAT", `api=today&${asAdmin}`);
-
-    await expect(page.getByRole("button", { name: "Accept" })).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Change assignment" }),
-    ).toBeHidden();
-    await expect(page.getByText("Assigned to")).toBeHidden();
   });
 });

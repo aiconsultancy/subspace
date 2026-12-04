@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { externalStore, useExternalStore } from "./external-store.ts";
 
 /**
  * The app has one reference card at a time. A tile opens it on hover,
@@ -21,27 +21,8 @@ export const HOVER_CLOSE_DELAY_MS = 250;
 /** The card's element id; the open tile points `aria-describedby` at it. */
 export const REF_CARD_ID = "ui-ref-card";
 
-let current: OpenRefCard | null = null;
+const store = externalStore<OpenRefCard | null>(null);
 let closeTimer: ReturnType<typeof setTimeout> | undefined;
-const listeners = new Set<() => void>();
-
-function publish(next: OpenRefCard | null) {
-  current = next;
-
-  for (const listener of listeners) listener();
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-function snapshot() {
-  return current;
-}
 
 /** Stops a pending hover close. */
 export function cancelRefCardClose() {
@@ -51,6 +32,8 @@ export function cancelRefCardClose() {
 
 /** Opens a tile's card. A focus card is not replaced by another tile's hover. */
 export function openRefCard(tile: string, mode: RefCardMode) {
+  const current = store.get();
+
   cancelRefCardClose();
 
   if (
@@ -63,19 +46,23 @@ export function openRefCard(tile: string, mode: RefCardMode) {
 
   if (current?.tile === tile && current.mode === mode) return;
 
-  publish({ tile, mode });
+  store.set({ tile, mode });
 }
 
 /** Closes the card if `tile` owns it (any tile when `tile` is null). */
 export function closeRefCard(tile: string | null = null) {
+  const current = store.get();
+
   if (current === null || (tile !== null && current.tile !== tile)) return;
 
   cancelRefCardClose();
-  publish(null);
+  store.set(null);
 }
 
 /** Closes a hover card after the delay, unless something cancels it first. */
 export function scheduleRefCardClose(tile: string) {
+  const current = store.get();
+
   if (current?.tile !== tile || current.mode !== "hover") return;
 
   cancelRefCardClose();
@@ -85,12 +72,7 @@ export function scheduleRefCardClose(tile: string) {
   }, HOVER_CLOSE_DELAY_MS);
 }
 
-/** The open card, if any. */
-export function currentRefCard() {
-  return current;
-}
-
 /** The open card, for rendering. */
 export function useRefCard() {
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
+  return useExternalStore(store);
 }

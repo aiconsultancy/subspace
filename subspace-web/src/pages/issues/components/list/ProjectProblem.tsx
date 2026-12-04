@@ -1,7 +1,6 @@
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { ApiError } from "@/lib/api/errors.ts";
-import { useSignInAgain } from "@/pages/issues/use-sign-in-again.ts";
 
 import { NoProjects } from "./NoProjects.tsx";
 
@@ -33,17 +32,8 @@ export function ProjectProblem({
   missing,
   onRetry,
 }: ProjectProblemProps) {
-  const signIn = useSignInAgain();
-
   if (error)
-    return (
-      <ProblemState
-        error={error}
-        what="project"
-        onRetry={onRetry}
-        onSignIn={signIn}
-      />
-    );
+    return <ProblemState error={error} what="project" onRetry={onRetry} />;
 
   if (loading)
     return <Skeleton variant="rows" count={8} label="Loading issues" />;

@@ -2,10 +2,7 @@ import { screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { issueIdOf } from "@/mocks/fixtures/issues.ts";
-import {
-  countRequests,
-  renderLive,
-} from "@/pages/projects/testing/live-transport.ts";
+import { countRequests, renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 
 const platTwelve = issueIdOf("PLAT-12");

@@ -1,3 +1,4 @@
+import { NativeSelect } from "@/components/ui/input.tsx";
 import { useState } from "react";
 
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
@@ -8,7 +9,6 @@ import {
 import { useRosters } from "@/integrations/admin/queries.ts";
 import {
   describeRosterChange,
-  describeRosterProblem,
   describeRosterReadProblem,
   initiativeChain,
   initiativeTree,
@@ -17,11 +17,10 @@ import {
   planRoleChange,
   replacedRole,
   roleLabels,
+  rosterWriteProblem,
   treeOrder,
 } from "./roster.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-
-import { selectClass } from "./styles.ts";
 
 import type {
   AdminInitiative,
@@ -193,7 +192,7 @@ export function PersonAccessLines({
     } catch (error) {
       setErrors((current) => ({
         ...current,
-        [initiative.id]: describeRosterProblem(toApiError(error)),
+        [initiative.id]: rosterWriteProblem(toApiError(error)),
       }));
       // Read it again so the line shows what is saved, with the reason.
       resetRoster(initiative.id);
@@ -215,9 +214,8 @@ export function PersonAccessLines({
             <label htmlFor={selectId} className="font-semibold">
               {initiative.name}
             </label>
-            <select
+            <NativeSelect
               id={selectId}
-              className={selectClass}
               value={saving[initiative.id] ?? state.direct ?? ""}
               disabled={saving[initiative.id] !== undefined}
               aria-describedby={
@@ -239,7 +237,7 @@ export function PersonAccessLines({
                   {roleLabels[role]}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
             {state.direct !== null && state.inherited !== null ? (
               <p
                 id={describedBy}

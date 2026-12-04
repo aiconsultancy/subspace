@@ -1,4 +1,4 @@
-import { panelClass } from "@/pages/decisions/field-styles.ts";
+import { panelClass } from "@/components/patterns/classes.ts";
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { describeRevision } from "@/pages/decisions/revisions.ts";

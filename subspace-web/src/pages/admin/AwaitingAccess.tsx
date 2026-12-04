@@ -1,8 +1,7 @@
+import { panelClass } from "@/components/patterns/classes.ts";
 import { Avatar } from "@/components/patterns/Avatar.tsx";
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { Button } from "@/components/ui/button.tsx";
-
-import { panelClass } from "./styles.ts";
 
 import type { PersonRow } from "@/integrations/admin/types.ts";
 
@@ -28,10 +27,7 @@ export function AwaitingAccess({
   onShowAgain,
 }: AwaitingAccessProps) {
   return (
-    <section
-      aria-labelledby="awaiting-h"
-      className={`${panelClass} p-4 sm:p-5`}
-    >
+    <section aria-labelledby="awaiting-h" className={panelClass}>
       <h2
         id="awaiting-h"
         className="mb-2 text-heading font-semibold text-strong"

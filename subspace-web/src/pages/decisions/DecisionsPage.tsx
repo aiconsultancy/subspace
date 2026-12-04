@@ -1,3 +1,4 @@
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
@@ -56,7 +57,6 @@ export function DecisionsPage() {
         <StatusTabs
           status={filters.status}
           counts={counts.data}
-          lifecycle={log.lifecycle}
           onChange={(status) => {
             change({ status }, { replace: false });
           }}
@@ -64,15 +64,14 @@ export function DecisionsPage() {
         <FilterBar
           filters={filters}
           projects={log.projectChoices}
-          lifecycle={log.lifecycle}
           onChange={change}
         />
       </div>
+      <RefreshNotice failed={list.data !== undefined && list.isRefetchError} />
       <DecisionList
         filters={filters}
         decisions={countsError === null ? decisions : undefined}
         error={listError ?? countsError}
-        lifecycle={log.lifecycle}
         showProject={filters.project === null && log.severalProjects}
         hasMore={list.hasNextPage}
         loadingMore={list.isFetchingNextPage}
@@ -83,9 +82,6 @@ export function DecisionsPage() {
         onRetry={() => {
           void list.refetch();
           void counts.refetch();
-        }}
-        onSignIn={() => {
-          log.signIn();
         }}
         onClearFilters={() => {
           change(

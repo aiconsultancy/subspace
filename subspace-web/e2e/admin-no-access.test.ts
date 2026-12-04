@@ -1,13 +1,8 @@
-import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
+import { expectNoViolations } from "./helpers.ts";
+
 import type { Page } from "@playwright/test";
-
-async function expectNoViolations(page: Page) {
-  const results = await new AxeBuilder({ page }).analyze();
-
-  expect(results.violations).toStrictEqual([]);
-}
 
 async function expectClosed(page: Page) {
   await expect(

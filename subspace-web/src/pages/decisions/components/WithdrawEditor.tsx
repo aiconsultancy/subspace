@@ -1,17 +1,13 @@
+import { Textarea } from "@/components/ui/input.tsx";
 import { useRef, useState } from "react";
 
 import { notesLimit } from "@/pages/decisions/answering.ts";
 import { useChangeDecisionStatus } from "@/integrations/decisions/mutations.ts";
-import {
-  describedBy,
-  labelClass,
-  textareaClass,
-} from "@/pages/decisions/field-styles.ts";
 import { lifecycleChanged } from "@/pages/decisions/lifecycle.ts";
 import { useEditor } from "@/pages/decisions/use-editor.ts";
 
 import { EditorButtons } from "./EditorButtons.tsx";
-import { FieldError } from "./FieldError.tsx";
+import { FormField } from "@/components/patterns/FormField.tsx";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 import type { EditorProps } from "@/pages/decisions/use-editor.ts";
@@ -28,12 +24,7 @@ export function WithdrawEditor(props: WithdrawEditorProps) {
 
   const field = useRef<HTMLTextAreaElement>(null);
 
-  const editor = useEditor(
-    field,
-    props,
-    ["withdrawalReason"],
-    lifecycleChanged,
-  );
+  const editor = useEditor(field, props, lifecycleChanged);
 
   const saving = status.isPending;
 
@@ -62,31 +53,30 @@ export function WithdrawEditor(props: WithdrawEditorProps) {
         );
       }}
     >
-      <label htmlFor="decision-withdrawal-reason" className={labelClass}>
-        Reason for withdrawal
-      </label>
-      <textarea
-        ref={field}
+      <FormField
         id="decision-withdrawal-reason"
-        rows={3}
-        maxLength={notesLimit}
-        required
-        className={textareaClass}
-        value={reason}
-        readOnly={saving}
-        aria-invalid={editor.fieldError === null ? undefined : true}
-        aria-describedby={describedBy(
-          editor.fieldError !== null && "decision-withdrawal-reason-error",
-        )}
-        onChange={(event) => {
-          setReason(event.target.value);
-        }}
-      />
-      {editor.fieldError === null ? null : (
-        <FieldError id="decision-withdrawal-reason-error">
-          {editor.fieldError}
-        </FieldError>
-      )}
+        label="Reason for withdrawal"
+        error={editor.fieldError}
+      >
+        <Textarea
+          ref={field}
+          id="decision-withdrawal-reason"
+          rows={3}
+          maxLength={notesLimit}
+          required
+          value={reason}
+          readOnly={saving}
+          aria-invalid={editor.fieldError === null ? undefined : true}
+          aria-describedby={
+            editor.fieldError === null
+              ? undefined
+              : "decision-withdrawal-reason-error"
+          }
+          onChange={(event) => {
+            setReason(event.target.value);
+          }}
+        />
+      </FormField>
       {editor.formError === null ? null : (
         <p role="alert" className="text-[13px] text-danger">
           {editor.formError}

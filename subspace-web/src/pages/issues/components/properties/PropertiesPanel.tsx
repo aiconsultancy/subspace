@@ -1,3 +1,4 @@
+import { panelClass } from "@/components/patterns/classes.ts";
 import { useEffect } from "react";
 
 import { editableFields } from "@/pages/issues/properties.ts";
@@ -60,7 +61,7 @@ export function PropertiesPanel({
   return (
     <aside
       aria-label="Properties"
-      className="sticky top-20 flex flex-col gap-3 rounded-lg border border-line bg-background p-5 max-[980px]:static max-[640px]:p-4"
+      className={`${panelClass} sticky top-20 flex flex-col gap-3 max-[980px]:static`}
     >
       <h3 className="text-[15px] font-semibold text-strong">Properties</h3>
       {editor.lost === null ? null : (

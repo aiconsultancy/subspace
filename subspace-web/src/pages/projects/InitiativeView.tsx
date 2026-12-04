@@ -25,8 +25,7 @@ export function InitiativeView({
   const identity = useIdentity();
   const page = useInitiativePage(initiativeId, tabTitle);
 
-  const scoped =
-    identity.contractSupported && identity.me.initiativeAccessMode === "scoped";
+  const scoped = identity.me.initiativeAccessMode === "scoped";
 
   const header = (
     <PageHeader title="Projects" description={listDescription(scoped)} />

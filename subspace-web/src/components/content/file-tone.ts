@@ -1,4 +1,4 @@
-import { fileBadge, fileCategory, isImageType } from "@/lib/files/file-kind.ts";
+import { fileBadge, fileCategory } from "@/lib/files/file-kind.ts";
 
 import type { ViewerItem } from "./types.ts";
 import type { FileCategory } from "@/lib/files/file-kind.ts";
@@ -39,9 +39,4 @@ export function entryBadge(item: ViewerItem) {
       : item.typeName;
 
   return fileBadge(item.name, item.contentType);
-}
-
-/** True when the entry is an image the API typed as one. */
-export function isImageEntry(item: ViewerItem) {
-  return item.kind === "file" && isImageType(item.contentType);
 }

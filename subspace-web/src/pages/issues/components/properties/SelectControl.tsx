@@ -1,6 +1,4 @@
-import { cn } from "cn";
-
-import { selectClass } from "@/pages/issues/components/fields.ts";
+import { NativeSelect } from "@/components/ui/input.tsx";
 
 import { useFocusKey } from "./use-focus-key.ts";
 
@@ -30,7 +28,7 @@ export function SelectControl({
   const select = useFocusKey<HTMLSelectElement>(focusKey);
 
   return (
-    <select
+    <NativeSelect
       ref={select}
       aria-label={label}
       value={value}
@@ -40,13 +38,13 @@ export function SelectControl({
       onChange={(event) => {
         onChange(event.target.value);
       }}
-      className={cn(selectClass, "w-full")}
+      className="w-full"
     >
       {choices.map((choice) => (
         <option key={choice.id} value={choice.id}>
           {choice.name}
         </option>
       ))}
-    </select>
+    </NativeSelect>
   );
 }

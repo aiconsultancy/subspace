@@ -1,7 +1,7 @@
+import { panelClass } from "@/components/patterns/classes.ts";
 import { useState } from "react";
 
 import { mayAnswer } from "@/pages/decisions/answering.ts";
-import { panelClass } from "@/pages/decisions/field-styles.ts";
 import { Callout } from "@/components/patterns/Callout.tsx";
 
 import { AnswerForm } from "./AnswerForm.tsx";
@@ -13,7 +13,6 @@ import type { AnswerOutcome } from "@/pages/decisions/use-answer.ts";
 export interface AnswerSectionProps {
   readonly decision: DecisionDetail;
   readonly reference: string;
-  readonly lifecycle: boolean;
   readonly meId: string;
   readonly project: Project | undefined;
   readonly projectsLoaded: boolean;
@@ -44,7 +43,6 @@ function whyNoForm(
 export function AnswerSection({
   decision,
   reference,
-  lifecycle,
   meId,
   project,
   projectsLoaded,
@@ -71,7 +69,6 @@ export function AnswerSection({
         <AnswerForm
           decision={decision}
           reference={reference}
-          lifecycle={lifecycle}
           outcome={{
             ...outcome,
             onWarning: (message) => {

@@ -10,8 +10,8 @@ import {
   describeAccessLine,
   describeRoleReplacement,
   describeRosterChange,
-  describeRosterProblem,
   describeRosterReadProblem,
+  rosterWriteProblem,
   initiativeChain,
   initiativeTree,
   ownedAbove,
@@ -348,9 +348,7 @@ describe("planning a roster change", () => {
 
   it("explains a failed write", () => {
     expect(
-      describeRosterProblem(
-        apiErrorFor(409, problem(409, { currentVersion: 3 })),
-      ),
+      rosterWriteProblem(apiErrorFor(409, problem(409, { currentVersion: 3 }))),
     ).toBe(staleRoster);
     expect(
       describeRosterReadProblem(
@@ -358,7 +356,7 @@ describe("planning a roster change", () => {
       ),
     ).toBe(busyRoster);
     expect(
-      describeRosterProblem(
+      rosterWriteProblem(
         apiErrorFor(
           403,
           problem(403, {
@@ -367,7 +365,7 @@ describe("planning a roster change", () => {
         ),
       ),
     ).toBe("Initiative membership requires a human administrator.");
-    expect(describeRosterProblem(apiErrorFor(404, problem(404)))).toBe(
+    expect(rosterWriteProblem(apiErrorFor(404, problem(404)))).toBe(
       "This initiative isn’t available. It doesn’t exist, or you don’t have access to it.",
     );
   });

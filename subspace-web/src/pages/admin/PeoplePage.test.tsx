@@ -432,19 +432,6 @@ describe("the People page", () => {
     expect(within(drawer).getAllByRole("alert")[0]).toBeVisible();
   });
 
-  it("says when the API does not serve initiative access", async () => {
-    const { container } = await renderApp("/admin/people", { api: "today" });
-
-    await peopleTable();
-    expect(
-      screen.getByText(/Initiative access isn’t available from this API yet/u),
-    ).toBeVisible();
-    expect(
-      screen.queryByRole("heading", { name: /^Awaiting access/u }),
-    ).not.toBeInTheDocument();
-    await expect(axe(container)).resolves.toHaveNoViolations();
-  });
-
   it("is closed to people who are not administrators", async () => {
     await renderApp("/admin/people", { persona: "viewer" });
 

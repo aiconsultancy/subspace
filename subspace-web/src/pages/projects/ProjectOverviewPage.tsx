@@ -1,3 +1,4 @@
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Link, getRouteApi } from "@tanstack/react-router";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
@@ -58,6 +59,7 @@ export function ProjectOverviewPage() {
           </Button>
         }
       />
+      <RefreshNotice failed={overview.project.isRefetchError} />
       <OverviewContent project={project} overview={overview} />
     </>
   );

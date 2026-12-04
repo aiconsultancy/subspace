@@ -3,8 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { editIssue, fetchIssue } from "@/integrations/issues/api.ts";
 import { failNext } from "@/mocks/state.ts";
-import { loaded } from "@/pages/issues/test-helpers.ts";
+import { loaded } from "@/test/issues.ts";
 import { renderApp } from "@/test/render.tsx";
 
 async function properties(key = "PLAT-31") {
@@ -101,25 +102,50 @@ describe("the Properties panel", () => {
     ).toBeInTheDocument();
   });
 
-  it("keeps the editor open with the reason on a conflict", async () => {
-    const { user, panel } = await properties();
+  it("keeps the draft on top of their change after a conflict", async () => {
+    const { user, panel, services } = await properties();
 
     await user.click(
       within(panel).getByRole("button", { name: "Edit priority" }),
     );
-    await user.selectOptions(
-      within(panel).getByRole("combobox", { name: "Priority" }),
-      "Low",
-    );
-    failNext({ status: 409, path: "/issues/PLAT-31", method: "PATCH" });
+
+    const select = within(panel).getByRole("combobox", { name: "Priority" });
+
+    await user.selectOptions(select, "Low");
+
+    // Someone else renames the issue meanwhile.
+    const current = await fetchIssue(services.api, "PLAT-31");
+
+    await editIssue(services.api, "PLAT-31", {
+      version: current.version,
+      title: "Stream issue changes over SSE",
+    });
     await user.keyboard("{Enter}");
 
     await expect(within(panel).findByRole("alert")).resolves.toHaveTextContent(
-      "Someone else changed this issue. It has been reloaded; make your change again.",
+      "Someone else changed this issue. Your change is kept on their version; save it again.",
     );
-    expect(
-      within(panel).getByRole("combobox", { name: "Priority" }),
-    ).toHaveAttribute("aria-invalid", "true");
+    expect(select).toHaveAttribute("aria-invalid", "true");
+    expect(select).toHaveDisplayValue("Low");
+
+    await waitFor(() => {
+      expect(
+        within(panel).getByRole("button", { name: "Save priority" }),
+      ).toBeEnabled();
+    });
+    await user.click(
+      within(panel).getByRole("button", { name: "Save priority" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        within(panel).getByRole("button", { name: "Edit priority" }),
+      ).toHaveFocus();
+    });
+    await expect(fetchIssue(services.api, "PLAT-31")).resolves.toMatchObject({
+      title: "Stream issue changes over SSE",
+      priority: 4,
+    });
   });
 
   it("shows the API's field messages on a 422", async () => {
@@ -165,11 +191,6 @@ describe("the Properties panel", () => {
   it("asks before leaving with a changed draft", async () => {
     const { user, panel, router } = await properties();
 
-    const confirm = vi
-      .spyOn(globalThis, "confirm")
-      .mockReturnValueOnce(false)
-      .mockReturnValue(true);
-
     await user.click(
       within(panel).getByRole("button", { name: "Edit priority" }),
     );
@@ -179,13 +200,23 @@ describe("the Properties panel", () => {
     );
     await user.click(screen.getByRole("link", { name: "My issues" }));
 
+    const ask = await screen.findByRole("alertdialog", {
+      name: "Leave this page?",
+    });
+
+    await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
+
     expect(router.state.location.pathname).toBe("/issues/PLAT-31");
 
     await user.click(screen.getByRole("link", { name: "My issues" }));
+    await user.click(
+      within(
+        await screen.findByRole("alertdialog", { name: "Leave this page?" }),
+      ).getByRole("button", { name: "Discard" }),
+    );
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/issues/mine");
     });
-    expect(confirm).toHaveBeenCalledTimes(2);
   });
 });

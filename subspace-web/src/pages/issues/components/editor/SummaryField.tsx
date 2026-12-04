@@ -1,9 +1,6 @@
-import { cn } from "cn";
+import { FormField } from "@/components/patterns/FormField.tsx";
+import { Textarea } from "@/components/ui/input.tsx";
 
-import { textareaClass } from "@/pages/issues/components/fields.ts";
-
-import { FieldError } from "./FieldError.tsx";
-import { FieldShell } from "./FieldShell.tsx";
 import { maxSummary, oneLine } from "./editor-model.ts";
 
 import type { EditorErrors } from "./editor-model.ts";
@@ -27,8 +24,8 @@ export function SummaryField({
   const error = errors.summary;
 
   return (
-    <FieldShell label="Summary" htmlFor={id}>
-      <textarea
+    <FormField id={id} label="Summary" error={error}>
+      <Textarea
         id={id}
         ref={register("summary")}
         value={value}
@@ -40,7 +37,7 @@ export function SummaryField({
         onChange={(event) => {
           onChange(oneLine(event.target.value));
         }}
-        className={cn(textareaClass, "min-h-16")}
+        className="min-h-16"
       />
       <div className="flex justify-between gap-2 text-xs text-muted-foreground">
         <span id={`${id}-help`}>One line, up to 300 characters.</span>
@@ -48,7 +45,6 @@ export function SummaryField({
           {value.length} / {maxSummary}
         </span>
       </div>
-      <FieldError id={`${id}-error`} text={error} />
-    </FieldShell>
+    </FormField>
   );
 }

@@ -1,3 +1,4 @@
+import { NativeSelect } from "@/components/ui/input.tsx";
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 import { Button } from "@/components/ui/button.tsx";
@@ -9,7 +10,6 @@ import {
   headCellClass,
   noteClass,
   scrollRegionClass,
-  selectClass,
 } from "./styles.ts";
 
 import type { AccessRows, InheritedMember } from "./roster.ts";
@@ -117,9 +117,9 @@ export function AccessMembers({
                   <label htmlFor={selectId} className="sr-only">
                     Role for {member.displayName}
                   </label>
-                  <select
+                  <NativeSelect
                     id={selectId}
-                    className={`${selectClass} min-[521px]:min-w-[150px]`}
+                    className="min-[521px]:min-w-[150px]"
                     value={member.role}
                     disabled={busy === member.userId}
                     aria-describedby={replaces === null ? undefined : noteId}
@@ -136,7 +136,7 @@ export function AccessMembers({
                         {roleLabels[role]}
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                   {replaces === null ? null : (
                     <div id={noteId} className={`${noteClass} mt-1`}>
                       Set here. Replaces {roleLabels[replaces.role]} from{" "}

@@ -20,7 +20,7 @@ import {
   projectChoices,
   viewOnlyInitiatives,
 } from "./access.ts";
-import { lifecycleIn, readFilters, searchFor } from "./filters.ts";
+import { readFilters, searchFor } from "./filters.ts";
 
 import type { DecisionFilters } from "@/integrations/decisions/types.ts";
 
@@ -38,11 +38,10 @@ export function useDecisionLog() {
   const search = route.useSearch();
   const navigate = route.useNavigate();
   const identity = useIdentity();
-  const { auth, queryClient } = useServices();
+  const { queryClient } = useServices();
   const directory = useProjectDirectory();
 
-  const lifecycle = lifecycleIn(identity.me.features);
-  const filters = readFilters(search, lifecycle);
+  const filters = readFilters(search);
   const list = useDecisionList(filters);
   const counts = useDecisionCounts(filters);
   const projects = directory.data ?? [];
@@ -74,7 +73,6 @@ export function useDecisionLog() {
 
   return {
     filters,
-    lifecycle,
     list,
     counts,
     change,
@@ -82,8 +80,5 @@ export function useDecisionLog() {
     viewOnly: viewOnlyInitiatives(identity),
     projectChoices: projectChoices(projects),
     severalProjects: projects.length > 1,
-    signIn: () => {
-      auth.noteUnauthorised();
-    },
   };
 }

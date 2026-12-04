@@ -1,9 +1,9 @@
-import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { StateIcon } from "@/components/patterns/StateIcon.tsx";
 import {
   panelClass,
   panelHeadingClass,
-} from "@/pages/projects/components/panel.ts";
+} from "@/components/patterns/classes.ts";
+import { Skeleton } from "@/components/patterns/Skeleton.tsx";
+import { StateIcon } from "@/components/patterns/StateIcon.tsx";
 
 import { reviewHeadline } from "@/pages/documents/document-view.ts";
 import { ApprovalLine } from "./ApprovalLine.tsx";

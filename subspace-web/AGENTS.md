@@ -145,6 +145,14 @@ mise run e2e        # when routes, the shell or the theme change
   them apply it again on the new version. Never resend automatically.
 - **422 and 400.** `invalid` carries field errors in `fieldErrors`; show
   them beside the fields.
+- **One toolkit for failures and forms.** Words for a failed write come
+  from `writeProblem` (the API's own words, else `problemMessage`) and a
+  422's field messages from `splitFieldErrors` in `lib/api/messages.ts`;
+  pages do not write their own mappers. A failed refresh shows
+  `RefreshNotice`; a drawer with a draft asks before discarding it with
+  `useDiscardGuard` and `DiscardFooter`; forms use the `components/ui`
+  controls inside `FormField`, and panels use `Panel` (all in
+  `components/`).
 
 ### Mock handlers
 

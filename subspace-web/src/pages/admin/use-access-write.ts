@@ -7,10 +7,10 @@ import {
 } from "@/integrations/admin/mutations.ts";
 import {
   describeRosterChange,
-  describeRosterProblem,
   ownedAbove,
   planRoleChange,
   replacedRole,
+  rosterWriteProblem,
 } from "./roster.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
@@ -90,7 +90,7 @@ export function useAccessWrite(selfId: string) {
 
       setNotice({
         tone: apiError.kind === "versionConflict" ? "warning" : "error",
-        text: describeRosterProblem(apiError),
+        text: rosterWriteProblem(apiError),
       });
       // Read it afresh so every select shows what is saved.
       resetRoster(target.initiative.id);

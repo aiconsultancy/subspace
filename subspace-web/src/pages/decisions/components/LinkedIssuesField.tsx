@@ -1,17 +1,14 @@
+import { Input } from "@/components/ui/input.tsx";
+import { Label } from "@/components/ui/label.tsx";
+import { describedBy } from "@/components/patterns/field-aria.ts";
 import { useId, useState } from "react";
 
 import { useIssueLookup } from "@/integrations/issues/queries.ts";
-import {
-  describedBy,
-  inputClass,
-  labelClass,
-} from "@/pages/decisions/field-styles.ts";
 import { Button } from "@/components/ui/button.tsx";
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { referenceProblem } from "@/pages/decisions/lifecycle.ts";
 
-import { FieldError } from "./FieldError.tsx";
-import { FieldHelp } from "./FieldHelp.tsx";
+import { FieldError } from "@/components/patterns/FieldError.tsx";
 
 import type { LinkedIssue } from "@/integrations/decisions/types.ts";
 
@@ -67,13 +64,10 @@ export function LinkedIssuesField({
 
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor="log-issue" className={labelClass}>
-        Linked issues
-      </label>
+      <Label htmlFor="log-issue">Linked issues</Label>
       <div className="flex gap-2">
-        <input
+        <Input
           id="log-issue"
-          className={inputClass}
           placeholder="For example PLAT-12"
           autoComplete="off"
           value={key}
@@ -106,9 +100,9 @@ export function LinkedIssuesField({
           Add
         </Button>
       </div>
-      <FieldHelp id={`${id}-help`}>
+      <p id={`${id}-help`} className="text-xs text-muted-foreground">
         Add each issue key, then press Add.
-      </FieldHelp>
+      </p>
       {message === undefined ? null : (
         <FieldError id={`${id}-error`}>{message}</FieldError>
       )}

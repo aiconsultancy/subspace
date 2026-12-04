@@ -5,8 +5,6 @@
  * out when blank. A decision can replace only an accepted decision in its
  * own project.
  */
-import { toApiError } from "@/lib/api/errors.ts";
-import { problemMessage } from "@/lib/api/messages.ts";
 
 import type {
   DecisionDetail,
@@ -48,7 +46,7 @@ export function evidenceLabel(kind: EvidenceKind | null | undefined) {
 }
 
 /** API field names mapped to the form's fields. */
-const serverFields: Readonly<Record<string, LogField>> = {
+export const serverFields: Readonly<Record<string, LogField>> = {
   projectId: "project",
   title: "title",
   decidedOn: "decidedOn",
@@ -172,57 +170,6 @@ export function logBody(
   if (implications !== undefined) body.implications = implications;
 
   return body;
-}
-
-export type LogFailure =
-  | {
-      readonly kind: "fields";
-      readonly errors: LogErrors;
-      readonly formError: string;
-    }
-  | { readonly kind: "form"; readonly formError: string };
-
-/** Where the API's answer to a failed log belongs. */
-export function logFailure(error: unknown, supersedes: string): LogFailure {
-  const apiError = toApiError(error);
-
-  if (apiError.kind === "invalid") {
-    const errors: LogErrors = {};
-    const unplaced: string[] = [];
-
-    for (const [name, messages] of Object.entries(apiError.fieldErrors)) {
-      const field = serverFields[name];
-
-      if (field === undefined) unplaced.push(...messages);
-      else errors[field] = messages.join(" ");
-    }
-
-    const placed = Object.keys(errors).length > 0;
-    let formError = placed ? checkFields : apiError.message;
-
-    if (unplaced.length > 0) formError = unplaced.join(" ");
-
-    return { kind: "fields", errors, formError };
-  }
-
-  // A 409 with a predecessor: it was replaced or changed meanwhile.
-  if (
-    (apiError.kind === "refused" || apiError.kind === "versionConflict") &&
-    supersedes.trim() !== ""
-  )
-    return {
-      kind: "fields",
-      errors: { supersedes: apiError.message },
-      formError: checkFields,
-    };
-
-  return {
-    kind: "form",
-    formError:
-      apiError.kind === "forbidden"
-        ? `${apiError.message} You may only have view access to this project.`
-        : problemMessage(apiError, "project"),
-  };
 }
 
 /** Text fields of the Log a decision draft. */

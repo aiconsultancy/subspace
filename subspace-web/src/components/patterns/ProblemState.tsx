@@ -1,5 +1,7 @@
 import { cn } from "cn";
+import { use } from "react";
 
+import { ServicesContext } from "@/app/services-context.ts";
 import { Button } from "@/components/ui/button.tsx";
 import {
   canRetry,
@@ -19,8 +21,6 @@ export interface ProblemStateProps {
   readonly what: string;
   /** Shown as "Try again" for errors worth retrying. */
   readonly onRetry?: () => void;
-  /** Shown as "Sign in again" when the session ended. */
-  readonly onSignIn?: () => void;
   /** Extra buttons after the standard ones. */
   readonly actions?: ReactNode;
   /** The heading level (default 2). */
@@ -38,14 +38,16 @@ export function ProblemState({
   error,
   what,
   onRetry,
-  onSignIn,
   actions,
   level = 2,
   className,
 }: ProblemStateProps) {
   const Heading = level === 2 ? "h2" : "h3";
   const locked = error.kind === "notFound" || error.kind === "forbidden";
-  const signIn = error.kind === "unauthorised" && onSignIn !== undefined;
+  // "Sign in again" ends the session the API refused: the app then shows
+  // its sign-in page and comes back here afterwards.
+  const services = use(ServicesContext);
+  const signIn = error.kind === "unauthorised" && services !== null;
   const retry = !signIn && canRetry(error) && onRetry !== undefined;
 
   return (
@@ -76,7 +78,12 @@ export function ProblemState({
         {signIn || retry || actions !== undefined ? (
           <div className="mt-3 flex flex-wrap gap-2">
             {signIn ? (
-              <Button size="sm" onClick={onSignIn}>
+              <Button
+                size="sm"
+                onClick={() => {
+                  services.auth.noteUnauthorised();
+                }}
+              >
                 Sign in again
               </Button>
             ) : null}

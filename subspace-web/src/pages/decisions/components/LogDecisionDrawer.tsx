@@ -1,13 +1,12 @@
 import { useForm, useSelector } from "@tanstack/react-form";
-import { useBlocker } from "@tanstack/react-router";
-import { useRef, useState } from "react";
 
+import { DiscardFooter } from "@/components/patterns/DiscardFooter.tsx";
+import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
 import { useIdentity, useMakers } from "@/pages/decisions/data.ts";
 import { Button, Callout, Drawer } from "@/pages/decisions/kit.ts";
 import { localToday } from "@/pages/decisions/log-decision.ts";
 import { useLogSubmit } from "@/pages/decisions/use-log-submit.ts";
 
-import { DiscardFooter } from "./DiscardFooter.tsx";
 import { LogDecisionFields } from "./LogDecisionFields.tsx";
 
 import type { Project } from "@/integrations/projects/types.ts";
@@ -66,16 +65,11 @@ export function LogDecisionDrawer({
 }: LogDecisionDrawerProps) {
   const identity = useIdentity();
   const makers = useMakers(true);
-  const [confirming, setConfirming] = useState(false);
-  const done = useRef(false);
   const me = { id: identity.me.userId, name: identity.me.displayName };
 
   const { submit, errors, setErrors, formError } = useLogSubmit(
     projects.map((project) => project.id),
-    () => {
-      done.current = true;
-      onClose();
-    },
+    onClose,
   );
 
   const form = useForm({
@@ -88,18 +82,10 @@ export function LogDecisionDrawer({
   const changed = useSelector(form.store, (state) => !state.isDefaultValue);
   const project = projects.find((item) => item.id === values.projectId);
 
-  const blocker = useBlocker({
-    shouldBlockFn: () => changed && !done.current,
-    enableBeforeUnload: () => changed && !done.current,
-    withResolver: true,
+  const guard = useDiscardGuard({
+    dirty: changed && !submitting,
+    onClose,
   });
-
-  const askToClose = () => {
-    if (submitting) return;
-
-    if (changed) setConfirming(true);
-    else onClose();
-  };
 
   const clear = (field: LogField | undefined) => {
     if (field === undefined || errors[field] === undefined) return;
@@ -129,8 +115,6 @@ export function LogDecisionDrawer({
     },
   };
 
-  const asking = confirming || blocker.status === "blocked";
-
   return (
     <Drawer
       open
@@ -138,26 +122,18 @@ export function LogDecisionDrawer({
       title="Log a decision"
       caption={project?.name ?? ""}
       onOpenChange={(open) => {
-        if (!open) askToClose();
+        if (!open) guard.handleClose();
       }}
       footer={
-        asking ? (
+        guard.asking ? (
           <DiscardFooter
-            onKeep={() => {
-              setConfirming(false);
-              blocker.reset?.();
-            }}
-            onDiscard={() => {
-              done.current = true;
-              setConfirming(false);
-
-              if (blocker.status === "blocked") blocker.proceed();
-              else onClose();
-            }}
+            question="Discard this decision?"
+            onKeep={guard.handleKeep}
+            onDiscard={guard.handleDiscard}
           />
         ) : (
           <>
-            <Button size="sm" variant="ghost" onClick={askToClose}>
+            <Button size="sm" variant="ghost" onClick={guard.handleClose}>
               Cancel
             </Button>
             <Button size="sm" type="submit" form={formId} disabled={submitting}>

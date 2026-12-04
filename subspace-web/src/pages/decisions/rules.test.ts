@@ -4,7 +4,7 @@ import { ApiError } from "@/lib/api/errors.ts";
 import { findReadable, toDetail } from "@/mocks/handlers/decisions-store.ts";
 
 import {
-  answerProblemFrom,
+  answerProblem,
   buildAnswer,
   defaultOptionId,
   notesAskedFor,
@@ -13,13 +13,12 @@ import {
 } from "./answering.ts";
 import { readFilters, searchFor } from "./filters.ts";
 import {
-  editorFailure,
   listShowsNoPrimaryIssue,
   mayChoosePrimaryIssue,
   primaryCandidates,
   primaryIssueBody,
 } from "./lifecycle.ts";
-import { logFailure, predecessorProblem, validateLog } from "./log-decision.ts";
+import { predecessorProblem, validateLog } from "./log-decision.ts";
 import { describeRevision, listOf } from "./revisions.ts";
 
 import type { LogDraft } from "./log-decision.ts";
@@ -61,7 +60,7 @@ function invalid(errors: Record<string, string[]>, detail = "Invalid") {
 describe("the log's filters", () => {
   it("reads the address with defaults for unknown values", () => {
     expect(
-      readFilters({ status: "open", project: " plat ", maker: "robot" }, true),
+      readFilters({ status: "open", project: " plat ", maker: "robot" }),
     ).toStrictEqual({
       status: "proposed",
       project: "PLAT",
@@ -71,10 +70,10 @@ describe("the log's filters", () => {
     });
   });
 
-  it("drops the lifecycle's filters where the API has none", () => {
+  it("reads the withdrawn tab and Assigned to me", () => {
     expect(
-      readFilters({ status: "withdrawn", assignedToMe: true }, false),
-    ).toMatchObject({ status: "proposed", assignedToMe: false });
+      readFilters({ status: "withdrawn", assignedToMe: true }),
+    ).toMatchObject({ status: "withdrawn", assignedToMe: true });
   });
 
   it("writes Proposed as no status and every status as all", () => {
@@ -106,37 +105,31 @@ describe("answering", () => {
   });
 
   it.each([
-    [true, "thirty-days", "optional", "Comment (optional)"],
-    [true, "seven-days", "required", "Comment (required to answer)"],
-    [false, "on-demand", "optional", "Notes (optional)"],
-    [false, "seven-days", "required", "Notes (required)"],
+    [choices, "thirty-days", "optional", "Comment (optional)"],
+    [choices, "seven-days", "required", "Comment (required to answer)"],
+    [plain, null, "optional", "Comment (optional)"],
   ] as const)(
-    "asks for notes (lifecycle %s, option %s)",
-    (lifecycle, option, rule, label) => {
-      expect(notesAskedFor(choices, option, lifecycle)).toBe(rule);
-      expect(notesLabel(choices, option, rule, lifecycle)).toBe(label);
+    "asks for a comment (option %s)",
+    (decision, option, rule, label) => {
+      expect(notesAskedFor(decision, option)).toBe(rule);
+      expect(notesLabel(decision, option, rule)).toBe(label);
     },
   );
 
-  it("asks for no notes on a plain proposal without the lifecycle", () => {
-    expect(notesAskedFor(plain, null, false)).toBeNull();
-    expect(notesAskedFor(choices, "thirty-days", false)).toBeNull();
-  });
-
   it("always asks what should change on a changes request", () => {
-    expect(notesAskedFor(approval, "request-changes", false)).toBe("required");
-    expect(notesLabel(approval, "request-changes", "required", false)).toBe(
+    expect(notesAskedFor(approval, "request-changes")).toBe("required");
+    expect(notesLabel(approval, "request-changes", "required")).toBe(
       "What should change? (required)",
     );
   });
 
   it("builds an answer with the chosen option and the comment", () => {
     expect(
-      buildAnswer(
-        choices,
-        { action: "accept", optionId: "on-demand", notes: " Fine. " },
-        true,
-      ),
+      buildAnswer(choices, {
+        action: "accept",
+        optionId: "on-demand",
+        notes: " Fine. ",
+      }),
     ).toStrictEqual({
       ok: true,
       body: {
@@ -148,16 +141,20 @@ describe("answering", () => {
     });
   });
 
-  it("drops the notes from a rejection without the lifecycle", () => {
+  it("keeps the comment on a rejection", () => {
     expect(
-      buildAnswer(
-        choices,
-        { action: "reject", optionId: "on-demand", notes: "Kept?" },
-        false,
-      ),
+      buildAnswer(choices, {
+        action: "reject",
+        optionId: "on-demand",
+        notes: "Kept.",
+      }),
     ).toStrictEqual({
       ok: true,
-      body: { status: "rejected", version: choices.version },
+      body: {
+        status: "rejected",
+        version: choices.version,
+        answerNotes: "Kept.",
+      },
     });
   });
 
@@ -178,7 +175,7 @@ describe("answering", () => {
       "Keep the notes to 2,000 characters.",
     ],
   ] as const)("refuses a draft before sending it", (draft, field, message) => {
-    expect(buildAnswer(choices, draft, true)).toStrictEqual({
+    expect(buildAnswer(choices, draft)).toStrictEqual({
       ok: false,
       problem: { field, message },
     });
@@ -186,26 +183,22 @@ describe("answering", () => {
 
   it("asks for changes with revision notes", () => {
     expect(
-      buildAnswer(
-        approval,
-        { action: "accept", optionId: "request-changes", notes: "" },
-        false,
-      ),
+      buildAnswer(approval, {
+        action: "accept",
+        optionId: "request-changes",
+        notes: "",
+      }),
     ).toMatchObject({
       ok: false,
       problem: { message: "Say what should change." },
     });
 
     expect(
-      buildAnswer(
-        approval,
-        {
-          action: "accept",
-          optionId: "request-changes",
-          notes: "Fix the table.",
-        },
-        false,
-      ),
+      buildAnswer(approval, {
+        action: "accept",
+        optionId: "request-changes",
+        notes: "Fix the table.",
+      }),
     ).toMatchObject({
       ok: true,
       body: {
@@ -216,21 +209,30 @@ describe("answering", () => {
     });
   });
 
-  it("places the API's messages", () => {
+  it("places a problem the API sends as its detail only", () => {
+    expect(answerProblem(invalid({}, "Bad request."))).toStrictEqual({
+      field: "action",
+      message: "Bad request.",
+    });
     expect(
-      answerProblemFrom(invalid({ answerNotes: ["Too long."] })),
-    ).toStrictEqual({ field: "notes", message: "Too long." });
+      answerProblem(invalid({}, "Describe the requested changes.")),
+    ).toStrictEqual({
+      field: "notes",
+      message: "Describe the requested changes.",
+    });
     expect(
-      answerProblemFrom(
-        invalid({ selectedOptionId: ["Choose an option on this proposal."] }),
+      answerProblem(invalid({}, "This answer doesn't take notes.")),
+    ).toStrictEqual({
+      field: "notes",
+      message: "This answer doesn't take notes.",
+    });
+    expect(
+      answerProblem(
+        invalid({}, "The selected option is not on this proposal."),
       ),
     ).toStrictEqual({
       field: "option",
-      message: "Choose an option on this proposal.",
-    });
-    expect(answerProblemFrom(invalid({}, "Bad request."))).toStrictEqual({
-      field: "action",
-      message: "Bad request.",
+      message: "The selected option is not on this proposal.",
     });
   });
 
@@ -253,15 +255,14 @@ describe("answering", () => {
 
 describe("the lifecycle", () => {
   it("offers a primary issue only for an ordinary proposal without one", () => {
-    expect(mayChoosePrimaryIssue(detail("D-00042-PLAT"), true)).toBe(true);
-    expect(mayChoosePrimaryIssue(detail("D-00042-PLAT"), false)).toBe(false);
-    expect(mayChoosePrimaryIssue(detail("D-00041-PLAT"), true)).toBe(false);
-    expect(mayChoosePrimaryIssue(detail("D-00039-PLAT"), true)).toBe(false);
+    expect(mayChoosePrimaryIssue(detail("D-00042-PLAT"))).toBe(true);
+    expect(mayChoosePrimaryIssue(detail("D-00041-PLAT"))).toBe(false);
+    expect(mayChoosePrimaryIssue(detail("D-00039-PLAT"))).toBe(false);
   });
 
   it("marks list rows without a primary issue", () => {
-    expect(listShowsNoPrimaryIssue(detail("D-00040-PLAT"), true)).toBe(true);
-    expect(listShowsNoPrimaryIssue(detail("D-00038-PLAT"), true)).toBe(false);
+    expect(listShowsNoPrimaryIssue(detail("D-00040-PLAT"))).toBe(true);
+    expect(listShowsNoPrimaryIssue(detail("D-00038-PLAT"))).toBe(false);
   });
 
   it("chooses primary issues from the decision's own project", () => {
@@ -281,19 +282,6 @@ describe("the lifecycle", () => {
       primaryIssueId: "new",
       issueIds: [...linked, "new"],
     });
-  });
-
-  it("sorts an editor's failures", () => {
-    expect(
-      editorFailure(
-        invalid({ issueIds: ["B"], primaryIssueId: ["A"] }),
-        ["primaryIssueId", "issueIds"],
-        "changed",
-      ),
-    ).toStrictEqual({ kind: "field", message: "A B" });
-    expect(
-      editorFailure(apiError("versionConflict", {}, "x", 4), [], "changed"),
-    ).toStrictEqual({ kind: "stale", message: "changed" });
   });
 });
 
@@ -372,18 +360,5 @@ describe("logging", () => {
         "p",
       ),
     ).toBe("D-1 is rejected. Only an accepted decision can be replaced.");
-  });
-
-  it("places the API's field messages", () => {
-    expect(
-      logFailure(
-        invalid({ madeByUserId: ["Pick a person."], other: ["Odd."] }),
-        "",
-      ),
-    ).toStrictEqual({
-      kind: "fields",
-      errors: { maker: "Pick a person." },
-      formError: "Odd.",
-    });
   });
 });

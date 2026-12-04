@@ -1,6 +1,5 @@
+import { panelClass } from "@/components/patterns/classes.ts";
 import { useRef } from "react";
-
-import { panelClass } from "@/pages/decisions/field-styles.ts";
 
 import { LifecycleControls } from "./LifecycleControls.tsx";
 import { LinkedIssues } from "./LinkedIssues.tsx";
@@ -14,7 +13,6 @@ export type PropertiesAsideProps = Omit<LifecycleControlsProps, "heading">;
 export function PropertiesAside({
   decision,
   reference,
-  lifecycle,
   projectName,
   announce,
   reread,
@@ -35,11 +33,10 @@ export function PropertiesAside({
       >
         Properties
       </h3>
-      <PropertyList decision={decision} lifecycle={lifecycle} />
+      <PropertyList decision={decision} />
       <LifecycleControls
         decision={decision}
         reference={reference}
-        lifecycle={lifecycle}
         projectName={projectName}
         heading={heading}
         announce={announce}

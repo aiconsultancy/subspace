@@ -1,5 +1,5 @@
+import { Input } from "@/components/ui/input.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { inputClass } from "@/pages/issues/components/fields.ts";
 
 import { useFocusKey } from "./use-focus-key.ts";
 
@@ -24,7 +24,7 @@ export function DateControl({
 
   return (
     <div className="flex items-center gap-2">
-      <input
+      <Input
         ref={input}
         type="date"
         aria-label="Due date"
@@ -35,7 +35,6 @@ export function DateControl({
         onChange={(event) => {
           onChange(event.target.value);
         }}
-        className={`${inputClass} h-8 text-[13px]`}
       />
       {value === "" ? null : (
         <Button

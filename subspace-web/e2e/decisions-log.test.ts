@@ -1,15 +1,10 @@
-import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+
+import { expectNoViolations } from "./helpers.ts";
 
 import type { Locator, Page } from "@playwright/test";
 
 const asAdmin = "as=admin&latency=0";
-
-async function expectNoViolations(page: Page) {
-  const results = await new AxeBuilder({ page }).analyze();
-
-  expect(results.violations).toStrictEqual([]);
-}
 
 /** Waits for the drawer's opening animation, which axe would measure half-done. */
 async function settled(dialog: Locator) {

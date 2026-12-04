@@ -9,7 +9,6 @@ export interface StatusTabsProps {
   /** The current tab; null is All. */
   readonly status: DecisionStatus | null;
   readonly counts: DecisionCounts | undefined;
-  readonly lifecycle: boolean;
   readonly onChange: (status: DecisionStatus | null) => void;
 }
 
@@ -27,18 +26,11 @@ const fixedTabs: readonly Tab[] = [
 ];
 
 /**
- * The status tabs with their counts. Withdrawn shows with the lifecycle
- * when there are any (or it is the current tab); Superseded when there are
- * any (or it is current).
+ * The status tabs with their counts. Withdrawn and Superseded show when
+ * there are any (or when they are the current tab).
  */
-export function StatusTabs({
-  status,
-  counts,
-  lifecycle,
-  onChange,
-}: StatusTabsProps) {
-  const withdrawn =
-    lifecycle && ((counts?.withdrawn ?? 0) > 0 || status === "withdrawn");
+export function StatusTabs({ status, counts, onChange }: StatusTabsProps) {
+  const withdrawn = (counts?.withdrawn ?? 0) > 0 || status === "withdrawn";
 
   const superseded = (counts?.superseded ?? 0) > 0 || status === "superseded";
 
