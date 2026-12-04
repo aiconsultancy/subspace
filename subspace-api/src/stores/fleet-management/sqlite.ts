@@ -3,16 +3,11 @@ import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { agentCredentials, fleets, users } from "../../db/sqlite-schema";
 import type { ManagementReads } from "./reads";
-import { fleetIdScope } from "../fleet-lookup/query";
+import { fleetExistsSqlite } from "../fleet-lookup/sqlite";
 
-export function managementReadsSqlite(db: Pick<SqliteDatabase, "select">): ManagementReads {
+export function managementReadsSqlite(db: Pick<SqliteDatabase, "select" | "all">): ManagementReads {
   return {
-    fleetExists: (organisationId, fleetId) =>
-      db
-        .select({ id: fleets.id })
-        .from(fleets)
-        .where(fleetIdScope(fleets, organisationId.toLowerCase(), fleetId.toLowerCase()))
-        .pipe(Effect.map(([row]) => row !== undefined)),
+    fleetExists: (organisationId, fleetId) => fleetExistsSqlite(db, organisationId, fleetId),
     pairedMember: (fleetId, deviceId) =>
       db
         .select({ role: users.role, tokenRole: users.tokenRole, agentRank: users.agentRank })

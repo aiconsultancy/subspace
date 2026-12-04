@@ -1,6 +1,13 @@
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
+import { Effect } from "effect";
 import { fleets } from "../../schema";
-import { fleetReferenceQuery } from "./query";
+import { fleetExistsQuery, fleetReferenceQuery } from "./query";
+
+export function fleetExistsPostgres(db: EffectPgDatabase, organisationId: string, fleetId: string) {
+  return db
+    .execute(fleetExistsQuery(fleets, organisationId, fleetId), "objects")
+    .pipe(Effect.map(([row]) => row !== undefined));
+}
 
 /**
  * Finds one fleet by ID or slug inside its organisation. A UUID-shaped reference is matched by ID

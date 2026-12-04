@@ -4,8 +4,7 @@ import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { shipNameChanges, shipNameValues } from "../../db/sqlite-ship-name";
 import { hasConstraint } from "../../fleets";
-import { findFleetSqlite } from "../fleet-lookup/sqlite";
-import { fleetIdScope } from "../fleet-lookup/query";
+import { findFleetSqlite, fleetExistsSqlite } from "../fleet-lookup/sqlite";
 import { loadFleetReads, sqliteRows } from "../fleet-reads/queries";
 import type { FleetWriteStore, FleetWriteTransaction } from "./contract";
 
@@ -27,12 +26,7 @@ export function fleetWritesSqlite(tx: SqliteTransaction): FleetWriteStore {
     lockOrganisation: () => Effect.void,
     findFleet: (organisationId, reference) =>
       findFleetSqlite(tx, canonical(organisationId), reference).pipe(Effect.map(([row]) => row)),
-    fleetExists: (organisationId, fleetId) =>
-      tx
-        .select({ id: sqlite.fleets.id })
-        .from(sqlite.fleets)
-        .where(fleetIdScope(sqlite.fleets, canonical(organisationId), canonical(fleetId)))
-        .pipe(Effect.map(([row]) => Boolean(row))),
+    fleetExists: (organisationId, fleetId) => fleetExistsSqlite(tx, organisationId, fleetId),
     insertFleet: (fields) =>
       tx
         .insert(sqlite.fleets)
