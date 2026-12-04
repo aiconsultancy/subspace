@@ -1228,6 +1228,29 @@ function contract(harness: Harness) {
       }),
     ));
 
+  test("linking work later routes an open agent proposal to the issue owner", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const captain = yield* b.member(ids.captain);
+        const owner = yield* b.member(ids.owner);
+        const other = yield* b.member(ids.ada);
+        const open = yield* b.create(captain, proposal());
+        const routed = yield* b.change(captain, open.id, {
+          version: open.version,
+          issueIds: [ids.issueOne],
+        });
+        expect(routed).toMatchObject({ assigneeId: owner.id, primaryIssueId: ids.issueOne });
+        expect(
+          yield* Effect.flip(
+            b.change(other, open.id, { status: "accepted", version: routed.version }),
+          ),
+        ).toMatchObject({ status: 403 });
+        expect(yield* Effect.flip(b.change(owner, open.id, { status: "accepted" }))).toMatchObject({
+          status: 409,
+        });
+      }),
+    ));
+
   test("withdrawal leaves the same document revision available for a fresh approval", () =>
     harness((b) =>
       Effect.gen(function* () {
@@ -1362,7 +1385,9 @@ function contract(harness: Harness) {
         const pending = yield* b.create(captain, proposal({ issueIds: [ids.issueOne] }));
         const before = yield* b.counts();
         expect(
-          yield* Effect.flip(b.failAfter.change(owner, pending.id, { status: "accepted" })),
+          yield* Effect.flip(
+            b.failAfter.change(owner, pending.id, { status: "accepted", version: pending.version }),
+          ),
         ).toMatchObject({ message: forced });
         expect(yield* b.decision(pending.id)).toMatchObject({ status: "proposed", version: 1 });
         expect(yield* b.outcomes(pending.id)).toEqual([]);
@@ -1448,7 +1473,7 @@ describe("SQLite decision write events", () => {
               captain,
               proposal({ issueIds: [ids.issueOne, ids.issueTwo], primaryIssueId: ids.issueOne }),
             );
-            yield* b.change(owner, proposed.id, { status: "accepted" });
+            yield* b.change(owner, proposed.id, { status: "accepted", version: proposed.version });
             expect(published).toHaveLength(4);
             expect(published.slice(2).map((payload) => JSON.parse(payload))).toMatchObject([
               { identifier: "NAV-1", action: "issueUpdated" },

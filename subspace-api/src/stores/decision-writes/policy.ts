@@ -301,7 +301,7 @@ function validateAssignee(
 function initialAssignment(
   store: DecisionWriteStore,
   member: Member,
-  project: ProjectRow,
+  project: Pick<ProjectRow, "id" | "initiativeId">,
   fields: Pick<NewDecisionInput, "assigneeId" | "primaryIssueId">,
   links: readonly string[],
   ordinaryProposal: boolean,
@@ -557,6 +557,10 @@ export function changeDecisionWith(
       yield* notifyDecision(store, id, yield* store.linkedIssueIds(id), "decision.status-changed");
       return result;
     }
+    if (status && prior.assigneeId && input.version !== prior.version)
+      return yield* Effect.fail(
+        problem(409, "Read the current assigned proposal before answering.", prior.version),
+      );
     if (status) {
       const policy = yield* decisionActionPolicyWith(
         store.authorisation,
@@ -606,6 +610,17 @@ export function changeDecisionWith(
       !issueIds.some((issue) => issue.toLowerCase() === prior.primaryIssueId)
     )
       return yield* Effect.fail(problem(400, "Keep the primary issue linked to this decision."));
+    const assignment =
+      member.agentRank && !approval && !prior.primaryIssueId && issueIds?.length
+        ? yield* initialAssignment(
+            store,
+            actor,
+            { id: prior.projectId, initiativeId: joined.project.initiativeId },
+            {},
+            issueIds,
+            true,
+          )
+        : undefined;
     if (approvalTarget(fields.choices) || (approval && fields.choices))
       return yield* Effect.fail(
         problem(400, "Create a new proposal to change a document approval target."),
@@ -652,6 +667,7 @@ export function changeDecisionWith(
       (key) => key !== "version" && (key !== "answerNotes" || resolution.answerNotes),
     );
     if (resolution.selectedOptionId) changedFields.push("madeBy");
+    if (assignment) changedFields.push("primaryIssueId", "assigneeId");
     if (!changedFields.length)
       return yield* Effect.fail(problem(400, "Supply a decision field to change."));
     const targetId = fields.supersedesId === undefined ? prior.supersedesId : fields.supersedesId;
@@ -663,8 +679,9 @@ export function changeDecisionWith(
     if (issueIds) yield* replaceIssueLinks(store, prior, issueIds);
     yield* store.updateDecision(id, {
       ...fields,
-      assigneeId: fields.assigneeId?.toLowerCase() ?? fields.assigneeId,
-      humanResponseRequired: fields.assigneeId !== undefined ? true : undefined,
+      primaryIssueId: assignment?.primaryIssueId,
+      assigneeId: assignment?.assigneeId ?? fields.assigneeId?.toLowerCase() ?? fields.assigneeId,
+      humanResponseRequired: assignment || fields.assigneeId !== undefined ? true : undefined,
       ...(status ? { status, ...statusFields(status, member.id) } : {}),
       ...resolution,
       ...attribution,
