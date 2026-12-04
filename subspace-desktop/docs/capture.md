@@ -17,6 +17,29 @@ never reads the desktop session's windows or input. Each app window is raised
 and repainted on that private display before its pixels are read, so overlapping
 app windows are captured independently.
 
+## Annotate PR evidence
+
+After capturing a visual change, open the PNGs and decide if reviewers
+need help finding the changed pixels. When they do, run
+[Capn](../../tools/capn/README.md) from the repository root:
+
+```sh
+uv run tools/capn/capn.py path/to/review.json path/to/annotated.png
+```
+
+Use the [before-and-after spec](../../tools/capn/examples/decision.json) as
+a starting point. For a subtle change, choose the same crop on both captures
+and point at the edge of the changed element so the arrow does not obscure
+it. Use [numbered markers](../../tools/capn/examples/markers.json) when arrows
+would crowd the UI. Choose a muted marker in the margin or a bright filled
+marker over the UI. Capn chooses a contrasting numeral.
+
+Open the resulting PNG at PR size. Check that each label points to the
+intended control, that sensitive data is absent and that the text is readable.
+If the card needs annotation, embed it first and link to its unmodified
+fixture captures. Use commit-pinned URLs for both. Capn only prepares images;
+it does not capture the app, upload files or replace render tests.
+
 ## Linux prerequisites
 
 Install the repository's pinned mise toolchain and the native build

@@ -1,0 +1,16 @@
+{
+  "title": "Toolbar buttons at rest",
+  "description": "Use a solid marker over the UI and a quieter marker in the margin.",
+  "background": "#f3f5f8",
+  "crop": [816, 40, 1396, 112],
+  "panels": [
+    {
+      "image": "../../../subspace-desktop/docs/changes/flat-controls/evidence/toolbar-cupertino-light.png",
+      "rail": "below",
+      "callouts": [
+        {"kind": "number", "at": [285, 54], "number": 1, "placement": "overlay", "color": "#f9d34b", "label": "Wrap icon"},
+        {"kind": "number", "at": [426, 34], "number": 2, "label": "Info icon"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "title": "The inspector shows the assigned reviewer",
+  "description": "The proposed decision now names its reviewer and offers a Change assignment action.",
+  "background": "#212730",
+  "layout": "side-by-side",
+  "crop": [962, 39, 1280, 548],
+  "panels": [
+    {"image": "../../../subspace-desktop/docs/changes/decision-assignment/evidence/before.png"},
+    {
+      "image": "../../../subspace-desktop/docs/changes/decision-assignment/evidence/assignment.png",
+      "callouts": [
+        {"kind": "arrow", "at": [172, 223], "label": "Assigned reviewer"},
+        {"kind": "arrow", "at": [228, 356], "color": "#74c6e6", "label": "Change assignment"}
+      ]
+    }
+  ]
+}
