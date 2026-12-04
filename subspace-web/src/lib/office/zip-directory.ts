@@ -20,10 +20,18 @@ export interface ZipLimits {
   readonly ratioFloorBytes: number;
 }
 
-/** Most entries a package may hold, as the API's own upload check allows. */
+/**
+ * Most entries a package may hold for a preview. On purpose this is far
+ * below the API's upload check (10,000), because the preview inflates in
+ * the browser's memory; a package past it shows the too-big card, which
+ * still offers the download.
+ */
 export const ZIP_MAX_ENTRIES = 1024;
 
-/** Most bytes a preview inflates from one package, as the API's Office upload check allows. */
+/**
+ * Most bytes a preview inflates from one package. Below the API's upload
+ * check (250 MB) on purpose, for the same reason as `ZIP_MAX_ENTRIES`.
+ */
 export const ZIP_MAX_EXPANDED_BYTES = 100_000_000;
 
 /**
