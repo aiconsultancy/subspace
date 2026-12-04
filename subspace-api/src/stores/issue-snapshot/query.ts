@@ -21,6 +21,14 @@ type Tables = Pick<
 
 type Scoped = { readonly organisationId: AnyColumn; readonly issueId: AnyColumn };
 
+/** Classifications of ranked descendants; trackers themselves never contribute to progress. */
+export const trackerProgressClassifications = {
+  total: sql`type = 'issue' and state_type not in ('canceled', 'duplicate')`,
+  done: sql`type = 'issue' and state_type = 'completed'`,
+  canceled: sql`type = 'issue' and state_type = 'canceled'`,
+  duplicate: sql`type = 'issue' and state_type = 'duplicate'`,
+};
+
 /**
  * Query definitions for the snapshot facts, bound to one engine's native
  * tables so dates, booleans and identifiers keep its column codecs.
