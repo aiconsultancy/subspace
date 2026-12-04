@@ -1,0 +1,22 @@
+import { queryOptions, useQuery } from "@tanstack/react-query";
+
+import { useServices } from "@/app/services-context.ts";
+
+import { fetchMilestones } from "./api.ts";
+import { milestoneKeys } from "./keys.ts";
+
+import type { ApiClient } from "@/lib/api/client.ts";
+
+export function milestonesQuery(api: ApiClient, projectKey: string) {
+  return queryOptions({
+    queryKey: milestoneKeys.list(projectKey),
+    queryFn: async () => fetchMilestones(api, projectKey),
+  });
+}
+
+/** A project's milestones; `enabled` waits until the project has loaded. */
+export function useMilestones(projectKey: string, enabled = true) {
+  const { api } = useServices();
+
+  return useQuery({ ...milestonesQuery(api, projectKey), enabled });
+}
