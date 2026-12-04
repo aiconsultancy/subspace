@@ -1,5 +1,4 @@
 import { Button } from "@/components/ui/button.tsx";
-import { useFocusOnClose } from "@/pages/issues/use-focus-on-close.ts";
 
 import { NewIssueDrawer } from "./editor/NewIssueDrawer.tsx";
 
@@ -24,14 +23,11 @@ export function NewIssueAction({
   projects,
   projectKey,
 }: NewIssueActionProps) {
-  const button = useFocusOnClose<HTMLButtonElement>(open);
-
   if (!canCreate) return null;
 
   return (
     <>
       <Button
-        ref={button}
         size="sm"
         onClick={() => {
           onOpenChange(true);

@@ -10,22 +10,18 @@ export interface DrawerFor<T> {
 }
 
 /**
- * A drawer opened from a button that is not its trigger, so it cannot find
- * its way back alone: `show` notes the control that opened it, and
- * `handleClosed` (its `onCloseAutoFocus`) focuses that control again, or
- * what `hide` named instead, such as the notice a change left.
+ * A drawer for one person at a time. The shared drawer gives focus back to
+ * the control that opened it; `hide` can name something else to focus
+ * instead, such as the notice a change left, and `handleClosed` (its
+ * `onCloseAutoFocus`) moves focus there.
  */
 export function useDrawer<T>() {
   const [state, setState] = useState<DrawerFor<T> | null>(null);
-  const opener = useRef<HTMLElement | null>(null);
   const next = useRef<RefObject<HTMLElement | null> | null>(null);
 
   return {
     state,
     show: (person: T) => {
-      const active = document.activeElement;
-
-      opener.current = active instanceof HTMLElement ? active : null;
       next.current = null;
       setState({ person, open: true, key: Date.now() });
     },
@@ -36,10 +32,9 @@ export function useDrawer<T>() {
       );
     },
     handleClosed: (event: Event) => {
-      const element = next.current?.current ?? opener.current;
+      const element = next.current?.current ?? null;
 
       next.current = null;
-      opener.current = null;
 
       if (element === null || !element.isConnected) return;
 

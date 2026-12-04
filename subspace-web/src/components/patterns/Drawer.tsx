@@ -1,4 +1,5 @@
 import { cn } from "cn";
+import { useState } from "react";
 
 import {
   Sheet,
@@ -26,16 +27,18 @@ export interface DrawerProps {
   /** 420px (default) or 560px. */
   readonly size?: "md" | "lg";
   /**
-   * Runs as the drawer closes. A drawer opened from a button that is not
-   * its trigger does not return focus by itself: call
-   * `event.preventDefault()` and focus the opener, or what replaced it.
+   * Runs as the drawer closes, before focus goes back to the control that
+   * opened it. Call `event.preventDefault()` and focus something else to
+   * send it elsewhere, such as what replaced the opener.
    */
   readonly onCloseAutoFocus?: ((event: Event) => void) | undefined;
 }
 
 /**
  * A side panel for creating and editing: slides in from the right, traps
- * focus, and closes with its close button or Escape.
+ * focus, closes with its close button or Escape, and gives focus back to
+ * the control that was focused when it opened (drawers open from many
+ * places, not only a trigger of their own).
  *
  * ```tsx
  * <Drawer open={open} onOpenChange={setOpen} caption="Platform API" title="New issue"
@@ -44,6 +47,15 @@ export interface DrawerProps {
  * </Drawer>
  * ```
  */
+/** The focused element, unless focus is nowhere in particular. */
+function focusedElement() {
+  const active = document.activeElement;
+
+  return active instanceof HTMLElement && active !== document.body
+    ? active
+    : null;
+}
+
 export function Drawer({
   open,
   onOpenChange,
@@ -55,12 +67,43 @@ export function Drawer({
   size = "md",
   onCloseAutoFocus,
 }: DrawerProps) {
+  // A drawer mounted open may focus its first field before its own focus
+  // handling starts; the control focused while it renders is the opener.
+  const [opener, setOpener] = useState(() => (open ? focusedElement() : null));
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
         showCloseButton={false}
-        onCloseAutoFocus={onCloseAutoFocus}
+        onOpenAutoFocus={(event) => {
+          // Still the opener, unless a field inside has already taken focus.
+          const active = focusedElement();
+          const content = event.currentTarget;
+
+          if (
+            content instanceof Node &&
+            active !== null &&
+            content.contains(active)
+          )
+            return;
+
+          setOpener(active);
+        }}
+        onCloseAutoFocus={(event) => {
+          onCloseAutoFocus?.(event);
+
+          const element = opener;
+
+          setOpener(null);
+
+          if (event.defaultPrevented || element === null) return;
+
+          if (!element.isConnected || element === document.body) return;
+
+          event.preventDefault();
+          element.focus();
+        }}
         className={cn(
           "w-[min(100vw-48px,420px)] gap-0 rounded-l-[20px] border-line sm:max-w-none",
           size === "lg" && "w-[min(100vw-48px,560px)]",

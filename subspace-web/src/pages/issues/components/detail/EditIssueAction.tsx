@@ -1,6 +1,5 @@
 import { Button } from "@/components/ui/button.tsx";
 import { EditIssueDrawer } from "@/pages/issues/components/editor/EditIssueDrawer.tsx";
-import { useFocusOnClose } from "@/pages/issues/use-focus-on-close.ts";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 
@@ -18,12 +17,9 @@ export function EditIssueAction({
   onOpenChange,
   onChangedChange,
 }: EditIssueActionProps) {
-  const button = useFocusOnClose<HTMLButtonElement>(open);
-
   return (
     <>
       <Button
-        ref={button}
         variant="secondary"
         size="sm"
         onClick={() => {
