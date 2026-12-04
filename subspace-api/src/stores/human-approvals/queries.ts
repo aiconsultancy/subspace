@@ -1,7 +1,19 @@
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
+import { issueMediaFilter } from "../media-reads/query";
 import type { ApprovalScope } from "./contract";
+
+export const readyImageCandidateFilter = (
+  uploads: typeof postgres.uploads | typeof sqlite.uploads,
+  organisationId: string,
+  issueId: string,
+  imageIds: readonly string[],
+) =>
+  and(
+    issueMediaFilter(uploads, organisationId, issueId, { kind: "image", state: "ready" }),
+    inArray(uploads.id, imageIds),
+  );
 
 export function humanApprovalEvidenceQueries(
   {

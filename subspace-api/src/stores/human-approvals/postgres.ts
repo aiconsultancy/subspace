@@ -17,7 +17,7 @@ import { issueActivityInput } from "../issue-activity/activity";
 import { appendPostgresIssueActivity } from "../issue-activity/postgres";
 import type { HumanApprovalStore } from "./contract";
 import { humanApprovalDesignOutcomeQuery } from "./design-outcome-query";
-import { humanApprovalEvidenceQueries } from "./queries";
+import { humanApprovalEvidenceQueries, readyImageCandidateFilter } from "./queries";
 
 type Db = (typeof Database)["Service"];
 type Writer = Pick<Member, "organisationId" | "source" | "relayedCrew"> & {
@@ -113,15 +113,7 @@ export function humanApprovalStorePostgres(db: Db, member: Writer): HumanApprova
       const imageRows = db
         .select({ id: uploads.id })
         .from(uploads)
-        .where(
-          and(
-            eq(uploads.organisationId, org),
-            eq(uploads.issueId, issueId),
-            eq(uploads.kind, "image"),
-            eq(uploads.state, "ready"),
-            inArray(uploads.id, imageIds),
-          ),
-        )
+        .where(readyImageCandidateFilter(uploads, org, issueId, imageIds))
         .limit(1);
       return (lockEvidence ? imageRows.for("share") : imageRows).pipe(
         Effect.map(([image]) => image !== undefined),
