@@ -65,9 +65,15 @@ export function ircQueries<S extends Schema>(schema: S) {
 
 export function credentialQuery<S extends Schema>(schema: S) {
   const { agentCredentials: credential, users: member, organisations, fleets, ships } = schema;
+  const credentials = column(schema, "agentCredentials");
   return {
     fields: {
-      credential: column(schema, "agentCredentials"),
+      credential: {
+        id: column(credentials, "id"),
+        scopes: column(credentials, "scopes"),
+        algorithm: column(credentials, "algorithm"),
+        publicKey: column(credentials, "publicKey"),
+      },
       member: column(schema, "users"),
       provider: column(column(schema, "organisations"), "provider"),
       fleet: column(column(schema, "fleets"), "slug"),

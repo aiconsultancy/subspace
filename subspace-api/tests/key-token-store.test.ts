@@ -340,7 +340,21 @@ function keyTokenTests(open: () => Promise<Backend>) {
     const before = Date.now();
     const token = await agentToken(fixture.key, audience);
     const { exp } = decodeJwt(token);
-    const verdict = await backend.verify(token);
+    const verdict = await backend.verify(token, (store) => ({
+      ...store,
+      findCredentials: (fingerprint) =>
+        Effect.tap(store.findCredentials(fingerprint), (rows) =>
+          Effect.sync(() => {
+            expect(rows).toHaveLength(1);
+            expect(Object.keys(rows[0]!.credential).sort()).toEqual([
+              "algorithm",
+              "id",
+              "publicKey",
+              "scopes",
+            ]);
+          }),
+        ),
+    }));
     expect(verdict).toMatchObject({
       ok: true,
       principal: {
