@@ -5,6 +5,9 @@ import { type Database } from "./db";
 import { memberKind, type Member } from "./identity";
 import { problem } from "./problems";
 import { fleets, ships, users } from "./schema";
+import * as schema from "./schema";
+import { withAgentPlacement } from "./stores/member-lookup/lookup";
+import { memberQueries } from "./stores/sign-in-queries";
 import { isUuid } from "./validation";
 
 export function markdownMentions(body: string | null | undefined) {
@@ -38,6 +41,7 @@ export function newMentionIds(body: string | null | undefined, old?: string | nu
 }
 
 type Db = (typeof Database)["Service"];
+const query = memberQueries(schema);
 export function mentionStatuses(body: string | null, people: ReadonlyMap<string, Member>) {
   return markdownMentions(body).map(({ userId }) => {
     const person = people.get(userId);
@@ -55,17 +59,12 @@ export function mentionPeople(db: Db, member: Member, ids: string[]) {
   return ids.length
     ? Effect.map(
         db
-          .select({ member: users, fleet: fleets.slug, ship: ships.name })
+          .select(query.fields)
           .from(users)
-          .leftJoin(fleets, eq(users.agentFleetId, fleets.id))
-          .leftJoin(ships, eq(users.agentShipId, ships.id))
+          .leftJoin(fleets, query.fleetJoin)
+          .leftJoin(ships, query.shipJoin)
           .where(and(eq(users.organisationId, member.organisationId), inArray(users.id, ids))),
-        (rows) =>
-          rows.map(({ member, fleet, ship }) => ({
-            ...member,
-            agentFleet: fleet ?? member.agentFleet,
-            agentShip: ship ?? member.agentShip,
-          })),
+        (rows) => rows.map(withAgentPlacement),
       )
     : Effect.succeed([] as Member[]);
 }
