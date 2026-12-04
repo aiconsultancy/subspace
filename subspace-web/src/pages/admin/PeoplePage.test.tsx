@@ -399,5 +399,16 @@ describe("the People page", () => {
     await expect(
       screen.findByRole("heading", { name: "You can’t see this page" }),
     ).resolves.toBeVisible();
+    expect(
+      screen.getByText(
+        "Only Subspace administrators manage people and initiative access. Administrators are set outside this app.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Go to My issues" }),
+    ).toHaveAttribute("href", "/issues/mine");
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Administration" }),
+    ).toBeVisible();
   });
 });

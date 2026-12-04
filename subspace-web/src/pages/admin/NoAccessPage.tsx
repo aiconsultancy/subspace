@@ -24,6 +24,7 @@ export function NoAccessPage() {
         }
       >
         Only Subspace administrators manage people and initiative access.
+        Administrators are set outside this app.
       </EmptyState>
     </>
   );
