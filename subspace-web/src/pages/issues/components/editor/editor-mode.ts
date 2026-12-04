@@ -1,0 +1,86 @@
+import { writeErrorSentence } from "@/pages/issues/messages.ts";
+
+import { newValues, serverErrors, valuesOf } from "./editor-model.ts";
+
+import type { EditorValues } from "./editor-model.ts";
+import type { IssueDetail } from "@/integrations/issues/types.ts";
+import type { Project } from "@/integrations/projects/types.ts";
+import type { ApiError } from "@/lib/api/errors.ts";
+
+/** What the drawer reports after a failed save. */
+export interface EditorProblem {
+  readonly message: string;
+  /** Other fields' messages from a 422, as a list. */
+  readonly others?: readonly string[];
+  /** Offer "Load their changes" (a version conflict on edit). */
+  readonly conflict?: boolean;
+}
+
+export type EditorMode =
+  | {
+      readonly kind: "create";
+      /** The projects the person can create issues in. */
+      readonly projects: readonly Project[];
+      readonly projectKey: string | null;
+    }
+  | { readonly kind: "edit"; readonly issue: IssueDetail };
+
+/** The state and assignee the selects show, with defaults filled in. */
+export interface Effective {
+  readonly stateId: string;
+  readonly assigneeId: string;
+}
+
+export interface IssueEditorDrawerProps {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly mode: EditorMode;
+  /** Sends the values; resolves when saved, or rejects with the API's error. */
+  readonly onSubmit: (
+    values: EditorValues,
+    effective: Effective,
+  ) => Promise<void>;
+  /** Edit: reads the issue again after a conflict; resolves with it. */
+  readonly onReload?: (() => Promise<IssueDetail>) | undefined;
+  /** Edit: whether a field differs from the issue, for the leave guard. */
+  readonly onChangedChange?: ((changed: boolean) => void) | undefined;
+}
+
+export function initialValues(mode: EditorMode) {
+  if (mode.kind === "edit") return valuesOf(mode.issue);
+
+  const project =
+    mode.projects.find((item) => item.key === mode.projectKey) ??
+    mode.projects[0];
+
+  return newValues(project?.id ?? "");
+}
+
+export function problemFor(error: ApiError, edit: boolean): EditorProblem {
+  if (error.kind === "invalid")
+    return {
+      message: "Check the highlighted fields.",
+      others: serverErrors(error).others,
+    };
+
+  if (error.kind === "versionConflict" && edit)
+    return {
+      message:
+        "Someone else changed this issue while you were editing. Load their changes, then make yours again.",
+      conflict: true,
+    };
+
+  return { message: writeErrorSentence(error) };
+}
+
+export function submitLabel(submitting: boolean, edit: boolean) {
+  if (submitting) return "Saving…";
+
+  return edit ? "Save changes" : "Create issue";
+}
+
+export function drawerTitle(mode: EditorMode) {
+  if (mode.kind === "create") return "New issue";
+
+  return mode.issue.type === "tracker" ? "Edit tracker" : "Edit issue";
+}
