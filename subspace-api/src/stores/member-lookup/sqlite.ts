@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -14,6 +14,18 @@ import {
 /** A database or one of its owning transactions; the lookup starts no transaction itself. */
 type SqliteReader = Pick<SqliteDatabase, "select">;
 const query = memberQueries(sqlite);
+
+/** The stored row, including inactive members and reserved subjects, in the caller's transaction. */
+export const findMemberBySubjectSqlite = (
+  db: SqliteReader,
+  organisationId: string,
+  subject: string,
+) =>
+  db
+    .select()
+    .from(sqlite.users)
+    .where(and(eq(sqlite.users.organisationId, organisationId), eq(sqlite.users.subject, subject)))
+    .pipe(Effect.map(([row]) => row));
 
 /** SQLite has no `starts_with`, so the subject's leading characters must differ from the prefix. */
 const notStartingWith = (prefix: string) =>

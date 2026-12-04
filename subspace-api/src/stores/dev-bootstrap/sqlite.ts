@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
+import { findMemberBySubjectSqlite } from "../member-lookup/sqlite";
 import { usernameEditsSqlite } from "../usernames/sqlite";
 import type { DevBootstrapEdits, DevSignIn } from "./contract";
 import { existingDevTokenAllowedWith, localMemberWith } from "./policy";
@@ -41,13 +42,7 @@ export function devBootstrapEditsSqlite(
         return { id: existing!.id, created: false };
       }),
     memberWithSubject: (organisationId, subject) =>
-      tx
-        .select()
-        .from(sqlite.users)
-        .where(
-          and(eq(sqlite.users.organisationId, organisationId), eq(sqlite.users.subject, subject)),
-        )
-        .pipe(Effect.map((rows) => rows[0])),
+      findMemberBySubjectSqlite(tx, organisationId, subject),
     addMember: (member) =>
       tx
         .insert(sqlite.users)
