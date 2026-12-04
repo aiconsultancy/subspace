@@ -13,13 +13,13 @@ import {
   pullRequestLinks,
   pullRequests,
 } from "../../schema";
+import { mappedRepositoriesQuery } from "../mapped-repositories";
 import type { GithubPollStore, GithubPull } from "./contract";
 import { pollQueries } from "./query";
 
 type Db = (typeof Database)["Service"];
 const queries = pollQueries({
   projectRepositories,
-  projects,
   githubPollCheckpoints,
   pullRequests,
   pullRequestLinks,
@@ -31,12 +31,10 @@ export function postgresGithubPollStore(db: Db): GithubPollStore {
     scope: (member) => scopedInitiativePolicy(db, member),
     mappedRepositories: (organisationId) =>
       db
-        .selectDistinct({
-          repository: projectRepositories.repository,
-        })
-        .from(projectRepositories)
-        .innerJoin(projects, queries.activeProjectJoin)
-        .where(queries.repositories(organisationId))
+        .execute<{ repository: string }>(
+          mappedRepositoriesQuery({ projectRepositories, projects }, organisationId),
+          "objects",
+        )
         .pipe(Effect.map((rows) => rows.map(({ repository }) => repository))),
     checkpoint: (organisationId, repository) =>
       db

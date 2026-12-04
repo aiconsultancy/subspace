@@ -1,4 +1,3 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
@@ -13,27 +12,7 @@ import {
   type InitiativeRows,
 } from "./stores/initiative-reads/reads";
 import { loadInitiativeRowsSqlite } from "./stores/initiative-reads/sqlite";
-
-type CheckoutTables = Pick<typeof postgres | typeof sqlite, "projectRepositories" | "projects">;
-
-function fleetRepositories(
-  { projectRepositories, projects }: CheckoutTables,
-  organisationId: string,
-  initiativeIds: string[],
-) {
-  return {
-    project: and(
-      eq(projects.id, projectRepositories.projectId),
-      eq(projects.organisationId, projectRepositories.organisationId),
-    ),
-    enabled: and(
-      eq(projectRepositories.organisationId, organisationId),
-      eq(projectRepositories.fleetCheckoutEnabled, true),
-      inArray(projects.initiativeId, initiativeIds),
-      isNull(projects.archivedAt),
-    ),
-  };
-}
+import { mappedRepositoriesQuery } from "./stores/mapped-repositories";
 
 function checkoutsFor<E, F>(
   member: Member,
@@ -62,30 +41,21 @@ export const listFleetCheckouts = Effect.fnUntraced(function* (member: Member) {
     postgres: (db) =>
       db.transaction(
         (tx) =>
-          checkoutsFor(member, loadInitiativeRowsPostgres(tx, member.organisationId), (ids) => {
-            const filter = fleetRepositories(postgres, member.organisationId, ids);
-            return tx
-              .selectDistinct({ repository: postgres.projectRepositories.repository })
-              .from(postgres.projectRepositories)
-              .innerJoin(postgres.projects, filter.project)
-              .where(filter.enabled)
-              .orderBy(postgres.projectRepositories.repository);
-          }),
+          checkoutsFor(member, loadInitiativeRowsPostgres(tx, member.organisationId), (ids) =>
+            tx.execute<{ repository: string }>(
+              mappedRepositoriesQuery(postgres, member.organisationId, ids),
+              "objects",
+            ),
+          ),
         { isolationLevel: "repeatable read", accessMode: "read only" },
       ),
     sqlite: ({ db }) =>
       sqliteReadSnapshot(
         db.transaction((tx) => {
           const organisation = member.organisationId.toLowerCase();
-          return checkoutsFor(member, loadInitiativeRowsSqlite(tx, organisation), (ids) => {
-            const filter = fleetRepositories(sqlite, organisation, ids);
-            return tx
-              .selectDistinct({ repository: sqlite.projectRepositories.repository })
-              .from(sqlite.projectRepositories)
-              .innerJoin(sqlite.projects, filter.project)
-              .where(filter.enabled)
-              .orderBy(sqlite.projectRepositories.repository);
-          });
+          return checkoutsFor(member, loadInitiativeRowsSqlite(tx, organisation), (ids) =>
+            tx.all<{ repository: string }>(mappedRepositoriesQuery(sqlite, organisation, ids)),
+          );
         }),
       ),
   });
