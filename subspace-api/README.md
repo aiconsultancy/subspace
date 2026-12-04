@@ -735,7 +735,8 @@ require Decisions for options that require a comment. A document changes
 request carries its required feedback in `revisionNotes`.
 
 An agent proposing a decision on an issue links it in `issueIds`. Supply
-`primaryIssueId` when linking several issues. The proposal is assigned to
+`primaryIssueId` when linking several issues on creation or in a versioned
+edit that sets the primary issue for the first time. The proposal is assigned to
 the primary issue's human owner. Standalone proposals can be open. The
 current assignee, primary issue owner, project lead or administrator can send
 `assigneeId` and the current `version` to `PUT /decisions/{id}`; a null ID

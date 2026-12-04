@@ -601,6 +601,7 @@ export function changeDecisionWith(
     const {
       version: _version,
       issueIds,
+      primaryIssueId: requestedPrimaryIssueId,
       chatAnswerWindowMinutes,
       ...fields
     } = "status" in input ? {} : input;
@@ -628,12 +629,17 @@ export function changeDecisionWith(
       !issueIds.some((issue) => issue.toLowerCase() === prior.primaryIssueId)
     )
       return yield* Effect.fail(problem(400, "Keep the primary issue linked to this decision."));
+    if (requestedPrimaryIssueId && (approval || prior.primaryIssueId || !issueIds?.length))
+      return yield* Effect.fail(problem(400, "Choose the primary issue when adding work links."));
     let primaryIssueId: string | undefined;
     let defaultAssigneeId: string | undefined;
     if (!approval && !prior.primaryIssueId && issueIds?.length) {
       const recorder =
         prior.recordedById === actor.id ? actor : yield* store.approvals.member(prior.recordedById);
-      if (recorder?.agentRank && !(yield* store.linkedIssueIds(id)).length) {
+      if (
+        requestedPrimaryIssueId ||
+        (recorder?.agentRank && !(yield* store.linkedIssueIds(id)).length)
+      ) {
         if (input.version !== prior.version)
           return yield* Effect.fail(
             problem(
@@ -647,11 +653,11 @@ export function changeDecisionWith(
           store,
           prior.projectId,
           ids,
-          undefined,
-          true,
+          requestedPrimaryIssueId,
+          !!recorder?.agentRank,
         );
         primaryIssueId = primary?.id;
-        if (fields.assigneeId === undefined && !prior.assigneeId) {
+        if (recorder?.agentRank && fields.assigneeId === undefined && !prior.assigneeId) {
           if (!primary?.ownerId)
             return yield* Effect.fail(problem(400, "Link an issue with a human owner."));
           yield* validateAssignee(store, actor, joined.project, primary.ownerId);
@@ -705,7 +711,7 @@ export function changeDecisionWith(
       (key) => key !== "version" && (key !== "answerNotes" || resolution.answerNotes),
     );
     if (resolution.selectedOptionId) changedFields.push("madeBy");
-    if (primaryIssueId) changedFields.push("primaryIssueId");
+    if (primaryIssueId && !requestedPrimaryIssueId) changedFields.push("primaryIssueId");
     if (defaultAssigneeId) changedFields.push("assigneeId");
     if (!changedFields.length)
       return yield* Effect.fail(problem(400, "Supply a decision field to change."));

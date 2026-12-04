@@ -220,6 +220,7 @@ export const DecisionEdit = Schema.Struct({
   chatAnswerWindowMinutes: NewDecision.fields.chatAnswerWindowMinutes,
   tags: NewDecision.fields.tags,
   issueIds: NewDecision.fields.issueIds,
+  primaryIssueId: NewDecision.fields.primaryIssueId,
   assigneeId: NewDecision.fields.assigneeId,
   supersedesId: NewDecision.fields.supersedesId,
   version: Schema.optional(Version),
