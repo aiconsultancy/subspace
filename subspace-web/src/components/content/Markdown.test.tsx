@@ -1,0 +1,64 @@
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { describe, expect, it } from "vitest";
+
+import { sampleFileUrl, sampleFiles } from "@/mocks/fixtures/files.ts";
+
+import { renderContent } from "./content-test-render.tsx";
+import { Markdown } from "./Markdown.tsx";
+
+function planUrl() {
+  const plan = sampleFiles.find((file) => file.fileName === "release-plan.md");
+
+  if (plan === undefined) throw new Error("No sample plan.");
+
+  return sampleFileUrl(plan);
+}
+
+async function renderMarkdown(source: string) {
+  return renderContent(<Markdown source={source} />);
+}
+
+describe("Markdown", () => {
+  it("shifts headings, shows raw HTML as text and tiles keys", async () => {
+    await renderMarkdown(
+      "# Plan\n\n<b>bold?</b> PLAT-1 and `PLAT-2` and PLAT-404.",
+    );
+
+    expect(
+      screen.getByRole("heading", { level: 3, name: "Plan" }),
+    ).toBeVisible();
+    expect(screen.getByText(/<b>bold\?<\/b>/u)).toBeVisible();
+    await expect(
+      screen.findByRole("link", { name: "PLAT-1" }),
+    ).resolves.toBeVisible();
+    expect(screen.queryByRole("link", { name: "PLAT-2" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "PLAT-404" })).toBeNull();
+  });
+
+  it("opens issue-file links in the viewer", async () => {
+    const user = userEvent.setup();
+
+    await renderMarkdown(`See the [plan](${planUrl()}).`);
+    await user.click(screen.getByRole("link", { name: "plan" }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "release-plan.md",
+    });
+
+    await expect(
+      within(dialog).findByRole("heading", { name: "Release plan" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("has no accessibility violations", async () => {
+    const { container } = await renderMarkdown(
+      "# Notes\n\n- PLAT-1\n- D-00001-PLAT\n\n| A | B |\n| - | - |\n| 1 | 2 |\n",
+    );
+
+    await screen.findByRole("link", { name: "D-00001-PLAT" });
+
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+});
