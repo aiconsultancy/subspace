@@ -4,6 +4,50 @@ Release Please adds an entry for each release of the Subspace App, from the
 conventional commits that touch `subspace-desktop/`. See
 [Releases](docs/ways-of-working.md#releases).
 
+## [0.15.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.14.0...subspace-desktop-v0.15.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* **framework:** Controls now includes joined-lozenge metrics. Use Controls::default() or Controls::from_density() instead of an exhaustive struct literal, or initialise the new joined_lozenge field.
+
+### Features
+
+* **api:** support named project document approvers ([#81](https://github.com/aiconsultancy/subspace/issues/81)) ([222db6e](https://github.com/aiconsultancy/subspace/commit/222db6e5ff8815b2744f35a7aa1328eb4d8e9ef0))
+* **approvals:** share named human reviewer rules with NETT ([97f616a](https://github.com/aiconsultancy/subspace/commit/97f616a65b6614388e3ed474a8f79ced5e081f87))
+* **approvals:** support named reviewer groups in the API and Desktop ([a06ff3d](https://github.com/aiconsultancy/subspace/commit/a06ff3d9d4a68ff1ba32b0e62195a7d5fe447666))
+* **decisions:** assign, comment on and withdraw proposals ([c6cbe8b](https://github.com/aiconsultancy/subspace/commit/c6cbe8b318d7dc93aefad16b7209c068857b1441))
+* **decisions:** assign, comment on and withdraw proposals ([55d8594](https://github.com/aiconsultancy/subspace/commit/55d8594bb00f45e4d2e706c200a578454e2a8554))
+* **desktop:** add account-managed connection settings ([#96](https://github.com/aiconsultancy/subspace/issues/96)) ([1e12345](https://github.com/aiconsultancy/subspace/commit/1e12345055e261906187693e1965ff83026442e7))
+* **desktop:** add Movies and Business fleet universes ([60b6461](https://github.com/aiconsultancy/subspace/commit/60b64614155a700e06b75195193736785b3e03f4))
+* **desktop:** add Movies and Business fleet universes ([bf0cde5](https://github.com/aiconsultancy/subspace/commit/bf0cde534a6db566ee0756aa2705fdec0da40b66))
+* **desktop:** manage fleet checkout in Projects settings ([a8a5a1f](https://github.com/aiconsultancy/subspace/commit/a8a5a1fbdf4966acf0abc530937eb85d3202dbbe))
+* **desktop:** manage initiative fleet checkout in Projects settings ([6559215](https://github.com/aiconsultancy/subspace/commit/6559215061bd2720940d55363a1d814375fe96da))
+* **framework:** add compact joined lozenge groups ([#76](https://github.com/aiconsultancy/subspace/issues/76)) ([bc7ccdf](https://github.com/aiconsultancy/subspace/commit/bc7ccdf52eccfa32eefb4caad72d8e158b6e6716))
+* **framework:** tune the shared glass material ([af78c65](https://github.com/aiconsultancy/subspace/commit/af78c6543f2a7e92c8cb6f341c293dcaff546267))
+* **officer-code:** open fleet OpenCode sessions in Desktop ([2beaacd](https://github.com/aiconsultancy/subspace/commit/2beaacde5e9e5eb1968ef14a16e0100eff67df2b))
+* **officer-code:** open fleet OpenCode sessions in Desktop ([3ef0b03](https://github.com/aiconsultancy/subspace/commit/3ef0b03a98a1d0525771d35806c800b2d4c31d4d))
+
+
+### Bug Fixes
+
+* **approvals:** integrate reviewer groups with the decision lifecycle ([ff79a49](https://github.com/aiconsultancy/subspace/commit/ff79a490fba5df9e45d0216b5280bbf6af301914))
+* **approvals:** preserve design policy and review compatibility ([ffecb35](https://github.com/aiconsultancy/subspace/commit/ffecb35388b1acb2dbf858f986c325960db9e579))
+* **decisions:** reconcile main and protect withdrawal details ([288d3bc](https://github.com/aiconsultancy/subspace/commit/288d3bcb7bf244753620c0cf89b39e09151152ad))
+* **desktop:** bound Channels thumbnail memory ([#94](https://github.com/aiconsultancy/subspace/issues/94)) ([c53592b](https://github.com/aiconsultancy/subspace/commit/c53592bce7a3a7d026b02ff4bf8a8c3bbea401a3))
+* **desktop:** coordinate workflow and checkout saves ([70be3d9](https://github.com/aiconsultancy/subspace/commit/70be3d9e3c8d71aef649fae0859ac3c0572394dd))
+* **desktop:** improve Channels selection, issue editing and app updates ([#87](https://github.com/aiconsultancy/subspace/issues/87)) ([2cd617d](https://github.com/aiconsultancy/subspace/commit/2cd617df4754e7c5080e501adbde83fbe127cb4f))
+* **desktop:** improve thread Stop and issue editing ([#98](https://github.com/aiconsultancy/subspace/issues/98)) ([ef77bd1](https://github.com/aiconsultancy/subspace/commit/ef77bd19d04d51ce260869a5e02e2b1f4efe3ee3))
+* **desktop:** keep checkout settings visible on refresh failure ([f24a1e5](https://github.com/aiconsultancy/subspace/commit/f24a1e5be1c74ba98014c33d01bac1df79691186))
+* **desktop:** preserve project edits when saving fleet checkout ([128495b](https://github.com/aiconsultancy/subspace/commit/128495b2cd2ef98ace3f1599fcdc3ef02f442e8a))
+* **desktop:** scope Channels activity and stabilise Projects refresh ([#91](https://github.com/aiconsultancy/subspace/issues/91)) ([5b0cb63](https://github.com/aiconsultancy/subspace/commit/5b0cb63b939c917e68f3f2da7775669fe5c6e585))
+* **desktop:** share Channels attachments and stabilise refreshes ([#90](https://github.com/aiconsultancy/subspace/issues/90)) ([d37a424](https://github.com/aiconsultancy/subspace/commit/d37a4241a8ef9060015516fe72255671fcd3110b))
+* **fleet:** land initiative checkout provisioning on main ([8745318](https://github.com/aiconsultancy/subspace/commit/874531894e86d868a58eaea773cf3c9270de3b70))
+* **framework:** clarify glass selection and preview ([#75](https://github.com/aiconsultancy/subspace/issues/75)) ([a8498cf](https://github.com/aiconsultancy/subspace/commit/a8498cf3a83f4748ca42b6205e0ad596e416c96d))
+* **framework:** use singular gallery result count ([#74](https://github.com/aiconsultancy/subspace/issues/74)) ([0952d00](https://github.com/aiconsultancy/subspace/commit/0952d006337e20ea22e35c370e26d1c627268a01))
+* **issues:** offer to show hidden sub-issues ([#82](https://github.com/aiconsultancy/subspace/issues/82)) ([575c89e](https://github.com/aiconsultancy/subspace/commit/575c89edee861b9cab504f77a24defa4eb005da6))
+* **officer-code:** accept installer-valid Unicode officer names ([b3809b3](https://github.com/aiconsultancy/subspace/commit/b3809b3b5e581fee127be04db419008f3fd9d8c6))
+
 ## [0.14.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.13.0...subspace-desktop-v0.14.0) (2026-12-01)
 
 
