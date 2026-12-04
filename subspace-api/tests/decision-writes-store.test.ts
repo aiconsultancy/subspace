@@ -107,6 +107,7 @@ type Backend = {
   ) => Effect.Effect<readonly Record<string, unknown>[], unknown>;
   readonly outcomes: (decisionId: string) => Effect.Effect<readonly Outcome[], unknown>;
   readonly counts: () => Effect.Effect<Counts, unknown>;
+  readonly scopeProjectsForLead: () => Effect.Effect<void, unknown>;
   readonly movePrimaryIssueToOtherProject: () => Effect.Effect<void, unknown>;
   readonly markLegacyProposal: (decisionId: string) => Effect.Effect<void, unknown>;
   readonly setActive: (userId: string, active: boolean) => Effect.Effect<void, unknown>;
@@ -152,12 +153,19 @@ const ids = {
   issueTwo: id(71),
   arcIssue: id(72),
   foreignIssue: id(73),
+  navInitiative: id(74),
+  arcInitiative: id(75),
   designDoc: id(80),
   specDoc: id(81),
   commentLive: id(90),
   commentDeleted: id(91),
   unknown: id(99),
 };
+
+const scopedInitiatives = [
+  { id: ids.navInitiative, organisationId: ids.org, ownerId: ids.ada, name: "Navigation" },
+  { id: ids.arcInitiative, organisationId: ids.org, ownerId: ids.owner, name: "Archive" },
+];
 
 const organisationRows = [
   { id: ids.org, provider: "dev" as const, externalId: "decision-writes-store" },
@@ -579,6 +587,22 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
           .where(eq(sqlite.projects.id, ids.nav))
           .pipe(Effect.map(([r]) => r!.n)),
       }),
+    scopeProjectsForLead: () =>
+      Effect.gen(function* () {
+        yield* db.insert(sqlite.initiatives).values(scopedInitiatives);
+        yield* db
+          .update(sqlite.projects)
+          .set({ initiativeId: ids.navInitiative, leadId: ids.ada })
+          .where(eq(sqlite.projects.id, ids.nav));
+        yield* db
+          .update(sqlite.projects)
+          .set({ initiativeId: ids.arcInitiative })
+          .where(eq(sqlite.projects.id, ids.arc));
+        yield* db
+          .update(sqlite.organisations)
+          .set({ initiativeAccessMode: "scoped" })
+          .where(eq(sqlite.organisations.id, ids.org));
+      }),
     movePrimaryIssueToOtherProject: () =>
       db
         .update(sqlite.issues)
@@ -726,6 +750,22 @@ function postgresBackend(db: PgDb): Backend {
           .from(postgres.projects)
           .where(eq(postgres.projects.id, ids.nav))
           .pipe(Effect.map(([r]) => r!.n)),
+      }),
+    scopeProjectsForLead: () =>
+      Effect.gen(function* () {
+        yield* db.insert(postgres.initiatives).values(scopedInitiatives);
+        yield* db
+          .update(postgres.projects)
+          .set({ initiativeId: ids.navInitiative, leadId: ids.ada })
+          .where(eq(postgres.projects.id, ids.nav));
+        yield* db
+          .update(postgres.projects)
+          .set({ initiativeId: ids.arcInitiative })
+          .where(eq(postgres.projects.id, ids.arc));
+        yield* db
+          .update(postgres.organisations)
+          .set({ initiativeAccessMode: "scoped" })
+          .where(eq(postgres.organisations.id, ids.org));
       }),
     movePrimaryIssueToOtherProject: () =>
       db
@@ -1331,7 +1371,7 @@ function contract(harness: Harness) {
       }),
     ));
 
-  test("a moved primary issue can be replaced without silently dropping links", () =>
+  test("a scoped project lead can replace a moved primary without dropping its hidden link", () =>
     harness((b) =>
       Effect.gen(function* () {
         const owner = yield* b.member(ids.owner);
@@ -1344,17 +1384,19 @@ function contract(harness: Harness) {
           }),
         );
         yield* b.movePrimaryIssueToOtherProject();
+        yield* b.scopeProjectsForLead();
+        const lead = yield* b.member(ids.ada);
         expect((yield* b.decision(proposalWithPrimary.id)).primaryIssueId).toBeNull();
-        const updated = yield* b.change(owner, proposalWithPrimary.id, {
+        expect((yield* b.writeReads(lead, proposalWithPrimary.id)).links).toEqual([]);
+        const updated = yield* b.change(lead, proposalWithPrimary.id, {
           version: proposalWithPrimary.version,
-          issueIds: [ids.issueOne, ids.issueTwo],
+          issueIds: [ids.issueTwo],
           primaryIssueId: ids.issueTwo,
         });
         expect(updated).toMatchObject({ primaryIssueId: ids.issueTwo, assigneeId: owner.id });
-        expect(updated.issues.items.map(({ id }) => id).sort()).toEqual([
-          ids.issueOne,
-          ids.issueTwo,
-        ]);
+        expect(updated.issues.items.map(({ id }) => id)).toEqual([ids.issueTwo]);
+        const visibleToAdmin = yield* b.writeReads(owner, proposalWithPrimary.id);
+        expect([...visibleToAdmin.links].sort()).toEqual([ids.issueOne, ids.issueTwo]);
       }),
     ));
 

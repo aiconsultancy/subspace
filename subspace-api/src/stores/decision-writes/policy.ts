@@ -94,7 +94,10 @@ function replaceIssueLinks(
       if (issue.projectId !== record.projectId)
         return yield* Effect.fail(problem(400, "Decision issues must belong to its project."));
     }
-    yield* store.replaceLinks(record.id, ids);
+    // The edit replaces the caller's visible links. Keep links outside that scope.
+    const added = ids.filter((id) => !existingLinks.includes(id));
+    const removed = existingLinks.filter((id) => !ids.includes(id));
+    yield* store.editLinks(record.id, added, removed);
     return ids;
   });
 }

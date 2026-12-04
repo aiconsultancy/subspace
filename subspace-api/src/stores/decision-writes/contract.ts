@@ -80,7 +80,11 @@ export type DecisionWriteStore = {
    * proposal is first accepted or rejected, its outcome.
    */
   readonly updateDecision: (id: string, values: DecisionUpdate) => Query<void>;
-  readonly replaceLinks: (decisionId: string, issueIds: readonly string[]) => Query<void>;
+  readonly editLinks: (
+    decisionId: string,
+    add: readonly string[],
+    remove: readonly string[],
+  ) => Query<void>;
   readonly insertRevision: (values: RevisionInsert) => Query<void>;
   readonly touchIssue: (issueId: string) => Query<void>;
   readonly recordActivity: (

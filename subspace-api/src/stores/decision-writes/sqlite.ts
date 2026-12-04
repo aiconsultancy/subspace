@@ -285,20 +285,22 @@ export function decisionWritesSqlite(
           status: outcome,
         });
       }),
-    replaceLinks: (decisionId, issueIds) =>
+    editLinks: (decisionId, add, remove) =>
       Effect.gen(function* () {
         const decision = canonical(decisionId);
-        yield* tx
-          .delete(sqlite.decisionIssues)
-          .where(
-            and(
-              eq(sqlite.decisionIssues.organisationId, org),
-              eq(sqlite.decisionIssues.decisionId, decision),
-            ),
-          );
-        if (issueIds.length)
+        if (remove.length)
+          yield* tx
+            .delete(sqlite.decisionIssues)
+            .where(
+              and(
+                eq(sqlite.decisionIssues.organisationId, org),
+                eq(sqlite.decisionIssues.decisionId, decision),
+                inArray(sqlite.decisionIssues.issueId, remove),
+              ),
+            );
+        if (add.length)
           yield* tx.insert(sqlite.decisionIssues).values(
-            issueIds.map((issueId) => ({
+            add.map((issueId) => ({
               organisationId: org,
               decisionId: decision,
               issueId: canonical(issueId),
