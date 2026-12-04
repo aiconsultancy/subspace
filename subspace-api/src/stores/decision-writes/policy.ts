@@ -659,7 +659,7 @@ export function changeDecisionWith(
     if (!approval && !prior.primaryIssueId && issueIds?.length) {
       const recorder =
         prior.recordedById === actor.id ? actor : yield* store.approvals.member(prior.recordedById);
-      if (recorder?.agentRank) {
+      if (recorder?.agentRank && !(yield* store.linkedIssueIds(id)).length) {
         if (input.version !== prior.version)
           return yield* Effect.fail(
             problem(
