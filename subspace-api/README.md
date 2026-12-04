@@ -118,7 +118,8 @@ development signing key, if enabled, use their default paths under
 `/app/.data`.
 
 ```sh
-docker build --build-context web=../subspace-web -t subspace-api-local .
+docker build --build-arg WEB=build --build-context web=../subspace-web \
+  -t subspace-api-local .
 docker volume create subspace-api-data
 docker run -d --name subspace-api \
   --env-file api.env \
@@ -583,10 +584,12 @@ at start if the directory does not hold `index.html`.
 
 The image builds the app from the named build context `web`, the
 `subspace-web` folder, with the pnpm version its `packageManager` names, and
-sets `WEB_DIR=/app/web`. Compose supplies the context. With `docker build`,
-pass `--build-context web=../subspace-web`, or `--build-arg WEB=none` for an
-API-only image that needs no `web` context and serves no app. The build
-installs the app's packages from the npm registry.
+sets `WEB_DIR=/app/web`, when the build argument `WEB` is `build`. Compose
+sets it and supplies the context. With `docker build`, pass
+`--build-arg WEB=build --build-context web=../subspace-web`. Without them the
+image is the API alone (`WEB=none`, the default), which needs no `web`
+context and serves no app. The build installs the app's packages from the
+npm registry.
 
 - Every API path wins: `/api/*`, `/health`, `/mcp` and `/openapi.json` keep
   the API's answers, including its 404s.

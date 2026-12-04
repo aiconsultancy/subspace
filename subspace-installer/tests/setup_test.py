@@ -1059,6 +1059,14 @@ class SetupInputsTests(unittest.TestCase):
         self.assertTrue((api_dir / "compose.yaml").is_file())
         self.assertIn("--build", compose.call_args.args)
 
+    def test_the_api_compose_file_builds_the_web_app_in(self):
+        # A plain docker build gives the API alone; Compose, which the installer builds with, asks for the app.
+        api = Path(__file__).resolve().parents[2] / "subspace-api"
+        self.assertRegex((api / "Dockerfile").read_text(), r"(?m)^ARG WEB=none$")
+        build = (api / "compose.yaml").read_text()
+        self.assertRegex(build, r"(?m)^ +args:\n +WEB: build$")
+        self.assertRegex(build, r"(?m)^ +additional_contexts:\n +web: \.\./subspace-web$")
+
     def test_the_api_runs_an_agent_listener_for_the_sign_in_organisation(self):
         answers, _, _ = answers_for(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion"])
         store = fleet_setup.Secrets(fleet_setup.INPUTS, answers["slug"], None)

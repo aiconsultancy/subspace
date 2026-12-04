@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-# The web app comes from the named build context `web`, the subspace-web folder:
-#   docker build --build-context web=../subspace-web -t subspace-api .
-# Pass --build-arg WEB=none for an API-only image that needs no `web` context.
-ARG WEB=build
+# The API alone by default. To build the web app in and serve it at /, name the subspace-web folder
+# as the build context `web` (Compose does this through compose.yaml):
+#   docker build --build-arg WEB=build --build-context web=../subspace-web -t subspace-api .
+ARG WEB=none
 
 FROM oven/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e AS dependencies
 WORKDIR /app

@@ -17,8 +17,10 @@ services:
   api:
     build:
       context: .
-      # The web app, built into the image and served at /. The API-only image needs
-      # args: { WEB: none } in an override instead.
+      # The web app, built into the image and served at /. An override with
+      # args: { WEB: none } builds the API alone.
+      args:
+        WEB: build
       additional_contexts:
         web: ../subspace-web
     environment:
