@@ -1268,9 +1268,19 @@ function contract(harness: Harness) {
         expect(
           yield* Effect.flip(b.change(captain, open.id, { issueIds: [ids.issueOne] })),
         ).toMatchObject({ status: 409 });
+        expect(
+          yield* Effect.flip(
+            b.change(captain, open.id, {
+              version: assigned.version,
+              issueIds: [ids.issueTwo],
+              primaryIssueId: ids.issueOne,
+            }),
+          ),
+        ).toMatchObject({ status: 400 });
         const linked = yield* b.change(captain, open.id, {
           version: assigned.version,
-          issueIds: [ids.issueOne],
+          issueIds: [ids.issueOne, ids.issueTwo],
+          primaryIssueId: ids.issueOne,
         });
         expect(linked).toMatchObject({ assigneeId: chosen.id, primaryIssueId: ids.issueOne });
       }),
