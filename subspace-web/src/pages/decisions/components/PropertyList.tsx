@@ -1,22 +1,21 @@
-import { Link } from "@tanstack/react-router";
-
 import { approvalOf } from "@/pages/decisions/answering.ts";
 import {
   linkedPrimaryIssue,
   primaryIssueMissing,
 } from "@/pages/decisions/lifecycle.ts";
-import { DateText, PersonChip, StatusLozenge } from "@/pages/decisions/kit.ts";
+import { DateText } from "@/components/patterns/DateText.tsx";
+import { PersonChip } from "@/components/patterns/PersonChip.tsx";
+import { StatusLozenge } from "@/components/patterns/StatusLozenge.tsx";
 
 import { DecisionLink } from "./DecisionLink.tsx";
 import { EvidenceValue } from "./EvidenceValue.tsx";
+import { PropertyLink } from "./PropertyLink.tsx";
 import { PropertyRow } from "./PropertyRow.tsx";
 
 import type {
   DecisionDetail,
   DecisionMember,
 } from "@/integrations/decisions/types.ts";
-
-import { valueLinkClass } from "@/components/patterns/classes.ts";
 
 function chip(person: DecisionMember | null | undefined) {
   return person
@@ -98,13 +97,9 @@ export function PropertyList({
       ) : null}
       {primaryRow && primary !== null ? (
         <PropertyRow term="Primary issue">
-          <Link
-            to="/issues/$issueKey"
-            params={{ issueKey: primary.identifier }}
-            className={valueLinkClass}
-          >
+          <PropertyLink to="issue" id={primary.identifier}>
             {primary.identifier}
-          </Link>
+          </PropertyLink>
         </PropertyRow>
       ) : null}
       {primaryRow && primary === null && primaryIssueMissing(decision) ? (
@@ -123,15 +118,11 @@ export function PropertyList({
         </PropertyRow>
       ) : null}
       <PropertyRow term="Project">
-        <Link
-          to="/projects/$projectKey"
-          params={{ projectKey: decision.projectKey }}
-          className={valueLinkClass}
-        >
+        <PropertyLink to="project" id={decision.projectKey}>
           {decision.project.name
             ? `${decision.projectKey} · ${decision.project.name}`
             : decision.projectKey}
-        </Link>
+        </PropertyLink>
       </PropertyRow>
       {decision.tags.length > 0 ? (
         <PropertyRow term="Tags">

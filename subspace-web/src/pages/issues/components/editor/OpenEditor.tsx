@@ -1,10 +1,10 @@
 import { Drawer } from "@/components/patterns/Drawer.tsx";
+import { FormFooter } from "@/components/patterns/FormFooter.tsx";
 import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
 
-import { EditorFooter } from "./EditorFooter.tsx";
 import { EditorProblemCallout } from "./EditorProblemCallout.tsx";
 import { IssueEditorFields } from "./IssueEditorFields.tsx";
-import { drawerTitle } from "./editor-mode.ts";
+import { drawerTitle, submitLabel } from "./editor-mode.ts";
 import { useEditorChoices } from "./use-editor-choices.ts";
 import { useEditorForm } from "./use-editor-form.ts";
 import { useEditorSave } from "./use-editor-save.ts";
@@ -62,11 +62,12 @@ export function OpenEditor({
       caption={choices.caption}
       title={drawerTitle(mode)}
       footer={
-        <EditorFooter
+        <FormFooter
           formId={formId}
-          edit={edit}
-          submitting={save.submitting}
           guard={guard}
+          question={edit ? "Discard your changes?" : "Discard this issue?"}
+          submitLabel={submitLabel(save.submitting, edit)}
+          submitting={save.submitting}
         />
       }
     >

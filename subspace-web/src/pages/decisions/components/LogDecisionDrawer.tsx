@@ -1,9 +1,10 @@
 import { useForm, useSelector } from "@tanstack/react-form";
 
-import { DiscardFooter } from "@/components/patterns/DiscardFooter.tsx";
 import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
-import { useIdentity, useMakers } from "@/pages/decisions/data.ts";
-import { Button, Callout, Drawer } from "@/pages/decisions/kit.ts";
+import { Drawer } from "@/components/patterns/Drawer.tsx";
+import { FormFooter } from "@/components/patterns/FormFooter.tsx";
+import { useIdentity } from "@/integrations/identity/queries.ts";
+import { useDecisionMakers } from "@/integrations/people/queries.ts";
 import { localToday } from "@/pages/decisions/log-decision.ts";
 import { useLogSubmit } from "@/pages/decisions/use-log-submit.ts";
 
@@ -64,7 +65,7 @@ export function LogDecisionDrawer({
   onClose,
 }: LogDecisionDrawerProps) {
   const identity = useIdentity();
-  const makers = useMakers(true);
+  const makers = useDecisionMakers(true);
   const me = { id: identity.me.userId, name: identity.me.displayName };
 
   const { submit, errors, setErrors, formError } = useLogSubmit(
@@ -125,22 +126,13 @@ export function LogDecisionDrawer({
         if (!open) guard.handleClose();
       }}
       footer={
-        guard.asking ? (
-          <DiscardFooter
-            question="Discard this decision?"
-            onKeep={guard.handleKeep}
-            onDiscard={guard.handleDiscard}
-          />
-        ) : (
-          <>
-            <Button size="sm" variant="ghost" onClick={guard.handleClose}>
-              Cancel
-            </Button>
-            <Button size="sm" type="submit" form={formId} disabled={submitting}>
-              {submitting ? "Logging…" : "Log decision"}
-            </Button>
-          </>
-        )
+        <FormFooter
+          formId={formId}
+          guard={guard}
+          question="Discard this decision?"
+          submitLabel={submitting ? "Logging…" : "Log decision"}
+          submitting={submitting}
+        />
       }
     >
       <form
@@ -153,10 +145,8 @@ export function LogDecisionDrawer({
           void form.handleSubmit();
         }}
       >
-        {formError === null ? null : (
-          <Callout tone="error">{formError}</Callout>
-        )}
         <LogDecisionFields
+          formError={formError}
           values={values}
           edit={edit}
           errors={errors}

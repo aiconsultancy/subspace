@@ -3,6 +3,7 @@ import { describedBy, invalidWith } from "@/components/patterns/field-aria.ts";
 import { titleLimit } from "@/pages/decisions/log-decision.ts";
 
 import { EvidenceFields } from "./EvidenceFields.tsx";
+import { Callout } from "@/components/patterns/Callout.tsx";
 import { FormField } from "@/components/patterns/FormField.tsx";
 import { LinkedIssuesField } from "./LinkedIssuesField.tsx";
 
@@ -14,6 +15,8 @@ export interface LogDecisionFieldsProps extends LogFieldsProps {
   readonly projects: readonly Project[];
   readonly me: { readonly id: string; readonly name: string };
   readonly makers: readonly UserChoice[];
+  /** What the API said about the whole form, above the fields. */
+  readonly formError: string | null;
 }
 
 type ExtraText = "why" | "context" | "alternatives" | "implications";
@@ -29,7 +32,9 @@ function errorId(id: string, error: string | undefined) {
 
 /** The Log a decision form's fields, in order. */
 export function LogDecisionFields(props: LogDecisionFieldsProps) {
-  const { values, edit, errors, projects, me, makers, disabled } = props;
+  const { values, edit, errors, projects, me, makers, disabled, formError } =
+    props;
+
   const others = makers.filter((person) => person.id !== me.id);
 
   const optionalText = (id: string, key: ExtraText, label: string) => (
@@ -48,6 +53,7 @@ export function LogDecisionFields(props: LogDecisionFieldsProps) {
 
   return (
     <div className="flex flex-col gap-4">
+      {formError === null ? null : <Callout tone="error">{formError}</Callout>}
       {projects.length > 1 ? (
         <FormField id="log-project" label="Project" error={errors.project}>
           <NativeSelect

@@ -1,7 +1,6 @@
-import { DiscardFooter } from "@/components/patterns/DiscardFooter.tsx";
 import { Drawer } from "@/components/patterns/Drawer.tsx";
+import { FormFooter } from "@/components/patterns/FormFooter.tsx";
 import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
-import { Button } from "@/components/ui/button.tsx";
 
 import { GrantFields } from "./GrantFields.tsx";
 import { useGrantForm } from "./use-grant-form.ts";
@@ -85,27 +84,13 @@ export function GrantDrawer({
       caption={fixedInitiative?.name}
       onCloseAutoFocus={onCloseAutoFocus}
       footer={
-        guard.asking ? (
-          <DiscardFooter
-            question="Discard this access change?"
-            onKeep={guard.handleKeep}
-            onDiscard={guard.handleDiscard}
-          />
-        ) : (
-          <>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={guard.handleClose}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" form={formId} size="sm" disabled={form.busy}>
-              {submitLabel(form.busy, form.confirming)}
-            </Button>
-          </>
-        )
+        <FormFooter
+          formId={formId}
+          guard={guard}
+          question="Discard this access change?"
+          submitLabel={submitLabel(form.busy, form.confirming)}
+          submitting={form.busy}
+        />
       }
     >
       <GrantFields
