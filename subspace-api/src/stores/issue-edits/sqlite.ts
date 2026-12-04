@@ -20,8 +20,6 @@ import { editIssueWith, setIssueArchivedWith } from "./policy";
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
-const optionalCanonical = (id: string | null | undefined) =>
-  id === null || id === undefined ? id : canonical(id);
 
 /**
  * The SQLite issue edit statements, inside the caller's BEGIN IMMEDIATE transaction. That
@@ -35,31 +33,12 @@ export function issueEditsSqlite(
 ): IssueEditStore {
   const org = canonical(member.organisationId);
   const update = (issueId: string, change: IssueChange, expectedVersion?: number) => {
-    const {
-      title,
-      summary,
-      description,
-      stateId,
-      assigneeId,
-      ownerId,
-      milestoneId,
-      cycleId,
-      parentId,
-      archivedById,
-      ...plain
-    } = change;
+    const { title, summary, description, ...plain } = change;
     return tx
       .update(sqlite.issues)
       .set({
         ...plain,
         ...issueTextChanges({ title, summary, description }),
-        stateId: stateId === undefined ? undefined : canonical(stateId),
-        assigneeId: optionalCanonical(assigneeId),
-        ownerId: optionalCanonical(ownerId),
-        milestoneId: optionalCanonical(milestoneId),
-        cycleId: optionalCanonical(cycleId),
-        parentId: optionalCanonical(parentId),
-        archivedById: optionalCanonical(archivedById),
         updatedAt: sqlite.epochMilliseconds,
         lastActivityAt: sqlite.epochMilliseconds,
       })

@@ -1190,12 +1190,18 @@ for (const engine of engines)
         const fx = h.fx;
         const planned = yield* h.create(
           "admin",
-          payload(fx.projects.main, {
-            milestoneId: fx.milestones.main,
-            cycleId: fx.cycles.current,
+          payload(fx.projects.main.toUpperCase(), {
+            stateId: fx.states.main.todo.toUpperCase(),
+            assigneeId: fx.people.assignee.toUpperCase(),
+            parentId: fx.issues.parent.id.toUpperCase(),
+            milestoneId: fx.milestones.main.toUpperCase(),
+            cycleId: fx.cycles.current.toUpperCase(),
           }),
         );
         expect(planned).toMatchObject({
+          stateId: fx.states.main.todo,
+          assigneeId: fx.people.assignee,
+          parent: "MAIN-1",
           milestoneId: fx.milestones.main,
           cycleId: fx.cycles.current,
         });
