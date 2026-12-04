@@ -97,7 +97,14 @@ mise run e2e        # when routes, the shell or the theme change
   keys, queries and mutations in `src/integrations/<area>/`; shared
   components in `src/components/patterns/` (each with a doc comment and
   props interface); framework-free helpers in `src/lib/` (dates, names and
-  statuses in `src/lib/format/`).
+  statuses in `src/lib/format/`). `src/integrations/<area>/` holds only
+  calls, keys, queries, mutations and types; view models go next to the
+  page.
+- **One owner per endpoint.** Each API read has one query function and one
+  key, in the area that owns the endpoint (issue detail in `issues`, users
+  in `people`, trackers in `issues`); other areas reuse that query and
+  invalidate that key. Every cursor-paged list reads through `collectPages`
+  in `src/lib/api/pages.ts`, which stops at one shared page cap.
 - **Services.** `useServices()` gives `auth`, `api`, `live`, `queryClient`
   and `accessResets`. Route `beforeLoad` and `loader` get the same through
   the router context. Shell routes are under `_shell` (signed in, identity
@@ -149,10 +156,15 @@ mise run e2e        # when routes, the shell or the theme change
   Pass `{ anonymous: true }` only for routes the API serves signed out.
 - Apply the API's rules, not a simplification: scope through
   `src/mocks/scope.ts` (`readableProjects`, `canReadProject`,
-  `initiativeAccess`), page with `paginate(items, url)` (limits 1 to 200,
-  default 50, opaque cursor), and answer errors with `problem(status,
-  detail)`. Writes check the record's `version` and answer 409 with
+  `initiativeAccess`), page with `pageResponse(items, url)` (limits 1 to
+  200, default 50, opaque cursor; `paginate` gives the page as data for a
+  list that adds fields), and answer errors with `problem(status,
+  detail)`, worded as the API words them and with `errors` only where the
+  API sends it. Writes check the record's `version` and answer 409 with
   `currentVersion` when it is stale.
+- Area rules and in-memory stores live in `src/mocks/handlers/`;
+  `src/mocks/fixtures/` holds seed data only. Tests of the mock request
+  through `src/test/mock-requests.ts`.
 - Call `emitLive({ event, data })` after a write so open pages see the live
   event, as the API would send it.
 - Fixtures are neutral and use `@example.test` addresses. Use the API's key
