@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import * as sqlite from "../../db/sqlite-schema";
 import { issueTextValues } from "../../db/sqlite-issue-text";
@@ -25,6 +25,7 @@ import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import { sqliteTrackerRefreshStore } from "../tracker-refresh/sqlite";
 import { canonicalId, sqliteScopes } from "../workflow/scopes";
 import type { IssueCreateStore } from "./contract";
+import { issueLabelQueries } from "./label-queries";
 import { createIssueWith } from "./policy";
 
 const optionalCanonical = (id: string | null | undefined) =>
@@ -43,6 +44,7 @@ export function issueCreateSqlite(
   const org = canonicalId(member.organisationId);
   return {
     ...projectAccessSqlite(tx),
+    ...issueLabelQueries(<Row extends object>(query: SQL) => tx.all<Row>(query), sqlite, org),
     creation: (createdById, idempotencyKey) =>
       tx
         .select({ id: sqlite.issues.id, projectId: sqlite.issues.projectId })
@@ -114,37 +116,6 @@ export function issueCreateSqlite(
           ),
         )
         .pipe(Effect.map((rows) => rows.length > 0)),
-    activeLabels: (ids) =>
-      tx
-        .select({ id: sqlite.labels.id })
-        .from(sqlite.labels)
-        .where(
-          and(
-            eq(sqlite.labels.organisationId, org),
-            eq(sqlite.labels.state, "active"),
-            inArray(sqlite.labels.id, ids.map(canonicalId)),
-          ),
-        )
-        .pipe(Effect.map((rows) => rows.map(({ id }) => id))),
-    replaceLabels: (issueId, ids) =>
-      Effect.gen(function* () {
-        yield* tx
-          .delete(sqlite.issueLabels)
-          .where(
-            and(
-              eq(sqlite.issueLabels.organisationId, org),
-              eq(sqlite.issueLabels.issueId, canonicalId(issueId)),
-            ),
-          );
-        if (ids.length)
-          yield* tx.insert(sqlite.issueLabels).values(
-            ids.map((labelId) => ({
-              organisationId: org,
-              issueId: canonicalId(issueId),
-              labelId: canonicalId(labelId),
-            })),
-          );
-      }),
     takeIssueNumber: (projectId) => takeIssueNumberSqlite(tx, org, projectId),
     insert: (values) =>
       tx
