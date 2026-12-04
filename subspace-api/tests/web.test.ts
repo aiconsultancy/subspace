@@ -6,6 +6,7 @@ import { Effect, Exit, Layer, Scope } from "effect";
 import { server } from "../src/api";
 import { config } from "../src/config";
 import { Database } from "../src/db";
+import { appHeaders, clientConfig } from "../src/web";
 import { stubResources } from "./stub-resources";
 
 // Serves a small built app from WEB_DIR through the real `server()` and checks it stays behind
@@ -190,6 +191,164 @@ describe("the web app", () => {
   test("without WEB_DIR the API serves no app", async () => {
     for (const path of ["/", "/issues/ABC-1", "/index.html", "/assets/index-C0ffee12.js"]) {
       expect([path, (await call(withoutApp, path)).status]).toEqual([path, 404]);
+    }
+  });
+});
+
+const workos = { AUTH_PROVIDERS: "workos", WORKOS_CLIENT_ID: "client_EXAMPLE" };
+const entra = {
+  AUTH_PROVIDERS: "entra",
+  ENTRA_TENANT_ID: "00000000-0000-4000-8000-000000000002",
+  ENTRA_CLIENT_ID: "00000000-0000-4000-8000-000000000001",
+  ENTRA_AUDIENCE: "00000000-0000-4000-8000-000000000003",
+};
+const workosProvider = { kind: "workos", clientId: "client_EXAMPLE", apiHostname: null } as const;
+const entraProvider = {
+  kind: "entra",
+  clientId: "00000000-0000-4000-8000-000000000001",
+  tenantId: "00000000-0000-4000-8000-000000000002",
+  scope: "api://00000000-0000-4000-8000-000000000003/API.Access",
+} as const;
+const signIn = (env: NodeJS.ProcessEnv) =>
+  clientConfig(config({ DATABASE_URL: base.DATABASE_URL, ...env }));
+
+describe("/config.json", () => {
+  test("lists each provider that accepts sign-in, in AUTH_PROVIDERS order", () => {
+    expect(signIn(workos)).toEqual({ version: 1, providers: [workosProvider], pairing: false });
+    expect(signIn({ ...workos, WEB_WORKOS_API_HOSTNAME: "Auth.Example.com" })).toEqual({
+      version: 1,
+      providers: [{ ...workosProvider, apiHostname: "auth.example.com" }],
+      pairing: false,
+    });
+    expect(signIn(entra)).toEqual({ version: 1, providers: [entraProvider], pairing: false });
+    expect(signIn({ ...entra, ENTRA_SCOPE: "Tracker.Use" }).providers).toEqual([
+      { ...entraProvider, scope: "api://00000000-0000-4000-8000-000000000003/Tracker.Use" },
+    ]);
+    expect(
+      signIn({ ...entra, WEB_ENTRA_SCOPE: "api://subspace.example.com/API.Access" }).providers,
+    ).toEqual([{ ...entraProvider, scope: "api://subspace.example.com/API.Access" }]);
+    const pairing = { DEVICE_TOKEN_AUDIENCE: "https://subspace.example.com" };
+    expect(
+      signIn({ ...workos, ...entra, ...pairing, AUTH_PROVIDERS: "entra,pairing,workos" }),
+    ).toEqual({ version: 1, providers: [entraProvider, workosProvider], pairing: true });
+    // WorkOS sign-in turned off: only paired devices sign in.
+    expect(
+      signIn({
+        ...workos,
+        ...pairing,
+        AUTH_PROVIDERS: "workos,pairing",
+        WORKOS_SIGN_IN_ENABLED: "false",
+      }),
+    ).toEqual({ version: 1, providers: [], pairing: true });
+  });
+
+  test("lists development sign-in only where it is enabled", () => {
+    expect(signIn({ ...workos, ENABLE_DEV_AUTH: "true", NODE_ENV: "development" })).toEqual({
+      version: 1,
+      providers: [workosProvider],
+      pairing: false,
+    });
+    expect(
+      signIn({ ...workos, AUTH_PROVIDERS: "dev,workos", ENABLE_DEV_AUTH: "true" }).providers,
+    ).toEqual([{ kind: "dev" }, workosProvider]);
+  });
+
+  test("never holds a secret", () => {
+    const secrets = {
+      WORKOS_API_KEY: "sk_example_workos_api_key_value",
+      IRC_CREDENTIAL_SECRET: "an example credential secret of at least 32 bytes",
+      IRC_AUTH_HOOK_TOKEN: "an-example-hook-token-of-at-least-32-bytes",
+      IRC_AUTH_ORGANISATION: "dev:local",
+      IRC_AUTH_SERVERS: "irc.example.com:6697",
+      GITHUB_WEBHOOK_SECRET: "an-example-webhook-secret-value",
+      GITHUB_ORGANISATION_ID: "00000000-0000-4000-8000-0000000000b1",
+      FLEET_MANAGEMENT_SESSION_SECRET: "an example management secret of 32 bytes or more",
+      FLEET_MANAGEMENT_FLEETS: "00000000-0000-4000-8000-0000000000a1",
+      DEVICE_TOKEN_AUDIENCE: "https://subspace.example.com",
+      DEV_KEY_PATH: "/run/secrets/dev-signing-key",
+    };
+    const env = {
+      ...workos,
+      ...entra,
+      ...secrets,
+      AUTH_PROVIDERS: "workos,entra,pairing,dev",
+      ENABLE_DEV_AUTH: "true",
+    };
+    const text = JSON.stringify(signIn(env));
+    for (const value of [...Object.values(secrets), base.DATABASE_URL]) {
+      expect([value, text.includes(value)]).toEqual([value, false]);
+    }
+    expect(signIn(env)).toEqual({
+      version: 1,
+      providers: [workosProvider, entraProvider, { kind: "dev" }],
+      pairing: true,
+    });
+  });
+
+  test("refuses web settings for a provider that is off, or malformed", () => {
+    const refused: [NodeJS.ProcessEnv, string][] = [
+      [{ ...entra, WEB_WORKOS_API_HOSTNAME: "auth.example.com" }, "needs workos"],
+      [{ ...workos, WEB_ENTRA_SCOPE: "api://example/API.Access" }, "needs entra"],
+      [{ ...workos, WEB_WORKOS_API_HOSTNAME: "https://auth.example.com" }, "host name"],
+      [{ ...workos, WEB_WORKOS_API_HOSTNAME: "auth.example.com/path" }, "host name"],
+      [{ ...workos, WEB_WORKOS_API_HOSTNAME: "auth.example.com:443" }, "host name"],
+      [{ ...workos, WEB_WORKOS_API_HOSTNAME: "localhost" }, "host name"],
+      [{ ...entra, WEB_ENTRA_SCOPE: "api://example/API.Access openid" }, "one scope"],
+    ];
+    for (const [env, message] of refused) {
+      expect(() => config({ DATABASE_URL: base.DATABASE_URL, ...env })).toThrow(message);
+    }
+  });
+
+  test("is served, never cached, with or without the app", async () => {
+    for (const port of [withApp, withoutApp]) {
+      const response = await call(port, "/config.json");
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("application/json");
+      expect(response.headers.get("cache-control")).toBe("no-cache");
+      expect(await response.json()).toEqual({
+        version: 1,
+        providers: [{ kind: "dev" }],
+        pairing: false,
+      });
+    }
+  });
+});
+
+describe("the app's security headers", () => {
+  const policy = (env: NodeJS.ProcessEnv) =>
+    appHeaders(config({ DATABASE_URL: base.DATABASE_URL, ...env }))["Content-Security-Policy"] ??
+    "";
+
+  test("allow only the sign-in hosts that are on", () => {
+    expect(policy(base)).toBe(
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'",
+    );
+    const both = policy({ ...workos, ...entra, AUTH_PROVIDERS: "workos,entra" });
+    expect(both).toContain(
+      "connect-src 'self' https://api.workos.com https://login.microsoftonline.com;",
+    );
+    expect(both).toContain(
+      "frame-src 'self' blob: https://api.workos.com https://login.microsoftonline.com;",
+    );
+    const custom = policy({ ...workos, WEB_WORKOS_API_HOSTNAME: "auth.example.com" });
+    expect(custom).toContain("connect-src 'self' https://auth.example.com;");
+    expect(custom).not.toContain("api.workos.com");
+  });
+
+  test("are on the app's pages and files, not on the API's answers", async () => {
+    for (const path of ["/", "/issues/ABC-1", "/assets/index-C0ffee12.js", "/assets/missing.js"]) {
+      const response = await call(withApp, path);
+      expect([path, response.headers.get("content-security-policy")]).toEqual([path, policy(base)]);
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(response.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
+      expect(response.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+      expect(response.headers.get("permissions-policy")).toContain("camera=()");
+      expect(response.headers.get("cross-origin-opener-policy")).toBe("same-origin-allow-popups");
+    }
+    for (const path of ["/api/v1/me", "/openapi.json", "/config.json"]) {
+      const response = await call(withApp, path);
+      expect([path, response.headers.get("content-security-policy")]).toEqual([path, null]);
     }
   });
 });

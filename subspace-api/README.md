@@ -542,6 +542,8 @@ links.
 | `IRC_AUTH_ORGANISATION`                                                                | `<provider>:<organisation>` whose people the IRC server signs in, such as `entra:<tenant UUID>`.                     |
 | `IRC_AUTH_SERVERS`                                                                     | Comma-separated `host` or `host:port` of this IRC server, which credentials are bound to.                            |
 | `WEB_DIR`                                                                              | Directory of the built [web app](#the-web-app), served at `/`. Off when unset.                                       |
+| `WEB_WORKOS_API_HOSTNAME`                                                              | Custom AuthKit domain for the [web app](#sign-in-settings-for-the-web-app). Needs `workos`.                          |
+| `WEB_ENTRA_SCOPE`                                                                      | Web app's Entra scope, by default `api://<ENTRA_AUDIENCE>/<ENTRA_SCOPE>`. Needs `entra`.                             |
 
 Compose passes every setting above through from the environment or `.env`. A
 `_FILE` setting names a path inside the container, so mount the file there with a
@@ -585,6 +587,54 @@ at start if the directory does not hold `index.html`.
   public files, such as `favicon.svg`, are sent with `Cache-Control: no-cache`
   so a new build is picked up at the next load.
 - Directories are never listed and no path leaves the directory.
+
+### Sign-in settings for the web app
+
+`GET /config.json` gives the browser what it needs before anyone signs in. The
+main listener always serves it, with or without `WEB_DIR`, with
+`Cache-Control: no-cache`. It is built from the settings above and holds no
+secret:
+
+```json
+{
+  "version": 1,
+  "providers": [
+    { "kind": "workos", "clientId": "client_EXAMPLE", "apiHostname": null },
+    {
+      "kind": "entra",
+      "clientId": "00000000-0000-4000-8000-000000000001",
+      "tenantId": "00000000-0000-4000-8000-000000000002",
+      "scope": "api://00000000-0000-4000-8000-000000000003/API.Access"
+    },
+    { "kind": "dev" }
+  ],
+  "pairing": false
+}
+```
+
+`providers` follows the order of `AUTH_PROVIDERS` and lists only the providers
+that accept sign-in: WorkOS unless `WORKOS_SIGN_IN_ENABLED=false`, and `dev`
+only where development sign-in is enabled. The Entra client is
+`ENTRA_CLIENT_ID`, the client whose tokens the API accepts. `pairing` is true
+when `AUTH_PROVIDERS` has `pairing`. Register `<origin>/auth/callback` as the
+redirect URI with WorkOS and Entra. The document is not part of the OpenAPI
+contract: it describes this deployment, not the API, and a client ignores keys
+it does not know.
+
+### Security headers
+
+The app's pages and files carry a Content Security Policy that allows only
+the app's own origin and the sign-in hosts that are on:
+`https://api.workos.com` (or `WEB_WORKOS_API_HOSTNAME`) with WorkOS and
+`https://login.microsoftonline.com` with Entra, in `connect-src` for token
+requests and `frame-src` for silent renewal. Inline scripts are refused. They
+also carry `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: strict-origin-when-cross-origin`,
+`X-Frame-Options: SAMEORIGIN` with `frame-ancestors 'self'` (MSAL's silent
+renewal frames the app's own redirect page), a `Permissions-Policy` that turns
+off device features, and `Cross-Origin-Opener-Policy: same-origin-allow-popups`,
+which keeps the link to a sign-in popup the app opens. The API's own answers
+keep their headers.
 
 ## IRC sign-in
 

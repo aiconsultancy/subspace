@@ -449,6 +449,37 @@ export function webDirectory(env: NodeJS.ProcessEnv) {
   throw new Error(`WEB_DIR must hold the built web app's index.html: ${value}`);
 }
 
+const dnsName =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/u;
+
+/**
+ * The web app's sign-in settings that the API does not need itself, published in `/config.json`:
+ * WEB_WORKOS_API_HOSTNAME, a custom AuthKit domain the browser talks to instead of
+ * api.workos.com, and WEB_ENTRA_SCOPE, the scope the browser asks Entra for instead of
+ * `api://<ENTRA_AUDIENCE>/<ENTRA_SCOPE>`.
+ */
+function webSignIn(env: NodeJS.ProcessEnv, providers: ReadonlySet<string>) {
+  const hostname = env.WEB_WORKOS_API_HOSTNAME?.trim().toLowerCase() || null;
+  if (hostname !== null) {
+    if (!providers.has("workos")) {
+      throw new Error("WEB_WORKOS_API_HOSTNAME needs workos in AUTH_PROVIDERS");
+    }
+    if (!dnsName.test(hostname)) {
+      throw new Error(
+        "WEB_WORKOS_API_HOSTNAME must be a host name without scheme, port or path, such as auth.example.com",
+      );
+    }
+  }
+  const scope = env.WEB_ENTRA_SCOPE?.trim() || null;
+  if (scope !== null) {
+    if (!providers.has("entra")) throw new Error("WEB_ENTRA_SCOPE needs entra in AUTH_PROVIDERS");
+    if (scope.length > 512 || !/^[\x21-\x7e]+$/u.test(scope)) {
+      throw new Error("WEB_ENTRA_SCOPE must be one scope of printable ASCII without spaces");
+    }
+  }
+  return { workosApiHostname: hostname, entraScope: scope };
+}
+
 export function config(env: NodeJS.ProcessEnv = process.env) {
   const providers = authProviders(env);
   const workosSignIn = env.WORKOS_SIGN_IN_ENABLED ?? "true";
@@ -512,8 +543,8 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     hostname,
     port,
     agent,
-    /** The web app: its built files, served at `/` when set. */
-    web: { directory: webDirectory(env) },
+    /** The web app: its built files, served at `/` when set, and its own sign-in settings. */
+    web: { directory: webDirectory(env), ...webSignIn(env, providers) },
     /** The providers in AUTH_PROVIDERS: the organisations this deployment serves sign in with them. */
     providers,
     agentTokenAudience: officerAudience,
