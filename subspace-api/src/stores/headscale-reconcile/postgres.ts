@@ -1,9 +1,10 @@
-import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { lockOrganisation } from "../../organisation-lock";
 import { agentCredentials, pairingInvites, users } from "../../schema";
 import { pairingInviteEditsPostgres } from "../pairing-invite-ops/postgres";
+import { candidateQueries } from "./candidates";
 import {
   headscaleBatchSize,
   type HeadscaleReconcileStore,
@@ -13,11 +14,13 @@ import { scanHeadscaleBatch } from "./policy";
 
 type Db = (typeof Database)["Service"];
 
+const candidates = candidateQueries({ pairingInvites, users, agentCredentials });
+
 /** The PostgreSQL reconciliation statements, run in the caller's transaction. */
 export function headscaleScanEditsPostgres(tx: Db): HeadscaleScanEdits {
   return {
     ...pairingInviteEditsPostgres(tx),
-    candidates: ({ organisationId, coordinator, after }) =>
+    candidates: (scan) =>
       tx
         .select({
           invite: pairingInvites,
@@ -26,29 +29,10 @@ export function headscaleScanEditsPostgres(tx: Db): HeadscaleScanEdits {
           expired: sql<boolean>`${pairingInvites.expiresAt} <= clock_timestamp()`,
         })
         .from(pairingInvites)
-        .innerJoin(
-          users,
-          and(
-            eq(users.id, pairingInvites.userId),
-            eq(users.organisationId, pairingInvites.organisationId),
-          ),
-        )
-        .leftJoin(agentCredentials, eq(agentCredentials.pairingInviteId, pairingInvites.id))
-        .where(
-          and(
-            eq(pairingInvites.organisationId, organisationId),
-            eq(pairingInvites.headscaleCoordinator, coordinator),
-            isNotNull(pairingInvites.headscaleKeyId),
-            isNull(pairingInvites.headscaleRemovedAt),
-            after ? gt(pairingInvites.id, after) : undefined,
-            or(
-              isNotNull(agentCredentials.revokedAt),
-              isNotNull(pairingInvites.revokedAt),
-              isNull(pairingInvites.redeemedAt),
-            ),
-          ),
-        )
-        .orderBy(asc(pairingInvites.id))
+        .innerJoin(users, candidates.memberJoin)
+        .leftJoin(agentCredentials, candidates.deviceJoin)
+        .where(candidates.scope(scan))
+        .orderBy(candidates.order)
         .limit(headscaleBatchSize),
     withdraw: (ids, revokedAt) =>
       tx
