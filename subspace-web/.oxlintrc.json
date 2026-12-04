@@ -757,7 +757,10 @@
             "ignoreDeclarationSort": true
           }
         ],
-        "eslint/new-cap": "error",
+        "eslint/new-cap": [
+          "error",
+          { "capIsNewExceptions": ["DELETE", "GET", "PATCH", "POST", "PUT"] }
+        ],
         "anti-slop/no-unknown-type-aliases": "error",
         "typescript/non-nullable-type-assertion-style": "error",
         "anti-slop/no-reflect-get": "error",
@@ -1229,6 +1232,7 @@
         "import/consistent-type-specifier-style": "off",
         "import/no-namespace": "off",
         "react/jsx-props-no-spreading": "off",
+        "react/no-multi-comp": "off",
         "react/only-export-components": "off"
       }
     }

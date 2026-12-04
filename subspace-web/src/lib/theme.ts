@@ -48,7 +48,7 @@ function currentTheme(): ThemeName {
 
 /** Store for `useSyncExternalStore`: the theme on `<html>` now. */
 export const themeStore = {
-  subscribe(listener: Listener) {
+  subscribe: (listener: Listener) => {
     listeners.add(listener);
 
     return () => {

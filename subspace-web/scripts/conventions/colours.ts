@@ -12,7 +12,13 @@ export const themeTokenFile = "src/styles/theme.css";
 
 export const colourScope = {
   include: ["index.html", "src/**/*.{ts,tsx,css}"],
-  exclude: [themeTokenFile, "src/lib/api/generated/**", "src/routeTree.gen.ts"],
+  exclude: [
+    themeTokenFile,
+    "src/lib/api/generated/**",
+    "src/routeTree.gen.ts",
+    // Fixtures hold colours as data (label colours the API stores).
+    "src/mocks/fixtures/**",
+  ],
 };
 
 const hex = /#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})\b/giu;

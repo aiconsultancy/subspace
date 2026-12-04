@@ -1,0 +1,54 @@
+/**
+ * Services for tests: the app's own composition root, with an idle live
+ * transport and retries that do not wait, signed in through the mock API.
+ */
+import { createServices } from "@/app/services.ts";
+import { setPersona } from "@/mocks/state.ts";
+
+import type { ServicesOptions, Services } from "@/app/services.ts";
+import type { UpdateTransport } from "@/lib/live/transport.ts";
+import type { Persona } from "@/mocks/state.ts";
+
+/** A live transport that never delivers anything and ends on abort. */
+export const idleTransport: UpdateTransport = {
+  open: async ({ signal }) => {
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+
+    if (signal.aborted) resolve(undefined);
+
+    signal.addEventListener("abort", () => {
+      resolve(undefined);
+    });
+    await promise;
+  },
+};
+
+/**
+ * The app's services with an idle live transport, and query retries that
+ * keep the app's rules but do not wait.
+ */
+export function createTestServices(options: ServicesOptions = {}) {
+  const services = createServices({ transport: idleTransport, ...options });
+  const defaults = services.queryClient.getDefaultOptions();
+
+  services.queryClient.setDefaultOptions({
+    ...defaults,
+    queries: { ...defaults.queries, retryDelay: 0 },
+  });
+
+  return services;
+}
+
+/**
+ * Signs `services` in through development sign-in as `persona`, leaving
+ * `returnUrl` stored as the address to go to afterwards.
+ */
+export async function signInAs(
+  services: Services,
+  persona: Persona = "admin",
+  returnUrl = "/",
+) {
+  setPersona(persona);
+  await services.auth.initialise();
+  await services.auth.signIn("dev", returnUrl);
+}
