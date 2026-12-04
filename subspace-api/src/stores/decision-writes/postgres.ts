@@ -54,6 +54,19 @@ export function decisionWritesPostgres(db: Db, member: Member): DecisionWriteSto
       }),
     detail: (reference) => getDecisionPostgres(db, member, reference),
     snapshot: (id) => decisionSnapshotPostgres(db, member, id),
+    hasAssignmentRevision: (decisionId) =>
+      db
+        .select({ id: decisionRevisions.id })
+        .from(decisionRevisions)
+        .where(
+          and(
+            eq(decisionRevisions.organisationId, org),
+            eq(decisionRevisions.decisionId, decisionId),
+            sql`${decisionRevisions.changedFields} ? 'assigneeId'`,
+          ),
+        )
+        .limit(1)
+        .pipe(Effect.map((rows) => rows.length > 0)),
     linkedIssueIds: (decisionId) =>
       Effect.gen(function* () {
         const policy = yield* authorisation.scoped(member);

@@ -636,10 +636,12 @@ export function changeDecisionWith(
     if (!approval && !prior.primaryIssueId && issueIds?.length) {
       const recorder =
         prior.recordedById === actor.id ? actor : yield* store.approvals.member(prior.recordedById);
-      if (
-        requestedPrimaryIssueId ||
-        (recorder?.agentRank && !(yield* store.linkedIssueIds(id)).length)
-      ) {
+      const ids = [...new Set(issueIds.map((issue) => issue.toLowerCase()))];
+      const retainedWork =
+        !requestedPrimaryIssueId &&
+        recorder?.agentRank &&
+        (yield* store.linkedIssueIds(id)).some((issue) => ids.includes(issue));
+      if (requestedPrimaryIssueId || (recorder?.agentRank && !retainedWork)) {
         if (input.version !== prior.version)
           return yield* Effect.fail(
             problem(
@@ -648,7 +650,6 @@ export function changeDecisionWith(
               prior.version,
             ),
           );
-        const ids = [...new Set(issueIds.map((issue) => issue.toLowerCase()))];
         const primary = yield* primaryIssueForProposal(
           store,
           prior.projectId,
@@ -657,7 +658,12 @@ export function changeDecisionWith(
           !!recorder?.agentRank,
         );
         primaryIssueId = primary?.id;
-        if (recorder?.agentRank && fields.assigneeId === undefined && !prior.assigneeId) {
+        if (
+          recorder?.agentRank &&
+          fields.assigneeId === undefined &&
+          !prior.assigneeId &&
+          !(yield* store.hasAssignmentRevision(id))
+        ) {
           if (!primary?.ownerId)
             return yield* Effect.fail(problem(400, "Link an issue with a human owner."));
           yield* validateAssignee(store, actor, joined.project, primary.ownerId);
@@ -726,7 +732,8 @@ export function changeDecisionWith(
       ...fields,
       primaryIssueId,
       assigneeId: defaultAssigneeId ?? fields.assigneeId?.toLowerCase() ?? fields.assigneeId,
-      humanResponseRequired: primaryIssueId || fields.assigneeId !== undefined ? true : undefined,
+      humanResponseRequired:
+        (!approval && !!issueIds?.length) || fields.assigneeId !== undefined ? true : undefined,
       ...(status ? { status, ...statusFields(status, member.id) } : {}),
       ...resolution,
       ...attribution,

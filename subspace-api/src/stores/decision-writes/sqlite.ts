@@ -135,6 +135,19 @@ export function decisionWritesSqlite(
       }),
     detail: (reference) => getDecisionSqlite(tx, member, reference),
     snapshot: (id) => decisionSnapshotSqlite(tx, member, id),
+    hasAssignmentRevision: (decisionId) =>
+      tx
+        .select({ id: sqlite.decisionRevisions.id })
+        .from(sqlite.decisionRevisions)
+        .where(
+          and(
+            eq(sqlite.decisionRevisions.organisationId, org),
+            eq(sqlite.decisionRevisions.decisionId, canonical(decisionId)),
+            sql`exists (select 1 from json_each(${sqlite.decisionRevisions.changedFields}) as field where field.value = 'assigneeId')`,
+          ),
+        )
+        .limit(1)
+        .pipe(Effect.map((rows) => rows.length > 0)),
     linkedIssueIds: (decisionId) =>
       Effect.gen(function* () {
         const policy = yield* authorisation.scoped(member);
