@@ -97,7 +97,11 @@ export function workosAdapter(
     async signOut() {
       const client = await ready();
 
-      client.signOut({ returnTo: `${globalThis.location.origin}/sign-in` });
+      /*
+       * Back to the redirect URI, which sends a signed-out visitor to sign
+       * in. WorkOS checks it against its list of sign-out redirects.
+       */
+      client.signOut({ returnTo: redirectUri() });
     },
 
     async getAccessToken() {

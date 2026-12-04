@@ -28,7 +28,10 @@ export interface EntraClient<Account extends EntraAccount> {
   readonly getAllAccounts: () => Account[];
   readonly setActiveAccount: (account: Account | null) => void;
   readonly loginRedirect: (request: { scopes: string[] }) => Promise<void>;
-  readonly logoutRedirect: (request: { account?: Account }) => Promise<void>;
+  readonly logoutRedirect: (request: {
+    account?: Account;
+    postLogoutRedirectUri: string;
+  }) => Promise<void>;
   readonly acquireTokenSilent: (request: {
     scopes: string[];
     account: Account;
@@ -161,7 +164,11 @@ export function entraAdapter<Account extends EntraAccount>(
 
       const current = account();
 
-      await client.logoutRedirect(current ? { account: current } : {});
+      // Back to the registered redirect URI, which sends a signed-out visitor to sign in.
+      await client.logoutRedirect({
+        ...(current && { account: current }),
+        postLogoutRedirectUri: redirectUri(),
+      });
     },
 
     async getAccessToken() {
@@ -207,7 +214,6 @@ export async function createEntraAdapter(
       clientId: provider.clientId,
       authority: `https://login.microsoftonline.com/${provider.tenantId}`,
       redirectUri: redirectUri(),
-      postLogoutRedirectUri: `${globalThis.location.origin}/sign-in`,
     },
     cache: { cacheLocation: "sessionStorage" },
   });

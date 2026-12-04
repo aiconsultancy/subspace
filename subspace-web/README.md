@@ -70,7 +70,10 @@ page only hands Microsoft's answer to the app through MSAL's redirect bridge
 (`@azure/msal-browser/redirect-bridge`) and does not start the app, so no
 other address needs registering. If that renewal fails (the refresh token
 has expired and Microsoft wants the person), the app asks them to sign in
-again.
+again. Signing out comes back to `/auth/callback` too, which sends a
+signed-out visitor to the sign-in page: Entra accepts it as a registered
+redirect URI, while WorkOS keeps a separate list of sign-out redirects, so
+add `<origin>/auth/callback` there as well.
 
 **Workstation pairing** signs in with a key that belongs to this browser.
 Someone signed in elsewhere creates a one-time invite (account menu, Pair

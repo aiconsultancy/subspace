@@ -125,6 +125,20 @@ describe("the Entra adapter", () => {
     expect(client.handleRedirectPromise).toHaveBeenCalledTimes(1);
   });
 
+  it("comes back to the registered callback after signing out", async () => {
+    const { client, adapter } = fakeMsal({
+      redirect: async () => ({ account: ada }),
+    });
+
+    await adapter.initialise();
+    await adapter.signOut();
+
+    expect(client.logoutRedirect).toHaveBeenCalledWith({
+      account: ada,
+      postLogoutRedirectUri: `${globalThis.location.origin}/auth/callback`,
+    });
+  });
+
   it("completes the redirect back from Microsoft on the callback", async () => {
     const { adapter } = fakeMsal({ redirect: async () => ({ account: ada }) });
 

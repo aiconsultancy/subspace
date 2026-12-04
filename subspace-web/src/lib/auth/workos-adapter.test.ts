@@ -66,6 +66,19 @@ describe("the WorkOS adapter", () => {
     expect(client.signIn).toHaveBeenCalledTimes(1);
   });
 
+  it("comes back to the registered callback after signing out", async () => {
+    const { client, adapter } = fakeAuthKit({
+      user: { firstName: "Ada", lastName: "Kim", email: "ada@example.test" },
+    });
+
+    await adapter.initialise();
+    await adapter.signOut();
+
+    expect(client.signOut).toHaveBeenCalledWith({
+      returnTo: `${globalThis.location.origin}/auth/callback`,
+    });
+  });
+
   it("builds one client, however many calls wait for it", async () => {
     const { createClient, adapter } = fakeAuthKit();
 

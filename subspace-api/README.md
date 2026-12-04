@@ -634,7 +634,9 @@ when `AUTH_PROVIDERS` has `pairing`. Register `<origin>/auth/callback` as the
 redirect URI with WorkOS and Entra (for Entra, on the single-page application
 platform). It also serves MSAL's silent renewal: in MSAL's hidden frame the
 page only hands Microsoft's answer back to the app, so no other redirect URI
-is needed. The document is not part of the OpenAPI
+is needed. Signing out returns to the same address; with WorkOS, also add it
+to the sign-out redirects, which WorkOS keeps as a separate list. The
+document is not part of the OpenAPI
 contract: it describes this deployment, not the API, and a client ignores keys
 it does not know.
 
