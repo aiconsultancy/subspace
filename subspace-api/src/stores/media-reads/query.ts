@@ -1,11 +1,25 @@
 import { and, eq, inArray } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
+import type { InitiativePolicy } from "../initiative-access/policy";
+import { visibleProjectFilter } from "../initiative-access/query";
+import { projectIdScope } from "../project-lookup/query";
 import { uploadRowFilter } from "../uploads/query";
 import type { MediaFilter } from "./contract";
 
 type Uploads = typeof postgres.uploads | typeof sqlite.uploads;
 type Users = typeof postgres.users | typeof sqlite.users;
+
+export const mediaProjectVisibilityFilter = (
+  projects: typeof postgres.projects | typeof sqlite.projects,
+  organisationId: string,
+  projectId: string,
+  policy: InitiativePolicy,
+) =>
+  and(
+    projectIdScope(projects, organisationId, projectId),
+    visibleProjectFilter(policy, projects.initiativeId),
+  );
 
 export const uploaderJoin = (uploads: Uploads, users: Users) =>
   and(eq(users.organisationId, uploads.organisationId), eq(users.id, uploads.uploadedById));
