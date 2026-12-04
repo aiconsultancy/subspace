@@ -9,6 +9,7 @@ import { countIssuesPostgres, getIssue, listIssues, listRelations } from "../src
 import type { IssueFilter } from "../src/issue-filter";
 import { isProblem } from "../src/problems";
 import * as postgres from "../src/schema";
+import { cycleReadsSqlite } from "../src/stores/cycles/sqlite";
 import { getIssueSqlite, listRelationsSqlite } from "../src/stores/issue-detail/sqlite";
 import { countIssuesSqlite, listIssuesSqlite } from "../src/stores/issue-list/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
@@ -258,8 +259,46 @@ describe("scoped issue reads on SQLite", () => {
               .pipe(Effect.asVoid),
         };
         yield* expectScopedReads(reads);
+        const summaryIds = [
+          ids.childOfHidden,
+          ids.hiddenParent,
+          ids.visibleIssue.toUpperCase(),
+          ids.visibleIssue,
+          ids.childOfHidden,
+        ];
+        yield* db.transaction((tx) =>
+          Effect.gen(function* () {
+            const cycles = cycleReadsSqlite(tx, grace);
+            const summaries = yield* cycles.issueSummaries(summaryIds);
+            expect(summaries.map(({ identifier }) => identifier)).toEqual([
+              "OPEN-2",
+              "OPEN-1",
+              "OPEN-2",
+            ]);
+            expect(summaries[0]?.parentId).toBeNull();
+            expect(yield* cycles.issueSummaries([ids.hiddenParent])).toEqual([]);
+            expect(yield* cycles.issueSummaries([])).toEqual([]);
+            expect(
+              yield* Effect.flip(
+                cycleReadsSqlite(tx, { ...grace, organisationId: uuid(999) }).issueSummaries([]),
+              ),
+            ).toMatchObject({ status: 404, detail: "Organisation not found." });
+          }),
+        );
         yield* reads.setMode("organisation");
         yield* expectOrganisationReads(reads);
+        yield* db.transaction((tx) =>
+          Effect.gen(function* () {
+            const summaries = yield* cycleReadsSqlite(tx, grace).issueSummaries(summaryIds);
+            expect(summaries.map(({ identifier }) => identifier)).toEqual([
+              "OPEN-2",
+              "CLOSED-3",
+              "OPEN-1",
+              "OPEN-2",
+            ]);
+            expect(summaries[0]?.parentId).toBe(ids.hiddenParent);
+          }),
+        );
       }),
     ));
 });
