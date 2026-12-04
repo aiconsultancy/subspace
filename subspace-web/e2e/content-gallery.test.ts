@@ -327,9 +327,7 @@ test.describe("the file viewer", () => {
 
     await page.keyboard.press("ArrowRight");
     await expect(
-      dialog
-        .getByRole("region", { name: "deployment-notes.txt" })
-        .or(dialog.locator('pre[aria-label="deployment-notes.txt"]')),
+      dialog.getByRole("region", { name: "deployment-notes.txt" }),
     ).toContainText("Drain the worker pool.");
 
     await dialog
@@ -360,7 +358,7 @@ test.describe("the file viewer", () => {
     await source.click();
     await expect(source).toHaveAttribute("aria-pressed", "true");
     await expect(
-      dialog.locator('pre[aria-label="release-plan.md"]'),
+      dialog.getByRole("region", { name: "release-plan.md" }).locator("pre"),
     ).toContainText("# Release plan");
 
     await page.keyboard.press("ArrowRight");
@@ -475,7 +473,9 @@ test.describe("the file viewer", () => {
     );
     await dialog.getByRole("button", { name: "Try again" }).click();
     await expect(
-      dialog.locator('pre[aria-label="deployment-notes.txt"]'),
+      dialog
+        .getByRole("region", { name: "deployment-notes.txt" })
+        .locator("pre"),
     ).toContainText("Drain the worker pool.");
   });
 

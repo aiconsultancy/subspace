@@ -146,3 +146,69 @@ test.describe("the issue page by keyboard", () => {
     await expect(page.getByText("On it.", { exact: true })).toBeVisible();
   });
 });
+
+test.describe("references and files on the issue page", () => {
+  test("keys in the description are tiles with a hover card", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const description = page.getByRole("region", { name: "Description" });
+
+    await expect(
+      description.getByRole("link", { name: "PLAT-12" }),
+    ).toHaveAttribute("href", "/issues/PLAT-12");
+    await expect(
+      description.getByRole("link", { name: "D-00042-PLAT" }),
+    ).toHaveAttribute("href", "/decisions/D-00042-PLAT");
+    await expect(
+      description.getByRole("link", { name: "PLAT-DOC-4" }),
+    ).toHaveAttribute("href", "/documents/PLAT-DOC-4");
+
+    await description.getByRole("link", { name: "PLAT-12" }).hover();
+    await expect(page.getByRole("tooltip")).toContainText(
+      "Issue short-lived API tokens to agents",
+    );
+  });
+
+  test("an attachment opens the file viewer and focus comes back", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const attachment = page
+      .getByRole("list", { name: "Attachments" })
+      .getByRole("button")
+      .first();
+
+    await attachment.click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(attachment).toBeFocused();
+  });
+});
+
+test.describe("references on the issue page by touch", () => {
+  test.use({ hasTouch: true });
+
+  test("a tap on a key opens the reference sheet", async ({ page }) => {
+    await openIssue(page);
+    await page
+      .getByRole("region", { name: "Description" })
+      .getByRole("link", { name: "PLAT-12" })
+      .tap();
+
+    const sheet = page.getByRole("dialog", {
+      name: "Issue short-lived API tokens to agents",
+    });
+
+    await expect(sheet).toBeVisible();
+    await expect(
+      sheet.getByRole("link", { name: "Open PLAT-12" }),
+    ).toBeVisible();
+    await sheet.getByRole("button", { name: "Close" }).tap();
+    await expect(sheet).toHaveCount(0);
+  });
+});

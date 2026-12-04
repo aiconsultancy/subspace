@@ -41,6 +41,8 @@ for (const theme of ["dark", "light"] as const) {
     });
 
     test("has no violations with a document open", async ({ page }) => {
+      // No fade-in, so colours are checked as they settle.
+      await page.emulateMedia({ reducedMotion: "reduce" });
       await page.goto(overview);
       await page
         .getByRole("button", { name: /^Platform API architecture/u })
@@ -77,9 +79,8 @@ test.describe("the document viewer by keyboard", () => {
 
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(
-      page.getByRole("button", { name: /^Release checklist/u }),
-    ).toBeFocused();
+    // Focus goes back to the tile that opened the viewer.
+    await expect(tile).toBeFocused();
   });
 
   test("opens the document's own page", async ({ page }) => {

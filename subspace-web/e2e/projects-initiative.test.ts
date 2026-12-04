@@ -47,7 +47,7 @@ test.describe("an initiative's updates by keyboard", () => {
 
     const updates = page.getByRole("list", { name: "Updates" });
 
-    await expect(updates.getByRole("listitem")).toHaveCount(10);
+    await expect(updates.locator(":scope > li")).toHaveCount(10);
 
     const newest = updates.locator("summary").first();
 
@@ -61,7 +61,7 @@ test.describe("an initiative's updates by keyboard", () => {
     await page.getByRole("button", { name: "Show older updates" }).focus();
     await page.keyboard.press("Enter");
 
-    await expect(updates.getByRole("listitem")).toHaveCount(13);
+    await expect(updates.locator(":scope > li")).toHaveCount(13);
     await expect(updates.locator("summary").nth(10)).toBeFocused();
   });
 
