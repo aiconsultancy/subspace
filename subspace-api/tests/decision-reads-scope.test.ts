@@ -338,6 +338,7 @@ const revisionRows = [
 
 type Mode = "organisation" | "scoped";
 type Api = {
+  readonly moveIssueIntoHiddenProject: () => Effect.Effect<void, unknown>;
   readonly create: (member: Member, input: NewDecisionInput) => Effect.Effect<unknown, unknown>;
   readonly setMode: (mode: Mode) => Effect.Effect<void, unknown>;
   readonly member: (userId: string) => Effect.Effect<Member, unknown>;
@@ -380,6 +381,17 @@ type Harness = (mode: Mode, use: (api: Api) => Effect.Effect<void, unknown>) => 
 
 function sqliteApi(db: SqliteDatabase): Api {
   return {
+    moveIssueIntoHiddenProject: () =>
+      db
+        .update(sqlite.issues)
+        .set({
+          projectId: ids.hiddenProject,
+          stateId: ids.hiddenState,
+          number: 2,
+          identifier: "HID-2",
+        })
+        .where(eq(sqlite.issues.id, ids.visibleIssue))
+        .pipe(Effect.asVoid),
     create: (member, input) =>
       createDecisionSqlite(
         sqliteIssueActivity(db, () => Effect.void),
@@ -409,6 +421,17 @@ function sqliteApi(db: SqliteDatabase): Api {
 
 function postgresApi(db: PgDb): Api {
   return {
+    moveIssueIntoHiddenProject: () =>
+      db
+        .update(postgres.issues)
+        .set({
+          projectId: ids.hiddenProject,
+          stateId: ids.hiddenState,
+          number: 2,
+          identifier: "HID-2",
+        })
+        .where(eq(postgres.issues.id, ids.visibleIssue))
+        .pipe(Effect.asVoid),
     create: (member, input) =>
       db.transaction((tx) => createDecisionWith(decisionWritesPostgres(tx, member), member, input)),
     setMode: (mode) =>
@@ -629,6 +652,22 @@ function contract(harness: Harness) {
           choices: null,
           requiredApprover: null,
         });
+      }),
+    ));
+
+  test("linked issues and saved revision issues follow the issue's current project scope", () =>
+    harness("scoped", (api) =>
+      Effect.gen(function* () {
+        const viewer = yield* api.member(ids.viewer);
+        expect(yield* api.get(viewer, ids.linkedDecision)).toMatchObject({
+          issues: { items: [{ id: ids.visibleIssue }], count: 1 },
+        });
+        yield* api.moveIssueIntoHiddenProject();
+        expect(yield* api.get(viewer, ids.linkedDecision)).toMatchObject({
+          issues: { items: [], count: 0 },
+        });
+        const detail = yield* api.revision(viewer, ids.linkedDecision, ids.linkedRevision);
+        expect(detail.snapshot).toMatchObject({ issues: { items: [], count: 0 } });
       }),
     ));
 
