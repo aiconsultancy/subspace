@@ -12,7 +12,6 @@ import {
   myIssuesQuery,
   noFilters,
   projectIssuesQuery,
-  readTab,
   readView,
 } from "./query.ts";
 import { stepsFor } from "./workflow.ts";
@@ -33,11 +32,9 @@ function detail(key: string): IssueDetail {
 const platform = workflows["PLAT"] ?? [];
 
 describe("issue queries", () => {
-  it("reads unknown views and tabs safely", () => {
+  it("reads unknown views safely", () => {
     expect(readView("board")).toBe("all");
     expect(readView("backlog")).toBe("backlog");
-    expect(readTab("owned")).toBe("owned");
-    expect(readTab("nope")).toBeUndefined();
   });
 
   it("asks for the tab's people and never the assignee filter", () => {

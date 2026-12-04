@@ -1,8 +1,9 @@
 /**
- * What an issue list asks the API for: the tabs of My issues, the views of a
- * project's issues, and the toolbar's filters.
+ * What an issue list asks the API for: the views of a project's issues, the
+ * toolbar's filters, and the queries of My issues' tabs.
  */
 import type { IssueQuery, IssueType } from "@/integrations/issues/types.ts";
+import type { MyIssuesTab } from "./my-issues-tabs.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
 
 /** A project's views: Active (todo and in progress), Backlog, All. */
@@ -27,41 +28,9 @@ const viewStateTypes: Readonly<Record<IssueView, readonly StateType[]>> = {
   all: [],
 };
 
-/** The tabs of My issues. */
-export type MyIssuesTab = "assigned" | "owned" | "following";
-
-export interface TabChoice {
-  readonly id: MyIssuesTab;
-  readonly label: string;
-  readonly empty: string;
-}
-
-export const myIssuesTabs: readonly TabChoice[] = [
-  {
-    id: "assigned",
-    label: "Assigned to me",
-    empty: "Issues appear here when someone assigns them to you.",
-  },
-  {
-    id: "owned",
-    label: "I own",
-    empty: "Issues appear here when you own them: the work is done for you.",
-  },
-  {
-    id: "following",
-    label: "Following",
-    empty: "Issues appear here when you follow them.",
-  },
-];
-
 /** The view in a URL value; anything else is All. */
 export function readView(value: unknown): IssueView {
   return issueViews.find((view) => view.id === value)?.id ?? "all";
-}
-
-/** The tab in a URL value, or undefined. */
-export function readTab(value: unknown): MyIssuesTab | undefined {
-  return myIssuesTabs.find((tab) => tab.id === value)?.id;
 }
 
 /** The toolbar's filters. Empty strings mean "any". */
