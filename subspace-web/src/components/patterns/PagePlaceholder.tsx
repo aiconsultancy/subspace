@@ -1,3 +1,6 @@
+import { EmptyState } from "./EmptyState.tsx";
+import { PageHeader } from "./PageHeader.tsx";
+
 import type { ReactNode } from "react";
 
 interface PagePlaceholderProps {
@@ -13,12 +16,12 @@ export function PagePlaceholder({
   children,
 }: PagePlaceholderProps) {
   return (
-    <section aria-labelledby="page-title" className="flex flex-col gap-2">
-      <h1 id="page-title" className="text-heading font-semibold">
-        {title}
-      </h1>
-      <p className="text-muted-foreground">{description}</p>
+    <>
+      <PageHeader title={title} description={description} />
+      <EmptyState framed icon="compass" heading="Coming soon">
+        This page is not built yet.
+      </EmptyState>
       {children}
-    </section>
+    </>
   );
 }

@@ -1,9 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { requireSignIn, validateReturnUrl } from "@/app/guards.ts";
 import { titleHead } from "@/lib/page-title.ts";
-import { ProblemPage } from "@/pages/problem/ProblemPage.tsx";
+import { AccountProblemPage } from "@/pages/problem/AccountProblemPage.tsx";
 
 export const Route = createFileRoute("/problem")({
-  head: () => titleHead("Something went wrong"),
-  component: ProblemPage,
+  validateSearch: validateReturnUrl,
+  head: () => titleHead("Problem"),
+  beforeLoad: async ({ context }) => {
+    await requireSignIn(context, "/problem");
+  },
+  component: AccountProblemPage,
 });

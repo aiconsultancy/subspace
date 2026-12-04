@@ -1,0 +1,157 @@
+import { AxeBuilder } from "@axe-core/playwright";
+import { expect, test } from "@playwright/test";
+
+import type { Page } from "@playwright/test";
+
+const asAdmin = "?as=admin&latency=0";
+
+async function expectNoViolations(page: Page) {
+  const results = await new AxeBuilder({ page }).analyze();
+
+  expect(results.violations).toStrictEqual([]);
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test.describe(`the shell in the ${theme} theme`, () => {
+    test.beforeEach(async ({ page }) => {
+      await page.addInitScript((stored) => {
+        globalThis.localStorage.setItem("subspace.theme", stored);
+      }, theme);
+    });
+
+    test("has no accessibility violations", async ({ page }) => {
+      await page.goto(`/issues/mine${asAdmin}`);
+      await expect(
+        page.getByRole("link", { name: /People.*awaiting access/u }),
+      ).toBeVisible();
+
+      await expectNoViolations(page);
+    });
+
+    test("has no violations with the account menu open", async ({ page }) => {
+      await page.goto(`/projects${asAdmin}`);
+      await page.getByRole("button", { name: /^Account:/u }).click();
+      await expect(page.getByRole("group", { name: "Account" })).toBeVisible();
+
+      await expectNoViolations(page);
+    });
+
+    test("has no violations on the sign-in page", async ({ page }) => {
+      await page.goto("/sign-in?latency=0");
+      await expect(
+        page.getByRole("button", { name: "Sign in", exact: true }),
+      ).toBeVisible();
+
+      await expectNoViolations(page);
+    });
+
+    test("has no violations on the waiting page", async ({ page }) => {
+      await page.goto(`/awaiting-access?as=waiting&latency=0`);
+      await expect(
+        page.getByRole("button", { name: "Check again" }),
+      ).toBeVisible();
+
+      await expectNoViolations(page);
+    });
+  });
+}
+
+test.describe("keyboard paths", () => {
+  test("the skip link is the first stop and moves to the page", async ({
+    page,
+  }) => {
+    await page.goto(`/issues/mine${asAdmin}`);
+    await expect(
+      page.getByRole("heading", { level: 1, name: "My issues" }),
+    ).toBeVisible();
+
+    await page.keyboard.press("Tab");
+
+    const skip = page.getByRole("link", { name: "Skip to content" });
+
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("main")).toBeFocused();
+  });
+
+  test("the rail is reachable and follows links by keyboard", async ({
+    page,
+  }) => {
+    await page.goto(`/issues/mine${asAdmin}`);
+
+    const rail = page.getByRole("navigation", { name: "Main menu" });
+
+    await rail.getByRole("link", { name: "Decisions" }).focus();
+    await page.keyboard.press("Enter");
+
+    await expect(page).toHaveURL(/\/decisions$/u);
+    await expect(rail.getByRole("link", { name: "Decisions" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
+  test("Escape closes the account menu and returns to its button", async ({
+    page,
+  }) => {
+    await page.goto(`/issues/mine${asAdmin}`);
+
+    const button = page.getByRole("button", { name: /^Account:/u });
+
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("group", { name: "Account" })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await expect(page.getByRole("group", { name: "Account" })).toBeHidden();
+    await expect(button).toBeFocused();
+  });
+
+  test("the theme switch toggles with the keyboard", async ({ page }) => {
+    await page.goto(`/issues/mine${asAdmin}`);
+
+    const toggle = page.getByRole("switch", { name: "Dark mode" });
+
+    await toggle.focus();
+    await page.keyboard.press("Space");
+
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
+    await expect(page.locator("html")).toHaveClass(/\blight\b/u);
+  });
+});
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 375, height: 812 } });
+
+  test("the menu opens as a drawer, and Escape closes it", async ({ page }) => {
+    await page.goto(`/issues/mine${asAdmin}`);
+
+    await page.getByRole("button", { name: "Open menu" }).click();
+
+    const close = page
+      .getByRole("navigation", { name: "Main menu" })
+      .getByRole("button", { name: "Close menu" });
+
+    await expect(close).toBeFocused();
+    await page.keyboard.press("Escape");
+
+    await expect(close).toBeHidden();
+    await expect(page.getByRole("button", { name: "Open menu" })).toBeFocused();
+  });
+
+  test("following a link closes the drawer", async ({ page }) => {
+    await page.goto(`/issues/mine${asAdmin}`);
+    await page.getByRole("button", { name: "Open menu" }).click();
+    await page
+      .getByRole("navigation", { name: "Main menu" })
+      .getByRole("link", { name: "Projects" })
+      .click();
+
+    await expect(page).toHaveURL(/\/projects$/u);
+    await expect(
+      page
+        .getByRole("navigation", { name: "Main menu" })
+        .getByRole("button", { name: "Close menu" }),
+    ).toBeHidden();
+  });
+});

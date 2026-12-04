@@ -15,8 +15,10 @@ import { Route as ProblemRouteImport } from "./routes/problem.tsx"
 import { Route as SignInRouteImport } from "./routes/sign-in.tsx"
 import { Route as ShellIndexRouteImport } from "./routes/_shell/index.tsx"
 import { Route as ShellSplatRouteImport } from "./routes/_shell/$.tsx"
+import { Route as ShellAdminRouteImport } from "./routes/_shell/admin.tsx"
 import { Route as AuthCallbackRouteImport } from "./routes/auth/callback.tsx"
 import { Route as ShellAdminIndexRouteImport } from "./routes/_shell/admin/index.tsx"
+import { Route as ShellAdminSplatRouteImport } from "./routes/_shell/admin/$.tsx"
 import { Route as ShellAdminAccessRouteImport } from "./routes/_shell/admin/access.tsx"
 import { Route as ShellAdminPeopleRouteImport } from "./routes/_shell/admin/people.tsx"
 import { Route as ShellDecisionsIndexRouteImport } from "./routes/_shell/decisions/index.tsx"
@@ -58,25 +60,35 @@ const ShellSplatRoute = ShellSplatRouteImport.update({
   path: "/$",
   getParentRoute: () => ShellRoute,
 } as any)
+const ShellAdminRoute = ShellAdminRouteImport.update({
+  id: "/admin",
+  path: "/admin",
+  getParentRoute: () => ShellRoute,
+} as any)
 const AuthCallbackRoute = AuthCallbackRouteImport.update({
   id: "/auth/callback",
   path: "/auth/callback",
   getParentRoute: () => rootRouteImport,
 } as any)
 const ShellAdminIndexRoute = ShellAdminIndexRouteImport.update({
-  id: "/admin/",
-  path: "/admin/",
-  getParentRoute: () => ShellRoute,
+  id: "/",
+  path: "/",
+  getParentRoute: () => ShellAdminRoute,
+} as any)
+const ShellAdminSplatRoute = ShellAdminSplatRouteImport.update({
+  id: "/$",
+  path: "/$",
+  getParentRoute: () => ShellAdminRoute,
 } as any)
 const ShellAdminAccessRoute = ShellAdminAccessRouteImport.update({
-  id: "/admin/access",
-  path: "/admin/access",
-  getParentRoute: () => ShellRoute,
+  id: "/access",
+  path: "/access",
+  getParentRoute: () => ShellAdminRoute,
 } as any)
 const ShellAdminPeopleRoute = ShellAdminPeopleRouteImport.update({
-  id: "/admin/people",
-  path: "/admin/people",
-  getParentRoute: () => ShellRoute,
+  id: "/people",
+  path: "/people",
+  getParentRoute: () => ShellAdminRoute,
 } as any)
 const ShellDecisionsIndexRoute = ShellDecisionsIndexRouteImport.update({
   id: "/decisions/",
@@ -133,7 +145,9 @@ export interface FileRoutesByFullPath {
   "/problem": typeof ProblemRoute
   "/sign-in": typeof SignInRoute
   "/$": typeof ShellSplatRoute
+  "/admin": typeof ShellAdminRouteWithChildren
   "/auth/callback": typeof AuthCallbackRoute
+  "/admin/$": typeof ShellAdminSplatRoute
   "/admin/access": typeof ShellAdminAccessRoute
   "/admin/people": typeof ShellAdminPeopleRoute
   "/decisions/$decisionId": typeof ShellDecisionsDecisionIdRoute
@@ -154,6 +168,7 @@ export interface FileRoutesByTo {
   "/$": typeof ShellSplatRoute
   "/auth/callback": typeof AuthCallbackRoute
   "/": typeof ShellIndexRoute
+  "/admin/$": typeof ShellAdminSplatRoute
   "/admin/access": typeof ShellAdminAccessRoute
   "/admin/people": typeof ShellAdminPeopleRoute
   "/decisions/$decisionId": typeof ShellDecisionsDecisionIdRoute
@@ -174,8 +189,10 @@ export interface FileRoutesById {
   "/problem": typeof ProblemRoute
   "/sign-in": typeof SignInRoute
   "/_shell/$": typeof ShellSplatRoute
+  "/_shell/admin": typeof ShellAdminRouteWithChildren
   "/auth/callback": typeof AuthCallbackRoute
   "/_shell/": typeof ShellIndexRoute
+  "/_shell/admin/$": typeof ShellAdminSplatRoute
   "/_shell/admin/access": typeof ShellAdminAccessRoute
   "/_shell/admin/people": typeof ShellAdminPeopleRoute
   "/_shell/decisions/$decisionId": typeof ShellDecisionsDecisionIdRoute
@@ -197,7 +214,9 @@ export interface FileRouteTypes {
     | "/problem"
     | "/sign-in"
     | "/$"
+    | "/admin"
     | "/auth/callback"
+    | "/admin/$"
     | "/admin/access"
     | "/admin/people"
     | "/decisions/$decisionId"
@@ -218,6 +237,7 @@ export interface FileRouteTypes {
     | "/$"
     | "/auth/callback"
     | "/"
+    | "/admin/$"
     | "/admin/access"
     | "/admin/people"
     | "/decisions/$decisionId"
@@ -237,8 +257,10 @@ export interface FileRouteTypes {
     | "/problem"
     | "/sign-in"
     | "/_shell/$"
+    | "/_shell/admin"
     | "/auth/callback"
     | "/_shell/"
+    | "/_shell/admin/$"
     | "/_shell/admin/access"
     | "/_shell/admin/people"
     | "/_shell/decisions/$decisionId"
@@ -305,6 +327,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof ShellSplatRouteImport
       parentRoute: typeof ShellRoute
     }
+    "/_shell/admin": {
+      id: "/_shell/admin"
+      path: "/admin"
+      fullPath: "/admin"
+      preLoaderRoute: typeof ShellAdminRouteImport
+      parentRoute: typeof ShellRoute
+    }
     "/auth/callback": {
       id: "/auth/callback"
       path: "/auth/callback"
@@ -314,24 +343,31 @@ declare module "@tanstack/react-router" {
     }
     "/_shell/admin/": {
       id: "/_shell/admin/"
-      path: "/admin"
+      path: "/"
       fullPath: "/admin/"
       preLoaderRoute: typeof ShellAdminIndexRouteImport
-      parentRoute: typeof ShellRoute
+      parentRoute: typeof ShellAdminRoute
+    }
+    "/_shell/admin/$": {
+      id: "/_shell/admin/$"
+      path: "/$"
+      fullPath: "/admin/$"
+      preLoaderRoute: typeof ShellAdminSplatRouteImport
+      parentRoute: typeof ShellAdminRoute
     }
     "/_shell/admin/access": {
       id: "/_shell/admin/access"
-      path: "/admin/access"
+      path: "/access"
       fullPath: "/admin/access"
       preLoaderRoute: typeof ShellAdminAccessRouteImport
-      parentRoute: typeof ShellRoute
+      parentRoute: typeof ShellAdminRoute
     }
     "/_shell/admin/people": {
       id: "/_shell/admin/people"
-      path: "/admin/people"
+      path: "/people"
       fullPath: "/admin/people"
       preLoaderRoute: typeof ShellAdminPeopleRouteImport
-      parentRoute: typeof ShellRoute
+      parentRoute: typeof ShellAdminRoute
     }
     "/_shell/decisions/": {
       id: "/_shell/decisions/"
@@ -399,16 +435,32 @@ declare module "@tanstack/react-router" {
   }
 }
 
-interface ShellRouteChildren {
-  ShellSplatRoute: typeof ShellSplatRoute
-  ShellIndexRoute: typeof ShellIndexRoute
+interface ShellAdminRouteChildren {
+  ShellAdminSplatRoute: typeof ShellAdminSplatRoute
   ShellAdminAccessRoute: typeof ShellAdminAccessRoute
   ShellAdminPeopleRoute: typeof ShellAdminPeopleRoute
+  ShellAdminIndexRoute: typeof ShellAdminIndexRoute
+}
+
+const ShellAdminRouteChildren: ShellAdminRouteChildren = {
+  ShellAdminSplatRoute: ShellAdminSplatRoute,
+  ShellAdminAccessRoute: ShellAdminAccessRoute,
+  ShellAdminPeopleRoute: ShellAdminPeopleRoute,
+  ShellAdminIndexRoute: ShellAdminIndexRoute,
+}
+
+const ShellAdminRouteWithChildren = ShellAdminRoute._addFileChildren(
+  ShellAdminRouteChildren,
+)
+
+interface ShellRouteChildren {
+  ShellSplatRoute: typeof ShellSplatRoute
+  ShellAdminRoute: typeof ShellAdminRouteWithChildren
+  ShellIndexRoute: typeof ShellIndexRoute
   ShellDecisionsDecisionIdRoute: typeof ShellDecisionsDecisionIdRoute
   ShellDocumentsReferenceRoute: typeof ShellDocumentsReferenceRoute
   ShellIssuesIssueKeyRoute: typeof ShellIssuesIssueKeyRoute
   ShellIssuesMineRoute: typeof ShellIssuesMineRoute
-  ShellAdminIndexRoute: typeof ShellAdminIndexRoute
   ShellDecisionsIndexRoute: typeof ShellDecisionsIndexRoute
   ShellIssuesIndexRoute: typeof ShellIssuesIndexRoute
   ShellProjectsIndexRoute: typeof ShellProjectsIndexRoute
@@ -418,14 +470,12 @@ interface ShellRouteChildren {
 
 const ShellRouteChildren: ShellRouteChildren = {
   ShellSplatRoute: ShellSplatRoute,
+  ShellAdminRoute: ShellAdminRouteWithChildren,
   ShellIndexRoute: ShellIndexRoute,
-  ShellAdminAccessRoute: ShellAdminAccessRoute,
-  ShellAdminPeopleRoute: ShellAdminPeopleRoute,
   ShellDecisionsDecisionIdRoute: ShellDecisionsDecisionIdRoute,
   ShellDocumentsReferenceRoute: ShellDocumentsReferenceRoute,
   ShellIssuesIssueKeyRoute: ShellIssuesIssueKeyRoute,
   ShellIssuesMineRoute: ShellIssuesMineRoute,
-  ShellAdminIndexRoute: ShellAdminIndexRoute,
   ShellDecisionsIndexRoute: ShellDecisionsIndexRoute,
   ShellIssuesIndexRoute: ShellIssuesIndexRoute,
   ShellProjectsIndexRoute: ShellProjectsIndexRoute,

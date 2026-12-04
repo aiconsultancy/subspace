@@ -1,34 +1,13 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
-import { render, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { createQueryClient } from "./lib/query-client.ts";
-import { createAppRouter } from "./router.tsx";
-
-function renderAt(path: string) {
-  const queryClient = createQueryClient();
-
-  const router = createAppRouter({
-    queryClient,
-    history: createMemoryHistory({ initialEntries: [path] }),
-  });
-
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-
-  return router;
-}
+import { renderApp } from "@/test/render.tsx";
 
 /** One address for every page route, its route ID and its tab title. */
 const pages = [
   ["/sign-in", "/sign-in", "Sign in"],
-  ["/auth/callback", "/auth/callback", "Signing in"],
   ["/awaiting-access", "/awaiting-access", "Waiting for access"],
-  ["/problem", "/problem", "Something went wrong"],
+  ["/problem", "/problem", "Problem"],
   ["/issues/mine", "/_shell/issues/mine", "My issues"],
   ["/issues?project=SUB&view=board", "/_shell/issues/", "Issues"],
   ["/issues/WEB-1", "/_shell/issues/$issueKey", "WEB-1"],
@@ -39,25 +18,37 @@ const pages = [
     "/_shell/projects/$projectKey/documents/$documentId",
     "doc-1",
   ],
-  ["/documents/WEB-D-1?revision=2", "/_shell/documents/$reference", "WEB-D-1"],
+  [
+    "/documents/PLAT-DOC-4?revision=2",
+    "/_shell/documents/$reference",
+    "PLAT-DOC-4",
+  ],
   ["/decisions?status=open", "/_shell/decisions/", "Decisions"],
-  ["/decisions/dec-1", "/_shell/decisions/$decisionId", "dec-1"],
+  ["/decisions/D-00042-PLAT", "/_shell/decisions/$decisionId", "D-00042-PLAT"],
   ["/admin/people", "/_shell/admin/people", "People"],
   [
     "/admin/access?initiative=core",
     "/_shell/admin/access",
     "Initiatives and access",
   ],
+  ["/admin/unknown", "/_shell/admin/$", "Page not found"],
   ["/no/such/page", "/_shell/$", "Page not found"],
 ] as const;
 
-/** Routes that only redirect, and the layout that only wraps pages. */
-const redirects = ["/_shell/", "/_shell/admin/"];
-const layouts: readonly string[] = ["__root__", "/_shell"];
+/** Pages that send anyone else on are seen as the person they are for. */
+function personaFor(routeId: string) {
+  if (routeId === "/sign-in") return null;
+
+  return routeId === "/awaiting-access" ? "waiting" : "admin";
+}
+
+/** Routes that only redirect or pass through, and the layouts. */
+const redirects = ["/_shell/", "/_shell/admin/", "/auth/callback"];
+const layouts: readonly string[] = ["__root__", "/_shell", "/_shell/admin"];
 
 describe("routes", () => {
   it.each(pages)("%s sets the tab title", async (path, routeId, title) => {
-    const router = renderAt(path);
+    const { router } = await renderApp(path, { persona: personaFor(routeId) });
 
     await waitFor(() => {
       expect(document.title).toBe(`${title} · Subspace`);
@@ -65,8 +56,8 @@ describe("routes", () => {
     expect(router.state.matches.at(-1)?.routeId).toBe(routeId);
   });
 
-  it("gives every page route a head with its title", () => {
-    const router = renderAt("/sign-in");
+  it("gives every page route a head with its title", async () => {
+    const { router } = await renderApp("/sign-in");
 
     const missing = Object.values(router.routesById)
       .filter((route) => !layouts.includes(route.id))
@@ -76,8 +67,8 @@ describe("routes", () => {
     expect(missing).toStrictEqual([]);
   });
 
-  it("covers every route in the title table", () => {
-    const router = renderAt("/sign-in");
+  it("covers every route in the title table", async () => {
+    const { router } = await renderApp("/sign-in");
 
     const listed = [
       ...pages.map(([, routeId]) => routeId),
@@ -90,8 +81,26 @@ describe("routes", () => {
     );
   });
 
+  it("sends a signed-out visitor from the auth callback to sign in", async () => {
+    const { router } = await renderApp("/auth/callback", { persona: null });
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/sign-in");
+    });
+  });
+
+  it("sends a signed-in person from the auth callback to their return address", async () => {
+    const { router } = await renderApp("/auth/callback", {
+      returnUrl: "/decisions?status=open",
+    });
+
+    await waitFor(() => {
+      expect(router.state.location.href).toBe("/decisions?status=open");
+    });
+  });
+
   it("redirects /admin to People", async () => {
-    const router = renderAt("/admin");
+    const { router } = await renderApp("/admin");
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/people");
@@ -99,7 +108,7 @@ describe("routes", () => {
   });
 
   it("sends / to My issues", async () => {
-    const router = renderAt("/");
+    const { router } = await renderApp("/");
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/issues/mine");
@@ -110,7 +119,7 @@ describe("routes", () => {
   });
 
   it("parses known search values to their types", async () => {
-    const router = renderAt(
+    const { router } = await renderApp(
       "/decisions?status=open&assignedToMe=true&extra=1&q=%20",
     );
 

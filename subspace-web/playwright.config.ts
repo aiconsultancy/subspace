@@ -14,8 +14,9 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  // The in-browser mock API: the tests need no API server.
   webServer: {
-    command: `pnpm dev --port ${port}`,
+    command: `pnpm dev:mock --port ${port}`,
     port,
     reuseExistingServer: false,
   },

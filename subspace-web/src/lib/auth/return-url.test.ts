@@ -6,7 +6,7 @@ describe("safeReturnUrl", () => {
   it.each([
     "/issues/mine",
     "/projects?initiative=00000000-0000-4000-8000-000000000000",
-    "/documents/WEB-D-1#history",
+    "/documents/PLAT-DOC-4#history",
   ])("keeps the app path %s", (path) => {
     expect(safeReturnUrl(path)).toBe(path);
   });

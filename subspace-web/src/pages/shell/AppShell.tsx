@@ -1,64 +1,106 @@
-import { Link, Outlet } from "@tanstack/react-router";
+import { Outlet } from "@tanstack/react-router";
+import { cn } from "cn";
 
-const workLinks = [
-  { to: "/issues/mine", label: "My issues" },
-  { to: "/issues", label: "Issues" },
-  { to: "/projects", label: "Projects" },
-  { to: "/decisions", label: "Decisions" },
-] as const;
+import { PageChromeContext } from "@/components/patterns/page-chrome.ts";
 
-const adminLinks = [
-  { to: "/admin/people", label: "People" },
-  { to: "/admin/access", label: "Initiatives and access" },
-] as const;
+import { MockBanner } from "./MockBanner.tsx";
+import { Rail } from "./Rail.tsx";
+import { TopBar } from "./TopBar.tsx";
+import { usePageChrome } from "./use-page-chrome.ts";
+import { useRailLayout } from "./use-rail-layout.ts";
+import { useShellSync } from "./use-shell-sync.ts";
+import { useSignOut } from "./use-sign-out.ts";
 
-const linkClass =
-  "block rounded-md px-2 py-1 text-sidebar-foreground hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring data-[status=active]:bg-sidebar-accent data-[status=active]:text-sidebar-accent-foreground";
+const mockBuild = import.meta.env.MODE === "mock";
+
+const widths = {
+  wide: "max-w-(--page-wide)",
+  narrow: "max-w-(--page-narrow)",
+  full: "",
+} as const;
 
 /**
- * The signed-in layout: left rail, then the page. A first pass that later
- * work replaces with the full rail, top bar and live status.
+ * The signed-in layout: skip link, rail, then the top bar and the page.
+ * Pages set the top bar through `PageHeader`. On phones the rail is a
+ * drawer, open only on the page where it was opened.
  */
 export function AppShell() {
+  useShellSync();
+
+  const signOut = useSignOut();
+  const { chrome, context, setActionsSlot } = usePageChrome();
+
+  const {
+    phone,
+    collapsed,
+    open,
+    menuExpanded,
+    close,
+    onMenu,
+    onNavigate,
+    mainRef,
+    menuRef,
+    closeRef,
+  } = useRailLayout();
+
+  const onSignOut = () => {
+    void signOut();
+  };
+
   return (
-    <div className="flex min-h-dvh bg-background text-foreground">
-      <a
-        href="#main"
-        className="sr-only focus:not-sr-only focus:absolute focus:m-2 focus:rounded-md focus:bg-popover focus:p-2"
-      >
-        Skip to content
-      </a>
-      <nav
-        aria-label="Main"
-        className="flex w-(--nav-w) shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar p-3"
-      >
-        <p className="px-2 font-semibold">Subspace</p>
-        <ul aria-label="Work" className="flex flex-col gap-0.5">
-          {workLinks.map((link) => (
-            <li key={link.to}>
-              <Link
-                to={link.to}
-                activeOptions={{ exact: true }}
-                className={linkClass}
-              >
-                {link.label}
-              </Link>
-            </li>
-          ))}
-        </ul>
-        <ul aria-label="Admin" className="flex flex-col gap-0.5">
-          {adminLinks.map((link) => (
-            <li key={link.to}>
-              <Link to={link.to} className={linkClass}>
-                {link.label}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </nav>
-      <main id="main" className="mx-auto w-full max-w-(--page-wide) p-6">
-        <Outlet />
-      </main>
-    </div>
+    <PageChromeContext value={context}>
+      <div className="grid min-h-dvh grid-cols-1 bg-background text-foreground min-[641px]:grid-cols-[auto_minmax(0,1fr)]">
+        <a
+          href="#main"
+          onClick={(event) => {
+            event.preventDefault();
+            mainRef.current?.focus();
+          }}
+          className="sr-only rounded-md bg-primary px-3 py-2 font-semibold text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
+        >
+          Skip to content
+        </a>
+        <Rail
+          collapsed={collapsed}
+          phone={phone}
+          open={open}
+          onClose={close}
+          onNavigate={onNavigate}
+          onSignOut={onSignOut}
+          closeRef={closeRef}
+        />
+        {open ? (
+          <div
+            aria-hidden="true"
+            onClick={close}
+            className="fixed inset-0 z-30 bg-overlay"
+          />
+        ) : null}
+        <div className="flex min-w-0 flex-col" inert={open}>
+          {mockBuild ? <MockBanner /> : null}
+          <TopBar
+            title={chrome?.title ?? ""}
+            description={chrome?.description ?? null}
+            phone={phone}
+            menuExpanded={menuExpanded}
+            onMenu={onMenu}
+            menuRef={menuRef}
+            actionsRef={setActionsSlot}
+            onSignOut={onSignOut}
+          />
+          <main
+            id="main"
+            ref={mainRef}
+            tabIndex={-1}
+            className={cn(
+              "mx-auto w-full px-4 pt-4 pb-8 outline-none sm:px-6",
+              widths[chrome?.width ?? "wide"],
+            )}
+          >
+            <Outlet />
+          </main>
+        </div>
+      </div>
+    </PageChromeContext>
   );
 }
