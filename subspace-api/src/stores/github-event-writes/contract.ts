@@ -1,4 +1,5 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
+import type { SQL } from "drizzle-orm";
 import type { Effect } from "effect";
 import type { issueTypes, pullRequestLinks } from "../../schema";
 import type {
@@ -70,14 +71,10 @@ export type LinkTarget = { readonly issue: ObservedIssue; readonly alias: string
 
 export type IssueCompletion = TrackerStateChange & { readonly readyForAgents?: boolean };
 
-export type DeploymentRow = {
-  readonly repository: string;
-  readonly deploymentId: number;
-  readonly statusId: number;
-  readonly environment: string;
-  readonly sha: string;
-  readonly state: string;
-  readonly occurredAt: Date;
+export type GithubDeploymentStore = {
+  readonly hasMapping: (statement: SQL) => Query<boolean>;
+  readonly insertDeployment: (statement: SQL) => Query<void>;
+  readonly timestamp: (date: Date) => SQL;
 };
 
 /** The reads and writes one GitHub observation makes, scoped to one organisation. */
@@ -105,7 +102,6 @@ export type GithubEventStore = {
   readonly completeIssue: (issueId: string, change: IssueCompletion) => Query<void>;
   readonly upsertLink: (issueId: string, pullRequestId: string, facts: LinkFacts) => Query<void>;
   readonly deactivateLink: (issueId: string, pullRequestId: string) => Query<void>;
-  readonly insertDeployment: (row: DeploymentRow) => Query<void>;
   readonly recordActivity: (
     issueId: string,
     kind: string,

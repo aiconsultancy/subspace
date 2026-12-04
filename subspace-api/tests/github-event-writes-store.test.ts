@@ -88,9 +88,20 @@ function rawDeployment(
   };
 }
 
-function deploymentOf(repository: string, deploymentId: number, statusId: number) {
+type DeploymentStatus = { environment?: string; created_at?: string };
+
+function deploymentOf(
+  repository: string,
+  deploymentId: number,
+  statusId: number,
+  status: DeploymentStatus = {},
+) {
+  const event = rawDeployment(repository, deploymentId, statusId, "success");
   return Option.getOrThrow(
-    decodeDeployment(rawDeployment(repository, deploymentId, statusId, "success")),
+    decodeDeployment({
+      ...event,
+      deployment_status: { ...event.deployment_status, ...status },
+    }),
   );
 }
 
@@ -311,6 +322,7 @@ type Harness = {
     repository: string,
     deploymentId: number,
     statusId: number,
+    status?: DeploymentStatus,
   ) => Promise<void>;
   readonly issue: (
     issueId: string,
@@ -363,8 +375,13 @@ function postgresHarness(database: PostgresDatabase): Harness {
       ),
     seed: () => withDb(seed),
     observe: (organisationId, pull) => run(recordPullRequestEvent(webhookOf(pull), organisationId)),
-    deploy: (organisationId, repository, deploymentId, statusId) =>
-      run(recordDeploymentEvent(deploymentOf(repository, deploymentId, statusId), organisationId)),
+    deploy: (organisationId, repository, deploymentId, statusId, status) =>
+      run(
+        recordDeploymentEvent(
+          deploymentOf(repository, deploymentId, statusId, status),
+          organisationId,
+        ),
+      ),
     issue: (issueId) =>
       withDb((db) =>
         db
@@ -441,7 +458,10 @@ function postgresHarness(database: PostgresDatabase): Harness {
           .pipe(
             Effect.map((rows) =>
               rows
-                .map((row) => `${row.repository}:${row.deploymentId}:${row.statusId}:${row.state}`)
+                .map(
+                  (row) =>
+                    `${row.repository}:${row.deploymentId}:${row.statusId}:${row.state}:${row.environment}:${row.occurredAt.toISOString()}:${row.sha}`,
+                )
                 .sort(),
             ),
           ),
@@ -524,10 +544,13 @@ function sqliteHarness(path: string): Harness {
           selected(db),
         ),
       ),
-    deploy: (organisationId, repository, deploymentId, statusId) =>
+    deploy: (organisationId, repository, deploymentId, statusId, status) =>
       withDb((db) =>
         Effect.provideService(
-          recordDeploymentEvent(deploymentOf(repository, deploymentId, statusId), organisationId),
+          recordDeploymentEvent(
+            deploymentOf(repository, deploymentId, statusId, status),
+            organisationId,
+          ),
           SelectedDatabase,
           selected(db),
         ),
@@ -608,7 +631,10 @@ function sqliteHarness(path: string): Harness {
           .pipe(
             Effect.map((rows) =>
               rows
-                .map((row) => `${row.repository}:${row.deploymentId}:${row.statusId}:${row.state}`)
+                .map(
+                  (row) =>
+                    `${row.repository}:${row.deploymentId}:${row.statusId}:${row.state}:${row.environment}:${row.occurredAt.toISOString()}:${row.sha}`,
+                )
                 .sort(),
             ),
           ),
@@ -869,7 +895,26 @@ function engineTests(current: () => Harness) {
     await harness.deploy(data.org, "example/app", 10, 100);
     await harness.deploy(data.org, "example/app", 10, 100);
     await harness.deploy(data.org, "example/unmapped", 11, 110);
-    expect(await harness.deployments(data.org)).toEqual(["example/app:10:100:success"]);
+    expect(await harness.deployments(data.org)).toEqual([
+      `example/app:10:100:success:production:2026-12-01T10:00:00.000Z:${"a".repeat(40)}`,
+    ]);
+  });
+
+  test("keeps deployment mapping tenant-specific, includes archived projects and preserves status fields", async () => {
+    const harness = current();
+    const data = await harness.seed();
+    await harness.deploy(data.foreignOrg, "example/api", 12, 120);
+    await harness.deploy(data.org.toUpperCase(), "EXAMPLE/OLD", 13, 130, {
+      environment: "preview",
+      created_at: "2026-12-01T10:00:00.123Z",
+    });
+    await harness.deploy(data.org, "example/old", 13, 130, { environment: "changed" });
+    await harness.deploy(data.org, "example/old", 13, 131);
+    expect(await harness.deployments(data.foreignOrg)).toEqual([]);
+    expect(await harness.deployments(data.org)).toEqual([
+      `example/old:13:130:success:preview:2026-12-01T10:00:00.123Z:${"a".repeat(40)}`,
+      `example/old:13:131:success:production:2026-12-01T10:00:00.000Z:${"a".repeat(40)}`,
+    ]);
   });
 
   test("rolls back the pull request, its links and any completion when activity fails", async () => {

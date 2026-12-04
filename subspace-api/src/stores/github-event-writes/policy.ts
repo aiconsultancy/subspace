@@ -1,9 +1,16 @@
 import { Effect } from "effect";
+import { sql } from "drizzle-orm";
 import type { extractLinks, recordDeployment } from "../../github";
 import type { GithubPullObservation } from "../github-poll/contract";
 import { clearReadyForAgents } from "../issue-edits/policy";
 import { datesForState, refreshTrackerStates } from "../tracker-refresh/policy";
-import type { GithubEventStore, ObservedIssue, PullFields, StoredPull } from "./contract";
+import type {
+  GithubDeploymentStore,
+  GithubEventStore,
+  ObservedIssue,
+  PullFields,
+  StoredPull,
+} from "./contract";
 
 type Links = ReturnType<typeof extractLinks>;
 type DeploymentEvent = Parameters<typeof recordDeployment>[1];
@@ -146,22 +153,23 @@ export function observePullWith(
 
 /** Records a deployment status for a mapped repository. A repeated status is ignored. */
 export function recordDeploymentWith(
-  store: Pick<GithubEventStore, "mappedProjects" | "insertDeployment">,
+  store: GithubDeploymentStore,
+  organisationId: string,
   repository: string,
   event: DeploymentEvent,
 ) {
   return Effect.gen(function* () {
-    const mapped = yield* store.mappedProjects(repository);
-    if (!mapped.length) return;
+    const mapped = yield* store.hasMapping(sql`select exists (
+      select 1 from project_repositories
+      where organisation_id = ${organisationId} and repository = ${repository}
+    ) as mapped`);
+    if (!mapped) return;
     const status = event.deployment_status;
-    yield* store.insertDeployment({
-      repository,
-      deploymentId: event.deployment.id,
-      statusId: status.id,
-      environment: status.environment ?? event.deployment.environment,
-      sha: event.deployment.sha,
-      state: status.state,
-      occurredAt: new Date(status.created_at.epochMilliseconds),
-    });
+    yield* store.insertDeployment(sql`insert into github_deployment_statuses
+      (organisation_id, repository, deployment_id, status_id, environment, sha, state, occurred_at)
+      values (${organisationId}, ${repository}, ${event.deployment.id}, ${status.id},
+        ${status.environment ?? event.deployment.environment}, ${event.deployment.sha},
+        ${status.state}, ${store.timestamp(new Date(status.created_at.epochMilliseconds))})
+      on conflict do nothing`);
   });
 }
