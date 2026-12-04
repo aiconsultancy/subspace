@@ -236,7 +236,16 @@ async function checkFleetCheckout(
   });
   expect((await api.call(own.enable, admin, "PUT", payload(mappings, [invalid]))).status).toBe(400);
   expect(await (await desired()).json()).toEqual({ repositories: [repository] });
-  expect((await api.call(own.enable, admin, "PUT", payload(mappings, []))).status).toBe(200);
+  const both = await api.call(
+    own.enable,
+    admin,
+    "PUT",
+    payload(mappings, [additional, repository]),
+  );
+  expect(both.status).toBe(200);
+  expect(await (await desired()).json()).toEqual({ repositories: [repository, additional] });
+  const bothEnabled = (await both.json()) as { version: number };
+  expect((await api.call(own.enable, admin, "PUT", payload(bothEnabled, []))).status).toBe(200);
   expect(await (await desired()).json()).toEqual({ repositories: [] });
 }
 

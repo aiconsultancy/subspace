@@ -1,16 +1,15 @@
-import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 
 type Tables = Pick<
   typeof postgres | typeof sqlite,
-  "projectRepositories" | "projects" | "githubPollCheckpoints" | "pullRequests" | "pullRequestLinks"
+  "projectRepositories" | "githubPollCheckpoints" | "pullRequests" | "pullRequestLinks"
 >;
 
-/** The polling and status scopes; status does not apply polling's archived-project filter. */
+/** Polling checkpoints and status scopes; status includes archived-project mappings. */
 export function pollQueries({
   projectRepositories,
-  projects,
   githubPollCheckpoints,
   pullRequests,
   pullRequestLinks,
@@ -31,12 +30,6 @@ export function pollQueries({
         : undefined,
     );
   return {
-    repositories,
-    activeProjectJoin: and(
-      eq(projects.id, projectRepositories.projectId),
-      eq(projects.organisationId, projectRepositories.organisationId),
-      isNull(projects.archivedAt),
-    ),
     checkpoint: (org: string, repository: string) =>
       and(
         eq(githubPollCheckpoints.organisationId, org),

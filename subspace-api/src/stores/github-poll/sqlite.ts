@@ -7,6 +7,7 @@ import {
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
 import type { GithubPollStore } from "./contract";
+import { mappedRepositoriesQuery } from "../mapped-repositories";
 import { pollQueries } from "./query";
 
 const queries = pollQueries(sqlite);
@@ -21,12 +22,7 @@ export function sqliteGithubPollStore(db: SqliteDatabase): GithubPollStore {
     scope: (member) => sqliteInitiativeAuthorisation(db).scoped(member),
     mappedRepositories: (organisationId) =>
       db
-        .selectDistinct({
-          repository: sqlite.projectRepositories.repository,
-        })
-        .from(sqlite.projectRepositories)
-        .innerJoin(sqlite.projects, queries.activeProjectJoin)
-        .where(queries.repositories(organisationId))
+        .all<{ repository: string }>(mappedRepositoriesQuery(sqlite, organisationId))
         .pipe(Effect.map((rows) => rows.map(({ repository }) => repository))),
     checkpoint: (organisationId, repository) =>
       db
