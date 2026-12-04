@@ -56,9 +56,10 @@ describe("the project overview's document viewer", () => {
 
     await user.click(within(viewer).getByRole("button", { name: "Close" }));
 
+    // Focus goes back to the tile that opened the viewer.
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: /^Release checklist/u }),
+        screen.getByRole("button", { name: /^Platform API architecture/u }),
       ).toHaveFocus();
     });
   });
@@ -74,9 +75,9 @@ describe("the project overview's document viewer", () => {
     );
 
     await expect(
-      within(screen.getByRole("dialog")).findByText(/Architecture/u, {
-        selector: "h3, h4, p",
+      within(screen.getByRole("dialog")).findByRole("article", {
+        name: "Platform API architecture",
       }),
-    ).resolves.toBeVisible();
+    ).resolves.toHaveTextContent("Services");
   });
 });

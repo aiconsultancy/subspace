@@ -71,10 +71,10 @@ describe("a project's overview", () => {
       within(trackers)
         .getAllByRole("link")
         .map((link) => link.getAttribute("href")),
-    ).toStrictEqual(["/issues/PLAT-1", "/issues/PLAT-2", "/issues/PLAT-3"]);
+    ).toStrictEqual(["/issues/PLAT-20", "/issues/PLAT-1", "/issues/PLAT-7"]);
     expect(
       within(trackers).getAllByRole("progressbar", { name: "Sub-issues done" }),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
   });
 
   it("shows the properties, issue progress and latest update", async () => {
@@ -85,7 +85,7 @@ describe("a project's overview", () => {
     });
 
     await expect(
-      within(aside).findByText("4 of 14 done"),
+      within(aside).findByText("3 of 21 done"),
     ).resolves.toBeVisible();
     await expect(
       within(aside).findByText(/Sessions now survive a restart/u),

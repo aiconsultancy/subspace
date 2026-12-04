@@ -78,7 +78,7 @@ export function CommentArticle({
         </div>
       ) : null}
       {comment.media.length === 0 ? null : (
-        <FileTiles label="Files" files={issueFiles(comment.media)} />
+        <FileTiles compact label="Files" files={issueFiles(comment.media)} />
       )}
       {canDiscuss && !deleted ? (
         <CommentActions

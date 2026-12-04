@@ -5,6 +5,8 @@
  * the signed-in persona may see and do.
  */
 import { legacyDecisions } from "./decisions-legacy.ts";
+import { issueDocumentIds } from "./documents.ts";
+import { issueIdOf, issueSeeds } from "./issues.ts";
 import { people } from "./people.ts";
 
 import type {
@@ -69,7 +71,7 @@ export interface FixtureDecision {
   readonly revisions: readonly FixtureRevision[];
 }
 
-/** Fixture IDs: decisions 4xx, linked issues 5xx. */
+/** Fixture IDs: decisions 4xx. */
 function uuid(block: number, sequence: number) {
   return `00000000-0000-4000-8000-000000${String(block)}${String(sequence).padStart(3, "0")}`;
 }
@@ -78,57 +80,31 @@ export function decisionId(sequence: number) {
   return uuid(4, sequence);
 }
 
+/** A linked issue as the issue fixtures have it, so its key, title and owner agree. */
+function link(key: string): FixtureLink {
+  const seed = issueSeeds.find((issue) => issue.key === key);
+  const owner = seed?.owner === undefined ? "ada" : seed.owner;
+
+  return {
+    id: issueIdOf(key),
+    identifier: key,
+    title: seed?.title ?? key,
+    ownerId: owner === null ? null : people[owner].id,
+  };
+}
+
 /** Issues that decisions link to, by key. */
 export const linkedIssues = {
-  plat12: {
-    id: uuid(5, 12),
-    identifier: "PLAT-12",
-    title: "Issue short-lived API tokens to agents",
-    ownerId: people.ada.id,
-  },
-  plat15: {
-    id: uuid(5, 15),
-    identifier: "PLAT-15",
-    title: "Show token expiry in the account menu",
-    ownerId: people.rui.id,
-  },
-  plat18: {
-    id: uuid(5, 18),
-    identifier: "PLAT-18",
-    title: "Build the new sign-in page",
-    ownerId: people.rui.id,
-  },
-  plat20: {
-    id: uuid(5, 20),
-    identifier: "PLAT-20",
-    title: "Store audit events in their own table",
-    ownerId: people.ada.id,
-  },
-  plat21: {
-    id: uuid(5, 21),
-    identifier: "PLAT-21",
-    title: "Export audit events as CSV",
-    ownerId: people.rui.id,
-  },
-  plat24: {
-    id: uuid(5, 24),
-    identifier: "PLAT-24",
-    title: "Write the rate-limit guide",
-    ownerId: people.ada.id,
-  },
-  mob4: {
-    id: uuid(5, 104),
-    identifier: "MOB-4",
-    title: "Offline mode for the issue list",
-    ownerId: people.rui.id,
-  },
-  mob7: {
-    id: uuid(5, 107),
-    identifier: "MOB-7",
-    title: "Sign in with the platform's tokens",
-    ownerId: people.rui.id,
-  },
-} as const satisfies Record<string, FixtureLink>;
+  plat12: link("PLAT-12"),
+  plat17: link("PLAT-17"),
+  plat23: link("PLAT-23"),
+  plat24: link("PLAT-24"),
+  plat25: link("PLAT-25"),
+  plat31: link("PLAT-31"),
+  mob2: link("MOB-2"),
+  mob3: link("MOB-3"),
+  mob7: link("MOB-7"),
+} as const;
 
 const orion = people.orion.id;
 const lyra = people.lyra.id;
@@ -218,7 +194,7 @@ const current: readonly FixtureDecision[] = [
     decidedOn: "2026-12-02",
     ...agentMade(orion, "captain"),
     decision:
-      "Agents get API tokens that expire after **30 days**, as PLAT-12 proposes.\n\n## What changes\n\n- Tokens carry their expiry.\n- The account menu shows it (PLAT-15).",
+      "Agents get API tokens that expire after **30 days**, as PLAT-12 proposes.\n\n## What changes\n\n- Tokens carry their expiry.\n- The account menu shows it (PLAT-17).\n- The update stream (PLAT-31) reads the new tokens.",
     why: "A leaked token stays useful for months today.",
     choices: {
       options: [
@@ -243,23 +219,28 @@ const current: readonly FixtureDecision[] = [
       ],
       recommendedOptionId: "thirty-days",
     },
-    links: [linkedIssues.plat12, linkedIssues.plat15, linkedIssues.mob7],
+    links: [
+      linkedIssues.plat12,
+      linkedIssues.plat17,
+      linkedIssues.plat31,
+      linkedIssues.mob7,
+    ],
     tags: ["auth", "tokens"],
   }),
   decision({
     sequence: 41,
     identifier: "D-00041-PLAT",
     projectKey: "PLAT",
-    title: "Sign off the sign-in page design (PLAT-DOC-4 revision 3)",
+    title: "Sign off the session storage design (PLAT-DOC-4 revision 5)",
     status: "proposed",
     decidedOn: "2026-12-01",
     ...agentMade(lyra, "crew"),
     recordedById: orion,
     decision:
-      "PLAT-DOC-4 revision 3 is ready for sign-off. It shows the sign-in page with one button per provider.",
+      "PLAT-DOC-4 revision 5 is ready for sign-off. It keeps sessions in the database, so a restart signs nobody out.",
     choices: {
       options: [
-        { id: "approve-design", label: "Sign off revision 3" },
+        { id: "approve-design", label: "Sign off revision 5" },
         {
           id: "request-changes",
           label: "Ask for changes",
@@ -268,14 +249,14 @@ const current: readonly FixtureDecision[] = [
       ],
       recommendedOptionId: "approve-design",
       designApproval: {
-        issueId: linkedIssues.plat18.id,
-        documentId: uuid(6, 4),
-        documentRevision: 3,
+        issueId: linkedIssues.plat12.id,
+        documentId: issueDocumentIds.platDoc4,
+        documentRevision: 5,
         documentReference: "PLAT-DOC-4",
       },
     },
-    links: [linkedIssues.plat18],
-    primaryIssueId: linkedIssues.plat18.id,
+    links: [linkedIssues.plat12],
+    primaryIssueId: linkedIssues.plat12.id,
     tags: ["design"],
   }),
   decision({
@@ -290,7 +271,7 @@ const current: readonly FixtureDecision[] = [
       "Audit events stay for **400 days**, then they are deleted.\n\nA year and a month covers yearly reviews that start late.",
     implications: "The audit table grows to about 40 million rows.",
     assigneeId: ada,
-    links: [linkedIssues.plat12, linkedIssues.plat20, linkedIssues.plat21],
+    links: [linkedIssues.plat12, linkedIssues.plat23, linkedIssues.plat25],
     revisions: [
       logged("2026-11-30T09:12:00Z", orion),
       then(2, "2026-11-30T11:40:00Z", ada, ["assigneeId"]),
@@ -321,7 +302,7 @@ const current: readonly FixtureDecision[] = [
     decision:
       "Audit events go in their own PostgreSQL table, written in the same transaction as the change.",
     why: "One database is simpler to run and back up than a second store.",
-    context: "PLAT-20 needs somewhere to keep the events.",
+    context: "PLAT-23 needs somewhere to keep the events.",
     alternatives: "- A log service\n- Files in object storage",
     implications: "Backups grow by about 2 GB a month.",
     evidenceKind: "teamsMessage",
@@ -331,7 +312,7 @@ const current: readonly FixtureDecision[] = [
     answeredAt: "2026-11-26T15:02:00Z",
     answeredById: ada,
     supersedesId: decisionId(31),
-    links: [linkedIssues.plat20],
+    links: [linkedIssues.plat23],
     tags: ["audit", "storage"],
     revisions: [
       logged("2026-11-26T10:00:00Z", rui),
@@ -349,7 +330,7 @@ const current: readonly FixtureDecision[] = [
     recordedById: rui,
     decision: "The API answers JSON only.",
     evidenceKind: "subspaceComment",
-    evidenceReference: "PLAT-21 comment",
+    evidenceReference: "PLAT-10 comment",
     answeredAt: "2026-11-25T09:30:00Z",
     answeredById: ada,
     answerNotes: "Two integrations still read XML. Not before March.",
@@ -411,22 +392,22 @@ const current: readonly FixtureDecision[] = [
     sequence: 34,
     identifier: "D-00034-PLAT",
     projectKey: "PLAT",
-    title: "Sign off the token guide (PLAT-DOC-2 revision 5)",
+    title: "Sign off the session API spec (PLAT-DOC-2 revision 1)",
     status: "accepted",
     decidedOn: "2026-11-16",
     ...agentMade(lyra, "crew"),
     recordedById: orion,
-    decision: "PLAT-DOC-2 revision 5 is ready for sign-off.",
+    decision: "PLAT-DOC-2 revision 1 is ready for sign-off.",
     choices: {
       options: [
-        { id: "approve-document", label: "Sign off revision 5" },
+        { id: "approve-document", label: "Sign off revision 1" },
         { id: "request-changes", label: "Ask for changes" },
       ],
       recommendedOptionId: "approve-document",
       documentApproval: {
         issueId: linkedIssues.plat12.id,
-        documentId: uuid(6, 2),
-        documentRevision: 5,
+        documentId: issueDocumentIds.platDoc2,
+        documentRevision: 1,
         documentReference: "PLAT-DOC-2",
       },
     },
@@ -498,8 +479,8 @@ const current: readonly FixtureDecision[] = [
     decidedOn: "2026-12-01",
     ...agentMade(lyra, "crew"),
     recordedById: orion,
-    decision: "The app keeps the last issue list it read, for MOB-4.",
-    links: [linkedIssues.mob4],
+    decision: "The app keeps the last issue list it read, for MOB-2.",
+    links: [linkedIssues.mob2],
   }),
   decision({
     sequence: 111,
@@ -540,28 +521,28 @@ const current: readonly FixtureDecision[] = [
     sequence: 109,
     identifier: "D-00009-MOB",
     projectKey: "MOB",
-    title: "Sign off the offline mode spec (MOB-DOC-1 revision 2)",
+    title: "Sign off the offline drafts note (MOB-DOC-1 revision 1)",
     status: "proposed",
     decidedOn: "2026-11-28",
     ...agentMade(lyra, "crew"),
     recordedById: orion,
-    decision: "MOB-DOC-1 revision 2 describes offline reading.",
+    decision: "MOB-DOC-1 revision 1 describes how drafts wait offline.",
     choices: {
       options: [
-        { id: "approve-document", label: "Sign off revision 2" },
+        { id: "approve-document", label: "Sign off revision 1" },
         { id: "request-changes", label: "Ask for changes" },
       ],
       recommendedOptionId: "approve-document",
       documentApproval: {
-        issueId: linkedIssues.mob4.id,
-        documentId: uuid(6, 101),
-        documentRevision: 2,
+        issueId: linkedIssues.mob3.id,
+        documentId: issueDocumentIds.mobDoc1,
+        documentRevision: 1,
         documentReference: "MOB-DOC-1",
       },
     },
     requiredApproverId: rui,
-    links: [linkedIssues.mob4],
-    primaryIssueId: linkedIssues.mob4.id,
+    links: [linkedIssues.mob3],
+    primaryIssueId: linkedIssues.mob3.id,
   }),
 ];
 

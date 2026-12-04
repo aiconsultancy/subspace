@@ -27,7 +27,7 @@ for (const theme of ["dark", "light"] as const) {
 
       await expect(page).toHaveTitle("Platform launch · Subspace");
       await expect(
-        page.getByRole("link", { name: "Developer portal · no projects yet" }),
+        page.getByRole("link", { name: "Payments · no projects yet" }),
       ).toBeVisible();
       await expect(
         page.getByRole("heading", {
@@ -69,11 +69,11 @@ test.describe("an initiative's updates by keyboard", () => {
     await page.goto(page1);
 
     await page
-      .getByRole("link", { name: "Developer portal · no projects yet" })
+      .getByRole("link", { name: "Payments · no projects yet" })
       .focus();
     await page.keyboard.press("Enter");
 
-    await expect(page).toHaveTitle("Developer portal · Subspace");
+    await expect(page).toHaveTitle("Payments · Subspace");
 
     const trail = page.getByRole("navigation", { name: "Breadcrumb" });
 

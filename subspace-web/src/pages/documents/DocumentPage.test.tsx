@@ -55,8 +55,8 @@ describe("an issue document at its latest revision", () => {
       within(reviews).findByText(/· Waiting for an answer$/u),
     ).resolves.toBeVisible();
     expect(
-      within(reviews).getByRole("link", { name: "D-00042-PLAT" }),
-    ).toHaveAttribute("href", "/decisions/D-00042-PLAT");
+      within(reviews).getByRole("link", { name: "D-00041-PLAT" }),
+    ).toHaveAttribute("href", "/decisions/D-00041-PLAT");
     expect(
       within(screen.getByRole("navigation", { name: "Breadcrumb" }))
         .getAllByRole("listitem")
@@ -92,7 +92,7 @@ describe("an issue document at its latest revision", () => {
     ).toHaveAttribute("href", "/documents/PLAT-DOC-4?revision=3");
     await expect(
       within(aside).findByRole("link", {
-        name: /^In progress\s?PLAT-12 Store sessions in the database$/u,
+        name: /^Todo\s?PLAT-12 Issue short-lived API tokens to agents$/u,
       }),
     ).resolves.toHaveAttribute("href", "/issues/PLAT-12");
   });

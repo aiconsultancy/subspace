@@ -1,8 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { resetIssueStore } from "@/mocks/handlers/issues-store.ts";
 import { failNext } from "@/mocks/state.ts";
 import { loaded } from "@/pages/issues/test-helpers.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -41,19 +40,16 @@ function formOf(field: HTMLElement) {
 }
 
 describe("the conversation", () => {
-  afterEach(() => {
-    resetIssueStore();
-  });
-
   it("lists what happened, with the logged decision's key", async () => {
     const { panel } = await activity();
 
     expect(
       within(panel).getByText("moved this to In progress"),
     ).toBeInTheDocument();
+    // The decision's key becomes a reference tile.
     await expect(
-      within(panel).findByText("logged D-00042-PLAT"),
-    ).resolves.toBeInTheDocument();
+      within(panel).findByRole("link", { name: "D-00042-PLAT" }),
+    ).resolves.toHaveAttribute("href", "/decisions/D-00042-PLAT");
     expect(
       within(panel).getByText("This comment was deleted."),
     ).toBeInTheDocument();

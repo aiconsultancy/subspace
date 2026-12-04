@@ -1,8 +1,6 @@
 import { HttpResponse, http } from "msw";
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { resetAdminMock } from "@/mocks/handlers/admin.ts";
-import { adminPeople } from "@/mocks/fixtures/admin.ts";
 import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
 import { server } from "@/test/msw-server.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
@@ -56,10 +54,6 @@ function conflictingRoster(counter: { firstPages: number; settleOn: number }) {
 }
 
 describe("the administration API", () => {
-  beforeEach(() => {
-    resetAdminMock();
-  });
-
   it("reads every initiative", async () => {
     const api = await signedIn();
 
@@ -71,7 +65,7 @@ describe("the administration API", () => {
     const rows = await fetchPeople(api, true);
 
     expect(rows.map((row) => row.kind)).not.toContain("agent");
-    expect(rows.find((row) => row.id === adminPeople.jonas.id)).toMatchObject({
+    expect(rows.find((row) => row.id === people.jonas.id)).toMatchObject({
       ownedInitiativeIds: expect.arrayContaining([initiativeIds.mobile]),
     });
   });

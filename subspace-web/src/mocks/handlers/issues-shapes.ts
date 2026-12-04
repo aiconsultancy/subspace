@@ -1,11 +1,8 @@
 /** The mock's issue records in the API's response shapes. */
-import {
-  activitySeeds,
-  loggedDecision,
-} from "@/mocks/fixtures/issues-conversation.ts";
-import { fileSeeds } from "@/mocks/fixtures/issues-files.ts";
-import { personOf } from "@/mocks/fixtures/issues.ts";
-import { people } from "@/mocks/fixtures/people.ts";
+import { findReadable } from "@/mocks/fixtures/decisions-store.ts";
+import { sampleAttachment, sampleFiles } from "@/mocks/fixtures/files.ts";
+import { activitySeeds } from "@/mocks/fixtures/issues-conversation.ts";
+import { people, personOf } from "@/mocks/fixtures/people.ts";
 
 import {
   canRead,
@@ -186,28 +183,14 @@ export function detailOf(issue: IssueRecord) {
   };
 }
 
-export function attachmentOf(id: string, sizeBytes: number) {
-  const seed = fileSeeds.find((file) => file.id === id);
+/** A sample file as an attachment, as comments and issues list them. */
+export function attachmentOf(id: string) {
+  const file = sampleFiles.find((candidate) => candidate.id === id);
 
-  return {
-    mediaId: id,
-    version: 1,
-    kind: seed?.kind ?? "file",
-    fileName: seed?.fileName ?? "file",
-    contentType: seed?.contentType ?? "application/octet-stream",
-    sizeBytes,
-    sha256: "0".repeat(64),
-    url: `/api/v1/issues/attachments/${id}`,
-    expiresAt: null,
-    publicFileId: id,
-    removal: "available" as const,
-  };
+  return file === undefined ? [] : [sampleAttachment(file)];
 }
 
-export function commentOf(
-  comment: CommentRecord,
-  sizes: ReadonlyMap<string, number>,
-) {
+export function commentOf(comment: CommentRecord) {
   const replies = issueStore().comments.filter(
     (item) => item.parentCommentId === comment.id,
   );
@@ -232,7 +215,7 @@ export function commentOf(
     hasReplies: replies.length > 0,
     provenance: null,
     relayedCrew: null,
-    media: comment.mediaIds.map((id) => attachmentOf(id, sizes.get(id) ?? 0)),
+    media: comment.mediaIds.flatMap((id) => attachmentOf(id)),
     mentions: [],
   };
 }
@@ -294,15 +277,19 @@ export function activityOf(issue: IssueRecord) {
       comment: null,
     }));
 
-  const decisions = entries.some((entry) => entry.kind === "decision.logged")
-    ? [
-        {
-          id: loggedDecision.id,
-          title: loggedDecision.title,
-          status: loggedDecision.status,
-        },
-      ]
-    : [];
+  const decisions = entries.flatMap((entry) => {
+    const data: Readonly<Record<string, unknown>> = entry.data;
+    const id = data["decisionId"];
+
+    const decision =
+      entry.kind === "decision.logged" && typeof id === "string"
+        ? findReadable(id)
+        : undefined;
+
+    return decision === undefined
+      ? []
+      : [{ id: decision.id, title: decision.title, status: decision.status }];
+  });
 
   return { items: entries, nextCursor: null, references: { decisions } };
 }

@@ -1,24 +1,24 @@
 /**
- * The administration API: `GET /initiatives` (every initiative with its
- * owner and parent), the access view of `GET /users`, and initiative
- * rosters with their versioned writes. Rosters live in memory, so writes
- * show up on the next read and in the People view; `resetAdminMock` puts
- * them back.
+ * Initiatives and who may reach them: `GET /initiatives` (every initiative
+ * the persona reaches, with its owner, path and roll-up), the rosters with
+ * their versioned writes, and the rows of the access view of `GET /users`
+ * (served by `people.ts`, which owns that route). Rosters live in memory,
+ * so writes show up on the next read and in the People view;
+ * `resetMockState` puts them back.
  */
 import { HttpResponse, http } from "msw";
 
 import { isRecord } from "@/lib/is-record.ts";
-import { adminInitiatives, adminPeople } from "@/mocks/fixtures/admin.ts";
-import { initiatives as sharedInitiatives } from "@/mocks/fixtures/initiatives.ts";
+import { initiativeTree } from "@/mocks/fixtures/initiatives-tree.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
 import { projects } from "@/mocks/fixtures/projects.ts";
 import { mockRoute, paginate, problem } from "@/mocks/http.ts";
 import { initiativeAccess, signedInPerson } from "@/mocks/scope.ts";
-import { emitLive, mockState } from "@/mocks/state.ts";
+import { emitLive, mockState, onMockReset } from "@/mocks/state.ts";
 
 import type { Initiative, PersonRow } from "@/integrations/admin/types.ts";
 import type { FixturePerson } from "@/mocks/fixtures/people.ts";
-import type { HttpResponseResolver } from "msw";
+import type { FixtureTreeInitiative } from "@/mocks/fixtures/initiatives-tree.ts";
 
 type Role = "viewer" | "contributor";
 
@@ -31,12 +31,6 @@ interface RosterState {
 const adminOnly = "Initiative membership requires a human administrator.";
 const maxVersion = 2_147_483_647;
 
-/** Every person the administration mock knows, humans and agents. */
-const allPeople: readonly FixturePerson[] = [
-  ...everyone,
-  ...Object.values(adminPeople),
-];
-
 function isRole(value: unknown): value is Role {
   return value === "viewer" || value === "contributor";
 }
@@ -44,8 +38,8 @@ function isRole(value: unknown): value is Role {
 function initialRosters() {
   const rosters = new Map<string, RosterState>();
 
-  for (const initiative of adminInitiatives) {
-    const members = new Map<string, Role>(Object.entries(initiative.members));
+  for (const initiative of initiativeTree) {
+    const members = new Map<string, Role>();
 
     for (const person of everyone) {
       const role = person.roles[initiative.id];
@@ -65,19 +59,21 @@ function initialRosters() {
 
 let rosters = initialRosters();
 
-/** Puts every roster back as the fixtures have it (tests call this). */
+/** Puts every roster back as the fixtures have it; `resetMockState` calls it. */
 export function resetAdminMock() {
   rosters = initialRosters();
 }
 
+onMockReset(resetAdminMock);
+
 function personById(id: string) {
-  return allPeople.find((person) => person.id === id);
+  return everyone.find((person) => person.id === id);
 }
 
 /** The initiative and those above it, nearest first. */
 function chainOf(id: string) {
-  const chain: (typeof adminInitiatives)[number][] = [];
-  let current = adminInitiatives.find((item) => item.id === id);
+  const chain: FixtureTreeInitiative[] = [];
+  let current = initiativeTree.find((item) => item.id === id);
 
   while (current !== undefined && !chain.includes(current)) {
     chain.push(current);
@@ -87,7 +83,7 @@ function chainOf(id: string) {
     current =
       parentId === null
         ? undefined
-        : adminInitiatives.find((item) => item.id === parentId);
+        : initiativeTree.find((item) => item.id === parentId);
   }
 
   return chain;
@@ -141,19 +137,25 @@ function accessTo(
 }
 
 function initiativeDto(
-  item: (typeof adminInitiatives)[number],
+  item: FixtureTreeInitiative,
   access: NonNullable<Initiative["access"]> | null,
 ): Initiative {
   const roster = rosters.get(item.id);
   const ownerId = roster?.ownerId ?? item.ownerId;
-  const own = projects.filter((project) => project.initiativeId === item.id);
+
+  const own = projects.filter(
+    (project) => project.initiativeId === item.id && !project.archived,
+  );
+
   const path = chainOf(item.id).toReversed().slice(0, -1);
+
+  const health = (value: (typeof own)[number]["health"]) =>
+    own.filter((project) => project.health === value).length;
 
   return {
     id: item.id,
     name: item.name,
-    channels:
-      sharedInitiatives.find((shared) => shared.id === item.id)?.channels ?? "",
+    channels: item.channels,
     stakeholders: [],
     access,
     fleetId: null,
@@ -165,20 +167,25 @@ function initiativeDto(
       name: above.name,
       archived: false,
     })),
-    childCount: adminInitiatives.filter((other) => other.parentId === item.id)
+    childCount: initiativeTree.filter((other) => other.parentId === item.id)
       .length,
-    status: "active",
+    status: item.status,
     ownerId,
     ownerName: personById(ownerId)?.displayName ?? null,
     ownerAvailable: personById(ownerId) !== undefined,
-    targetDate: null,
+    targetDate: item.targetDate,
     archived: false,
     ancestorArchived: false,
     rollUp: {
       projectCount: own.length,
       completedCount: own.filter((project) => project.status === "completed")
         .length,
-      openHealth: { offTrack: 0, atRisk: 0, onTrack: 0, noUpdate: 0 },
+      openHealth: {
+        offTrack: health("offTrack"),
+        atRisk: health("atRisk"),
+        onTrack: health("onTrack"),
+        noUpdate: health(null),
+      },
     },
     version: roster?.version ?? item.version,
     createdAt: "2026-09-01T09:00:00Z",
@@ -212,19 +219,6 @@ function personRow(person: FixturePerson): PersonRow {
 }
 
 const collator = new Intl.Collator("en-GB", { sensitivity: "base" });
-
-/** Only the access view; other `/users` requests go on to the people handler. */
-function onlyAccessView(resolver: HttpResponseResolver): HttpResponseResolver {
-  const route = mockRoute(resolver);
-
-  return async (info) => {
-    const view = new URL(info.request.url).searchParams.get("view");
-
-    if (view !== "initiativeAccess") return;
-
-    return route(info);
-  };
-}
 
 /** The checks every roster route makes before it reads or writes. */
 function rosterFor(id: string) {
@@ -318,6 +312,56 @@ function changeRoster(
   });
 }
 
+/** The initiatives the persona reaches, in the API's shape. */
+export function readableInitiatives(): Initiative[] {
+  return initiativeTree.flatMap((item) => {
+    const access = accessTo(item.id);
+
+    return access === undefined ? [] : [initiativeDto(item, access)];
+  });
+}
+
+/**
+ * `GET /users?view=initiativeAccess`: every person with their memberships
+ * and owned initiatives as the rosters have them now. Administrators only.
+ */
+export function accessView(url: URL) {
+  if (mockState().api === "today")
+    return problem(
+      400,
+      "Value [initiativeAccess] is not valid for a [UserView] property!",
+    );
+
+  if (
+    url.searchParams.has("project") ||
+    url.searchParams.has("decisionAssignees")
+  )
+    return problem(
+      400,
+      "The initiative access view is for the whole organisation.",
+    );
+
+  if (!signedInPerson().isAdmin) return problem(403, adminOnly);
+
+  const withoutMembership = url.searchParams.get("membership") === "none";
+
+  const rows = everyone
+    .flatMap((person) => {
+      if (person.kind !== "human") return [];
+
+      const row = personRow(person);
+
+      const waiting =
+        row.initiativeMemberships?.length === 0 &&
+        row.ownedInitiativeIds?.length === 0;
+
+      return withoutMembership && !waiting ? [] : [row];
+    })
+    .toSorted((a, b) => collator.compare(a.displayName, b.displayName));
+
+  return paginate(rows, url);
+}
+
 export const handlers = [
   http.get(
     "*/api/v1/initiatives",
@@ -325,19 +369,11 @@ export const handlers = [
       const url = new URL(request.url);
       const rootId = url.searchParams.get("rootId");
 
-      const items = adminInitiatives.flatMap((item) => {
-        const access = accessTo(item.id);
-
-        if (access === undefined) return [];
-
-        if (
-          rootId !== null &&
-          !chainOf(item.id).some((above) => above.id === rootId)
-        )
-          return [];
-
-        return [initiativeDto(item, access)];
-      });
+      const items = readableInitiatives().filter(
+        (item) =>
+          rootId === null ||
+          chainOf(item.id).some((above) => above.id === rootId),
+      );
 
       const page = paginate(items, url);
 
@@ -352,39 +388,6 @@ export const handlers = [
         maxLevel: Math.max(1, ...items.map((item) => item.level)),
         today: new Date().toISOString().slice(0, 10),
       });
-    }),
-  ),
-
-  http.get(
-    "*/api/v1/users",
-    onlyAccessView(({ request }) => {
-      const url = new URL(request.url);
-
-      if (mockState().api === "today")
-        return problem(
-          400,
-          "Value [initiativeAccess] is not valid for a [UserView] property!",
-        );
-
-      if (!signedInPerson().isAdmin) return problem(403, adminOnly);
-
-      const withoutMembership = url.searchParams.get("membership") === "none";
-
-      const rows = allPeople
-        .flatMap((person) => {
-          if (person.kind !== "human") return [];
-
-          const row = personRow(person);
-
-          const waiting =
-            row.initiativeMemberships?.length === 0 &&
-            row.ownedInitiativeIds?.length === 0;
-
-          return withoutMembership && !waiting ? [] : [row];
-        })
-        .toSorted((a, b) => collator.compare(a.displayName, b.displayName));
-
-      return paginate(rows, url);
     }),
   ),
 

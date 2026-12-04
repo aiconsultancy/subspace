@@ -2,9 +2,8 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { resetDecisionStore } from "@/mocks/fixtures/decisions-store.ts";
 import { problem } from "@/mocks/http.ts";
 import { failNext } from "@/mocks/state.ts";
 import { server } from "@/test/msw-server.ts";
@@ -30,10 +29,6 @@ async function fillRequired(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("Log a decision", () => {
-  afterEach(() => {
-    resetDecisionStore();
-  });
-
   describe("the drawer", () => {
     it("opens with the log's project and today's date", async () => {
       const { dialog } = await openDrawer("/decisions?project=MOB");

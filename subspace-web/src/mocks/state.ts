@@ -189,12 +189,24 @@ export function onLive(listener: (event: MockLiveEvent) => void) {
   };
 }
 
-/** Back to the defaults (tests call this after each test). */
+const storeResets = new Set<() => void>();
+
+/**
+ * Registers how an area's in-memory records go back to their fixtures, so
+ * `resetMockState` puts every area back at once.
+ */
+export function onMockReset(reset: () => void) {
+  storeResets.add(reset);
+}
+
+/** Back to the defaults, every area's records included (tests call this after each test). */
 export function resetMockState() {
   state = initialState();
   changeListeners.clear();
   liveListeners.clear();
   resetMockPairing();
+
+  for (const reset of storeResets) reset();
 }
 
 function restoreSaved() {

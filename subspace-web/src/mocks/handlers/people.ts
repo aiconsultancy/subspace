@@ -1,35 +1,64 @@
-/** `GET /users`: the people directory and the admin access view. */
+/**
+ * `GET /users`, the one handler for the route: the people directory (the
+ * whole organisation, or those who reach a project), the decision
+ * assignees of a project, and the administrators' access view.
+ */
 import { http } from "msw";
 
 import { everyone } from "@/mocks/fixtures/people.ts";
 import { mockRoute, paginate, problem } from "@/mocks/http.ts";
-import { signedInPerson } from "@/mocks/scope.ts";
-import { mockState } from "@/mocks/state.ts";
+import { accessMode, readableProjects } from "@/mocks/scope.ts";
+
+import { accessView } from "./admin.ts";
+import { decisionAssignees } from "./decisions.ts";
 
 import type { UserChoice } from "@/integrations/people/types.ts";
 import type { FixturePerson } from "@/mocks/fixtures/people.ts";
 
-function choice(person: FixturePerson, withAccess: boolean): UserChoice {
-  const roles = Object.entries(person.roles);
-
+function choice(person: FixturePerson): UserChoice {
   return {
     id: person.id,
     displayName: person.displayName,
     username: person.username,
     kind: person.kind,
     email: person.email,
-    initiativeMemberships: withAccess
-      ? roles.flatMap(([initiativeId, role]) =>
-          role === "owner" ? [] : [{ initiativeId, role }],
-        )
-      : null,
-    ownedInitiativeIds: withAccess
-      ? roles.flatMap(([initiativeId, role]) =>
-          role === "owner" ? [initiativeId] : [],
-        )
-      : null,
+    initiativeMemberships: null,
+    ownedInitiativeIds: null,
     lastActiveAt: person.lastActiveAt,
   };
+}
+
+/** The directory, or with `project` those who reach it under scoped access. */
+function directory(url: URL) {
+  const reference = url.searchParams.get("project");
+
+  if (reference === null)
+    return paginate(
+      everyone.map((person) => choice(person)),
+      url,
+    );
+
+  const wanted = reference.toUpperCase();
+
+  const project = readableProjects().find(
+    (item) => item.key === wanted || item.id.toUpperCase() === wanted,
+  );
+
+  if (!project) return problem(404, "Project not found.");
+
+  const initiativeId = project.initiativeId ?? "";
+
+  const reach = everyone.filter(
+    (person) =>
+      accessMode() !== "scoped" ||
+      person.isAdmin ||
+      person.roles[initiativeId] !== undefined,
+  );
+
+  return paginate(
+    reach.map((person) => choice(person)),
+    url,
+  );
 }
 
 export const handlers = [
@@ -37,28 +66,20 @@ export const handlers = [
     "*/api/v1/users",
     mockRoute(({ request }) => {
       const url = new URL(request.url);
-      const accessView = url.searchParams.get("view") === "initiativeAccess";
+      const query = url.searchParams;
 
-      if (accessView && mockState().api === "today")
+      if (query.get("view") === "initiativeAccess") return accessView(url);
+
+      if (query.has("membership"))
         return problem(
           400,
-          "Value [initiativeAccess] is not valid for a [UserView] property!",
+          "The membership filter requires the initiative access view.",
         );
 
-      if (accessView && !signedInPerson().isAdmin)
-        return problem(403, "Only administrators can see initiative access.");
+      if (query.get("decisionAssignees") === "true")
+        return decisionAssignees(url);
 
-      const withoutMembership = url.searchParams.get("membership") === "none";
-
-      const items = everyone
-        .filter(
-          (person) =>
-            !withoutMembership ||
-            (person.kind === "human" && Object.keys(person.roles).length === 0),
-        )
-        .map((person) => choice(person, accessView));
-
-      return paginate(items, url);
+      return directory(url);
     }),
   ),
 ];

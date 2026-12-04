@@ -1,14 +1,14 @@
 import { screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { documentIssues } from "@/mocks/fixtures/project-pages.ts";
+import { issueIdOf } from "@/mocks/fixtures/issues.ts";
 import {
   countRequests,
   renderLive,
 } from "@/pages/projects/testing/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 
-const platTwelve = documentIssues[0]?.id ?? "";
+const platTwelve = issueIdOf("PLAT-12");
 
 describe("an issue document, live", () => {
   it("reads the document again when its issue changes", async () => {
@@ -16,7 +16,9 @@ describe("an issue document, live", () => {
     const { live } = await renderLive("/documents/PLAT-DOC-4");
 
     await expect(
-      screen.findByRole("link", { name: /PLAT-12 Store sessions/u }),
+      screen.findByRole("link", {
+        name: /PLAT-12 Issue short-lived API tokens/u,
+      }),
     ).resolves.toBeVisible();
     await waitFor(() => {
       expect(live.watched()).toContain("PLAT");

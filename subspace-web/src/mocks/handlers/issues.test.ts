@@ -1,9 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { people } from "@/mocks/fixtures/people.ts";
 import { setPersona } from "@/mocks/state.ts";
-
-import { resetIssueStore } from "./issues-store.ts";
 
 async function call(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
@@ -46,10 +44,6 @@ function at<T>(items: readonly T[], index: number): T {
 }
 
 describe("the issue mock", () => {
-  afterEach(() => {
-    resetIssueStore();
-  });
-
   it("keeps issues to the persona's projects", async () => {
     setPersona("viewer");
 
@@ -233,7 +227,7 @@ describe("the issue mock", () => {
     const first = at(body.items, 0);
     const response = await call(first.url.replace("/api/v1", ""));
 
-    expect(response.headers.get("Content-Type")).toBe("image/bmp");
+    expect(response.headers.get("Content-Type")).toBe("image/png");
     expect((await response.arrayBuffer()).byteLength).toBe(first.sizeBytes);
   });
 });

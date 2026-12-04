@@ -34,7 +34,7 @@ for (const theme of ["dark", "light"] as const) {
       await expect(
         page
           .getByRole("complementary", { name: "Project properties" })
-          .getByText("4 of 14 done"),
+          .getByText("3 of 21 done"),
       ).toBeVisible();
 
       await expectNoViolations(page);

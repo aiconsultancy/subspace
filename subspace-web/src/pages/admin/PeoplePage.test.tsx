@@ -2,9 +2,8 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { resetAdminMock } from "@/mocks/handlers/admin.ts";
 import { failNext, setLatency } from "@/mocks/state.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -62,10 +61,6 @@ function awaiting() {
 }
 
 describe("the People page", () => {
-  beforeEach(() => {
-    resetAdminMock();
-  });
-
   afterEach(() => {
     vi.restoreAllMocks();
   });

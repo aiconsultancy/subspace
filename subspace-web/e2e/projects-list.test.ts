@@ -25,7 +25,7 @@ for (const theme of ["dark", "light"] as const) {
       await expect(page).toHaveTitle("Projects · Subspace");
       await expect(
         page.getByRole("progressbar", { name: "Platform API issues done" }),
-      ).toHaveAttribute("aria-valuetext", "4 of 14 done");
+      ).toHaveAttribute("aria-valuetext", "3 of 21 done");
       await expect(
         page.getByRole("link", { name: "Mobile app" }),
       ).toBeVisible();

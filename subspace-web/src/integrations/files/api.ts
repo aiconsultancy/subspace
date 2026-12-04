@@ -44,16 +44,3 @@ export async function fetchIssueFile(
     fileName: dispositionFileName(served.headers?.get("Content-Disposition")),
   };
 }
-
-/** A project document with its Markdown, for the viewer. */
-export async function fetchProjectDocument(
-  api: ApiClient,
-  projectKey: string,
-  documentId: string,
-) {
-  return api.unwrap(
-    api.client.GET("/api/v1/projects/{project}/documents/{documentId}", {
-      params: { path: { project: projectKey, documentId } },
-    }),
-  );
-}

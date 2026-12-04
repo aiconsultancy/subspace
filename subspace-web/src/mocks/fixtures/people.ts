@@ -5,7 +5,10 @@
 import { fixtureEmailDomain } from "@/mocks/markers.ts";
 
 import type { InitiativeRole } from "@/integrations/identity/types.ts";
+import type { components } from "@/lib/api/generated/schema.d.ts";
 import type { Persona } from "@/mocks/state.ts";
+
+type Person = components["schemas"]["Person"];
 
 export interface FixturePerson {
   readonly id: string;
@@ -22,6 +25,10 @@ export interface FixturePerson {
 export const initiativeIds = {
   platform: "00000000-0000-4000-8000-000000000101",
   mobile: "00000000-0000-4000-8000-000000000102",
+  /** Under Platform launch, with no projects yet. */
+  payments: "00000000-0000-4000-8000-000000000103",
+  /** Top level, with no members. */
+  research: "00000000-0000-4000-8000-000000000104",
 } as const;
 
 function email(local: string) {
@@ -71,6 +78,7 @@ export const people = {
     {
       [initiativeIds.platform]: "owner",
       [initiativeIds.mobile]: "contributor",
+      [initiativeIds.research]: "owner",
     },
     true,
   ),
@@ -82,7 +90,10 @@ export const people = {
     "00000000-0000-4000-8000-000000000003",
     "Noor Haddad",
     "noor.haddad",
-    { [initiativeIds.platform]: "viewer" },
+    {
+      [initiativeIds.platform]: "viewer",
+      [initiativeIds.payments]: "contributor",
+    },
   ),
   tom: human(
     "00000000-0000-4000-8000-000000000004",
@@ -93,7 +104,34 @@ export const people = {
   mei: human("00000000-0000-4000-8000-000000000005", "Mei Lin", "mei.lin", {}),
   orion: agent("00000000-0000-4000-8000-000000000011", "Orion"),
   lyra: agent("00000000-0000-4000-8000-000000000012", "Lyra"),
-} as const;
+  /** Owns Payments and Mobile client; seen mostly on the administration pages. */
+  jonas: {
+    ...human(
+      "00000000-0000-4000-8000-000000000006",
+      "Jonas Weber",
+      "jonas.weber",
+      {
+        [initiativeIds.platform]: "viewer",
+        [initiativeIds.payments]: "owner",
+        [initiativeIds.mobile]: "owner",
+      },
+    ),
+    lastActiveAt: "2026-11-28T15:30:00Z",
+  },
+  /** Has never signed in with a username. */
+  ines: {
+    ...human(
+      "00000000-0000-4000-8000-000000000007",
+      "Ines Duarte",
+      "ines.duarte",
+      {
+        [initiativeIds.mobile]: "viewer",
+      },
+    ),
+    username: null,
+    lastActiveAt: null,
+  },
+} as const satisfies Readonly<Record<string, FixturePerson>>;
 
 export const everyone: readonly FixturePerson[] = Object.values(people);
 
@@ -112,3 +150,30 @@ export const personaLabels: Readonly<Record<Persona, string>> = {
   viewer: `${people.noor.displayName}, viewer`,
   waiting: `${people.tom.displayName}, awaiting access`,
 };
+
+/** The agents' ranks in their fleet. */
+const agentRanks: Readonly<Record<string, "captain" | "crew">> = {
+  [people.orion.id]: "captain",
+  [people.lyra.id]: "crew",
+};
+
+/** A fixture person as the API's `Person`, the shape issues, documents and milestones embed. */
+export function personOf(person: FixturePerson): Person {
+  return {
+    userId: person.id,
+    displayName: person.displayName,
+    username: person.username,
+    isFormerMember: false,
+    kind: person.kind,
+    agent:
+      person.kind === "agent"
+        ? {
+            rank: agentRanks[person.id] ?? "crew",
+            fleet: "Example fleet",
+            ship: null,
+            fleetId: null,
+            shipId: null,
+          }
+        : null,
+  };
+}

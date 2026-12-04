@@ -1,6 +1,5 @@
 /** Project updates, newest first: Platform API has two; the others none. */
-import { personOf } from "./project-pages.ts";
-import { people } from "./people.ts";
+import { people, personOf } from "./people.ts";
 import { projects } from "./projects.ts";
 
 import type { ProjectUpdate } from "@/integrations/project-updates/types.ts";

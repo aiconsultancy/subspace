@@ -1,4 +1,7 @@
 /** Comments, activity and to-dos on the sample issues. */
+import { decisionId } from "./decisions.ts";
+import { sampleFiles } from "./files.ts";
+
 import type { PersonKey } from "./issues.ts";
 
 export interface CommentSeed {
@@ -12,7 +15,7 @@ export interface CommentSeed {
   readonly editedAt?: string;
   readonly deleted?: boolean;
   readonly resolvedBy?: PersonKey;
-  /** Attachment ids from `issues-files.ts`. */
+  /** Attachment ids from the sample files (`files.ts`). */
   readonly media?: readonly string[];
 }
 
@@ -43,7 +46,9 @@ export const commentSeeds: readonly CommentSeed[] = [
     body: "The stream now sends a keepalive every 15 seconds. Ready for review.",
     at: "2026-11-29T15:42:00Z",
     resolvedBy: "rui",
-    media: ["00000000-0000-4000-8000-000000000701"],
+    media: sampleFiles.flatMap((file) =>
+      file.fileName === "dashboard-mock-up.png" ? [file.id] : [],
+    ),
   },
   {
     id: commentId(4),
@@ -79,14 +84,6 @@ export interface ActivitySeed {
   readonly data?: Readonly<Record<string, unknown>>;
 }
 
-/** A logged decision, as activity references name it. */
-export const loggedDecision = {
-  id: "00000000-0000-4000-8000-000000000801",
-  identifier: "D-00042-PLAT",
-  title: "Share the API's sign-in with the update stream",
-  status: "accepted" as const,
-};
-
 export const activitySeeds: readonly ActivitySeed[] = [
   {
     issue: "PLAT-31",
@@ -111,7 +108,8 @@ export const activitySeeds: readonly ActivitySeed[] = [
     kind: "decision.logged",
     actor: "ada",
     at: "2026-11-28T12:00:00Z",
-    data: { decisionId: loggedDecision.id },
+    // D-00042-PLAT, which links PLAT-31.
+    data: { decisionId: decisionId(42) },
   },
   {
     issue: "PLAT-31",

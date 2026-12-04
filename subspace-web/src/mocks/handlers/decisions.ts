@@ -1,7 +1,7 @@
 /**
  * Decisions: the log and its counts, one decision and its revisions,
- * answering, withdrawing, reassigning, the primary issue and logging, and
- * `GET /users?decisionAssignees=true`. Scope follows `scope.ts`: a persona
+ * answering, withdrawing, reassigning, the primary issue and logging; and
+ * the decision assignees `people.ts` serves. Scope follows `scope.ts`: a persona
  * sees decisions in the projects it can read.
  */
 import { HttpResponse, http } from "msw";
@@ -140,9 +140,14 @@ function answer(outcome: FixtureDecision | Response) {
     : HttpResponse.json(toDetail(outcome));
 }
 
-const assignees = mockRoute(({ request }) => {
-  const url = new URL(request.url);
-  const project = projectOf(url.searchParams.get("project") ?? "");
+/** `GET /users?decisionAssignees=true&project=…`, answered by `people.ts`, which owns `/users`. */
+export function decisionAssignees(url: URL) {
+  const reference = url.searchParams.get("project");
+
+  if (reference === null)
+    return problem(400, "Choose a project to list decision assignees.");
+
+  const project = projectOf(reference);
 
   if (!project || !canReadKey(project.key))
     return problem(404, "Project not found.");
@@ -161,7 +166,7 @@ const assignees = mockRoute(({ request }) => {
     }));
 
   return paginate(items, url);
-});
+}
 
 export const handlers = [
   http.get(
@@ -256,12 +261,5 @@ export const handlers = [
         ? answer(updateDecision(record, body))
         : unreadable();
     }),
-  ),
-
-  // Only the decision-assignee list; other `/users` requests go to the people handlers.
-  http.get("*/api/v1/users", async (info) =>
-    new URL(info.request.url).searchParams.get("decisionAssignees") === "true"
-      ? assignees(info)
-      : undefined,
   ),
 ];

@@ -2,15 +2,14 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { adminInitiativeIds } from "@/mocks/fixtures/admin.ts";
-import { resetAdminMock } from "@/mocks/handlers/admin.ts";
+import { initiativeIds } from "@/mocks/fixtures/people.ts";
 import { failNext } from "@/mocks/state.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
-const payments = `/admin/access?initiative=${adminInitiativeIds.payments}`;
+const payments = `/admin/access?initiative=${initiativeIds.payments}`;
 
 async function members(initiative: string) {
   return within(
@@ -32,10 +31,7 @@ function failing(path: string, status: number, times: number) {
   return http.get(path, ({ params }) => {
     const id = params["id"];
 
-    if (
-      failures === 0 ||
-      (id !== undefined && id !== adminInitiativeIds.payments)
-    )
+    if (failures === 0 || (id !== undefined && id !== initiativeIds.payments))
       return;
 
     failures -= 1;
@@ -45,10 +41,6 @@ function failing(path: string, status: number, times: number) {
 }
 
 describe("the Initiatives and access page", () => {
-  beforeEach(() => {
-    resetAdminMock();
-  });
-
   it("shows the first initiative and who reaches it", async () => {
     const { container } = await renderApp("/admin/access");
 
@@ -77,7 +69,7 @@ describe("the Initiatives and access page", () => {
 
     await waitFor(() => {
       expect(router.state.location.search).toMatchObject({
-        initiative: adminInitiativeIds.payments,
+        initiative: initiativeIds.payments,
       });
     });
     expect(
@@ -194,7 +186,7 @@ describe("the Initiatives and access page", () => {
   it("adds a person, and the awaiting count follows", async () => {
     const user = userEvent.setup();
 
-    await renderApp(`/admin/access?initiative=${adminInitiativeIds.research}`);
+    await renderApp(`/admin/access?initiative=${initiativeIds.research}`);
 
     await expect(
       screen.findByRole("heading", { name: "No members yet" }),
@@ -234,7 +226,7 @@ describe("the Initiatives and access page", () => {
         }),
       ),
     );
-    await renderApp(`/admin/access?initiative=${adminInitiativeIds.research}`);
+    await renderApp(`/admin/access?initiative=${initiativeIds.research}`);
     await screen.findByRole("heading", { name: "No members yet" });
     await user.click(screen.getByRole("button", { name: "Add person" }));
 

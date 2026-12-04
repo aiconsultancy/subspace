@@ -39,7 +39,7 @@ describe("the projects list", () => {
 
     await expect(
       screen.findByRole("progressbar", { name: "Platform API issues done" }),
-    ).resolves.toHaveAttribute("aria-valuetext", "4 of 14 done");
+    ).resolves.toHaveAttribute("aria-valuetext", "3 of 21 done");
 
     const table = screen.getByRole("region", { name: "Projects" });
 

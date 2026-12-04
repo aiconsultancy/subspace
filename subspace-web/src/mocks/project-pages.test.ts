@@ -57,8 +57,8 @@ describe("the mock initiative pages", () => {
     expect(response.status).toBe(404);
   });
 
-  it("lists initiatives with their path and the viewer's inherited role", async () => {
-    setPersona("viewer");
+  it("lists initiatives with their path and the contributor's inherited role", async () => {
+    setPersona("contributor");
 
     const page = await json<{
       items: readonly {
@@ -76,7 +76,8 @@ describe("the mock initiative pages", () => {
       ]),
     ).toStrictEqual([
       ["Platform launch", [], "direct"],
-      ["Developer portal", ["Platform launch"], "inherited"],
+      ["Payments", ["Platform launch"], "inherited"],
+      ["Mobile client", [], "direct"],
     ]);
   });
 });
@@ -87,7 +88,7 @@ describe("the mock project and document pages", () => {
       groups: readonly { stateType: string; count: number }[];
     }>("/api/v1/issues/groups?project=PLAT&groupBy=stateType&limitPerGroup=0");
 
-    expect(page.groups.reduce((sum, group) => sum + group.count, 0)).toBe(15);
+    expect(page.groups.reduce((sum, group) => sum + group.count, 0)).toBe(23);
   });
 
   it("lists a project's trackers only", async () => {
@@ -96,9 +97,9 @@ describe("the mock project and document pages", () => {
     );
 
     expect(page.items.map((item) => item.identifier)).toStrictEqual([
+      "PLAT-20",
       "PLAT-1",
-      "PLAT-2",
-      "PLAT-3",
+      "PLAT-7",
     ]);
   });
 

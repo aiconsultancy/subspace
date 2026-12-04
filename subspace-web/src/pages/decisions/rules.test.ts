@@ -269,7 +269,7 @@ describe("the lifecycle", () => {
       primaryCandidates(detail("D-00042-PLAT")).map(
         (issue) => issue.identifier,
       ),
-    ).toStrictEqual(["PLAT-12", "PLAT-15"]);
+    ).toStrictEqual(["PLAT-12", "PLAT-17", "PLAT-31"]);
   });
 
   it("links a new primary issue in the same request", () => {

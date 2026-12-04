@@ -4,7 +4,6 @@
  */
 import { HttpResponse, http } from "msw";
 
-import { fileBytes, fileSeeds } from "@/mocks/fixtures/issues-files.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { mockRoute, paginate, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
@@ -42,28 +41,11 @@ async function readObject(request: Request) {
   return isRecord(body) ? body : null;
 }
 
-/** The byte sizes of the files comments carry, for their media entries. */
-async function mediaSizes(comments: readonly CommentRecord[]) {
-  const ids = new Set(comments.flatMap((comment) => comment.mediaIds));
-  const sizes = new Map<string, number>();
-
-  for (const seed of fileSeeds.filter((file) => ids.has(file.id))) {
-    // oxlint-disable-next-line no-await-in-loop -- built once, then cached
-    const bytes = await fileBytes(seed);
-
-    sizes.set(seed.id, bytes.byteLength);
-  }
-
-  return sizes;
-}
-
-async function commentsJson(comments: readonly CommentRecord[], url: URL) {
-  const sizes = await mediaSizes(comments);
-
+function commentsJson(comments: readonly CommentRecord[], url: URL) {
   return paginate(
     comments
       .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
-      .map((comment) => commentOf(comment, sizes)),
+      .map((comment) => commentOf(comment)),
     url,
   );
 }
@@ -140,7 +122,7 @@ function addComment(
   issue.followerIds.add(signedInPerson().id);
   liveChange(issue, "issueCommentAdded");
 
-  return HttpResponse.json(commentOf(comment, new Map()), { status: 201 });
+  return HttpResponse.json(commentOf(comment), { status: 201 });
 }
 
 function editComment(
@@ -240,7 +222,7 @@ function setTodo(
 export const handlers = [
   http.get(
     "*/api/v1/issues/:reference/comments",
-    mockRoute(async ({ params, request }) => {
+    mockRoute(({ params, request }) => {
       const issue = issueFor(params["reference"]);
 
       if (!issue) return notFound();
@@ -258,7 +240,7 @@ export const handlers = [
 
   http.get(
     "*/api/v1/issues/:reference/comments/:root/replies",
-    mockRoute(async ({ params, request }) => {
+    mockRoute(({ params, request }) => {
       const issue = issueFor(params["reference"]);
 
       if (!issue) return notFound();
@@ -305,7 +287,7 @@ export const handlers = [
 
       return (
         editComment(issue, comment, body) ??
-        HttpResponse.json(commentOf(comment, await mediaSizes([comment])))
+        HttpResponse.json(commentOf(comment))
       );
     }),
   ),
@@ -324,7 +306,7 @@ export const handlers = [
 
       return (
         resolveComment(issue, comment, body) ??
-        HttpResponse.json(commentOf(comment, await mediaSizes([comment])))
+        HttpResponse.json(commentOf(comment))
       );
     }),
   ),

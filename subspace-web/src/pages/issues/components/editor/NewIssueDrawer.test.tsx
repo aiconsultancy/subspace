@@ -1,9 +1,8 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { resetIssueStore } from "@/mocks/handlers/issues-store.ts";
 import { failNext } from "@/mocks/state.ts";
 import { loaded } from "@/pages/issues/test-helpers.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -31,10 +30,6 @@ async function openDrawer(path = "/issues?project=PLAT") {
 }
 
 describe("the New issue drawer", () => {
-  afterEach(() => {
-    resetIssueStore();
-  });
-
   it("opens on the page's project with the title focused", async () => {
     const { drawer } = await openDrawer();
 

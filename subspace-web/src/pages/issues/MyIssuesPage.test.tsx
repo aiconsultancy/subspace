@@ -2,9 +2,8 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { resetIssueStore } from "@/mocks/handlers/issues-store.ts";
 import { server } from "@/test/msw-server.ts";
 import { loaded, rowKeys } from "@/pages/issues/test-helpers.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -43,10 +42,6 @@ async function rowsShown() {
 }
 
 describe("my issues", () => {
-  afterEach(() => {
-    resetIssueStore();
-  });
-
   it("opens on the issues assigned to me, grouped by state, with counts", async () => {
     const { container } = await myIssues();
 

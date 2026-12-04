@@ -1,13 +1,18 @@
-/** Milestones: Platform API has six (one without a date); the others none. */
-import { personOf } from "./project-pages.ts";
-import { people } from "./people.ts";
+/**
+ * Milestones: Platform API has six (one without a date), Mobile app one,
+ * the archived importer none. Issues name theirs by name.
+ */
+import { people, personOf } from "./people.ts";
 import { projects } from "./projects.ts";
 
 import type { Milestone } from "@/integrations/milestones/types.ts";
 
-const platform = projects.find((project) => project.key === "PLAT");
+function projectId(key: string) {
+  return projects.find((project) => project.key === key)?.id ?? "";
+}
 
 interface MilestoneSeed {
+  readonly projectKey?: string;
   readonly sequence: number;
   readonly name: string;
   readonly targetDate: string | null;
@@ -20,7 +25,7 @@ function milestone(seed: MilestoneSeed): Milestone {
   return {
     id: `00000000-0000-4000-8000-0000000007${String(seed.sequence).padStart(2, "0")}`,
     name: seed.name,
-    projectId: platform?.id ?? "",
+    projectId: projectId(seed.projectKey ?? "PLAT"),
     description: null,
     targetDate: seed.targetDate,
     createdAt: "2026-10-01T09:00:00Z",
@@ -77,4 +82,18 @@ export const milestonesByProject: Readonly<
       status: "unstarted",
     }),
   ],
+  MOB: [
+    milestone({
+      projectKey: "MOB",
+      sequence: 11,
+      name: "Field trial",
+      targetDate: "2027-01-15",
+      status: "next",
+    }),
+  ],
 };
+
+/** A project's milestone by its name, for the issue fixtures. */
+export function milestoneNamed(projectKey: string, name: string) {
+  return milestonesByProject[projectKey]?.find((item) => item.name === name);
+}

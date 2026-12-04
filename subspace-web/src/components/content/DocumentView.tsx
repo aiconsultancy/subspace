@@ -1,4 +1,4 @@
-import { useProjectDocument } from "@/integrations/files/queries.ts";
+import { useProjectDocument } from "@/integrations/documents/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { problemMessage } from "@/lib/api/messages.ts";
 

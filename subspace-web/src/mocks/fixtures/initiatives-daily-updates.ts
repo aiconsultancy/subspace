@@ -27,21 +27,21 @@ const bodies: Readonly<Record<string, string>> = {
   "2026-12-03": [
     "## Platform launch",
     "",
-    "- Issue PLAT-12 · Store sessions in the database (current state: In progress)",
-    "- Issue PLAT-1 · Platform API: authentication and sessions (current state: In progress)",
-    "- Pull request https://example.com/platform/pull/58 · Add session storage (open)",
+    "- Issue PLAT-12 · Issue short-lived API tokens to agents (current state: Todo)",
+    "- Issue PLAT-1 · Live updates for the web app (current state: In progress)",
+    "- Pull request https://example.com/platform/pull/58 · Send a keepalive on the update stream (open)",
   ].join("\n"),
   "2026-12-02": [
     "## Platform launch",
     "",
-    "- Decision D-00042-PLAT · Keep sessions in the database, as PLAT-DOC-4 revision 3 proposes (proposed)",
-    "- Decision D-00041-PLAT · Sign people out after 30 days without use (accepted)",
-    "- Issue PLAT-12 · Store sessions in the database (current state: In progress)",
+    "- Decision D-00042-PLAT · Rotate agent API tokens every 30 days (proposed)",
+    "- Decision D-00041-PLAT · Sign off the session storage design (PLAT-DOC-4 revision 5) (proposed)",
+    "- Issue PLAT-12 · Issue short-lived API tokens to agents (current state: Todo)",
   ].join("\n"),
   "2026-11-21": [
     "## Weekly round-up",
     "",
-    "- Issue PLAT-2 · Platform API: billing exports (current state: Backlog)",
+    "- Issue PLAT-2 · Publish issue changes on the update stream (current state: Done)",
   ].join("\n"),
 };
 
@@ -51,7 +51,7 @@ function body(day: string) {
     [
       "## Platform launch",
       "",
-      `- Issue PLAT-12 · Store sessions in the database (current state: In progress)`,
+      `- Issue PLAT-12 · Issue short-lived API tokens to agents (current state: Todo)`,
     ].join("\n")
   );
 }

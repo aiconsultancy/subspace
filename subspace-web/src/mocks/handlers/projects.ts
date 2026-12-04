@@ -1,8 +1,8 @@
-/** `GET /projects`, scoped to the persona's initiatives. */
-import { http } from "msw";
+/** `GET /projects` and `GET /projects/{reference}`, scoped to the persona's initiatives. */
+import { HttpResponse, http } from "msw";
 
-import { mockRoute, paginate } from "@/mocks/http.ts";
-import { readableProjects } from "@/mocks/scope.ts";
+import { mockRoute, paginate, problem } from "@/mocks/http.ts";
+import { readableProject, readableProjects } from "@/mocks/scope.ts";
 
 export const handlers = [
   http.get(
@@ -30,6 +30,17 @@ export const handlers = [
       );
 
       return paginate(items, url);
+    }),
+  ),
+
+  http.get<{ reference: string }>(
+    "*/api/v1/projects/:reference",
+    mockRoute(({ params }) => {
+      const project = readableProject(params.reference);
+
+      if (!project) return problem(404, "Project not found.");
+
+      return HttpResponse.json(project);
     }),
   ),
 ];

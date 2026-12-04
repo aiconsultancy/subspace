@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { resetDecisionStore } from "@/mocks/fixtures/decisions-store.ts";
 import { linkedIssues } from "@/mocks/fixtures/decisions.ts";
 import { people } from "@/mocks/fixtures/people.ts";
 import { setApiMode, setPersona } from "@/mocks/state.ts";
@@ -37,10 +36,6 @@ async function json<T>(response: Response) {
 }
 
 describe("the decisions mock", () => {
-  afterEach(() => {
-    resetDecisionStore();
-  });
-
   describe("the decisions mock: reading", () => {
     it("lists proposed decisions newest first", async () => {
       const page = await json<Page>(await get("/decisions?status=proposed"));

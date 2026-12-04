@@ -3,7 +3,7 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useServices } from "@/app/services-context.ts";
 import { FileBlobCache } from "@/lib/files/blob-cache.ts";
 
-import { fetchIssueFile, fetchProjectDocument } from "./api.ts";
+import { fetchIssueFile } from "./api.ts";
 import { contentKeys } from "./keys.ts";
 
 import type { Services } from "@/app/services.ts";
@@ -59,23 +59,4 @@ export function useFileBytes(url: string, enabled = true) {
   const services = useServices();
 
   return useQuery({ ...fileQuery(services, url), enabled });
-}
-
-export function projectDocumentQuery(
-  services: Services,
-  projectKey: string,
-  documentId: string,
-) {
-  return queryOptions({
-    queryKey: contentKeys.projectDocument(projectKey, documentId),
-    queryFn: async () =>
-      fetchProjectDocument(services.api, projectKey, documentId),
-  });
-}
-
-/** A project document's content, for the viewer. */
-export function useProjectDocument(projectKey: string, documentId: string) {
-  const services = useServices();
-
-  return useQuery(projectDocumentQuery(services, projectKey, documentId));
 }

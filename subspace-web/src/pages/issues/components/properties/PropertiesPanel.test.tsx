@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { resetIssueStore } from "@/mocks/handlers/issues-store.ts";
 import { failNext } from "@/mocks/state.ts";
 import { loaded } from "@/pages/issues/test-helpers.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -21,7 +20,6 @@ async function properties(key = "PLAT-31") {
 
 describe("the Properties panel", () => {
   afterEach(() => {
-    resetIssueStore();
     vi.restoreAllMocks();
   });
 

@@ -1,9 +1,10 @@
-import { useRef, useState } from "react";
+import { useMemo } from "react";
 
-import { DocumentTile } from "./DocumentTile.tsx";
-import { DocumentViewer } from "./DocumentViewer.tsx";
+import { DocumentTiles } from "@/components/content/index.ts";
+
 import { panelClass, panelHeadingClass } from "./panel.ts";
 
+import type { DocumentItem } from "@/components/content/index.ts";
 import type { ProjectDocumentSummary } from "@/integrations/documents/types.ts";
 
 export interface DocumentsPanelProps {
@@ -13,13 +14,28 @@ export interface DocumentsPanelProps {
 }
 
 /**
- * The project's documents as tiles. Choosing one opens the viewer over the
- * page; closing it returns focus to the tile of the document last shown.
+ * The project's documents as tiles. Choosing one opens the shared viewer
+ * over the page, with the other documents a key away; closing it returns
+ * focus to the tile of the document last shown.
  */
 export function DocumentsPanel({ projectKey, documents }: DocumentsPanelProps) {
-  const [open, setOpen] = useState<number | null>(null);
-  const tiles = useRef<(HTMLButtonElement | null)[]>([]);
-  const shown = documents.filter((document) => document.archivedAt === null);
+  const shown = useMemo(
+    () =>
+      documents.flatMap((document): DocumentItem[] =>
+        document.archivedAt === null
+          ? [
+              {
+                projectKey,
+                id: document.id,
+                title: document.title,
+                typeName: document.documentType?.name ?? null,
+                revision: document.revisionNumber,
+              },
+            ]
+          : [],
+      ),
+    [projectKey, documents],
+  );
 
   if (shown.length === 0) return null;
 
@@ -34,33 +50,7 @@ export function DocumentsPanel({ projectKey, documents }: DocumentsPanelProps) {
           {shown.length}
         </span>
       </h3>
-      <ul className="grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-3">
-        {shown.map((document, index) => (
-          <li key={document.id} className="flex">
-            <DocumentTile
-              document={document}
-              buttonRef={(element) => {
-                tiles.current[index] = element;
-              }}
-              onOpen={() => {
-                setOpen(index);
-              }}
-            />
-          </li>
-        ))}
-      </ul>
-      {open === null ? null : (
-        <DocumentViewer
-          projectKey={projectKey}
-          documents={shown}
-          index={open}
-          onIndex={setOpen}
-          onClose={() => {
-            tiles.current[open]?.focus();
-            setOpen(null);
-          }}
-        />
-      )}
+      <DocumentTiles documents={shown} label="Documents" />
     </section>
   );
 }

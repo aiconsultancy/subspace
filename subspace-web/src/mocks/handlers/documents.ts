@@ -1,7 +1,8 @@
 /**
- * Project documents (`/projects/{project}/documents…`) and issue documents
- * (`/documents/{reference}…`): readable when their project is, revisions
- * newest first, review status by revision.
+ * Project documents (`/projects/{project}/documents…`), issue documents
+ * (`/documents/{reference}…`) and an issue's document approvals
+ * (`/issues/{reference}/human-approval-status`): readable when their
+ * project is, revisions newest first, review status by revision.
  */
 import { HttpResponse, http } from "msw";
 
@@ -9,11 +10,12 @@ import {
   issueDocuments,
   projectDocuments,
 } from "@/mocks/fixtures/documents.ts";
-import { personOf } from "@/mocks/fixtures/project-pages.ts";
+import { personOf } from "@/mocks/fixtures/people.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { mockRoute, paginate, problem } from "@/mocks/http.ts";
+import { readableProject } from "@/mocks/scope.ts";
 
-import { readableIssue, readableProject } from "./project-pages.ts";
+import { findIssue } from "./issues-store.ts";
 
 import type {
   FixtureIssueDocument,
@@ -24,7 +26,7 @@ function readableDocument(reference: string) {
   const wanted = reference.toUpperCase();
   const document = issueDocuments.find((item) => item.reference === wanted);
 
-  return document && readableIssue(document.issueId) ? document : undefined;
+  return document && findIssue(document.issueId) ? document : undefined;
 }
 
 function revisionMetadata(revision: FixtureRevision) {
@@ -183,6 +185,45 @@ export const handlers = [
         documentId: document.id,
         documentRevision: number,
         subject: document.reference,
+      });
+    }),
+  ),
+
+  http.get<{ reference: string }>(
+    "*/api/v1/issues/:reference/human-approval-status",
+    mockRoute(({ params }) => {
+      const issue = findIssue(params.reference);
+
+      if (!issue)
+        return problem(
+          404,
+          "This issue isn't available. It doesn't exist, or you don't have access to it.",
+        );
+
+      const items = issueDocuments.flatMap((document) => {
+        const latest = document.revisions.at(-1);
+
+        return document.issueId === issue.id &&
+          document.archivedAt === null &&
+          document.approval !== null &&
+          latest
+          ? [
+              {
+                documentId: document.id,
+                documentReference: document.reference,
+                documentType: document.type,
+                title: latest.title,
+                revision: latest.number,
+                ...document.approval,
+              },
+            ]
+          : [];
+      });
+
+      return HttpResponse.json({
+        items,
+        allMet: items.every((item) => item.status === "approved"),
+        frontendDesignRequired: false,
       });
     }),
   ),

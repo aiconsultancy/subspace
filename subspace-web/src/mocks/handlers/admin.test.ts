@@ -1,10 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { adminInitiativeIds, adminPeople } from "@/mocks/fixtures/admin.ts";
 import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
 import { onLive, setApiMode, setPersona } from "@/mocks/state.ts";
-
-import { resetAdminMock } from "./admin.ts";
 
 async function call(
   path: string,
@@ -50,10 +47,6 @@ interface PeopleBody {
 const membersOf = (id: string) => `/api/v1/initiatives/${id}/members`;
 
 describe("the administration mock", () => {
-  beforeEach(() => {
-    resetAdminMock();
-  });
-
   it("lists every initiative, with owners, to an administrator", async () => {
     const { body } = await call("/api/v1/initiatives?limit=200");
     const listed = body as Listed;
@@ -65,8 +58,8 @@ describe("the administration mock", () => {
       "Research",
     ]);
     expect(
-      listed.items.find((item) => item.id === adminInitiativeIds.payments),
-    ).toMatchObject({ ownerId: adminPeople.jonas.id, version: 2 });
+      listed.items.find((item) => item.id === initiativeIds.payments),
+    ).toMatchObject({ ownerId: people.jonas.id, version: 2 });
   });
 
   it("keeps a viewer to the initiatives they reach", async () => {
@@ -159,7 +152,7 @@ describe("the administration mock", () => {
       events.push(event.event);
     });
 
-    const path = `${membersOf(adminInitiativeIds.research)}/${people.mei.id}`;
+    const path = `${membersOf(initiativeIds.research)}/${people.mei.id}`;
 
     await expect(
       call(path, { method: "PUT", body: { role: "contributor", version: 1 } }),
@@ -182,7 +175,7 @@ describe("the administration mock", () => {
   });
 
   it("checks the body and the person", async () => {
-    const research = membersOf(adminInitiativeIds.research);
+    const research = membersOf(initiativeIds.research);
 
     await expect(
       call(`${research}/${people.mei.id}`, {

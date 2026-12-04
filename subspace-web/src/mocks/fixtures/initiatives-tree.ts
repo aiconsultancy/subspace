@@ -1,7 +1,8 @@
 /**
- * The initiative tree the initiative pages read: the shared initiatives as
- * top-level ones, plus a sub-initiative of Platform launch with no
- * projects yet.
+ * Every initiative the mock knows: the shared top-level ones, Payments
+ * under Platform launch (no projects yet), and Research (no members). Who
+ * belongs to each comes from the people fixtures' roles; the owner is
+ * here.
  */
 import { initiatives } from "./initiatives.ts";
 import { initiativeIds, people } from "./people.ts";
@@ -13,34 +14,54 @@ export interface FixtureTreeInitiative {
   readonly parentId: string | null;
   readonly status: "planned" | "active" | "completed" | "canceled";
   readonly ownerId: string;
-  readonly ownerName: string;
   readonly targetDate: string | null;
-  readonly description: string | null;
+  /** The roster's version as the fixtures start it. */
+  readonly version: number;
 }
 
-export const subInitiativeIds = {
-  portal: "00000000-0000-4000-8000-000000000103",
-} as const;
+function shared(id: string) {
+  const found = initiatives.find((initiative) => initiative.id === id);
+
+  return { name: found?.name ?? id, channels: found?.channels ?? "" };
+}
 
 export const initiativeTree: readonly FixtureTreeInitiative[] = [
-  ...initiatives.map((initiative) => ({
-    ...initiative,
-    parentId: null,
-    status: "active" as const,
-    ownerId: people.ada.id,
-    ownerName: people.ada.displayName,
-    targetDate: "2027-03-31",
-    description: null,
-  })),
   {
-    id: subInitiativeIds.portal,
-    name: "Developer portal",
-    channels: "#developer-portal",
+    id: initiativeIds.platform,
+    ...shared(initiativeIds.platform),
+    parentId: null,
+    status: "active",
+    ownerId: people.ada.id,
+    targetDate: "2027-03-31",
+    version: 4,
+  },
+  {
+    id: initiativeIds.payments,
+    name: "Payments",
+    channels: "#payments",
     parentId: initiativeIds.platform,
     status: "planned",
-    ownerId: people.ada.id,
-    ownerName: people.ada.displayName,
+    ownerId: people.jonas.id,
     targetDate: null,
-    description: null,
+    version: 2,
+  },
+  {
+    id: initiativeIds.mobile,
+    ...shared(initiativeIds.mobile),
+    parentId: null,
+    status: "active",
+    ownerId: people.jonas.id,
+    targetDate: "2027-03-31",
+    version: 3,
+  },
+  {
+    id: initiativeIds.research,
+    name: "Research",
+    channels: "",
+    parentId: null,
+    status: "planned",
+    ownerId: people.ada.id,
+    targetDate: null,
+    version: 1,
   },
 ];

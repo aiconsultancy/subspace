@@ -4,7 +4,7 @@
  * revision kept, the required reviews of each revision and the approval
  * decision of the latest one.
  */
-import { documentIssues } from "./project-pages.ts";
+import { issueIdOf } from "./issues.ts";
 import { people } from "./people.ts";
 
 import type { FixturePerson } from "./people.ts";
@@ -115,11 +115,12 @@ export interface FixtureIssueDocument {
   > | null;
 }
 
-function issueId(identifier: string) {
-  return (
-    documentIssues.find((issue) => issue.identifier === identifier)?.id ?? ""
-  );
-}
+/** The issue documents' ids, which decisions that approve them name. */
+export const issueDocumentIds = {
+  platDoc4: "00000000-0000-4000-8000-000000000a04",
+  platDoc2: "00000000-0000-4000-8000-000000000a02",
+  mobDoc1: "00000000-0000-4000-8000-000000000a01",
+} as const;
 
 function revisions(seeds: readonly RevisionSeed[]): FixtureRevision[] {
   return seeds.map((seed, index) => ({
@@ -157,9 +158,9 @@ const solAny = { model: "gpt-6.2-sol", reasoning: null } as const;
 
 export const issueDocuments: readonly FixtureIssueDocument[] = [
   {
-    id: "00000000-0000-4000-8000-000000000a04",
+    id: issueDocumentIds.platDoc4,
     reference: "PLAT-DOC-4",
-    issueId: issueId("PLAT-12"),
+    issueId: issueIdOf("PLAT-12"),
     type: "design",
     subtype: null,
     archivedAt: null,
@@ -186,12 +187,12 @@ export const issueDocuments: readonly FixtureIssueDocument[] = [
         },
       ],
     },
-    approval: { status: "proposed", decisionReference: "D-00042-PLAT" },
+    approval: { status: "proposed", decisionReference: "D-00041-PLAT" },
   },
   {
-    id: "00000000-0000-4000-8000-000000000a02",
+    id: issueDocumentIds.platDoc2,
     reference: "PLAT-DOC-2",
-    issueId: issueId("PLAT-12"),
+    issueId: issueIdOf("PLAT-12"),
     type: "spec",
     subtype: "API",
     archivedAt: "2026-11-28T12:00:00Z",
@@ -207,9 +208,9 @@ export const issueDocuments: readonly FixtureIssueDocument[] = [
     approval: null,
   },
   {
-    id: "00000000-0000-4000-8000-000000000a01",
+    id: issueDocumentIds.mobDoc1,
     reference: "MOB-DOC-1",
-    issueId: issueId("MOB-3"),
+    issueId: issueIdOf("MOB-3"),
     type: "general",
     subtype: null,
     archivedAt: null,
@@ -222,6 +223,6 @@ export const issueDocuments: readonly FixtureIssueDocument[] = [
       },
     ]),
     reviews: {},
-    approval: null,
+    approval: { status: "proposed", decisionReference: "D-00009-MOB" },
   },
 ];

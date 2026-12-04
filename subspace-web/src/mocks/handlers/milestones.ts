@@ -3,8 +3,7 @@ import { http } from "msw";
 
 import { milestonesByProject } from "@/mocks/fixtures/milestones.ts";
 import { mockRoute, paginate, problem } from "@/mocks/http.ts";
-
-import { readableProject } from "./project-pages.ts";
+import { readableProject } from "@/mocks/scope.ts";
 
 export const handlers = [
   http.get<{ reference: string }>(

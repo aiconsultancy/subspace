@@ -3,10 +3,11 @@
  * the archived LEG, with agents as assignees and people as owners. Neutral
  * wording; keys use the API's format.
  */
+import { sampleImages } from "./files.ts";
 import { labels as sharedLabels } from "./labels.ts";
 
 import type { FixtureLabel } from "./labels.ts";
-import type { FixturePerson, people } from "./people.ts";
+import type { people } from "./people.ts";
 import type { components } from "@/lib/api/generated/schema.d.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
 
@@ -90,6 +91,20 @@ function workflow(
 
 const [platform, mobile, legacy] = issueProjects;
 
+/** An issue's id from its key's parts, so every area's fixtures agree on it. */
+export function issueIdFor(key: string, number: number) {
+  const digit = issueProjects.findIndex((project) => project.key === key) + 1;
+
+  return `00000000-0000-4000-8000-00000001${String(digit)}${String(number).padStart(3, "0")}`;
+}
+
+/** An issue's id from its key, such as `PLAT-12`. */
+export function issueIdOf(key: string) {
+  const [projectKey = "", number = "0"] = key.split("-");
+
+  return issueIdFor(projectKey, Number(number));
+}
+
 /** Each project's workflow, by project key. */
 export const workflows: Readonly<Record<string, readonly FixtureState[]>> = {
   PLAT: platform ? workflow(platform, 1, platformStates) : [],
@@ -134,39 +149,6 @@ export const issueLabels = {
 
 export type LabelKey = keyof typeof issueLabels;
 
-export type FixtureMilestone = components["schemas"]["Milestone"];
-
-function milestone(
-  sequence: number,
-  projectId: string,
-  name: string,
-  targetDate: string,
-): FixtureMilestone {
-  return {
-    id: `00000000-0000-4000-8000-0000000004${String(sequence).padStart(2, "0")}`,
-    name,
-    projectId,
-    description: null,
-    targetDate,
-    createdAt: "2026-10-02T09:00:00Z",
-    updatedAt: "2026-11-02T09:00:00Z",
-    version: 1,
-    sortOrder: sequence,
-    status: "unstarted",
-    completionSource: null,
-    issueProgress: null,
-    completedAt: null,
-    completedBy: null,
-    contentIncluded: false,
-  };
-}
-
-export const milestones: readonly FixtureMilestone[] = [
-  milestone(1, platform?.id ?? "", "Public beta", "2026-12-18"),
-  milestone(2, platform?.id ?? "", "General availability", "2027-01-29"),
-  milestone(3, mobile?.id ?? "", "Field trial", "2027-01-15"),
-];
-
 /** One issue as the fixtures describe it; the mock store builds the API shapes. */
 export interface IssueSeed {
   readonly key: string;
@@ -184,7 +166,8 @@ export interface IssueSeed {
   readonly parent?: string;
   readonly due?: string;
   readonly estimate?: number;
-  readonly milestone?: number;
+  /** A milestone's name in the project's milestones (`milestones.ts`). */
+  readonly milestone?: string;
   readonly ready?: boolean;
   readonly created: string;
   readonly updated: string;
@@ -204,7 +187,7 @@ export const issueSeeds: readonly IssueSeed[] = [
     owner: "ada",
     assignee: "orion",
     labels: ["api", "web"],
-    milestone: 1,
+    milestone: "M2 Sessions end to end",
     created: "2026-11-03T09:00:00Z",
     updated: "2026-12-03T15:20:00Z",
     followers: ["ada", "rui"],
@@ -280,7 +263,7 @@ export const issueSeeds: readonly IssueSeed[] = [
     owner: "rui",
     assignee: "ada",
     labels: ["api"],
-    milestone: 2,
+    milestone: "M4 Go-live",
     created: "2026-10-12T09:00:00Z",
     updated: "2026-12-01T12:00:00Z",
     followers: ["rui"],
@@ -324,7 +307,8 @@ export const issueSeeds: readonly IssueSeed[] = [
   },
   {
     key: "PLAT-12",
-    title: "Remember the chosen theme between visits",
+    title: "Issue short-lived API tokens to agents",
+    summary: "Agents' tokens expire, so a leaked one stops working.",
     state: "todo",
     priority: 2,
     owner: "rui",
@@ -404,6 +388,52 @@ export const issueSeeds: readonly IssueSeed[] = [
     updated: "2026-11-20T10:00:00Z",
   },
   {
+    key: "PLAT-17",
+    title: "Show token expiry in the account menu",
+    state: "todo",
+    priority: 3,
+    owner: "rui",
+    assignee: "lyra",
+    labels: ["web"],
+    created: "2026-11-20T09:00:00Z",
+    updated: "2026-12-02T09:00:00Z",
+  },
+  {
+    key: "PLAT-23",
+    title: "Store audit events in their own table",
+    state: "done",
+    priority: 2,
+    owner: "ada",
+    assignee: "orion",
+    labels: ["api"],
+    parent: "PLAT-7",
+    created: "2026-11-24T09:00:00Z",
+    updated: "2026-11-30T16:00:00Z",
+  },
+  {
+    key: "PLAT-24",
+    title: "Write the rate-limit guide",
+    state: "todo",
+    priority: 3,
+    owner: "ada",
+    assignee: "orion",
+    labels: ["docs"],
+    created: "2026-11-25T09:00:00Z",
+    updated: "2026-11-29T09:00:00Z",
+  },
+  {
+    key: "PLAT-25",
+    title: "Export audit events as CSV",
+    state: "todo",
+    priority: 3,
+    owner: "rui",
+    assignee: "orion",
+    labels: ["api"],
+    parent: "PLAT-7",
+    created: "2026-11-26T09:00:00Z",
+    updated: "2026-11-30T09:00:00Z",
+  },
+  {
     key: "PLAT-31",
     title: "Stream issue changes to the web app over server-sent events",
     summary:
@@ -415,7 +445,9 @@ export const issueSeeds: readonly IssueSeed[] = [
       "- Keeps the connection alive with a comment every 15 seconds.",
       "- Closes after three minutes; the client opens it again.",
       "",
-      "See the plan on PLAT-12, the decision D-00042-PLAT and the runbook PLAT-DOC-4.",
+      "The stream reads tokens as PLAT-12 issues them; see D-00042-PLAT and the design PLAT-DOC-4.",
+      "",
+      ...sampleImages("PLAT"),
     ].join("\n"),
     state: "started",
     priority: 1,
@@ -424,7 +456,7 @@ export const issueSeeds: readonly IssueSeed[] = [
     labels: ["api", "security", "web"],
     parent: "PLAT-1",
     due: "2026-12-12",
-    milestone: 1,
+    milestone: "M2 Sessions end to end",
     created: "2026-11-23T09:00:00Z",
     updated: "2026-12-03T17:30:00Z",
     followers: ["ada", "rui"],
@@ -461,7 +493,7 @@ export const issueSeeds: readonly IssueSeed[] = [
     owner: "rui",
     assignee: "lyra",
     labels: ["web"],
-    milestone: 3,
+    milestone: "Field trial",
     created: "2026-11-02T09:00:00Z",
     updated: "2026-12-02T11:00:00Z",
     followers: ["ada"],
@@ -512,6 +544,17 @@ export const issueSeeds: readonly IssueSeed[] = [
     parent: "MOB-1",
     created: "2026-11-04T09:00:00Z",
     updated: "2026-11-04T09:00:00Z",
+  },
+  {
+    key: "MOB-7",
+    title: "Sign in with the platform's tokens",
+    state: "done",
+    priority: 2,
+    owner: "rui",
+    assignee: "lyra",
+    labels: ["security"],
+    created: "2026-11-20T09:00:00Z",
+    updated: "2026-11-23T09:00:00Z",
   },
   {
     key: "MOB-9",
@@ -584,24 +627,3 @@ export const relationSeeds: readonly RelationSeed[] = [
   { from: "PLAT-31", kind: "blocks", to: "PLAT-5" },
   { from: "PLAT-16", kind: "duplicateOf", to: "PLAT-4" },
 ];
-
-/** The API's `Person` for a fixture person. */
-export function personOf(person: FixturePerson) {
-  return {
-    userId: person.id,
-    displayName: person.displayName,
-    username: person.username,
-    isFormerMember: false,
-    kind: person.kind,
-    agent:
-      person.kind === "agent"
-        ? {
-            rank: "crew" as const,
-            fleet: "Example fleet",
-            ship: null,
-            fleetId: null,
-            shipId: null,
-          }
-        : null,
-  };
-}

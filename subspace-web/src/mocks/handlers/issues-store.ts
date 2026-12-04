@@ -1,24 +1,23 @@
 /**
  * The mock's issue records: built from the fixtures, changed by writes, and
- * read back in the API's shapes. Tests that write call `resetIssueStore`
- * afterwards.
+ * read back in the API's shapes. `resetMockState` puts them back.
  */
 import {
   commentSeeds,
   todoSeeds,
 } from "@/mocks/fixtures/issues-conversation.ts";
 import {
+  issueIdFor,
   issueLabels,
-  issueProjects,
   issueSeeds,
-  milestones,
-  personOf,
   relationSeeds,
   workflows,
 } from "@/mocks/fixtures/issues.ts";
-import { everyone, people } from "@/mocks/fixtures/people.ts";
+import { milestoneNamed } from "@/mocks/fixtures/milestones.ts";
+import { everyone, people, personOf } from "@/mocks/fixtures/people.ts";
 import { projects } from "@/mocks/fixtures/projects.ts";
 import { initiativeAccess, readableProjects } from "@/mocks/scope.ts";
+import { onMockReset } from "@/mocks/state.ts";
 
 import type { RelationSeed } from "@/mocks/fixtures/issues.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
@@ -98,14 +97,6 @@ interface Store {
   sequence: number;
 }
 
-function projectDigit(key: string) {
-  return String(issueProjects.findIndex((project) => project.key === key) + 1);
-}
-
-export function issueIdFor(key: string, number: number) {
-  return `00000000-0000-4000-8000-00000001${projectDigit(key)}${String(number).padStart(3, "0")}`;
-}
-
 function splitKey(key: string) {
   const [projectKey = "", number = "0"] = key.split("-");
 
@@ -164,7 +155,7 @@ function seedIssues(): IssueRecord[] {
       milestoneId:
         seed.milestone === undefined
           ? null
-          : (milestones[seed.milestone - 1]?.id ?? null),
+          : (milestoneNamed(projectKey, seed.milestone)?.id ?? null),
       readyForAgents: seed.ready ?? false,
       createdAt: seed.created,
       updatedAt: seed.updated,
@@ -234,10 +225,12 @@ export function issueStore() {
   return store;
 }
 
-/** Back to the fixtures. */
+/** Back to the fixtures; `resetMockState` calls it. */
 export function resetIssueStore() {
   store = fresh();
 }
+
+onMockReset(resetIssueStore);
 
 /** A new id for a record the mock creates. */
 export function nextId() {

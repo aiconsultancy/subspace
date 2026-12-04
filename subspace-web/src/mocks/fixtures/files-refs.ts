@@ -6,7 +6,7 @@
 import { people } from "./people.ts";
 
 import type { DocumentItem } from "@/components/content/types.ts";
-import type { ProjectDocument } from "@/integrations/files/types.ts";
+import type { ProjectDocument } from "@/integrations/documents/types.ts";
 import type { RefResolver, ResolvedRef } from "@/integrations/refs/types.ts";
 
 const ada = { name: people.ada.displayName, agent: false };

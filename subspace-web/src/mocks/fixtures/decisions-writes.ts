@@ -3,7 +3,7 @@
  * the primary issue and logging, with the API's checks and wording. Each
  * returns the saved record or a problem response.
  */
-import { decisionId, linkedIssues } from "./decisions.ts";
+import { decisionId } from "./decisions.ts";
 import { everyone } from "./people.ts";
 import { projects } from "./projects.ts";
 import {
@@ -18,8 +18,9 @@ import {
   revise,
   saveRecord,
 } from "./decisions-store.ts";
+import { issueById, keyOf } from "@/mocks/handlers/issues-store.ts";
 import { problem } from "@/mocks/http.ts";
-import { accessMode, signedInPerson } from "@/mocks/scope.ts";
+import { accessMode, readableProjects, signedInPerson } from "@/mocks/scope.ts";
 
 import type {
   DecisionStatusBody,
@@ -241,7 +242,23 @@ export function mayAnswerIn(personId: string, project: Project) {
   return role === "owner" || role === "contributor";
 }
 
-const knownIssues: readonly FixtureLink[] = Object.values(linkedIssues);
+/** An issue the persona can read, as a decision links it. */
+function knownIssue(id: string): FixtureLink | undefined {
+  const issue = issueById(id);
+
+  if (
+    !issue ||
+    !readableProjects().some((project) => project.key === issue.projectKey)
+  )
+    return undefined;
+
+  return {
+    id: issue.id,
+    identifier: keyOf(issue),
+    title: issue.title,
+    ownerId: issue.ownerId,
+  };
+}
 
 function primaryChange(
   record: FixtureDecision,
@@ -250,9 +267,7 @@ function primaryChange(
   const links = body.issueIds
     ? body.issueIds.flatMap(
         (id) =>
-          record.links.find((link) => link.id === id) ??
-          knownIssues.find((link) => link.id === id) ??
-          [],
+          record.links.find((link) => link.id === id) ?? knownIssue(id) ?? [],
       )
     : record.links;
 
@@ -398,9 +413,7 @@ export function logDecision(body: LogDecisionBody): Outcome {
 
   if (predecessor instanceof Response) return predecessor;
 
-  const links = (body.issueIds ?? []).flatMap(
-    (id) => knownIssues.find((link) => link.id === id) ?? [],
-  );
+  const links = (body.issueIds ?? []).flatMap((id) => knownIssue(id) ?? []);
 
   const identifier = nextIdentifier(project);
   const now = new Date().toISOString();

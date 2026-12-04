@@ -68,7 +68,9 @@ export function documentEntry(document: DocumentItem): ViewerItem {
 }
 
 /** A document's caption: "<type> · Revision <n>", or "Revision <n>". */
-export function documentCaption(document: DocumentItem) {
+export function documentCaption(
+  document: Pick<DocumentItem, "typeName" | "revision">,
+) {
   return document.typeName === null || document.typeName === ""
     ? `Revision ${document.revision}`
     : `${document.typeName} · Revision ${document.revision}`;

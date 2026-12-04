@@ -1,9 +1,8 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { resetDecisionStore } from "@/mocks/fixtures/decisions-store.ts";
 import { failNext } from "@/mocks/state.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -23,10 +22,6 @@ function answerSection() {
 }
 
 describe("a decision", () => {
-  afterEach(() => {
-    resetDecisionStore();
-  });
-
   describe("reading", () => {
     it("shows a proposal with its options, properties and actions", async () => {
       const { container } = await opened("/decisions/D-00042-PLAT");

@@ -5,12 +5,11 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { initiativeIds } from "@/mocks/fixtures/people.ts";
-import { subInitiativeIds } from "@/mocks/fixtures/initiatives-tree.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 const platform = `/projects?initiative=${initiativeIds.platform}`;
-const portal = `/projects?initiative=${subInitiativeIds.portal}`;
+const portal = `/projects?initiative=${initiativeIds.payments}`;
 
 function failWith(status: number) {
   return () => HttpResponse.json({ detail: "Failed." }, { status });
@@ -42,7 +41,7 @@ describe("an initiative's page", () => {
 
     expect(
       within(section).getByRole("link", {
-        name: "Developer portal · no projects yet",
+        name: "Payments · no projects yet",
       }),
     ).toHaveAttribute("href", portal);
   });
@@ -55,7 +54,7 @@ describe("an initiative's page", () => {
     expect(
       within(trail).getByRole("link", { name: "Platform launch" }),
     ).toBeVisible();
-    expect(within(trail).getByText("Developer portal")).toHaveAttribute(
+    expect(within(trail).getByText("Payments")).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -65,12 +64,12 @@ describe("an initiative's page", () => {
   });
 
   it("tells a member their role and where it comes from", async () => {
-    await renderApp(portal, { persona: "viewer" });
+    await renderApp(portal, { persona: "contributor" });
 
     await expect(
       screen.findByText(/^Your role here:/u),
     ).resolves.toHaveTextContent(
-      "Your role here: Viewer, from Platform launch.",
+      "Your role here: Contributor, from Platform launch.",
     );
   });
 
@@ -93,8 +92,11 @@ describe("an initiative's daily updates", () => {
 
     const updates = await screen.findByRole("list", { name: "Updates" });
 
+    // One dated heading per update; the bodies hold lists of their own.
     await waitFor(() => {
-      expect(within(updates).getAllByRole("listitem")).toHaveLength(10);
+      expect(
+        within(updates).getAllByRole("heading", { level: 3 }),
+      ).toHaveLength(10);
     });
     expect(
       within(updates).getByRole("heading", {
@@ -108,7 +110,9 @@ describe("an initiative's daily updates", () => {
     );
 
     await waitFor(() => {
-      expect(within(updates).getAllByRole("listitem")).toHaveLength(13);
+      expect(
+        within(updates).getAllByRole("heading", { level: 3 }),
+      ).toHaveLength(13);
     });
     expect(
       screen.queryByRole("button", { name: "Show older updates" }),

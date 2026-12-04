@@ -1,7 +1,7 @@
 /**
  * The mock's decisions: a copy of the fixtures that writes change, and how
  * each record reads for the signed-in persona (scope, `canAnswer`, the
- * lifecycle fields). Tests call `resetDecisionStore` between cases.
+ * lifecycle fields). `resetMockState` puts them back.
  */
 import { everyone } from "./people.ts";
 import { projects } from "./projects.ts";
@@ -11,7 +11,7 @@ import {
   readableProjects,
   signedInPerson,
 } from "@/mocks/scope.ts";
-import { mockState } from "@/mocks/state.ts";
+import { mockState, onMockReset } from "@/mocks/state.ts";
 
 import type {
   Decision,
@@ -24,10 +24,12 @@ import type { FixtureDecision, FixtureLink } from "./decisions.ts";
 
 let records: FixtureDecision[] = [...seed];
 
-/** Back to the fixtures. */
+/** Back to the fixtures; `resetMockState` calls it. */
 export function resetDecisionStore() {
   records = [...seed];
 }
+
+onMockReset(resetDecisionStore);
 
 export function allRecords(): readonly FixtureDecision[] {
   return records;

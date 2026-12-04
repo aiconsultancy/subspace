@@ -1,9 +1,8 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { resetDecisionStore } from "@/mocks/fixtures/decisions-store.ts";
 import { failNext } from "@/mocks/state.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -14,10 +13,6 @@ async function rows() {
 }
 
 describe("the decisions log", () => {
-  afterEach(() => {
-    resetDecisionStore();
-  });
-
   describe("the decisions log", () => {
     it("opens on Proposed with counts and rows", async () => {
       const { container } = await renderApp("/decisions");

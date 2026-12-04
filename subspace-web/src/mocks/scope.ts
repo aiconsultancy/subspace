@@ -120,3 +120,12 @@ export function canReadProject(key: string) {
     (project) => project.key === key.toUpperCase() && !project.archived,
   );
 }
+
+/** A readable project by key or id, archived ones included. */
+export function readableProject(reference: string) {
+  const wanted = reference.toUpperCase();
+
+  return readableProjects().find(
+    (project) => project.key === wanted || project.id.toUpperCase() === wanted,
+  );
+}

@@ -2,9 +2,8 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { resetDecisionStore } from "@/mocks/fixtures/decisions-store.ts";
 import { problem } from "@/mocks/http.ts";
 import { failNext } from "@/mocks/state.ts";
 import { server } from "@/test/msw-server.ts";
@@ -23,10 +22,6 @@ function aside() {
 }
 
 describe("the decision lifecycle", () => {
-  afterEach(() => {
-    resetDecisionStore();
-  });
-
   it("changes the assignment and returns focus to its button", async () => {
     const { user, container } = await opened();
 
