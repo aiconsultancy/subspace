@@ -58,28 +58,22 @@ export function postgresGithubPollStore(db: Db): GithubPollStore {
         .pipe(Effect.asVoid),
     repositoryCount: (organisationId, policy) =>
       db
-        .select({
-          total: sql<number>`count(distinct ${projectRepositories.repository})::int`,
-        })
-        .from(projectRepositories)
-        .where(
-          queries.visibleRepositories(
+        .execute<{ total: number }>(
+          queries.repositoryCount(
             organisationId,
             policy ? readableProjectIds({ organisationId }, policy) : undefined,
           ),
+          "objects",
         )
         .pipe(Effect.map(([repository]) => repository?.total ?? 0)),
     pullRequestCount: (organisationId, policy) =>
       db
-        .select({
-          total: sql<number>`count(*)::int`,
-        })
-        .from(pullRequests)
-        .where(
-          queries.visiblePullRequests(
+        .execute<{ total: number }>(
+          queries.pullRequestCount(
             organisationId,
             policy ? readableIssueIds({ organisationId }, policy) : undefined,
           ),
+          "objects",
         )
         .pipe(Effect.map(([pulls]) => pulls?.total ?? 0)),
   };

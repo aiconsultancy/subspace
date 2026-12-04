@@ -51,12 +51,8 @@ export function sqliteGithubPollStore(db: SqliteDatabase): GithubPollStore {
         .pipe(Effect.asVoid),
     repositoryCount: (organisationId, policy) =>
       db
-        .select({
-          total: sql<number>`count(distinct ${sqlite.projectRepositories.repository})`,
-        })
-        .from(sqlite.projectRepositories)
-        .where(
-          queries.visibleRepositories(
+        .all<{ total: number }>(
+          queries.repositoryCount(
             organisationId,
             policy ? readableProjectIdsSqlite({ organisationId }, policy) : undefined,
           ),
@@ -64,12 +60,8 @@ export function sqliteGithubPollStore(db: SqliteDatabase): GithubPollStore {
         .pipe(Effect.map(([repository]) => repository?.total ?? 0)),
     pullRequestCount: (organisationId, policy) =>
       db
-        .select({
-          total: sql<number>`count(*)`,
-        })
-        .from(sqlite.pullRequests)
-        .where(
-          queries.visiblePullRequests(
+        .all<{ total: number }>(
+          queries.pullRequestCount(
             organisationId,
             policy ? readableIssueIdsSqlite({ organisationId }, policy) : undefined,
           ),
