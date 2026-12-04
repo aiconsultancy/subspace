@@ -28,9 +28,6 @@ import type { IssueCreateStore } from "./contract";
 import { issueLabelQueries } from "./label-queries";
 import { createIssueWith } from "./policy";
 
-const optionalCanonical = (id: string | null | undefined) =>
-  id === null || id === undefined ? id : canonicalId(id);
-
 /**
  * The SQLite issue creation statements, inside the caller's BEGIN IMMEDIATE transaction. That
  * transaction holds the write lock, so no row lock is taken here. Activity goes through `append`,
@@ -124,14 +121,6 @@ export function issueCreateSqlite(
           ...values,
           ...issueTextValues(values),
           organisationId: org,
-          projectId: canonicalId(values.projectId),
-          stateId: canonicalId(values.stateId),
-          assigneeId: optionalCanonical(values.assigneeId),
-          ownerId: optionalCanonical(values.ownerId),
-          createdById: canonicalId(values.createdById),
-          parentId: optionalCanonical(values.parentId),
-          milestoneId: optionalCanonical(values.milestoneId),
-          cycleId: optionalCanonical(values.cycleId),
         })
         .returning()
         .pipe(Effect.map(([row]) => row)),

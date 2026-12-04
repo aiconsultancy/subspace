@@ -1539,7 +1539,7 @@ for (const engine of engines)
       }),
     );
 
-    scenario("stores upper-case identifiers in canonical form and records no state change", (h) =>
+    scenario("stores upper-case identifiers and retains or clears sparse UUID fields", (h) =>
       Effect.gen(function* () {
         const fx = h.fx;
         const edited = yield* h.edit(
@@ -1548,15 +1548,29 @@ for (const engine of engines)
           edit(1, {
             stateId: fx.states.main.todo.toUpperCase(),
             assigneeId: fx.people.assignee.toUpperCase(),
+            parentId: fx.issues.tracker.id.toUpperCase(),
           }),
         );
         expect(edited).toMatchObject({
           stateId: fx.states.main.todo,
           assigneeId: fx.people.assignee,
+          parent: "MAIN-4",
           version: 2,
         });
-        expect(yield* h.audits("subject")).toEqual(["issueUpdated|assigneeId,stateId"]);
+        expect(yield* h.audits("subject")).toEqual(["issueUpdated|assigneeId,parentId,stateId"]);
         expect(yield* h.events()).toEqual(["MAIN-1 issueUpdated"]);
+        const retained = yield* h.edit(
+          "admin",
+          "subject",
+          edit(2, { title: "Sparse edit", assigneeId: undefined }),
+        );
+        expect(retained).toMatchObject({ assigneeId: fx.people.assignee, parent: "MAIN-4" });
+        const cleared = yield* h.edit(
+          "admin",
+          "subject",
+          edit(3, { assigneeId: null, parentId: null }),
+        );
+        expect(cleared).toMatchObject({ assigneeId: null, parent: null, version: 4 });
       }),
     );
 
