@@ -65,7 +65,11 @@ export interface PendingDevice extends DeviceCredential {
 /** Answers now (in memory) or later (IndexedDB); callers await either. */
 export interface PairingStore {
   readonly readPaired: () => Awaitable<PairedDevice | null>;
-  /** Saves the paired device and drops every pending key. */
+  /**
+   * Saves the paired device and drops the pending key it was confirmed
+   * from (the same fingerprint). Other pending keys stay: each waits for
+   * its own invite.
+   */
   readonly writePaired: (device: PairedDevice) => Awaitable<void>;
   readonly listPending: () => Awaitable<PendingDevice[]>;
   readonly writePending: (device: PendingDevice) => Awaitable<void>;
@@ -174,7 +178,7 @@ export function memoryPairingStore(): PairingStore {
     readPaired: () => paired,
     writePaired: (device) => {
       paired = device;
-      pending.clear();
+      pending.delete(device.fingerprint);
     },
     listPending: () => [...pending.values()],
     writePending: (device) => {
@@ -295,7 +299,7 @@ export function indexedDbPairingStore(
       readPairedDevice(await read((store) => store.get(pairedKey))) ?? null,
     writePaired: async (device) => {
       await write((store) => {
-        store.delete(pendingRange());
+        store.delete(pendingKey(device.fingerprint));
         store.put(device, pairedKey);
       });
     },
