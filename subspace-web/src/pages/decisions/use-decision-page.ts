@@ -25,7 +25,7 @@ import type { DecisionDetail } from "@/integrations/decisions/types.ts";
  * editors are dropped.
  */
 export function useDecisionPage(reference: string) {
-  const { api, auth } = useServices();
+  const { api } = useServices();
   const queryClient = useQueryClient();
   const identity = useIdentity();
   const directory = useProjectDirectory();
@@ -118,9 +118,6 @@ export function useDecisionPage(reference: string) {
       void queryClient.resetQueries({
         queryKey: decisionKeys.detail(reference),
       });
-    },
-    signIn: () => {
-      auth.noteUnauthorised();
     },
   };
 }

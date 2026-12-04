@@ -3,7 +3,7 @@ import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 
 import { AccessPanel } from "./AccessPanel.tsx";
 import { InitiativePicker } from "./InitiativePicker.tsx";
-import { RefreshNotice } from "./RefreshNotice.tsx";
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 
 import type { AccessPageState } from "./use-access-page.ts";
 

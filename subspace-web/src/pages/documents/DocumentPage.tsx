@@ -1,3 +1,4 @@
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { getRouteApi } from "@tanstack/react-router";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
@@ -47,6 +48,7 @@ export function DocumentPage() {
         title={reference}
         description={`${documentKindLabel(document.type, document.subtype)} document`}
       />
+      <RefreshNotice failed={page.document.isRefetchError} />
       <DocumentContent
         reference={reference}
         requested={requested}

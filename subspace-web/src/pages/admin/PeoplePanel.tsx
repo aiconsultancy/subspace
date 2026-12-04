@@ -2,7 +2,7 @@ import { panelFrameClass } from "@/components/patterns/classes.ts";
 import { Input } from "@/components/ui/input.tsx";
 
 import { PeopleTable } from "./PeopleTable.tsx";
-import { RefreshNotice } from "./RefreshNotice.tsx";
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 
 import type { PeoplePageState } from "./use-people-page.ts";
 

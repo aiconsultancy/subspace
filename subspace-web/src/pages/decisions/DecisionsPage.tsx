@@ -1,3 +1,4 @@
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { useState } from "react";
 
 import { Button, PageHeader, ReadOnlyNotice } from "./kit.ts";
@@ -64,6 +65,7 @@ export function DecisionsPage() {
           onChange={change}
         />
       </div>
+      <RefreshNotice failed={list.data !== undefined && list.isRefetchError} />
       <DecisionList
         filters={filters}
         decisions={countsError === null ? decisions : undefined}
@@ -78,9 +80,6 @@ export function DecisionsPage() {
         onRetry={() => {
           void list.refetch();
           void counts.refetch();
-        }}
-        onSignIn={() => {
-          log.signIn();
         }}
         onClearFilters={() => {
           change(

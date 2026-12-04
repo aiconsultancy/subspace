@@ -10,7 +10,6 @@ import {
   useLiveRefresh,
   useOnAccessChange,
   useProjectDirectory,
-  useServices,
 } from "./data.ts";
 import { byName, loggableProjects, viewOnlyInitiatives } from "./access.ts";
 import { readFilters, searchFor } from "./filters.ts";
@@ -31,7 +30,6 @@ export function useDecisionLog() {
   const search = route.useSearch();
   const navigate = route.useNavigate();
   const identity = useIdentity();
-  const { auth } = useServices();
   const queryClient = useQueryClient();
   const directory = useProjectDirectory();
 
@@ -74,8 +72,5 @@ export function useDecisionLog() {
     viewOnly: viewOnlyInitiatives(identity),
     projectChoices: byName(projects).map(({ key, name }) => ({ key, name })),
     severalProjects: projects.length > 1,
-    signIn: () => {
-      auth.noteUnauthorised();
-    },
   };
 }

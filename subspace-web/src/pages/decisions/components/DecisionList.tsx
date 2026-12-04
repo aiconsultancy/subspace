@@ -28,7 +28,6 @@ export interface DecisionListProps {
   readonly moreError: unknown;
   readonly onMore: () => void;
   readonly onRetry: () => void;
-  readonly onSignIn: () => void;
   readonly onClearFilters: () => void;
 }
 
@@ -86,17 +85,11 @@ export function DecisionList({
   moreError,
   onMore,
   onRetry,
-  onSignIn,
   onClearFilters,
 }: DecisionListProps) {
   if (decisions === undefined && error !== null)
     return (
-      <ProblemState
-        error={toApiError(error)}
-        what="page"
-        onRetry={onRetry}
-        onSignIn={onSignIn}
-      />
+      <ProblemState error={toApiError(error)} what="page" onRetry={onRetry} />
     );
 
   if (decisions === undefined)

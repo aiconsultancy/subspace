@@ -1,6 +1,5 @@
 import { useLabels } from "@/integrations/issues/queries.ts";
 import { activeFilterCount, isFiltered } from "@/integrations/issues/query.ts";
-import { useSignInAgain } from "@/pages/issues/use-sign-in-again.ts";
 
 import { FiltersPanel } from "./FiltersPanel.tsx";
 import { IssueList } from "./IssueList.tsx";
@@ -45,7 +44,6 @@ export function IssueListSection({
   onRetry,
 }: IssueListSectionProps) {
   const labels = useLabels(controls.filtersOpen);
-  const signIn = useSignInAgain();
   const { filters } = controls;
 
   return (
@@ -85,7 +83,6 @@ export function IssueListSection({
             controls.setSubIssues(true);
           }}
           onRetry={onRetry}
-          onSignIn={signIn}
         />
       )}
     </>

@@ -64,10 +64,6 @@ export function AccountProblemPage({ error }: AccountProblemPageProps) {
       : router.invalidate());
   };
 
-  const here = atProblemPage
-    ? safeReturnUrl(search.returnUrl ?? "/")
-    : router.state.location.href;
-
   return (
     <StandalonePage>
       <h1 className="text-2xl font-semibold text-strong">
@@ -81,9 +77,6 @@ export function AccountProblemPage({ error }: AccountProblemPageProps) {
         what="account"
         onRetry={() => {
           void retry();
-        }}
-        onSignIn={() => {
-          void router.navigate({ to: "/sign-in", search: { returnUrl: here } });
         }}
         actions={
           <Button

@@ -44,6 +44,8 @@ export function useIssuePage(key: string, onAccessChange: () => void) {
     issue,
     /** Why there is no issue to show (null while it loads). */
     failure: issue ? null : failure,
+    /** A refresh failed while the issue is on screen. */
+    refreshFailed: issue !== undefined && query.isRefetchError,
     project,
     /** The person may change the issue: edit rights, project and issue not archived. */
     canEdit:

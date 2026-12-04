@@ -3,10 +3,10 @@ import { useState } from "react";
 import { DiscardDialog } from "@/components/patterns/DiscardDialog.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
 import { useIssuePage } from "@/pages/issues/use-issue-page.ts";
-import { useSignInAgain } from "@/pages/issues/use-sign-in-again.ts";
 
 import { EditIssueAction } from "./EditIssueAction.tsx";
 import { IssueDetailView } from "./IssueDetailView.tsx";
@@ -16,7 +16,6 @@ export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
   const [editing, setEditing] = useState(false);
   const [propertyDirty, setPropertyDirty] = useState(false);
   const [accessResets, setAccessResets] = useState(0);
-  const signIn = useSignInAgain();
 
   const page = useIssuePage(issueKey, () => {
     setEditing(false);
@@ -47,6 +46,7 @@ export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
       ) : (
         <PageHeader title={issueKey} />
       )}
+      <RefreshNotice failed={page.refreshFailed} />
       {issue ? (
         <IssueDetailView
           key={accessResets}
@@ -64,7 +64,6 @@ export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
           error={page.failure}
           what="issue"
           onRetry={page.handleRetry}
-          onSignIn={signIn}
         />
       ) : null}
       {!issue && !page.failure ? (
