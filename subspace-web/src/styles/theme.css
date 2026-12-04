@@ -1,0 +1,130 @@
+/*
+ * Theme tokens: the only file that may hold colour literals.
+ *
+ * Dark is Twilight Two and light is Subspace Channel Light, mapped from the
+ * desktop themes in subspace-framework/host/app/themes/. Names follow
+ * shadcn/ui, plus Subspace's own surfaces (pane, chrome, line, hair, select,
+ * strong), status colours and tones. Components use the semantic utilities
+ * (bg-background, text-muted-foreground, border-hair…), never these values.
+ */
+
+:root,
+.light {
+  --background: #ffffff;
+  --foreground: #1d1d1f;
+  --card: #f2f2ef;
+  --card-foreground: #1d1d1f;
+  --popover: #ffffff;
+  --popover-foreground: #1d1d1f;
+  --primary: #0969da;
+  --primary-hover: #0860ca;
+  --primary-foreground: #ffffff;
+  --secondary: #ecebe8;
+  --secondary-hover: #e2e1dd;
+  --secondary-foreground: #2b2b2a;
+  --muted: #f3f5f8;
+  --muted-foreground: #656d76;
+  --accent: #dbe7fb;
+  --accent-foreground: #1d1d1f;
+  --destructive: #cf222e;
+  --destructive-foreground: #ffffff;
+  --border: #d0d7de;
+  --input: #d0d7de;
+  --ring: #0969da;
+  --link: #0969da;
+  --link-hover: #0550ae;
+
+  --sidebar: #f6f8fa;
+  --sidebar-foreground: #3d3d3a;
+  --sidebar-border: #d0d7de;
+  --sidebar-accent: #e8e8e5;
+  --sidebar-accent-foreground: #1d1d1f;
+  --sidebar-primary: #0969da;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-ring: #0969da;
+
+  --pane: #f7f7f5;
+  --chrome: #f6f8fa;
+  --line: #d0d7de;
+  --hair: #d0d7de;
+  --select: #dbe7fb;
+  --strong: #1d1d1f;
+  --overlay: #00000040;
+
+  --success: #1a7f37;
+  --success-foreground: #ffffff;
+  --warning: #9a6700;
+  --warning-foreground: #ffffff;
+  --danger: #cf222e;
+  --danger-foreground: #ffffff;
+  --info: #0969da;
+  --info-foreground: #ffffff;
+
+  --tone-red: #cf222e;
+  --tone-orange: #bc4c00;
+  --tone-yellow: #9a6700;
+  --tone-green: #1a7f37;
+  --tone-blue: #0969da;
+  --tone-cyan: #0e7f99;
+  --tone-magenta: #8250df;
+}
+
+.dark {
+  --background: #131312;
+  --foreground: #d6d3cc;
+  --card: #201f1d;
+  --card-foreground: #d6d3cc;
+  --popover: #201f1d;
+  --popover-foreground: #d6d3cc;
+  --primary: #cfa95e;
+  --primary-hover: #d8b56f;
+  --primary-foreground: #17150f;
+  --secondary: #201f1d;
+  --secondary-hover: #2b2a27;
+  --secondary-foreground: #d6d3cc;
+  --muted: #201f1d;
+  --muted-foreground: #96938a;
+  --accent: #2e2b22;
+  --accent-foreground: #f0eee9;
+  --destructive: #ef6f66;
+  --destructive-foreground: #17150f;
+  --border: #2b2a27;
+  --input: #34322d;
+  --ring: #cfa95e;
+  --link: #cfa95e;
+  --link-hover: #e6c888;
+
+  --sidebar: #1a1a18;
+  --sidebar-foreground: #d6d3cc;
+  --sidebar-border: #2b2a27;
+  --sidebar-accent: #2e2b22;
+  --sidebar-accent-foreground: #f0eee9;
+  --sidebar-primary: #cfa95e;
+  --sidebar-primary-foreground: #17150f;
+  --sidebar-ring: #cfa95e;
+
+  --pane: #131312;
+  --chrome: #1a1a18;
+  --line: #34322d;
+  --hair: #2b2a27;
+  --select: #2e2b22;
+  --strong: #f0eee9;
+  --overlay: #00000073;
+
+  --success: #a3bd6c;
+  --success-foreground: #17150f;
+  --warning: #e2c47e;
+  --warning-foreground: #17150f;
+  --danger: #ef6f66;
+  --danger-foreground: #17150f;
+  --info: #8a989b;
+  --info-foreground: #17150f;
+
+  --tone-red: #ef6f66;
+  --tone-orange: #e0a94a;
+  --tone-yellow: #e2c47e;
+  --tone-green: #a3bd6c;
+  --tone-blue: #8aa4c8;
+  --tone-cyan: #8a989b;
+  --tone-magenta: #c49bc0;
+}
