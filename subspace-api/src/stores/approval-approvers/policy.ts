@@ -19,7 +19,8 @@ export type ApprovalCandidateReads<P extends ApprovalPerson> = {
   readonly mode: () => Query<ApprovalAccessMode>;
   /** Active human members who own, belong to or stake the initiative branch, in name order. */
   readonly people: (scope: {
-    readonly initiativeId: string;
+    readonly initiativeId: string | null;
+    readonly administratorsOnly?: boolean;
     readonly ancestorIds: readonly string[];
     readonly onlyUserId?: string;
   }) => Query<readonly P[]>;
@@ -33,10 +34,18 @@ export function approvalCandidatesWith<P extends ApprovalPerson>(
   onlyUserId?: string,
 ) {
   return Effect.gen(function* () {
-    if (!initiativeId) return [];
+    const mode = yield* reads.mode();
+    if (!initiativeId) {
+      const people = yield* reads.people({
+        initiativeId: null,
+        ancestorIds: [],
+        onlyUserId,
+        administratorsOnly: mode === "scoped",
+      });
+      return people.map(({ id, displayName }): ApprovalCandidate => ({ userId: id, displayName }));
+    }
     const placement = yield* reads.placement(initiativeId);
     if (!placement || placement.archived) return [];
-    const mode = yield* reads.mode();
     const people = yield* reads.people({
       initiativeId,
       ancestorIds: mode === "scoped" ? placement.ancestorIds : [initiativeId],
@@ -72,10 +81,7 @@ export function validateApprovalApproversWith<P extends ApprovalPerson>(
       );
       if (entries.some(([, id]) => !candidates.has(id)))
         return yield* Effect.fail(
-          problem(
-            400,
-            "Choose an active human member or linked stakeholder of the project initiative.",
-          ),
+          problem(400, "Choose an active human who can contribute to the project."),
         );
     }
     return Object.fromEntries(entries);

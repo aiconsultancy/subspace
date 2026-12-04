@@ -17,13 +17,16 @@ test("a named approver is checked by custom document type and must remain eligib
   const project = {
     archivedAt: null,
     initiativeId,
+    requiredHumanApprovalTypes: [documentTypeId],
     humanApprovalApprovers: { [documentTypeId]: approver.id },
+    humanApprovalRules: {},
   };
   const decision = {
     recordedById: other.id,
     madeByType: "agent",
     projectId: crypto.randomUUID(),
     version: 1,
+    approvalProgress: null,
     status: "proposed",
     choices: {
       options: [
@@ -41,6 +44,7 @@ test("a named approver is checked by custom document type and must remain eligib
       Effect.succeed(initiative === initiativeId && user === approver.id),
     documentType: () => Effect.succeed({ type: "general", documentTypeId }),
     member: () => Effect.succeed(undefined),
+    hasDesignEvidence: () => Effect.succeed(true),
   };
 
   expect(

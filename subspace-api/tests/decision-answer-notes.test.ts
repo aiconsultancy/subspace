@@ -112,6 +112,7 @@ const unread = () => Effect.die("no approval target is read in these cases");
 const reads: ApprovalReads = {
   canReadTarget: unread,
   currentDocument: unread,
+  hasDesignEvidence: unread,
   isCandidate: unread,
   documentType: unread,
   member: unread,

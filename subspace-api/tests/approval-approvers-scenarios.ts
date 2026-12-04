@@ -166,11 +166,11 @@ export function approvalScenarios(harness: ApprovalHarness) {
       }),
     ));
 
-  test("returns no candidates without an initiative or on an archived branch", () =>
+  test("limits standalone approval candidates to administrators in scoped mode", () =>
     harness("scoped", (backend, data) =>
       Effect.gen(function* () {
         const lead = yield* backend.member(data.users.lead.id);
-        expect(yield* backend.candidates(lead, null)).toEqual([]);
+        expect(yield* backend.candidates(lead, null)).toEqual([row(data.users.admin)]);
         expect(yield* backend.candidates(lead, data.initiatives.archived.id)).toEqual([]);
         expect(yield* backend.candidates(lead, data.initiatives.underArchived.id)).toEqual([]);
       }),

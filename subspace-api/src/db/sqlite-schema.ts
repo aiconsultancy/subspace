@@ -1,3 +1,4 @@
+import type { ApprovalProgress, HumanApprovalRules } from "../human-approval-rules";
 import { sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
@@ -699,6 +700,7 @@ export const projects = sqliteTable(
     requiredHumanApprovalTypes: json<string[]>("required_human_approval_types")
       .notNull()
       .default([]),
+    humanApprovalRules: json<HumanApprovalRules>("human_approval_rules").notNull().default({}),
     humanApprovalApprovers: json<Record<string, string>>("human_approval_approvers")
       .notNull()
       .default({}),
@@ -728,6 +730,7 @@ export const projects = sqliteTable(
     boolCheck("projects", t.requireFrontendDesignApproval),
     jsonCheck("projects", t.requiredHumanApprovalTypes, "array"),
     jsonCheck("projects", t.humanApprovalApprovers, "object"),
+    jsonCheck("projects", t.humanApprovalRules, "object"),
     jsonCheck("projects", t.cycleSettings, "object"),
     foreignKey({
       columns: [t.organisationId, t.initiativeId],
@@ -1209,6 +1212,7 @@ export const decisions = sqliteTable(
     alternatives: text().notNull().default(""),
     alternativesKey: text("alternatives_key").notNull(),
     choices: json<typeof DecisionChoices.Type>("choices"),
+    approvalProgress: json<ApprovalProgress>("approval_progress"),
     selectedOptionId: text("selected_option_id"),
     answerNotes: text("answer_notes"),
     assigneeId: uuid("assignee_id"),
@@ -1267,6 +1271,7 @@ export const decisions = sqliteTable(
     enumCheck("project_decisions", t.evidenceKind, evidenceKinds),
     dateCheck("project_decisions", t.decidedOn),
     jsonCheck("project_decisions", t.choices, "object"),
+    jsonCheck("project_decisions", t.approvalProgress, "object"),
     jsonCheck("project_decisions", t.chatAnswerSource, "object"),
     jsonCheck("project_decisions", t.tags, "array"),
     foreignKey({

@@ -39,7 +39,7 @@ export function approvalCandidateReadsSqlite(db: Reader, member: Member) {
         Effect.map(([row]) => row && { archived: row.archived, ancestorIds: row.ancestorIds }),
       ),
     mode: () => access.mode(member),
-    people: ({ initiativeId, ancestorIds, onlyUserId }) =>
+    people: ({ initiativeId, ancestorIds, onlyUserId, administratorsOnly }) =>
       db
         .select()
         .from(users)
@@ -47,7 +47,10 @@ export function approvalCandidateReadsSqlite(db: Reader, member: Member) {
           and(
             candidates.activeHuman(organisationId),
             onlyUserId ? eq(users.id, canonical(onlyUserId)) : undefined,
-            candidates.branchPeople(canonical(initiativeId), ancestorIds.map(canonical)),
+            initiativeId
+              ? candidates.branchPeople(canonical(initiativeId), ancestorIds.map(canonical))
+              : undefined,
+            administratorsOnly ? eq(users.role, "admin") : undefined,
           ),
         )
         .orderBy(sql`${users.displayName} collate binary`, asc(users.id)),

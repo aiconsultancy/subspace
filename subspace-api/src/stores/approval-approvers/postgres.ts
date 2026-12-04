@@ -32,7 +32,7 @@ export function approvalCandidateReadsPostgres(db: Db, member: Member) {
         Effect.map(([row]) => row && { archived: row.archived, ancestorIds: row.ancestorIds }),
       ),
     mode: () => initiativeMode(db, member),
-    people: ({ initiativeId, ancestorIds, onlyUserId }) =>
+    people: ({ initiativeId, ancestorIds, onlyUserId, administratorsOnly }) =>
       db
         .select()
         .from(users)
@@ -40,7 +40,8 @@ export function approvalCandidateReadsPostgres(db: Db, member: Member) {
           and(
             candidates.activeHuman(member.organisationId),
             onlyUserId ? eq(users.id, onlyUserId) : undefined,
-            candidates.branchPeople(initiativeId, ancestorIds),
+            initiativeId ? candidates.branchPeople(initiativeId, ancestorIds) : undefined,
+            administratorsOnly ? eq(users.role, "admin") : undefined,
           ),
         )
         .orderBy(asc(users.displayName), asc(users.id)),

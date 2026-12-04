@@ -210,7 +210,11 @@ export function editIssueWith(
     const assignsAgent = yield* activePeopleWith(store, editable, project.initiativeId);
     const changesAgent = assignsAgent && editable.assigneeId?.toLowerCase() !== issue.assigneeId;
     let addsFrontend = false;
-    if (project.requireFrontendDesignApproval && labelIds) {
+    if (
+      labelIds &&
+      (project.requireFrontendDesignApproval ||
+        project.requiredHumanApprovalTypes.includes("design"))
+    ) {
       const before = yield* hasFrontendLabelWith(
         store.approvals,
         yield* store.approvals.issueLabelIds(issue.id),
@@ -238,7 +242,7 @@ export function editIssueWith(
       const enteringScope =
         changesType && (ready.readyForAgents || (state ?? stateBefore) === "started");
       if (starts || offers || enteringScope)
-        yield* requireHumanApprovalsWith(store.approvals, issue, project, labelIds ?? []);
+        yield* requireHumanApprovalsWith(store.approvals, issue, project, labelIds);
     }
     yield* planningRefsWith(store, issue.projectId, editable);
     const parent = yield* linkParentWith(store, member, parentId, issue.id);

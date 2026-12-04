@@ -1,3 +1,4 @@
+import type { ApprovalProgress } from "../../human-approval-rules";
 import { Effect } from "effect";
 import {
   approvalTarget,
@@ -522,7 +523,8 @@ export function changeDecisionWith(
       trustedChat !== "slack"
     )
       return yield* Effect.fail(problem(403, "Submit Slack answers through the Slack relay."));
-    const status = "status" in input ? input.status : undefined;
+    let status = "status" in input ? input.status : undefined;
+    let progress: ApprovalProgress | null = null;
     const approval = approvalTarget(prior.choices);
     if (
       approval &&
@@ -590,9 +592,19 @@ export function changeDecisionWith(
         actor,
         yield* store.authorisation.scoped(actor),
       );
-      yield* requireDecisionAnswerWith(store.approvals, actor, policy, prior, joined.project);
+      progress = yield* requireDecisionAnswerWith(
+        store.approvals,
+        actor,
+        policy,
+        prior,
+        joined.project,
+        {
+          approving: status === "accepted",
+          ruleVersion: "approvalRuleVersion" in input ? input.approvalRuleVersion : undefined,
+        },
+      );
     }
-    const resolution: Partial<
+    let resolution: Partial<
       Pick<DecisionRecord, "selectedOptionId" | "chatAnswerSource" | "answerNotes" | "choices">
     > =
       "status" in input && input.status !== "withdrawn"
@@ -603,6 +615,16 @@ export function changeDecisionWith(
             new Date(),
           )
         : {};
+    const vote = progress ? status : undefined;
+    if (progress && status === "accepted") {
+      if (resolution.answerNotes)
+        return yield* Effect.fail(problem(400, "Send approval feedback with Request changes."));
+      progress = { ...progress, approvedBy: [...progress.approvedBy, actor.id] };
+      if (progress.mode === "all" && progress.approvedBy.length < progress.approvers.length) {
+        status = undefined;
+        resolution = {};
+      }
+    }
     const {
       version: _version,
       issueIds,
@@ -723,8 +745,13 @@ export function changeDecisionWith(
         }
       : {};
     const changedFields = Object.keys(input).filter(
-      (key) => key !== "version" && (key !== "answerNotes" || resolution.answerNotes),
+      (key) =>
+        key !== "version" &&
+        key !== "approvalRuleVersion" &&
+        (key !== "answerNotes" || resolution.answerNotes),
     );
+    if (vote && !status) changedFields.splice(0, changedFields.length, "approvalProgress");
+    if (vote && status) changedFields.push("approvalProgress");
     if (resolution.selectedOptionId) changedFields.push("madeBy");
     if (primaryIssueId !== undefined && !requestedPrimaryIssueId)
       changedFields.push("primaryIssueId");
@@ -746,6 +773,7 @@ export function changeDecisionWith(
       ...(status ? { status, ...statusFields(status, member.id) } : {}),
       ...resolution,
       ...attribution,
+      approvalProgress: "status" in input ? progress : undefined,
       chatExpiresAt,
       tags: fields.tags ? [...new Set(fields.tags)] : undefined,
       version: prior.version + 1,
@@ -755,6 +783,7 @@ export function changeDecisionWith(
     yield* saveRevision(store, member, id, changedFields);
     yield* auditDecision(store, result, status ? "decisionStatusChanged" : "decisionUpdated", {
       fields: changedFields,
+      ...(vote && progress ? { approvalVote: vote, ruleVersion: progress.ruleVersion } : {}),
     });
     const links = issueIds ?? (yield* store.linkedIssueIds(id));
     yield* notifyDecision(

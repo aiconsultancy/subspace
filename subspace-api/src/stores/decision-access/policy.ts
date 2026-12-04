@@ -2,6 +2,7 @@ import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
 import { approvalTarget } from "../../decision-choices";
 import { approvalType } from "../../document-approval-policy";
+import type { ApprovalProgress } from "../../human-approval-rules";
 import { isAdministrator, type Member } from "../../identity";
 import { problem, problemTypes, typedProblem } from "../../problems";
 import type { decisions, projects } from "../../schema";
@@ -13,7 +14,13 @@ import {
 
 type Proposal = Pick<
   typeof decisions.$inferSelect,
-  "status" | "version" | "choices" | "projectId" | "madeByType" | "recordedById"
+  | "status"
+  | "version"
+  | "choices"
+  | "projectId"
+  | "madeByType"
+  | "recordedById"
+  | "approvalProgress"
 >;
 type OwnedProposal = Proposal & {
   readonly assigneeId?: string | null;
@@ -21,7 +28,11 @@ type OwnedProposal = Proposal & {
 };
 type Project = Pick<
   typeof projects.$inferSelect,
-  "initiativeId" | "archivedAt" | "humanApprovalApprovers"
+  | "initiativeId"
+  | "archivedAt"
+  | "humanApprovalApprovers"
+  | "humanApprovalRules"
+  | "requiredHumanApprovalTypes"
 >;
 type Actor = Pick<Member, "id" | "role" | "agentRank" | "source">;
 type Target = NonNullable<ReturnType<typeof approvalTarget>>;
@@ -47,6 +58,7 @@ export type ApprovalReads = {
     target: Target["target"],
   ) => Query<Pick<ApprovalDocument, "type" | "documentTypeId"> | undefined>;
   readonly member: (id: string) => Query<Member | undefined>;
+  readonly hasDesignEvidence: (target: Target["target"], lockEvidence: boolean) => Query<boolean>;
 };
 
 export function decisionMissingWith(
@@ -123,6 +135,33 @@ export function currentApprovalDocument(
   });
 }
 
+function currentProgress(
+  decision: Proposal,
+  project: Project,
+  document: { type: string; documentTypeId: string | null },
+): ApprovalProgress | null {
+  const rule = project.humanApprovalRules[approvalType(document)];
+  if (!rule?.ruleVersion) return null;
+  if (decision.approvalProgress?.ruleVersion === rule.ruleVersion) return decision.approvalProgress;
+  return { ...rule, ruleVersion: rule.ruleVersion, approvedBy: [] };
+}
+
+export function approvalProgressWith(
+  reads: Pick<ApprovalReads, "documentType">,
+  decision: Proposal,
+  project: Project,
+  exposed: boolean,
+) {
+  return Effect.gen(function* () {
+    const target = approvalTarget(decision.choices);
+    if (!exposed || !target) return null;
+    if (decision.status !== "proposed") return decision.approvalProgress;
+    if (!Object.keys(project.humanApprovalRules).length) return null;
+    const document = yield* reads.documentType(target.target);
+    return document ? currentProgress(decision, project, document) : null;
+  });
+}
+
 export function mayWithdrawDecision(member: Actor, decision: Pick<Proposal, "recordedById">) {
   return (
     isAdministrator(member) ||
@@ -154,6 +193,7 @@ export function requireDecisionAnswerWith(
   policy: InitiativePolicy | null,
   decision: OwnedProposal,
   project: Project,
+  reply?: { readonly approving: boolean; readonly ruleVersion?: string },
 ) {
   return Effect.gen(function* () {
     const admin = isAdministrator(member);
@@ -177,19 +217,52 @@ export function requireDecisionAnswerWith(
     if (member.agentRank && (decision.choices || (policy && decision.madeByType === "human")))
       return yield* Effect.fail(problem(403, "A person must resolve this decision."));
     const approval = approvalTarget(decision.choices);
-    if (!approval) return;
     if (!admin && !(yield* canReadDecisionApproval(reads, policy, decision.choices)))
       return yield* Effect.fail(problem(404, "Document not found."));
-    const document = yield* currentApprovalDocument(reads, decision.projectId, approval);
-    const requiredUser = project.humanApprovalApprovers[approvalType(document)];
+    const document = approval
+      ? yield* currentApprovalDocument(reads, decision.projectId, approval)
+      : undefined;
+    const progress = document ? currentProgress(decision, project, document) : null;
+    if (reply?.ruleVersion !== undefined && reply.ruleVersion !== progress?.ruleVersion)
+      return yield* Effect.fail(
+        problem(
+          409,
+          "The approval rule changed. Read the current decision before voting.",
+          decision.version,
+        ),
+      );
+    if (!approval || !document) return null;
+    if (progress) {
+      if (!progress.approvers.includes(member.id) || progress.approvedBy.includes(member.id))
+        return yield* Effect.fail(
+          problem(403, "Only a selected reviewer who has not voted can answer."),
+        );
+      const eligible = progress.mode === "all" ? progress.approvers : [member.id];
+      for (const id of eligible) {
+        if (!(yield* reads.isCandidate(project.initiativeId, id)))
+          return yield* Effect.fail(problem(403, "The selected reviewer is unavailable."));
+      }
+    } else {
+      const requiredUser = project.humanApprovalApprovers[approvalType(document)];
+      if (
+        requiredUser &&
+        (member.id !== requiredUser ||
+          !(yield* reads.isCandidate(project.initiativeId, requiredUser)))
+      )
+        return yield* Effect.fail(
+          problem(403, "The project’s selected approver must resolve this decision."),
+        );
+    }
     if (
-      requiredUser &&
-      (member.id !== requiredUser ||
-        !(yield* reads.isCandidate(project.initiativeId, requiredUser)))
+      reply?.approving &&
+      approval.field === "designApproval" &&
+      project.requiredHumanApprovalTypes.includes("design") &&
+      !(yield* reads.hasDesignEvidence(approval.target, true))
     )
       return yield* Effect.fail(
-        problem(403, "The project’s selected approver must resolve this decision."),
+        problem(409, "Embed a ready screenshot in the current frontend Design revision."),
       );
+    return progress;
   });
 }
 

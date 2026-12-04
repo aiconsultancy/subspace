@@ -49,6 +49,11 @@ fn row(item: &Value, decider_id: Option<&str>, deciders: &[Value], recorded_by: 
         "decidedOn": text(item, "decidedOn"),
         "projectId": text(item, "projectId"),
         "projectKey": "",
+        "hasChoices": item.get("documentApproval").is_some_and(|approval| !approval.is_null())
+            || item["hasChoices"] == true,
+        "isDocumentApproval": item.get("isDocumentApproval"),
+        "canAnswer": item.get("canAnswer"),
+        "approvalProgress": item["documentApproval"].get("approvalProgress"),
         "project": item.get("project").cloned().unwrap_or(Value::Null),
         "supersedesId": summary_id("supersedes"),
         "supersededById": summary_id("supersededBy"),
@@ -117,6 +122,11 @@ fn detail(item: &Value, decider_id: Option<&str>, recorded_by: &str) -> Value {
         "why": text(item, "why"),
         "implications": text(item, "implications"),
         "alternatives": "",
+        "choices": choices(item),
+        "selectedOptionId": selected_option(item),
+        "answerNotes": item.get("answerNotes"),
+        "chatExpiresAt": item.get("chatExpiresAt"),
+        "chatAnswerSource": item.get("chatAnswerSource"),
         "acceptedAt": item.get("acceptedAt").cloned().unwrap_or(Value::Null),
         "acceptedByUserId": item.get("acceptedByUserId").cloned().unwrap_or(Value::Null),
         "provenance": {"madeByType": "human", "madeByUserId": decider_id},
@@ -131,4 +141,32 @@ fn detail(item: &Value, decider_id: Option<&str>, recorded_by: &str) -> Value {
             "kind": "human",
         },
     })
+}
+
+fn choices(item: &Value) -> Value {
+    let approval = &item["documentApproval"];
+    if approval.is_null() {
+        return item["choices"].clone();
+    }
+    json!({
+        "options": [
+            {"id": "approve-document", "label": "Approve document"},
+            {"id": "request-changes", "label": "Request changes"},
+        ],
+        "recommendedOptionId": "approve-document",
+        "documentApproval": {
+            "issueId": approval["issueId"],
+            "documentId": approval["documentId"],
+            "documentRevision": approval["revisionNumber"],
+            "revisionNotes": approval["feedback"],
+        },
+    })
+}
+
+fn selected_option(item: &Value) -> Value {
+    match item["documentApproval"]["status"].as_str() {
+        Some("approved") => json!("approve-document"),
+        Some("changesRequested") => json!("request-changes"),
+        _ => item["selectedOptionId"].clone(),
+    }
 }

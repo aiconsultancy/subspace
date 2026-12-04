@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { Client, type Notification } from "pg";
-import { approveDocument, requestDesignChanges } from "../src/decision-choices";
+import { approveDesign, approveDocument, requestDesignChanges } from "../src/decision-choices";
 import { Database, databaseLayer } from "../src/db";
 import type { SelectedDatabase } from "../src/db/selected";
 import { sqliteComparisonKey } from "../src/db/sqlite-lowercase";
@@ -150,8 +150,8 @@ type Harness = {
     name: Named,
     values: { readonly readyForAgents: boolean },
   ) => Effect.Effect<void, unknown>;
-  /** An accepted general approval of the gated issue's document. */
-  readonly decideGate: () => Effect.Effect<void, unknown>;
+  /** An accepted approval of the gated issue's document. */
+  readonly decideGate: (design?: boolean) => Effect.Effect<void, unknown>;
   readonly rows: () => Effect.Effect<readonly Row[], unknown>;
   readonly row: (name: Named) => Effect.Effect<Row, unknown>;
   readonly counts: () => Effect.Effect<Counts, unknown>;
@@ -613,7 +613,10 @@ function decisionFor(
   documentId: string,
   revision: number,
   decisionId: string,
+  design: boolean,
 ) {
+  const approve = design ? approveDesign : approveDocument;
+  const document = { issueId: issue, documentId, documentRevision: revision };
   return {
     id: decisionId,
     organisationId: fx.org,
@@ -621,14 +624,14 @@ function decisionFor(
     projectId: fx.projects.gated,
     status: "accepted" as const,
     choices: {
-      recommendedOptionId: approveDocument,
+      recommendedOptionId: approve,
       options: [
-        { id: approveDocument, label: "Approve" },
+        { id: approve, label: "Approve" },
         { id: requestDesignChanges, label: "Request changes" },
       ],
-      documentApproval: { issueId: issue, documentId, documentRevision: revision },
+      ...(design ? { designApproval: document } : { documentApproval: document }),
     },
-    selectedOptionId: approveDocument,
+    selectedOptionId: approve,
     acceptedAt: new Date("2026-12-01T09:00:00.000Z"),
     acceptedByUserId: fx.people.admin,
     recordedById: fx.people.admin,
@@ -761,10 +764,27 @@ function sqliteHarness(
         .set(values)
         .where(eq(sqlite.issues.id, fx.issues[name].id))
         .pipe(Effect.asVoid),
-    decideGate: () =>
+    decideGate: (design = false) =>
       Effect.gen(function* () {
+        if (design) {
+          yield* db
+            .update(sqlite.projects)
+            .set({ requiredHumanApprovalTypes: ["design"] })
+            .where(eq(sqlite.projects.id, fx.projects.gated));
+          yield* db
+            .update(sqlite.issueDocuments)
+            .set({ type: "design" })
+            .where(eq(sqlite.issueDocuments.id, fx.documents.gate));
+        }
         const decisionId = id();
-        const values = decisionFor(fx, fx.issues.gated.id, fx.documents.gate, 1, decisionId);
+        const values = decisionFor(
+          fx,
+          fx.issues.gated.id,
+          fx.documents.gate,
+          1,
+          decisionId,
+          design,
+        );
         yield* db.insert(sqlite.decisions).values({ ...values, ...decisionTextValues(values) });
         yield* db.insert(sqlite.decisionIssues).values({
           organisationId: fx.org,
@@ -942,13 +962,23 @@ function postgresHarness(fx: Fixture, url: string, readEvents: Harness["events"]
           .where(eq(postgres.issues.id, fx.issues[name].id))
           .pipe(Effect.asVoid),
       ),
-    decideGate: () =>
+    decideGate: (design = false) =>
       onDb((db) =>
         Effect.gen(function* () {
+          if (design) {
+            yield* db
+              .update(postgres.projects)
+              .set({ requiredHumanApprovalTypes: ["design"] })
+              .where(eq(postgres.projects.id, fx.projects.gated));
+            yield* db
+              .update(postgres.issueDocuments)
+              .set({ type: "design" })
+              .where(eq(postgres.issueDocuments.id, fx.documents.gate));
+          }
           const decisionId = id();
           yield* db
             .insert(postgres.decisions)
-            .values(decisionFor(fx, fx.issues.gated.id, fx.documents.gate, 1, decisionId));
+            .values(decisionFor(fx, fx.issues.gated.id, fx.documents.gate, 1, decisionId, design));
           yield* db.insert(postgres.decisionIssues).values({
             organisationId: fx.org,
             decisionId,
@@ -1614,6 +1644,42 @@ for (const engine of engines)
           version: 2,
         });
         expect(sorted(yield* h.events())).toEqual(["MAIN-2 issueUpdated", "MAIN-6 issueUpdated"]);
+      }),
+    );
+
+    scenario("requires screenshots when an explicitly gated issue gains the Frontend label", (h) =>
+      Effect.gen(function* () {
+        yield* h.decideGate(true);
+        const labelIds = [h.fx.labels.frontend];
+        const stateId = h.fx.states.gated.started;
+        const needsApproval =
+          "GATE-DOC-1 needs human approval of revision 1. Open decision D-00001-GATE.";
+        for (const change of [{ stateId }, { readyForAgents: true }]) {
+          refusal(
+            yield* Effect.flip(h.edit("admin", "gated", edit(1, { ...change, labelIds }))),
+            409,
+            needsApproval,
+          );
+        }
+        const ready = yield* h.edit("admin", "gated", edit(1, { readyForAgents: true }));
+        expect(ready.readyForAgents).toBe(true);
+        refusal(
+          yield* Effect.flip(h.edit("admin", "gated", edit(2, { labelIds }))),
+          409,
+          needsApproval,
+        );
+        const started = yield* h.edit(
+          "admin",
+          "gated",
+          edit(2, { readyForAgents: false, stateId }),
+        );
+        expect(started.state).toBe("started");
+        refusal(
+          yield* Effect.flip(h.edit("admin", "gated", edit(3, { labelIds }))),
+          409,
+          needsApproval,
+        );
+        expect((yield* h.row("gated")).version).toBe(3);
       }),
     );
 

@@ -1,3 +1,4 @@
+import { ApprovalProgress } from "./human-approval-rules";
 import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { ChatAnswerSource, ChoiceResolutionFields, DecisionChoices } from "./decision-choices";
@@ -125,6 +126,7 @@ const Detail = Schema.Struct({
   implications: Schema.String,
   alternatives: Schema.String,
   choices: Schema.optional(Schema.NullOr(DecisionChoices)),
+  approvalProgress: Schema.optional(Schema.NullOr(ApprovalProgress)),
   selectedOptionId: Schema.optional(Schema.NullOr(Schema.String)),
   chatExpiresAt: Schema.optional(Schema.NullOr(Timestamp)),
   chatAnswerSource: Schema.optional(Schema.NullOr(ChatAnswerSource)),
@@ -229,6 +231,7 @@ export const StatusChange = Schema.Struct({
   status: Schema.Literals(["accepted", "rejected", "withdrawn"]),
   withdrawalReason: Schema.optional(Paragraph(2000)),
   ...ChoiceResolutionFields,
+  approvalRuleVersion: Schema.optional(Uuid),
   answerNotes: Schema.optionalKey(Paragraph(2000)).annotateKey({
     description: "Plain text of up to 2,000 UTF-16 code units before trimming.",
   }),

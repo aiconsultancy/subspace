@@ -39,7 +39,7 @@ const canonical = (id: string) => id.toLowerCase();
  * writes, so the evidence rows need no row lock; the PostgreSQL store takes the `FOR SHARE` locks.
  */
 export function humanApprovalReadsSqlite(
-  tx: SqliteIssueTransaction,
+  tx: Pick<SqliteIssueTransaction, "all" | "select">,
   member: Pick<Member, "organisationId">,
 ): HumanApprovalReads {
   const org = canonical(member.organisationId);

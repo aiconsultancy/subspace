@@ -5,6 +5,7 @@ mod controls;
 mod dialog_view;
 mod ownership;
 mod payload;
+mod settings;
 mod workflow;
 
 pub(super) use dialog_view::render;
@@ -73,6 +74,7 @@ pub(super) struct Form {
     ownership: Option<Entity<ownership::Ownership>>,
     workflow: Option<Entity<workflow::Workflow>>,
     page: Page,
+    approval_only: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -137,6 +139,7 @@ impl Form {
                 None
             },
             page: Page::Details,
+            approval_only: false,
         }
     }
 
@@ -154,23 +157,6 @@ impl Form {
         let mut form = Self::new(&project, 0, window, cx);
         form.key = Some(editor::input("", "e.g. OBS", window, cx));
         form
-    }
-
-    pub(super) fn version(&self, cx: &App) -> u32 {
-        self.workflow
-            .as_ref()
-            .map_or(self.version, |workflow| workflow.read(cx).version())
-    }
-
-    pub(super) fn accept_checkout_version(&mut self, previous: u32, version: u32, cx: &mut App) {
-        if self.version(cx) == previous {
-            self.version = version;
-            if let Some(workflow) = &self.workflow {
-                workflow.update(cx, |workflow, cx| {
-                    workflow.accept_checkout_version(version, cx)
-                });
-            }
-        }
     }
 
     pub(super) fn workflow_pending(&self, cx: &App) -> bool {
@@ -225,7 +211,7 @@ impl Form {
     fn tabs<T: FormOwner>(&self, tokens: &Tokens, cx: &Context<T>) -> Option<impl IntoElement> {
         let owner = cx.entity().downgrade();
         let show_workflow = self.workflow.is_some() || self.key.is_some();
-        (self.approvals.is_some() || show_workflow).then(|| {
+        (!self.approval_only && (self.approvals.is_some() || show_workflow)).then(|| {
             let mut labels = vec!["Details"];
             if self.approvals.is_some() {
                 labels.push("Approvals");
@@ -257,6 +243,14 @@ impl Form {
                 },
             )
         })
+    }
+
+    pub(super) fn approval_settings_editable(&self, cx: &App) -> bool {
+        !self.approval_only
+            || self
+                .approvals
+                .as_ref()
+                .is_some_and(|approval| approval.read(cx).can_manage())
     }
 
     pub(super) fn set_busy(&self, busy: bool, cx: &mut App) {

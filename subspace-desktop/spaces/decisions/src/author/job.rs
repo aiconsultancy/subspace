@@ -31,6 +31,8 @@ pub(crate) enum Job {
 pub(crate) struct Target {
     pub(super) id: String,
     pub(super) version: u32,
+    pub(super) document_approval: bool,
+    pub(super) rule_version: Option<String>,
 }
 
 pub(crate) struct Fields {
@@ -106,9 +108,17 @@ impl Job {
                     .edit_decision(&target.id, target.version, &changes)
                     .map_err(Problem::Write)
             }
-            Self::Review { target, review } => client
-                .review_decision(&target.id, target.version, review)
-                .map_err(Problem::Write),
+            Self::Review { target, review } => if target.document_approval {
+                client.review_document_approval(
+                    &target.id,
+                    target.version,
+                    review,
+                    target.rule_version.as_deref(),
+                )
+            } else {
+                client.review_decision(&target.id, target.version, review)
+            }
+            .map_err(Problem::Write),
         }
     }
 }

@@ -170,7 +170,37 @@ impl Client {
         version: u32,
         review: DecisionReview,
     ) -> Result<DecisionDetail, DecisionWriteError> {
-        self.resolve_decision(id, version, review, None)
+        self.resolve_decision(id, version, review, None, None)
+    }
+
+    pub fn review_document_approval(
+        &self,
+        id: &str,
+        version: u32,
+        review: DecisionReview,
+        rule_version: Option<&str>,
+    ) -> Result<DecisionDetail, DecisionWriteError> {
+        if self.backend == Backend::Subspace {
+            return self.resolve_decision(id, version, review, None, rule_version);
+        }
+        let (choice, feedback) = match review {
+            DecisionReview::Choose { id, .. } if id == "approve-document" => ("approve", None),
+            DecisionReview::RequestChanges(ref notes) => (
+                "request-changes",
+                Some(
+                    DecisionReview::valid_revision_notes(notes)
+                        .ok_or(DecisionWriteError::Invalid)?,
+                ),
+            ),
+            _ => return Err(DecisionWriteError::Invalid),
+        };
+        let body = json!({
+            "version": version,
+            "choice": choice,
+            "feedback": feedback,
+            "approvalRuleVersion": rule_version,
+        });
+        self.send_nett_answer(id, &body, true)
     }
 
     pub fn answer_irc_decision(
@@ -180,7 +210,7 @@ impl Client {
         review: DecisionReview,
         reference: &str,
     ) -> Result<DecisionDetail, DecisionWriteError> {
-        self.resolve_decision(id, version, review, Some(reference))
+        self.resolve_decision(id, version, review, Some(reference), None)
     }
 
     fn resolve_decision(
@@ -189,6 +219,7 @@ impl Client {
         version: u32,
         review: DecisionReview,
         irc_reference: Option<&str>,
+        rule_version: Option<&str>,
     ) -> Result<DecisionDetail, DecisionWriteError> {
         if self.account_changed() {
             return Err(DecisionWriteError::SignIn);
@@ -203,8 +234,50 @@ impl Client {
                 StatusCode::OK,
             );
         }
-        let body = review.status_body(version, irc_reference)?;
+        let mut body = review.status_body(version, irc_reference)?;
+        if let Some(rule_version) = rule_version {
+            body["approvalRuleVersion"] = json!(rule_version);
+        }
+        if self.backend == Backend::Nett {
+            if body["status"] != "accepted" || !body["selectedOptionId"].is_string() {
+                return Err(DecisionWriteError::Unsupported);
+            }
+            return self.send_nett_answer(id, &body, false);
+        }
         self.write_decision(&["decisions", id, "status"], &body, StatusCode::OK)
+    }
+
+    fn send_nett_answer(
+        &self,
+        id: &str,
+        body: &Value,
+        document: bool,
+    ) -> Result<DecisionDetail, DecisionWriteError> {
+        self.current().map_err(|_| DecisionWriteError::SignIn)?;
+        let path = if document {
+            vec!["decisions", id, "document-approval"]
+        } else {
+            vec!["decisions", id]
+        };
+        let url = self
+            .endpoint(&path, &[])
+            .map_err(|_| DecisionWriteError::NotSent)?;
+        let response = if document {
+            transport::post_json(self, &url, body, transport::READ_TIMEOUT)
+        } else {
+            transport::put_json(self, &url, body, transport::READ_TIMEOUT)
+        }
+        .map_err(|_| DecisionWriteError::Unconfirmed)?;
+        let _: Value =
+            super::decode_response(self, response, StatusCode::OK, DecisionWriteError::Conflict)?;
+        let read = self
+            .endpoint(&["decisions", id], &[])
+            .map_err(|_| DecisionWriteError::Unconfirmed)?;
+        let value: Value = transport::get(&self.agent, &read, self.access_jwt.as_ref())
+            .map_err(|_| DecisionWriteError::Unconfirmed)?;
+        self.current().map_err(|_| DecisionWriteError::SignIn)?;
+        serde_json::from_value(crate::nett::wire::decision(&value))
+            .map_err(|_| DecisionWriteError::Unconfirmed)
     }
 
     fn write_decision(

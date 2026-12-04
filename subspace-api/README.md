@@ -191,9 +191,47 @@ enabled. Disabling a rule clears its selection. The project needs its current
 version, and moving it to another initiative requires clearing or replacing
 its named selections.
 
+Use `humanApprovalRules` for several named people.
+
+```json
+{
+  "requiredHumanApprovalTypes": ["design"],
+  "humanApprovalApprovers": {},
+  "humanApprovalRules": {
+    "design": {
+      "mode": "all",
+      "approvers": ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]
+    }
+  }
+}
+```
+
+Include the current project version and name when saving. An `any` rule needs
+one of the selected people. An `all` rule needs each selected person to
+approve the same revision. Each rule accepts one to 20 distinct reviewer IDs.
+Use one named-approval setting per type. Omit the group map on edits to retain
+the rules. To disable a type with a group, remove its rule in the same edit.
+Send an empty map to clear all groups. The `design` type in
+`requiredHumanApprovalTypes` applies to all Design documents, including on
+trackers. The existing frontend Design switch still controls the legacy
+frontend gate.
+
+Decision details expose `approvalProgress` with `mode`, `approvers`,
+`approvedBy` and `ruleVersion`. Send the current decision version and
+`approvalRuleVersion` to `PUT /api/v1/decisions/{reference}/status`. Clients
+that omit the rule version are checked against the current rule. A partial
+`all` vote keeps the decision proposed. Use Request changes to send feedback
+and close the approval for that revision. If a selected reviewer in an
+`all` group loses access, update the group before voting. Changing the
+rule or moving the project starts a new round for pending decisions. An
+answer using the previous rule version returns 409. Earlier votes remain
+in decision history.
+
 `GET /api/v1/projects/{reference}/human-approval-candidates` lists for the human project lead or an organisation admin the
-initiative's human members, owner and stakeholders linked to active Subspace
-accounts. An initiative owner or administrator can set or clear a stakeholder's
+initiative's eligible humans. A standalone project can choose active humans
+with access to contribute to the project. In scoped mode that means organisation
+administrators. The candidate list for an initiative can include owners, members
+and stakeholders linked to active Subspace accounts. An initiative owner or administrator can set or clear a stakeholder's
 `userId` through the stakeholder API. This link does not grant initiative
 access. A named approver must still be eligible when they respond. This applies
 to approving and requesting changes in Decisions. A named design approver answers

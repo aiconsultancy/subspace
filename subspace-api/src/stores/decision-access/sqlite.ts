@@ -1,3 +1,4 @@
+import { humanApprovalReadsSqlite } from "../human-approvals/sqlite";
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { approvalCandidatesSqlite } from "../../approval-approvers";
@@ -6,6 +7,7 @@ import { issueDocuments, issues, users } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { readableIssueIdsSqlite, readableProjectIdsSqlite } from "../initiative-access/sqlite";
 import { type ApprovalTargetRef, approvalTargetQueries } from "./query";
+import { hasDesignApprovalEvidenceWith } from "../human-approvals/policy";
 import type { ApprovalReads } from "./policy";
 
 const target = approvalTargetQueries({ issueDocuments, issues });
@@ -21,6 +23,8 @@ export function decisionApprovalReadsSqlite(
 ): ApprovalReads {
   const org = member.organisationId;
   return {
+    hasDesignEvidence: (ref, lock) =>
+      hasDesignApprovalEvidenceWith(humanApprovalReadsSqlite(db, member), stored(ref), lock),
     currentDocument: (projectId, { target: ref, field }) =>
       db
         .select({ reference: target.reference, ...target.type })

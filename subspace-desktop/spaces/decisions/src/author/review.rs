@@ -87,6 +87,8 @@ impl Decisions {
             target: Target {
                 id: id.to_owned(),
                 version,
+                document_approval: false,
+                rule_version: None,
             },
             title: detail.title.clone(),
             review,
@@ -154,7 +156,7 @@ impl Decisions {
         cx: &mut Context<Self>,
     ) -> Option<Entity<TextareaState>> {
         let mut response = None;
-        if let Mode::Review { review, .. } = &mode {
+        if let Mode::Review { review, target, .. } = &mode {
             let extended = self
                 .review_item()
                 .is_some_and(|item| item.can_withdraw.is_some());
@@ -176,7 +178,7 @@ impl Decisions {
                     ));
                 }
                 DecisionReview::Accept | DecisionReview::Reject | DecisionReview::Choose { .. }
-                    if extended =>
+                    if extended && target.rule_version.is_none() =>
                 {
                     response = Some(super::draft::paragraph(
                         "",

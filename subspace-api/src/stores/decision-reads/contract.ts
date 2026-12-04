@@ -6,6 +6,7 @@ import type { decisions, projects } from "../../schema";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
 import {
   type ApprovalReads,
+  approvalProgressWith,
   canAnswerDecisionWith,
   canReadDecisionApproval,
   decisionActionPolicyWith,
@@ -36,7 +37,15 @@ export type DecisionRecord = typeof decisions.$inferSelect;
 type DecisionActor = Pick<Member, "id" | "displayName" | "active" | "agentRank" | "agentIrcNick">;
 type DecisionProject = Pick<
   typeof projects.$inferSelect,
-  "id" | "key" | "name" | "archivedAt" | "leadId" | "initiativeId" | "humanApprovalApprovers"
+  | "id"
+  | "key"
+  | "name"
+  | "archivedAt"
+  | "leadId"
+  | "initiativeId"
+  | "humanApprovalApprovers"
+  | "humanApprovalRules"
+  | "requiredHumanApprovalTypes"
 >;
 
 /** A decision with its project, recorder and maker. `cursorTime` is the position its cursor encodes. */
@@ -177,6 +186,7 @@ export function decisionDto(
     status: record.status,
     hasChoices: record.choices !== null,
     requiredApprover,
+    approvalProgress: exposeApproval ? record.approvalProgress : null,
     canAnswer,
     canReassign,
     canWithdraw,
@@ -275,7 +285,7 @@ export function decisionViewWith(
     const issueOwner = links.find(
       ({ id, projectId }) => id === primary && projectId === row.project.id,
     )?.ownerId;
-    const view = decisionDto(
+    const mapped = decisionDto(
       row,
       links,
       related,
@@ -286,9 +296,18 @@ export function decisionViewWith(
       mayManage && mayReassignDecision(access.member, row.decision, row.project.leadId, issueOwner),
       mayManage && mayWithdrawDecision(access.member, row.decision),
     );
-    return access.member.agentRank && !mayWithdrawDecision(access.member, row.decision)
-      ? { ...view, answerNotes: null }
-      : view;
+    return {
+      ...mapped,
+      ...(access.member.agentRank && !mayWithdrawDecision(access.member, row.decision)
+        ? { answerNotes: null }
+        : {}),
+      approvalProgress: yield* approvalProgressWith(
+        access.reads,
+        row.decision,
+        row.project,
+        exposed,
+      ),
+    };
   });
 }
 
@@ -442,6 +461,7 @@ function redactRevision(
         : null,
     choices: canReadApproval ? saved.choices : null,
     requiredApprover: canReadApproval ? saved.requiredApprover : null,
+    approvalProgress: canReadApproval ? (saved.approvalProgress ?? null) : null,
     selectedOptionId: canReadApproval ? saved.selectedOptionId : null,
     answerNotes: canReadApproval ? (saved.answerNotes ?? null) : null,
     supersedes,

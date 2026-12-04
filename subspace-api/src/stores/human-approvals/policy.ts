@@ -33,7 +33,7 @@ export const ApprovalItem = Schema.Struct({
 });
 export type ApprovalItemValue = typeof ApprovalItem.Type;
 
-const builtInTypes: readonly string[] = ["spec", "requirements", "general"];
+const builtInTypes: readonly string[] = ["design", "spec", "requirements", "general"];
 
 const isApprovalConflict = (error: unknown) =>
   typeof error === "object" && error !== null && "status" in error && error.status === 409;
@@ -69,43 +69,99 @@ export function approvalItemsWith(
   store: HumanApprovalReads,
   issue: ApprovalIssue,
   project: ApprovalProject,
-  frontend = false,
+  options: {
+    readonly frontend?: boolean;
+    readonly labelIds?: readonly string[];
+    readonly lockEvidence?: boolean;
+  } = {},
 ) {
   return Effect.gen(function* () {
-    const docs = yield* store.documents(issue.id, approvalScope(project, frontend));
+    const docs = yield* store.documents(
+      issue.id,
+      approvalScope(project, options.frontend ?? false),
+    );
     if (!docs.length) return [];
     const candidates = yield* store.decisions(issue);
-    return docs.map((doc): ApprovalItemValue => {
-      const approve = doc.type === "design" ? approveDesign : approveDocument;
-      const relevant = candidates.filter((row) => {
-        const approval = approvalTarget(row.choices);
-        return (
-          approval?.approve === approve &&
-          approval.target.documentId === doc.id &&
-          approval.target.documentRevision === doc.revision
+    const designNeedsEvidence =
+      project.requiredHumanApprovalTypes.includes("design") &&
+      docs.some((doc) => doc.type === "design") &&
+      (yield* hasFrontendLabelWith(
+        store,
+        options.labelIds ?? (yield* store.issueLabelIds(issue.id)),
+      ));
+    return yield* Effect.forEach(docs, (doc) =>
+      Effect.gen(function* () {
+        const hasEvidence =
+          !designNeedsEvidence ||
+          doc.type !== "design" ||
+          (yield* hasReadyDesignScreenshotWith(
+            store,
+            { issueId: issue.id, documentId: doc.id, documentRevision: doc.revision },
+            options.lockEvidence ?? false,
+          ));
+        const approve = doc.type === "design" ? approveDesign : approveDocument;
+        const relevant = candidates.filter((row) => {
+          const approval = approvalTarget(row.choices);
+          return (
+            approval?.approve === approve &&
+            approval.target.documentId === doc.id &&
+            approval.target.documentRevision === doc.revision
+          );
+        });
+        const outcome = relevant.find(
+          (row) => row.option === approve || row.option === requestDesignChanges,
         );
-      });
-      const outcome = relevant.find(
-        (row) => row.option === approve || row.option === requestDesignChanges,
-      );
-      const decision = relevant.find((row) => row.status === "proposed");
-      const approved = outcome?.status === "accepted" && outcome.option === approve;
-      return {
-        documentId: doc.id,
-        documentReference: doc.reference,
-        documentType: approvalType(doc),
-        title: doc.title,
-        revision: doc.revision,
-        status: approved
-          ? "approved"
-          : decision
-            ? "proposed"
-            : outcome
-              ? "changesRequested"
-              : "missing",
-        decisionReference: (approved ? outcome : (decision ?? outcome))?.reference ?? null,
-      };
-    });
+        const decision = relevant.find((row) => row.status === "proposed");
+        const approved = outcome?.status === "accepted" && outcome.option === approve;
+        return {
+          documentId: doc.id,
+          documentReference: doc.reference,
+          documentType: approvalType(doc),
+          title: doc.title,
+          revision: doc.revision,
+          status:
+            !hasEvidence && (decision || outcome?.option !== requestDesignChanges)
+              ? "missing"
+              : approved
+                ? "approved"
+                : decision
+                  ? "proposed"
+                  : outcome
+                    ? "changesRequested"
+                    : "missing",
+          decisionReference: (approved ? outcome : (decision ?? outcome))?.reference ?? null,
+        } satisfies ApprovalItemValue;
+      }),
+    );
+  });
+}
+
+/** A Design revision uses screenshot evidence when its issue is in frontend scope. */
+export function hasDesignApprovalEvidenceWith(
+  store: HumanApprovalReads,
+  target: { issueId: string; documentId: string; documentRevision: number },
+  lockEvidence = false,
+) {
+  return Effect.gen(function* () {
+    const labels = yield* store.issueLabelIds(target.issueId);
+    if (!(yield* hasFrontendLabelWith(store, labels))) return true;
+    return yield* hasReadyDesignScreenshotWith(store, target, lockEvidence);
+  });
+}
+
+function hasReadyDesignScreenshotWith(
+  store: HumanApprovalReads,
+  target: { issueId: string; documentId: string; documentRevision: number },
+  lockEvidence: boolean,
+) {
+  return Effect.gen(function* () {
+    const designs = yield* store.designs(target.issueId, lockEvidence);
+    const matching = designs.find(
+      (design) =>
+        design.documentId === target.documentId && design.revision === target.documentRevision,
+    );
+    const images = matching ? screenshotIds(matching.content) : [];
+    return images.length > 0 && (yield* store.readyImage(target.issueId, images, lockEvidence));
   });
 }
 
@@ -140,13 +196,16 @@ export function requireHumanApprovalsWith(
   store: HumanApprovalReads,
   issue: ApprovalIssue,
   project: ApprovalProject,
-  labels: readonly string[] = [],
+  labels?: readonly string[],
 ) {
   return Effect.gen(function* () {
     if (project.requireFrontendDesignApproval)
-      yield* requireFrontendDesignWith(store, issue, labels);
+      yield* requireFrontendDesignWith(store, issue, labels ?? []);
     if (project.requiredHumanApprovalTypes.length) {
-      const items = yield* approvalItemsWith(store, issue, project);
+      const items = yield* approvalItemsWith(store, issue, project, {
+        labelIds: labels,
+        lockEvidence: true,
+      });
       const pending = items.find((item) => item.status !== "approved");
       if (pending) {
         const link = pending.decisionReference
@@ -174,7 +233,7 @@ export function readHumanApprovalStatusWith(
       (yield* hasFrontendLabelWith(store, yield* store.issueLabelIds(issue.id)));
     const items =
       frontend || project.requiredHumanApprovalTypes.length
-        ? yield* approvalItemsWith(store, issue, project, frontend)
+        ? yield* approvalItemsWith(store, issue, project, { frontend })
         : [];
     const frontendMet = frontend
       ? yield* requireFrontendDesignWith(store, issue, [], false).pipe(
@@ -187,7 +246,12 @@ export function readHumanApprovalStatusWith(
       frontendDesignRequired: frontend,
       allMet:
         frontendMet &&
-        items.every((item) => item.documentType === "design" || item.status === "approved"),
+        items.every(
+          (item) =>
+            item.status === "approved" ||
+            (item.documentType === "design" &&
+              !project.requiredHumanApprovalTypes.includes("design")),
+        ),
     };
   });
 }

@@ -19,6 +19,10 @@ pub struct DecisionListItem {
     pub has_choices: bool,
     #[serde(default)]
     pub can_answer: Option<bool>,
+    #[serde(default)]
+    pub is_document_approval: Option<bool>,
+    #[serde(default)]
+    pub approval_progress: Option<ApprovalProgress>,
     pub can_reassign: Option<bool>,
     pub can_withdraw: Option<bool>,
     pub assignee_id: Option<String>,
@@ -63,6 +67,15 @@ pub struct DecisionListItem {
     pub revision_number: i32,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalProgress {
+    pub mode: String,
+    pub approvers: Vec<String>,
+    pub rule_version: String,
+    pub approved_by: Vec<String>,
 }
 
 impl DecisionListItem {

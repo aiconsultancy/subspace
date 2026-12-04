@@ -133,7 +133,7 @@ const projectRow = {
   leadId: ids.owner,
   createdByUserId: ids.owner,
   defaultStateId: ids.navState,
-  requiredHumanApprovalTypes: ["spec"],
+  requiredHumanApprovalTypes: ["spec", "design"],
 };
 const stateRow = {
   id: ids.navState,
@@ -667,6 +667,20 @@ function cases(harness: Harness) {
           ),
         ).toMatchObject({ status: 400 });
         expect((yield* b.counts()).revisions).toBe(1);
+      }),
+    ));
+
+  test("restoring an explicitly required Design clears readiness", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const document = yield* b.create(owner, "NAV-1", spec({ type: "design" }));
+        yield* b.change(owner, document.reference, true);
+        yield* b.setReady(ids.issueOne, true);
+        const restored = yield* b.change(owner, document.reference, false);
+        expect(restored.archived).toBe(false);
+        expect(yield* b.counts()).toMatchObject({ ready: false });
+        expect(yield* b.activityKinds()).toContain("issue.changed");
       }),
     ));
 

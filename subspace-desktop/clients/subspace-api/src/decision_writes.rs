@@ -178,12 +178,12 @@ impl Client {
     }
 }
 
-fn decode_response(
+fn decode_response<T: serde::de::DeserializeOwned>(
     client: &Client,
     response: ureq::http::Response<ureq::Body>,
     success: StatusCode,
     conflict: DecisionWriteError,
-) -> Result<DecisionDetail, DecisionWriteError> {
+) -> Result<T, DecisionWriteError> {
     let status = response.status();
     if transport::is_access_challenge(&response) || status == StatusCode::UNAUTHORIZED {
         return Err(DecisionWriteError::SignIn);

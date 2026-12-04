@@ -8,6 +8,10 @@ use crate::{
     },
 };
 
+fn nett_client(mock: &Mock, org: &str) -> Client {
+    Client::nett_loopback(&format!("{}/api", mock.base_url()), Some(org), None).unwrap()
+}
+
 fn milestone() -> Milestone {
     serde_json::from_value(json!({
         "id": "milestone-1", "name": "First flight", "status": "next", "version": 7
@@ -70,7 +74,7 @@ fn subspace_milestone_actions_send_the_versioned_contract_once() {
 fn nett_milestone_edits_are_scoped_and_a_conflict_is_not_retried() {
     let org = "00000000-0000-4000-8000-000000000001";
     let mock = Mock::new(|_| (409, "{}".into()));
-    let api = Client::nett_loopback(&format!("{}/api", mock.base_url()), Some(org), None).unwrap();
+    let api = nett_client(&mock, org);
     assert_eq!(
         api.change_milestone("project-1", &milestone(), MilestoneChange::Complete(false)),
         Err(PlanningWriteError::Conflict),
@@ -91,7 +95,7 @@ fn editing_projects_uses_versioned_put_in_both_backends() {
     let org = "00000000-0000-4000-8000-000000000001";
     let mock = Mock::new(|_| (200, "{}".into()));
     let native = super::client(&mock);
-    let nett = Client::nett_loopback(&format!("{}/api", mock.base_url()), Some(org), None).unwrap();
+    let nett = nett_client(&mock, org);
     let fields = ProjectFields {
         version: 4,
         status: Some("paused".into()),
@@ -180,4 +184,127 @@ fn milestone_issues_follow_pages_and_keep_the_issue_status() {
             .all(|request| request.path.contains("milestone=milestone-1")
                 && request.path.contains("includeArchived=true"))
     );
+}
+
+fn nett_approval_fixture(
+    design: &'static str,
+    reviewer: &'static str,
+    rule_version: &'static str,
+) -> Mock {
+    let saved = std::sync::atomic::AtomicBool::new(false);
+    Mock::new(move |request| {
+        if request.method == "PUT" {
+            saved.store(true, std::sync::atomic::Ordering::Relaxed);
+            return (200, "{}".into());
+        }
+        if request.path.contains("issue-document-types") {
+            return (
+                200,
+                json!({
+                    "items": [{"id":design, "code":"design", "name":"Design", "isActive":true}],
+                    "nextCursor":null,
+                })
+                .to_string(),
+            );
+        }
+        let saved = saved.load(std::sync::atomic::Ordering::Relaxed);
+        (200, json!({
+            "version": if saved { 5 } else { 4 },
+            "canManage":true,
+            "approvalCandidates": [],
+            "approvalPolicy":{
+                "humanApprovalTypeIds": if saved { json!([design]) } else { json!([]) },
+                "humanApprovalApprovers":{},
+                "humanApprovalRules": if saved {
+                    json!({(design):{"mode":"all","approvers":[reviewer],"ruleVersion":rule_version}})
+                } else { json!({}) },
+                "kinds":{"spec":[],"general":[],"requirements":[],"design":[]},
+            },
+        }).to_string())
+    })
+}
+
+#[test]
+fn nett_approval_settings_use_the_org_type_id_and_confirm_the_saved_rule() {
+    use crate::projects::HumanApprovalRule;
+    use std::collections::BTreeMap;
+
+    let org = "00000000-0000-4000-8000-000000000001";
+    let project = "00000000-0000-4000-8000-000000000002";
+    let design = "00000000-0000-4000-8000-000000000003";
+    let reviewer = "00000000-0000-4000-8000-000000000004";
+    let rule_version = "00000000-0000-4000-8000-000000000005";
+    let mock = nett_approval_fixture(design, reviewer, rule_version);
+    let api = nett_client(&mock, org);
+    api.change_project(
+        project,
+        &ProjectFields {
+            version: 4,
+            required_human_approval_types: Some(vec!["design".into()]),
+            human_approval_rules: Some(BTreeMap::from([(
+                "design".into(),
+                HumanApprovalRule {
+                    mode: "all".into(),
+                    approvers: vec![reviewer.into()],
+                    rule_version: None,
+                },
+            )])),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let requests = mock.requests();
+    let request = requests
+        .iter()
+        .find(|request| request.method == "PUT")
+        .unwrap();
+    assert_eq!(
+        request.path,
+        format!("/api/v1/orgs/{org}/projects/{project}")
+    );
+    let body: Value = serde_json::from_str(&request.body).unwrap();
+    assert_eq!(body["version"], 4);
+    assert_eq!(
+        body["approvalPolicy"]["humanApprovalTypeIds"],
+        json!([design])
+    );
+    assert_eq!(
+        body["approvalPolicy"]["humanApprovalRules"][design]["approvers"],
+        json!([reviewer])
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.path.ends_with("/approval-policy"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn subspace_approval_settings_require_confirmation_of_the_saved_rule() {
+    use crate::projects::HumanApprovalRule;
+    use std::collections::BTreeMap;
+
+    let mock = Mock::new(|_| (200, "{}".into()));
+    let api = super::client(&mock);
+    let fields = ProjectFields {
+        version: 4,
+        human_approval_rules: Some(BTreeMap::from([(
+            "spec".into(),
+            HumanApprovalRule {
+                mode: "any".into(),
+                approvers: vec!["user-1".into()],
+                rule_version: None,
+            },
+        )])),
+        ..Default::default()
+    };
+    assert_eq!(
+        api.change_project("project-1", &fields),
+        Err(PlanningWriteError::Unconfirmed)
+    );
+    let requests = mock.requests();
+    let body: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert_eq!(body["humanApprovalRules"]["spec"]["mode"], "any");
 }

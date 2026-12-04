@@ -41,21 +41,34 @@ impl Decisions {
 
     /// The visible selection supplies the same versioned review as the detail page.
     pub(crate) fn review_item(&self) -> Option<&DecisionListItem> {
-        let item = if self.shown_page().is_some() {
-            if self.history.snapshot().is_some() {
-                return None;
-            }
-            self.current_detail().map(|detail| &detail.item)?
-        } else {
-            self.selected_item()?
-        };
+        let item = self.visible_review_item()?;
         let human = self
             .session
             .account
             .as_ref()
             .is_some_and(|me| me.kind == "human");
         let ready = !item.has_choices || (self.shown_page().is_some() && human);
-        (ready && item.can_answer != Some(false) && self.can_change(item)).then_some(item)
+        (ready
+            && item.can_answer != Some(false)
+            && (self.can_change(item) || self.can_answer_nett_question(item, human)))
+        .then_some(item)
+    }
+
+    fn visible_review_item(&self) -> Option<&DecisionListItem> {
+        match (self.shown_page(), self.history.snapshot()) {
+            (None, _) => self.selected_item(),
+            (Some(_), None) => self.current_detail().map(|detail| &detail.item),
+            (Some(_), Some(_)) => None,
+        }
+    }
+
+    fn can_answer_nett_question(&self, item: &DecisionListItem, human: bool) -> bool {
+        subspace_api_client::backend() == subspace_api_client::Backend::Nett
+            && item.has_choices
+            && item.status == DecisionStatus::Proposed
+            && item.can_answer == Some(true)
+            && self.lease.is_some()
+            && human
     }
 
     pub(crate) fn can_replace(&self, detail: &DecisionDetail) -> bool {
@@ -82,6 +95,8 @@ impl Decisions {
         let target = Target {
             id: detail.id.clone(),
             version: detail.version?,
+            document_approval: false,
+            rule_version: None,
         };
         Some((detail, target))
     }
@@ -174,6 +189,14 @@ impl Decisions {
         let target = Target {
             id: item.id.clone(),
             version,
+            document_approval: self
+                .current_detail()
+                .and_then(|detail| detail.choices.as_ref()?.approval())
+                .is_some(),
+            rule_version: item
+                .approval_progress
+                .as_ref()
+                .map(|progress| progress.rule_version.clone()),
         };
         let title = item.title.clone();
         self.open_author(

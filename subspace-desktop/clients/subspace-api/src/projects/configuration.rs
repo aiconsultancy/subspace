@@ -1,10 +1,19 @@
 //! Project approval, ownership and workflow settings requests.
 
+mod approvals;
+
+pub use approvals::{
+    HumanApprovalRule, ProjectApprovalCandidate, ProjectApprovalSettings, ReviewRequirements,
+    ReviewerRequirement,
+};
+
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ureq::http::StatusCode;
 
-use crate::{Client, Error, transport};
+use crate::{Backend, Client, Error, transport};
 
 use super::{PlanningProject, PlanningWriteError, write_result};
 
@@ -58,32 +67,13 @@ pub struct ProjectFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub human_approval_approvers: Option<std::collections::BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub human_approval_rules: Option<BTreeMap<String, HumanApprovalRule>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub review_requirements: Option<ReviewRequirements>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lead_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initiative_id: Option<Option<String>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectApprovalCandidate {
-    pub user_id: String,
-    pub display_name: String,
-}
-
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-pub struct ReviewRequirements {
-    pub design: Vec<ReviewerRequirement>,
-    pub spec: Vec<ReviewerRequirement>,
-    pub requirements: Vec<ReviewerRequirement>,
-    pub general: Vec<ReviewerRequirement>,
-}
-
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub struct ReviewerRequirement {
-    pub model: String,
-    pub reasoning: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -112,39 +102,19 @@ impl Client {
     ) -> Result<(), PlanningWriteError> {
         self.current()?;
         let url = self.endpoint(&["projects", id], &[])?;
-        let body = json!(fields);
+        let mut body = json!(fields);
         if body.as_object().is_some_and(|fields| fields.len() == 1) {
             return Ok(());
+        }
+        let nett = self.service() == Backend::Nett && fields.has_approval_changes();
+        if nett {
+            self.prepare_nett_approval_settings(id, fields, &mut body)?;
         }
         let response = transport::put_json(self, &url, &body, transport::READ_TIMEOUT)
             .map_err(|_| PlanningWriteError::Unconfirmed)?;
         self.current()?;
-        write_result(&response, StatusCode::OK)
-    }
-
-    pub fn project_review_requirements(
-        &self,
-        id: &str,
-    ) -> Result<(u32, ReviewRequirements), Error> {
-        #[derive(Deserialize)]
-        struct Response {
-            version: u32,
-            kinds: ReviewRequirements,
-        }
-        let value: Response = self.get(&["projects", id, "review-requirements"], &[])?;
-        Ok((value.version, value.kinds))
-    }
-
-    pub fn project_approval_candidates(
-        &self,
-        id: &str,
-    ) -> Result<Vec<ProjectApprovalCandidate>, Error> {
-        #[derive(Deserialize)]
-        struct Response {
-            items: Vec<ProjectApprovalCandidate>,
-        }
-        let candidates: Response = self.get(&["projects", id, "human-approval-candidates"], &[])?;
-        Ok(candidates.items)
+        write_result(&response, StatusCode::OK)?;
+        self.confirm_approval_rules(id, fields, &body, nett, response)
     }
 
     pub fn project_lead_choices(&self) -> Result<Vec<ProjectLeadChoice>, Error> {
