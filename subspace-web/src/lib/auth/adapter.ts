@@ -83,3 +83,30 @@ export class SignInCancelledError extends Error {
 export function redirectUri() {
   return `${globalThis.location.origin}/auth/callback`;
 }
+
+/**
+ * One shared start-up for an adapter: the first call starts `start`, and
+ * every call until it settles waits for the same promise. A start that
+ * fails is forgotten, so the next call tries again.
+ */
+export function readiness<T>(start: () => Promise<T>): () => Promise<T> {
+  let pending: Promise<T> | null = null;
+
+  async function attempt() {
+    try {
+      return await start();
+    } catch (error) {
+      pending = null;
+
+      throw error;
+    }
+  }
+
+  async function ready() {
+    pending ??= attempt();
+
+    return pending;
+  }
+
+  return ready;
+}

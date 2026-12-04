@@ -1,16 +1,51 @@
 import {
   AuthenticationRequiredError,
   TokenUnavailableError,
+  readiness,
   redirectUri,
 } from "./adapter.ts";
 
 import type { WorkosProvider } from "@/lib/runtime-config.ts";
-import type { createClient } from "@workos-inc/authkit-js";
 import type { AuthAccount, AuthAdapter } from "./adapter.ts";
 
-type Client = Awaited<ReturnType<typeof createClient>>;
+/** The parts of an AuthKit user the adapter reads. */
+export interface WorkosUser {
+  readonly firstName: string | null;
+  readonly lastName: string | null;
+  readonly email: string;
+}
 
-function accountOf(client: Client): AuthAccount | null {
+/** The parts of an AuthKit client the adapter uses, so tests can fake it. */
+export interface WorkosClient {
+  readonly getUser: () => WorkosUser | null;
+  readonly signIn: () => Promise<void>;
+  readonly signOut: (options: { returnTo: string }) => void;
+  readonly getAccessToken: (options: {
+    forceRefresh: boolean;
+  }) => Promise<string>;
+}
+
+export interface WorkosClientOptions {
+  redirectUri: string;
+  devMode: boolean;
+  apiHostname?: string;
+}
+
+/** AuthKit's client factory and the reader for its errors. */
+export interface WorkosLibrary {
+  /**
+   * Builds the client. On `/auth/callback` it also exchanges the code from
+   * the redirect for a session.
+   */
+  readonly createClient: (
+    clientId: string,
+    options: WorkosClientOptions,
+  ) => Promise<WorkosClient>;
+  /** The error means the person must sign in again, not that a refresh may pass. */
+  readonly needsSignIn: (error: unknown) => boolean;
+}
+
+function accountOf(client: WorkosClient): AuthAccount | null {
   const user = client.getUser();
 
   if (!user) return null;
@@ -23,21 +58,17 @@ function accountOf(client: Client): AuthAccount | null {
 }
 
 /**
- * WorkOS AuthKit. Without a custom AuthKit domain the client runs in its
- * development mode, which keeps the refresh token in `localStorage`; with
- * one it uses the domain's cookies.
+ * The WorkOS adapter over AuthKit. The client is built once, on first use,
+ * and every method awaits that one readiness promise.
  */
-export async function createWorkosAdapter(
+export function workosAdapter(
   provider: WorkosProvider,
-): Promise<AuthAdapter> {
-  const authKit = await import("@workos-inc/authkit-js");
-  let client: Client | null = null;
+  { createClient, needsSignIn }: WorkosLibrary,
+): AuthAdapter {
   let forceRefresh = false;
 
-  async function ready() {
-    if (client) return client;
-
-    const options: Parameters<typeof createClient>[1] = {
+  const ready = readiness(async () => {
+    const options: WorkosClientOptions = {
       redirectUri: redirectUri(),
       devMode: provider.apiHostname === null,
     };
@@ -45,10 +76,8 @@ export async function createWorkosAdapter(
     if (provider.apiHostname !== null)
       options.apiHostname = provider.apiHostname;
 
-    client = await authKit.createClient(provider.clientId, options);
-
-    return client;
-  }
+    return createClient(provider.clientId, options);
+  });
 
   return {
     kind: "workos",
@@ -58,39 +87,30 @@ export async function createWorkosAdapter(
     },
 
     async signIn() {
-      const current = await ready();
+      const client = await ready();
 
-      await current.signIn();
+      await client.signIn();
 
       return null;
     },
 
     async signOut() {
-      const current = await ready();
+      const client = await ready();
 
-      current.signOut({
-        returnTo: `${globalThis.location.origin}/sign-in`,
-      });
+      client.signOut({ returnTo: `${globalThis.location.origin}/sign-in` });
     },
 
     async getAccessToken() {
-      const current = await ready();
+      const client = await ready();
 
       try {
-        const token = await current.getAccessToken({ forceRefresh });
+        const token = await client.getAccessToken({ forceRefresh });
 
         forceRefresh = false;
 
         return token;
       } catch (error) {
-        if (
-          error instanceof authKit.LoginRequiredError ||
-          error instanceof authKit.NoSessionError
-        )
-          throw new AuthenticationRequiredError();
-
-        if (error instanceof authKit.RefreshError && !error.isTransient)
-          throw new AuthenticationRequiredError();
+        if (needsSignIn(error)) throw new AuthenticationRequiredError();
 
         throw new TokenUnavailableError();
       }
@@ -100,4 +120,23 @@ export async function createWorkosAdapter(
       forceRefresh = true;
     },
   };
+}
+
+/**
+ * WorkOS AuthKit. Without a custom AuthKit domain the client runs in its
+ * development mode, which keeps the refresh token in `localStorage`; with
+ * one it uses the domain's cookies.
+ */
+export async function createWorkosAdapter(
+  provider: WorkosProvider,
+): Promise<AuthAdapter> {
+  const authKit = await import("@workos-inc/authkit-js");
+
+  return workosAdapter(provider, {
+    createClient: authKit.createClient,
+    needsSignIn: (error) =>
+      error instanceof authKit.LoginRequiredError ||
+      error instanceof authKit.NoSessionError ||
+      (error instanceof authKit.RefreshError && !error.isTransient),
+  });
 }

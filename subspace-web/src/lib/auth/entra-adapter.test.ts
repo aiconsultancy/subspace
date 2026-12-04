@@ -1,0 +1,165 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  AuthenticationRequiredError,
+  SignInCancelledError,
+  TokenUnavailableError,
+} from "./adapter.ts";
+import { entraAdapter } from "./entra-adapter.ts";
+
+import type { EntraProvider } from "@/lib/runtime-config.ts";
+import type { EntraAccount, EntraClient } from "./entra-adapter.ts";
+
+const provider: EntraProvider = {
+  kind: "entra",
+  clientId: "00000000-0000-4000-8000-000000000001",
+  tenantId: "00000000-0000-4000-8000-000000000002",
+  scope: "api://00000000-0000-4000-8000-000000000003/API.Access",
+};
+
+const ada: EntraAccount = { name: "Ada Kim", username: "ada@example.test" };
+
+class CancelledError extends Error {}
+
+class InteractionError extends Error {}
+
+interface FakeOptions {
+  /** What the redirect back from Microsoft gives. */
+  readonly redirect?: () => Promise<{ account: EntraAccount | null } | null>;
+  readonly token?: () => Promise<{ accessToken: string }>;
+}
+
+/** An MSAL client that refuses everything until `initialize` has finished, as MSAL does. */
+function fakeMsal({
+  redirect = async () => null,
+  token = async () => ({ accessToken: "token-1" }),
+}: FakeOptions = {}) {
+  let initialised = false;
+  let active: EntraAccount | null = null;
+
+  function needInitialised() {
+    if (!initialised)
+      throw new Error("uninitialized_public_client_application");
+  }
+
+  const client = {
+    initialize: vi.fn<EntraClient<EntraAccount>["initialize"]>(async () => {
+      await Promise.resolve();
+      initialised = true;
+    }),
+    handleRedirectPromise: vi.fn<
+      EntraClient<EntraAccount>["handleRedirectPromise"]
+    >(async () => {
+      needInitialised();
+
+      return redirect();
+    }),
+    getActiveAccount: () => active,
+    getAllAccounts: () => (active ? [active] : []),
+    setActiveAccount: (account: EntraAccount | null) => {
+      active = account;
+    },
+    loginRedirect: vi.fn<EntraClient<EntraAccount>["loginRedirect"]>(
+      async () => {
+        needInitialised();
+      },
+    ),
+    logoutRedirect: vi.fn<EntraClient<EntraAccount>["logoutRedirect"]>(
+      async () => {
+        needInitialised();
+      },
+    ),
+    acquireTokenSilent: vi.fn<EntraClient<EntraAccount>["acquireTokenSilent"]>(
+      async () => {
+        needInitialised();
+
+        return token();
+      },
+    ),
+  } satisfies EntraClient<EntraAccount>;
+
+  const adapter = entraAdapter(provider, {
+    client,
+    isCancellation: (error) => error instanceof CancelledError,
+    needsInteraction: (error) => error instanceof InteractionError,
+  });
+
+  return { client, adapter };
+}
+
+describe("the Entra adapter", () => {
+  it("initialises MSAL before signing in on a fresh adapter", async () => {
+    const { client, adapter } = fakeMsal();
+
+    await expect(adapter.signIn()).resolves.toBeNull();
+
+    expect(client.initialize).toHaveBeenCalledTimes(1);
+    expect(client.handleRedirectPromise).toHaveBeenCalledTimes(1);
+    expect(client.loginRedirect).toHaveBeenCalledWith({
+      scopes: [provider.scope],
+    });
+  });
+
+  it("initialises MSAL once, however many calls wait for it", async () => {
+    const { client, adapter } = fakeMsal();
+
+    await Promise.all([adapter.initialise(), adapter.signIn()]);
+    await adapter.signOut();
+
+    expect(client.initialize).toHaveBeenCalledTimes(1);
+    expect(client.handleRedirectPromise).toHaveBeenCalledTimes(1);
+  });
+
+  it("completes the redirect back from Microsoft on the callback", async () => {
+    const { adapter } = fakeMsal({ redirect: async () => ({ account: ada }) });
+
+    await expect(adapter.initialise()).resolves.toStrictEqual({
+      name: "Ada Kim",
+      username: "ada@example.test",
+    });
+    await expect(adapter.getAccessToken()).resolves.toBe("token-1");
+  });
+
+  it("says when the person cancelled, and can sign in again", async () => {
+    const { client, adapter } = fakeMsal({
+      redirect: async () => {
+        throw new CancelledError("user_cancelled");
+      },
+    });
+
+    await expect(adapter.initialise()).rejects.toBeInstanceOf(
+      SignInCancelledError,
+    );
+    await adapter.signIn();
+
+    expect(client.loginRedirect).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for sign-in without an account or when MSAL needs the person", async () => {
+    await expect(fakeMsal().adapter.getAccessToken()).rejects.toBeInstanceOf(
+      AuthenticationRequiredError,
+    );
+
+    const interaction = fakeMsal({
+      redirect: async () => ({ account: ada }),
+      token: async () => {
+        throw new InteractionError("interaction_required");
+      },
+    }).adapter;
+
+    await expect(interaction.getAccessToken()).rejects.toBeInstanceOf(
+      AuthenticationRequiredError,
+    );
+
+    const offline = fakeMsal({
+      redirect: async () => ({ account: ada }),
+      token: async () => {
+        throw new Error("network");
+      },
+    }).adapter;
+
+    await expect(offline.getAccessToken()).rejects.toBeInstanceOf(
+      TokenUnavailableError,
+    );
+  });
+});

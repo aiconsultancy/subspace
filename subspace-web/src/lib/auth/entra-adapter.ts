@@ -2,21 +2,143 @@ import {
   AuthenticationRequiredError,
   SignInCancelledError,
   TokenUnavailableError,
+  readiness,
   redirectUri,
 } from "./adapter.ts";
 
 import type { EntraProvider } from "@/lib/runtime-config.ts";
-import type { PublicClientApplication } from "@azure/msal-browser";
 import type { AuthAccount, AuthAdapter } from "./adapter.ts";
 
-type Client = PublicClientApplication;
+/** The parts of an MSAL account the adapter reads. */
+export interface EntraAccount {
+  readonly name?: string | undefined;
+  readonly username: string;
+}
 
-type Account = NonNullable<ReturnType<Client["getActiveAccount"]>>;
+/**
+ * The parts of MSAL's `PublicClientApplication` the adapter uses, so tests
+ * can give it a fake. `Account` is MSAL's own account type.
+ */
+export interface EntraClient<Account extends EntraAccount> {
+  readonly initialize: () => Promise<void>;
+  readonly handleRedirectPromise: () => Promise<{
+    readonly account: Account | null;
+  } | null>;
+  readonly getActiveAccount: () => Account | null;
+  readonly getAllAccounts: () => Account[];
+  readonly setActiveAccount: (account: Account | null) => void;
+  readonly loginRedirect: (request: { scopes: string[] }) => Promise<void>;
+  readonly logoutRedirect: (request: { account?: Account }) => Promise<void>;
+  readonly acquireTokenSilent: (request: {
+    scopes: string[];
+    account: Account;
+  }) => Promise<{ readonly accessToken: string }>;
+}
 
-function accountOf(account: Account | null): AuthAccount | null {
+/** An MSAL client and the readers for MSAL's errors. */
+export interface EntraLibrary<Account extends EntraAccount> {
+  readonly client: EntraClient<Account>;
+  /** The person cancelled at Microsoft, or refused consent. */
+  readonly isCancellation: (error: unknown) => boolean;
+  /** A token needs the person to sign in again. */
+  readonly needsInteraction: (error: unknown) => boolean;
+}
+
+function accountOf(account: EntraAccount | null): AuthAccount | null {
   if (!account) return null;
 
   return { name: account.name ?? null, username: account.username };
+}
+
+/**
+ * The Entra adapter over an MSAL client. MSAL must finish `initialize()`,
+ * and then handle any redirect back from Microsoft, before it does anything
+ * else, so every method first awaits that one readiness promise. A failed
+ * redirect is kept for `initialise` to report; it does not stop sign-in
+ * from starting again.
+ */
+export function entraAdapter<Account extends EntraAccount>(
+  provider: EntraProvider,
+  { client, isCancellation, needsInteraction }: EntraLibrary<Account>,
+): AuthAdapter {
+  const scopes = [provider.scope];
+
+  /** MSAL started, with the error of a redirect back that failed, if any. */
+  const ready = readiness(async () => {
+    await client.initialize();
+
+    try {
+      const result = await client.handleRedirectPromise();
+
+      if (result?.account) client.setActiveAccount(result.account);
+
+      return { redirectError: null };
+    } catch (error) {
+      return { redirectError: error };
+    }
+  });
+
+  function account() {
+    return client.getActiveAccount() ?? client.getAllAccounts()[0] ?? null;
+  }
+
+  return {
+    kind: "entra",
+
+    async initialise() {
+      const { redirectError } = await ready();
+
+      if (redirectError !== null) {
+        if (isCancellation(redirectError)) throw new SignInCancelledError();
+
+        throw redirectError instanceof Error
+          ? redirectError
+          : new Error("Sign-in did not complete.", { cause: redirectError });
+      }
+
+      return accountOf(account());
+    },
+
+    async signIn() {
+      await ready();
+      await client.loginRedirect({ scopes });
+
+      return null;
+    },
+
+    async signOut() {
+      await ready();
+
+      const current = account();
+
+      await client.logoutRedirect(current ? { account: current } : {});
+    },
+
+    async getAccessToken() {
+      await ready();
+
+      const current = account();
+
+      if (!current) throw new AuthenticationRequiredError();
+
+      try {
+        const result = await client.acquireTokenSilent({
+          scopes,
+          account: current,
+        });
+
+        return result.accessToken;
+      } catch (error) {
+        if (needsInteraction(error)) throw new AuthenticationRequiredError();
+
+        throw new TokenUnavailableError();
+      }
+    },
+
+    onUnauthorised() {
+      // MSAL refreshes on its own; a 401 with a fresh token means sign in again.
+    },
+  };
 }
 
 /**
@@ -39,69 +161,12 @@ export async function createEntraAdapter(
     cache: { cacheLocation: "sessionStorage" },
   });
 
-  const scopes = [provider.scope];
-
-  function account() {
-    return client.getActiveAccount() ?? client.getAllAccounts()[0] ?? null;
-  }
-
-  return {
-    kind: "entra",
-
-    async initialise() {
-      await client.initialize();
-
-      try {
-        const result = await client.handleRedirectPromise();
-
-        if (result?.account) client.setActiveAccount(result.account);
-      } catch (error) {
-        if (
-          error instanceof msal.AuthError &&
-          ["user_cancelled", "access_denied"].includes(error.errorCode)
-        )
-          throw new SignInCancelledError();
-
-        throw error;
-      }
-
-      return accountOf(account());
-    },
-
-    async signIn() {
-      await client.loginRedirect({ scopes });
-
-      return null;
-    },
-
-    async signOut() {
-      const current = account();
-
-      await client.logoutRedirect(current ? { account: current } : {});
-    },
-
-    async getAccessToken() {
-      const current = account();
-
-      if (!current) throw new AuthenticationRequiredError();
-
-      try {
-        const result = await client.acquireTokenSilent({
-          scopes,
-          account: current,
-        });
-
-        return result.accessToken;
-      } catch (error) {
-        if (error instanceof msal.InteractionRequiredAuthError)
-          throw new AuthenticationRequiredError();
-
-        throw new TokenUnavailableError();
-      }
-    },
-
-    onUnauthorised() {
-      // MSAL refreshes on its own; a 401 with a fresh token means sign in again.
-    },
-  };
+  return entraAdapter(provider, {
+    client,
+    isCancellation: (error) =>
+      error instanceof msal.AuthError &&
+      ["user_cancelled", "access_denied"].includes(error.errorCode),
+    needsInteraction: (error) =>
+      error instanceof msal.InteractionRequiredAuthError,
+  });
 }
