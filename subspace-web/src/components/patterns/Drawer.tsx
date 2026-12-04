@@ -17,7 +17,7 @@ export interface DrawerProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly title: string;
   /** A small line above the title, such as the project name. */
-  readonly caption?: string;
+  readonly caption?: string | undefined;
   /** Screen-reader description; defaults to the caption. */
   readonly description?: string;
   readonly children: ReactNode;
@@ -25,6 +25,12 @@ export interface DrawerProps {
   readonly footer?: ReactNode;
   /** 420px (default) or 560px. */
   readonly size?: "md" | "lg";
+  /**
+   * Runs as the drawer closes. A drawer opened from a button that is not
+   * its trigger does not return focus by itself: call
+   * `event.preventDefault()` and focus the opener, or what replaced it.
+   */
+  readonly onCloseAutoFocus?: ((event: Event) => void) | undefined;
 }
 
 /**
@@ -47,12 +53,14 @@ export function Drawer({
   children,
   footer,
   size = "md",
+  onCloseAutoFocus,
 }: DrawerProps) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
         showCloseButton={false}
+        onCloseAutoFocus={onCloseAutoFocus}
         className={cn(
           "w-[min(100vw-48px,420px)] gap-0 rounded-l-[20px] border-line sm:max-w-none",
           size === "lg" && "w-[min(100vw-48px,560px)]",
