@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { editIssue, fetchIssue } from "@/integrations/issues/api.ts";
 import { failNext } from "@/mocks/state.ts";
-import { headerEdit, loaded } from "@/pages/issues/test-helpers.ts";
+import { headerEdit, loaded } from "@/test/issues.ts";
 import { renderApp } from "@/test/render.tsx";
 
 async function openEdit(key = "PLAT-31") {

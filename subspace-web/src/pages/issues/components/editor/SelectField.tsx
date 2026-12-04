@@ -1,5 +1,5 @@
 import { FormField } from "@/components/patterns/FormField.tsx";
-import { NativeSelect } from "@/components/ui/native-select.tsx";
+import { NativeSelect } from "@/components/ui/input.tsx";
 
 import type { EditorErrors, EditorField } from "./editor-model.ts";
 import type { Register } from "./editor-types.ts";

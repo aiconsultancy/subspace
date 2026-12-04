@@ -1,5 +1,5 @@
 import { FormField } from "@/components/patterns/FormField.tsx";
-import { Textarea } from "@/components/ui/textarea.tsx";
+import { Textarea } from "@/components/ui/input.tsx";
 
 import { maxSummary, oneLine } from "./editor-model.ts";
 

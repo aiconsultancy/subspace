@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { editIssue, fetchIssue } from "@/integrations/issues/api.ts";
 import { failNext } from "@/mocks/state.ts";
-import { loaded } from "@/pages/issues/test-helpers.ts";
+import { loaded } from "@/test/issues.ts";
 import { renderApp } from "@/test/render.tsx";
 
 async function properties(key = "PLAT-31") {

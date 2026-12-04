@@ -1,4 +1,4 @@
-import { NativeSelect } from "@/components/ui/native-select.tsx";
+import { NativeSelect } from "@/components/ui/input.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import {
   membershipRoles,

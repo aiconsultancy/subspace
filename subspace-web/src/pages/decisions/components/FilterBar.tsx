@@ -1,5 +1,4 @@
-import { Input } from "@/components/ui/input.tsx";
-import { NativeSelect } from "@/components/ui/native-select.tsx";
+import { Input, NativeSelect } from "@/components/ui/input.tsx";
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/pages/decisions/kit.ts";

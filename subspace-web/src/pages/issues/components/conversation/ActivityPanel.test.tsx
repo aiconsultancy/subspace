@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
-import { loaded } from "@/pages/issues/test-helpers.ts";
+import { loaded } from "@/test/issues.ts";
 import { renderApp } from "@/test/render.tsx";
 
 import type { Persona } from "@/mocks/state.ts";

@@ -1,4 +1,4 @@
-import { Textarea } from "@/components/ui/textarea.tsx";
+import { Textarea } from "@/components/ui/input.tsx";
 import { Label } from "@/components/ui/label.tsx";
 import { describedBy } from "@/components/patterns/field-aria.ts";
 import { cn } from "cn";

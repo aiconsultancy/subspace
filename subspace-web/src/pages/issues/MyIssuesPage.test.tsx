@@ -5,7 +5,7 @@ import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
 
 import { server } from "@/test/msw-server.ts";
-import { loaded, rowKeys } from "@/pages/issues/test-helpers.ts";
+import { loaded, rowKeys } from "@/test/issues.ts";
 import { renderApp } from "@/test/render.tsx";
 
 import type { Persona } from "@/mocks/state.ts";

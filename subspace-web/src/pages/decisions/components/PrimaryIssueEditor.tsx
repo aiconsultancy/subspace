@@ -1,5 +1,4 @@
-import { NativeSelect } from "@/components/ui/native-select.tsx";
-import { Input } from "@/components/ui/input.tsx";
+import { Input, NativeSelect } from "@/components/ui/input.tsx";
 import { Label } from "@/components/ui/label.tsx";
 import { cn } from "cn";
 import { useRef } from "react";

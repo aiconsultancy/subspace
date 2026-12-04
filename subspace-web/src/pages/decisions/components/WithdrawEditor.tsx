@@ -1,4 +1,4 @@
-import { Textarea } from "@/components/ui/textarea.tsx";
+import { Textarea } from "@/components/ui/input.tsx";
 import { useRef, useState } from "react";
 
 import { notesLimit } from "@/pages/decisions/answering.ts";

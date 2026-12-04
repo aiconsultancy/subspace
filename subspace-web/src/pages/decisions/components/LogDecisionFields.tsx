@@ -1,6 +1,4 @@
-import { NativeSelect } from "@/components/ui/native-select.tsx";
-import { Input } from "@/components/ui/input.tsx";
-import { Textarea } from "@/components/ui/textarea.tsx";
+import { Input, NativeSelect, Textarea } from "@/components/ui/input.tsx";
 import { describedBy, invalidWith } from "@/components/patterns/field-aria.ts";
 import { titleLimit } from "@/pages/decisions/log-decision.ts";
 

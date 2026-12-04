@@ -1,4 +1,4 @@
-import { Textarea } from "@/components/ui/textarea.tsx";
+import { Textarea } from "@/components/ui/input.tsx";
 import { useId, useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";

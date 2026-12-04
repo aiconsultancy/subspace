@@ -1,4 +1,4 @@
-import { NativeSelect } from "@/components/ui/native-select.tsx";
+import { NativeSelect } from "@/components/ui/input.tsx";
 import type { Project } from "@/integrations/projects/types.ts";
 
 export interface ProjectSelectProps {

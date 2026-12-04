@@ -1,5 +1,5 @@
 import { FormField } from "@/components/patterns/FormField.tsx";
-import { Textarea } from "@/components/ui/textarea.tsx";
+import { Textarea } from "@/components/ui/input.tsx";
 
 import type { EditorErrors } from "./editor-model.ts";
 import type { Register } from "./editor-types.ts";

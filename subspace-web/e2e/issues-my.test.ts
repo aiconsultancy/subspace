@@ -1,15 +1,10 @@
-import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+
+import { expectNoViolations } from "./helpers.ts";
 
 import type { Page } from "@playwright/test";
 
 const asAdmin = "?as=admin&latency=0";
-
-async function expectNoViolations(page: Page) {
-  const results = await new AxeBuilder({ page }).analyze();
-
-  expect(results.violations).toStrictEqual([]);
-}
 
 async function openMyIssues(page: Page, query = "") {
   await page.goto(`/issues/mine${asAdmin}${query}`);

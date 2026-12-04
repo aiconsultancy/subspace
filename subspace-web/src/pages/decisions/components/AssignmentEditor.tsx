@@ -1,4 +1,4 @@
-import { NativeSelect } from "@/components/ui/native-select.tsx";
+import { NativeSelect } from "@/components/ui/input.tsx";
 import { Label } from "@/components/ui/label.tsx";
 import { describedBy } from "@/components/patterns/field-aria.ts";
 import { lifecycleChanged } from "@/pages/decisions/lifecycle.ts";

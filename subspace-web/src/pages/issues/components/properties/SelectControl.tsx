@@ -1,4 +1,4 @@
-import { NativeSelect } from "@/components/ui/native-select.tsx";
+import { NativeSelect } from "@/components/ui/input.tsx";
 
 import { useFocusKey } from "./use-focus-key.ts";
 

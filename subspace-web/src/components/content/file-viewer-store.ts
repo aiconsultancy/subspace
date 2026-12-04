@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { externalStore, useExternalStore } from "./external-store.ts";
 
 import type { ViewerItem } from "./types.ts";
 
@@ -16,30 +16,11 @@ export interface FileViewerState {
   readonly index: number;
 }
 
-let current: FileViewerState | null = null;
+const store = externalStore<FileViewerState | null>(null);
 let returnFocus: HTMLElement | null = null;
 
 /** Where focus goes once the closed viewer has left the page. */
 let pendingFocus: HTMLElement | null = null;
-const listeners = new Set<() => void>();
-
-function publish(next: FileViewerState | null) {
-  current = next;
-
-  for (const listener of listeners) listener();
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-function snapshot() {
-  return current;
-}
 
 /** Opens the viewer on `items[index]`, replacing one that is open. */
 export function openFileViewer(
@@ -50,9 +31,9 @@ export function openFileViewer(
 ) {
   if (items.length === 0) return;
 
-  if (current === null) returnFocus = opener;
+  if (store.get() === null) returnFocus = opener;
 
-  publish({
+  store.set({
     owner,
     items,
     index: Math.max(0, Math.min(index, items.length - 1)),
@@ -61,9 +42,11 @@ export function openFileViewer(
 
 /** Moves to another item of the open list. */
 export function moveFileViewer(index: number) {
+  const current = store.get();
+
   if (current === null || index < 0 || index >= current.items.length) return;
 
-  publish({ ...current, index });
+  store.set({ ...current, index });
 }
 
 /**
@@ -72,11 +55,13 @@ export function moveFileViewer(index: number) {
  * `restoreViewerFocus`): while it is open the rest of the page is inert.
  */
 export function closeFileViewer() {
+  const current = store.get();
+
   if (current === null) return;
 
   pendingFocus = returnFocus;
   returnFocus = null;
-  publish(null);
+  store.set(null);
 }
 
 /** Called as the viewer's dialog closes: focuses the opener after a close. */
@@ -90,12 +75,14 @@ export function restoreViewerFocus() {
 
 /** Closes the viewer if `owner` renders it, as when the owner leaves the page. */
 export function releaseFileViewer(owner: string) {
+  const current = store.get();
+
   if (current?.owner === owner) {
     returnFocus = null;
-    publish(null);
+    store.set(null);
   }
 }
 
 export function useFileViewer() {
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
+  return useExternalStore(store);
 }

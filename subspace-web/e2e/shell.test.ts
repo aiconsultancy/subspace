@@ -1,18 +1,11 @@
-import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
-import type { Page } from "@playwright/test";
+import { expectNoViolations } from "./helpers.ts";
 
 const asAdmin = "?as=admin&latency=0";
 
 /* The account fails three times: the first load and both retries. */
 const accountFails = "&fail=500:/api/v1/me".repeat(3);
-
-async function expectNoViolations(page: Page) {
-  const results = await new AxeBuilder({ page }).analyze();
-
-  expect(results.violations).toStrictEqual([]);
-}
 
 for (const theme of ["dark", "light"] as const) {
   test.describe(`the shell in the ${theme} theme`, () => {
