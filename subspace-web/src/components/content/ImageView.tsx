@@ -82,30 +82,42 @@ export function ImageView({
       )}
     >
       {url === null ? null : (
-        // A click toggles the zoom; the keyboard has the toolbar and +, - and 0.
-        // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/click-events-have-key-events
-        <img
-          src={url}
-          alt={title}
-          onLoad={(event) => {
-            setNatural({
-              width: event.currentTarget.naturalWidth,
-              height: event.currentTarget.naturalHeight,
-            });
-          }}
+        // A click toggles the zoom. The button stays out of the tab order: the
+        // keyboard has the toolbar and +, - and 0.
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={zoom === null ? `Zoom in on ${title}` : `Fit ${title}`}
           onClick={onToggle}
-          style={
-            zoom === null || natural === undefined
-              ? undefined
-              : { width: natural.width * zoom, maxWidth: "none" }
-          }
           className={cn(
-            "block shrink-0",
+            "shrink-0 p-0",
             zoom === null
-              ? "max-h-full max-w-full cursor-zoom-in object-contain"
-              : "m-auto h-auto cursor-zoom-out",
+              ? "flex size-full items-center justify-center"
+              : "m-auto block",
           )}
-        />
+        >
+          <img
+            src={url}
+            alt={title}
+            onLoad={(event) => {
+              setNatural({
+                width: event.currentTarget.naturalWidth,
+                height: event.currentTarget.naturalHeight,
+              });
+            }}
+            style={
+              zoom === null || natural === undefined
+                ? undefined
+                : { width: natural.width * zoom, maxWidth: "none" }
+            }
+            className={cn(
+              "block",
+              zoom === null
+                ? "max-h-full max-w-full cursor-zoom-in object-contain"
+                : "h-auto cursor-zoom-out",
+            )}
+          />
+        </button>
       )}
     </section>
   );

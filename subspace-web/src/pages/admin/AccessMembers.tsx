@@ -1,4 +1,5 @@
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
+import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { membershipRoles, roleLabels } from "@/integrations/admin/roster.ts";
 
@@ -63,13 +64,7 @@ export function AccessMembers({
   );
 
   return (
-    <section
-      aria-label={label}
-      // It scrolls sideways on narrow screens, so keyboard users must reach it.
-      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
-      tabIndex={0}
-      className={scrollRegionClass}
-    >
+    <ScrollRegion label={label} className={scrollRegionClass}>
       <table className="w-full border-collapse text-left">
         <thead>
           <tr>
@@ -182,6 +177,6 @@ export function AccessMembers({
           ))}
         </tbody>
       </table>
-    </section>
+    </ScrollRegion>
   );
 }

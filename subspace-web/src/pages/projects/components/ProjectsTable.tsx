@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { Priority } from "@/components/patterns/Priority.tsx";
+import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 import { StatusLozenge } from "@/components/patterns/StatusLozenge.tsx";
 
 import { IssuesCell } from "./IssuesCell.tsx";
@@ -42,13 +43,9 @@ export function ProjectsTable({
   progress,
 }: ProjectsTableProps) {
   return (
-    <section
-      aria-label="Projects"
-      // A scrolling region the keyboard can reach, so arrow keys scroll the
-      // Table sideways (WCAG 2.1.1); jsx-a11y does not know scroll regions.
-      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
-      tabIndex={0}
-      className="overflow-x-auto rounded-lg border border-line bg-background focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+    <ScrollRegion
+      label="Projects"
+      className="overflow-x-auto rounded-lg border border-line bg-background"
     >
       <table className="w-full min-w-[720px] border-collapse text-left">
         <thead>
@@ -120,6 +117,6 @@ export function ProjectsTable({
           ))}
         </tbody>
       </table>
-    </section>
+    </ScrollRegion>
   );
 }

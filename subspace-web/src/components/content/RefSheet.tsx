@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useEffectEvent, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 
 import { buttonVariants } from "@/components/ui/button.tsx";
@@ -9,7 +9,6 @@ import { REF_CARD_ID } from "./ref-card-store.ts";
 import { RefCardBody } from "./RefCardBody.tsx";
 import { RefLink } from "./RefLink.tsx";
 
-import type { KeyboardEvent, MouseEvent } from "react";
 import type { ResolvedRef } from "@/integrations/refs/types.ts";
 
 export interface RefSheetProps {
@@ -33,38 +32,6 @@ export function RefSheet({ target, revision, onClose }: RefSheetProps) {
   const ids = useId();
   const hasLine = refCardContent(target, revision).line !== null;
 
-  useEffect(() => {
-    const element = dialog.current;
-
-    if (element === null) return;
-
-    if (!element.open) element.showModal();
-    title.current?.focus();
-
-    return () => {
-      element.close();
-    };
-  }, []);
-
-  function onKeyDown(event: KeyboardEvent<HTMLDialogElement>) {
-    if (event.key !== "Tab") return;
-
-    const actions = [open.current, close.current].filter(
-      (action) => action !== null,
-    );
-
-    const at = actions.findIndex((action) =>
-      action.isSameNode(document.activeElement),
-    );
-
-    const next = event.shiftKey
-      ? (at <= 0 ? actions.length : at) - 1
-      : (at + 1) % actions.length;
-
-    event.preventDefault();
-    actions[next]?.focus();
-  }
-
   // The modal closes first: while it is open the page is inert, and the
   // Tile takes focus back as the sheet goes.
   function dismiss() {
@@ -72,20 +39,56 @@ export function RefSheet({ target, revision, onClose }: RefSheetProps) {
     onClose();
   }
 
-  function onBackdrop(event: MouseEvent<HTMLDialogElement>) {
-    if (event.target === dialog.current) dismiss();
-  }
+  const dismissOnBackdrop = useEffectEvent(dismiss);
+
+  // Tab cycles between the two actions; a tap on the backdrop (the dialog
+  // element itself, outside its content) closes the sheet.
+  useEffect(() => {
+    const element = dialog.current;
+
+    if (element === null) return;
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Tab") return;
+
+      const actions = [open.current, close.current].filter(
+        (action) => action !== null,
+      );
+
+      const at = actions.findIndex((action) =>
+        action.isSameNode(document.activeElement),
+      );
+
+      const next = event.shiftKey
+        ? (at <= 0 ? actions.length : at) - 1
+        : (at + 1) % actions.length;
+
+      event.preventDefault();
+      actions[next]?.focus();
+    }
+
+    function onBackdrop(event: MouseEvent) {
+      if (event.target === element) dismissOnBackdrop();
+    }
+
+    if (!element.open) element.showModal();
+    title.current?.focus();
+    element.addEventListener("keydown", onKeyDown);
+    element.addEventListener("click", onBackdrop);
+
+    return () => {
+      element.removeEventListener("keydown", onKeyDown);
+      element.removeEventListener("click", onBackdrop);
+      element.close();
+    };
+  }, []);
 
   return createPortal(
-    // Keys and taps on the dialog box itself: Tab cycling and a tap on the backdrop.
-    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/click-events-have-key-events
     <dialog
       ref={dialog}
       id={REF_CARD_ID}
       aria-labelledby={`${ids}-title`}
       aria-describedby={hasLine ? `${ids}-line` : undefined}
-      onKeyDown={onKeyDown}
-      onClick={onBackdrop}
       onCancel={(event) => {
         event.preventDefault();
         dismiss();

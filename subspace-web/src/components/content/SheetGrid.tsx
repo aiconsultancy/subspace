@@ -1,5 +1,7 @@
 import { cn } from "cn";
 
+import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
+
 import type { CellAlign } from "@/lib/office/xlsx-styles.ts";
 import type { SheetModel } from "@/lib/office/sheet-grid.ts";
 
@@ -24,12 +26,9 @@ const ROW_HEADER_WIDTH = 44;
  */
 export function SheetGrid({ name, sheet }: SheetGridProps) {
   return (
-    <section
-      aria-label={`${name} cells`}
-      // A scrolling grid: focusable so the keyboard can scroll it.
-      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
-      tabIndex={0}
-      className="min-h-0 flex-1 overflow-auto bg-popover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
+    <ScrollRegion
+      label={`${name} cells`}
+      className="min-h-0 flex-1 overflow-auto bg-popover"
     >
       <table className="table-fixed border-separate border-spacing-0 text-[13px] text-foreground">
         <colgroup>
@@ -84,6 +83,6 @@ export function SheetGrid({ name, sheet }: SheetGridProps) {
           ))}
         </tbody>
       </table>
-    </section>
+    </ScrollRegion>
   );
 }

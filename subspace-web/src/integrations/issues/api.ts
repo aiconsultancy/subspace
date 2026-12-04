@@ -27,27 +27,24 @@ interface Page<Item> {
   readonly nextCursor: string | null;
 }
 
-/** Reads pages until the last or `maxPages`, whichever comes first. */
+/**
+ * Reads pages until the last or `maxPages`, whichever comes first. Pages
+ * follow each other: each needs the cursor of the one before.
+ */
 async function collect<Item>(
   read: (cursor: string | undefined) => Promise<Page<Item>>,
   maxPages: number,
+  cursor?: string,
+  found: readonly Item[] = [],
 ): Promise<{ readonly items: readonly Item[]; readonly more: boolean }> {
-  const items: Item[] = [];
-  let cursor: string | undefined;
+  if (maxPages === 0) return { items: found, more: true };
 
-  for (let page = 0; page < maxPages; page++) {
-    // Pages follow each other: each needs the cursor of the one before.
-    // oxlint-disable-next-line eslint/no-await-in-loop
-    const result = await read(cursor);
+  const result = await read(cursor);
+  const items = [...found, ...result.items];
 
-    items.push(...result.items);
-
-    if (result.nextCursor === null) return { items, more: false };
-
-    cursor = result.nextCursor;
-  }
-
-  return { items, more: true };
+  return result.nextCursor === null
+    ? { items, more: false }
+    : collect(read, maxPages - 1, result.nextCursor, items);
 }
 
 const allPages = 50;

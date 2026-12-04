@@ -2,7 +2,7 @@ import { useId, useRef } from "react";
 import { flushSync } from "react-dom";
 
 import { closeFileViewer, moveFileViewer } from "./file-viewer-store.ts";
-import { closeOnBackdrop, useViewerDialog } from "./use-viewer-dialog.ts";
+import { useViewerDialog } from "./use-viewer-dialog.ts";
 import { useViewerItem } from "./use-viewer-item.ts";
 import { ViewerBody } from "./ViewerBody.tsx";
 import { ViewerHeader } from "./ViewerHeader.tsx";
@@ -62,8 +62,6 @@ export function FileViewer({ items, index }: FileViewerProps) {
   if (item === undefined) return null;
 
   return (
-    // The backdrop is the dialog's own box outside its content; a click there closes it.
-    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/click-events-have-key-events
     <dialog
       ref={dialog}
       aria-labelledby={titleId}
@@ -72,7 +70,6 @@ export function FileViewer({ items, index }: FileViewerProps) {
         event.preventDefault();
         closeFileViewer();
       }}
-      onClick={closeOnBackdrop}
       className="m-auto h-[calc(100dvh-48px)] max-h-none w-[min(1240px,100vw-48px)] max-w-none overflow-hidden rounded-2xl border border-line bg-background p-0 text-foreground shadow-2xl outline-none animate-in duration-150 fade-in backdrop:bg-overlay backdrop:backdrop-blur-[4px] motion-reduce:animate-none max-sm:h-dvh max-sm:w-screen max-sm:rounded-none max-sm:border-0"
     >
       <div className="flex size-full flex-col">

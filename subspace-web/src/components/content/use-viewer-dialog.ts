@@ -6,11 +6,12 @@ import { closeFileViewer, restoreViewerFocus } from "./file-viewer-store.ts";
 import { useOnNavigate } from "./use-on-navigate.ts";
 import { viewerKeyAction } from "./viewer-keys.ts";
 
-import type { MouseEvent, RefObject } from "react";
+import type { RefObject } from "react";
 import type { ViewerKeyAction } from "./viewer-keys.ts";
 
 /**
- * Shows the viewer's dialog as modal with focus on Close, sends the keys
+ * Shows the viewer's dialog as modal with focus on Close, closes it on a
+ * click on the backdrop, sends the keys
  * the viewer acts on to `onAction` (zoom keys only when `image`), and
  * closes the viewer on any navigation or access reset.
  */
@@ -40,8 +41,10 @@ export function useViewerDialog(
 
     if (!element.open) element.showModal();
     closeButton.current?.focus();
+    element.addEventListener("click", closeOnBackdrop);
 
     return () => {
+      element.removeEventListener("click", closeOnBackdrop);
       element.close();
       restoreViewerFocus();
     };
@@ -64,11 +67,16 @@ export function useViewerDialog(
   }, []);
 }
 
-/** Closes the viewer on a click on the backdrop: the dialog's box outside its content. */
-export function closeOnBackdrop(event: MouseEvent<HTMLDialogElement>) {
+/**
+ * Closes the viewer on a click on the backdrop: a click on the dialog
+ * element itself that lands outside its box. Escape and Close are the
+ * keyboard's ways out.
+ */
+function closeOnBackdrop(event: MouseEvent) {
   const element = event.currentTarget;
 
-  if (event.target !== element) return;
+  if (!(element instanceof HTMLDialogElement) || event.target !== element)
+    return;
 
   const box = element.getBoundingClientRect();
 

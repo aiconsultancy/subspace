@@ -26,6 +26,5 @@ export const pillClass =
 /** A small muted note beside a value. */
 export const noteClass = "text-xs text-muted-foreground";
 
-/** A region that scrolls sideways and can be scrolled from the keyboard. */
-export const scrollRegionClass =
-  "relative overflow-x-auto rounded-b-lg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring";
+/** A table's `ScrollRegion`: it scrolls sideways on narrow screens. */
+export const scrollRegionClass = "relative overflow-x-auto rounded-b-lg";
