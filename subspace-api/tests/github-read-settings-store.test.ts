@@ -843,8 +843,14 @@ function cases(run: Run) {
         );
         expect(stale).toBeUndefined();
         expect(yield* b.version("web")).toBe(start);
+        expect(
+          yield* b.store.transaction((tx) =>
+            tx.bumpProject(b.ids.foreignOrg, b.ids.projects.web, start),
+          ),
+        ).toBeUndefined();
+        expect(yield* b.version("web")).toBe(start);
         const bumped = yield* b.store.transaction((tx) =>
-          tx.bumpProject(b.ids.org, b.ids.projects.web, start),
+          tx.bumpProject(b.ids.org.toUpperCase(), b.ids.projects.web.toUpperCase(), start),
         );
         expect(bumped).toBe(start + 1);
         expect(yield* b.version("web")).toBe(start + 1);

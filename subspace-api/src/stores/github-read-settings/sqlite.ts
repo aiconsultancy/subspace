@@ -7,11 +7,14 @@ import {
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
 import { decodeSqliteProject, lookupProjectSqlite } from "../project-lookup/sqlite";
+import { projectVersionCas } from "../project-version-cas/query";
 import type { GithubEdits, GithubReadReads, GithubReadStore } from "./contract";
 import { githubProjectQueries } from "./query";
 import { repositoryEdits } from "./repository-edits";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
+
+const versionCas = projectVersionCas(sqlite.projects, sqlite.epochMilliseconds);
 
 const query = githubProjectQueries(sqlite);
 
@@ -106,16 +109,7 @@ function editsSqlite(tx: SqliteTransaction): GithubEdits {
     loadScoped: (actor) => authorisation.load(actor, undefined, "scoped"),
     bumpProject: (organisationId, projectId, version) =>
       tx
-        .update(sqlite.projects)
-        .set({ version: version + 1, updatedAt: sqlite.epochMilliseconds })
-        .where(
-          and(
-            eq(sqlite.projects.organisationId, canonical(organisationId)),
-            eq(sqlite.projects.id, canonical(projectId)),
-            eq(sqlite.projects.version, version),
-          ),
-        )
-        .returning()
+        .all<{ version: number }>(versionCas(organisationId, projectId, version, version + 1))
         .pipe(Effect.map(([row]) => row?.version)),
     removeRepositoriesExcept: (org, project, names) =>
       repositories.removeRepositoriesExcept(canonical(org), canonical(project), names),
