@@ -28,6 +28,11 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
   const org = member.organisationId;
   const query = commentQueries({ comments, users, issueActivity, decisions }, org);
   const { scoped } = postgresInitiativeAuthorisation(db);
+  const commentSelection = () =>
+    db
+      .select({ comment: comments, author: users })
+      .from(comments)
+      .innerJoin(users, query.authorJoin);
   return {
     ...projectAccessPostgres(db),
     lockForWrite: () => lockOrganisation(db, org, "update").pipe(Effect.asVoid),
@@ -37,12 +42,8 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
       ),
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectPostgres(db, organisationId, reference, policy),
-    commentRows: (issueId, commentId) =>
-      db
-        .select({ comment: comments, author: users })
-        .from(comments)
-        .innerJoin(users, query.authorJoin)
-        .where(query.rows(issueId, commentId)),
+    commentRows: (issueId, commentId) => commentSelection().where(query.rows(issueId, commentId)),
+    threadRows: (issueId, rootId) => commentSelection().where(query.thread(issueId, rootId)),
     rootComment: (issueId, commentId) =>
       db
         .select()

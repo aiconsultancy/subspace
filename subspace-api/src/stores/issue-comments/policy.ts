@@ -158,7 +158,7 @@ export function locateCommentWith(store: IssueCommentReadStore, member: Member, 
     if (!(yield* store.issueByReference(issueId)))
       return yield* Effect.fail(problem(404, "Comment not found."));
     const rootId = target.comment.parentCommentId ?? id;
-    const rows = yield* store.commentRows(issueId);
+    const rows = yield* store.threadRows(issueId, rootId);
     const root = rows.find(({ comment }) => comment.id === rootId)!;
     const replies = rows
       .filter(({ comment }) => comment.parentCommentId === rootId)
