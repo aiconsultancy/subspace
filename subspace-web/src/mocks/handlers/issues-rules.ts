@@ -1,0 +1,130 @@
+/**
+ * The rules the mock checks before an issue write, and the live hint it
+ * sends after one. Field limits follow the API: a title of at most 200
+ * characters and a summary of at most 300, both on one line.
+ */
+import { workflows } from "@/mocks/fixtures/issues.ts";
+import { problem } from "@/mocks/http.ts";
+import { signedInPerson } from "@/mocks/scope.ts";
+import { emitLive } from "@/mocks/state.ts";
+
+import { canEdit, issueById, keyOf, stateOf } from "./issues-store.ts";
+
+import type { IssueRecord } from "./issues-store.ts";
+
+function lineProblem(value: unknown, max: number, label: string) {
+  if (typeof value !== "string" || value.trim() === "")
+    return `Enter a ${label}.`;
+
+  if (/[\r\n]/u.test(value)) return `Keep the ${label} on one line.`;
+
+  if (value.length > max)
+    return `Keep the ${label} to ${String(max)} characters or fewer.`;
+
+  return null;
+}
+
+/**
+ * A 422 for invalid fields, or null. `issue` is null on create, where the
+ * title and summary are required.
+ */
+export function invalidEdit(
+  body: Readonly<Record<string, unknown>>,
+  issue: IssueRecord | null,
+) {
+  const errors: Record<string, string[]> = {};
+
+  if (issue === null || "title" in body) {
+    const message = lineProblem(body["title"], 200, "title");
+
+    if (message) errors["title"] = [message];
+  }
+
+  if (issue === null || "summary" in body) {
+    const message = lineProblem(body["summary"], 300, "summary");
+
+    if (message) errors["summary"] = [message];
+  }
+
+  const assignee =
+    "assigneeId" in body ? body["assigneeId"] : (issue?.assigneeId ?? null);
+
+  const tracker = (body["type"] ?? issue?.type) === "tracker";
+
+  if (body["readyForAgents"] === true && (assignee !== null || tracker))
+    errors["readyForAgents"] = [
+      tracker
+        ? "Trackers cannot be marked ready for agents."
+        : "Remove the assignee before marking the issue ready for agents.",
+    ];
+
+  if (Object.keys(errors).length === 0) return null;
+
+  return problem(422, "Check the highlighted fields.", { errors });
+}
+
+/** Why the persona may not make this edit, or null when it may. */
+export function editProblem(
+  issue: IssueRecord,
+  change: Readonly<Record<string, unknown>>,
+) {
+  if (!canEdit(issue.projectKey))
+    return problem(403, "You do not have permission to do that.");
+
+  if (change["version"] !== issue.version)
+    return problem(409, "Someone else changed this issue.", {
+      currentVersion: issue.version,
+    });
+
+  if (issue.archivedAt !== null)
+    return problem(409, "Unarchive this issue before changing it.");
+
+  const stateId = change["stateId"];
+
+  if (
+    typeof stateId === "string" &&
+    !(workflows[issue.projectKey] ?? []).some((state) => state.id === stateId)
+  )
+    return problem(422, "Check the highlighted fields.", {
+      errors: { stateId: ["Choose a status from this project."] },
+    });
+
+  const parentId = change["parentId"];
+
+  if (typeof parentId === "string") {
+    const parent = issueById(parentId);
+
+    if (parent?.type !== "tracker" || parent.id === issue.id)
+      return problem(422, "Check the highlighted fields.", {
+        errors: { parentId: ["Choose a tracker."] },
+      });
+  }
+
+  return invalidEdit(change, issue);
+}
+
+/** Tells open live streams that the issue changed. */
+export function liveChange(issue: IssueRecord, action: string) {
+  const parent = issueById(issue.parentId);
+
+  emitLive({
+    event: "issueChanged",
+    data: {
+      projectKey: issue.projectKey,
+      issueId: issue.id,
+      identifier: keyOf(issue),
+      parentIdentifier: parent ? keyOf(parent) : null,
+      version: issue.version,
+      action,
+      actorType: signedInPerson().kind,
+      occurredAt: new Date().toISOString(),
+    },
+  });
+}
+
+/** True when the issue's state is closed (done, cancelled or duplicate). */
+export function isClosed(issue: IssueRecord) {
+  const { type } = stateOf(issue);
+
+  return type === "completed" || type === "canceled" || type === "duplicate";
+}
