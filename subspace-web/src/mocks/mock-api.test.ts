@@ -101,4 +101,14 @@ describe("the mock API", () => {
       latencyMs: 0,
     });
   });
+
+  it("queues one failure for each fail parameter", async () => {
+    applyMockParams(
+      new URLSearchParams("fail=503:/api/v1/me&fail=503:/api/v1/me"),
+    );
+
+    expect((await get("/api/v1/me")).status).toBe(503);
+    expect((await get("/api/v1/me")).status).toBe(503);
+    expect((await get("/api/v1/me")).status).toBe(200);
+  });
 });

@@ -232,7 +232,8 @@ function restoreSaved() {
  * Reads the mock-only URL parameters once at start: `?as=` (persona),
  * `?api=` (API mode), `?auth=` (sign-in methods: `dev`, `pairing` or
  * `both`), `?latency=` (milliseconds, default 120) and
- * `?fail=<status>:<path>` (one injected failure). The persona and mode last
+ * `?fail=<status>:<path>` (an injected failure; repeat it to fail the
+ * request's retries too). The persona and mode last
  * for the browser tab. Returns the persona when `?as=` asked to sign in.
  */
 export function applyMockParams(search: URLSearchParams) {
@@ -251,11 +252,13 @@ export function applyMockParams(search: URLSearchParams) {
     latencyMs: Number.isFinite(latency) ? Math.max(0, latency) : 120,
   };
 
-  const [status, path = "/api/"] = (search.get("fail") ?? "").split(":");
-  const failStatus = readFailureStatus(status);
+  for (const spec of search.getAll("fail")) {
+    const [status, path = "/api/"] = spec.split(":");
+    const failStatus = readFailureStatus(status);
 
-  if (failStatus !== undefined)
-    failNext({ status: failStatus, path, method: null });
+    if (failStatus !== undefined)
+      failNext({ status: failStatus, path, method: null });
+  }
 
   save();
 
