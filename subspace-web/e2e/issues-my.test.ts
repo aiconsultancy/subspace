@@ -48,6 +48,26 @@ for (const theme of ["dark", "light"] as const) {
       ).toBeVisible();
       await expectNoViolations(page);
     });
+
+    test("opens a viewer's first tab with issues, read only", async ({
+      page,
+    }) => {
+      await page.goto("/issues/mine?as=viewer&latency=0");
+
+      await expect(page.getByRole("note")).toContainText(
+        "You can view Platform launch.",
+      );
+      await expect(
+        page.getByRole("button", { name: /^Following/u }),
+      ).toHaveAttribute("aria-pressed", "true");
+      await expect(
+        page.getByText("Search across issues and decisions"),
+      ).toBeVisible();
+      await expect(page.getByRole("button", { name: "New issue" })).toHaveCount(
+        0,
+      );
+      await expectNoViolations(page);
+    });
   });
 }
 
@@ -82,6 +102,31 @@ test.describe("My issues by keyboard", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: "New issue" })).toBeHidden();
     await expect(button).toBeFocused();
+  });
+
+  test("sets and clears a filter from the Filters panel", async ({ page }) => {
+    await openMyIssues(page);
+
+    const filters = page.getByRole("button", { name: /^Filters/u });
+
+    await filters.focus();
+    await page.keyboard.press("Enter");
+    await expect(filters).toHaveAttribute("aria-expanded", "true");
+
+    const priority = page.getByRole("combobox", { name: "Priority" });
+
+    await priority.focus();
+    await priority.selectOption("Urgent");
+    await expect(filters).toHaveText("Filters1");
+    await expect(page.getByRole("link", { name: /PLAT-4/u })).toBeHidden();
+
+    const clear = page.getByRole("button", { name: "Clear filters" });
+
+    await clear.focus();
+    await page.keyboard.press("Enter");
+    await expect(filters).toHaveText("Filters");
+    await expect(clear).toBeDisabled();
+    await expect(page.getByRole("link", { name: /PLAT-4/u })).toBeVisible();
   });
 
   test("searches from the search box", async ({ page }) => {

@@ -1,12 +1,31 @@
 import { screen, waitFor } from "@testing-library/react";
+import { HttpResponse, delay, http } from "msw";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
 
 import { groupNames, loaded, rowKeys } from "@/pages/issues/test-helpers.ts";
+import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 import type { Persona } from "@/mocks/state.ts";
+
+/** Answers every issue list read with a 503 and a reference while `outage.on` is set. */
+function briefOutage(outage: { on: boolean }) {
+  server.use(
+    http.get("*/api/v1/issues", () => {
+      if (!outage.on) return;
+
+      return HttpResponse.json(
+        { title: "Unavailable", status: 503, correlationId: "ref-example-1" },
+        {
+          status: 503,
+          headers: { "content-type": "application/problem+json" },
+        },
+      );
+    }),
+  );
+}
 
 async function projectIssues(path: string, persona: Persona = "admin") {
   const rendered = await renderApp(path, { persona });
@@ -125,5 +144,96 @@ describe("project issues", () => {
     expect(
       screen.queryByRole("button", { name: "New issue" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("says when nothing matches the search, and when a view is empty", async () => {
+    const user = userEvent.setup();
+
+    await projectIssues("/issues?project=PLAT");
+    await loaded("Live updates for the web app");
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search issues" }),
+      "zzzz-no-match{Enter}",
+    );
+
+    await expect(
+      screen.findByRole("heading", { level: 3, name: "No issues match" }),
+    ).resolves.toBeInTheDocument();
+    expect(
+      screen.getByText("Try other words or clear the filters."),
+    ).toBeInTheDocument();
+  });
+
+  it("says a project has no issues yet", async () => {
+    server.use(
+      http.get("*/api/v1/issues", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
+    await projectIssues("/issues?project=PLAT&view=active");
+
+    await expect(
+      screen.findByRole("heading", { level: 3, name: "Nothing here" }),
+    ).resolves.toBeInTheDocument();
+    expect(screen.getByText("No active issues.")).toBeInTheDocument();
+  });
+
+  it("says when there are no projects yet", async () => {
+    server.use(
+      http.get("*/api/v1/projects", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
+    await projectIssues("/issues");
+
+    await expect(
+      screen.findByRole("heading", { level: 2, name: "No projects yet" }),
+    ).resolves.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Projects appear here when an administrator adds one to your initiative.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the skeleton while the rows load", async () => {
+    server.use(
+      http.get("*/api/v1/issues", async () => {
+        await delay("infinite");
+
+        return HttpResponse.json({});
+      }),
+    );
+    await projectIssues("/issues?project=PLAT");
+    // The directory has loaded: the skeleton now stands for the rows.
+    await screen.findByRole("combobox", { name: "Project" });
+
+    expect(screen.getByText("Loading issues")).toBeInTheDocument();
+  });
+
+  it("shows the problem with its reference when the rows can't load, and tries again", async () => {
+    const user = userEvent.setup();
+    const outage = { on: true };
+
+    briefOutage(outage);
+    const { container } = await projectIssues("/issues?project=PLAT");
+
+    await expect(
+      screen.findByRole("heading", { name: "This project did not load" }),
+    ).resolves.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Subspace is briefly unavailable. Try again in a moment.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("ref-example-1")).toBeInTheDocument();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+
+    outage.on = false;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+
+    await expect(
+      loaded("Live updates for the web app"),
+    ).resolves.toBeInTheDocument();
   });
 });

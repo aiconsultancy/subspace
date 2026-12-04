@@ -10,13 +10,11 @@ import { renderApp } from "@/test/render.tsx";
 
 import type { Persona } from "@/mocks/state.ts";
 
-/** Fails every issue list read (not the tab counts) while `outage.on` is set. */
+/** Fails every issue list read (the tab counts read `/issues/groups`) while `outage.on` is set. */
 function failLists(outage: { on: boolean }) {
   server.use(
-    http.get("*/api/v1/issues", ({ request }) => {
-      const count = new URL(request.url).searchParams.get("limit") === "1";
-
-      if (!outage.on || count) return;
+    http.get("*/api/v1/issues", () => {
+      if (!outage.on) return;
 
       return HttpResponse.json(
         { title: "Server error", status: 500 },
@@ -153,6 +151,51 @@ describe("my issues", () => {
     expect(
       screen.queryByRole("button", { name: "New issue" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("opens on the first tab with issues and shows who is missing", async () => {
+    const { router } = await myIssues("/issues/mine", "viewer");
+
+    const tabs = screen.getByRole("group", { name: "Which issues" });
+
+    await waitFor(() => {
+      expect(
+        within(tabs).getByRole("button", { name: /^Following/u }),
+      ).toHaveAttribute("aria-pressed", "true");
+    });
+    await loaded("Search across issues and decisions");
+    expect(router.state.location.search).not.toHaveProperty("tab");
+    expect(
+      within(tabs).getByRole("button", { name: /^Assigned to me/u }),
+    ).toHaveTextContent("Assigned to me0");
+    expect(
+      screen.getAllByRole("img", { name: "Assignee: Unassigned" }),
+    ).not.toHaveLength(0);
+  });
+
+  it("opens Assigned to me without numbers when the counts fail", async () => {
+    server.use(
+      http.get("*/api/v1/issues/groups", () =>
+        HttpResponse.json(
+          { title: "Server error", status: 500 },
+          {
+            status: 500,
+            headers: { "content-type": "application/problem+json" },
+          },
+        ),
+      ),
+    );
+    await myIssues();
+    await rowsShown();
+
+    const tabs = screen.getByRole("group", { name: "Which issues" });
+
+    expect(
+      within(tabs).getByRole("button", { name: "Assigned to me" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(tabs).getByRole("button", { name: "I own" }),
+    ).toBeInTheDocument();
   });
 
   it("shows the problem when the list can't load, and tries again", async () => {
