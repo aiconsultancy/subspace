@@ -4,8 +4,7 @@ import { Effect } from "effect";
 import { hasConstraint } from "../../fleets";
 import { lockOrganisation } from "../../organisation-lock";
 import { fleets, ships } from "../../schema";
-import { findFleetPostgres } from "../fleet-lookup/postgres";
-import { fleetIdScope } from "../fleet-lookup/query";
+import { findFleetPostgres, fleetExistsPostgres } from "../fleet-lookup/postgres";
 import { loadFleetReads, postgresRows } from "../fleet-reads/queries";
 import type { FleetWriteStore, FleetWriteTransaction } from "./contract";
 
@@ -15,12 +14,7 @@ export function fleetWritesPostgres(tx: EffectPgDatabase): FleetWriteStore {
     lockOrganisation: (organisationId) => Effect.asVoid(lockOrganisation(tx, organisationId)),
     findFleet: (organisationId, reference, lock) =>
       findFleetPostgres(tx, organisationId, reference, lock).pipe(Effect.map(([row]) => row)),
-    fleetExists: (organisationId, fleetId) =>
-      tx
-        .select({ id: fleets.id })
-        .from(fleets)
-        .where(fleetIdScope(fleets, organisationId, fleetId))
-        .pipe(Effect.map(([row]) => Boolean(row))),
+    fleetExists: (organisationId, fleetId) => fleetExistsPostgres(tx, organisationId, fleetId),
     insertFleet: (fields) =>
       tx
         .insert(fleets)

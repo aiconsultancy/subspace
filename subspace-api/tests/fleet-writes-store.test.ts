@@ -116,6 +116,29 @@ const seedShips = [
 ];
 
 function cases(harness: Harness) {
+  test("existence uses only the tenant's exact UUID on the owning write transaction", () =>
+    harness((backend) =>
+      Effect.gen(function* () {
+        yield* backend.setup();
+        yield* backend.transact((store) =>
+          Effect.gen(function* () {
+            expect(yield* store.fleetExists(ids.org.toUpperCase(), ids.alpha.toUpperCase())).toBe(
+              true,
+            );
+            expect(yield* store.fleetExists(ids.org, ids.foreignFleet)).toBe(false);
+            const created = yield* store.insertFleet({
+              organisationId: ids.org,
+              ...fleetPayload(ids.foreignFleet),
+            });
+            expect(created).not.toBeNull();
+            expect(yield* store.fleetExists(ids.org, created!.id.toUpperCase())).toBe(true);
+            expect(yield* store.fleetExists(ids.org, ids.foreignFleet)).toBe(false);
+            expect(yield* store.fleetExists(ids.org, id(98))).toBe(false);
+          }),
+        );
+      }),
+    ));
+
   test("an administrator creates a fleet, and a duplicate slug is refused", () =>
     harness((backend) =>
       Effect.gen(function* () {
