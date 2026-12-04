@@ -48,7 +48,9 @@ pub(super) fn render(
         .option_selection
         .as_ref()
         .filter(|choice| choice.decision == detail.id && choice.version == detail.version);
-    let can_answer = board.review_item().is_some();
+    let can_review = board.review_item().is_some();
+    let can_answer = can_review && detail.can_answer != Some(false);
+    let can_reject = can_review && board.can_reject(detail);
     let picked = detail.selected_option_id.as_deref().or_else(|| {
         can_answer
             .then_some(selection)
@@ -56,8 +58,12 @@ pub(super) fn render(
             .map(|choice| choice.option.as_str())
     });
     let radios = selection::radio_group(choices, detail, picked, tokens, cx).disabled(!can_answer);
-    let actions = can_answer
-        .then(|| answer_buttons(choices, detail, picked, selection, cx))
+    let actions = (can_answer || can_reject)
+        .then(|| {
+            answer_buttons(
+                choices, detail, picked, selection, can_answer, can_reject, cx,
+            )
+        })
         .flatten();
     Some(
         v_flex()
@@ -152,6 +158,8 @@ fn answer_buttons(
     detail: &DecisionDetail,
     picked: Option<&str>,
     selection: Option<&Selection>,
+    can_answer: bool,
+    can_reject: bool,
     cx: &mut Context<Decisions>,
 ) -> Option<AnyElement> {
     let version = detail.version?;
@@ -174,14 +182,14 @@ fn answer_buttons(
         h_flex()
             .flex_wrap()
             .gap_2()
-            .child(
+            .children(can_answer.then(|| {
                 main_action("decision-confirm-option", IconName::Check, label)
                     .disabled(disabled)
                     .on_click(cx.listener(move |board, _, window, cx| {
                         board.review_displayed(&approval_id, version, review.clone(), window, cx)
-                    })),
-            )
-            .child(
+                    }))
+            }))
+            .children(can_reject.then(|| {
                 action_button(
                     "decision-reject-options",
                     Intent::Neutral,
@@ -190,8 +198,8 @@ fn answer_buttons(
                 )
                 .on_click(cx.listener(move |board, _, window, cx| {
                     board.review_displayed(&rejection_id, version, rejection.clone(), window, cx)
-                })),
-            )
+                }))
+            }))
             .into_any_element(),
     )
 }

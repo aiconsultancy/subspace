@@ -95,12 +95,13 @@ impl Decisions {
         };
         self.open_author(mode, window.focused(cx), window, cx);
         if assignment {
-            self.load_decision_assignees(project, window, cx);
+            self.load_decision_assignees(id.to_owned(), project, window, cx);
         }
     }
 
     fn load_decision_assignees(
         &mut self,
+        decision: String,
         project: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -111,7 +112,9 @@ impl Decisions {
         let lease = editor.lease.clone();
         let read = cx.background_spawn(async move {
             let client = crate::load::bound_client(Some(&lease)).map_err(|_| ())?;
-            let candidates = client.decision_assignees(&project).map_err(|_| ())?;
+            let candidates = client
+                .decision_assignees_for(&decision, &project)
+                .map_err(|_| ())?;
             if !lease.moved() && !client.account_changed() {
                 Ok(candidates)
             } else {

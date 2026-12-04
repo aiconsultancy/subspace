@@ -49,8 +49,8 @@ impl Decisions {
             .is_some_and(|me| me.kind == "human");
         let ready = !item.has_choices || (self.shown_page().is_some() && human);
         (ready
-            && item.can_answer != Some(false)
-            && (self.can_change(item) || self.can_answer_nett_question(item, human)))
+            && (item.can_answer != Some(false) && self.can_change(item)
+                || self.can_review_nett(item, human)))
         .then_some(item)
     }
 
@@ -62,13 +62,21 @@ impl Decisions {
         }
     }
 
-    fn can_answer_nett_question(&self, item: &DecisionListItem, human: bool) -> bool {
+    fn can_review_nett(&self, item: &DecisionListItem, human: bool) -> bool {
         subspace_api_client::backend() == subspace_api_client::Backend::Nett
-            && item.has_choices
             && item.status == DecisionStatus::Proposed
-            && item.can_answer == Some(true)
+            && (item.can_answer == Some(true)
+                && (item.has_choices || self.session.supports_lifecycle())
+                || self.can_reject(item))
             && self.lease.is_some()
             && human
+    }
+
+    pub(crate) fn can_reject(&self, item: &DecisionListItem) -> bool {
+        if subspace_api_client::backend() == subspace_api_client::Backend::Nett {
+            return self.session.supports_lifecycle() && item.can_reject == Some(true);
+        }
+        item.can_answer != Some(false)
     }
 
     pub(crate) fn can_replace(&self, detail: &DecisionDetail) -> bool {
@@ -180,6 +188,13 @@ impl Decisions {
         let Some(item) = self.review_item() else {
             return;
         };
+        let can_review = match &review {
+            DecisionReview::Reject | DecisionReview::RejectWithComment(_) => self.can_reject(item),
+            _ => item.can_answer != Some(false),
+        };
+        if !can_review {
+            return;
+        }
         if item.has_choices && matches!(review, DecisionReview::Accept) {
             return;
         }

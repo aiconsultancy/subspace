@@ -228,11 +228,15 @@ impl Client {
             if irc_reference.is_some() {
                 return Err(DecisionWriteError::Invalid);
             }
-            return self.write_decision(
-                &["decisions", id],
-                &json!({"version": version, "assigneeId": assignee}),
-                StatusCode::OK,
-            );
+            let body = json!({"version": version, "assigneeId": assignee});
+            if self.backend == Backend::Nett {
+                self.require_nett_lifecycle()?;
+                return self.send_nett_answer(id, &body, false);
+            }
+            return self.write_decision(&["decisions", id], &body, StatusCode::OK);
+        }
+        if self.backend == Backend::Nett && matches!(&review, DecisionReview::RequestChanges(_)) {
+            return Err(DecisionWriteError::Unsupported);
         }
         let mut body = review.status_body(version, irc_reference)?;
         if let Some(rule_version) = rule_version {
@@ -240,11 +244,61 @@ impl Client {
         }
         if self.backend == Backend::Nett {
             if body["status"] != "accepted" || !body["selectedOptionId"].is_string() {
-                return Err(DecisionWriteError::Unsupported);
+                if irc_reference.is_some() {
+                    return Err(DecisionWriteError::Unsupported);
+                }
+                self.require_nett_lifecycle()?;
+            }
+            if body["status"] == "rejected" {
+                if let Some(reason) = body
+                    .as_object_mut()
+                    .and_then(|object| object.remove("answerNotes"))
+                {
+                    if reason.as_str().is_none_or(|value| {
+                        value.encode_utf16().count() > 1_000
+                            || value.chars().any(|character| {
+                                character.is_control() && !matches!(character, '\r' | '\n' | '\t')
+                            })
+                    }) {
+                        return Err(DecisionWriteError::Invalid);
+                    }
+                    body["rejectionReason"] = reason;
+                }
+            }
+            if body["status"] == "accepted" && !body["selectedOptionId"].is_string() {
+                let decision = self
+                    .nett_decision(id)
+                    .map_err(|_| DecisionWriteError::NotSent)?;
+                if decision.version != Some(version) {
+                    return Err(DecisionWriteError::Conflict);
+                }
+                body["decidedOn"] = json!(decision.decided_on);
+                body["deciderIds"] = json!(
+                    decision
+                        .human_makers
+                        .people()
+                        .iter()
+                        .map(|person| &person.user_id)
+                        .collect::<Vec<_>>()
+                );
+                if let Some(predecessor) = &decision.supersedes_id {
+                    let target = self
+                        .nett_decision(predecessor)
+                        .map_err(|_| DecisionWriteError::NotSent)?;
+                    body["supersedesVersion"] =
+                        json!(target.version.ok_or(DecisionWriteError::Conflict)?);
+                }
             }
             return self.send_nett_answer(id, &body, false);
         }
         self.write_decision(&["decisions", id, "status"], &body, StatusCode::OK)
+    }
+
+    fn require_nett_lifecycle(&self) -> Result<(), DecisionWriteError> {
+        self.nett_serves(crate::backend::Feature::DecisionLifecycle)
+            .is_ok_and(|served| served)
+            .then_some(())
+            .ok_or(DecisionWriteError::Unsupported)
     }
 
     fn send_nett_answer(

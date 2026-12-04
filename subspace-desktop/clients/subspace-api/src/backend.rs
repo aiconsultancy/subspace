@@ -162,10 +162,12 @@ pub enum Feature {
     Repositories,
     /// The issue update stream.
     Updates,
+    /// Assigned and withdrawn decisions, and ordinary response actions.
+    DecisionLifecycle,
 }
 
 impl Feature {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::InitiativeChannels,
         Self::ChatUploads,
         Self::Attachments,
@@ -173,6 +175,7 @@ impl Feature {
         Self::IssueMoveReplay,
         Self::Repositories,
         Self::Updates,
+        Self::DecisionLifecycle,
     ];
 
     /// The name NETT uses for the feature in its capability list.
@@ -185,6 +188,7 @@ impl Feature {
             Self::IssueMoveReplay => "issueMoveReplay",
             Self::Repositories => "repositories",
             Self::Updates => "updates",
+            Self::DecisionLifecycle => "decisionLifecycle",
         }
     }
 

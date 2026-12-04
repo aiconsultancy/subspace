@@ -51,7 +51,7 @@ fn detail_actions(
     bar.when(can_author, |bar| {
         bar.trailing(history_button(board.history.open, cx))
     })
-    .when(review, |bar| review_controls(bar, detail.has_choices, cx))
+    .when(review, |bar| review_controls(board, bar, detail, cx))
     .when(!review, |bar| bar.trailing(crate::toolbar::refresh(cx)))
     .when(replace, |bar| bar.trailing(replacement_button(cx)))
 }
@@ -84,11 +84,18 @@ fn replacement_button(cx: &Context<Decisions>) -> IconButton {
     .on_click(cx.listener(|this, _, window, cx| this.new_decision(true, window, cx)))
 }
 
-fn review_controls(bar: Toolbar, choices: bool, cx: &Context<Decisions>) -> Toolbar {
+fn review_controls(
+    board: &Decisions,
+    bar: Toolbar,
+    detail: &subspace_api_client::model::DecisionDetail,
+    cx: &Context<Decisions>,
+) -> Toolbar {
+    use gpui_kit::prelude::FluentBuilder as _;
     let edit = icon_button("decision-edit", Intent::Quiet, IconName::Pencil, "Edit")
         .on_click(cx.listener(|this, _, window, cx| this.edit_decision(window, cx)));
-    if choices {
-        return bar.trailing(edit).trailing(crate::toolbar::refresh(cx));
+    let bar = bar.when(board.can_change(detail), |bar| bar.trailing(edit));
+    if detail.has_choices {
+        return bar.trailing(crate::toolbar::refresh(cx));
     }
     let reject = action_button(
         "decision-reject",
@@ -104,8 +111,7 @@ fn review_controls(bar: Toolbar, choices: bool, cx: &Context<Decisions>) -> Tool
             this.review_decision(DecisionReview::Accept, window, cx);
         },
     ));
-    bar.trailing(edit)
-        .trailing(reject)
+    bar.when(board.can_reject(detail), |bar| bar.trailing(reject))
         .trailing(crate::toolbar::refresh(cx))
-        .trailing(accept)
+        .when(detail.can_answer != Some(false), |bar| bar.trailing(accept))
 }

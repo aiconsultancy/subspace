@@ -53,6 +53,12 @@ fn row(item: &Value, decider_id: Option<&str>, deciders: &[Value], recorded_by: 
             || item["hasChoices"] == true,
         "isDocumentApproval": item.get("isDocumentApproval"),
         "canAnswer": item.get("canAnswer"),
+        "canReject": item.get("canReject"),
+        "canReassign": item.get("canReassign"),
+        "canWithdraw": item.get("canWithdraw"),
+        "assigneeId": item.get("assigneeId"),
+        "assignee": item.get("assignee").filter(|person| person.is_object()).map(maker),
+        "primaryIssueId": item.get("primaryIssueId"),
         "approvalProgress": item["documentApproval"].get("approvalProgress"),
         "project": item.get("project").cloned().unwrap_or(Value::Null),
         "supersedesId": summary_id("supersedes"),
@@ -80,6 +86,20 @@ fn maker(decider: &Value) -> Value {
         "available": !id.is_empty() && decider.get("available").and_then(Value::as_bool).unwrap_or(true),
         "kind": "human",
     })
+}
+
+/// Adapt the saved member and snapshot in NETT's decision history.
+pub(crate) fn decision_revision(mut value: Value) -> Value {
+    if let Some(revision) = value.get_mut("revision") {
+        *revision = decision_revision(std::mem::take(revision));
+    }
+    if let Some(snapshot) = value.get_mut("snapshot") {
+        *snapshot = decision(snapshot);
+    }
+    if let Some(saved_by) = value.get_mut("savedBy") {
+        *saved_by = maker(saved_by);
+    }
+    value
 }
 
 /// The linked issues NETT sends, with its count of them all.
@@ -124,11 +144,16 @@ fn detail(item: &Value, decider_id: Option<&str>, recorded_by: &str) -> Value {
         "alternatives": "",
         "choices": choices(item),
         "selectedOptionId": selected_option(item),
-        "answerNotes": item.get("answerNotes"),
+        "answerNotes": item.get("answerNotes").filter(|value| !value.is_null()).or_else(|| item.get("rejectionReason")),
         "chatExpiresAt": item.get("chatExpiresAt"),
         "chatAnswerSource": item.get("chatAnswerSource"),
         "acceptedAt": item.get("acceptedAt").cloned().unwrap_or(Value::Null),
         "acceptedByUserId": item.get("acceptedByUserId").cloned().unwrap_or(Value::Null),
+        "rejectedAt": item.get("rejectedAt"),
+        "rejectedByUserId": item.get("rejectedByUserId"),
+        "withdrawnAt": item.get("withdrawnAt"),
+        "withdrawnByUserId": item.get("withdrawnByUserId"),
+        "withdrawalReason": item.get("withdrawalReason"),
         "provenance": {"madeByType": "human", "madeByUserId": decider_id},
         "recordedBy": {
             "userId": recorded_by,
