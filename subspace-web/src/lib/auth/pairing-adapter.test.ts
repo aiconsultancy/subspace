@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import { memoryPairingStore } from "@/lib/pairing/store.ts";
 import { sampleInvite } from "@/mocks/pairing-state.ts";
@@ -16,13 +16,7 @@ import { AuthenticationRequiredError } from "./adapter.ts";
 import { createPairingAdapter } from "./pairing-adapter.ts";
 
 function adapterWith(store = memoryPairingStore()) {
-  const openPairingPage = vi.fn<() => void>();
-
-  return {
-    store,
-    openPairingPage,
-    adapter: createPairingAdapter({ store, openPairingPage }),
-  };
+  return { store, adapter: createPairingAdapter({ store }) };
 }
 
 describe("the pairing adapter", () => {
@@ -31,13 +25,10 @@ describe("the pairing adapter", () => {
     setPersona("contributor");
   });
 
-  it("opens the pairing page to sign in without an invite", async () => {
-    const { adapter, openPairingPage } = adapterWith();
+  it("needs an invite to pair", async () => {
+    const { adapter } = adapterWith();
 
-    void adapter.signIn();
-    await Promise.resolve();
-
-    expect(openPairingPage).toHaveBeenCalledTimes(1);
+    await expect(adapter.signIn()).rejects.toThrow(TypeError);
   });
 
   it("pairs, then restores the account and signs tokens", async () => {
@@ -45,7 +36,11 @@ describe("the pairing adapter", () => {
 
     await expect(adapter.initialise()).resolves.toBeNull();
     await expect(
-      adapter.signIn({ invite: sampleInvite, label: "Desk laptop" }),
+      adapter.signIn({
+        kind: "pairing",
+        invite: sampleInvite,
+        label: "Desk laptop",
+      }),
     ).resolves.toMatchObject({ name: expect.any(String) });
 
     const again = adapterWith(store).adapter;
@@ -63,7 +58,11 @@ describe("the pairing adapter", () => {
       const store = memoryPairingStore();
       const adapter = createPairingAdapter({ store, fetch });
 
-      await adapter.signIn({ invite: sampleInvite, label: null });
+      await adapter.signIn({
+        kind: "pairing",
+        invite: sampleInvite,
+        label: null,
+      });
       await adapter.getAccessToken();
 
       return { adapter, store };
@@ -118,7 +117,11 @@ describe("the pairing adapter", () => {
   it("asks for sign-in, keeping the key, when the API stopped pairing", async () => {
     const { adapter, store } = adapterWith();
 
-    await adapter.signIn({ invite: sampleInvite, label: null });
+    await adapter.signIn({
+      kind: "pairing",
+      invite: sampleInvite,
+      label: null,
+    });
     setAuthMode("dev");
 
     const fresh = adapterWith(store).adapter;
@@ -151,7 +154,11 @@ describe("the pairing adapter", () => {
   it("forgets the key on sign-out", async () => {
     const { adapter, store } = adapterWith();
 
-    await adapter.signIn({ invite: sampleInvite, label: null });
+    await adapter.signIn({
+      kind: "pairing",
+      invite: sampleInvite,
+      label: null,
+    });
     await adapter.signOut();
 
     await expect(pairedIn(store)).resolves.toBeNull();

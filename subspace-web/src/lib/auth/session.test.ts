@@ -12,7 +12,7 @@ import type { AuthAdapter } from "./adapter.ts";
 
 const config: RuntimeConfigResult = {
   ok: true,
-  config: { version: 1, providers: [{ kind: "dev" }], pairing: false },
+  config: { version: 1, providers: [{ kind: "dev" }] },
 };
 
 function fakeAdapter(overrides: Partial<AuthAdapter> = {}): AuthAdapter {
@@ -43,7 +43,7 @@ function sessionWith(
 describe("AuthSession", () => {
   const pairingOnly: RuntimeConfigResult = {
     ok: true,
-    config: { version: 1, providers: [{ kind: "pairing" }], pairing: true },
+    config: { version: 1, providers: [{ kind: "pairing" }] },
   };
 
   it("keeps a pairing refusal for the pairing page to word", async () => {
@@ -58,7 +58,11 @@ describe("AuthSession", () => {
     );
 
     await auth.initialise();
-    await auth.signIn("pairing", "/", { invite: "spair1.EXAMPLE" });
+    await auth.signIn("pairing", "/", {
+      kind: "pairing",
+      invite: "spair1.EXAMPLE",
+      label: null,
+    });
 
     expect(auth.getState()).toMatchObject({
       status: "signedOut",
@@ -77,7 +81,11 @@ describe("AuthSession", () => {
     );
 
     await auth.initialise();
-    await auth.signIn("pairing", "/", { invite: "spair1.EXAMPLE" });
+    await auth.signIn("pairing", "/", {
+      kind: "pairing",
+      invite: "spair1.EXAMPLE",
+      label: null,
+    });
     auth.noteUnauthorised();
 
     await vi.waitFor(() => {
@@ -101,7 +109,11 @@ describe("AuthSession", () => {
     );
 
     await auth.initialise();
-    await auth.signIn("pairing", "/", { invite: "spair1.EXAMPLE" });
+    await auth.signIn("pairing", "/", {
+      kind: "pairing",
+      invite: "spair1.EXAMPLE",
+      label: null,
+    });
     auth.noteUnauthorised();
     auth.noteUnauthorised();
 

@@ -44,8 +44,6 @@ export interface RuntimeConfig {
   readonly version: 1;
   /** In the API's order; only the providers that are on, pairing last. */
   readonly providers: readonly SignInProvider[];
-  /** Device pairing is on. */
-  readonly pairing: boolean;
 }
 
 export type RuntimeConfigResult =
@@ -162,7 +160,7 @@ export function parseRuntimeConfig(body: unknown): RuntimeConfigResult {
       reason: "The configuration lists no sign-in providers.",
     };
 
-  return { ok: true, config: { version: 1, providers, pairing } };
+  return { ok: true, config: { version: 1, providers } };
 }
 
 /** Fetches and reads `/config.json`; never cached. */

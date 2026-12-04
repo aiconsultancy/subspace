@@ -203,11 +203,6 @@ export class LiveUpdates {
     this.close();
   }
 
-  /** Reopens after `stop` if anyone still holds it. */
-  public resume() {
-    if (this.holders > 0) this.open(false);
-  }
-
   /**
    * The access mode or directory changed: reconsider the stream. It opens
    * again only when the stream it would open differs from the current one:
@@ -240,15 +235,12 @@ export class LiveUpdates {
     this.emit({ type: "accessChanged" });
   }
 
-  private open(fresh = true) {
+  private open() {
     if (this.running) return;
 
     this.running = true;
-
-    if (fresh) {
-      this.connectedBefore = false;
-      this.notFoundAnnounced = null;
-    }
+    this.connectedBefore = false;
+    this.notFoundAnnounced = null;
 
     this.failures = 0;
     this.unauthorised = 0;

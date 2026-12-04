@@ -29,17 +29,12 @@ export const idleTransport: UpdateTransport = {
 };
 
 /**
- * The app's adapters, except that pairing keeps its key in memory (jsdom
- * has no IndexedDB) and its pairing page is not a full navigation.
+ * The app's adapters, except that pairing keeps its key in memory: jsdom
+ * has no IndexedDB.
  */
 export async function createTestAdapter(provider: SignInProvider) {
   return provider.kind === "pairing"
-    ? createPairingAdapter({
-        store: memoryPairingStore(),
-        openPairingPage: () => {
-          // Tests navigate with the router instead.
-        },
-      })
+    ? createPairingAdapter({ store: memoryPairingStore() })
     : createAdapter(provider);
 }
 
@@ -99,6 +94,7 @@ export async function pairAs(
   setPersona(persona);
   await services.auth.initialise();
   await services.auth.signIn("pairing", returnUrl, {
+    kind: "pairing",
     invite: mintSampleInvite(),
     label: "Test browser",
   });

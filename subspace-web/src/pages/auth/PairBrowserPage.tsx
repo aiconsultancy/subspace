@@ -72,6 +72,7 @@ export function PairBrowserPage() {
     setInviteInvalid(false);
     setAttempted(true);
     await auth.signIn("pairing", search.returnUrl ?? "/", {
+      kind: "pairing",
       invite: value,
       label: normaliseLabel(label),
     });

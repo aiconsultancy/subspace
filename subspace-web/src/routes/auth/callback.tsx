@@ -11,7 +11,7 @@ import { AuthCallbackPage } from "@/pages/auth/AuthCallbackPage.tsx";
 export const Route = createFileRoute("/auth/callback")({
   head: () => titleHead("Signing in"),
   beforeLoad: async ({ context }) => {
-    await context.services.auth.ready();
+    await context.services.auth.initialise();
 
     if (context.services.auth.isSignedIn())
       throw redirect({ href: takeReturnUrl(), replace: true });

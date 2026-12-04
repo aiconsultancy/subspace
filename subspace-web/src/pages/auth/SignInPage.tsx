@@ -74,7 +74,7 @@ export function SignInPage() {
     await auth.signIn(
       kind,
       returnUrl,
-      kind === "dev" ? { name: devName, email: devEmail } : undefined,
+      kind === "dev" ? { kind, name: devName, email: devEmail } : undefined,
     );
 
     // Redirect providers leave the page; development sign-in returns here.

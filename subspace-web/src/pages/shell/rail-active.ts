@@ -1,3 +1,8 @@
+import { homePath } from "@/lib/auth/return-url.ts";
+
+/** The rail's first item, My issues, is the home page. */
+export { homePath } from "@/lib/auth/return-url.ts";
+
 /** Which rail item is current for an address, or null for none. */
 export function activeRailItem(
   pathname: string,
@@ -6,7 +11,7 @@ export function activeRailItem(
   const under = (prefix: string) =>
     pathname === prefix || pathname.startsWith(`${prefix}/`);
 
-  if (under("/issues/mine")) return "myIssues";
+  if (under(homePath)) return "myIssues";
 
   if (under("/issues")) return "issues";
 

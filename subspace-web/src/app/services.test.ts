@@ -173,7 +173,10 @@ describe("services", () => {
       const reset = vi.fn<() => void>();
 
       services.accessResets.register(reset);
-      await services.auth.signIn("dev", "/", { name: "Someone Else" });
+      await services.auth.signIn("dev", "/", {
+        kind: "dev",
+        name: "Someone Else",
+      });
 
       expect(services.queryClient.getQueryCache().getAll()).toHaveLength(0);
       expect(reset).toHaveBeenCalledTimes(1);

@@ -162,11 +162,6 @@ export class AuthSession {
     return this.initialising;
   }
 
-  /** Resolves once `initialise` has finished. */
-  public async ready() {
-    return this.initialise();
-  }
-
   public isSignedIn() {
     return this.state.status === "signedIn";
   }

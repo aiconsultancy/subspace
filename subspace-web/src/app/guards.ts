@@ -22,7 +22,7 @@ export function validateReturnUrl(search: Readonly<Record<string, unknown>>) {
 
 /** Signed in, or off to sign in and back to `returnUrl`. */
 export async function requireSignIn(context: RouterContext, returnUrl: string) {
-  await context.services.auth.ready();
+  await context.services.auth.initialise();
 
   if (!context.services.auth.isSignedIn())
     throw redirect({ to: "/sign-in", search: { returnUrl } });

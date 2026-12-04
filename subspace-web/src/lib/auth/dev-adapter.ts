@@ -79,8 +79,9 @@ export function createDevAdapter(now: () => number = Date.now): AuthAdapter {
     },
 
     async signIn(details?: SignInDetails) {
-      const name = blankToNull(details?.name);
-      const email = blankToNull(details?.email);
+      const dev = details?.kind === "dev" ? details : undefined;
+      const name = blankToNull(dev?.name);
+      const email = blankToNull(dev?.email);
 
       const response = await fetch(
         new URL("/api/v1/auth/dev/token", globalThis.location.origin),

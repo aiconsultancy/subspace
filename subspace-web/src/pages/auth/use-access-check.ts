@@ -7,6 +7,7 @@ import {
   useIdentity,
 } from "@/integrations/identity/queries.ts";
 import { useLiveConnection } from "@/integrations/live/hooks.ts";
+import { homePath } from "@/lib/auth/return-url.ts";
 
 const recheckMs = 60_000;
 
@@ -58,7 +59,7 @@ export function useAccessCheck() {
   }, [check]);
 
   useEffect(() => {
-    if (!identity.waiting) void navigate({ to: "/issues/mine", replace: true });
+    if (!identity.waiting) void navigate({ to: homePath, replace: true });
   }, [identity.waiting, navigate]);
 
   return { identity, checking, result, check };

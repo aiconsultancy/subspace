@@ -7,25 +7,32 @@ export interface AuthAccount {
   readonly username: string | null;
 }
 
-/** Optional details for development sign-in, or the invite for pairing. */
-export interface SignInDetails {
-  /** Development sign-in: the name to use. */
+/** Development sign-in: the name and address to use, both optional. */
+export interface DevSignInDetails {
+  readonly kind: "dev";
   readonly name?: string | undefined;
-  /** Development sign-in: the address to use. */
   readonly email?: string | undefined;
-  /** Pairing: an invite already checked for its shape. */
-  readonly invite?: string | undefined;
-  /** Pairing: this device's label, already normalised, or null for none. */
-  readonly label?: string | null | undefined;
 }
+
+/** Pairing: the invite, and this device's label. */
+export interface PairingSignInDetails {
+  readonly kind: "pairing";
+  /** An invite already checked for its shape. */
+  readonly invite: string;
+  /** This device's label, already normalised, or null for none. */
+  readonly label: string | null;
+}
+
+/** What a provider's sign-in takes; WorkOS and Entra take nothing. */
+export type SignInDetails = DevSignInDetails | PairingSignInDetails;
+
+/** A result now or later: an adapter with nothing to wait for answers at once. */
+export type Awaitable<T> = T | Promise<T>;
 
 /**
  * One identity provider. Adapters are imported lazily, so a provider's
  * library loads only when the configuration lists it and someone uses it.
  */
-/** A result now or later: an adapter with nothing to wait for answers at once. */
-export type Awaitable<T> = T | Promise<T>;
-
 export interface AuthAdapter {
   readonly kind: ProviderKind;
   /**

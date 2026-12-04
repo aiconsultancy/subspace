@@ -9,7 +9,7 @@ export const Route = createFileRoute("/sign-in")({
   validateSearch: validateReturnUrl,
   head: () => titleHead("Sign in"),
   beforeLoad: async ({ context, search }) => {
-    await context.services.auth.ready();
+    await context.services.auth.initialise();
 
     if (context.services.auth.isSignedIn())
       throw redirect({ href: safeReturnUrl(search.returnUrl), replace: true });

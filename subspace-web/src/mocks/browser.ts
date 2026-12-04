@@ -39,6 +39,7 @@ export async function signInForMock(auth: AuthSession) {
   // Pairing only: pair this browser with a fresh invite, as a person would.
   if (auth.getState().providers.every((item) => item.kind === "pairing")) {
     await auth.signIn("pairing", here, {
+      kind: "pairing",
       invite: mintSampleInvite(),
       label: "Mock browser",
     });

@@ -33,7 +33,6 @@ describe("parseRuntimeConfig", () => {
       ok: true,
       config: {
         version: 1,
-        pairing: true,
         providers: [
           { kind: "workos", clientId: "client_EXAMPLE", apiHostname: null },
           {
@@ -54,7 +53,7 @@ describe("parseRuntimeConfig", () => {
       parseRuntimeConfig({ version: 1, providers: [], pairing: true }),
     ).toStrictEqual({
       ok: true,
-      config: { version: 1, pairing: true, providers: [{ kind: "pairing" }] },
+      config: { version: 1, providers: [{ kind: "pairing" }] },
     });
   });
 
@@ -73,7 +72,6 @@ describe("parseRuntimeConfig", () => {
     expect(result).toMatchObject({
       ok: true,
       config: {
-        pairing: false,
         providers: [{ apiHostname: "auth.example.com" }],
       },
     });

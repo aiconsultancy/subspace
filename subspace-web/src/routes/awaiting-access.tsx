@@ -2,6 +2,7 @@ import { createFileRoute, redirect } from "@tanstack/react-router";
 
 import { loadIdentity, requireSignIn } from "@/app/guards.ts";
 import { isApiError } from "@/lib/api/errors.ts";
+import { homePath } from "@/lib/auth/return-url.ts";
 import { titleHead } from "@/lib/page-title.ts";
 import { AwaitingAccessPage } from "@/pages/auth/AwaitingAccessPage.tsx";
 
@@ -20,7 +21,7 @@ export const Route = createFileRoute("/awaiting-access")({
       throw error;
     }
 
-    if (!waiting) throw redirect({ to: "/issues/mine", replace: true });
+    if (!waiting) throw redirect({ to: homePath, replace: true });
   },
   component: AwaitingAccessPage,
 });

@@ -11,8 +11,6 @@ export interface PairingAdapterOptions {
   readonly store?: PairingStore;
   readonly fetch?: typeof globalThis.fetch;
   readonly now?: () => number;
-  /** Opens the pairing page; a full navigation by default. */
-  readonly openPairingPage?: () => void;
 }
 
 /** Forgets the key; when storage has gone away, it is gone with it. */
@@ -24,9 +22,6 @@ async function forgetQuietly(pairing: DevicePairing) {
   }
 }
 
-/** The app path of the pairing page. */
-export const pairingPagePath = "/pair";
-
 function accountOf(device: PairedDevice): AuthAccount {
   return device.account;
 }
@@ -34,8 +29,8 @@ function accountOf(device: PairedDevice): AuthAccount {
 /**
  * Sign-in with this browser's own key (workstation pairing). It is loaded
  * only when the configuration offers pairing and someone uses it, with the
- * key and certificate code. `signIn` with an invite pairs the browser;
- * without one it opens the pairing page. Each `getAccessToken` signs a new
+ * key and certificate code. `signIn` pairs the browser with an invite (the
+ * pairing page asks for one). Each `getAccessToken` signs a new
  * device token, since the API accepts a token once.
  */
 export function createPairingAdapter(
@@ -64,21 +59,12 @@ export function createPairingAdapter(
     },
 
     async signIn(details?: SignInDetails) {
-      if (details?.invite === undefined) {
-        (
-          options.openPairingPage ??
-          (() => {
-            globalThis.location.assign(pairingPagePath);
-          })
-        )();
-
-        // The page is leaving; this sign-in never completes here.
-        return Promise.withResolvers<never>().promise;
-      }
+      if (details?.kind !== "pairing")
+        throw new TypeError("Pairing this browser needs an invite.");
 
       const device = await pairing.pair({
         invite: details.invite,
-        label: details.label ?? null,
+        label: details.label,
       });
 
       return accountOf(device);

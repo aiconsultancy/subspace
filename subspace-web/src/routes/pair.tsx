@@ -15,7 +15,7 @@ export const Route = createFileRoute("/pair")({
   beforeLoad: async ({ context, search }) => {
     const { auth } = context.services;
 
-    await auth.ready();
+    await auth.initialise();
 
     if (auth.isSignedIn())
       throw redirect({ href: safeReturnUrl(search.returnUrl), replace: true });

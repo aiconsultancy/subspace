@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { buttonVariants } from "@/components/ui/button.tsx";
+import { homePath } from "@/lib/auth/return-url.ts";
 
 /** An admin page opened by someone who is not an administrator. */
 export function NoAccessPage() {
@@ -15,7 +16,7 @@ export function NoAccessPage() {
         heading="You can’t see this page"
         actions={
           <Link
-            to="/issues/mine"
+            to={homePath}
             className={buttonVariants({ size: "sm", variant: "outline" })}
           >
             Go to My issues

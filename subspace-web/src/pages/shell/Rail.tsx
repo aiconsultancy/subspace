@@ -8,7 +8,7 @@ import { usePendingAccess } from "@/integrations/people/queries.ts";
 
 import { RailFoot } from "./RailFoot.tsx";
 import { RailItem } from "./RailItem.tsx";
-import { activeRailItem } from "./rail-active.ts";
+import { activeRailItem, homePath } from "./rail-active.ts";
 
 import type { Ref } from "react";
 
@@ -76,7 +76,7 @@ export function Rail({
     >
       <div className="flex items-center gap-1 pb-3.5">
         <Link
-          to="/issues/mine"
+          to={homePath}
           title={collapsed ? "Subspace" : undefined}
           onClick={onNavigate}
           activeOptions={{ exact: true, includeSearch: true }}
@@ -115,7 +115,7 @@ export function Rail({
         <RailItem
           collapsed={collapsed}
           onNavigate={onNavigate}
-          to="/issues/mine"
+          to={homePath}
           label="My issues"
           icon="myIssues"
           active={active === "myIssues"}
