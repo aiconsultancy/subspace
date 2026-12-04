@@ -52,6 +52,7 @@ export type DecisionWriteStore = {
   ) => Query<DecisionState | undefined, ProblemError>;
   readonly detail: (reference: string) => Query<DecisionDto, ProblemError>;
   readonly snapshot: (decisionId: string) => Query<DecisionDto, ProblemError>;
+  readonly hasAssignmentRevision: (decisionId: string) => Query<boolean>;
   readonly linkedIssueIds: (decisionId: string) => Query<readonly string[], ProblemError>;
   readonly issue: (reference: string) => Query<IssueRow | undefined, ProblemError>;
   readonly humanMaker: (userId: string) => Query<{ readonly id: string } | undefined>;

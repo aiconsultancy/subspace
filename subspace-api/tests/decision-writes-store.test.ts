@@ -1302,10 +1302,17 @@ function contract(harness: Harness) {
         });
         expect(
           yield* Effect.flip(b.change(owner, opened.id, { status: "accepted" })),
-        ).toMatchObject({ status: 409 });
-        const accepted = yield* b.change(owner, opened.id, {
-          status: "accepted",
+        ).toMatchObject({
+          status: 409,
+        });
+        const linked = yield* b.change(captain, opened.id, {
           version: opened.version,
+          issueIds: [ids.issueOne],
+        });
+        expect(linked).toMatchObject({ assigneeId: null, primaryIssueId: ids.issueOne });
+        const accepted = yield* b.change(owner, linked.id, {
+          status: "accepted",
+          version: linked.version,
         });
         expect(accepted.status).toBe("accepted");
       }),
