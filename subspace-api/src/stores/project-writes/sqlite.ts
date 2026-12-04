@@ -19,6 +19,7 @@ import {
   type SqliteIssueTransaction,
 } from "../issue-activity/sqlite";
 import { decodeSqliteProject } from "../project-lookup/sqlite";
+import { projectIdScope } from "../project-lookup/query";
 import { takeIssueNumberSqlite } from "../project-operations/sqlite";
 import {
   validateHumanApprovalTypesSqlite,
@@ -61,8 +62,7 @@ export function projectWritesSqlite(
       })
       .where(
         and(
-          eq(sqlite.projects.organisationId, canonical(organisationId)),
-          eq(sqlite.projects.id, canonical(projectId)),
+          projectIdScope(sqlite.projects, canonical(organisationId), canonical(projectId)),
           eq(sqlite.projects.version, version),
         ),
       )
