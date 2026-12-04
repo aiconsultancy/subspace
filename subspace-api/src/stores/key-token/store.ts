@@ -9,7 +9,10 @@ export type KeyTokenStoreError = EffectDrizzleQueryError | SqlError;
 
 /** A credential with its member, the member's organisation provider, and the names of their fleet and ship. */
 export interface KeyCredentialRecord {
-  readonly credential: typeof agentCredentials.$inferSelect;
+  readonly credential: Pick<
+    typeof agentCredentials.$inferSelect,
+    "id" | "scopes" | "algorithm" | "publicKey"
+  >;
   readonly member: typeof users.$inferSelect;
   readonly provider: (typeof organisations.$inferSelect)["provider"];
   readonly fleet: string | null;
