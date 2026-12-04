@@ -2,7 +2,10 @@ import DOMPurify from "dompurify";
 
 import { isIssueFileUrl } from "@/lib/files/file-kind.ts";
 
-import { FILE_IMAGE_SOURCE_ATTRIBUTE } from "./markdown-parser.ts";
+import {
+  FILE_IMAGE_SOURCE_ATTRIBUTE,
+  FILE_NAME_ATTRIBUTE,
+} from "./markdown-parser.ts";
 import { MENTION_MEMBER_ATTRIBUTE } from "./mentions.ts";
 import { safeHref } from "./safe-href.ts";
 
@@ -49,6 +52,7 @@ const CONFIG: Config = {
     "aria-label",
     "class",
     FILE_IMAGE_SOURCE_ATTRIBUTE,
+    FILE_NAME_ATTRIBUTE,
     "href",
     MENTION_MEMBER_ATTRIBUTE,
     "rel",

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { compileRefPattern } from "@/lib/refs/ref-pattern.ts";
 
+import { sharedMarkdownParser } from "./markdown-parser.ts";
 import { renderMarkdown } from "./render-markdown.ts";
 import { sanitiseMarkdownHtml } from "./sanitise.ts";
 
@@ -320,10 +321,42 @@ describe("issue files", () => {
       {},
       "00000000-0000-4000-8000-000000000003",
     ],
+    ["an image whose alt text is “Image”", `![Image](${MEDIA})`, {}, "Image"],
+    [
+      "an image link whose alt text is “Image”",
+      `![Image](${MEDIA})`,
+      { fileImages: "link" as const },
+      "Image",
+    ],
+    [
+      "an image link without alt text",
+      `![](${MEDIA})`,
+      { fileImages: "link" as const },
+      "00000000-0000-4000-8000-000000000003",
+    ],
   ])("names the file of %s", (_label, source, options, name) => {
     expect(
       renderMarkdown(source, options).files.map((file) => file.name),
     ).toStrictEqual([name]);
+  });
+});
+
+describe("the shared parser", () => {
+  it("builds one parser per set of options", () => {
+    const inline = { origin: ORIGIN, fileImages: "inline" } as const;
+
+    expect(sharedMarkdownParser(inline)).toBe(
+      sharedMarkdownParser({ ...inline }),
+    );
+    expect(sharedMarkdownParser(inline)).not.toBe(
+      sharedMarkdownParser({ ...inline, fileImages: "link" }),
+    );
+  });
+
+  it("leaves no file names in the HTML", () => {
+    expect(html(`![Chart](${MEDIA})`, { fileImages: "link" })).toBe(
+      `<p><a class="markdown-image-link" href="${MEDIA}" data-file-index="0">[Image: Chart]</a></p>\n`,
+    );
   });
 });
 

@@ -8,8 +8,9 @@ import {
 
 import {
   FILE_IMAGE_SOURCE_ATTRIBUTE,
+  FILE_NAME_ATTRIBUTE,
   MARKDOWN_CLASSES,
-  createMarkdownParser,
+  sharedMarkdownParser,
 } from "./markdown-parser.ts";
 import { MENTION_CLASS, MENTION_MEMBER_ATTRIBUTE } from "./mentions.ts";
 import { sanitiseMarkdownHtml } from "./sanitise.ts";
@@ -118,22 +119,16 @@ function refSpan(document: Document, match: RefMatch): Element {
   return span;
 }
 
-function fileName(element: Element, url: string): string {
-  const image = element.localName === "img";
+/**
+ * A file's name: an image's alt text, as the parser carried it, or a
+ * link's text; else the last part of the URL.
+ */
+function fileName(element: Element, image: boolean, url: string): string {
+  const name =
+    element.getAttribute(FILE_NAME_ATTRIBUTE) ??
+    (image ? "" : element.textContent.trim());
 
-  const text = image
-    ? (element.getAttribute("alt") ?? "")
-    : element.textContent.trim();
-
-  const shown = element.classList.contains(MARKDOWN_CLASSES.imageLink)
-    ? /^\[Image: (.*)\]$/su.exec(text)?.[1]
-    : text;
-
-  const name = (shown ?? text).trim();
-
-  return name === "" || name === "Image"
-    ? url.slice(url.lastIndexOf("/") + 1)
-    : name;
+  return name === "" ? url.slice(url.lastIndexOf("/") + 1) : name;
 }
 
 /** Numbers the issue files in order and lists each once. */
@@ -144,10 +139,13 @@ function collectFiles(root: ParentNode): MarkdownFile[] {
   for (const element of Array.from(
     root.querySelectorAll(`a[href], img[${FILE_IMAGE_SOURCE_ATTRIBUTE}]`),
   )) {
-    const image = element.localName === "img";
+    const shown = element.localName === "img";
+
+    const image =
+      shown || element.classList.contains(MARKDOWN_CLASSES.imageLink);
 
     const url = element.getAttribute(
-      image ? FILE_IMAGE_SOURCE_ATTRIBUTE : "href",
+      shown ? FILE_IMAGE_SOURCE_ATTRIBUTE : "href",
     );
 
     if (isIssueFileUrl(url)) {
@@ -156,16 +154,13 @@ function collectFiles(root: ParentNode): MarkdownFile[] {
       if (index === undefined) {
         index = files.length;
         indexes.set(url, index);
-        files.push({
-          url,
-          name: fileName(element, url),
-          image:
-            image || element.classList.contains(MARKDOWN_CLASSES.imageLink),
-        });
+        files.push({ url, name: fileName(element, image, url), image });
       }
 
       element.setAttribute(FILE_INDEX_ATTRIBUTE, String(index));
     }
+
+    element.removeAttribute(FILE_NAME_ATTRIBUTE);
   }
 
   return files;
@@ -197,7 +192,7 @@ export function renderMarkdown(
   if (source === null || source === undefined || source.trim() === "")
     return EMPTY;
 
-  const parser = createMarkdownParser({
+  const parser = sharedMarkdownParser({
     origin: options.origin === undefined ? pageOrigin() : options.origin,
     fileImages: options.fileImages ?? "inline",
   });

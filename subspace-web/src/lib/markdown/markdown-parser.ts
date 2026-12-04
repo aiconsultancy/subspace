@@ -36,6 +36,12 @@ export const MARKDOWN_CLASSES = {
 /** The attribute holding an issue-file image's URL, which the UI loads with the sign-in token. */
 export const FILE_IMAGE_SOURCE_ATTRIBUTE = "data-file-src";
 
+/**
+ * The attribute carrying an issue-file image's alt text, as its file name,
+ * from the parser to `renderMarkdown`, which reads and removes it.
+ */
+export const FILE_NAME_ATTRIBUTE = "data-file-name";
+
 export interface MarkdownParserOptions {
   /** The app's origin; web links elsewhere open in a new tab. `null` treats every web link as elsewhere. */
   readonly origin: string | null;
@@ -59,6 +65,13 @@ function titleAttribute(title: string | null | undefined): string {
     : ` title="${escapeHtml(title)}"`;
 }
 
+/** The file name attribute for an issue-file image, when it has alt text. */
+function fileNameAttribute(text: string): string {
+  const name = text.trim();
+
+  return name === "" ? "" : ` ${FILE_NAME_ATTRIBUTE}="${escapeHtml(name)}"`;
+}
+
 function renderImage(
   { href, text, title }: Tokens.Image,
   options: MarkdownParserOptions,
@@ -69,15 +82,17 @@ function renderImage(
   if (target === null)
     return `<span class="${MARKDOWN_CLASSES.imageLink}">${imageLabel(text)}</span>`;
 
+  const name = isIssueFileUrl(target) ? fileNameAttribute(text) : "";
+
   if (isIssueFileUrl(target) && options.fileImages === "inline") {
-    return `<img class="${MARKDOWN_CLASSES.fileImage}" ${FILE_IMAGE_SOURCE_ATTRIBUTE}="${escapeHtml(target)}" alt="${escapeHtml(alt)}"${titleAttribute(title)}>`;
+    return `<img class="${MARKDOWN_CLASSES.fileImage}" ${FILE_IMAGE_SOURCE_ATTRIBUTE}="${escapeHtml(target)}" alt="${escapeHtml(alt)}"${titleAttribute(title)}${name}>`;
   }
 
   const newTab = isExternalHref(target, options.origin)
     ? ' target="_blank" rel="noopener noreferrer"'
     : "";
 
-  return `<a class="${MARKDOWN_CLASSES.imageLink}" href="${escapeHtml(target)}"${titleAttribute(title)}${newTab}>${imageLabel(text)}</a>`;
+  return `<a class="${MARKDOWN_CLASSES.imageLink}" href="${escapeHtml(target)}"${titleAttribute(title)}${newTab}${name}>${imageLabel(text)}</a>`;
 }
 
 function renderer(options: MarkdownParserOptions): RendererObject {
@@ -118,4 +133,19 @@ export function createMarkdownParser(options: MarkdownParserOptions): Marked {
     renderer: renderer(options),
     extensions: [mentionExtension],
   });
+}
+
+const sharedParsers = new Map<string, Marked>();
+
+/** The parser for `options`, built once and shared by every render with the same options. */
+export function sharedMarkdownParser(options: MarkdownParserOptions): Marked {
+  const key = JSON.stringify([options.origin, options.fileImages]);
+  let parser = sharedParsers.get(key);
+
+  if (parser === undefined) {
+    parser = createMarkdownParser(options);
+    sharedParsers.set(key, parser);
+  }
+
+  return parser;
 }
