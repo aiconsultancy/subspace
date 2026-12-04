@@ -271,6 +271,67 @@ test.describe("the file viewer", () => {
     await expect(first).toBeFocused();
   });
 
+  test("lays out the header: thumbnail and title, then the tools, then Close", async ({
+    page,
+  }) => {
+    await openGallery(page);
+    await tile(page, "dashboard-mock-up.png").click();
+
+    const dialog = viewer(page);
+    const box = await dialog.boundingBox();
+    const title = await dialog.getByRole("heading", { level: 2 }).boundingBox();
+
+    const zoom = await dialog
+      .getByRole("group", { name: "Zoom" })
+      .boundingBox();
+
+    const download = await dialog
+      .getByRole("button", { name: "Download" })
+      .boundingBox();
+
+    const close = await dialog
+      .getByRole("button", { name: "Close" })
+      .boundingBox();
+
+    if (!box || !title || !zoom || !download || !close)
+      throw new Error("The header did not lay out.");
+
+    expect(title.x).toBeGreaterThan(box.x);
+    expect(zoom.x).toBeGreaterThan(title.x);
+    expect(download.x).toBeGreaterThan(zoom.x);
+    expect(close.x).toBeGreaterThan(download.x);
+    expect(close.x + close.width).toBeLessThanOrEqual(box.x + box.width);
+    // One row: the tools sit level with the title.
+    expect(
+      Math.abs(zoom.y + zoom.height / 2 - (close.y + close.height / 2)),
+    ).toBeLessThan(4);
+  });
+
+  test("on a phone, the tools wrap under the title", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openGallery(page);
+    await tile(page, "dashboard-mock-up.png").click();
+
+    const dialog = viewer(page);
+    const title = await dialog.getByRole("heading", { level: 2 }).boundingBox();
+
+    const zoom = await dialog
+      .getByRole("group", { name: "Zoom" })
+      .boundingBox();
+
+    const close = await dialog
+      .getByRole("button", { name: "Close" })
+      .boundingBox();
+
+    if (!title || !zoom || !close)
+      throw new Error("The header did not lay out.");
+
+    expect(zoom.y).toBeGreaterThan(title.y + title.height - 1);
+    expect(zoom.x).toBeGreaterThanOrEqual(0);
+    expect(close.x).toBeGreaterThan(title.x);
+    await expect(dialog.getByRole("button", { name: "Previous" })).toBeHidden();
+  });
+
   test("zooms images with the keys and the toolbar", async ({ page }) => {
     await openGallery(page);
     await tile(page, "dashboard-mock-up.png").click();

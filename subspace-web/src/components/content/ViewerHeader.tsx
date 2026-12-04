@@ -39,9 +39,9 @@ export function ViewerHeader({
       <FileThumb
         item={item}
         size="header"
-        className="rounded-[5px] border border-line"
+        className="col-start-1 row-start-1 rounded-[5px] border border-line"
       />
-      <div className="min-w-0">
+      <div className="col-start-2 row-start-1 min-w-0">
         <h2
           id={titleId}
           title={title}
@@ -61,7 +61,7 @@ export function ViewerHeader({
           ) : null}
         </p>
       </div>
-      <div className="col-span-3 row-start-2 flex flex-wrap items-center gap-2 sm:col-span-1 sm:row-start-1 sm:justify-end">
+      <div className="col-span-3 col-start-1 row-start-2 flex flex-wrap items-center gap-2 sm:col-span-1 sm:col-start-3 sm:row-start-1 sm:justify-end">
         {tools}
       </div>
       <button
