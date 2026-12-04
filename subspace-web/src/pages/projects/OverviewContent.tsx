@@ -66,7 +66,14 @@ export function OverviewContent({ project, overview }: OverviewContentProps) {
           />
           <DocumentsPanel
             projectKey={project.key}
-            documents={overview.documents.data ?? []}
+            documents={overview.documents.data}
+            failed={
+              overview.documents.data === undefined &&
+              overview.documents.isError
+            }
+            onRetry={() => {
+              void overview.documents.refetch();
+            }}
           />
         </div>
         <PropertiesAside
