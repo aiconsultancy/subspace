@@ -1,0 +1,191 @@
+/**
+ * `GET /config.json`: the non-secret sign-in settings the API serves from
+ * its own configuration. It is not in `openapi.json`, so its type is written
+ * here, and the reader ignores keys it does not know.
+ */
+import { isRecord } from "@/lib/is-record.ts";
+
+export interface WorkosProvider {
+  readonly kind: "workos";
+  readonly clientId: string;
+  /** A custom AuthKit domain, or null for WorkOS's own. */
+  readonly apiHostname: string | null;
+}
+
+export interface EntraProvider {
+  readonly kind: "entra";
+  readonly clientId: string;
+  readonly tenantId: string;
+  readonly scope: string;
+}
+
+export interface DevProvider {
+  readonly kind: "dev";
+}
+
+export type SignInProvider = DevProvider | EntraProvider | WorkosProvider;
+
+export type ProviderKind = SignInProvider["kind"];
+
+export interface RuntimeConfig {
+  readonly version: 1;
+  /** In the API's order; only the providers that are on. */
+  readonly providers: readonly SignInProvider[];
+  /** Device pairing is on. */
+  readonly pairing: boolean;
+}
+
+export type RuntimeConfigResult =
+  | { readonly ok: true; readonly config: RuntimeConfig }
+  | { readonly ok: false; readonly reason: string };
+
+function text(value: unknown) {
+  return typeof value === "string" && value.trim() !== ""
+    ? value.trim()
+    : undefined;
+}
+
+function readProvider(
+  value: unknown,
+  index: number,
+  problems: string[],
+): SignInProvider | undefined {
+  if (!isRecord(value)) {
+    problems.push(`provider ${index + 1} is not an object`);
+
+    return;
+  }
+
+  const kind = value["kind"];
+
+  if (kind === "dev") return { kind };
+
+  if (kind === "workos") {
+    const clientId = text(value["clientId"]);
+    const hostname = value["apiHostname"];
+
+    if (clientId === undefined) {
+      problems.push("workos has no clientId");
+
+      return;
+    }
+
+    return {
+      kind,
+      clientId,
+      apiHostname:
+        typeof hostname === "string" ? (text(hostname) ?? null) : null,
+    };
+  }
+
+  if (kind === "entra") {
+    const clientId = text(value["clientId"]);
+    const tenantId = text(value["tenantId"]);
+    const scope = text(value["scope"]);
+
+    const missing = Object.entries({ clientId, tenantId, scope }).flatMap(
+      ([name, field]) => (field === undefined ? [name] : []),
+    );
+
+    if (
+      clientId === undefined ||
+      tenantId === undefined ||
+      scope === undefined
+    ) {
+      problems.push(`entra has no ${missing.join(", ")}`);
+
+      return;
+    }
+
+    return { kind, clientId, tenantId, scope };
+  }
+
+  // A provider this app does not know yet; skip it.
+  return;
+}
+
+/** Reads a parsed `/config.json` body. */
+export function parseRuntimeConfig(body: unknown): RuntimeConfigResult {
+  if (!isRecord(body))
+    return { ok: false, reason: "The configuration is not a JSON object." };
+
+  if (body["version"] !== 1)
+    return {
+      ok: false,
+      reason: "The configuration is a version this app does not read.",
+    };
+
+  const listed = body["providers"];
+
+  if (!Array.isArray(listed))
+    return {
+      ok: false,
+      reason: "The configuration lists no sign-in providers.",
+    };
+
+  const problems: string[] = [];
+
+  const providers = listed.flatMap((value: unknown, index) => {
+    const provider = readProvider(value, index, problems);
+
+    return provider ? [provider] : [];
+  });
+
+  if (problems.length > 0)
+    return {
+      ok: false,
+      reason: `The configuration is incomplete: ${problems.join("; ")}.`,
+    };
+
+  if (providers.length === 0)
+    return {
+      ok: false,
+      reason: "The configuration lists no sign-in providers.",
+    };
+
+  return {
+    ok: true,
+    config: { version: 1, providers, pairing: body["pairing"] === true },
+  };
+}
+
+/** Fetches and reads `/config.json`; never cached. */
+export async function loadRuntimeConfig(
+  fetcher: typeof fetch = globalThis.fetch,
+): Promise<RuntimeConfigResult> {
+  let response: Response;
+
+  try {
+    response = await fetcher(
+      new URL("/config.json", globalThis.location.origin),
+      {
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      },
+    );
+  } catch {
+    return {
+      ok: false,
+      reason: "The configuration could not be loaded or is not valid JSON.",
+    };
+  }
+
+  if (!response.ok)
+    return {
+      ok: false,
+      reason: `The configuration could not be loaded (HTTP ${response.status}).`,
+    };
+
+  let body: unknown;
+
+  try {
+    body = await response.json();
+  } catch {
+    return {
+      ok: false,
+      reason: "The configuration could not be loaded or is not valid JSON.",
+    };
+  }
+
+  return parseRuntimeConfig(body);
+}

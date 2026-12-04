@@ -943,7 +943,7 @@
         "unicorn/no-null": "off",
         "unicorn/no-process-exit": "error",
         "unicorn/no-unreadable-array-destructuring": "error",
-        "unicorn/number-literal-case": "error",
+        "unicorn/number-literal-case": "off",
         "unicorn/prefer-code-point": "error",
         "unicorn/prefer-export-from": "error",
         "unicorn/prefer-native-coercion-functions": "error",
@@ -990,7 +990,8 @@
           {
             "allow": ["**/*.css", "vitest", "@testing-library/jest-dom/vitest"]
           }
-        ]
+        ],
+        "vitest/prefer-called-once": "off"
       },
       "env": {
         "browser": true,
@@ -1213,6 +1214,12 @@
       "files": ["src/test/setup.ts"],
       "rules": {
         "vitest/require-top-level-describe": "off"
+      }
+    },
+    {
+      "files": ["src/lib/format/fx-hash.ts"],
+      "rules": {
+        "eslint/no-bitwise": "off"
       }
     },
     {

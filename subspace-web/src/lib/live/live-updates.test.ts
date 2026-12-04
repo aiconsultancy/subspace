@@ -1,0 +1,291 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { apiErrorFor } from "@/lib/api/errors.ts";
+import { LiveUpdates, stallTimeoutMs } from "./live-updates.ts";
+
+import type { LiveEvent, LiveUpdatesOptions } from "./live-updates.ts";
+import type { UpdateRequest, UpdateTransport } from "./transport.ts";
+
+interface OpenStream {
+  readonly request: UpdateRequest;
+  readonly end: () => void;
+  readonly fail: (error: unknown) => void;
+  readonly send: (event: string, data?: string) => void;
+}
+
+function fakeTransport() {
+  const streams: OpenStream[] = [];
+
+  const transport: UpdateTransport = {
+    open: async (request) => {
+      const { promise, resolve, reject } = Promise.withResolvers<undefined>();
+
+      request.signal.addEventListener("abort", () => {
+        resolve(undefined);
+      });
+      streams.push({
+        request,
+        end: () => {
+          resolve(undefined);
+        },
+        fail: reject,
+        send: (event, data = "null") => {
+          request.onActivity();
+          request.onEvent({ event, data, id: null });
+        },
+      });
+
+      await promise;
+    },
+  };
+
+  return { transport, streams };
+}
+
+function setup(overrides: Partial<LiveUpdatesOptions> = {}) {
+  const { transport, streams } = fakeTransport();
+  const events: LiveEvent[] = [];
+
+  const options = {
+    transport,
+    reloadIdentity: vi.fn<LiveUpdatesOptions["reloadIdentity"]>(async () => {}),
+    accessOnlyAllowed: () => false,
+    readableKeys: () => null,
+    reloadReadableKeys: vi.fn<LiveUpdatesOptions["reloadReadableKeys"]>(
+      async () => null,
+    ),
+    onUnauthorised: vi.fn<LiveUpdatesOptions["onUnauthorised"]>(),
+    onAccessRequired: vi.fn<LiveUpdatesOptions["onAccessRequired"]>(),
+    random: () => 0.5,
+    ...overrides,
+  } satisfies LiveUpdatesOptions;
+
+  const live = new LiveUpdates(options);
+
+  live.subscribe((event) => events.push(event));
+
+  return { live, streams, events, options };
+}
+
+async function settle(ms = 0) {
+  await vi.advanceTimersByTimeAsync(ms);
+}
+
+describe("LiveUpdates", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("stays idle with nothing to watch outside scoped mode", async () => {
+    const { live, streams } = setup();
+
+    live.start();
+    await settle();
+
+    expect(live.getStatus()).toBe("idle");
+    expect(streams).toHaveLength(0);
+  });
+
+  it("opens an access-only stream in scoped mode", async () => {
+    const { live, streams } = setup({ accessOnlyAllowed: () => true });
+
+    live.start();
+    await settle();
+
+    expect(streams[0]?.request.projectKeys).toStrictEqual([]);
+    expect(live.getStatus()).toBe("connecting");
+  });
+
+  it("watches the union of keys and goes live on ready", async () => {
+    const { live, streams, events } = setup();
+
+    live.start();
+    live.watch(["plat", "MOB"]);
+    live.watch(["PLAT"]);
+    await settle(250);
+
+    expect(streams).toHaveLength(1);
+    expect(streams[0]?.request.projectKeys).toStrictEqual(["MOB", "PLAT"]);
+
+    streams[0]?.send("ready");
+
+    expect(live.getStatus()).toBe("live");
+    expect(events).toStrictEqual([{ type: "ready", reconnected: false }]);
+  });
+
+  it("reconnects at once when the server ends the stream", async () => {
+    const { live, streams, events, options } = setup();
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.send("ready");
+    streams[0]?.end();
+    await settle();
+
+    expect(live.getStatus()).toBe("reconnecting");
+    expect(streams).toHaveLength(2);
+
+    streams[1]?.send("ready");
+    await settle();
+
+    expect(options.reloadIdentity).toHaveBeenCalledTimes(1);
+    expect(events.at(-1)).toStrictEqual({ type: "ready", reconnected: true });
+  });
+
+  it("passes issue changes on and reloads identity for access changes", async () => {
+    const { live, streams, events, options } = setup();
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.send(
+      "issueChanged",
+      JSON.stringify({
+        projectKey: "PLAT",
+        identifier: "PLAT-1",
+        issueId: "x",
+        version: 2,
+      }),
+    );
+    streams[0]?.send("accessChanged");
+    await settle();
+
+    expect(events.map((event) => event.type)).toStrictEqual([
+      "issueChanged",
+      "accessChanged",
+    ]);
+    expect(options.reloadIdentity).toHaveBeenCalledTimes(1);
+  });
+
+  it("backs off after a failure", async () => {
+    const { live, streams } = setup();
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.fail(apiErrorFor(503, null));
+    await settle();
+
+    expect(live.getStatus()).toBe("unavailable");
+
+    await settle(1000);
+
+    expect(streams).toHaveLength(2);
+  });
+
+  it("reconnects a stream that goes silent", async () => {
+    const { live, streams } = setup();
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.send("ready");
+    await settle(stallTimeoutMs + 1);
+
+    expect(streams[0]?.request.signal.aborted).toBe(true);
+    expect(streams).toHaveLength(2);
+  });
+
+  it("drops keys the directory already leaves out after a 404", async () => {
+    const { live, streams, events } = setup({
+      readableKeys: () => new Set(["PLAT"]),
+    });
+
+    live.start();
+    live.watch(["PLAT", "OLD"]);
+    await settle(250);
+    streams[0]?.fail(apiErrorFor(404, null));
+    await settle(250);
+
+    expect(streams.at(-1)?.request.projectKeys).toStrictEqual(["PLAT"]);
+    expect(events).toStrictEqual([]);
+  });
+
+  it("announces an unexpected 404 once and drops what is gone", async () => {
+    const { live, streams, events, options } = setup({
+      readableKeys: () => new Set(["PLAT", "MOB"]),
+      reloadReadableKeys: vi.fn<LiveUpdatesOptions["reloadReadableKeys"]>(
+        async () => new Set(["PLAT"]),
+      ),
+    });
+
+    live.start();
+    live.watch(["PLAT", "MOB"]);
+    await settle(250);
+    streams[0]?.fail(apiErrorFor(404, null));
+    await settle(250);
+
+    expect(events).toStrictEqual([{ type: "accessChanged" }]);
+    expect(options.reloadReadableKeys).toHaveBeenCalledTimes(1);
+    expect(streams.at(-1)?.request.projectKeys).toStrictEqual(["PLAT"]);
+  });
+
+  it("signs out after repeated 401s", async () => {
+    const { live, streams, options } = setup();
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+
+    for (let round = 0; round < 3; round++) {
+      streams.at(-1)?.fail(apiErrorFor(401, null));
+      await settle(30_000);
+    }
+
+    expect(options.onUnauthorised).toHaveBeenCalledTimes(1);
+    expect(live.getStatus()).toBe("off");
+  });
+
+  it("reports waiting for access", async () => {
+    const { live, streams, options } = setup();
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.fail(
+      apiErrorFor(403, {
+        type: "urn:subspace:problem:initiative-access-required",
+        title: "Forbidden",
+        status: 403,
+        detail: "Wait.",
+      }),
+    );
+    await settle();
+
+    expect(options.onAccessRequired).toHaveBeenCalledTimes(1);
+  });
+
+  it("covers at most 64 projects", async () => {
+    const { live, streams } = setup();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    live.start();
+    live.watch(
+      Array.from(
+        { length: 70 },
+        (_, index) => `P${String(index).padStart(2, "0")}`,
+      ),
+    );
+    await settle(250);
+
+    expect(streams[0]?.request.projectKeys).toHaveLength(64);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes when the last holder lets go", async () => {
+    const { live, streams } = setup();
+    const release = live.start();
+
+    live.watch(["PLAT"]);
+    await settle(250);
+    release();
+
+    expect(live.getStatus()).toBe("off");
+    expect(streams[0]?.request.signal.aborted).toBe(true);
+  });
+});

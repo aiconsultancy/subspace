@@ -1,0 +1,286 @@
+import {
+  AuthenticationRequiredError,
+  SignInCancelledError,
+} from "./adapter.ts";
+import { safeReturnUrl } from "./return-url.ts";
+
+import type {
+  ProviderKind,
+  RuntimeConfigResult,
+  SignInProvider,
+} from "@/lib/runtime-config.ts";
+import type { AuthAccount, AuthAdapter, DevSignInDetails } from "./adapter.ts";
+
+export type AuthStatus =
+  /** Reading the configuration and restoring a session. */
+  | "initialising"
+  | "signedOut"
+  /** Waiting for a provider (or the development token). */
+  | "signingIn"
+  | "signedIn"
+  /** The configuration is missing or broken; nobody can sign in. */
+  | "error";
+
+/** Why the person is back on the sign-in page. */
+export type AuthNotice = "cancelled" | "expired" | "failed";
+
+export interface AuthState {
+  readonly status: AuthStatus;
+  /** The providers the configuration lists, in its order. */
+  readonly providers: readonly SignInProvider[];
+  /** The provider of the current or last session. */
+  readonly provider: ProviderKind | null;
+  readonly account: AuthAccount | null;
+  readonly notice: AuthNotice | null;
+  /** Why the configuration could not be used, for the sign-in page. */
+  readonly configError: string | null;
+}
+
+export interface AuthSessionOptions {
+  readonly loadConfig: () => Promise<RuntimeConfigResult>;
+  readonly createAdapter: (provider: SignInProvider) => Promise<AuthAdapter>;
+}
+
+const providerKey = "subspace.auth.provider";
+const returnKey = "subspace.auth.returnUrl";
+
+function read(storage: () => Storage, key: string) {
+  try {
+    return storage().getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function write(storage: () => Storage, key: string, value: string | null) {
+  try {
+    if (value === null) storage().removeItem(key);
+    else storage().setItem(key, value);
+  } catch {
+    // Storage can be blocked; sign-in still works within the page.
+  }
+}
+
+const local = () => globalThis.localStorage;
+const session = () => globalThis.sessionStorage;
+
+type Listener = () => void;
+
+/**
+ * The sign-in session for the whole app: which provider, who, and a token
+ * for each API call. Framework-free; React reads it through
+ * `useSyncExternalStore(session.subscribe, session.getState)`.
+ */
+export class AuthSession {
+  private state: AuthState = {
+    status: "initialising",
+    providers: [],
+    provider: null,
+    account: null,
+    notice: null,
+    configError: null,
+  };
+
+  private adapter: AuthAdapter | null = null;
+  private readonly listeners = new Set<Listener>();
+  private readonly signOutListeners = new Set<Listener>();
+  private initialising: Promise<void> | null = null;
+  private readonly options: AuthSessionOptions;
+
+  public constructor(options: AuthSessionOptions) {
+    this.options = options;
+  }
+
+  public readonly subscribe = (listener: Listener) => {
+    this.listeners.add(listener);
+
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  public readonly getState = () => this.state;
+
+  /** Called when a session ends without the person asking (a 401). */
+  public onExpired(listener: Listener) {
+    this.signOutListeners.add(listener);
+
+    return () => {
+      this.signOutListeners.delete(listener);
+    };
+  }
+
+  /** Reads the configuration and restores any session. Runs once. */
+  public async initialise() {
+    this.initialising ??= this.restore();
+
+    return this.initialising;
+  }
+
+  /** Resolves once `initialise` has finished. */
+  public async ready() {
+    return this.initialise();
+  }
+
+  public isSignedIn() {
+    return this.state.status === "signedIn";
+  }
+
+  /**
+   * Starts sign-in with one of the configured providers, remembering where
+   * to go afterwards (an app path; anything else becomes `/`).
+   */
+  public async signIn(
+    kind: ProviderKind,
+    returnUrl: string,
+    details?: DevSignInDetails,
+  ) {
+    const provider = this.state.providers.find((item) => item.kind === kind);
+
+    if (!provider) throw new Error(`Sign-in with ${kind} is not configured.`);
+
+    write(session, returnKey, safeReturnUrl(returnUrl));
+    write(local, providerKey, kind);
+    this.update({ status: "signingIn", provider: kind, notice: null });
+
+    try {
+      const adapter = await this.adapterFor(provider);
+      const account = await adapter.signIn(details);
+
+      if (account) this.update({ status: "signedIn", account });
+    } catch (error) {
+      this.update({
+        status: "signedOut",
+        account: null,
+        notice: error instanceof SignInCancelledError ? "cancelled" : "failed",
+      });
+    }
+  }
+
+  /** Ends the session. The app then shows the sign-in page. */
+  public async signOut() {
+    const { adapter } = this;
+
+    this.adapter = null;
+    write(local, providerKey, null);
+    this.update({ status: "signedOut", account: null, notice: null });
+    await adapter?.signOut();
+  }
+
+  /** A bearer token; a provider that demands sign-in ends the session. */
+  public async getAccessToken() {
+    if (!this.adapter || this.state.status !== "signedIn")
+      throw new AuthenticationRequiredError();
+
+    try {
+      return await this.adapter.getAccessToken();
+    } catch (error) {
+      if (error instanceof AuthenticationRequiredError) this.noteUnauthorised();
+
+      throw error;
+    }
+  }
+
+  /**
+   * The API refused the session (401), or the provider asked for sign-in:
+   * the session ends with the "expired" notice, and the app goes to the
+   * sign-in page. Repeated calls do nothing.
+   */
+  public noteUnauthorised() {
+    if (this.state.status !== "signedIn") return;
+
+    this.adapter?.onUnauthorised();
+    this.update({ status: "signedOut", account: null, notice: "expired" });
+
+    for (const listener of this.signOutListeners) listener();
+  }
+
+  private async restore() {
+    const result = await this.options.loadConfig();
+
+    if (!result.ok) {
+      this.update({ status: "error", configError: result.reason });
+
+      return;
+    }
+
+    const { providers } = result.config;
+    const stored = read(local, providerKey);
+    const provider = providers.find((item) => item.kind === stored);
+
+    this.update({ providers, provider: provider?.kind ?? null });
+
+    if (!provider) {
+      this.update({ status: "signedOut" });
+
+      return;
+    }
+
+    try {
+      const adapter = await this.adapterFor(provider);
+      const account = await adapter.initialise();
+
+      this.update(
+        account
+          ? { status: "signedIn", account }
+          : { status: "signedOut", account: null },
+      );
+    } catch (error) {
+      this.update({
+        status: "signedOut",
+        account: null,
+        notice: error instanceof SignInCancelledError ? "cancelled" : "failed",
+      });
+    }
+  }
+
+  private async adapterFor(provider: SignInProvider) {
+    if (this.adapter?.kind === provider.kind) return this.adapter;
+
+    const adapter = await this.options.createAdapter(provider);
+
+    this.adapter = adapter;
+
+    return adapter;
+  }
+
+  private update(change: Partial<AuthState>) {
+    this.state = { ...this.state, ...change };
+
+    for (const listener of this.listeners) listener();
+  }
+}
+
+/** The stored destination after sign-in, once; `/` when there is none. */
+export function takeReturnUrl() {
+  const value = read(session, returnKey);
+
+  write(session, returnKey, null);
+
+  return safeReturnUrl(value ?? "/");
+}
+
+/** Builds the adapter for a provider, importing its library on demand. */
+export async function createAdapter(
+  provider: SignInProvider,
+): Promise<AuthAdapter> {
+  switch (provider.kind) {
+    case "dev": {
+      const { createDevAdapter } = await import("./dev-adapter.ts");
+
+      return createDevAdapter();
+    }
+
+    case "workos": {
+      const { createWorkosAdapter } = await import("./workos-adapter.ts");
+
+      return createWorkosAdapter(provider);
+    }
+
+    case "entra": {
+      const { createEntraAdapter } = await import("./entra-adapter.ts");
+
+      return createEntraAdapter(provider);
+    }
+  }
+}

@@ -116,9 +116,11 @@ tsrs.
     regeneration (import sorting and style, namespace imports, prop
     spreading, non-component exports) are off.
 - **Exception lists** turn one or more rules off for literal, sorted file
-  paths, because those files hold places that must stay as they are. Today
-  there is one: `src/test/setup.ts` registers global hooks, so it has no
-  top-level `describe`.
+  paths, because those files hold places that must stay as they are:
+  - `src/test/setup.ts` registers global hooks, so it has no top-level
+    `describe`.
+  - `src/lib/format/fx-hash.ts` ports a hash function whose algorithm is
+    bit operations, so `eslint/no-bitwise` is off there.
 - **Ceiling lists** set one ceiling rule to a higher `max` for literal,
   sorted file paths. There are none today.
 
@@ -236,6 +238,8 @@ Style rules that contradict another rule or the formatter:
   member needs no `default`.
 - `unicorn/import-style`: it wants a default import of `node:path`; the code
   uses named imports throughout.
+- `unicorn/number-literal-case`: it wants upper-case hex digits, and Oxfmt
+  writes them in lower case.
 - `unicorn/prefer-spread`: it turns `Array.from(text)` into `[...text]`, which
   `typescript/no-misused-spread` reports.
 
@@ -293,6 +297,8 @@ Vitest rules:
   used for MSW handlers and clean-up; the two rules contradict each other.
 - `vitest/no-importing-vitest-globals`: globals are off, so tests import
   `describe`, `it` and `expect`.
+- `vitest/prefer-called-once`: it contradicts `vitest/prefer-called-times`;
+  tests write `toHaveBeenCalledTimes(1)`.
 - `vitest/prefer-describe-function-title`: it contradicts `vitest/valid-title`
   for top-level titles that name a module.
 - `vitest/prefer-expect-assertions`: tests do not count assertions; async

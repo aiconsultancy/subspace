@@ -19,6 +19,7 @@ afterEach(() => {
   cleanup();
   server.resetHandlers();
   globalThis.localStorage.clear();
+  globalThis.sessionStorage.clear();
 });
 
 afterAll(() => {
