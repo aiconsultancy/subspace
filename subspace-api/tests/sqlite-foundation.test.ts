@@ -143,23 +143,26 @@ import { migrateSqlite } from ${JSON.stringify(migrationModule)};
 ${
   gated
     ? `import { Database } from "bun:sqlite";
-async function signalThenWait(message) {
-  const next = new Promise((resolve) => process.once("message", resolve));
-  process.send(message);
-  await next;
-}
-await signalThenWait("ready");
-const probe = new Database(${JSON.stringify(path)});
-try {
-  probe.run("PRAGMA busy_timeout = 0");
-  probe.run("BEGIN IMMEDIATE");
-  throw new Error("The write lock did not block the migration process.");
-} catch (error) {
-  if (error.code !== "SQLITE_BUSY") throw error;
-} finally {
-  probe.close();
-}
-await signalThenWait("contended");`
+const query = Database.prototype.query;
+Database.prototype.query = function (statement) {
+  if (statement === "BEGIN IMMEDIATE") {
+    const { timeout } = query.call(this, "PRAGMA busy_timeout").get();
+    query.call(this, "PRAGMA busy_timeout = 0").run();
+    try {
+      query.call(this, statement).run();
+      throw new Error("The write lock did not block the migration transaction.");
+    } catch (error) {
+      if (error.code !== "SQLITE_BUSY") throw error;
+      process.send("contended");
+    } finally {
+      query.call(this, "PRAGMA busy_timeout = " + timeout).run();
+    }
+  }
+  return query.call(this, statement);
+};
+const start = new Promise((resolve) => process.once("message", resolve));
+process.send("ready");
+await start;`
     : ""
 }
 const code = await Effect.runPromise(
@@ -184,6 +187,8 @@ function startMigration(program: string) {
     cwd: packageRoot,
     stdout: "pipe",
     stderr: "pipe",
+    timeout: 20000,
+    killSignal: "SIGKILL",
     ipc(message) {
       if (message === "ready") ready.resolve();
       if (message === "contended") contended.resolve();
@@ -326,21 +331,20 @@ describe("SQLite file lifecycle", () => {
       const folder = join(dir, "migrations");
       await writeMigrations(folder, [items, colours]);
       const holder = new Database(path, { create: true });
-      holder.run("PRAGMA journal_mode = WAL");
-      const program = migrationProgram(path, folder, true);
-      const migrations = [startMigration(program), startMigration(program)];
+      const migrations: ReturnType<typeof startMigration>[] = [];
 
       try {
+        holder.run("PRAGMA journal_mode = WAL");
+        const program = migrationProgram(path, folder, true);
+        migrations.push(startMigration(program));
+        migrations.push(startMigration(program));
         await Promise.all(migrations.map(({ ready }) => ready()));
         holder.run("BEGIN IMMEDIATE");
         try {
-          for (const { child } of migrations) child.send("probe");
+          for (const { child } of migrations) child.send("start");
+          // Release the lock only after both migration connections observe SQLITE_BUSY
+          // at their transaction boundary. Their real attempt uses the driver's timeout.
           await Promise.all(migrations.map(({ contended }) => contended()));
-          // Both processes saw SQLite reject their write lock. Start the real
-          // migrations, then release the lock within the driver's busy timeout.
-          for (const { child } of migrations) child.send("migrate");
-          await Bun.sleep(200);
-          expect(migrations.map(({ child }) => child.exitCode)).toEqual([null, null]);
         } finally {
           holder.run("ROLLBACK");
         }
