@@ -93,3 +93,15 @@ DROP TABLE `project_decisions`;--> statement-breakpoint
 ALTER TABLE `__new_project_decisions` RENAME TO `project_decisions`;--> statement-breakpoint
 PRAGMA foreign_keys=ON;--> statement-breakpoint
 CREATE INDEX `project_decisions_organisation_id_project_id_decided_on_index` ON `project_decisions` (`organisation_id`,`project_id`,`decided_on`);
+--> statement-breakpoint
+UPDATE "project_decisions"
+SET "human_response_required" = true
+WHERE "status" = 'proposed'
+  AND "choices" IS NULL
+  AND EXISTS (
+    SELECT 1
+    FROM "users"
+    WHERE "users"."organisation_id" = "project_decisions"."organisation_id"
+      AND "users"."id" = "project_decisions"."recorded_by_id"
+      AND "users"."agent_rank" IS NOT NULL
+  );
