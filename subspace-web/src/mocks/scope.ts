@@ -25,8 +25,14 @@ export function accessMode() {
   return mockState().api === "accessContract" ? "scoped" : "organisation";
 }
 
+/** The feature flag of the decision lifecycle (assignment, withdrawal, comments, primary issues). */
+export const decisionLifecycleFeature = "decisionLifecycle";
+
+/** `/me.features`: the API sends both flags together; before the contract, neither. */
 export function features(): string[] {
-  return mockState().api === "today" ? [] : [accessContractFeature];
+  return mockState().api === "today"
+    ? []
+    : [accessContractFeature, decisionLifecycleFeature];
 }
 
 /** True when the persona belongs to no initiative and is not an admin. */
