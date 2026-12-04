@@ -380,6 +380,58 @@ describe("the People page", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
+  it("shows a refused change under its line in the Change drawer", async () => {
+    const user = userEvent.setup();
+
+    const { container } = await renderApp("/admin/people");
+    const table = await peopleTable();
+
+    await user.click(
+      table.getByRole("button", { name: "Change access for Rui Barros" }),
+    );
+
+    const drawer = await screen.findByRole("dialog", { name: /Rui Barros/u });
+
+    const payments = await within(drawer).findByRole("combobox", {
+      name: "Payments",
+    });
+
+    expect(payments).toHaveDisplayValue("Contributor from Platform launch");
+    failNext({ status: 409, path: "/members/", method: "PUT" });
+    await user.selectOptions(payments, "Viewer");
+
+    await expect(within(drawer).findByRole("alert")).resolves.toHaveTextContent(
+      "Someone else changed this initiative’s access while you were working.",
+    );
+    await waitFor(() => {
+      expect(
+        within(drawer).getByRole("combobox", { name: "Payments" }),
+      ).toHaveDisplayValue("Contributor from Platform launch");
+    });
+    expect(within(drawer).queryByRole("status")).not.toBeInTheDocument();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("says which lines of the Change drawer did not load", async () => {
+    const user = userEvent.setup();
+
+    await renderApp("/admin/people");
+
+    const table = await peopleTable();
+
+    failNext({ status: 403, path: "/members", method: "GET" });
+    await user.click(
+      table.getByRole("button", { name: "Change access for Ines Duarte" }),
+    );
+
+    const drawer = await screen.findByRole("dialog", { name: /Ines Duarte/u });
+
+    await expect(
+      within(drawer).findAllByText("Not loaded"),
+    ).resolves.not.toHaveLength(0);
+    expect(within(drawer).getAllByRole("alert")[0]).toBeVisible();
+  });
+
   it("says when the API does not serve initiative access", async () => {
     const { container } = await renderApp("/admin/people", { api: "today" });
 
