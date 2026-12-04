@@ -6,10 +6,14 @@
  *   keeps them as a pending key, and redeems the invite. A clear refusal
  *   drops the key. When the outcome is unknown (no answer, a server error)
  *   the key stays, and a freshly signed `GET /me` decides: 200 means the
- *   redemption committed. The same invite typed again retries with the
- *   same key and certificate, as the contract asks, and a pending key is
- *   dropped only once the API has refused that invite as unusable and a
- *   fresh `/me` still answers 401.
+ *   redemption committed. The same invite typed again checks that key
+ *   first and retries with the same key and certificate, as the contract
+ *   asks, and a pending key is dropped only once the API has refused that
+ *   invite as unusable and a fresh `/me` still answers 401.
+ * - A pending key is only ever confirmed for the invite it was sent with
+ *   (matched by the invite's SHA-256). In a shared browser another
+ *   person's unconfirmed key is never adopted: not on start-up, and not
+ *   when someone pairs with a different invite.
  * - Every request gets its own freshly signed token: the API accepts each
  *   `jti` once. Tokens are dated by the API's clock, read from the probe's
  *   `Date` header, and use the probe's audience.
@@ -104,28 +108,13 @@ export class DevicePairing {
   }
 
   /**
-   * Reads the paired device from storage. Without one, a pending key from
-   * an unconfirmed redemption is checked with a signed `/me`, and adopted
-   * if the API knows it. Null when this browser is not paired.
+   * Reads the paired device from storage; null when this browser is not
+   * paired. A pending key is left for its own invite to confirm.
    */
   public async restore() {
     this.device = await this.store.readPaired();
 
-    if (this.device) return this.device;
-
-    const pending = await this.store.listPending();
-
-    if (pending.length === 0) return null;
-
-    let probe: Probe;
-
-    try {
-      probe = await this.currentProbe();
-    } catch {
-      return null;
-    }
-
-    return this.firstConfirmed(pending, probe);
+    return this.device;
   }
 
   /**
@@ -136,17 +125,18 @@ export class DevicePairing {
     this.probe = null;
 
     const probe = await this.currentProbe();
-    const pending = await this.store.listPending();
-    const adopted = await this.firstConfirmed(pending, probe);
-
-    if (adopted) return adopted;
-
     const inviteHash = await sha256Hex(new TextEncoder().encode(invite));
+    const pending = await this.store.listPending();
     const earlier = pending.find((item) => item.inviteHash === inviteHash);
 
-    return earlier
-      ? this.retry(earlier, invite, probe)
-      : this.redeemNew({ invite, label }, inviteHash, probe);
+    if (!earlier) return this.redeemNew({ invite, label }, inviteHash, probe);
+
+    // This invite was sent before with this key: it may already be paired.
+    const confirmed = await this.confirm(earlier, probe);
+
+    return typeof confirmed === "object"
+      ? confirmed
+      : this.retry(earlier, invite, probe);
   }
 
   /**
@@ -430,21 +420,6 @@ export class DevicePairing {
     }
 
     throw new PairingRefusedError("unconfirmed");
-  }
-
-  private async firstConfirmed(
-    pending: readonly PendingDevice[],
-    probe: Probe,
-  ): Promise<PairedDevice | null> {
-    const [first, ...rest] = pending;
-
-    if (!first) return null;
-
-    const confirmed = await this.confirm(first, probe);
-
-    return typeof confirmed === "object"
-      ? confirmed
-      : this.firstConfirmed(rest, probe);
   }
 
   /** A signed `/me` with a pending key: 200 means it is paired. */

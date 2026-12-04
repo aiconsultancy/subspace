@@ -183,21 +183,45 @@ describe("DevicePairing", () => {
     expect(device.fingerprint).toBe(pending?.fingerprint);
   });
 
-  it("confirms a pending key on the next visit", async () => {
+  it("confirms a pending key when its own invite is typed again", async () => {
     const store = memoryPairingStore();
 
     await expect(
       refusalOf(pairSample(store, mockHttp(cutOffAfterRedeem))),
     ).resolves.toBe("unconfirmed");
-    await expect(pendingIn(store)).resolves.toHaveLength(1);
 
-    const later = pairing(store);
+    const [pending] = await pendingIn(store);
 
-    await expect(later.restore()).resolves.toMatchObject({
+    await expect(pairing(store).restore()).resolves.toBeNull();
+    await expect(pendingIn(store)).resolves.toStrictEqual([pending]);
+
+    await expect(pairSample(store)).resolves.toMatchObject({
       kind: "paired",
+      fingerprint: pending?.fingerprint,
       memberId: signedInPerson().id,
     });
     await expect(pendingIn(store)).resolves.toStrictEqual([]);
+  });
+
+  it("never adopts the pending key of another invite", async () => {
+    const store = memoryPairingStore();
+
+    // One person's redemption commits, but its answer never arrives.
+    await refusalOf(pairSample(store, mockHttp(cutOffAfterRedeem)));
+
+    const [earlier] = await pendingIn(store);
+
+    // Someone else pairs the same browser with their own invite.
+    setPersona("viewer");
+
+    const device = await pairing(store).pair({
+      invite: mintSampleInvite(),
+      label: null,
+    });
+
+    expect(device.fingerprint).not.toBe(earlier?.fingerprint);
+    expect(recordOf(device.fingerprint)?.memberId).toBe(signedInPerson().id);
+    await expect(pendingIn(store)).resolves.toStrictEqual([earlier]);
   });
 
   it("keeps a pending key the API does not know yet", async () => {
