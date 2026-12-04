@@ -2,7 +2,7 @@ import JSZip from "jszip";
 
 /**
  * Builds small Word and Excel packages for the tests, with JSZip, so no
- * binary fixtures are committed. Not used by the app.
+ * binary fixtures are committed. Used by the tests and the mock API only.
  */
 
 export type PackageFiles = Readonly<Record<string, Uint8Array | string>>;
