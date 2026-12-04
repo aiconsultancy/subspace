@@ -114,7 +114,8 @@ tsrs.
   - generated UI (`src/components/ui/**`): shadcn components are generated
     and kept close to upstream, so the rules that would rewrite them on every
     regeneration (import sorting and style, namespace imports, prop
-    spreading, non-component exports) are off.
+    spreading, several components per file, non-component exports) are
+    off.
 - **Exception lists** turn one or more rules off for literal, sorted file
   paths, because those files hold places that must stay as they are:
   - `src/test/setup.ts` registers global hooks, so it has no top-level
@@ -182,6 +183,8 @@ chunk small and leaves one source of truth for API types.
 
 ### Configured rules
 
+- `eslint/new-cap` allows `GET`, `POST`, `PUT`, `PATCH` and `DELETE`: the
+  API client's methods are named after the HTTP methods.
 - `eslint/sort-imports` sets `ignoreDeclarationSort`: the order of import
   declarations is the order modules are evaluated, so only the names inside
   one import are sorted.
@@ -316,7 +319,7 @@ lint rules cannot:
 | Check           | What fails                                                                                                                                                                                                                |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `case-clash.ts` | Two paths that differ only by case (they break on macOS and Windows).                                                                                                                                                     |
-| `colours.ts`    | A hex or colour-function literal, a CSS named colour, or a Tailwind palette class (`bg-zinc-800`, `text-white`) anywhere but `src/styles/theme.css`.                                                                      |
+| `colours.ts`    | A hex or colour-function literal, a CSS named colour, or a Tailwind palette class (`bg-zinc-800`, `text-white`) anywhere but `src/styles/theme.css` and the mock fixtures (label colours are data).                       |
 | `focus.ts`      | A class list that hides the outline and sets `focus-visible:outline-N` without `focus-visible:outline-solid` (Tailwind 4 then shows no ring).                                                                             |
 | `routes.ts`     | A route file with JSX, an export other than `Route` and types, or a component import used outside `component`, `pendingComponent`, `errorComponent` or `notFoundComponent` (it would pull the page into the eager chunk). |
 | `api-types.ts`  | `schema.d.ts` differs from what `openapi.json` generates, or is over 1,024 KB.                                                                                                                                            |
@@ -349,12 +352,26 @@ in the runtime-config module.
 - Unit and component tests: Vitest with two projects. `app` runs
   `src/**/*.test.{ts,tsx}` in jsdom with `src/test/setup.ts`; `scripts` runs
   `scripts/**/*.test.ts` in Node. `TZ` is UTC.
-- Network: MSW. The test server fails on any unhandled request; each test
-  adds the handlers it needs.
+- Network: MSW, with the same handlers as `pnpm dev:mock`
+  (`src/mocks/handlers/`), as the admin persona with no latency. Tests switch
+  persona or API mode with `setPersona` and `setApiMode`, inject a failure
+  with `failNext`, or override a route with `server.use(...)`; the state is
+  reset after each test. The server fails on any unhandled request.
+- Helpers in `src/test/`: `renderApp(path, { persona, api })` in
+  `render.tsx` renders the whole app at an address, signed in through
+  development sign-in (`persona: null` stays signed out), and
+  `renderWithProviders` renders one component inside the app's providers;
+  `renderWithRouter` in `router.tsx` renders a component that only links;
+  `createTestServices` and `signInAs` in `services.ts` build signed-in
+  services for integration tests. The live transport is idle and query
+  retries do not wait.
 - Accessibility: `jest-axe`, as `await expect(axe(container)).resolves.toHaveNoViolations()`.
 - jsdom has no `<dialog>` methods; `src/test/dialog.ts` adds them.
-- End-to-end: Playwright, Chromium, its own dev server on port 5179 so it
-  never reuses another server on 5173.
+- End-to-end: Playwright, Chromium, its own mock-mode dev server on port
+  5179 so it never reuses another server on 5173 and needs no API. Tests sign
+  in with `?as=<persona>&latency=0`. `e2e/shell.test.ts` runs axe
+  (`@axe-core/playwright`) over the shell in both themes and walks the
+  keyboard paths.
 
 ## Hooks
 

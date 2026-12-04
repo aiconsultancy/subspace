@@ -36,7 +36,21 @@ mise run dev:mock
 ```
 
 Mock mode serves the API from the browser with MSW and sample data. Mock
-code is only in mock builds; the production build is checked for it.
+code is only in mock builds; the production build is checked for it. The
+address takes mock-only parameters:
+
+| Parameter               | Effect                                                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------ |
+| `?as=<persona>`         | Sign in at once as `admin`, `contributor`, `viewer` or `waiting` (in no initiative).       |
+| `?api=<mode>`           | Imitate the API: `accessContract` (scoped access), `organisation`, or `today` (no roles).  |
+| `?latency=<ms>`         | Delay every response (default 120).                                                        |
+| `?fail=<status>:<path>` | Fail the next request under `path` with 403, 409, 422, 500, 503, or `0` (network failure). |
+
+The persona and mode last for the browser tab; the account menu and the
+sign-in page also switch them.
+
+The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
+License; the licences are in `public/licenses/`.
 
 ## Checks
 
