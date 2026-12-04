@@ -631,35 +631,39 @@ export function changeDecisionWith(
       chatAnswerWindowMinutes,
       ...fields
     } = "status" in input ? {} : input;
+    const editingAssignment =
+      fields.assigneeId !== undefined ||
+      issueIds !== undefined ||
+      requestedPrimaryIssueId !== undefined;
+    const existingLinks = editingAssignment ? yield* store.linkedIssueIds(id) : [];
+    const linkedPrimary =
+      prior.primaryIssueId && existingLinks.includes(prior.primaryIssueId)
+        ? yield* store.issue(prior.primaryIssueId)
+        : undefined;
+    const currentPrimary = linkedPrimary?.projectId === prior.projectId ? linkedPrimary : undefined;
     if (fields.assigneeId !== undefined) {
       if (input.version !== prior.version)
         return yield* Effect.fail(
           problem(409, "Read the current proposal before reassigning it.", prior.version),
         );
-      const primaryId = prior.primaryIssueId;
-      const primary = primaryId ? yield* store.issue(primaryId) : undefined;
-      if (
-        !mayReassignDecision(
-          actor,
-          prior,
-          joined.project.leadId,
-          primary?.projectId === prior.projectId ? primary.ownerId : null,
-        )
-      )
+      if (!mayReassignDecision(actor, prior, joined.project.leadId, currentPrimary?.ownerId))
         return yield* Effect.fail(problem(403, "You cannot reassign this proposal."));
       yield* validateAssignee(store, actor, joined.project, fields.assigneeId);
     }
-    if (
-      prior.primaryIssueId &&
-      issueIds &&
-      !issueIds.some((issue) => issue.toLowerCase() === prior.primaryIssueId)
-    )
+    const ids = [...new Set((issueIds ?? existingLinks).map((issue) => issue.toLowerCase()))];
+    if (currentPrimary && issueIds && !ids.includes(currentPrimary.id))
       return yield* Effect.fail(problem(400, "Keep the primary issue linked to this decision."));
-    if (requestedPrimaryIssueId && (approval || prior.primaryIssueId || !issueIds?.length))
-      return yield* Effect.fail(problem(400, "Choose the primary issue when adding work links."));
-    let primaryIssueId: string | undefined;
+    if (requestedPrimaryIssueId && (approval || currentPrimary))
+      return yield* Effect.fail(
+        problem(
+          400,
+          "Choose a primary issue for an ordinary proposal without an active primary issue.",
+        ),
+      );
+    let primaryIssueId: string | null | undefined =
+      issueIds && prior.primaryIssueId && !currentPrimary ? null : undefined;
     let defaultAssigneeId: string | undefined;
-    if (!approval && !prior.primaryIssueId && issueIds?.length) {
+    if (!approval && !currentPrimary && (requestedPrimaryIssueId || issueIds?.length)) {
       const recorder =
         prior.recordedById === actor.id ? actor : yield* store.approvals.member(prior.recordedById);
       const wasAssigned = !!prior.assigneeId || (yield* store.hasAssignmentRevision(id));
@@ -670,11 +674,7 @@ export function changeDecisionWith(
         return yield* Effect.fail(
           problem(403, "You cannot set the primary issue of this proposal."),
         );
-      const ids = [...new Set(issueIds.map((issue) => issue.toLowerCase()))];
-      const retainedWork =
-        !requestedPrimaryIssueId &&
-        recorder?.agentRank &&
-        (yield* store.linkedIssueIds(id)).some((issue) => ids.includes(issue));
+      const retainedWork = existingLinks.some((issue) => ids.includes(issue));
       if (canChoosePrimary && (requestedPrimaryIssueId || (recorder?.agentRank && !retainedWork))) {
         if (input.version !== prior.version)
           return yield* Effect.fail(
@@ -751,7 +751,8 @@ export function changeDecisionWith(
     if (vote && !status) changedFields.splice(0, changedFields.length, "approvalProgress");
     if (vote && status) changedFields.push("approvalProgress");
     if (resolution.selectedOptionId) changedFields.push("madeBy");
-    if (primaryIssueId && !requestedPrimaryIssueId) changedFields.push("primaryIssueId");
+    if (primaryIssueId !== undefined && !requestedPrimaryIssueId)
+      changedFields.push("primaryIssueId");
     if (defaultAssigneeId) changedFields.push("assigneeId");
     if (!changedFields.length)
       return yield* Effect.fail(problem(400, "Supply a decision field to change."));

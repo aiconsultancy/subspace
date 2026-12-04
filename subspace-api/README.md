@@ -770,7 +770,9 @@ request carries its required feedback in `revisionNotes`.
 
 An agent proposing a decision on an issue links it in `issueIds`. Supply
 `primaryIssueId` when linking several issues on creation or in a versioned
-edit that sets the primary issue for the first time. The proposal is assigned to
+edit that sets the primary issue. To select an existing link, send the primary
+issue without replacing the link list. If the primary issue moves to another
+project, an authorised editor can select a different one. The proposal is assigned to
 the primary issue's human owner. Standalone proposals can be open. The
 current assignee, primary issue owner, project lead or administrator can send
 `assigneeId` and the current `version` to `PUT /decisions/{id}`; a null ID

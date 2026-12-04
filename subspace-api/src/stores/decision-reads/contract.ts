@@ -189,7 +189,9 @@ export function decisionDto(
     canAnswer,
     canReassign,
     canWithdraw,
-    primaryIssueId: links.some(({ id }) => id === record.primaryIssueId)
+    primaryIssueId: links.some(
+      ({ id, projectId }) => id === record.primaryIssueId && projectId === project.id,
+    )
       ? record.primaryIssueId
       : null,
     assigneeId: record.assigneeId,
