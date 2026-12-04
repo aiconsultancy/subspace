@@ -1,6 +1,6 @@
 use subspace_api_client::model::Me;
 use subspace_api_client::projects::{PlanningProject, PlanningWriteError, ProjectFields};
-use subspace_api_client::{Client, Error};
+use subspace_api_client::{Backend, Client, Error, backend};
 
 pub(super) struct Listing {
     pub(super) projects: Vec<PlanningProject>,
@@ -17,7 +17,9 @@ impl Listing {
 
     pub(super) fn can_edit(&self, project: &PlanningProject) -> bool {
         self.me.kind == "human"
-            && (self.me.is_admin || project.lead_id.as_ref() == Some(&self.me.user_id))
+            && (backend() == Backend::Nett
+                || self.me.is_admin
+                || project.lead_id.as_ref() == Some(&self.me.user_id))
     }
 }
 

@@ -10,6 +10,16 @@ Manage project details and approval policy from either Projects Settings or Edit
 - The human approval switch is per document type. An agent's publication creates one Decision for the current issue document revision. A person approves it or requests changes with feedback. The issue links to that Decision and the API checks the current revision when starting or handing off work.
 - The frontend Design rule also requires a screenshot. Model reviews use free-text model IDs and minimum reasoning. Issue workflow settings open once the project exists.
 
+## Named reviewers
+
+In **Projects Settings**, choose the project and enable **Human approval**
+for the document type. Use **Who must approve** to choose **Any named reviewer**
+or **All named reviewers**. Add the people and save the project.
+The approval editor is available when connected to Subspace or NETT and the
+API grants permission to manage the project policy. For NETT, Projects Settings
+opens the approval editor. In Decisions, the progress count shows how many
+required votes the current revision has received.
+
 ## Delivery and verification
 
 The API persists project policy and records version-specific Decisions. The desktop uses the shared editor and the existing Decisions board. Validation covers project writes, model review matching, required document approvals, and issue readiness against PostgreSQL. The native fixture checks both editor entry points and saving a switch.

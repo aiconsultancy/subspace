@@ -33,7 +33,7 @@ export const ApprovalItem = Schema.Struct({
 });
 export type ApprovalItemValue = typeof ApprovalItem.Type;
 
-const builtInTypes: readonly string[] = ["spec", "requirements", "general"];
+const builtInTypes: readonly string[] = ["design", "spec", "requirements", "general"];
 
 const isApprovalConflict = (error: unknown) =>
   typeof error === "object" && error !== null && "status" in error && error.status === 409;
@@ -75,37 +75,69 @@ export function approvalItemsWith(
     const docs = yield* store.documents(issue.id, approvalScope(project, frontend));
     if (!docs.length) return [];
     const candidates = yield* store.decisions(issue);
-    return docs.map((doc): ApprovalItemValue => {
-      const approve = doc.type === "design" ? approveDesign : approveDocument;
-      const relevant = candidates.filter((row) => {
-        const approval = approvalTarget(row.choices);
-        return (
-          approval?.approve === approve &&
-          approval.target.documentId === doc.id &&
-          approval.target.documentRevision === doc.revision
+    return yield* Effect.forEach(docs, (doc) =>
+      Effect.gen(function* () {
+        const explicitDesign =
+          doc.type === "design" && project.requiredHumanApprovalTypes.includes("design");
+        const hasEvidence =
+          !explicitDesign ||
+          (yield* hasDesignApprovalEvidenceWith(store, {
+            issueId: issue.id,
+            documentId: doc.id,
+            documentRevision: doc.revision,
+          }));
+        const approve = doc.type === "design" ? approveDesign : approveDocument;
+        const relevant = candidates.filter((row) => {
+          const approval = approvalTarget(row.choices);
+          return (
+            approval?.approve === approve &&
+            approval.target.documentId === doc.id &&
+            approval.target.documentRevision === doc.revision
+          );
+        });
+        const outcome = relevant.find(
+          (row) => row.option === approve || row.option === requestDesignChanges,
         );
-      });
-      const outcome = relevant.find(
-        (row) => row.option === approve || row.option === requestDesignChanges,
-      );
-      const decision = relevant.find((row) => row.status === "proposed");
-      const approved = outcome?.status === "accepted" && outcome.option === approve;
-      return {
-        documentId: doc.id,
-        documentReference: doc.reference,
-        documentType: approvalType(doc),
-        title: doc.title,
-        revision: doc.revision,
-        status: approved
-          ? "approved"
-          : decision
-            ? "proposed"
-            : outcome
-              ? "changesRequested"
-              : "missing",
-        decisionReference: (approved ? outcome : (decision ?? outcome))?.reference ?? null,
-      };
-    });
+        const decision = relevant.find((row) => row.status === "proposed");
+        const approved = outcome?.status === "accepted" && outcome.option === approve;
+        return {
+          documentId: doc.id,
+          documentReference: doc.reference,
+          documentType: approvalType(doc),
+          title: doc.title,
+          revision: doc.revision,
+          status: !hasEvidence
+            ? "missing"
+            : approved
+              ? "approved"
+              : decision
+                ? "proposed"
+                : outcome
+                  ? "changesRequested"
+                  : "missing",
+          decisionReference: (approved ? outcome : (decision ?? outcome))?.reference ?? null,
+        } satisfies ApprovalItemValue;
+      }),
+    );
+  });
+}
+
+/** A Design revision uses screenshot evidence when its issue is in frontend scope. */
+export function hasDesignApprovalEvidenceWith(
+  store: HumanApprovalReads,
+  target: { issueId: string; documentId: string; documentRevision: number },
+  lockEvidence = false,
+) {
+  return Effect.gen(function* () {
+    const labels = yield* store.issueLabelIds(target.issueId);
+    if (!(yield* hasFrontendLabelWith(store, labels))) return true;
+    const designs = yield* store.designs(target.issueId, lockEvidence);
+    const matching = designs.find(
+      (design) =>
+        design.documentId === target.documentId && design.revision === target.documentRevision,
+    );
+    const images = matching ? screenshotIds(matching.content) : [];
+    return images.length > 0 && (yield* store.readyImage(target.issueId, images, lockEvidence));
   });
 }
 

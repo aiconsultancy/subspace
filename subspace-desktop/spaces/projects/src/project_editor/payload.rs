@@ -24,7 +24,14 @@ impl Form {
     }
 
     pub(in super::super) fn write(&self, cx: &App) -> Result<ProjectFields, &'static str> {
-        let mut fields = self.details(cx)?;
+        let mut fields = if self.approval_only {
+            ProjectFields {
+                version: self.version(cx),
+                ..Default::default()
+            }
+        } else {
+            self.details(cx)?
+        };
         if let Some(approvals) = &self.approvals {
             approvals.read(cx).write(&mut fields, cx)?;
         }

@@ -22,9 +22,6 @@ pub(super) fn factory(
     cx: &mut App,
 ) -> SettingsEditor {
     let types = documents::settings::factory(values, enabled, window, cx);
-    if backend() != Backend::Subspace {
-        return types;
-    }
     SettingsEditor::new(cx.new(|cx| {
         let mut settings = ProjectsSettings {
             types,
@@ -86,7 +83,7 @@ impl ProjectsSettings {
         self.load_checkouts(window, cx);
         self.form = self.current().and_then(|row| {
             row.version
-                .map(|version| Box::new(Form::new(row, version, window, cx)))
+                .map(|version| Box::new(Form::for_settings(row, version, window, cx)))
         });
         if let Some(form) = &self.form {
             form.set_busy(
@@ -157,7 +154,8 @@ impl ProjectsSettings {
     }
 
     fn can_create(&self) -> bool {
-        self.enabled
+        backend() == Backend::Subspace
+            && self.enabled
             && self.task.is_none()
             && self
                 .listing

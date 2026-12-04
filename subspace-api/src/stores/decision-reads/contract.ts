@@ -6,6 +6,7 @@ import type { decisions, projects } from "../../schema";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
 import {
   type ApprovalReads,
+  approvalProgressWith,
   canAnswerDecisionWith,
   canReadDecisionApproval,
   decisionActionPolicyWith,
@@ -33,7 +34,13 @@ export type DecisionRecord = typeof decisions.$inferSelect;
 type DecisionActor = Pick<Member, "id" | "displayName" | "active" | "agentRank" | "agentIrcNick">;
 type DecisionProject = Pick<
   typeof projects.$inferSelect,
-  "id" | "key" | "name" | "archivedAt" | "initiativeId" | "humanApprovalApprovers"
+  | "id"
+  | "key"
+  | "name"
+  | "archivedAt"
+  | "initiativeId"
+  | "humanApprovalApprovers"
+  | "humanApprovalRules"
 >;
 
 /** A decision with its project, recorder and maker. `cursorTime` is the position its cursor encodes. */
@@ -167,6 +174,7 @@ export function decisionDto(
     status: record.status,
     hasChoices: record.choices !== null,
     requiredApprover,
+    approvalProgress: exposeApproval ? record.approvalProgress : null,
     canAnswer,
     projectId: project.id,
     projectKey: project.key,
@@ -234,7 +242,7 @@ export function decisionViewWith(
       row.decision,
       row.project,
     );
-    return decisionDto(
+    const mapped = decisionDto(
       row,
       links,
       related,
@@ -242,6 +250,15 @@ export function decisionViewWith(
       exposed,
       requiredApprover ? decisionMember(requiredApprover) : null,
     );
+    return {
+      ...mapped,
+      approvalProgress: yield* approvalProgressWith(
+        access.reads,
+        row.decision,
+        row.project,
+        exposed,
+      ),
+    };
   });
 }
 
@@ -387,6 +404,7 @@ function redactRevision(
     ...saved,
     choices: canReadApproval ? saved.choices : null,
     requiredApprover: canReadApproval ? saved.requiredApprover : null,
+    approvalProgress: canReadApproval ? (saved.approvalProgress ?? null) : null,
     selectedOptionId: canReadApproval ? saved.selectedOptionId : null,
     answerNotes: canReadApproval ? (saved.answerNotes ?? null) : null,
     supersedes,

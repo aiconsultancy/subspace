@@ -140,12 +140,27 @@ fn document_approval(
                     })),
                 )
         });
-    approval_card(
-        approval,
-        actions.map(|row| row.into_any_element()),
-        tokens,
-        cx,
-    )
+    v_flex()
+        .gap_2()
+        .child(approval_card(
+            approval,
+            actions.map(|row| row.into_any_element()),
+            tokens,
+            cx,
+        ))
+        .children(detail.approval_progress.as_ref().map(|progress| {
+            let needed = if progress.mode == "all" {
+                progress.approvers.len()
+            } else {
+                1
+            };
+            div().text_color(tokens.muted).child(format!(
+                "{} of {} required approvals",
+                progress.approved_by.len(),
+                needed,
+            ))
+        }))
+        .into_any_element()
 }
 
 fn design_revision(design: &DesignApproval, cx: &Context<Decisions>) -> AnyElement {

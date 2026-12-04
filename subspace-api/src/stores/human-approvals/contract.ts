@@ -15,7 +15,7 @@ export type ApprovalProject = {
   readonly requireFrontendDesignApproval: boolean;
 };
 
-export type BuiltInApprovalType = "spec" | "requirements" | "general";
+export type BuiltInApprovalType = "design" | "spec" | "requirements" | "general";
 
 export type ApprovalScope = {
   builtIn: BuiltInApprovalType[];

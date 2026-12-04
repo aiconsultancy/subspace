@@ -121,6 +121,7 @@ export function decisionWritesSqlite(
                 archivedAt: row.project.archivedAt,
                 initiativeId: row.project.initiativeId,
                 humanApprovalApprovers: row.project.humanApprovalApprovers,
+                humanApprovalRules: row.project.humanApprovalRules,
               },
             }
           : undefined;

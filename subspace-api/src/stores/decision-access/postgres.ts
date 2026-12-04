@@ -1,3 +1,4 @@
+import { humanApprovalStorePostgres } from "../human-approvals/postgres";
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { approvalCandidates } from "../../approval-approvers";
@@ -6,6 +7,7 @@ import type { Member } from "../../identity";
 import { readableIssueIds, readableProjectIds } from "../../initiative-policy";
 import { issueDocuments, issues, users } from "../../schema";
 import { approvalTargetQueries } from "./query";
+import { hasDesignApprovalEvidenceWith } from "../human-approvals/policy";
 import type { ApprovalReads } from "./policy";
 
 const target = approvalTargetQueries({ issueDocuments, issues });
@@ -16,6 +18,8 @@ export function decisionApprovalReadsPostgres(
 ): ApprovalReads {
   const org = member.organisationId;
   return {
+    hasDesignEvidence: (ref, lock) =>
+      hasDesignApprovalEvidenceWith(humanApprovalStorePostgres(db, member), ref, lock),
     currentDocument: (projectId, { target: ref, field }) =>
       db
         .select({ reference: target.reference, ...target.type })

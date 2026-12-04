@@ -73,6 +73,7 @@ pub(super) struct Form {
     ownership: Option<Entity<ownership::Ownership>>,
     workflow: Option<Entity<workflow::Workflow>>,
     page: Page,
+    approval_only: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -137,7 +138,25 @@ impl Form {
                 None
             },
             page: Page::Details,
+            approval_only: false,
         }
+    }
+
+    pub(super) fn for_settings<T: 'static>(
+        project: &PlanningProject,
+        version: u32,
+        window: &mut Window,
+        cx: &mut Context<T>,
+    ) -> Self {
+        let mut form = Self::new(project, version, window, cx);
+        if backend() == Backend::Nett {
+            let approvals = approvals::Approvals::load(project, window, cx);
+            cx.observe(&approvals, |_, _, cx| cx.notify()).detach();
+            form.approvals = Some(approvals);
+            form.approval_only = true;
+            form.page = Page::Approvals;
+        }
+        form
     }
 
     pub(super) fn create<T: 'static>(
@@ -225,7 +244,7 @@ impl Form {
     fn tabs<T: FormOwner>(&self, tokens: &Tokens, cx: &Context<T>) -> Option<impl IntoElement> {
         let owner = cx.entity().downgrade();
         let show_workflow = self.workflow.is_some() || self.key.is_some();
-        (self.approvals.is_some() || show_workflow).then(|| {
+        (!self.approval_only && (self.approvals.is_some() || show_workflow)).then(|| {
             let mut labels = vec!["Details"];
             if self.approvals.is_some() {
                 labels.push("Approvals");
@@ -257,6 +276,14 @@ impl Form {
                 },
             )
         })
+    }
+
+    pub(super) fn approval_settings_editable(&self, cx: &App) -> bool {
+        !self.approval_only
+            || self
+                .approvals
+                .as_ref()
+                .is_some_and(|approval| approval.read(cx).can_manage())
     }
 
     pub(super) fn set_busy(&self, busy: bool, cx: &mut App) {

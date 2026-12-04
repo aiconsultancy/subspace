@@ -1,3 +1,7 @@
+import { changeDecision } from "../src/decisions";
+import { editProjectWith } from "../src/stores/project-writes/policy";
+import { projectWritesPostgres } from "../src/stores/project-writes/postgres";
+import { editProjectSqlite } from "../src/stores/project-writes/sqlite";
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
@@ -82,6 +86,21 @@ type Backend = {
   ) => Effect.Effect<void, unknown>;
   readonly upload: (row: Upload) => Effect.Effect<void, unknown>;
   readonly decide: (row: Decision) => Effect.Effect<void, unknown>;
+  readonly changeRule: (
+    mode: "any" | "all",
+    version: number,
+  ) => Effect.Effect<
+    {
+      readonly humanApprovalRules: import("../src/human-approval-rules").HumanApprovalRules;
+    },
+    unknown
+  >;
+  readonly approve: (
+    id: string,
+    version: number,
+    voter: string,
+    ruleVersion: string,
+  ) => Effect.Effect<import("../src/stores/decision-reads/contract").DecisionDto, unknown>;
   readonly ready: (issueId: string, ready: boolean) => Effect.Effect<void, unknown>;
   readonly require: (issueId: string) => Effect.Effect<void, unknown>;
   readonly status: (issueId: string) => Effect.Effect<Status, unknown>;
@@ -583,6 +602,37 @@ function cases(run: Harness) {
       }),
     ));
 
+  test("all named reviewers vote on the current rule, and an any rule discards earlier votes", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        yield* b.setup();
+        const rule = yield* b.changeRule("all", 1);
+        const token = rule.humanApprovalRules.spec!.ruleVersion!;
+        yield* b.decide({
+          n: 17,
+          status: "proposed",
+          kind: "document",
+          documentId: ids.specDoc,
+          revision: 1,
+        });
+        const first = yield* b.approve(decisionId(17), 1, ids.owner, token);
+        expect(first.status).toBe("proposed");
+        expect(first.approvalProgress?.approvedBy).toEqual([ids.owner]);
+        expect(yield* Effect.flip(b.require(ids.issue))).toMatchObject({ status: 409 });
+
+        const next = yield* b.changeRule("any", 2);
+        const current = next.humanApprovalRules.spec!.ruleVersion!;
+        expect(current).not.toBe(token);
+        expect(
+          yield* Effect.flip(b.approve(first.id, first.version, ids.editor, token)),
+        ).toMatchObject({ status: 409 });
+        const result = yield* b.approve(first.id, first.version, ids.editor, current);
+        expect(result.status).toBe("accepted");
+        expect(result.approvalProgress?.approvedBy).toEqual([ids.editor]);
+        yield* b.require(ids.issue);
+      }),
+    ));
+
   test("a project with no approval policy reports nothing pending", () =>
     run((b) =>
       Effect.gen(function* () {
@@ -801,6 +851,40 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           decisionId: values.id,
           issueId: ids.issue,
         });
+      }),
+    changeRule: (mode, version) =>
+      Effect.gen(function* () {
+        const [owner] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, ids.owner));
+        const edit = {
+          fields: {
+            name: "Web",
+            version,
+            requiredHumanApprovalTypes: ["spec"],
+            humanApprovalRules: { spec: { mode, approvers: [ids.owner, ids.editor] } },
+          },
+        } as const;
+        const actor = { ...owner!, source: "rest" as const };
+        return yield* editProjectSqlite(
+          sqliteIssueActivity(db, () => Effect.void),
+          actor,
+          ids.project,
+          edit,
+        );
+      }),
+    approve: (id, version, voter, approvalRuleVersion) =>
+      Effect.gen(function* () {
+        const [person] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, voter));
+        return yield* changeDecision({ ...person!, source: "rest" }, id, {
+          version,
+          approvalRuleVersion,
+          status: "accepted",
+          selectedOptionId: approveDocument,
+        }).pipe(
+          Effect.provideService(SelectedDatabase, {
+            backend: "sqlite",
+            ...sqliteIssueActivity(db, () => Effect.void),
+          }),
+        );
       }),
     ready: (issueId, ready) =>
       db
@@ -1064,6 +1148,38 @@ function postgresBackend(db: PgDb): Backend {
           decisionId: values.id,
           issueId: ids.issue,
         });
+      }),
+    changeRule: (mode, version) =>
+      Effect.gen(function* () {
+        const [owner] = yield* db
+          .select()
+          .from(postgres.users)
+          .where(eq(postgres.users.id, ids.owner));
+        const edit = {
+          fields: {
+            name: "Web",
+            version,
+            requiredHumanApprovalTypes: ["spec"],
+            humanApprovalRules: { spec: { mode, approvers: [ids.owner, ids.editor] } },
+          },
+        } as const;
+        const actor = { ...owner!, source: "rest" as const };
+        return yield* db.transaction((tx) =>
+          editProjectWith(projectWritesPostgres(tx), actor, ids.project, edit),
+        );
+      }),
+    approve: (id, version, voter, approvalRuleVersion) =>
+      Effect.gen(function* () {
+        const [person] = yield* db
+          .select()
+          .from(postgres.users)
+          .where(eq(postgres.users.id, voter));
+        return yield* changeDecision({ ...person!, source: "rest" }, id, {
+          version,
+          approvalRuleVersion,
+          status: "accepted",
+          selectedOptionId: approveDocument,
+        }).pipe(Effect.provideService(SelectedDatabase, { backend: "postgres", db }));
       }),
     ready: (issueId, ready) =>
       db

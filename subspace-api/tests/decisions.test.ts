@@ -75,6 +75,7 @@ function row(id: string, actor: Member, status: Row["decision"]["status"] = "pro
       implications: "",
       alternatives: "",
       choices: null,
+      approvalProgress: null,
       selectedOptionId: null,
       answerNotes: null,
       chatExpiresAt: null,

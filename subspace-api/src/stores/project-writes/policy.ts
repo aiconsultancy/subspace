@@ -1,3 +1,4 @@
+import type { HumanApprovalRules } from "../../human-approval-rules";
 import { Effect } from "effect";
 import type { Member } from "../../identity";
 import { problem } from "../../problems";
@@ -161,7 +162,8 @@ export function assignProjectWith(
       return yield* Effect.fail(problem(409, "The project version is stale.", project.version));
     if (
       (payload.initiativeId?.toLowerCase() ?? null) !== project.initiativeId &&
-      Object.keys(project.humanApprovalApprovers).length
+      (Object.keys(project.humanApprovalApprovers).length ||
+        Object.keys(project.humanApprovalRules).length)
     )
       return yield* Effect.fail(problem(409, "Clear named approvers before moving the project."));
     yield* validateProjectInitiativeWith(store, member, payload.initiativeId);
@@ -212,6 +214,7 @@ export function editProjectWith(
         key,
         requiredHumanApprovalTypes,
         humanApprovalApprovers,
+        humanApprovalRules,
         reviewRequirements,
         ...fields
       } = data.fields;
@@ -222,7 +225,8 @@ export function editProjectWith(
       if (
         fields.requireFrontendDesignApproval !== undefined ||
         requiredHumanApprovalTypes !== undefined ||
-        humanApprovalApprovers !== undefined
+        humanApprovalApprovers !== undefined ||
+        humanApprovalRules !== undefined
       ) {
         if (member.agentRank)
           return yield* Effect.fail(problem(403, "A person must change human approval rules."));
@@ -277,7 +281,39 @@ export function editProjectWith(
         return yield* Effect.fail(
           problem(409, "Clear or reassign named approvers before moving the project."),
         );
-      changes = { ...fields, requiredHumanApprovalTypes: types, humanApprovalApprovers: approvers };
+      const rules: Record<string, HumanApprovalRules[string]> = {};
+      const rawRules = humanApprovalRules ?? project.humanApprovalRules;
+      if (Object.keys(rawRules).length > 200)
+        return yield* Effect.fail(problem(400, "Choose at most 200 human approval rules."));
+      for (const [key, rule] of Object.entries(rawRules)) {
+        const type = key.toLowerCase();
+        if (!types.includes(type) || Object.hasOwn(rules, type) || Object.hasOwn(approvers, type))
+          return yield* Effect.fail(
+            problem(400, "Choose one rule for an enabled type and clear its single reviewer."),
+          );
+        if (humanApprovalRules === undefined && initiativeId !== project.initiativeId)
+          return yield* Effect.fail(
+            problem(409, "Clear or reassign named approvers before moving the project."),
+          );
+        const ids = rule.approvers.map((id) => id.toLowerCase()).sort();
+        if (humanApprovalRules !== undefined) {
+          for (const id of ids)
+            yield* store.validateApprovalApprovers(member, initiativeId, { [type]: id }, enabled);
+        }
+        const old = project.humanApprovalRules[type];
+        const same = old?.mode === rule.mode && old.approvers.join(",") === ids.join(",");
+        rules[type] = {
+          mode: rule.mode,
+          approvers: ids,
+          ruleVersion: same ? old.ruleVersion : crypto.randomUUID(),
+        };
+      }
+      changes = {
+        ...fields,
+        requiredHumanApprovalTypes: types,
+        humanApprovalApprovers: approvers,
+        humanApprovalRules: rules,
+      };
     } else {
       return yield* Effect.fail(problem(400, "Supply project changes."));
     }

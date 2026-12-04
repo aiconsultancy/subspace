@@ -1,3 +1,4 @@
+import type { ApprovalProgress, HumanApprovalRules } from "./human-approval-rules";
 import type { ChatAnswerSource, DecisionChoices } from "./decision-choices";
 import {
   bigint,
@@ -600,6 +601,10 @@ export const projects = pgTable(
       .$type<string[]>()
       .default([])
       .notNull(),
+    humanApprovalRules: jsonb("human_approval_rules")
+      .$type<HumanApprovalRules>()
+      .notNull()
+      .default({}),
     humanApprovalApprovers: jsonb("human_approval_approvers")
       .$type<Record<string, string>>()
       .default({})
@@ -1036,6 +1041,7 @@ export const decisions = pgTable(
     implications: text().notNull().default(""),
     alternatives: text().notNull().default(""),
     choices: jsonb().$type<typeof DecisionChoices.Type>(),
+    approvalProgress: jsonb("approval_progress").$type<ApprovalProgress>(),
     selectedOptionId: text("selected_option_id"),
     answerNotes: text("answer_notes"),
     chatExpiresAt: timestamp("chat_expires_at", { withTimezone: true }),

@@ -7,7 +7,7 @@ import { projectDocumentTypes } from "./schema";
 import { isUuid, Uuid } from "./validation";
 
 export const DocumentApprovalType = Schema.Union([
-  Schema.Literals(["spec", "requirements", "general"]),
+  Schema.Literals(["design", "spec", "requirements", "general"]),
   Uuid,
 ]);
 

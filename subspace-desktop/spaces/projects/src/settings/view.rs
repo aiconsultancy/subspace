@@ -1,6 +1,7 @@
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
 use subspace_api_client::signed_in_generation;
+use subspace_api_client::{Backend, backend};
 use subspace_framework::dashboard::{
     Tokens,
     action::{Intent, action_button},
@@ -186,7 +187,7 @@ impl ProjectsSettings {
                     "Save project"
                 },
             )
-            .disabled(form.workflow_pending(cx))
+            .disabled(form.workflow_pending(cx) || !form.approval_settings_editable(cx))
             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
         });
         v_flex()
@@ -194,9 +195,11 @@ impl ProjectsSettings {
             .child(div().text_size(tokens.heading_font).child(title.to_owned()))
             .child(
                 h_flex().flex_wrap().gap_2().children(submit).children(
-                    current.map(|row| {
-                        self.archive_controls(row.archived, form.workflow_pending(cx), cx)
-                    }),
+                    current
+                        .filter(|_| backend() == Backend::Subspace)
+                        .map(|row| {
+                            self.archive_controls(row.archived, form.workflow_pending(cx), cx)
+                        }),
                 ),
             )
             .child(form.body(locked, tokens, cx))
