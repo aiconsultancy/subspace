@@ -1,4 +1,4 @@
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 
@@ -16,11 +16,15 @@ export function labelQueries<T extends LabelTables>(tables: T) {
         includeArchived ? undefined : eq(labels.state, "active"),
       ),
     nameTaken: (organisationId: string, id: string, name: string) =>
-      and(eq(labels.organisationId, organisationId), eq(labels.name, name), ne(labels.id, id)),
-    requiresFrontendApproval: (organisationId: string) =>
-      and(
+      sql`select 1 from ${labels} where ${and(
+        eq(labels.organisationId, organisationId),
+        eq(labels.name, name),
+        ne(labels.id, id),
+      )} limit 1`,
+    hasFrontendPolicy: (organisationId: string) =>
+      sql`select 1 from ${projects} where ${and(
         eq(projects.organisationId, organisationId),
         eq(projects.requireFrontendDesignApproval, true),
-      ),
+      )} limit 1`,
   };
 }

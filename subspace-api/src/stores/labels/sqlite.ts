@@ -39,17 +39,10 @@ export function labelChangesSqlite(tx: SqliteTransaction): LabelChanges {
         .where(queries.scope(organisationId, canonical(id)))
         .pipe(Effect.map(([row]) => row)),
     hasFrontendPolicy: (organisationId) =>
-      tx
-        .select({ id: projects.id })
-        .from(projects)
-        .where(queries.requiresFrontendApproval(organisationId))
-        .limit(1)
-        .pipe(Effect.map((rows) => rows.length > 0)),
+      tx.all(queries.hasFrontendPolicy(organisationId)).pipe(Effect.map((rows) => rows.length > 0)),
     nameTaken: (organisationId, id, name) =>
       tx
-        .select({ id: labels.id })
-        .from(labels)
-        .where(queries.nameTaken(organisationId, canonical(id), name))
+        .all(queries.nameTaken(organisationId, canonical(id), name))
         .pipe(Effect.map((rows) => rows.length > 0)),
     save: (organisationId, id, input) =>
       tx

@@ -35,16 +35,11 @@ export function labelChangesPostgres(tx: EffectPgDatabase): LabelChanges {
         .pipe(Effect.map(([row]) => row)),
     hasFrontendPolicy: (organisationId) =>
       tx
-        .select({ id: projects.id })
-        .from(projects)
-        .where(queries.requiresFrontendApproval(organisationId))
-        .limit(1)
+        .execute(queries.hasFrontendPolicy(organisationId), "objects")
         .pipe(Effect.map((rows) => rows.length > 0)),
     nameTaken: (organisationId, id, name) =>
       tx
-        .select({ id: labels.id })
-        .from(labels)
-        .where(queries.nameTaken(organisationId, id, name))
+        .execute(queries.nameTaken(organisationId, id, name), "objects")
         .pipe(Effect.map((rows) => rows.length > 0)),
     save: (organisationId, id, input) =>
       tx
