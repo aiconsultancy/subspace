@@ -148,11 +148,13 @@ describe("pair another device", () => {
     );
 
     await waitFor(() => {
-      expect(
-        within(drawer).queryByRole("button", { name: "Remove Work laptop" }),
-      ).not.toBeInTheDocument();
+      expect(within(drawer).getByText("Work laptop")).toHaveClass(
+        "line-through",
+      );
     });
-    expect(within(drawer).getByText("Work laptop")).toHaveClass("line-through");
+    expect(
+      within(drawer).queryByRole("button", { name: /^Remove/u }),
+    ).not.toBeInTheDocument();
   });
 
   it("explains a device list that did not load", async () => {
