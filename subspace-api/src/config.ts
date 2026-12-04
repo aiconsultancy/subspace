@@ -433,20 +433,13 @@ export function webDirectory(env: NodeJS.ProcessEnv) {
   const value = env.WEB_DIR?.trim();
   if (!value) return null;
   const directory = resolve(value);
-  const isDirectory = (() => {
-    try {
-      return statSync(directory).isDirectory();
-    } catch {
-      return false;
-    }
-  })();
-  if (!isDirectory) throw new Error(`WEB_DIR must name the built web app's directory: ${value}`);
-  try {
-    if (statSync(join(directory, "index.html")).isFile()) return directory;
-  } catch {
-    // Reported below.
+  if (!statSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`WEB_DIR must name the built web app's directory: ${value}`);
   }
-  throw new Error(`WEB_DIR must hold the built web app's index.html: ${value}`);
+  if (!statSync(join(directory, "index.html"), { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`WEB_DIR must hold the built web app's index.html: ${value}`);
+  }
+  return directory;
 }
 
 const dnsName =
