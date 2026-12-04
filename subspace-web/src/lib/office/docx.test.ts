@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   DOCX_RENDER_OPTIONS,
@@ -27,6 +27,25 @@ describe("prepareWord", () => {
     const document = await prepareWord(new Blob([bytes.slice()]));
 
     expect(Array.from(document.bytes)).toStrictEqual(Array.from(bytes));
+  });
+
+  it("reads a blob once", async () => {
+    const blob = new Blob([(await buildDocument(PARAGRAPH)).slice()]);
+    const read = vi.spyOn(blob, "arrayBuffer");
+
+    await prepareWord(blob);
+
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a blob over the size limit without reading it", async () => {
+    const blob = new Blob([(await buildDocument(PARAGRAPH)).slice()]);
+    const read = vi.spyOn(blob, "arrayBuffer");
+
+    await expect(
+      prepareWord(blob, { maxFileBytes: 100 }),
+    ).rejects.toMatchObject({ reason: "too-big", limit: "size" });
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("refuses a file over the size limit", async () => {

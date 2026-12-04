@@ -197,6 +197,14 @@ function sizeOf(data: OfficeData): number {
   return "arrayBuffer" in data ? data.size : data.byteLength;
 }
 
+/** Refuses a file past the preview's size limit, before anything reads it. */
+export function checkFileSize(
+  data: OfficeData,
+  maxFileBytes: number = OFFICE_PREVIEW_MAX_BYTES,
+): void {
+  if (sizeOf(data) > maxFileBytes) throw tooBig("size");
+}
+
 /**
  * Opens a Word or Excel file for preview, refusing one past the size,
  * entry, declared-size or ratio limits, or with unsafe names, before
@@ -208,8 +216,7 @@ export async function openOfficeZip(
 ): Promise<OfficeZip> {
   const limits = options.limits ?? DEFAULT_ZIP_LIMITS;
 
-  if (sizeOf(data) > (options.maxFileBytes ?? OFFICE_PREVIEW_MAX_BYTES))
-    throw tooBig("size");
+  checkFileSize(data, options.maxFileBytes);
 
   const bytes = await toBytes(data);
   const records = readZipDirectory(bytes, limits);

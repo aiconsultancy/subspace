@@ -1,5 +1,5 @@
 import { tooBig } from "./errors.ts";
-import { openOfficeZip, toBytes } from "./office-zip.ts";
+import { checkFileSize, openOfficeZip, toBytes } from "./office-zip.ts";
 
 import type {
   OfficeData,
@@ -91,11 +91,14 @@ export async function prepareWord(
   data: OfficeData,
   options: OpenOfficeZipOptions = {},
 ): Promise<WordDocument> {
-  const zip = await openOfficeZip(data, options);
+  checkFileSize(data, options.maxFileBytes);
 
-  await checkWordPackage(zip);
+  // Read once: the zip opens these bytes, and the renderer gets them too.
+  const bytes = await toBytes(data);
 
-  return { bytes: await toBytes(data) };
+  await checkWordPackage(await openOfficeZip(bytes, options));
+
+  return { bytes };
 }
 
 /** The docx-preview options the viewer uses, named as docx-preview names them. */
