@@ -2,10 +2,10 @@ import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
-import { shipNameValues } from "../../db/sqlite-ship-name";
 import { agentEditsSqlite } from "../agent-catalogue/sqlite";
 import { credentialEditsSqlite } from "../credential-management/sqlite";
 import { fleetIdScope } from "../fleet-lookup/query";
+import { placeShipSqlite } from "../ship-placement/sqlite";
 import type {
   EnrolmentCheckEdits,
   EnrolmentRedemptionEdits,
@@ -35,6 +35,7 @@ function enrolmentCheckEditsSqlite(tx: SqliteTransaction): EnrolmentCheckEdits {
  */
 export function enrolmentRedemptionEditsSqlite(tx: SqliteTransaction): EnrolmentRedemptionEdits {
   const check = enrolmentCheckEditsSqlite(tx);
+  const placeShip = placeShipSqlite(tx);
   return {
     ...check,
     lockToken: (organisationId, tokenId) =>
@@ -50,24 +51,7 @@ export function enrolmentRedemptionEditsSqlite(tx: SqliteTransaction): Enrolment
         .pipe(Effect.map(([row]) => row)),
     lockFleet: check.fleet,
     placeShip: (organisationId, fleetId, name) =>
-      Effect.gen(function* () {
-        const values = {
-          ...shipNameValues({ name }),
-          organisationId: canonical(organisationId),
-          fleetId: canonical(fleetId),
-        };
-        yield* tx
-          .insert(sqlite.ships)
-          .values(values)
-          .onConflictDoNothing({ target: [sqlite.ships.fleetId, sqlite.ships.nameKey] });
-        const [ship] = yield* tx
-          .select()
-          .from(sqlite.ships)
-          .where(
-            and(eq(sqlite.ships.fleetId, values.fleetId), eq(sqlite.ships.nameKey, values.nameKey)),
-          );
-        return ship;
-      }),
+      placeShip(canonical(organisationId), canonical(fleetId), name),
     credentials: credentialEditsSqlite(tx),
     useToken: (tokenId) =>
       tx
