@@ -1,5 +1,10 @@
 import { isIssueFileUrl } from "@/lib/files/file-kind.ts";
-import { REF_KIND_ATTRIBUTE, linkRefs } from "@/lib/refs/ref-dom.ts";
+import {
+  REF_KEY_ATTRIBUTE,
+  REF_KIND_ATTRIBUTE,
+  REF_REVISION_ATTRIBUTE,
+  linkRefs,
+} from "@/lib/refs/ref-dom.ts";
 
 import {
   FILE_IMAGE_SOURCE_ATTRIBUTE,
@@ -82,9 +87,11 @@ export interface RenderMarkdownOptions {
 /** The attribute on issue-file links and images giving their place in `files`. */
 export const FILE_INDEX_ATTRIBUTE = "data-file-index";
 
-/** The attributes on a key's span. */
-export const REF_KEY_ATTRIBUTE = "data-ref-key";
-export const REF_REVISION_ATTRIBUTE = "data-ref-revision";
+/** The attributes on a key's span, defined with the other tile attributes. */
+export {
+  REF_KEY_ATTRIBUTE,
+  REF_REVISION_ATTRIBUTE,
+} from "@/lib/refs/ref-dom.ts";
 
 const EMPTY: RenderedMarkdown = {
   html: "",

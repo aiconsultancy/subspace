@@ -1,4 +1,5 @@
 import { isRecord } from "@/lib/is-record.ts";
+import { readStored, writeStored } from "@/lib/storage.ts";
 
 import { AuthenticationRequiredError } from "./adapter.ts";
 
@@ -14,11 +15,11 @@ interface DevSession {
 }
 
 function readSession(): DevSession | null {
+  const raw = readStored("session", storageKey);
+
+  if (raw === null) return null;
+
   try {
-    const raw = globalThis.sessionStorage.getItem(storageKey);
-
-    if (raw === null) return null;
-
     const value: unknown = JSON.parse(raw);
 
     if (!isRecord(value)) return null;
@@ -40,11 +41,7 @@ function readSession(): DevSession | null {
 }
 
 function forget() {
-  try {
-    globalThis.sessionStorage.removeItem(storageKey);
-  } catch {
-    // Nothing stored.
-  }
+  writeStored("session", storageKey, null);
 }
 
 function accountOf(session: DevSession): AuthAccount {
@@ -114,7 +111,8 @@ export function createDevAdapter(now: () => number = Date.now): AuthAdapter {
         email,
       };
 
-      globalThis.sessionStorage.setItem(storageKey, JSON.stringify(session));
+      if (!writeStored("session", storageKey, JSON.stringify(session)))
+        throw new Error("Development sign-in needs session storage.");
 
       return accountOf(session);
     },

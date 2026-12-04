@@ -17,7 +17,12 @@ import {
 import { tmpdir } from "node:os";
 import { join, matchesGlob, resolve } from "node:path";
 
-import { oxlintEntry, projectRoot, readLintConfig } from "./lint-config.ts";
+import {
+  isRecord,
+  oxlintEntry,
+  projectRoot,
+  readLintConfig,
+} from "./lint-config.ts";
 
 import type { JsPlugin, LintConfig, Override, RuleMap } from "./lint-config.ts";
 
@@ -146,10 +151,6 @@ interface Run {
   readonly builtins: readonly string[];
   readonly plugins: readonly JsPlugin[];
   readonly typeAware: boolean;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function parseReport(output: unknown) {

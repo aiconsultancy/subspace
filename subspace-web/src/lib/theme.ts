@@ -4,19 +4,15 @@
  * `localStorage` under `subspace.theme`. `public/theme-init.js` applies the
  * stored choice before the first paint; this module switches it later.
  */
+import { readStored, writeStored } from "@/lib/storage.ts";
+
 export type ThemeName = "dark" | "light";
 
 export const themeStorageKey = "subspace.theme";
 
 /** The stored choice; dark when nothing (or something unknown) is stored. */
 export function readStoredTheme(): ThemeName {
-  try {
-    return globalThis.localStorage.getItem(themeStorageKey) === "light"
-      ? "light"
-      : "dark";
-  } catch {
-    return "dark";
-  }
+  return readStored("local", themeStorageKey) === "light" ? "light" : "dark";
 }
 
 /** Puts a theme on `<html>` and updates the browser's theme colour. */
@@ -61,12 +57,8 @@ export const themeStore = {
 /** Applies and stores a theme. Storage errors are ignored. */
 export function setTheme(theme: ThemeName) {
   applyTheme(theme);
-
-  try {
-    globalThis.localStorage.setItem(themeStorageKey, theme);
-  } catch {
-    // Private modes can refuse storage; the theme still applies.
-  }
+  // Private modes can refuse storage; the theme still applies.
+  writeStored("local", themeStorageKey, theme);
 
   for (const listener of listeners) listener();
 }

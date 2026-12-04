@@ -1,15 +1,13 @@
 import { useCallback, useState } from "react";
 
+import { readStored, writeStored } from "@/lib/storage.ts";
+
 function readFlag(key: string, fallback: boolean) {
-  try {
-    const value = globalThis.localStorage.getItem(key);
+  const value = readStored("local", key);
 
-    if (value === "true") return true;
+  if (value === "true") return true;
 
-    if (value === "false") return false;
-  } catch {
-    // Storage can be blocked.
-  }
+  if (value === "false") return false;
 
   return fallback;
 }
@@ -24,12 +22,7 @@ export function useStoredFlag(key: string, fallback = false) {
   const update = useCallback(
     (next: boolean) => {
       setValue(next);
-
-      try {
-        globalThis.localStorage.setItem(key, String(next));
-      } catch {
-        // Kept in memory only.
-      }
+      writeStored("local", key, String(next));
     },
     [key],
   );

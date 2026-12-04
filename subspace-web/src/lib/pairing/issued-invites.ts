@@ -4,6 +4,8 @@
  * signs out keeps its device while one may be waiting to be used. Only the
  * expiry time is kept, in `localStorage`; never the invite.
  */
+import { readStored, writeStored } from "@/lib/storage.ts";
+
 const storageKey = "subspace.pairing.inviteIssuedUntil";
 
 /** Notes that an invite issued here works until `expiresAt` (ISO time). */
@@ -12,20 +14,13 @@ export function noteInviteIssued(expiresAt: string) {
 
   if (Number.isNaN(until)) return;
 
-  try {
-    globalThis.localStorage.setItem(storageKey, String(until));
-  } catch {
-    // Storage can be blocked; sign-out then revokes as usual.
-  }
+  // Storage can be blocked; sign-out then revokes as usual.
+  writeStored("local", storageKey, String(until));
 }
 
 /** True while an invite issued here may still be unused. */
 export function inviteStillPending(now: number) {
-  try {
-    const until = Number(globalThis.localStorage.getItem(storageKey));
+  const until = Number(readStored("local", storageKey));
 
-    return Number.isFinite(until) && until > now;
-  } catch {
-    return false;
-  }
+  return Number.isFinite(until) && until > now;
 }

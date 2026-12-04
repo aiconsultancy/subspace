@@ -1,7 +1,7 @@
-import { findRefs } from "./ref-pattern.ts";
-import { closingPunctuation, openingPunctuation } from "./ref-tokens.ts";
+import { tokeniseRefs } from "./ref-tokens.ts";
 
 import type { RefMatch, RefPattern } from "./ref-pattern.ts";
+import type { RefToken } from "./ref-tokens.ts";
 
 /**
  * Puts tiles in place of the keys in a DOM tree's text, such as rendered
@@ -38,6 +38,12 @@ export const REF_GROUP_CLASS = "ref-group";
 
 /** The attribute that marks a placed tile, so a second pass leaves it alone. */
 export const REF_KIND_ATTRIBUTE = "data-ref-kind";
+
+/** The key, as written, on a key's span in rendered Markdown. */
+export const REF_KEY_ATTRIBUTE = "data-ref-key";
+
+/** The revision a key names, if any, on a key's span in rendered Markdown. */
+export const REF_REVISION_ATTRIBUTE = "data-ref-revision";
 
 /* By node type rather than `instanceof`, so nodes from a frame count too. */
 function isText(node: Node): node is Text {
@@ -76,41 +82,29 @@ function textNodes(root: Node, skip: RefSkip): Text[] {
 
 const SKIP_NOTHING: RefSkip = () => false;
 
+/** Puts the tokens of `text` in its place: text as text, keys as tiles. */
 function replaceKeys(
   text: Text,
-  matches: readonly RefMatch[],
+  tokens: readonly RefToken[],
   createTile: (match: RefMatch) => Node,
 ): void {
   const document = text.ownerDocument;
-  const value = text.data;
   const fragment = document.createDocumentFragment();
-  let at = 0;
 
-  for (const [position, match] of matches.entries()) {
-    const end = match.index + match.label.length;
-    const next = matches[position + 1]?.index ?? value.length;
-    const before = openingPunctuation(value.slice(at, match.index));
-    const after = closingPunctuation(value.slice(end, next));
-    const start = match.index - before.length;
-    const tile = createTile(match);
-
-    if (start > at) fragment.append(value.slice(at, start));
-
-    if (before === "" && after === "") {
-      fragment.append(tile);
+  for (const token of tokens) {
+    if (token.type === "text") {
+      fragment.append(token.text);
+    } else if (token.before === "" && token.after === "") {
+      fragment.append(createTile(token.ref));
     } else {
       const group = document.createElement("span");
 
       group.className = REF_GROUP_CLASS;
-      group.append(before, tile, after);
+      group.append(token.before, createTile(token.ref), token.after);
       group.normalize();
       fragment.append(group);
     }
-
-    at = end + after.length;
   }
-
-  if (at < value.length) fragment.append(value.slice(at));
 
   text.replaceWith(fragment);
 }
@@ -132,11 +126,12 @@ export function linkRefs(
   let placed = 0;
 
   for (const text of textNodes(root, skip)) {
-    const matches = findRefs(text.data, pattern);
+    const tokens = tokeniseRefs(text.data, pattern);
+    const keys = tokens.filter((token) => token.type === "ref").length;
 
-    if (matches.length > 0) {
-      replaceKeys(text, matches, createTile);
-      placed += matches.length;
+    if (keys > 0) {
+      replaceKeys(text, tokens, createTile);
+      placed += keys;
     }
   }
 

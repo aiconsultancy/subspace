@@ -1,4 +1,5 @@
 import { PairingRefusedError } from "@/lib/pairing/refusals.ts";
+import { readStored, writeStored } from "@/lib/storage.ts";
 
 import {
   AuthenticationRequiredError,
@@ -58,26 +59,6 @@ export interface AuthSessionOptions {
 
 const providerKey = "subspace.auth.provider";
 const returnKey = "subspace.auth.returnUrl";
-
-function read(storage: () => Storage, key: string) {
-  try {
-    return storage().getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function write(storage: () => Storage, key: string, value: string | null) {
-  try {
-    if (value === null) storage().removeItem(key);
-    else storage().setItem(key, value);
-  } catch {
-    // Storage can be blocked; sign-in still works within the page.
-  }
-}
-
-const local = () => globalThis.localStorage;
-const session = () => globalThis.sessionStorage;
 
 type Listener = () => void;
 
@@ -179,8 +160,8 @@ export class AuthSession {
 
     if (!provider) throw new Error(`Sign-in with ${kind} is not configured.`);
 
-    write(session, returnKey, safeReturnUrl(returnUrl));
-    write(local, providerKey, kind);
+    writeStored("session", returnKey, safeReturnUrl(returnUrl));
+    writeStored("local", providerKey, kind);
     this.update({
       status: "signingIn",
       provider: kind,
@@ -203,7 +184,7 @@ export class AuthSession {
     const { adapter } = this;
 
     this.adapter = null;
-    write(local, providerKey, null);
+    writeStored("local", providerKey, null);
     this.update({ status: "signedOut", account: null, notice: null });
     notify(this.endListeners);
 
@@ -298,7 +279,7 @@ export class AuthSession {
     }
 
     const { providers } = result.config;
-    const stored = read(local, providerKey);
+    const stored = readStored("local", providerKey);
     const provider = providers.find((item) => item.kind === stored);
 
     this.update({ providers, provider: provider?.kind ?? null });
@@ -342,9 +323,9 @@ export class AuthSession {
 
 /** The stored destination after sign-in, once; `/` when there is none. */
 export function takeReturnUrl() {
-  const value = read(session, returnKey);
+  const value = readStored("session", returnKey);
 
-  write(session, returnKey, null);
+  writeStored("session", returnKey, null);
 
   return safeReturnUrl(value ?? "/");
 }
