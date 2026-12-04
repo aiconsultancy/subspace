@@ -140,6 +140,8 @@ function cases(harness: Harness) {
           key: "WEB",
           name: "Web",
           leadId: ids.owner,
+          leadName: "Owner",
+          leadAvailable: true,
           version: 1,
           archived: false,
           initiativeId: null,
@@ -166,7 +168,10 @@ function cases(harness: Harness) {
     harness((backend) =>
       Effect.gen(function* () {
         yield* backend.setup();
-        for (const leadId of [ids.foreign, ids.inactive, ids.captain, id(99)])
+        for (const leadId of [ids.foreign, ids.inactive, ids.captain, id(99)].flatMap((id) => [
+          id,
+          id.toUpperCase(),
+        ]))
           yield* refusedWith({ status: 400, detail: "Project lead must be an active member." })(
             backend.create(ids.owner, { key: "LEAD", name: "Lead", leadId }),
           );
@@ -232,6 +237,8 @@ function cases(harness: Harness) {
         });
         expect(created).toMatchObject({
           leadId: ids.lead,
+          leadName: "Lead",
+          leadAvailable: true,
           initiativeId: ids.planned,
           requiredHumanApprovalTypes: [ids.runbook],
         });
@@ -357,7 +364,10 @@ function cases(harness: Harness) {
             fields: { name: "Web app", reviewRequirements: { spec: [] } },
           }),
         );
-        for (const leadId of [ids.foreign, ids.inactive, ids.captain])
+        for (const leadId of [ids.foreign, ids.inactive, ids.captain, id(99)].flatMap((id) => [
+          id,
+          id.toUpperCase(),
+        ]))
           yield* refusedWith({
             status: 400,
             detail: "The project lead must be an active organisation member.",
@@ -365,6 +375,16 @@ function cases(harness: Harness) {
         expect(
           yield* backend.edit(ids.owner, "WEB", { fields: { name: "Admin rename", version: 2 } }),
         ).toMatchObject({ name: "Admin rename", version: 3, leadId: ids.lead });
+        expect(
+          yield* backend.edit(ids.owner, "WEB", {
+            fields: { name: "Admin rename", leadId: ids.editor.toUpperCase(), version: 3 },
+          }),
+        ).toMatchObject({
+          version: 4,
+          leadId: ids.editor,
+          leadName: "Editor",
+          leadAvailable: true,
+        });
       }),
     ));
 
