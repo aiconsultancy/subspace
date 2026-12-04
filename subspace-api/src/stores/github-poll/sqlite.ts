@@ -1,4 +1,3 @@
-import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -37,17 +36,7 @@ export function sqliteGithubPollStore(db: SqliteDatabase): GithubPollStore {
         .pipe(Effect.map(([previous]) => previous?.observedThrough ?? null)),
     advanceCheckpoint: (organisationId, repository, observedThrough) =>
       db
-        .insert(sqlite.githubPollCheckpoints)
-        .values({ organisationId, repository, observedThrough })
-        .onConflictDoUpdate({
-          target: [
-            sqlite.githubPollCheckpoints.organisationId,
-            sqlite.githubPollCheckpoints.repository,
-          ],
-          set: {
-            observedThrough: sql`max(${sqlite.githubPollCheckpoints.observedThrough}, excluded.observed_through)`,
-          },
-        })
+        .run(queries.advanceCheckpoint(organisationId, repository, observedThrough))
         .pipe(Effect.asVoid),
     repositoryCount: (organisationId, policy) =>
       db
