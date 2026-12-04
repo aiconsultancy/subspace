@@ -2,10 +2,11 @@ import { and, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { lockOrganisation } from "../../organisation-lock";
-import { auditLogs, enrolmentTokens, fleets, ships } from "../../schema";
+import { auditLogs, enrolmentTokens, fleets } from "../../schema";
 import { agentEditsPostgres } from "../agent-catalogue/postgres";
 import { credentialEditsPostgres } from "../credential-management/postgres";
 import { fleetIdScope } from "../fleet-lookup/query";
+import { placeShipPostgres } from "../ship-placement/postgres";
 import type {
   EnrolmentCheckEdits,
   EnrolmentRedemptionEdits,
@@ -51,16 +52,7 @@ export function enrolmentRedemptionEditsPostgres(tx: EffectPgDatabase): Enrolmen
       ),
     lockFleet: (organisationId, fleetId) =>
       Effect.map(fleetQuery(tx, organisationId, fleetId).for("share"), ([row]) => row),
-    placeShip: (organisationId, fleetId, name) =>
-      Effect.gen(function* () {
-        yield* tx.insert(ships).values({ organisationId, fleetId, name }).onConflictDoNothing();
-        const [ship] = yield* tx
-          .select()
-          .from(ships)
-          .where(and(eq(ships.fleetId, fleetId), sql`lower(${ships.name}) = lower(${name})`))
-          .for("share");
-        return ship;
-      }),
+    placeShip: placeShipPostgres(tx),
     credentials: credentialEditsPostgres(tx),
     useToken: (tokenId) =>
       Effect.map(

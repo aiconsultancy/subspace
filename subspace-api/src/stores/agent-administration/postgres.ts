@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import { lockOrganisation } from "../../organisation-lock";
@@ -9,6 +9,7 @@ import {
   agentScopePostgres,
 } from "../agent-catalogue/postgres";
 import { recordAuditPostgres } from "../audit/postgres";
+import { placeShipPostgres } from "../ship-placement/postgres";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
 type Db = (typeof Database)["Service"];
@@ -44,17 +45,7 @@ export function agentAdministrationEditsPostgres(tx: Db): AgentAdministrationEdi
         .where(and(eq(ships.fleetId, fleetId), eq(ships.id, shipId)))
         .for("share")
         .pipe(Effect.map(([row]) => row)),
-    lockShipNamed: (fleetId, name) =>
-      tx
-        .select()
-        .from(ships)
-        .where(and(eq(ships.fleetId, fleetId), sql`lower(${ships.name}) = lower(${name})`))
-        .for("share")
-        .pipe(Effect.map(([row]) => row)),
-    insertShip: (organisationId, fleetId, name) =>
-      Effect.asVoid(
-        tx.insert(ships).values({ organisationId, fleetId, name }).onConflictDoNothing(),
-      ),
+    placeShip: placeShipPostgres(tx),
     agentById: (organisationId, id) =>
       tx
         .select()

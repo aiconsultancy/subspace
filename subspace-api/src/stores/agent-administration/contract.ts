@@ -56,10 +56,12 @@ export interface AgentAdministrationEdits extends AgentCatalogueEdits {
   ) => Query<AgentFleet | undefined>;
   /** A ship of the fleet by ID, with its row locked for the rest of the transaction. */
   readonly lockShip: (fleetId: string, shipId: string) => Query<AgentShip | undefined>;
-  /** A ship of the fleet by its name, compared without case, with its row locked. */
-  readonly lockShipNamed: (fleetId: string, name: string) => Query<AgentShip | undefined>;
-  /** Inserts a ship by name in the fleet, or does nothing when the name is taken there. */
-  readonly insertShip: (organisationId: string, fleetId: string, name: string) => Query<void>;
+  /** Creates or locks the fleet's named ship. Undefined if it cannot be read back. */
+  readonly placeShip: (
+    organisationId: string,
+    fleetId: string,
+    name: string,
+  ) => Query<AgentShip | undefined>;
   readonly agentById: (organisationId: string, id: string) => Query<AgentRow | undefined>;
   /** Revokes the agent's active credentials and returns the ones it revoked. */
   readonly revokeCredentials: (
