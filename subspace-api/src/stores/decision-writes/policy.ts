@@ -598,17 +598,11 @@ export function changeDecisionWith(
         policy,
         prior,
         joined.project,
-        true,
+        {
+          approving: status === "accepted",
+          ruleVersion: "approvalRuleVersion" in input ? input.approvalRuleVersion : undefined,
+        },
       );
-      const token = "approvalRuleVersion" in input ? input.approvalRuleVersion : undefined;
-      if (token !== undefined && token !== progress?.ruleVersion)
-        return yield* Effect.fail(
-          problem(
-            409,
-            "The approval rule changed. Read the current decision before voting.",
-            prior.version,
-          ),
-        );
     }
     let resolution: Partial<
       Pick<DecisionRecord, "selectedOptionId" | "chatAnswerSource" | "answerNotes" | "choices">

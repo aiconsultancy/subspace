@@ -106,15 +106,16 @@ export function approvalItemsWith(
           documentType: approvalType(doc),
           title: doc.title,
           revision: doc.revision,
-          status: !hasEvidence
-            ? "missing"
-            : approved
-              ? "approved"
-              : decision
-                ? "proposed"
-                : outcome
-                  ? "changesRequested"
-                  : "missing",
+          status:
+            !hasEvidence && outcome?.option !== requestDesignChanges
+              ? "missing"
+              : approved
+                ? "approved"
+                : decision
+                  ? "proposed"
+                  : outcome
+                    ? "changesRequested"
+                    : "missing",
           decisionReference: (approved ? outcome : (decision ?? outcome))?.reference ?? null,
         } satisfies ApprovalItemValue;
       }),

@@ -193,7 +193,7 @@ export function requireDecisionAnswerWith(
   policy: InitiativePolicy | null,
   decision: OwnedProposal,
   project: Project,
-  lockEvidence = false,
+  reply?: { readonly approving: boolean; readonly ruleVersion?: string },
 ) {
   return Effect.gen(function* () {
     const admin = isAdministrator(member);
@@ -217,19 +217,21 @@ export function requireDecisionAnswerWith(
     if (member.agentRank && (decision.choices || (policy && decision.madeByType === "human")))
       return yield* Effect.fail(problem(403, "A person must resolve this decision."));
     const approval = approvalTarget(decision.choices);
-    if (!approval) return null;
     if (!admin && !(yield* canReadDecisionApproval(reads, policy, decision.choices)))
       return yield* Effect.fail(problem(404, "Document not found."));
-    const document = yield* currentApprovalDocument(reads, decision.projectId, approval);
-    if (
-      approval.field === "designApproval" &&
-      project.requiredHumanApprovalTypes.includes("design") &&
-      !(yield* reads.hasDesignEvidence(approval.target, lockEvidence))
-    )
+    const document = approval
+      ? yield* currentApprovalDocument(reads, decision.projectId, approval)
+      : undefined;
+    const progress = document ? currentProgress(decision, project, document) : null;
+    if (reply?.ruleVersion !== undefined && reply.ruleVersion !== progress?.ruleVersion)
       return yield* Effect.fail(
-        problem(409, "Embed a ready screenshot in the current frontend Design revision."),
+        problem(
+          409,
+          "The approval rule changed. Read the current decision before voting.",
+          decision.version,
+        ),
       );
-    const progress = currentProgress(decision, project, document);
+    if (!approval || !document) return null;
     if (progress) {
       if (!progress.approvers.includes(member.id) || progress.approvedBy.includes(member.id))
         return yield* Effect.fail(
@@ -240,18 +242,27 @@ export function requireDecisionAnswerWith(
         if (!(yield* reads.isCandidate(project.initiativeId, id)))
           return yield* Effect.fail(problem(403, "The selected reviewer is unavailable."));
       }
-      return progress;
+    } else {
+      const requiredUser = project.humanApprovalApprovers[approvalType(document)];
+      if (
+        requiredUser &&
+        (member.id !== requiredUser ||
+          !(yield* reads.isCandidate(project.initiativeId, requiredUser)))
+      )
+        return yield* Effect.fail(
+          problem(403, "The project’s selected approver must resolve this decision."),
+        );
     }
-    const requiredUser = project.humanApprovalApprovers[approvalType(document)];
     if (
-      requiredUser &&
-      (member.id !== requiredUser ||
-        !(yield* reads.isCandidate(project.initiativeId, requiredUser)))
+      reply?.approving &&
+      approval.field === "designApproval" &&
+      project.requiredHumanApprovalTypes.includes("design") &&
+      !(yield* reads.hasDesignEvidence(approval.target, true))
     )
       return yield* Effect.fail(
-        problem(403, "The project’s selected approver must resolve this decision."),
+        problem(409, "Embed a ready screenshot in the current frontend Design revision."),
       );
-    return null;
+    return progress;
   });
 }
 

@@ -1,4 +1,5 @@
 import { changeDecision } from "../src/decisions";
+import type { DecisionChange } from "../src/stores/decision-writes/policy";
 import { editProjectWith } from "../src/stores/project-writes/policy";
 import { projectWritesPostgres } from "../src/stores/project-writes/postgres";
 import { editProjectSqlite } from "../src/stores/project-writes/sqlite";
@@ -89,18 +90,18 @@ type Backend = {
   readonly changeRule: (
     mode: "any" | "all",
     version: number,
+    documentType?: "design" | "spec",
+    approvers?: readonly string[],
   ) => Effect.Effect<
     {
       readonly humanApprovalRules: import("../src/human-approval-rules").HumanApprovalRules;
     },
     unknown
   >;
-  readonly approve: (
+  readonly answer: (
     id: string,
-    version: number,
     voter: string,
-    ruleVersion?: string,
-    answerNotes?: string,
+    answer: DecisionChange,
   ) => Effect.Effect<import("../src/stores/decision-reads/contract").DecisionDto, unknown>;
   readonly ready: (issueId: string, ready: boolean) => Effect.Effect<void, unknown>;
   readonly require: (issueId: string) => Effect.Effect<void, unknown>;
@@ -644,24 +645,89 @@ function cases(run: Harness) {
           documentId: ids.specDoc,
           revision: 1,
         });
+        const approval = { status: "accepted", selectedOptionId: approveDocument } as const;
         expect(
-          yield* Effect.flip(b.approve(decisionId(17), 1, ids.owner, token, "Review comment")),
+          yield* Effect.flip(
+            b.answer(decisionId(17), ids.owner, {
+              ...approval,
+              version: 1,
+              approvalRuleVersion: token,
+              answerNotes: "Review comment",
+            }),
+          ),
         ).toMatchObject({ status: 400, detail: "Send approval feedback with Request changes." });
-        const first = yield* b.approve(decisionId(17), 1, ids.owner);
+        const first = yield* b.answer(decisionId(17), ids.owner, { ...approval, version: 1 });
         expect(first.status).toBe("proposed");
         expect(first.approvalProgress?.approvedBy).toEqual([ids.owner]);
         expect(yield* Effect.flip(b.require(ids.issue))).toMatchObject({ status: 409 });
 
-        const next = yield* b.changeRule("any", 2);
+        const next = yield* b.changeRule("any", 2, "spec", [ids.editor]);
         const current = next.humanApprovalRules.spec!.ruleVersion!;
         expect(current).not.toBe(token);
         expect(
-          yield* Effect.flip(b.approve(first.id, first.version, ids.editor, token)),
-        ).toMatchObject({ status: 409 });
-        const result = yield* b.approve(first.id, first.version, ids.editor, current);
+          yield* Effect.flip(
+            b.answer(first.id, ids.owner, {
+              ...approval,
+              version: first.version,
+              approvalRuleVersion: token,
+            }),
+          ),
+        ).toMatchObject({
+          status: 409,
+          detail: "The approval rule changed. Read the current decision before voting.",
+        });
+        const result = yield* b.answer(first.id, ids.editor, {
+          ...approval,
+          version: first.version,
+          approvalRuleVersion: current,
+        });
         expect(result.status).toBe("accepted");
         expect(result.approvalProgress?.approvedBy).toEqual([ids.editor]);
         yield* b.require(ids.issue);
+      }),
+    ));
+
+  test("a named Design reviewer can request changes before a screenshot is ready", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        yield* b.setup();
+        const project = yield* b.changeRule("all", 1, "design");
+        const approvalRuleVersion = project.humanApprovalRules.design!.ruleVersion!;
+        yield* b.decide({
+          n: 17,
+          status: "proposed",
+          kind: "design",
+          documentId: ids.designDoc,
+          revision: 1,
+        });
+        const approval = { version: 1, approvalRuleVersion };
+        expect(
+          yield* Effect.flip(
+            b.answer(decisionId(17), ids.editor, {
+              ...approval,
+              status: "accepted",
+              selectedOptionId: approveDesign,
+            }),
+          ),
+        ).toMatchObject({
+          status: 409,
+          detail: "Embed a ready screenshot in the current frontend Design revision.",
+        });
+        const result = yield* b.answer(decisionId(17), ids.editor, {
+          ...approval,
+          status: "rejected",
+          selectedOptionId: requestDesignChanges,
+          revisionNotes: "Add the missing screenshot.",
+        });
+        expect(result).toMatchObject({
+          status: "rejected",
+          selectedOptionId: requestDesignChanges,
+          approvalProgress: { approvedBy: [] },
+          choices: { designApproval: { revisionNotes: "Add the missing screenshot." } },
+        });
+        expect((yield* b.status(ids.issue)).items).toMatchObject([
+          { status: "changesRequested", decisionReference: result.identifier },
+        ]);
       }),
     ));
 
@@ -890,15 +956,15 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           issueId: ids.issue,
         });
       }),
-    changeRule: (mode, version) =>
+    changeRule: (mode, version, documentType = "spec", approvers = [ids.owner, ids.editor]) =>
       Effect.gen(function* () {
         const [owner] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, ids.owner));
         const edit = {
           fields: {
             name: "Web",
             version,
-            requiredHumanApprovalTypes: ["spec"],
-            humanApprovalRules: { spec: { mode, approvers: [ids.owner, ids.editor] } },
+            requiredHumanApprovalTypes: [documentType],
+            humanApprovalRules: { [documentType]: { mode, approvers } },
           },
         } as const;
         const actor = { ...owner!, source: "rest" as const };
@@ -909,16 +975,10 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           edit,
         );
       }),
-    approve: (id, version, voter, approvalRuleVersion, answerNotes) =>
+    answer: (id, voter, answer) =>
       Effect.gen(function* () {
         const [person] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, voter));
-        return yield* changeDecision({ ...person!, source: "rest" }, id, {
-          version,
-          approvalRuleVersion,
-          answerNotes,
-          status: "accepted",
-          selectedOptionId: approveDocument,
-        }).pipe(
+        return yield* changeDecision({ ...person!, source: "rest" }, id, answer).pipe(
           Effect.provideService(SelectedDatabase, {
             backend: "sqlite",
             ...sqliteIssueActivity(db, () => Effect.void),
@@ -1194,7 +1254,7 @@ function postgresBackend(db: PgDb): Backend {
           issueId: ids.issue,
         });
       }),
-    changeRule: (mode, version) =>
+    changeRule: (mode, version, documentType = "spec", approvers = [ids.owner, ids.editor]) =>
       Effect.gen(function* () {
         const [owner] = yield* db
           .select()
@@ -1204,8 +1264,8 @@ function postgresBackend(db: PgDb): Backend {
           fields: {
             name: "Web",
             version,
-            requiredHumanApprovalTypes: ["spec"],
-            humanApprovalRules: { spec: { mode, approvers: [ids.owner, ids.editor] } },
+            requiredHumanApprovalTypes: [documentType],
+            humanApprovalRules: { [documentType]: { mode, approvers } },
           },
         } as const;
         const actor = { ...owner!, source: "rest" as const };
@@ -1213,19 +1273,15 @@ function postgresBackend(db: PgDb): Backend {
           editProjectWith(projectWritesPostgres(tx), actor, ids.project, edit),
         );
       }),
-    approve: (id, version, voter, approvalRuleVersion, answerNotes) =>
+    answer: (id, voter, answer) =>
       Effect.gen(function* () {
         const [person] = yield* db
           .select()
           .from(postgres.users)
           .where(eq(postgres.users.id, voter));
-        return yield* changeDecision({ ...person!, source: "rest" }, id, {
-          version,
-          approvalRuleVersion,
-          answerNotes,
-          status: "accepted",
-          selectedOptionId: approveDocument,
-        }).pipe(Effect.provideService(SelectedDatabase, { backend: "postgres", db }));
+        return yield* changeDecision({ ...person!, source: "rest" }, id, answer).pipe(
+          Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
+        );
       }),
     ready: (issueId, ready) =>
       db
