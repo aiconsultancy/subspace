@@ -37,7 +37,7 @@ export function Composer({
         }}
         className={`${textareaClass} min-h-22`}
       />
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 max-[640px]:flex-col max-[640px]:items-start">
         <p className="text-xs text-muted-foreground">
           Markdown works as in Subspace Desktop.
         </p>

@@ -17,7 +17,9 @@ async function openIssue(page: Page, key = "PLAT-31", query = asAdmin) {
   await expect(
     page.getByRole("heading", { level: 1, name: key }),
   ).toBeVisible();
-  await expect(page.getByText("Comments").first()).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Activity" }).getByRole("list").first(),
+  ).toBeVisible();
 }
 
 function properties(page: Page) {
@@ -144,6 +146,47 @@ test.describe("the issue page by keyboard", () => {
     await page.getByRole("textbox", { name: "Add a comment" }).fill("On it.");
     await page.getByRole("button", { name: "Comment", exact: true }).click();
     await expect(page.getByText("On it.", { exact: true })).toBeVisible();
+  });
+});
+
+test.describe("comments on the issue page by keyboard", () => {
+  test("edits an own comment in place, its actions out of the way", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const comment = page
+      .getByRole("article")
+      .filter({ hasText: "Proxies buffer responses" });
+
+    await comment.getByRole("button", { name: "Edit", exact: true }).focus();
+    await page.keyboard.press("Enter");
+
+    const box = page.getByRole("textbox", { name: "Edit comment" });
+
+    await expect(box).toBeFocused();
+    await expect(
+      comment.getByRole("button", { name: "Resolve thread" }),
+    ).toHaveCount(0);
+
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Nginx too.");
+    await comment.getByRole("button", { name: "Save" }).focus();
+    await page.keyboard.press("Enter");
+
+    await expect(box).toHaveCount(0);
+    await expect(comment).toContainText("Nginx too.");
+  });
+
+  test("a tracker without comments says so", async ({ page }) => {
+    await openIssue(page, "PLAT-1");
+
+    const activity = page.getByRole("region", { name: "Activity" });
+
+    await expect(activity.getByText("No comments yet.")).toBeVisible();
+    await expect(
+      activity.getByRole("heading", { name: "Comments" }),
+    ).toHaveCount(0);
   });
 });
 

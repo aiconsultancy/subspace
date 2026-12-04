@@ -11,7 +11,7 @@ async function openEdit(key = "PLAT-31") {
   const user = userEvent.setup();
   const rendered = await renderApp(`/issues/${key}`);
 
-  await loaded("Comments");
+  await loaded("Add a comment");
   await user.click(headerEdit());
 
   const drawer = await screen.findByRole("dialog", { name: /^Edit/u });

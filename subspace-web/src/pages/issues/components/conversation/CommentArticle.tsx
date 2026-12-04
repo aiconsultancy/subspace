@@ -21,7 +21,10 @@ export interface CommentArticleProps {
   readonly userId: string;
 }
 
-/** One comment: author and time, the body (or its edit form), files and actions. */
+/**
+ * One comment: author and time, then the body, its files and actions, or
+ * the edit form in their place.
+ */
 export function CommentArticle({
   comment,
   thread,
@@ -77,10 +80,10 @@ export function CommentArticle({
           <Markdown source={comment.body} />
         </div>
       ) : null}
-      {comment.media.length === 0 ? null : (
+      {deleted || editing || comment.media.length === 0 ? null : (
         <FileTiles compact label="Files" files={issueFiles(comment.media)} />
       )}
-      {canDiscuss && !deleted ? (
+      {canDiscuss && !deleted && !editing ? (
         <CommentActions
           comment={comment}
           thread={thread}

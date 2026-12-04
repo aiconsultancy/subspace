@@ -39,6 +39,15 @@ function formOf(field: HTMLElement) {
   return form;
 }
 
+/** The comment a field belongs to. */
+function articleOf(field: HTMLElement) {
+  const found = field.closest("article");
+
+  if (!found) throw new Error("The field is not in a comment");
+
+  return found;
+}
+
 describe("the conversation", () => {
   it("lists what happened, with the logged decision's key", async () => {
     const { panel } = await activity();
@@ -102,6 +111,9 @@ describe("the conversation", () => {
     await expect(
       within(panel).findByText("Resolved by Ada Kim"),
     ).resolves.toBeInTheDocument();
+    await expect(
+      within(panel).findByText("resolved a thread"),
+    ).resolves.toBeInTheDocument();
   });
 
   it("edits an own comment, and reloads after a conflict", async () => {
@@ -126,6 +138,40 @@ describe("the conversation", () => {
         within(panel).queryByRole("textbox", { name: "Edit comment" }),
       ).not.toBeInTheDocument();
     });
+  });
+
+  it("says when there are no comments, without the Comments heading", async () => {
+    await renderApp("/issues/PLAT-1");
+
+    const panel = await screen.findByRole(
+      "region",
+      { name: "Activity" },
+      { timeout: 4000 },
+    );
+
+    await expect(
+      within(panel).findByText("No comments yet."),
+    ).resolves.toBeInTheDocument();
+    expect(
+      within(panel).queryByRole("heading", { name: "Comments" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("hides a comment's actions while it is edited", async () => {
+    const { user, panel } = await activity();
+    const own = article(panel, "Proxies buffer responses");
+
+    await user.click(within(own).getByRole("button", { name: "Edit" }));
+
+    const editing = articleOf(
+      within(panel).getByRole("textbox", { name: "Edit comment" }),
+    );
+
+    expect(
+      within(editing)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toStrictEqual(["Cancel", "Save"]);
   });
 
   it("lets viewers read, with no way to write", async () => {
