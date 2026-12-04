@@ -49,7 +49,7 @@ impl Decisions {
             .is_some_and(|me| me.kind == "human");
         let ready = !item.has_choices || (self.shown_page().is_some() && human);
         (ready
-            && (item.can_answer != Some(false) && self.can_change(item)
+            && (self.can_answer(item) && self.can_change(item)
                 || self.can_review_nett(item, human)))
         .then_some(item)
     }
@@ -65,9 +65,7 @@ impl Decisions {
     fn can_review_nett(&self, item: &DecisionListItem, human: bool) -> bool {
         subspace_api_client::backend() == subspace_api_client::Backend::Nett
             && item.status == DecisionStatus::Proposed
-            && (item.can_answer == Some(true)
-                && (item.has_choices || self.session.supports_lifecycle())
-                || self.can_reject(item))
+            && (self.can_answer(item) || self.can_reject(item))
             && self.lease.is_some()
             && human
     }
@@ -75,6 +73,16 @@ impl Decisions {
     pub(crate) fn can_reject(&self, item: &DecisionListItem) -> bool {
         if subspace_api_client::backend() == subspace_api_client::Backend::Nett {
             return self.session.supports_lifecycle() && item.can_reject == Some(true);
+        }
+        item.can_answer != Some(false)
+    }
+
+    pub(crate) fn can_answer(&self, item: &DecisionListItem) -> bool {
+        if subspace_api_client::backend() == subspace_api_client::Backend::Nett {
+            return item.can_answer == Some(true)
+                && (item.has_choices
+                    || item.is_document_approval != Some(true)
+                        && self.session.supports_lifecycle());
         }
         item.can_answer != Some(false)
     }
@@ -190,7 +198,7 @@ impl Decisions {
         };
         let can_review = match &review {
             DecisionReview::Reject | DecisionReview::RejectWithComment(_) => self.can_reject(item),
-            _ => item.can_answer != Some(false),
+            _ => self.can_answer(item),
         };
         if !can_review {
             return;

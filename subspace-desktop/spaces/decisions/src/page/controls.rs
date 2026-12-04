@@ -113,5 +113,5 @@ fn review_controls(
     ));
     bar.when(board.can_reject(detail), |bar| bar.trailing(reject))
         .trailing(crate::toolbar::refresh(cx))
-        .when(detail.can_answer != Some(false), |bar| bar.trailing(accept))
+        .when(board.can_answer(detail), |bar| bar.trailing(accept))
 }

@@ -155,11 +155,17 @@ impl Client {
             let saved = scope::saved::load(self.base.as_str(), &me.user_id);
             scope::observe(opened, &me.user_id, organisations, saved);
         }
-        let lifecycle = crate::backend::Feature::DecisionLifecycle;
-        if self.nett_serves(lifecycle).unwrap_or(false) {
-            me.features.push(lifecycle.name().to_owned());
+        // Selecting an organisation can retire this client. Its account read
+        // establishes the selection, so let it finish and fetch capabilities
+        // only for a client that still represents the selected organisation.
+        if !self.account_changed() {
+            let lifecycle = crate::backend::Feature::DecisionLifecycle;
+            let supported = self.nett_serves(lifecycle).unwrap_or(false);
+            self.current()?;
+            if supported {
+                me.features.push(lifecycle.name().to_owned());
+            }
         }
-        self.current()?;
         Ok(me)
     }
 
@@ -366,18 +372,27 @@ impl Client {
         query: &DecisionQuery,
         page: &PageRequest,
     ) -> Result<Page<DecisionListItem>, Error> {
-        let status = match query.status.as_slice() {
-            [status] => crate::query::decision_status(*status)?,
+        let scoped = (!query.status.is_empty() || query.project.is_some() || query.assigned_to_me)
+            && self
+                .nett_serves(crate::backend::Feature::DecisionLifecycle)
+                .unwrap_or(false);
+        let status = match (scoped, query.status.as_slice()) {
+            (true, [status]) => crate::query::decision_status(*status)?,
             _ => "all",
         };
         let mut parameters = vec![("status".to_owned(), status.to_owned())];
         if let Some(issue) = &query.issue {
             parameters.push(("issueId".into(), self.nett_issue_id(issue)?));
         }
-        if let Some(project) = &query.project {
-            parameters.push(("projectId".into(), project.clone()));
+        if scoped
+            && let Some(project) = query
+                .project
+                .as_deref()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        {
+            parameters.push(("projectId".into(), project.to_string()));
         }
-        if query.assigned_to_me {
+        if scoped && query.assigned_to_me {
             parameters.push(("assignedToMe".into(), "true".into()));
         }
         if let Some(search) = query.q.as_ref().filter(|q| !q.trim().is_empty()) {
@@ -516,6 +531,44 @@ mod tests {
         )
         .unwrap()
         .without_live()
+    }
+
+    #[test]
+    fn nett_only_sends_decision_lifecycle_filters_to_servers_that_offer_them() {
+        use crate::{DecisionQuery, PageRequest, model::DecisionStatus};
+        use serde_json::json;
+
+        for enabled in [false, true] {
+            let mock = Mock::new(move |request| {
+                if request.path.ends_with("/desktop/capabilities") {
+                    let features = if enabled {
+                        vec!["decisionLifecycle"]
+                    } else {
+                        vec![]
+                    };
+                    return (200, json!({ "features": features }).to_string());
+                }
+                (200, json!({ "items": [], "nextCursor": null }).to_string())
+            });
+            let api = client(&mock, "nett-decision-filter-fixture");
+            let mut query = DecisionQuery::default();
+            query.project = Some(ORG.into());
+            query.assigned_to_me = true;
+            query.status = vec![DecisionStatus::Proposed];
+            api.decisions(&query, &PageRequest::default()).unwrap();
+
+            let requests = mock.requests();
+            let path = &requests.last().unwrap().path;
+            let root = format!("/api/v1/orgs/{ORG}/decisions");
+            if enabled {
+                assert_eq!(
+                    path,
+                    &format!("{root}?status=proposed&projectId={ORG}&assignedToMe=true&limit=50")
+                );
+            } else {
+                assert_eq!(path, &format!("{root}?status=all&limit=50"));
+            }
+        }
     }
 
     #[test]

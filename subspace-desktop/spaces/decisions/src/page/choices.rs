@@ -49,7 +49,7 @@ pub(super) fn render(
         .as_ref()
         .filter(|choice| choice.decision == detail.id && choice.version == detail.version);
     let can_review = board.review_item().is_some();
-    let can_answer = can_review && detail.can_answer != Some(false);
+    let can_answer = can_review && board.can_answer(detail);
     let can_reject = can_review && board.can_reject(detail);
     let picked = detail.selected_option_id.as_deref().or_else(|| {
         can_answer

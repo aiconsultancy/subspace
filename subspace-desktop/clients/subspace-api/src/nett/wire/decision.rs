@@ -144,7 +144,7 @@ fn detail(item: &Value, decider_id: Option<&str>, recorded_by: &str) -> Value {
         "alternatives": "",
         "choices": choices(item),
         "selectedOptionId": selected_option(item),
-        "answerNotes": item.get("answerNotes").filter(|value| !value.is_null()).or_else(|| item.get("rejectionReason")),
+        "answerNotes": item.get("rejectionReason").filter(|value| !value.is_null()).or_else(|| item.get("answerNotes")),
         "chatExpiresAt": item.get("chatExpiresAt"),
         "chatAnswerSource": item.get("chatAnswerSource"),
         "acceptedAt": item.get("acceptedAt").cloned().unwrap_or(Value::Null),
