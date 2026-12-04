@@ -33,7 +33,7 @@ import {
   type SnapshotProgress,
   type SnapshotRow,
 } from "./contract";
-import { snapshotQueries } from "./query";
+import { snapshotQueries, trackerProgressClassifications } from "./query";
 
 type PgDatabase = (typeof Database)["Service"];
 type ReadableProjects = ReturnType<typeof readableProjectIds>;
@@ -163,10 +163,10 @@ function readPostgresIssueProgress(
         where not tree.cyclic
       )
       select root_id as "issueId",
-        count(*) filter (where type = 'issue' and state_type not in ('canceled', 'duplicate'))::int as total,
-        count(*) filter (where type = 'issue' and state_type = 'completed')::int as done,
-        count(*) filter (where type = 'issue' and state_type = 'canceled')::int as canceled,
-        count(*) filter (where type = 'issue' and state_type = 'duplicate')::int as duplicate,
+        count(*) filter (where ${trackerProgressClassifications.total})::int as total,
+        count(*) filter (where ${trackerProgressClassifications.done})::int as done,
+        count(*) filter (where ${trackerProgressClassifications.canceled})::int as canceled,
+        count(*) filter (where ${trackerProgressClassifications.duplicate})::int as duplicate,
         coalesce(json_agg(json_build_object('id', id, 'stateType', state_type) order by rank)
           filter (where type = 'issue' and rank <= ${maxProgressSamples}), '[]'::json) as sample,
         count(*) filter (where type = 'issue') > ${maxProgressSamples} as "hasMore"
