@@ -1,0 +1,147 @@
+import { describe, expect, it } from "vitest";
+
+import { initiativeIds } from "@/mocks/fixtures/people.ts";
+import { failNext, setApiMode } from "@/mocks/state.ts";
+import { createTestServices, signInAs } from "@/test/services.ts";
+
+import { fetchIdentity } from "./api.ts";
+import {
+  accessFor,
+  describeRole,
+  displayNameOf,
+  withAccessRequired,
+} from "./identity.ts";
+
+import type { Persona } from "@/mocks/state.ts";
+
+async function identityOf(persona: Persona) {
+  const services = createTestServices();
+
+  await signInAs(services, persona);
+
+  return fetchIdentity(services.api);
+}
+
+describe("fetchIdentity", () => {
+  it("lists an administrator's initiatives by name and never makes them wait", async () => {
+    const identity = await identityOf("admin");
+
+    expect(identity.waiting).toBe(false);
+    expect(identity.contractSupported).toBe(true);
+    expect(identity.initiatives.map((item) => item.name)).toStrictEqual([
+      "Mobile client",
+      "Platform launch",
+    ]);
+  });
+
+  it("makes someone in no initiative wait in scoped mode", async () => {
+    const identity = await identityOf("waiting");
+
+    expect(identity.waiting).toBe(true);
+    expect(identity.initiatives).toStrictEqual([]);
+  });
+
+  it("makes someone wait when organisation mode refuses their initiatives", async () => {
+    setApiMode("organisation");
+
+    await expect(identityOf("waiting")).resolves.toMatchObject({
+      waiting: true,
+    });
+  });
+
+  it("makes someone wait before the access contract too", async () => {
+    setApiMode("today");
+
+    const identity = await identityOf("waiting");
+
+    expect(identity.waiting).toBe(true);
+    expect(identity.contractSupported).toBe(false);
+  });
+
+  it("passes on other failures", async () => {
+    const services = createTestServices();
+
+    await signInAs(services, "contributor");
+    failNext({ status: 500, path: "/api/v1/me/initiatives", method: "GET" });
+
+    await expect(fetchIdentity(services.api)).rejects.toMatchObject({
+      kind: "server",
+    });
+  });
+});
+
+describe("describeRole", () => {
+  it.each([
+    ["admin", "Administrator"],
+    ["contributor", "Contributor · Mobile client, Platform launch"],
+    ["viewer", "Viewer · Platform launch"],
+    ["waiting", "Awaiting access"],
+  ] as const)("describes %s as %s", async (persona, role) => {
+    expect(describeRole(await identityOf(persona))).toBe(role);
+  });
+
+  it("says Member where the API has no roles", async () => {
+    setApiMode("today");
+
+    expect(describeRole(await identityOf("viewer"))).toBe("Member");
+  });
+});
+
+describe("accessFor", () => {
+  it("lets an administrator do everything anywhere", async () => {
+    const identity = await identityOf("admin");
+
+    expect(accessFor(identity, null)).toMatchObject({
+      canEditWork: true,
+      canManageMembers: true,
+    });
+  });
+
+  it("follows the initiative role in scoped mode", async () => {
+    const identity = await identityOf("viewer");
+
+    expect(accessFor(identity, initiativeIds.platform)).toMatchObject({
+      role: "viewer",
+      canEditWork: false,
+    });
+    expect(accessFor(identity, initiativeIds.mobile)).toBeNull();
+  });
+
+  it("lets members edit work everywhere in organisation mode", async () => {
+    setApiMode("organisation");
+
+    const identity = await identityOf("viewer");
+
+    expect(accessFor(identity, initiativeIds.mobile)).toMatchObject({
+      canEditWork: true,
+      canManageMembers: false,
+    });
+  });
+
+  it("gives someone waiting no access", async () => {
+    expect(accessFor(await identityOf("waiting"), null)).toBeNull();
+  });
+});
+
+describe("withAccessRequired", () => {
+  it("makes a member wait but leaves an administrator alone", async () => {
+    const member = await identityOf("contributor");
+    const admin = await identityOf("admin");
+
+    expect(withAccessRequired(member)).toMatchObject({
+      waiting: true,
+      initiatives: [],
+    });
+    expect(withAccessRequired(admin)).toBe(admin);
+  });
+});
+
+describe("displayNameOf", () => {
+  it("prefers the identity, then the account, then a placeholder", async () => {
+    const identity = await identityOf("contributor");
+
+    expect(displayNameOf(identity, "Account")).toBe("Rui Barros");
+    expect(displayNameOf(undefined, " Account ")).toBe("Account");
+    expect(displayNameOf(undefined, null)).toBe("Signed in");
+  });
+});

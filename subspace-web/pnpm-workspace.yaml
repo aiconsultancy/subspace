@@ -1,0 +1,16 @@
+# pnpm settings for this single-package project.
+
+# Install only versions published at least a day ago (in minutes).
+minimumReleaseAge: 1440
+
+# Record exact versions when adding dependencies.
+saveExact: true
+savePrefix: ""
+
+# Install scripts run only for packages listed here with `true`. Any other
+# package with a build script fails the install until it is listed.
+strictDepBuilds: true
+allowBuilds:
+  # Its postinstall copies the service worker into a public folder; the
+  # Vite config serves the worker in mock mode instead.
+  msw: false

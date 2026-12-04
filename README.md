@@ -131,13 +131,13 @@ All of this is configurable.
 
 ### What there is no client for yet
 
-- **Phones.** The desktop app runs on macOS, Windows and Linux, and there is
-  no mobile or web client. To talk to your agents from a phone, connect them
+- **Phones.** The desktop app runs on macOS, Windows and Linux, and the
+  [web app](subspace-web/README.md) is built for a desktop browser. There is
+  no mobile client. To talk to your agents from a phone, connect them
   to Slack as well. The installer sets this up for the rear admiral (see the
   [Slack guide](docs/slack.md)); Stargate can put captains on Slack too.
-- **Administration.** There is no admin interface yet. One that ships with
-  Subspace is planned. Until then, your own coding agents can manage the API
-  on your behalf through its MCP server: see
+- **Administration.** The web app has administration pages. Your own coding
+  agents can also manage the API on your behalf through its MCP server: see
   [agent-skills/](agent-skills/README.md).
 - **Your own front end.** The API is open to build on, so you can put a web
   interface of your own on it if you want one.
@@ -257,6 +257,11 @@ per fleet.
   reusable [Subspace Framework](subspace-framework/README.md), which is
   published on crates.io as `subspace-framework`. Sign-in uses WorkOS, Entra or
   a local development provider, configured at build or run time.
+- **Web app** ([`subspace-web/`](subspace-web/README.md)). A React app for the
+  browser with the tracker's issues, projects, documents and decisions and
+  administration pages. The API serves it at its own address, so it needs no
+  server of its own, and it signs in with the API's identity providers or by
+  pairing the browser with a one-time invite.
 - **API** ([`subspace-api/`](subspace-api/README.md)). A TypeScript service on
   Bun, Effect and Drizzle with PostgreSQL. It holds the issue tracker,
   initiatives and their stakeholders, fleets and which initiatives belong to
@@ -380,6 +385,7 @@ make stack-up
 This generates random IRC passwords in `.stack/` (an owner-only folder that Git
 ignores), then starts PostgreSQL, the API and Ergo from the root
 [`compose.yaml`](compose.yaml), with the API's development sign-in enabled.
+The API image includes the web app, at `http://127.0.0.1:3000/`.
 It configures the desktop's Channels Space to sign in to both local IRC
 listeners as `developer`. The default seed creates fictional demo records
 through the API and sets historical timestamps on new issues and comments
@@ -387,7 +393,7 @@ in the local database. Use `DEMO=0` to skip the rehearsal.
 
 | Service | Address on this machine | Override |
 | --- | --- | --- |
-| API | `http://127.0.0.1:3000` | `API_PORT` |
+| API and web app | `http://127.0.0.1:3000` | `API_PORT` |
 | PostgreSQL | `127.0.0.1:5432` | `POSTGRES_PORT` |
 | IRC | `127.0.0.1:6667` (plain), `6697` (TLS, self-signed), `8097` (WebSocket) | `IRC_PLAIN_PORT`, `IRC_TLS_PORT`, `IRC_WS_PORT` |
 
@@ -582,6 +588,7 @@ or [Microsoft Teams](docs/teams.md).
 | [`subspace-framework/`](subspace-framework/README.md) | The Rust crates desktop dashboard apps are built from, behind one crate, `subspace-framework` |
 | [`subspace-desktop/`](subspace-desktop/README.md) | The Subspace desktop app: Spaces, clients, terminal, packaging and release scripts |
 | [`subspace-api/`](subspace-api/README.md) | The TypeScript API for issues, initiatives, fleets and agents |
+| [`subspace-web/`](subspace-web/README.md) | The browser app for the tracker, served by the API |
 | [`subspace-irc/`](subspace-irc/README.md) | Ergo IRC packaged as a container |
 | [`agent-skills/`](agent-skills/README.md) | Skills that connect your local Claude Code, Codex and OpenCode to the tracker (MCP) and the fleet's IRC |
 | [`subspace-installer/`](subspace-installer/README.md) | The fleet VM installer, and in `vm/` the setup the root `install.sh` and `install.ps1` run on a VM |

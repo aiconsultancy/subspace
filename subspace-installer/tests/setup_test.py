@@ -1016,6 +1016,8 @@ class SetupInputsTests(unittest.TestCase):
         payload = Path(self.directory.name) / "payload"
         (payload / "subspace-api").mkdir(parents=True)
         (payload / "subspace-api" / "compose.yaml").write_text("services: {}\n")
+        (payload / "subspace-web").mkdir()
+        (payload / "subspace-web" / "package.json").write_text("{}\n")
         with patch.object(fleet_setup, "PAYLOAD", payload), \
                 patch.object(fleet_setup, "API_DIR", Path(self.directory.name) / "api"), \
                 patch.object(fleet_setup, "compose"):
@@ -1026,12 +1028,53 @@ class SetupInputsTests(unittest.TestCase):
         self.assertIn("WORKOS_CLIENT_ID=client_example\n", written)
         self.assertIn("POSTGRES_PASSWORD=", written)
 
+    def test_the_api_build_gets_the_web_app_beside_it(self):
+        answers, _, _ = answers_for(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion"])
+        store = fleet_setup.Secrets(fleet_setup.INPUTS, answers["slug"], None)
+        payload = Path(self.directory.name) / "payload"
+        (payload / "subspace-api").mkdir(parents=True)
+        (payload / "subspace-api" / "compose.yaml").write_text("services: {}\n")
+        api_dir = Path(self.directory.name) / "opt" / "api"
+
+        def up():
+            with patch.object(fleet_setup, "PAYLOAD", payload), patch.object(fleet_setup, "API_DIR", api_dir), \
+                    patch.object(fleet_setup, "compose") as compose:
+                fleet_setup.api_up(answers, store)
+            return compose
+
+        # A payload without the web app stops before anything is built.
+        with self.assertRaisesRegex(fleet_setup.SetupError, "subspace-web/package.json"):
+            up()
+        web = payload / "subspace-web"
+        for name in ("package.json", "pnpm-lock.yaml", "src/main.tsx", "node_modules/pkg/index.js",
+                     "dist/index.html"):
+            (web / name).parent.mkdir(parents=True, exist_ok=True)
+            (web / name).write_text("x\n")
+        (api_dir.parent / "subspace-web" / "stale").mkdir(parents=True)
+        compose = up()
+        # Where compose.yaml's ../subspace-web finds it, without installed packages, a build or an earlier copy.
+        copied = api_dir.parent / "subspace-web"
+        self.assertEqual(sorted(str(path.relative_to(copied)) for path in copied.rglob("*") if path.is_file()),
+                         ["package.json", "pnpm-lock.yaml", "src/main.tsx"])
+        self.assertTrue((api_dir / "compose.yaml").is_file())
+        self.assertIn("--build", compose.call_args.args)
+
+    def test_the_api_compose_file_builds_the_web_app_in(self):
+        # A plain docker build gives the API alone; Compose, which the installer builds with, asks for the app.
+        api = Path(__file__).resolve().parents[2] / "subspace-api"
+        self.assertRegex((api / "Dockerfile").read_text(), r"(?m)^ARG WEB=none$")
+        build = (api / "compose.yaml").read_text()
+        self.assertRegex(build, r"(?m)^ +args:\n +WEB: build$")
+        self.assertRegex(build, r"(?m)^ +additional_contexts:\n +web: \.\./subspace-web$")
+
     def test_the_api_runs_an_agent_listener_for_the_sign_in_organisation(self):
         answers, _, _ = answers_for(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion"])
         store = fleet_setup.Secrets(fleet_setup.INPUTS, answers["slug"], None)
         payload = Path(self.directory.name) / "payload"
         (payload / "subspace-api").mkdir(parents=True)
         (payload / "subspace-api" / "compose.yaml").write_text("services: {}\n")
+        (payload / "subspace-web").mkdir()
+        (payload / "subspace-web" / "package.json").write_text("{}\n")
         api_env = fleet_setup.INPUTS / "api.env"
 
         def up():
@@ -1096,6 +1139,8 @@ class SetupInputsTests(unittest.TestCase):
         payload = Path(self.directory.name) / "payload"
         (payload / "subspace-api").mkdir(parents=True)
         (payload / "subspace-api" / "compose.yaml").write_text("services: {}\n")
+        (payload / "subspace-web").mkdir()
+        (payload / "subspace-web" / "package.json").write_text("{}\n")
         api_env = fleet_setup.INPUTS / "api.env"
 
         def dry_run():
@@ -2074,6 +2119,8 @@ class ExternalDatabaseTests(unittest.TestCase):
         self.payload = self.root / "payload"
         (self.payload / "subspace-api").mkdir(parents=True)
         (self.payload / "subspace-api" / "compose.yaml").write_text("services: {}\n")
+        (self.payload / "subspace-web").mkdir()
+        (self.payload / "subspace-web" / "package.json").write_text("{}\n")
 
     def tearDown(self):
         self.owner.stop()
@@ -3972,6 +4019,7 @@ class OutboundTests(unittest.TestCase):
                 patch.object(fleet_setup, "docker_ready", return_value=True):
             self.assertEqual(fleet_setup.outbound_targets({"api": True}), [
                 ("GitHub", "https://github.com", None),
+                ("the npm registry", "https://registry.npmjs.org", None),
                 ("the package mirror", "http://archive.example.org/ubuntu/", "http://proxy.example.com:3128/")])
 
     def test_no_outbound_access_stops_at_once_and_says_what_to_open(self):
@@ -3996,6 +4044,9 @@ class OutboundTests(unittest.TestCase):
         self.assertNotIn("Docker's package repository", labels({"api": False, "irc": "remote"}))
         self.assertIn("Docker's package repository", labels({"api": True}))
         self.assertNotIn("Docker's package repository", labels({"api": True}, ready=True))
+        # The npm registry only when the VM builds the API image, which builds the web app.
+        self.assertIn("the npm registry", labels({"api": True}, ready=True))
+        self.assertNotIn("the npm registry", labels({"api": False, "irc": "local"}))
 
     def test_the_release_lookup_says_why_it_failed(self):
         with patch.object(fleet_setup, "run", side_effect=fleet_setup.SetupError("git ls-remote did not finish")), \

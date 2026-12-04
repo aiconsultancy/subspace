@@ -1,0 +1,21 @@
+import { describe, expect, it } from "vitest";
+
+import { activeRailItem } from "./rail-active.ts";
+
+describe("activeRailItem", () => {
+  it.each([
+    ["/issues/mine", {}, "myIssues"],
+    ["/issues", { project: "PLAT" }, "issues"],
+    ["/issues/PLAT-4", {}, "issues"],
+    ["/projects", {}, "projects"],
+    ["/projects", { initiative: "abc" }, "initiative:abc"],
+    ["/projects/PLAT", { initiative: "abc" }, "projects"],
+    ["/decisions/D-00042-PLAT", {}, "decisions"],
+    ["/admin/people", {}, "people"],
+    ["/admin/access", { initiative: "abc" }, "access"],
+    ["/documents/PLAT-DOC-4", {}, null],
+    ["/issuesx", {}, null],
+  ] as const)("marks %s %o as %s", (pathname, search, item) => {
+    expect(activeRailItem(pathname, search)).toBe(item);
+  });
+});

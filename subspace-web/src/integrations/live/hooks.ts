@@ -1,0 +1,81 @@
+import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
+
+import { useServices } from "@/app/services-context.ts";
+
+import type { IssueChange } from "@/lib/live/live-updates.ts";
+
+/** The live connection's status, for the rail. */
+export function useLiveStatus() {
+  const { live } = useServices();
+
+  return useSyncExternalStore(live.subscribeStatus, live.getStatus);
+}
+
+/**
+ * Keeps a page current: watches `projectKeys` on the live stream and calls
+ * `refresh` with the change when an issue in one of them changes, or with
+ * null after a reconnection (events may have been missed). Pass the keys
+ * the page shows; an empty list watches nothing.
+ *
+ * ```tsx
+ * useLiveRefresh([projectKey], () => {
+ *   void queryClient.invalidateQueries({ queryKey: issueKeys.list(projectKey) });
+ * });
+ * ```
+ */
+export function useLiveRefresh(
+  projectKeys: readonly string[],
+  refresh: (change: IssueChange | null) => void,
+) {
+  const { live } = useServices();
+  const onRefresh = useEffectEvent(refresh);
+
+  const keyList = projectKeys
+    .map((key) => key.toUpperCase())
+    .toSorted()
+    .join(",");
+
+  useEffect(() => {
+    const keys = keyList === "" ? [] : keyList.split(",");
+    const unwatch = live.watch(keys);
+
+    const unsubscribe = live.subscribe((event) => {
+      if (
+        event.type === "issueChanged" &&
+        keys.includes(event.change.projectKey.toUpperCase())
+      )
+        onRefresh(event.change);
+      else if (event.type === "ready" && event.reconnected) onRefresh(null);
+    });
+
+    return () => {
+      unsubscribe();
+      unwatch();
+    };
+  }, [live, keyList]);
+}
+
+/**
+ * Runs `listener` when the person's access changes (granted, removed, or
+ * an administrator changed it here). Identity is already reloaded when it
+ * runs.
+ */
+export function useOnAccessChange(listener: () => void) {
+  const { live } = useServices();
+  const onChange = useEffectEvent(listener);
+
+  useEffect(
+    () =>
+      live.subscribe((event) => {
+        if (event.type === "accessChanged") onChange();
+      }),
+    [live],
+  );
+}
+
+/** Holds the live connection open while the calling component is mounted. */
+export function useLiveConnection() {
+  const { live } = useServices();
+
+  useEffect(() => live.start(), [live]);
+}

@@ -51,6 +51,17 @@ def project_checks(paths):
         for args in (("run", "typecheck"), ("run", "lint"), ("test",)):
             yield "subspace-api", ("mise", "exec", package["packageManager"], "--", "bun", *args)
 
+    # The web app's API types are generated from the API's OpenAPI document, so a change to it
+    # checks the web app for drift.
+    if any(
+        (file.parts[0] == "subspace-web" and file.suffix.lower() != ".md"
+         and file != PurePosixPath("subspace-web", "prek.toml"))
+        or file == PurePosixPath("subspace-api", "openapi.json")
+        for file in files
+    ):
+        yield "subspace-web", ("mise", "run", "deps")
+        yield "subspace-web", ("mise", "run", "check")
+
 
 def main():
     for project, command in project_checks(changed_paths()):

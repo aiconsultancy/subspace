@@ -1,0 +1,42 @@
+name: Web app
+
+# The web app's checks: format, lint, types, unit tests, the production build
+# and drift of its API types from the API's OpenAPI document.
+on:
+  pull_request:
+    paths:
+      - "subspace-web/**"
+      - "subspace-api/openapi.json"
+      - ".github/workflows/web.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Web app checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # mise reads subspace-web/mise.toml from this checkout only.
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    defaults:
+      run:
+        working-directory: subspace-web
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned tools
+        uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        with:
+          working_directory: subspace-web
+      - name: Install locked dependencies
+        run: mise run deps
+      - name: Run checks
+        run: mise run check

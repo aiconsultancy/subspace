@@ -1,0 +1,68 @@
+/*
+ * Classes that the Markdown and reference libraries put in rendered text.
+ * They emit class names, never inline styles, so the look lives here.
+ */
+@layer components {
+  /* A reference tile with the punctuation touching it: never split. */
+  .ref-group {
+    white-space: nowrap;
+  }
+
+  /* An @mention of a member. */
+  .mention {
+    border-radius: 4px;
+    background-color: var(--accent);
+    color: var(--accent-foreground);
+    font-weight: 500;
+    padding: 0 3px;
+    white-space: nowrap;
+  }
+
+  /* A link whose address is not allowed: its text stays, not as a link. */
+  .markdown-blocked-link {
+    color: var(--muted-foreground);
+    text-decoration: underline dotted;
+  }
+
+  /* Another site's image, shown as a link rather than loaded. */
+  .markdown-image-link {
+    color: var(--link);
+  }
+
+  .markdown-image-link:hover {
+    color: var(--link-hover);
+  }
+
+  /* An issue file's image, loaded with the sign-in token. */
+  .markdown-file-image {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin-block: 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background-color: var(--pane);
+    cursor: zoom-in;
+  }
+
+  /* A task list item's box; done tasks are ticked. */
+  .markdown-task {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    margin-inline-end: 6px;
+    border: 1px solid var(--input);
+    border-radius: 3px;
+    font-size: 11px;
+    line-height: 1;
+    vertical-align: -2px;
+  }
+
+  .markdown-task-done {
+    border-color: var(--success);
+    background-color: var(--success);
+    color: var(--success-foreground);
+  }
+}

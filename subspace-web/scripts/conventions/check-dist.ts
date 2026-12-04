@@ -1,0 +1,173 @@
+/**
+ * Checks the production build in `dist/`: no mock code (the mock marker,
+ * the fixture e-mail domain or MSW's worker) and an entry bundle within its
+ * Brotli budget. With `--expect-mock`, checks the reverse on a mock build,
+ * which proves the scan finds what it looks for.
+ *
+ * Usage: node scripts/conventions/check-dist.ts [--expect-mock] [dir]
+ */
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import { brotliCompressSync, constants } from "node:zlib";
+
+import { formatFindings, projectRoot } from "./shared.ts";
+
+import type { Finding } from "./shared.ts";
+
+/**
+ * Brotli bytes of everything the entry HTML loads before the first render.
+ * Measured at 95,166 bytes on 4 December 2026 for the route skeleton, plus
+ * 25% headroom. Raise it only on purpose, in its own commit, with the reason.
+ */
+export const entryBudgetBytes = 119_000;
+
+/** Strings that exist only in mock code (see src/mocks/markers.ts). */
+export const mockMarkers = ["subspace-web-mock-api", "example.test"];
+
+export const mockOnlyFiles = ["mockServiceWorker.js"];
+
+const textFile = /\.(?:css|html|js|json|map|mjs|svg|txt)$/u;
+
+function filesUnder(directory: string): string[] {
+  return readdirSync(directory).flatMap((name) => {
+    const path = join(directory, name);
+
+    return statSync(path).isDirectory() ? filesUnder(path) : [path];
+  });
+}
+
+export interface DistFile {
+  readonly path: string;
+  readonly content: Buffer;
+}
+
+export function readDist(directory: string): DistFile[] {
+  return filesUnder(directory).map((path) => ({
+    path: relative(directory, path),
+    content: readFileSync(path),
+  }));
+}
+
+/** Where each mock marker and mock-only file appears. */
+export function mockTraces(files: readonly DistFile[]) {
+  const traces: Finding[] = [];
+
+  for (const file of files) {
+    if (mockOnlyFiles.some((name) => file.path.endsWith(name)))
+      traces.push({ file: file.path, message: "mock-only file" });
+
+    if (!textFile.test(file.path)) continue;
+
+    const text = file.content.toString("utf8");
+
+    for (const marker of mockMarkers)
+      if (text.includes(marker))
+        traces.push({ file: file.path, message: `contains "${marker}"` });
+  }
+
+  return traces;
+}
+
+/** The assets the entry HTML loads up front: scripts, preloads, styles. */
+export function entryAssets(html: string) {
+  const references = html.matchAll(
+    /<(?:script|link)\b[^>]*?\b(?:src|href)="\/(?<path>assets\/[^"]+)"[^>]*>/gu,
+  );
+
+  return [...references].flatMap((match) => {
+    const path = match.groups?.["path"];
+
+    return path === undefined || !/\.(?:css|js)$/u.test(path) ? [] : [path];
+  });
+}
+
+export function brotliSize(content: Buffer) {
+  return brotliCompressSync(content, {
+    params: { [constants.BROTLI_PARAM_QUALITY]: 11 },
+  }).length;
+}
+
+export function entrySize(files: readonly DistFile[]) {
+  const html = files.find((file) => file.path === "index.html");
+
+  if (!html) throw new Error("the build has no index.html");
+
+  const assets = entryAssets(html.content.toString("utf8"));
+
+  if (assets.length === 0)
+    throw new Error("index.html loads no assets; the budget would be empty");
+
+  let total = 0;
+
+  for (const asset of assets) {
+    const file = files.find((item) => item.path === asset);
+
+    if (!file) throw new Error(`index.html loads ${asset}, which is missing`);
+
+    total += brotliSize(file.content);
+  }
+
+  return total;
+}
+
+export function checkProductionDist(files: readonly DistFile[]): Finding[] {
+  const findings = mockTraces(files).map((trace) => ({
+    ...trace,
+    message: `mock code in the production build: ${trace.message}`,
+  }));
+
+  const size = entrySize(files);
+
+  if (size > entryBudgetBytes)
+    findings.push({
+      file: "index.html",
+      message: `entry bundle is ${size} Brotli bytes, over the ${entryBudgetBytes}-byte budget`,
+    });
+
+  return findings;
+}
+
+export function checkMockDist(files: readonly DistFile[]): Finding[] {
+  const traces = mockTraces(files);
+
+  const missing = [...mockMarkers, ...mockOnlyFiles].filter(
+    (marker) =>
+      !traces.some(
+        (trace) =>
+          trace.message.includes(marker) || trace.file.endsWith(marker),
+      ),
+  );
+
+  return missing.map((marker) => ({
+    file: "dist-mock",
+    message: `the mock build lacks "${marker}", so the production scan proves nothing`,
+  }));
+}
+
+function main(argv: readonly string[]) {
+  const expectMock = argv.includes("--expect-mock");
+
+  const directory =
+    argv.find((argument) => !argument.startsWith("--")) ??
+    (expectMock ? "dist-mock" : "dist");
+
+  const files = readDist(join(projectRoot, directory));
+
+  const findings = expectMock
+    ? checkMockDist(files)
+    : checkProductionDist(files);
+
+  if (findings.length > 0) {
+    console.error(formatFindings(findings));
+    process.exitCode = 1;
+
+    return;
+  }
+
+  if (!expectMock)
+    console.log(
+      `Entry bundle: ${entrySize(files)} of ${entryBudgetBytes} Brotli bytes; no mock code.`,
+    );
+}
+
+if (import.meta.main) main(process.argv.slice(2));

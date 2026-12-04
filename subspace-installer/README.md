@@ -1780,6 +1780,21 @@ transcripts. Refer to the
 [AgentsView semantic search documentation](https://www.agentsview.io/docs/semantic-search/#postgresql)
 for recipe settings and indexing status.
 
+## The web app
+
+The Subspace API on the fleet VM also serves the browser
+[web app](../subspace-web/README.md), at the address the operator already
+uses for the API: `http://127.0.0.1:3000/` through the SSH tunnel, or
+`https://<private name>/` with [direct private access](../docs/private-access.md#an-existing-private-network).
+It is the API's own origin, so it needs no port, proxy or firewall rule of its
+own, and it signs in with the API's own providers: development sign-in through
+the loopback tunnel, WorkOS or Entra on the private network.
+
+The host installers send `subspace-web/` with the payload. Setup copies it to
+`/opt/subspace/subspace-web`, beside the API's Compose files in
+`/opt/subspace/api`, and the API image build installs its packages from the
+npm registry, so setup checks outbound HTTPS to `registry.npmjs.org` first.
+
 ## An existing PostgreSQL
 
 `subspace-setup` normally runs the Subspace API on the fleet VM with a

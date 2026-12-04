@@ -466,7 +466,7 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
     try {
         Push-Location $Root
         try {
-            $paths = @('subspace-installer', 'subspace-api', 'subspace-irc', 'scripts/local-stack', 'agent-skills')
+            $paths = @('subspace-installer', 'subspace-api', 'subspace-web', 'subspace-irc', 'scripts/local-stack', 'agent-skills')
             $inGit = $false
             if (Get-Command git -ErrorAction SilentlyContinue) {
                 $inGit = (Invoke-Quiet { & git rev-parse --is-inside-work-tree }) -contains 'true'
@@ -477,7 +477,7 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
                 & tar.exe -czf $tarball -T $listFile
                 Remove-Item $listFile
             } else {
-                & tar.exe -czf $tarball --exclude node_modules --exclude .data --exclude .env @paths
+                & tar.exe -czf $tarball --exclude node_modules --exclude .data --exclude .env --exclude subspace-web/dist @paths
             }
             if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
         } finally { Pop-Location }
@@ -739,7 +739,7 @@ function Start-Tunnel {
     if ($busy.Count) { Die "Ports already in use here: $($busy -join ' '). Stop whatever uses them first." }
     $sshArgs = @('-N', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-F', (Join-Path $State 'ssh_config')) + $forwards + @('subspace-target')
     Say "Forwarding 127.0.0.1 ports $($s.SUBSPACE_PORTS) to the fleet VM."
-    Note 'API http://127.0.0.1:3000  IRC 127.0.0.1:6667  dashboard http://127.0.0.1:8070'
+    Note 'API and web app http://127.0.0.1:3000  IRC 127.0.0.1:6667  dashboard http://127.0.0.1:8070'
     if ($s['SUBSPACE_AGENTSVIEW'] -ne '0') {
         $viewPort = if ($s['SUBSPACE_AGENTSVIEW_PORT']) { $s['SUBSPACE_AGENTSVIEW_PORT'] } else { '8080' }
         Note "AgentsView http://127.0.0.1:$viewPort"

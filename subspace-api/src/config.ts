@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { Redacted } from "effect";
 import { databaseSettings } from "./db/settings";
 import { canonicalName } from "./usernames";
@@ -423,6 +424,55 @@ function agentListener(
   return { hostname, port, provider: provider as Provider, externalOrganisation: externalId };
 }
 
+/**
+ * WEB_DIR: the built web app (`subspace-web/dist`), served at `/` when set. It must be a directory
+ * holding `index.html`, checked here so a wrong path stops the API at start rather than serving
+ * 404s. Null when unset.
+ */
+export function webDirectory(env: NodeJS.ProcessEnv) {
+  const value = env.WEB_DIR?.trim();
+  if (!value) return null;
+  const directory = resolve(value);
+  if (!statSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`WEB_DIR must name the built web app's directory: ${value}`);
+  }
+  if (!statSync(join(directory, "index.html"), { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`WEB_DIR must hold the built web app's index.html: ${value}`);
+  }
+  return directory;
+}
+
+const dnsName =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/u;
+
+/**
+ * The web app's sign-in settings that the API does not need itself, published in `/config.json`:
+ * WEB_WORKOS_API_HOSTNAME, a custom AuthKit domain the browser talks to instead of
+ * api.workos.com, and WEB_ENTRA_SCOPE, the scope the browser asks Entra for instead of
+ * `api://<ENTRA_AUDIENCE>/<ENTRA_SCOPE>`.
+ */
+function webSignIn(env: NodeJS.ProcessEnv, providers: ReadonlySet<string>) {
+  const hostname = env.WEB_WORKOS_API_HOSTNAME?.trim().toLowerCase() || null;
+  if (hostname !== null) {
+    if (!providers.has("workos")) {
+      throw new Error("WEB_WORKOS_API_HOSTNAME needs workos in AUTH_PROVIDERS");
+    }
+    if (!dnsName.test(hostname)) {
+      throw new Error(
+        "WEB_WORKOS_API_HOSTNAME must be a host name without scheme, port or path, such as auth.example.com",
+      );
+    }
+  }
+  const scope = env.WEB_ENTRA_SCOPE?.trim() || null;
+  if (scope !== null) {
+    if (!providers.has("entra")) throw new Error("WEB_ENTRA_SCOPE needs entra in AUTH_PROVIDERS");
+    if (scope.length > 512 || !/^[\x21-\x7e]+$/u.test(scope)) {
+      throw new Error("WEB_ENTRA_SCOPE must be one scope of printable ASCII without spaces");
+    }
+  }
+  return { workosApiHostname: hostname, entraScope: scope };
+}
+
 export function config(env: NodeJS.ProcessEnv = process.env) {
   const providers = authProviders(env);
   const workosSignIn = env.WORKOS_SIGN_IN_ENABLED ?? "true";
@@ -486,6 +536,8 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     hostname,
     port,
     agent,
+    /** The web app: its built files, served at `/` when set, and its own sign-in settings. */
+    web: { directory: webDirectory(env), ...webSignIn(env, providers) },
     /** The providers in AUTH_PROVIDERS: the organisations this deployment serves sign in with them. */
     providers,
     agentTokenAudience: officerAudience,

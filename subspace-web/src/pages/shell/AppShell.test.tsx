@@ -1,0 +1,128 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { describe, expect, it, vi } from "vitest";
+
+import { renderApp } from "@/test/render.tsx";
+
+async function shellAt(path: string, persona = "admin" as const) {
+  const rendered = await renderApp(path, { persona });
+
+  await screen.findByRole("navigation", { name: "Main menu" });
+
+  return rendered;
+}
+
+describe("the shell", () => {
+  it("lists work, the person's initiatives and, for administrators, admin", async () => {
+    await shellAt("/projects");
+
+    const rail = screen.getByRole("navigation", { name: "Main menu" });
+
+    expect(
+      within(rail).getByRole("link", { name: "Projects" }),
+    ).toHaveAttribute("aria-current", "page");
+    expect(
+      within(within(rail).getByRole("list", { name: "Your initiatives" }))
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toStrictEqual(["Mobile client", "Platform launch"]);
+    await expect(
+      within(rail).findByText("awaiting access", { exact: false }),
+    ).resolves.toBeInTheDocument();
+    expect(
+      within(rail).getByRole("link", { name: /^People/u }),
+    ).toHaveTextContent("2 awaiting access");
+  });
+
+  it("leaves admin out for everyone else", async () => {
+    await renderApp("/issues/mine", { persona: "contributor" });
+
+    const rail = await screen.findByRole("navigation", { name: "Main menu" });
+
+    expect(within(rail).queryByText("Admin")).not.toBeInTheDocument();
+    expect(
+      within(rail).getByRole("link", { name: "My issues" }),
+    ).toHaveAttribute("aria-current", "page");
+  });
+
+  it("sends someone waiting for access to the waiting page", async () => {
+    const { router } = await renderApp("/issues/mine", { persona: "waiting" });
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/awaiting-access");
+    });
+  });
+
+  it("opens the account menu, and Escape closes it back to its button", async () => {
+    const user = userEvent.setup();
+
+    await shellAt("/issues/mine");
+
+    const button = screen.getByRole("button", { name: "Account: Ada Kim" });
+
+    await user.click(button);
+
+    const panel = screen.getByRole("group", { name: "Account" });
+
+    expect(panel).toHaveTextContent("Ada Kimada.kim@example.testAdministrator");
+    expect(button).toHaveAttribute("aria-expanded", "true");
+
+    await user.keyboard("{Escape}");
+
+    expect(panel).not.toBeVisible();
+    expect(button).toHaveFocus();
+  });
+
+  it("switches the theme and remembers it", async () => {
+    const user = userEvent.setup();
+
+    await shellAt("/issues/mine");
+
+    const toggle = screen.getByRole("switch", { name: "Dark mode" });
+
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+
+    expect(toggle).not.toBeChecked();
+    expect(globalThis.localStorage.getItem("subspace.theme")).toBe("light");
+    expect(document.documentElement).not.toHaveClass("dark");
+  });
+
+  it("skips to the page content", async () => {
+    const user = userEvent.setup();
+
+    await shellAt("/issues/mine");
+    await user.click(screen.getByRole("link", { name: "Skip to content" }));
+
+    expect(screen.getByRole("main")).toHaveFocus();
+  });
+
+  it("signs out, forgets access-scoped data and goes to sign in", async () => {
+    const user = userEvent.setup();
+    const { router, services } = await shellAt("/decisions");
+    const reset = vi.fn<() => void>();
+
+    services.accessResets.register(reset);
+    await user.click(screen.getByRole("button", { name: "Account: Ada Kim" }));
+    await user.click(
+      within(screen.getByRole("group", { name: "Account" })).getByRole(
+        "button",
+        { name: "Sign out" },
+      ),
+    );
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/sign-in");
+    });
+    expect(reset).toHaveBeenCalledWith();
+    expect(services.auth.isSignedIn()).toBe(false);
+  });
+
+  it("has no accessibility violations", async () => {
+    const { container } = await shellAt("/issues/mine");
+
+    await screen.findByText("awaiting access", { exact: false });
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+});

@@ -22,6 +22,7 @@ class CheckPush(unittest.TestCase):
         self.assertEqual(self.checks(
             "AGENTS.md", ".github/pull_request_template.md", "subspace-api/README.md",
             "subspace-desktop/docs/change.md", "subspace-framework/docs/guide.MD",
+            "subspace-web/README.md",
         ), [("subspace-framework", DOCS), ("subspace-desktop", DOCS)])
 
     def test_mixed_api_and_desktop_docs(self):
@@ -43,9 +44,26 @@ class CheckPush(unittest.TestCase):
             ("subspace-framework", ("mise", "run", "check")),
         ])
 
+    def test_web_app(self):
+        web = [("subspace-web", ("mise", "run", "deps")), ("subspace-web", ("mise", "run", "check"))]
+        self.assertEqual(self.checks("subspace-web/src/main.tsx", "subspace-web/README.md"), web)
+        self.assertEqual(self.checks("subspace-web/pnpm-lock.yaml"), web)
+        self.assertEqual(self.checks("subspace-web/README.md", "subspace-web/docs/guide.MD"), [])
+        self.assertEqual(self.checks("subspace-web/prek.toml"), [])
+
+    def test_openapi_change_checks_the_web_app_types(self):
+        result = self.checks("subspace-api/openapi.json")
+        self.assertEqual([project for project, _ in result],
+                         ["subspace-api", "subspace-api", "subspace-api", "subspace-web", "subspace-web"])
+        self.assertEqual(result[3:], [("subspace-web", ("mise", "run", "deps")),
+                                      ("subspace-web", ("mise", "run", "check"))])
+        # Other API changes leave the web app alone.
+        self.assertNotIn("subspace-web", [project for project, _ in self.checks("subspace-api/src/main.ts")])
+
     def test_hook_only(self):
         self.assertEqual(self.checks("prek.toml", "scripts/check-push.py",
-                                     "subspace-framework/prek.toml", "subspace-desktop/prek.toml"), [])
+                                     "subspace-framework/prek.toml", "subspace-desktop/prek.toml",
+                                     "subspace-web/prek.toml"), [])
 
     def test_pushed_diff_keeps_deleted_paths_and_both_sides_of_rename(self):
         with tempfile.TemporaryDirectory() as directory:

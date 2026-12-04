@@ -1,0 +1,555 @@
+import { AuthenticationRequiredError } from "@/lib/auth/adapter.ts";
+import { isRecord } from "@/lib/is-record.ts";
+import { toApiError } from "@/lib/api/errors.ts";
+
+import type { SseEvent } from "./sse-parser.ts";
+import type { UpdateTransport } from "./transport.ts";
+
+/**
+ * - `off`: not started.
+ * - `idle`: started, but nothing is watched (and no access-only stream).
+ * - `connecting`: opening the first connection.
+ * - `live`: connected.
+ * - `reconnecting`: the stream ended; opening a new one.
+ * - `unavailable`: the last attempt failed; retrying with back-off.
+ */
+export type LiveStatus =
+  | "connecting"
+  | "idle"
+  | "live"
+  | "off"
+  | "reconnecting"
+  | "unavailable";
+
+/** The `issueChanged` payload: a hint to refetch, not the new state. */
+export interface IssueChange {
+  readonly projectKey: string;
+  readonly issueId: string;
+  readonly identifier: string;
+  readonly parentIdentifier: string | null;
+  readonly version: number;
+  readonly action: string;
+  readonly actorType: string;
+  readonly occurredAt: string;
+}
+
+export type LiveEvent =
+  /** Connected. After a reconnection events may have been missed: refetch. */
+  | { readonly type: "ready"; readonly reconnected: boolean }
+  | { readonly type: "issueChanged"; readonly change: IssueChange }
+  /** Access changed; identity is already reloaded. Refetch everything. */
+  | { readonly type: "accessChanged" };
+
+/** The API accepts at most this many projects per stream. */
+export const maxWatchedProjects = 64;
+
+const keyChangeDebounceMs = 250;
+const backoffFirstMs = 1000;
+const backoffMaxMs = 30_000;
+const unauthorisedLimit = 3;
+
+/** The server sends a keepalive every 15 s; three missed means the stream is dead. */
+export const stallTimeoutMs = 45_000;
+
+export interface LiveUpdatesOptions {
+  readonly transport: UpdateTransport;
+  /** Reloads identity quietly (after `accessChanged` and reconnections). */
+  readonly reloadIdentity: () => Promise<void>;
+  /** True when the API scopes access, so a stream with no projects is allowed. */
+  readonly accessOnlyAllowed: () => boolean;
+  /** The keys of readable projects as loaded, or null when unknown. */
+  readonly readableKeys: () => ReadonlySet<string> | null;
+  /** Reloads the project directory and returns the readable keys. */
+  readonly reloadReadableKeys: () => Promise<ReadonlySet<string> | null>;
+  /**
+   * The API refused the stream's token again and again. The session
+   * decides: when it ends, it stops this stream; otherwise the stream
+   * keeps retrying.
+   */
+  readonly onUnauthorised: () => void;
+  /** The API says the person waits for initiative access. */
+  readonly onAccessRequired: () => void;
+  readonly random?: () => number;
+}
+
+type Listener<T> = (value: T) => void;
+
+/* The hint only needs a project and an identifier to be useful. */
+function isIssueChange(value: unknown): value is IssueChange {
+  if (!isRecord(value)) return false;
+
+  const { projectKey, identifier } = value;
+
+  return typeof projectKey === "string" && typeof identifier === "string";
+}
+
+function parseChange(data: string): IssueChange | null {
+  try {
+    const value: unknown = JSON.parse(data);
+
+    if (isIssueChange(value)) return value;
+  } catch {
+    // A malformed hint is ignored.
+  }
+
+  return null;
+}
+
+interface Connection {
+  sawReady: boolean;
+  readonly keys: readonly string[];
+}
+
+/**
+ * One live connection to `GET /api/v1/updates` for the whole app. Pages say
+ * which projects they show with `watch` and react to `subscribe`d events.
+ * The connection covers the union of watched keys (at most 64) and opens
+ * again when that set changes. With no keys it stays closed, except in
+ * scoped access mode, where an access-only stream still brings
+ * `accessChanged`.
+ *
+ * A 404 means a watched project is archived or unreadable. Keys the loaded
+ * directory already leaves out are dropped quietly. Otherwise the first 404
+ * for a key set reloads identity and raises `accessChanged`, then the
+ * directory reloads and the keys it no longer lists are dropped, so other
+ * pages stay live. A dropped key comes back when the directory lists it
+ * again or nobody watches it any more.
+ */
+export class LiveUpdates {
+  private readonly options: LiveUpdatesOptions;
+  private readonly watchers = new Map<number, readonly string[]>();
+  private readonly eventListeners = new Set<Listener<LiveEvent>>();
+  private readonly statusListeners = new Set<() => void>();
+  private keys: readonly string[] = [];
+  private unreadable = new Set<string>();
+  private status: LiveStatus = "off";
+  private nextWatcher = 1;
+  private holders = 0;
+  private running = false;
+  private controller: AbortController | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private stallTimer: ReturnType<typeof setTimeout> | null = null;
+  private attempt = 0;
+  private failures = 0;
+  private unauthorised = 0;
+  private connectedBefore = false;
+  private notFoundAnnounced: string | null = null;
+
+  public constructor(options: LiveUpdatesOptions) {
+    this.options = options;
+  }
+
+  public readonly subscribeStatus = (listener: () => void) => {
+    this.statusListeners.add(listener);
+
+    return () => {
+      this.statusListeners.delete(listener);
+    };
+  };
+
+  public readonly getStatus = () => this.status;
+
+  /** The project keys the stream covers now. */
+  public get projectKeys() {
+    return this.keys;
+  }
+
+  /** Listens to events; returns the function that stops listening. */
+  public subscribe(listener: Listener<LiveEvent>) {
+    this.eventListeners.add(listener);
+
+    return () => {
+      this.eventListeners.delete(listener);
+    };
+  }
+
+  /** Adds project keys to the stream until the returned function runs. */
+  public watch(projectKeys: readonly string[]) {
+    const id = this.nextWatcher++;
+
+    this.watchers.set(
+      id,
+      projectKeys.flatMap((key) => {
+        const normal = key.trim().toUpperCase();
+
+        return normal === "" ? [] : [normal];
+      }),
+    );
+    this.keysChanged();
+
+    return () => {
+      if (this.watchers.delete(id)) this.keysChanged();
+    };
+  }
+
+  /** Holds the connection open until the returned function runs. */
+  public start() {
+    this.holders += 1;
+    this.open();
+    let released = false;
+
+    return () => {
+      if (released) return;
+
+      released = true;
+      this.holders = Math.max(0, this.holders - 1);
+
+      if (this.holders === 0) this.close();
+    };
+  }
+
+  /** Closes the connection whoever holds it (sign-out). */
+  public stop() {
+    this.close();
+  }
+
+  /**
+   * The access mode or directory changed: reconsider the stream. It opens
+   * again only when the stream it would open differs from the current one:
+   * a project left out as unreadable is readable again, or, with nothing
+   * watched, an access-only stream is now wanted or no longer allowed.
+   */
+  public refresh() {
+    if (!this.running) return;
+
+    const readable = this.options.readableKeys();
+
+    if (readable && [...this.unreadable].some((key) => readable.has(key))) {
+      this.unreadable = new Set(
+        [...this.unreadable].filter((key) => !readable.has(key)),
+      );
+      this.keysChanged();
+
+      return;
+    }
+
+    if (this.keys.length > 0) return;
+
+    const accessOnly = this.options.accessOnlyAllowed();
+
+    if (accessOnly === (this.status === "idle")) this.schedule(0);
+  }
+
+  /** Tells listeners that access changed outside the stream. */
+  public announceAccessChanged() {
+    this.emit({ type: "accessChanged" });
+  }
+
+  private open() {
+    if (this.running) return;
+
+    this.running = true;
+    this.connectedBefore = false;
+    this.notFoundAnnounced = null;
+
+    this.failures = 0;
+    this.unauthorised = 0;
+    this.schedule(0);
+  }
+
+  private close() {
+    this.running = false;
+    this.clearTimers();
+    this.abort();
+    this.setStatus("off");
+  }
+
+  private keysChanged() {
+    const union = new Set<string>();
+
+    for (const keys of this.watchers.values())
+      for (const key of keys) union.add(key);
+
+    this.unreadable = new Set(
+      [...this.unreadable].filter((key) => union.has(key)),
+    );
+
+    const wanted = [...union]
+      .filter((key) => !this.unreadable.has(key))
+      .toSorted();
+
+    const next = wanted.slice(0, maxWatchedProjects);
+
+    if (wanted.length > maxWatchedProjects)
+      console.warn(
+        `Live updates cover the first ${maxWatchedProjects} of ${wanted.length} watched projects.`,
+      );
+
+    if (next.join(",") === this.keys.join(",")) return;
+
+    this.keys = next;
+
+    if (this.running) {
+      this.failures = 0;
+      this.schedule(keyChangeDebounceMs);
+    }
+  }
+
+  private schedule(delayMs: number) {
+    this.clearTimers();
+    this.abort();
+    this.attempt += 1;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.connect();
+    }, delayMs);
+  }
+
+  private async connect() {
+    if (!this.running) return;
+
+    const { keys } = this;
+
+    if (keys.length === 0 && !this.options.accessOnlyAllowed()) {
+      this.setStatus("idle");
+
+      return;
+    }
+
+    const controller = new AbortController();
+    const connection: Connection = { sawReady: false, keys };
+
+    this.controller = controller;
+    this.setStatus(this.connectedBefore ? "reconnecting" : "connecting");
+    this.watchStall(controller);
+
+    try {
+      await this.options.transport.open({
+        projectKeys: keys,
+        signal: controller.signal,
+        onEvent: (event) => {
+          this.handle(event, controller, connection);
+        },
+        onActivity: () => {
+          this.watchStall(controller);
+        },
+      });
+
+      if (controller.signal.aborted && this.controller !== controller) return;
+
+      // The server ends every stream within three minutes; open the next one.
+      this.controller = null;
+      this.setStatus("reconnecting");
+      this.schedule(connection.sawReady ? 0 : this.nextBackoff());
+    } catch (error) {
+      if (controller.signal.aborted && this.controller !== controller) return;
+
+      this.controller = null;
+      this.handleFailure(error, keys);
+    }
+  }
+
+  /** Aborts a connection that has been silent for too long; it then reconnects. */
+  private watchStall(controller: AbortController) {
+    if (this.stallTimer !== null) clearTimeout(this.stallTimer);
+
+    this.stallTimer = setTimeout(() => {
+      this.stallTimer = null;
+
+      if (this.controller === controller) controller.abort();
+    }, stallTimeoutMs);
+  }
+
+  private handle(
+    event: SseEvent,
+    controller: AbortController,
+    connection: Connection,
+  ) {
+    if (controller.signal.aborted) return;
+
+    switch (event.event) {
+      case "ready": {
+        connection.sawReady = true;
+        this.failures = 0;
+        this.unauthorised = 0;
+
+        if (this.notFoundAnnounced === connection.keys.join(","))
+          this.notFoundAnnounced = null;
+
+        this.setStatus("live");
+
+        const reconnected = this.connectedBefore;
+
+        this.connectedBefore = true;
+
+        if (reconnected)
+          void this.afterIdentity({ type: "ready", reconnected: true });
+        else this.emit({ type: "ready", reconnected: false });
+
+        break;
+      }
+
+      case "issueChanged": {
+        const change = parseChange(event.data);
+
+        if (change) this.emit({ type: "issueChanged", change });
+
+        break;
+      }
+
+      case "accessChanged": {
+        void this.afterIdentity({ type: "accessChanged" });
+
+        break;
+      }
+
+      default: {
+        break;
+      }
+    }
+  }
+
+  /**
+   * Reloads identity, then emits: listeners see the new access. When the
+   * reload fails the event still goes out, so pages refetch what they show.
+   */
+  private async afterIdentity(event: LiveEvent) {
+    try {
+      await this.options.reloadIdentity();
+    } catch {
+      // Identity keeps its last good value until the next reload.
+    }
+
+    this.emit(event);
+  }
+
+  private handleFailure(error: unknown, keys: readonly string[]) {
+    // No token: the session has already ended.
+    if (error instanceof AuthenticationRequiredError) {
+      this.stop();
+
+      return;
+    }
+
+    const failure = toApiError(error);
+
+    this.setStatus("unavailable");
+
+    switch (failure.kind) {
+      case "accessRequired": {
+        this.options.onAccessRequired();
+        break;
+      }
+
+      case "unauthorised": {
+        this.unauthorised += 1;
+
+        if (this.unauthorised >= unauthorisedLimit) {
+          this.unauthorised = 0;
+          this.options.onUnauthorised();
+
+          if (!this.running) return;
+        }
+
+        break;
+      }
+
+      case "notFound": {
+        void this.leaveOutUnreadable(keys);
+
+        return;
+      }
+
+      case "invalid": {
+        // The key set is invalid; wait until it changes.
+        console.warn("The update stream refused the watched projects.", keys);
+
+        return;
+      }
+
+      default: {
+        break;
+      }
+    }
+
+    this.schedule(this.nextBackoff());
+  }
+
+  /**
+   * After a 404: leaves out the keys that are no longer readable, then
+   * reconnects with back-off, whether or not identity and the directory
+   * could be reloaded. A reload that fails (a brief outage) leaves the keys
+   * as they are; the next 404 tries again.
+   */
+  private async leaveOutUnreadable(keys: readonly string[]) {
+    const { attempt } = this;
+
+    try {
+      await this.dropUnreadable(keys);
+    } catch {
+      // Nothing was reloaded; the next connection asks again.
+    }
+
+    if (this.running && attempt === this.attempt)
+      this.schedule(this.nextBackoff());
+  }
+
+  private async dropUnreadable(keys: readonly string[]) {
+    const known = this.options.readableKeys();
+    const expected = known ? keys.filter((key) => !known.has(key)) : [];
+
+    if (expected.length > 0) {
+      this.leaveOut(expected);
+
+      return;
+    }
+
+    if (this.notFoundAnnounced !== keys.join(",")) {
+      this.notFoundAnnounced = keys.join(",");
+      await this.options.reloadIdentity();
+      this.emit({ type: "accessChanged" });
+    }
+
+    const readable = await this.options.reloadReadableKeys();
+
+    if (!this.running) return;
+
+    const gone = readable ? keys.filter((key) => !readable.has(key)) : [];
+
+    if (gone.length > 0) this.leaveOut(gone);
+  }
+
+  private leaveOut(keys: readonly string[]) {
+    this.unreadable = new Set([...this.unreadable, ...keys]);
+    this.keysChanged();
+  }
+
+  private nextBackoff() {
+    const base = Math.min(backoffMaxMs, backoffFirstMs * 2 ** this.failures);
+    const random = this.options.random ?? Math.random;
+
+    this.failures += 1;
+
+    return Math.round(base * (0.8 + random() * 0.4));
+  }
+
+  private emit(event: LiveEvent) {
+    if (!this.running) return;
+
+    for (const listener of this.eventListeners) listener(event);
+  }
+
+  private setStatus(status: LiveStatus) {
+    if (this.status === status) return;
+
+    this.status = status;
+
+    for (const listener of this.statusListeners) listener();
+  }
+
+  private abort() {
+    const { controller } = this;
+
+    this.controller = null;
+    controller?.abort();
+  }
+
+  private clearTimers() {
+    if (this.timer !== null) clearTimeout(this.timer);
+
+    if (this.stallTimer !== null) clearTimeout(this.stallTimer);
+
+    this.timer = null;
+    this.stallTimer = null;
+  }
+}

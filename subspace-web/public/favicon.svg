@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="136 136 240 240">
+  <title>Subspace</title>
+  <rect x="136" y="136" width="240" height="240" rx="48" fill="#131312"/>
+  <g transform="translate(256 256) rotate(-45) scale(0.78)" fill="none" stroke="#f0efed" stroke-width="20" stroke-linejoin="miter" stroke-linecap="butt"><path d="M-160 0H160"/><path d="M-104 0A104 104 0 0 1 92.2605 -48H-52"/><path d="M104 0A104 104 0 0 1-92.2605 48H52"/></g>
+</svg>

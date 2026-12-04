@@ -1,0 +1,10 @@
+node_modules
+dist
+dist-mock
+coverage
+playwright-report
+test-results
+.tanstack
+*.log
+.env
+.env.*

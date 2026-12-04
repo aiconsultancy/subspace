@@ -8,6 +8,10 @@ if [[ -z "${COMPOSE_PROJECT_NAME:-}" || "$COMPOSE_PROJECT_NAME" == subspace ]]; 
 fi
 
 api_binding="$(docker compose port api 3000)"
+# The API image serves the web app at / and its sign-in settings at /config.json.
+app="http://127.0.0.1:${api_binding##*:}"
+curl --fail --silent "$app/issues/ABC-1" | grep -qi '^<!doctype html>'
+curl --fail --silent "$app/config.json" | grep -Fq '"kind":"dev"'
 verify() {
     python3 scripts/local-stack/check-demo.py "${api_binding##*:}" "$1"
 }

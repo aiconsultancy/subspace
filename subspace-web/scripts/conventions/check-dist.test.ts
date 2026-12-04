@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  checkMockDist,
+  checkProductionDist,
+  entryAssets,
+  entryBudgetBytes,
+} from "./check-dist.ts";
+
+import type { DistFile } from "./check-dist.ts";
+
+function file(path: string, content: string): DistFile {
+  return { path, content: Buffer.from(content) };
+}
+
+const html = file(
+  "index.html",
+  '<script type="module" crossorigin src="/assets/index-a1.js"></script><link rel="stylesheet" href="/assets/index-b2.css">',
+);
+
+describe("entryAssets", () => {
+  it("lists the scripts and styles the HTML loads up front", () => {
+    expect(entryAssets(html.content.toString())).toStrictEqual([
+      "assets/index-a1.js",
+      "assets/index-b2.css",
+    ]);
+  });
+});
+
+describe("checkProductionDist", () => {
+  it("passes a clean build within budget", () => {
+    expect(
+      checkProductionDist([
+        html,
+        file("assets/index-a1.js", "console.log(1)"),
+        file("assets/index-b2.css", "a{}"),
+      ]),
+    ).toStrictEqual([]);
+  });
+
+  it("reports mock markers and the mock worker", () => {
+    const findings = checkProductionDist([
+      html,
+      file("assets/index-a1.js", 'const who = "someone@example.test";'),
+      file("assets/index-b2.css", "a{}"),
+      file("mockServiceWorker.js", ""),
+    ]);
+
+    expect(findings.map((finding) => finding.file)).toStrictEqual([
+      "assets/index-a1.js",
+      "mockServiceWorker.js",
+    ]);
+  });
+
+  it("reports an entry bundle over budget", () => {
+    const noise = Array.from({ length: entryBudgetBytes }, (_, index) =>
+      ((index * 7919) % 65_536).toString(36),
+    ).join("");
+
+    const findings = checkProductionDist([
+      html,
+      file("assets/index-a1.js", noise),
+      file("assets/index-b2.css", "a{}"),
+    ]);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("over the");
+  });
+});
+
+describe("checkMockDist", () => {
+  it("requires every marker in a mock build", () => {
+    expect(
+      checkMockDist([
+        file("assets/a.js", '"subspace-web-mock-api"'),
+        file("mockServiceWorker.js", ""),
+      ]).map((finding) => finding.message),
+    ).toStrictEqual([
+      'the mock build lacks "example.test", so the production scan proves nothing',
+    ]);
+  });
+});
