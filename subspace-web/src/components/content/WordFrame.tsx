@@ -1,10 +1,10 @@
 import { cn } from "cn";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { use, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { previewFailure } from "@/lib/office/errors.ts";
 
 import { closeFileViewer } from "./file-viewer-store.ts";
-import { loadWordPreview } from "./office-loaders.ts";
+import { OfficeLoadersContext } from "./office-loaders.ts";
 import { ViewerStatus } from "./ViewerStatus.tsx";
 import { prepareWordFrame } from "./word-frame.ts";
 
@@ -28,6 +28,7 @@ export function WordFrame({ blob, title, onFailed }: WordFrameProps) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [ready, setReady] = useState(false);
   const fail = useEffectEvent(onFailed);
+  const { loadWordPreview } = use(OfficeLoadersContext);
 
   useEffect(() => {
     const frameDocument = frame.current?.contentDocument ?? null;
@@ -71,7 +72,7 @@ export function WordFrame({ blob, title, onFailed }: WordFrameProps) {
       frameDocument?.removeEventListener("keydown", onFrameKey);
       host?.remove();
     };
-  }, [blob]);
+  }, [blob, loadWordPreview]);
 
   return (
     <div className="relative size-full">

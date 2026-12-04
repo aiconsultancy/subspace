@@ -1,3 +1,5 @@
+import { createContext } from "react";
+
 import { PreviewLoadError } from "@/lib/office/errors.ts";
 
 /**
@@ -40,3 +42,18 @@ export async function loadWorkbookReader() {
     skippedSheetsNote: workbook.skippedSheetsNote,
   };
 }
+
+/** How the viewer loads its Word and Excel previewers. */
+export interface OfficeLoaders {
+  readonly loadWordPreview: typeof loadWordPreview;
+  readonly loadWorkbookReader: typeof loadWorkbookReader;
+}
+
+/**
+ * The loaders the viewer uses: the real chunks unless a test or preview
+ * provides others, as `<OfficeLoadersContext value={loaders}>`.
+ */
+export const OfficeLoadersContext = createContext<OfficeLoaders>({
+  loadWordPreview,
+  loadWorkbookReader,
+});

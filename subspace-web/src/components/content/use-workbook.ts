@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { use, useEffect, useState } from "react";
 
 import { OfficePreviewError, previewFailure } from "@/lib/office/errors.ts";
 
-import { loadWorkbookReader } from "./office-loaders.ts";
+import { OfficeLoadersContext } from "./office-loaders.ts";
 
 import type { SheetModel } from "@/lib/office/sheet-grid.ts";
 import type { WorkbookModel } from "@/lib/office/xlsx-workbook.ts";
@@ -31,6 +31,8 @@ export function useWorkbook(blob: Blob, attempt: number): WorkbookState {
     readonly attempt: number;
     readonly workbook: WorkbookState;
   }>({ attempt, workbook: { status: "loading" } });
+
+  const { loadWorkbookReader } = use(OfficeLoadersContext);
 
   useEffect(() => {
     let live = true;
@@ -66,7 +68,7 @@ export function useWorkbook(blob: Blob, attempt: number): WorkbookState {
     return () => {
       live = false;
     };
-  }, [blob, attempt]);
+  }, [blob, attempt, loadWorkbookReader]);
 
   return state.attempt === attempt ? state.workbook : { status: "loading" };
 }

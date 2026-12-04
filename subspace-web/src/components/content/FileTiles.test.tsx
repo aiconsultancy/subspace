@@ -123,6 +123,85 @@ describe("FileTiles", () => {
     ).resolves.toBeVisible();
   });
 
+  it("says while a file loads", async () => {
+    const user = userEvent.setup();
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+
+    server.use(
+      http.get(
+        "*/api/v1/issues/attachments/:id",
+        async () => {
+          await held;
+
+          return problem(404, "Not found.");
+        },
+        { once: true },
+      ),
+    );
+
+    await renderContent(<FileTiles files={files} label="Attachments" />);
+    await user.click(tile("deployment-notes.txt"));
+
+    expect(
+      within(screen.getByRole("dialog")).getByRole("status"),
+    ).toHaveTextContent("Loading deployment-notes.txt…");
+
+    release();
+
+    await expect(screen.findByRole("alert")).resolves.toHaveTextContent(
+      "deployment-notes.txt didn’t open",
+    );
+  });
+
+  it("says while it downloads, and shows a failed download until the next move", async () => {
+    const user = userEvent.setup();
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+
+    server.use(
+      http.get(
+        "*/api/v1/issues/attachments/:id",
+        async () => {
+          await held;
+
+          return problem(404, "Not found.");
+        },
+        { once: true },
+      ),
+    );
+
+    await renderContent(<FileTiles files={files} label="Attachments" />);
+    await user.click(tile("kick-off.pptx"));
+
+    const dialog = screen.getByRole("dialog", { name: "kick-off.pptx" });
+
+    const headerDownload = within(within(dialog).getByRole("banner")).getByRole(
+      "button",
+      { name: "Download" },
+    );
+
+    await user.click(headerDownload);
+
+    const busy = within(dialog).getAllByRole("button", {
+      name: "Downloading…",
+    });
+
+    expect(busy).toHaveLength(2);
+
+    for (const button of busy) expect(button).toBeDisabled();
+
+    release();
+
+    const problemLine = await within(dialog).findByRole("alert");
+
+    expect(problemLine).toHaveTextContent(
+      "This file isn’t available. It doesn’t exist, or you don’t have access to it.",
+    );
+
+    await user.click(within(dialog).getByRole("button", { name: "Previous" }));
+
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("has no accessibility violations, closed or open", async () => {
     const user = userEvent.setup();
 
