@@ -94,7 +94,9 @@ captains on IRC, always marked as acting for that person (see
 4. **Deploy.** From a checkout of Subspace at the pinned commit, run the
    installer as `fleet/` records it, with `--stargate-ref` set to the
    Stargate pin: dry run first, then the real run. Build images, the hosted
-   API and the desktop from the same commits. Then ask everyone to run
+   API and the desktop from the same commits. The API image now includes the
+   web app: build it with `--build-context web=<checkout>/subspace-web`, or
+   with `--build-arg WEB=none` for the API alone (see `hosting/README.md`). Then ask everyone to run
    `python3 scripts/agent-kit.py setup` again so their helpers match.
 
 Pins only move forward through review, so what is deployed is always

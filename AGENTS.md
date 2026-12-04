@@ -24,6 +24,7 @@ README and documentation index to find the pages relevant to your change.
 | [`subspace-desktop/`](subspace-desktop/README.md) | Rust and GPUI desktop app with Spaces, service clients, a terminal and web Spaces. | [AGENTS.md](subspace-desktop/AGENTS.md) |
 | [`subspace-irc/`](subspace-irc/README.md) | Ergo IRCd packaged as a container. | |
 | [`subspace-api/`](subspace-api/README.md) | TypeScript HTTP API for the issue tracker, initiatives and fleets. | [AGENTS.md](subspace-api/AGENTS.md) |
+| [`subspace-web/`](subspace-web/README.md) | React browser app for the tracker, built into the API image and served by the API at `/`. | [AGENTS.md](subspace-web/AGENTS.md) |
 | [`subspace-installer/`](subspace-installer/README.md) | Installer for fleet VMs. | |
 
 ## Toolchains
@@ -40,6 +41,11 @@ README and documentation index to find the pages relevant to your change.
   SQLite is opt-in. WorkOS is the default identity provider, with optional
   Entra and an explicitly enabled local development provider. Use oxlint and
   `bun test`.
+- **Web app.** React and strict TypeScript, built with Vite. Node 26.5.0 and
+  pnpm 11 are pinned through the [web app mise config](subspace-web/mise.toml).
+  Its API types are generated from `subspace-api/openapi.json`. The API serves
+  the build from `WEB_DIR`, on its own origin, and publishes the sign-in
+  settings at `/config.json`.
 - **IRC.** Ergo IRCd runs under Docker Compose.
 - **Installer.** Bash for Ubuntu LTS VMs. It sets up stargate, OpenCode (the
   default agent harness), CLIProxyAPI and agentsview.
@@ -279,9 +285,9 @@ Plain `make` or `make help` lists the root targets. From the repository root:
   then the desktop.
 - `make release-check` checks release tooling and is also part of root
   `make check`. `make hooks` installs the prek hooks on a fresh checkout.
-- `make stack-up` runs PostgreSQL, the API and IRC from the root
-  `compose.yaml` on loopback with demo data, and `make stack-reset` removes
-  them. See [Run the whole system locally](README.md#run-the-whole-system-locally).
+- `make stack-up` runs PostgreSQL, the API with the web app and IRC from the
+  root `compose.yaml` on loopback with demo data, and `make stack-reset`
+  removes them. See [Run the whole system locally](README.md#run-the-whole-system-locally).
 - Other targets are forwarded to the desktop Makefile, so `make run` also
   works from the root.
 
@@ -293,6 +299,7 @@ Run project commands from the owning folder.
 | Desktop | `mise install`, `make run`, `make test`, `make check`, `make quality`. Use `make interfaces` for the headless product interface and `MISE_ENV=terminal make check-terminal` for the terminal. Run `make audit` after dependency changes. |
 | IRC | `docker compose config --quiet` validates the configuration. `docker compose up --build -d` starts the server. |
 | API | `bun install --frozen-lockfile` installs pinned dependencies. Run `bun test` and use the scripts in `package.json` for linting, type checking and running the API. `bun run` lists them. |
+| Web app | `mise run deps` installs pinned dependencies and `mise run check` runs everything a pull request must pass. `mise run dev` starts Vite on `http://localhost:5173` against the API from `make stack-up`, and `mise run dev:mock` runs without an API. Run `mise run api-types` after changing `subspace-api/openapi.json`, and `mise run e2e` for the browser tests. |
 | Installer | Use `bash -n` and `shellcheck` on changed scripts, including the root `install.sh`. Run `python3 -B subspace-installer/tests/policy_test.py` (Python 3.10 or later). Follow the installer README for the fleet setup commands and VM checks, and INSTALL.md for the host installer. |
 
 See the project guidance for prerequisites, integration checks and release

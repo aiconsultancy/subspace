@@ -143,6 +143,13 @@ IRC_AUTH_SERVERS=fleet.example.com:6697
 The current agent skills support WorkOS, not Entra. Network presence does
 not substitute for sign-in.
 
+The same origin serves the web app: open `https://fleet.example.com/` in a
+browser. It is the API's own origin, so the app needs no CORS and no address
+of its own, and it signs in with the API's WorkOS or Entra settings, which it
+reads from `/config.json`. Register `https://fleet.example.com/auth/callback`
+as a redirect URI with the identity provider. Development sign-in is never
+offered on this route, because the API it proxies runs production sign-in.
+
 Test on a workstation on that route, with the tunnel closed:
 
 ```sh
@@ -201,11 +208,16 @@ ports to the same ports on `127.0.0.1` on your computer:
 
 | Port | Service |
 | --- | --- |
-| 3000 | Subspace API |
+| 3000 | Subspace API and the web app (`http://127.0.0.1:3000/`) |
 | 6667, 6697 | IRC (plain and TLS) when IRC runs on the fleet VM |
 | 8070 | Stargate dashboard |
 | 8080 | AgentsView |
 | 8484 | Stargate Fleet API, when it is on |
+
+The web app is on the API's port, the same origin as the API. Through the
+tunnel it offers development sign-in, as the desktop does: only someone with
+the tunnel reaches it, which is why the API must never be exposed another way
+while development sign-in is on.
 
 For a local VM, SSH listens only on your computer's loopback, so nothing else
 can reach the VM. For a cloud VM, keep SSH closed to the internet:

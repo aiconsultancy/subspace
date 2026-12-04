@@ -1284,11 +1284,14 @@ def docker_ready():
 
 def outbound_targets(answers):
     """What the install downloads from, as (label, URL, proxy): GitHub (Stargate and the pinned releases),
-    Docker's repository when the VM runs containers and has no Docker yet, and the package mirrors, probed
-    through apt's own proxy as apt reaches them."""
+    Docker's repository when the VM runs containers and has no Docker yet, the npm registry when it builds the
+    API image with the web app, and the package mirrors, probed through apt's own proxy as apt reaches them."""
     targets = [("GitHub", "https://github.com", None)]
     if (answers.get("api") or answers.get("irc") == "local") and not docker_ready():
         targets.append(("Docker's package repository", "https://download.docker.com", None))
+    if answers.get("api"):
+        # The API image builds the web app, installing its packages.
+        targets.append(("the npm registry", "https://registry.npmjs.org", None))
     proxies = apt_proxies()
     targets += [("the package mirror", url, proxies.get(urlsplit(url).scheme)) for url in apt_mirrors()]
     return targets
@@ -2870,15 +2873,25 @@ def planned_api_block(answers):
     return block
 
 
+def replace_tree(source, target, *ignored):
+    """Copy source to target through a staging folder beside it, replacing what an earlier run left."""
+    staging = target.with_name(target.name + ".new")
+    shutil.rmtree(staging, ignore_errors=True)
+    shutil.copytree(source, staging, ignore=shutil.ignore_patterns(*ignored))
+    shutil.rmtree(target, ignore_errors=True)
+    staging.rename(target)
+
+
 def api_up(answers, secret_store, migrate=False):
     source = PAYLOAD / "subspace-api"
     require((source / "compose.yaml").is_file(), "The payload has no subspace-api/compose.yaml.")
+    web = PAYLOAD / "subspace-web"
+    require((web / "package.json").is_file(), "The payload has no subspace-web/package.json, the web app the API "
+            "image builds. Run the installer from a complete checkout.")
     API_DIR.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    staging = API_DIR.with_name("api.new")
-    shutil.rmtree(staging, ignore_errors=True)
-    shutil.copytree(source, staging, ignore=shutil.ignore_patterns("node_modules", ".data", ".env", "__pycache__"))
-    shutil.rmtree(API_DIR, ignore_errors=True)
-    staging.rename(API_DIR)
+    replace_tree(source, API_DIR, "node_modules", ".data", ".env", "__pycache__")
+    # The API image builds the web app from this folder: compose.yaml names it as ../subspace-web.
+    replace_tree(web, web_source(), "node_modules", "dist")
     slug = answers["slug"]
     external = database_url(answers["databaseUrlFile"]) if external_database(answers) else None
     environment = {
@@ -2927,6 +2940,11 @@ def api_up(answers, secret_store, migrate=False):
     say("building and starting the Subspace API and PostgreSQL (loopback only)")
     compose("up", "--detach", "--wait", "--wait-timeout", "300", "--build")
     return dev_auth_enabled()
+
+
+def web_source():
+    """The web app's sources, beside API_DIR, where the API's compose.yaml finds its `web` build context."""
+    return API_DIR.with_name("subspace-web")
 
 
 def database_ca_copy():
