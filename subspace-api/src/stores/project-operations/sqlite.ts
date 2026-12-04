@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { ProjectLookup } from "../project-lookup/lookup";
+import { projectLeadJoin } from "../project-lookup/query";
 import { decodeSqliteProject } from "../project-lookup/sqlite";
 import { takeIssueNumberWith } from "./counter";
 
@@ -17,13 +18,7 @@ export function listProjectRowsSqlite(db: SqliteReader, organisationId: string, 
     const rows = yield* db
       .select({ project: sqlite.projects, lead: sqlite.users })
       .from(sqlite.projects)
-      .innerJoin(
-        sqlite.users,
-        and(
-          eq(sqlite.projects.leadId, sqlite.users.id),
-          eq(sqlite.projects.organisationId, sqlite.users.organisationId),
-        ),
-      )
+      .innerJoin(sqlite.users, projectLeadJoin(sqlite.projects, sqlite.users))
       .where(and(eq(sqlite.projects.organisationId, canonical(organisationId)), visible));
     return yield* Effect.forEach(rows, ({ project, lead }) =>
       Effect.map(decodeSqliteProject(project), (decoded): ProjectLookup => ({

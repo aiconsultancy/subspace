@@ -1,4 +1,4 @@
-import { asc, eq, sql, type SQLWrapper } from "drizzle-orm";
+import { asc, sql, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -7,12 +7,10 @@ import type { InitiativeQuery } from "../../initiative-contract";
 import { loadFleetReads, sqliteRows } from "../fleet-reads/queries";
 import { fleetReadDtos } from "../fleet-reads/reads";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
-import { projectLeadJoin } from "../project-lookup/query";
-import { decodeSqliteProject } from "../project-lookup/sqlite";
+import { listProjectRowsSqlite } from "../project-operations/sqlite";
 import { initiativeReadQueries } from "./query";
 import {
   distinctFleets,
-  type InitiativeProjectRow,
   type InitiativeReads,
   joinInitiativeRows,
   listInitiativeProjectsWith,
@@ -50,23 +48,6 @@ export function loadInitiativeRowsSqlite(db: SqliteReader, organisationId: strin
   });
 }
 
-/** Every project of the organisation with its lead, decoded from the SQLite schema. */
-function loadInitiativeProjectsSqlite(db: SqliteReader, organisationId: string) {
-  return Effect.gen(function* () {
-    const rows = yield* db
-      .select({ project: sqlite.projects, lead: sqlite.users })
-      .from(sqlite.projects)
-      .innerJoin(sqlite.users, projectLeadJoin(sqlite.projects, sqlite.users))
-      .where(eq(sqlite.projects.organisationId, organisationId));
-    return yield* Effect.forEach(rows, ({ project, lead }) =>
-      Effect.map(decodeSqliteProject(project), (decoded): InitiativeProjectRow => ({
-        project: decoded,
-        lead,
-      })),
-    );
-  });
-}
-
 function initiativeReadsSqlite(db: SqliteTransaction): InitiativeReads {
   return {
     memberInitiativeIds: (organisationId, userId) =>
@@ -76,7 +57,7 @@ function initiativeReadsSqlite(db: SqliteTransaction): InitiativeReads {
         .where(reads.membership(organisationId, userId))
         .pipe(Effect.map((rows) => rows.map(({ id }) => id))),
     rows: (organisationId) => loadInitiativeRowsSqlite(db, organisationId),
-    projects: (organisationId) => loadInitiativeProjectsSqlite(db, organisationId),
+    projects: (organisationId) => listProjectRowsSqlite(db, organisationId),
     policy: (member, rows) => sqliteInitiativeAuthorisation(db).load(member, rows),
   };
 }

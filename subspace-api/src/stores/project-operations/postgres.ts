@@ -3,6 +3,7 @@ import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { projects, users } from "../../schema";
 import type { ProjectLookup } from "../project-lookup/lookup";
+import { projectLeadJoin } from "../project-lookup/query";
 import { takeIssueNumberWith } from "./counter";
 
 /** Every project of the organisation with its lead, as the PostgreSQL project list has always read them. */
@@ -15,10 +16,7 @@ export function listProjectRowsPostgres(
     const rows = yield* db
       .select({ project: projects, lead: users })
       .from(projects)
-      .innerJoin(
-        users,
-        and(eq(projects.leadId, users.id), eq(projects.organisationId, users.organisationId)),
-      )
+      .innerJoin(users, projectLeadJoin(projects, users))
       .where(and(eq(projects.organisationId, organisationId), visible));
     return rows satisfies ProjectLookup[];
   });
