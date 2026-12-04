@@ -4,6 +4,21 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.15.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.14.0...subspace-framework-v0.15.0) (2026-12-04)
+
+
+### Features
+
+* **desktop:** add Movies and Business fleet universes ([60b6461](https://github.com/aiconsultancy/subspace/commit/60b64614155a700e06b75195193736785b3e03f4))
+* **framework:** add fleet universe appearance preference ([a8b0066](https://github.com/aiconsultancy/subspace/commit/a8b0066e05c23b69ea571a5603a5b097393691d7))
+
+
+### Bug Fixes
+
+* **desktop:** bound Channels thumbnail memory ([#94](https://github.com/aiconsultancy/subspace/issues/94)) ([c53592b](https://github.com/aiconsultancy/subspace/commit/c53592bce7a3a7d026b02ff4bf8a8c3bbea401a3))
+* **desktop:** improve Channels selection, issue editing and app updates ([#87](https://github.com/aiconsultancy/subspace/issues/87)) ([2cd617d](https://github.com/aiconsultancy/subspace/commit/2cd617df4754e7c5080e501adbde83fbe127cb4f))
+* **desktop:** share Channels attachments and stabilise refreshes ([#90](https://github.com/aiconsultancy/subspace/issues/90)) ([d37a424](https://github.com/aiconsultancy/subspace/commit/d37a4241a8ef9060015516fe72255671fcd3110b))
+
 ## [0.14.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.13.0...subspace-framework-v0.14.0) (2026-12-03)
 
 
