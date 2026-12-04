@@ -11,7 +11,10 @@ import {
   refusalCauses,
 } from "@/test/pairing.ts";
 import { renderApp } from "@/test/render.tsx";
-import { createBrowserStoreServices } from "@/test/services.ts";
+import {
+  createBrowserStoreServices,
+  createUnsavedPairingServices,
+} from "@/test/services.ts";
 
 import { refusalTexts } from "./pairing-refusals.ts";
 
@@ -29,6 +32,19 @@ async function submitInvite(invite: string) {
 }
 
 describe("pair this browser", () => {
+  it("says so when pairing fails for another reason", async () => {
+    await renderApp("/pair", {
+      persona: null,
+      auth: "pairing",
+      services: createUnsavedPairingServices(),
+    });
+    await submitInvite(sampleInvite);
+
+    await expect(
+      screen.findByText(/^Sign-in did not complete\./u),
+    ).resolves.toBeVisible();
+  });
+
   it("pairs with an invite and goes where sign-in was started", async () => {
     const { router } = await openPairPage();
 

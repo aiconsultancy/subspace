@@ -15,9 +15,9 @@ import { safeReturnUrl } from "@/lib/auth/return-url.ts";
 import { takeReturnUrl } from "@/lib/auth/session.ts";
 
 import { SignInLayout } from "./SignInLayout.tsx";
+import { signInNotices } from "./sign-in-notices.ts";
 
 import type { SubmitEvent } from "react";
-import type { AuthNotice } from "@/lib/auth/session.ts";
 import type { ProviderKind } from "@/lib/runtime-config.ts";
 
 const mockBuild = import.meta.env.MODE === "mock";
@@ -30,18 +30,6 @@ const MockTools = mockBuild
       return { default: module.MockTools };
     })
   : null;
-
-const notices: Readonly<Record<AuthNotice, string>> = {
-  expired:
-    "Your sign-in has expired, or Subspace did not accept it. Sign in again to continue.",
-  cancelled: "Sign-in was cancelled.",
-  failed:
-    "Sign-in did not complete. Try again, and ask a Subspace administrator if it keeps failing.",
-  pairingChanged:
-    "Subspace did not accept this browser’s key because its pairing settings have changed: pairing was turned off, or Subspace moved to a new address. This browser keeps its key; reload the page to try it again later, or sign in another way.",
-  unpaired:
-    "This browser is no longer paired: Subspace did not accept its key. The device may have been removed, or your account can no longer sign in this way. Pair it again with a new invite.",
-};
 
 const providerLabels: Readonly<Record<ProviderKind, string>> = {
   workos: "Sign in with single sign-on",
@@ -136,7 +124,7 @@ export function SignInPage() {
         </Callout>
       ) : null}
       {!broken && state.notice !== null ? (
-        <Callout tone="warning">{notices[state.notice]}</Callout>
+        <Callout tone="warning">{signInNotices[state.notice]}</Callout>
       ) : null}
       {otherProviders.map((provider) =>
         provider.kind === "dev" && !mockBuild ? (

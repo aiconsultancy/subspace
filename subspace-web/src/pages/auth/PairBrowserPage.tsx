@@ -13,6 +13,7 @@ import {
 } from "@/lib/pairing/invite.ts";
 
 import { refusalTexts } from "./pairing-refusals.ts";
+import { signInNotices } from "./sign-in-notices.ts";
 import { SignInLayout } from "./SignInLayout.tsx";
 
 import type { SubmitEvent } from "react";
@@ -52,6 +53,8 @@ export function PairBrowserPage() {
   const labelHelpId = useId();
   const busy = state.status === "signingIn" && state.provider === "pairing";
   const refusal = attempted && !busy ? state.refusal : null;
+  // A failure that is not a refusal, such as storage that would not save the key.
+  const notice = attempted && !busy && refusal === null ? state.notice : null;
 
   const otherProviders = state.providers.some(
     (provider) => provider.kind !== "pairing",
@@ -100,6 +103,11 @@ export function PairBrowserPage() {
             role="note"
           >
             {message.body}
+          </Callout>
+        )}
+        {notice === null ? null : (
+          <Callout tone="error" role="note">
+            {signInNotices[notice]}
           </Callout>
         )}
       </div>

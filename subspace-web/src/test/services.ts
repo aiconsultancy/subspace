@@ -47,6 +47,26 @@ export function createBrowserStoreServices() {
 }
 
 /**
+ * Test services whose pairing store will not save the paired key, as when
+ * the disk is full: a failure that is not a refusal.
+ */
+export function createUnsavedPairingServices() {
+  const store = memoryPairingStore();
+
+  return createTestServices({
+    createAdapter: async () =>
+      createPairingAdapter({
+        store: {
+          ...store,
+          writePaired: () => {
+            throw new Error("The disk is full.");
+          },
+        },
+      }),
+  });
+}
+
+/**
  * The app's services with an idle live transport, and query retries that
  * keep the app's rules but do not wait.
  */
