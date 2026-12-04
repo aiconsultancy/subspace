@@ -62,9 +62,9 @@ export function memberEditsPostgres(tx: Db): MemberEdits {
       ),
     insertMember: (values) =>
       Effect.map(tx.insert(users).values(values).returning(), ([row]) => row!),
-    updateMember: (memberId, change) =>
+    updateMember: (member, change) =>
       Effect.map(
-        tx.update(users).set(change).where(eq(users.id, memberId)).returning(),
+        tx.update(users).set(change).where(eq(users.id, member.id)).returning(),
         ([row]) => row!,
       ),
     setTokenRole: (memberId, tokenRole) =>

@@ -67,15 +67,14 @@ export function memberEditsSqlite(
         .values(values)
         .returning()
         .pipe(Effect.map(([row]) => row!)),
-    updateMember: (memberId, change) =>
+    updateMember: (before, change) =>
       Effect.gen(function* () {
-        const [before] = yield* tx.select().from(sqlite.users).where(eq(sqlite.users.id, memberId));
         const [row] = yield* tx
           .update(sqlite.users)
           .set(change)
-          .where(eq(sqlite.users.id, memberId))
+          .where(eq(sqlite.users.id, before.id))
           .returning();
-        if (row && accessColumnsChanged(before!, row)) yield* accessChanged(row.organisationId);
+        if (row && accessColumnsChanged(before, row)) yield* accessChanged(row.organisationId);
         return row!;
       }),
     setTokenRole: (memberId, tokenRole) =>
