@@ -916,6 +916,15 @@ for (const engine of engines)
         expect(other.createdById).toBe(fx.people.member);
         expect(yield* h.counter("main")).toBe(12);
         expect(yield* h.events()).toEqual(["MAIN-10 issueCreated", "MAIN-11 issueCreated"]);
+        // Keys are verbatim: neither case folding nor trimming joins distinct requests.
+        for (const key of ["KEY-1", " key-1 "]) {
+          const distinct = yield* h.create("admin", payload(fx.projects.main), key);
+          expect(distinct.id).not.toBe(first.id);
+          const unchanged = yield* untouched(h);
+          expect(yield* h.create("admin", payload(fx.projects.main), key)).toEqual(distinct);
+          expect(yield* untouched(h)).toEqual(unchanged);
+        }
+        expect(yield* h.counter("main")).toBe(14);
       }),
     );
 

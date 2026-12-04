@@ -25,6 +25,7 @@ import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import { sqliteTrackerRefreshStore } from "../tracker-refresh/sqlite";
 import { canonicalId, sqliteScopes } from "../workflow/scopes";
 import type { IssueCreateStore } from "./contract";
+import { issueCreationQuery } from "./creation-query";
 import { issueLabelQueries } from "./label-queries";
 import { createIssueWith } from "./policy";
 
@@ -44,14 +45,8 @@ export function issueCreateSqlite(
     ...issueLabelQueries(<Row extends object>(query: SQL) => tx.all<Row>(query), sqlite, org),
     creation: (createdById, idempotencyKey) =>
       tx
-        .select({ id: sqlite.issues.id, projectId: sqlite.issues.projectId })
-        .from(sqlite.issues)
-        .where(
-          and(
-            eq(sqlite.issues.organisationId, org),
-            eq(sqlite.issues.createdById, canonicalId(createdById)),
-            eq(sqlite.issues.idempotencyKey, idempotencyKey),
-          ),
+        .all<{ id: string; projectId: string }>(
+          issueCreationQuery(sqlite.issues, org, canonicalId(createdById), idempotencyKey),
         )
         .pipe(Effect.map(([row]) => row)),
     projectLookup: (organisationId, reference, policy) =>
