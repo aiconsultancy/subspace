@@ -1,4 +1,4 @@
-import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import {
@@ -20,6 +20,7 @@ import { lookupReadableIssuePostgres } from "../initiative-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { GithubEdits, GithubReadReads, GithubReadStore } from "./contract";
 import { githubProjectQueries } from "./query";
+import { repositoryEdits } from "./repository-edits";
 
 const query = githubProjectQueries({
   projectRepositories,
@@ -88,6 +89,9 @@ function readsPostgres(db: EffectPgDatabase): GithubReadReads {
 function editsPostgres(tx: EffectPgDatabase): GithubEdits {
   return {
     ...readsPostgres(tx),
+    ...repositoryEdits(projectRepositories, (statement) =>
+      tx.execute(statement).pipe(Effect.asVoid),
+    ),
     lockIssues: (organisationId) => lockInitiativeWrites(tx, organisationId).pipe(Effect.asVoid),
     mode: (member) => initiativeMode(tx, member),
     currentScopedActor: (member) => currentScopedActor(tx, member),
@@ -105,37 +109,6 @@ function editsPostgres(tx: EffectPgDatabase): GithubEdits {
         )
         .returning()
         .pipe(Effect.map(([row]) => row?.version)),
-    removeRepositoriesExcept: (organisationId, projectId, repositories) =>
-      tx
-        .delete(projectRepositories)
-        .where(
-          and(
-            eq(projectRepositories.organisationId, organisationId),
-            eq(projectRepositories.projectId, projectId),
-            repositories.length
-              ? notInArray(projectRepositories.repository, [...repositories])
-              : undefined,
-          ),
-        )
-        .pipe(Effect.asVoid),
-    addRepositories: (organisationId, projectId, repositories) =>
-      tx
-        .insert(projectRepositories)
-        .values(repositories.map((repository) => ({ organisationId, projectId, repository })))
-        .onConflictDoNothing()
-        .pipe(Effect.asVoid),
-    setCheckoutEnabled: (organisationId, projectId, repositories, enabled) =>
-      tx
-        .update(projectRepositories)
-        .set({ fleetCheckoutEnabled: enabled })
-        .where(
-          and(
-            eq(projectRepositories.organisationId, organisationId),
-            eq(projectRepositories.projectId, projectId),
-            inArray(projectRepositories.repository, repositories),
-          ),
-        )
-        .pipe(Effect.asVoid),
   };
 }
 

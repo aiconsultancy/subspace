@@ -468,6 +468,50 @@ function integrationWith(client: AppClient | null, organisationId?: string): Int
 type Run = (use: (backend: Backend) => Effect.Effect<void, unknown>) => Promise<void>;
 
 function cases(run: Run) {
+  test("repository mutations bind values, isolate the project and tenant, and preserve empty-input behaviour", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        const org = b.ids.org.toUpperCase();
+        const project = b.ids.projects.web.toUpperCase();
+        const quoted = "example/owner's-tool";
+        const start = yield* b.version("web");
+        const mappings = () => b.store.reads((reads) => reads.repositories(org, project));
+        yield* b.store.transaction((tx) =>
+          Effect.gen(function* () {
+            expect(() => tx.addRepositories(org, project, [])).toThrow(
+              "values() must be called with at least one value",
+            );
+            yield* tx.setCheckoutEnabled(org, project, [], true);
+            yield* tx.addRepositories(org, project, ["example/app", quoted, quoted]);
+            yield* tx.setCheckoutEnabled(org, project, ["example/app", quoted], true);
+            // Re-adding a conflict must not reset its checkout setting.
+            yield* tx.addRepositories(org, project, ["example/app"]);
+            yield* tx.setCheckoutEnabled(b.ids.foreignOrg, project, ["example/app"], false);
+            yield* tx.removeRepositoriesExcept(b.ids.foreignOrg, project, []);
+          }),
+        );
+        expect(yield* mappings()).toEqual([
+          { repository: "example/api", fleetCheckoutEnabled: false },
+          { repository: "example/app", fleetCheckoutEnabled: true },
+          { repository: quoted, fleetCheckoutEnabled: true },
+        ]);
+        yield* b.store.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx.removeRepositoriesExcept(org, project, [quoted]);
+            yield* tx.setCheckoutEnabled(org, project, [quoted], false);
+          }),
+        );
+        expect(yield* mappings()).toEqual([{ repository: quoted, fleetCheckoutEnabled: false }]);
+        yield* b.store.transaction((tx) => tx.removeRepositoriesExcept(org, project, []));
+        expect(yield* mappings()).toEqual([]);
+        expect(yield* b.repositories("other")).toEqual(["example/api"]);
+        expect(yield* b.repositories("archived")).toEqual(["example/app"]);
+        expect(yield* b.repositories("foreign")).toEqual(["example/app"]);
+        // These low-level operations do not own the project version bump.
+        expect(yield* b.version("web")).toBe(start);
+      }),
+    ));
+
   test("repository settings run on the selected database", () =>
     run((b) =>
       Effect.gen(function* () {

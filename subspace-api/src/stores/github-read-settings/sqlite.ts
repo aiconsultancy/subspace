@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, notInArray } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -9,6 +9,7 @@ import {
 import { decodeSqliteProject, lookupProjectSqlite } from "../project-lookup/sqlite";
 import type { GithubEdits, GithubReadReads, GithubReadStore } from "./contract";
 import { githubProjectQueries } from "./query";
+import { repositoryEdits } from "./repository-edits";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
@@ -93,6 +94,9 @@ export function readsSqlite(tx: SqliteTransaction): GithubReadReads {
 
 function editsSqlite(tx: SqliteTransaction): GithubEdits {
   const authorisation = sqliteInitiativeAuthorisation(tx);
+  const repositories = repositoryEdits(sqlite.projectRepositories, (statement) =>
+    tx.run(statement).pipe(Effect.asVoid),
+  );
   return {
     ...readsSqlite(tx),
     // BEGIN IMMEDIATE already holds the organisation's write lock for the whole transaction.
@@ -113,43 +117,12 @@ function editsSqlite(tx: SqliteTransaction): GithubEdits {
         )
         .returning()
         .pipe(Effect.map(([row]) => row?.version)),
-    removeRepositoriesExcept: (organisationId, projectId, repositories) =>
-      tx
-        .delete(sqlite.projectRepositories)
-        .where(
-          and(
-            eq(sqlite.projectRepositories.organisationId, canonical(organisationId)),
-            eq(sqlite.projectRepositories.projectId, canonical(projectId)),
-            repositories.length
-              ? notInArray(sqlite.projectRepositories.repository, [...repositories])
-              : undefined,
-          ),
-        )
-        .pipe(Effect.asVoid),
-    addRepositories: (organisationId, projectId, repositories) =>
-      tx
-        .insert(sqlite.projectRepositories)
-        .values(
-          repositories.map((repository) => ({
-            organisationId: canonical(organisationId),
-            projectId: canonical(projectId),
-            repository,
-          })),
-        )
-        .onConflictDoNothing()
-        .pipe(Effect.asVoid),
-    setCheckoutEnabled: (organisationId, projectId, repositories, enabled) =>
-      tx
-        .update(sqlite.projectRepositories)
-        .set({ fleetCheckoutEnabled: enabled })
-        .where(
-          and(
-            eq(sqlite.projectRepositories.organisationId, canonical(organisationId)),
-            eq(sqlite.projectRepositories.projectId, canonical(projectId)),
-            inArray(sqlite.projectRepositories.repository, repositories),
-          ),
-        )
-        .pipe(Effect.asVoid),
+    removeRepositoriesExcept: (org, project, names) =>
+      repositories.removeRepositoriesExcept(canonical(org), canonical(project), names),
+    addRepositories: (org, project, names) =>
+      repositories.addRepositories(canonical(org), canonical(project), names),
+    setCheckoutEnabled: (org, project, names, enabled) =>
+      repositories.setCheckoutEnabled(canonical(org), canonical(project), names, enabled),
   };
 }
 
