@@ -5,13 +5,13 @@ import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import {
+  lookupReadableIssueSqlite,
   readableIssueIdsSqlite,
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
 import type { DocumentReadStore } from "./contract";
 import { documentQueries } from "./queries";
-import { visibleIssueSqlite } from "./visible-issue";
 
 type Db = Pick<SqliteDatabase, "select">;
 
@@ -60,7 +60,12 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
     issueDocuments: (issueReference, filter) =>
       scoped((policy) =>
         Effect.gen(function* () {
-          const issue = yield* visibleIssueSqlite(db, member, policy, issueReference);
+          const issue = yield* lookupReadableIssueSqlite(
+            db,
+            { organisationId: organisation },
+            policy,
+            issueReference,
+          );
           if (!issue) return undefined;
           const rows = yield* documents().where(
             query.issueDocuments(issue.id, filter, visible(policy)),

@@ -717,6 +717,12 @@ function cases(run: Harness) {
           ["NAV-DOC-1"],
         );
         expect(
+          titles(
+            (yield* listDocumentsWith(engine.reads(ids.home.toUpperCase()), ids.home, "nav-3", {}))
+              .items,
+          ),
+        ).toEqual(["NAV-DOC-4", "NAV-DOC-1"]);
+        expect(
           yield* Effect.flip(listDocumentsWith(foreign, ids.foreign, ids.issue, {})),
         ).toMatchObject({ status: 404, detail: "Issue not found." });
         expect(yield* Effect.flip(listDocumentsWith(home, ids.home, "NAV-99", {}))).toMatchObject({

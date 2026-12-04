@@ -9,9 +9,11 @@ import {
   supersedePendingApprovalsSqlite,
 } from "../decision-writes/sqlite";
 import { documentReadStoreSqlite } from "../document-reads/sqlite";
-import { visibleIssueSqlite } from "../document-reads/visible-issue";
 import { lookupDocumentTypeSqlite } from "../document-types/sqlite";
-import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
+import {
+  lookupReadableIssueSqlite,
+  sqliteInitiativeAuthorisation,
+} from "../initiative-access/sqlite";
 import { humanApprovalStoreSqlite } from "../human-approvals/sqlite";
 import { issueActivityInput } from "../issue-activity/activity";
 import {
@@ -51,7 +53,7 @@ export function documentWritesSqlite(
     documents: documentReadStoreSqlite(tx, member),
     issue: (reference) =>
       Effect.flatMap(sqliteInitiativeAuthorisation(tx).scoped(member), (policy) =>
-        visibleIssueSqlite(tx, member, policy, reference),
+        lookupReadableIssueSqlite(tx, { organisationId: org }, policy, reference),
       ),
     writableProject: (projectId) =>
       readProjectForWriteSqlite(tx, member, projectId).pipe(Effect.map(({ project }) => project)),
