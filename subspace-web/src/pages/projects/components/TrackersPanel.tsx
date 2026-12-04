@@ -1,0 +1,46 @@
+import { TrackerCard } from "./TrackerCard.tsx";
+import { panelClass, panelHeadingClass } from "./panel.ts";
+
+import type { Tracker } from "@/integrations/projects/project-types.ts";
+
+export interface TrackersPanelProps {
+  readonly projectName: string;
+  /** Undefined while loading. */
+  readonly trackers: readonly Tracker[] | undefined;
+  readonly failed: boolean;
+}
+
+/** The project's trackers as cards; absent when there are none. */
+export function TrackersPanel({
+  projectName,
+  trackers,
+  failed,
+}: TrackersPanelProps) {
+  const shown = trackers ?? [];
+
+  if (shown.length === 0 && !failed) return null;
+
+  return (
+    <section
+      aria-labelledby="trackers-heading"
+      className={`${panelClass} mb-4`}
+    >
+      <h3 id="trackers-heading" className={`${panelHeadingClass} mb-3`}>
+        Trackers
+      </h3>
+      {shown.length === 0 ? (
+        <p className="text-[13px] text-muted-foreground">
+          The trackers did not load. Reload the page to try again.
+        </p>
+      ) : (
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-3">
+          {shown.map((tracker) => (
+            <li key={tracker.id} className="flex">
+              <TrackerCard tracker={tracker} projectName={projectName} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
