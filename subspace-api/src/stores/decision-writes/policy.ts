@@ -662,12 +662,20 @@ export function changeDecisionWith(
     if (!approval && !prior.primaryIssueId && issueIds?.length) {
       const recorder =
         prior.recordedById === actor.id ? actor : yield* store.approvals.member(prior.recordedById);
+      const wasAssigned = !!prior.assigneeId || (yield* store.hasAssignmentRevision(id));
+      const canChoosePrimary =
+        mayReassignDecision(actor, prior, joined.project.leadId, null) ||
+        (!!actor.agentRank && !wasAssigned);
+      if (requestedPrimaryIssueId && !canChoosePrimary)
+        return yield* Effect.fail(
+          problem(403, "You cannot set the primary issue of this proposal."),
+        );
       const ids = [...new Set(issueIds.map((issue) => issue.toLowerCase()))];
       const retainedWork =
         !requestedPrimaryIssueId &&
         recorder?.agentRank &&
         (yield* store.linkedIssueIds(id)).some((issue) => ids.includes(issue));
-      if (requestedPrimaryIssueId || (recorder?.agentRank && !retainedWork)) {
+      if (canChoosePrimary && (requestedPrimaryIssueId || (recorder?.agentRank && !retainedWork))) {
         if (input.version !== prior.version)
           return yield* Effect.fail(
             problem(
@@ -684,12 +692,7 @@ export function changeDecisionWith(
           !!recorder?.agentRank,
         );
         primaryIssueId = primary?.id;
-        if (
-          recorder?.agentRank &&
-          fields.assigneeId === undefined &&
-          !prior.assigneeId &&
-          !(yield* store.hasAssignmentRevision(id))
-        ) {
+        if (recorder?.agentRank && fields.assigneeId === undefined && !wasAssigned) {
           if (!primary?.ownerId)
             return yield* Effect.fail(problem(400, "Link an issue with a human owner."));
           yield* validateAssignee(store, actor, joined.project, primary.ownerId);

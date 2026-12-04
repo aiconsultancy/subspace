@@ -202,12 +202,12 @@ export function requireDecisionAnswerWith(
           decision.version,
         ),
       );
-    if (decision.assigneeId && (member.agentRank || member.id !== decision.assigneeId))
-      return yield* Effect.fail(problem(403, "The assigned person must answer this decision."));
     if (decision.choices && member.source === "mcp")
       return yield* Effect.fail(
         problem(403, "Answer this proposal from the chat controls or Decisions."),
       );
+    if (decision.assigneeId && (member.agentRank || member.id !== decision.assigneeId))
+      return yield* Effect.fail(problem(403, "The assigned person must answer this decision."));
     if (decision.humanResponseRequired && member.agentRank)
       return yield* Effect.fail(problem(403, "A person must resolve this decision."));
     if (member.agentRank && (decision.choices || (policy && decision.madeByType === "human")))

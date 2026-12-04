@@ -1273,24 +1273,35 @@ function contract(harness: Harness) {
         const captain = yield* b.member(ids.captain);
         const owner = yield* b.member(ids.owner);
         const chosen = yield* b.member(ids.ada);
+        yield* b.setActive(ids.former, true);
+        const contributor = yield* b.member(ids.former);
         const open = yield* b.create(captain, proposal());
         const assigned = yield* b.change(owner, open.id, {
           version: open.version,
           assigneeId: chosen.id,
         });
         expect(
-          yield* Effect.flip(b.change(captain, open.id, { issueIds: [ids.issueOne] })),
+          yield* Effect.flip(b.change(owner, open.id, { issueIds: [ids.issueOne] })),
         ).toMatchObject({ status: 409 });
         expect(
           yield* Effect.flip(
-            b.change(captain, open.id, {
+            b.change(contributor, open.id, {
+              version: assigned.version,
+              issueIds: [ids.issueOne],
+              primaryIssueId: ids.issueOne,
+            }),
+          ),
+        ).toMatchObject({ status: 403 });
+        expect(
+          yield* Effect.flip(
+            b.change(owner, open.id, {
               version: assigned.version,
               issueIds: [ids.issueTwo],
               primaryIssueId: ids.issueOne,
             }),
           ),
         ).toMatchObject({ status: 400 });
-        const linked = yield* b.change(captain, open.id, {
+        const linked = yield* b.change(owner, open.id, {
           version: assigned.version,
           issueIds: [ids.issueOne, ids.issueTwo],
           primaryIssueId: ids.issueOne,
@@ -1330,7 +1341,7 @@ function contract(harness: Harness) {
         ).toMatchObject({
           status: 409,
         });
-        const linked = yield* b.change(captain, opened.id, {
+        const linked = yield* b.change(owner, opened.id, {
           version: opened.version,
           issueIds: [ids.issueOne],
         });
