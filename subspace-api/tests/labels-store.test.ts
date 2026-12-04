@@ -74,6 +74,7 @@ function fixture() {
       createdByUserId: admin,
       defaultStateId: crypto.randomUUID(),
       requireFrontendDesignApproval: true,
+      state: "archived" as const,
     },
   };
 }
@@ -194,7 +195,7 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
       }),
     ));
 
-  test("enforces frontend rename authority and rolls back a failed audited change", () =>
+  test("enforces archived-project frontend rename authority and rolls back a failed audited change", () =>
     run(({ admin, editor, foreign, create, list, change, auditCount }) =>
       Effect.gen(function* () {
         const { id } = yield* create(admin, label("Frontend"));
@@ -218,6 +219,31 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
           name: "Changed",
         });
         expect(yield* auditCount(admin)).toBe(1);
+      }),
+    ));
+
+  test("rename preflights preserve exact names, current-ID exclusion and organisation scope", () =>
+    run(({ admin, foreign, create, change }) =>
+      Effect.gen(function* () {
+        const current = yield* create(admin, label("Café"));
+        yield* create(admin, label("café"));
+        yield* create(foreign, label("Foreign"));
+        const frontend = yield* create(foreign, label("Frontend"));
+
+        expect(yield* change(admin, current.id.toUpperCase(), label("Café"))).toMatchObject({
+          id: current.id,
+          name: "Café",
+        });
+        expect(yield* Effect.flip(change(admin, current.id, label("café")))).toMatchObject({
+          status: 409,
+        });
+        expect(yield* change(admin, current.id, label("CAFÉ"))).toMatchObject({ name: "CAFÉ" });
+        expect(yield* change(admin, current.id, label("Foreign"))).toMatchObject({
+          name: "Foreign",
+        });
+        expect(yield* change(foreign, frontend.id, label("Other"))).toMatchObject({
+          name: "Other",
+        });
       }),
     ));
 }
