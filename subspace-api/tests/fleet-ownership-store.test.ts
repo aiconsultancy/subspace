@@ -325,6 +325,38 @@ async function openPostgresBackend(): Promise<{ backend: Backend; database: Post
 }
 
 function defineScenarios(backend: () => Backend) {
+  test("ownership reads keep null fields distinct from missing and cross-tenant rows", async () => {
+    const b = backend();
+    const f = b.fixture;
+    const missing = crypto.randomUUID();
+    const seen = await b.transact((tx) =>
+      Effect.gen(function* () {
+        const human = yield* tx.reads.agent(f.org.toUpperCase(), f.owner.toUpperCase());
+        const agent = yield* tx.reads.agent(f.org.toUpperCase(), f.admiral.toUpperCase());
+        const project = yield* tx.reads.project(f.org.toUpperCase(), f.loneProject.toUpperCase());
+        const initiative = yield* tx.reads.initiative(f.org.toUpperCase(), f.loose.toUpperCase());
+        const absent = [];
+        for (const id of [f.owner, missing]) {
+          absent.push(yield* tx.reads.agent(f.otherOrg, id));
+        }
+        for (const id of [f.loneProject, missing]) {
+          absent.push(yield* tx.reads.project(f.otherOrg, id));
+        }
+        for (const id of [f.loose, missing]) {
+          absent.push(yield* tx.reads.initiative(f.otherOrg, id));
+        }
+        return { human, agent, project, initiative, absent };
+      }),
+    );
+    expect(seen).toEqual({
+      human: { agentRank: null, fleetId: null },
+      agent: { agentRank: "rearAdmiral", fleetId: f.alpha },
+      project: { initiativeId: null },
+      initiative: { parentId: null, fleetId: null },
+      absent: Array(6).fill(undefined),
+    });
+  });
+
   test("an agent dispatches in a project its fleet owns directly, and is refused in another fleet's", async () => {
     const b = backend();
     const f = b.fixture;
