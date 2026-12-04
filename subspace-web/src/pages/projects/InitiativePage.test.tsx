@@ -1,0 +1,136 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { HttpResponse, http } from "msw";
+import { describe, expect, it } from "vitest";
+
+import { initiativeIds } from "@/mocks/fixtures/people.ts";
+import { subInitiativeIds } from "@/mocks/fixtures/initiatives-tree.ts";
+import { server } from "@/test/msw-server.ts";
+import { renderApp } from "@/test/render.tsx";
+
+const platform = `/projects?initiative=${initiativeIds.platform}`;
+const portal = `/projects?initiative=${subInitiativeIds.portal}`;
+
+function failWith(status: number) {
+  return () => HttpResponse.json({ detail: "Failed." }, { status });
+}
+
+describe("an initiative's page", () => {
+  it("lists the initiative's projects and sets the tab title", async () => {
+    const { container } = await renderApp(platform);
+
+    await expect(
+      screen.findByRole("link", { name: "Platform API" }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Platform launch" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Mobile app" })).toBeNull();
+    await waitFor(() => {
+      expect(document.title).toBe("Platform launch · Subspace");
+    });
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("lists its sub-initiatives with their project counts", async () => {
+    await renderApp(platform);
+
+    const section = await screen.findByRole("region", {
+      name: "Sub-initiatives",
+    });
+
+    expect(
+      within(section).getByRole("link", {
+        name: "Developer portal · no projects yet",
+      }),
+    ).toHaveAttribute("href", portal);
+  });
+
+  it("shows a sub-initiative's trail and empty project list", async () => {
+    await renderApp(portal);
+
+    const trail = await screen.findByRole("navigation", { name: "Breadcrumb" });
+
+    expect(
+      within(trail).getByRole("link", { name: "Platform launch" }),
+    ).toBeVisible();
+    expect(within(trail).getByText("Developer portal")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(
+      screen.findByRole("heading", { name: "No projects yet" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("tells a member their role and where it comes from", async () => {
+    await renderApp(portal, { persona: "viewer" });
+
+    await expect(
+      screen.findByText(/^Your role here:/u),
+    ).resolves.toHaveTextContent(
+      "Your role here: Viewer, from Platform launch.",
+    );
+  });
+
+  it("says when the initiative is not found", async () => {
+    await renderApp(`/projects?initiative=${initiativeIds.mobile}`, {
+      persona: "viewer",
+    });
+
+    await expect(
+      screen.findByRole("heading", { name: "Initiative not found" }),
+    ).resolves.toBeVisible();
+  });
+});
+
+describe("an initiative's daily updates", () => {
+  it("shows the newest ten, the newest open, and pages back", async () => {
+    const user = userEvent.setup();
+
+    await renderApp(platform);
+
+    const updates = await screen.findByRole("list", { name: "Updates" });
+
+    await waitFor(() => {
+      expect(within(updates).getAllByRole("listitem")).toHaveLength(10);
+    });
+    expect(
+      within(updates).getByRole("heading", {
+        level: 3,
+        name: "Thursday 3 December 2026",
+      }),
+    ).toBeVisible();
+
+    await user.click(
+      screen.getByRole("button", { name: "Show older updates" }),
+    );
+
+    await waitFor(() => {
+      expect(within(updates).getAllByRole("listitem")).toHaveLength(13);
+    });
+    expect(
+      screen.queryByRole("button", { name: "Show older updates" }),
+    ).toBeNull();
+  });
+
+  it("says when the updates did not load", async () => {
+    server.use(
+      http.get("*/api/v1/initiatives/:id/daily-updates", failWith(500)),
+    );
+    await renderApp(platform);
+
+    const section = await screen.findByRole("region", { name: "Updates" });
+
+    await expect(within(section).findByRole("alert")).resolves.toBeVisible();
+  });
+
+  it("says when there are no updates yet", async () => {
+    await renderApp(portal);
+
+    await expect(
+      screen.findByRole("heading", { name: "No updates yet" }),
+    ).resolves.toBeVisible();
+  });
+});
