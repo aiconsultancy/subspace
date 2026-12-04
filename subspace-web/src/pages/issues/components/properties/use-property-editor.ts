@@ -9,8 +9,7 @@ import {
   sameDraft,
 } from "@/integrations/issues/properties.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-
-import { saveErrorText } from "./save-error.ts";
+import { writeProblem } from "@/lib/api/messages.ts";
 
 import type { Draft, PropertyField } from "@/integrations/issues/properties.ts";
 import type { IssueDetail } from "@/integrations/issues/types.ts";
@@ -35,6 +34,9 @@ interface Editing {
  * and version onto the newer issue; a refresh that makes the property read
  * only ends the edit with a note.
  */
+const conflictText =
+  "Someone else changed this issue. Your change is kept on their version; save it again.";
+
 export function usePropertyEditor(
   issue: IssueDetail,
   editable: ReadonlySet<PropertyField>,
@@ -87,7 +89,10 @@ export function usePropertyEditor(
       setEditing({
         ...current,
         saving: false,
-        error: saveErrorText(problem),
+        error:
+          problem.kind === "versionConflict"
+            ? conflictText
+            : writeProblem(problem, "issue"),
         reloading: problem.kind === "versionConflict",
         attempt: current.attempt + 1,
       });

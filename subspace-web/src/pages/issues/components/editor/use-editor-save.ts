@@ -1,9 +1,9 @@
 import { useState } from "react";
 
 import { toApiError } from "@/lib/api/errors.ts";
-import { writeErrorSentence } from "@/pages/issues/messages.ts";
+import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
 
-import { firstError, serverErrors, validate } from "./editor-model.ts";
+import { apiFields, firstError, validate } from "./editor-model.ts";
 import { problemFor, rebasedNote } from "./editor-mode.ts";
 
 import type {
@@ -72,7 +72,9 @@ export function useEditorSave({
       const failure = toApiError(error);
 
       const server =
-        failure.kind === "invalid" ? serverErrors(failure).fields : {};
+        failure.kind === "invalid"
+          ? splitFieldErrors(failure, apiFields).fields
+          : {};
 
       setErrors(server);
       setProblem(problemFor(failure, edit));
@@ -93,7 +95,7 @@ export function useEditorSave({
       setProblem(rebasedNote(both));
       setReloading(false);
     } catch (error) {
-      setProblem({ message: writeErrorSentence(toApiError(error)) });
+      setProblem({ message: writeProblem(toApiError(error), "issue") });
       setReloading(false);
     }
   };

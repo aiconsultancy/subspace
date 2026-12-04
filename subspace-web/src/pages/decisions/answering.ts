@@ -11,6 +11,8 @@
  *
  * Whether the person may answer at all is the API's `canAnswer`.
  */
+import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
+
 import type { ApiError } from "@/lib/api/errors.ts";
 import type {
   ApprovalTarget,
@@ -235,32 +237,41 @@ export function buildAnswer(
   return { ok: true, body: { ...body, selectedOptionId: option.id } };
 }
 
-/** Where a 400 or 422 from the status route belongs. */
-export function answerProblemFrom(error: ApiError): AnswerProblem {
-  const errors = error.fieldErrors;
+/** The API's `detail` for a 400 about the notes (see the API's decision-choices). */
+const notesDetails = new Set([
+  notesRequired,
+  notesNotTaken,
+  "Describe the requested changes.",
+  "Revision notes belong to an approval changes request.",
+]);
 
-  const named = (name: string) =>
-    Object.entries(errors).find(
-      ([key]) => key.toLowerCase() === name.toLowerCase(),
-    )?.[1] ?? [];
+/** Its `detail` for a 400 about the option. */
+const optionDetails = new Set([
+  "Choose an option to accept this proposal.",
+  "The selected option is not on this proposal.",
+]);
 
-  const notes = [...named("answerNotes"), ...named("revisionNotes")];
+/** Where a 400 or 422 from the status route belongs, in the API's words. */
+export function answerProblem(error: ApiError): AnswerProblem {
+  const { fields } = splitFieldErrors(error, {
+    answerNotes: "notes",
+    revisionNotes: "notes",
+    selectedOptionId: "option",
+  });
 
-  if (notes.length > 0) return { field: "notes", message: notes.join(" ") };
+  const detail = error.problem?.detail ?? "";
 
-  const messages = Object.values(errors).flat();
+  if (fields.notes !== undefined)
+    return { field: "notes", message: fields.notes };
 
-  const known = [error.message, ...messages].find(
-    (message) => message === notesRequired || message === notesNotTaken,
-  );
+  if (notesDetails.has(detail)) return { field: "notes", message: detail };
 
-  if (known !== undefined) return { field: "notes", message: known };
+  if (fields.option !== undefined)
+    return { field: "option", message: fields.option };
 
-  const option = named("selectedOptionId");
+  if (optionDetails.has(detail)) return { field: "option", message: detail };
 
-  if (option.length > 0) return { field: "option", message: option.join(" ") };
-
-  return { field: "action", message: messages[0] ?? error.message };
+  return { field: "action", message: writeProblem(error, "decision") };
 }
 
 /** The heading that replaces the form after the person's own answer. */

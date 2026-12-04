@@ -4,7 +4,7 @@ import { ApiError } from "@/lib/api/errors.ts";
 import { findReadable, toDetail } from "@/mocks/fixtures/decisions-store.ts";
 
 import {
-  answerProblemFrom,
+  answerProblem,
   buildAnswer,
   defaultOptionId,
   notesAskedFor,
@@ -13,13 +13,12 @@ import {
 } from "./answering.ts";
 import { readFilters, searchFor } from "./filters.ts";
 import {
-  editorFailure,
   listShowsNoPrimaryIssue,
   mayChoosePrimaryIssue,
   primaryCandidates,
   primaryIssueBody,
 } from "./lifecycle.ts";
-import { logFailure, predecessorProblem, validateLog } from "./log-decision.ts";
+import { predecessorProblem, validateLog } from "./log-decision.ts";
 import { describeRevision, listOf } from "./revisions.ts";
 
 import type { LogDraft } from "./log-decision.ts";
@@ -210,21 +209,44 @@ describe("answering", () => {
     });
   });
 
-  it("places the API's messages", () => {
+  it("places the API's field messages", () => {
     expect(
-      answerProblemFrom(invalid({ answerNotes: ["Too long."] })),
+      answerProblem(invalid({ answerNotes: ["Too long."] })),
     ).toStrictEqual({ field: "notes", message: "Too long." });
     expect(
-      answerProblemFrom(
+      answerProblem(
         invalid({ selectedOptionId: ["Choose an option on this proposal."] }),
       ),
     ).toStrictEqual({
       field: "option",
       message: "Choose an option on this proposal.",
     });
-    expect(answerProblemFrom(invalid({}, "Bad request."))).toStrictEqual({
+    expect(answerProblem(invalid({}, "Bad request."))).toStrictEqual({
       field: "action",
       message: "Bad request.",
+    });
+  });
+
+  it("places a problem the API sends as its detail only", () => {
+    expect(
+      answerProblem(invalid({}, "Describe the requested changes.")),
+    ).toStrictEqual({
+      field: "notes",
+      message: "Describe the requested changes.",
+    });
+    expect(
+      answerProblem(invalid({}, "This answer doesn't take notes.")),
+    ).toStrictEqual({
+      field: "notes",
+      message: "This answer doesn't take notes.",
+    });
+    expect(
+      answerProblem(
+        invalid({}, "The selected option is not on this proposal."),
+      ),
+    ).toStrictEqual({
+      field: "option",
+      message: "The selected option is not on this proposal.",
     });
   });
 
@@ -274,19 +296,6 @@ describe("the lifecycle", () => {
       primaryIssueId: "new",
       issueIds: [...linked, "new"],
     });
-  });
-
-  it("sorts an editor's failures", () => {
-    expect(
-      editorFailure(
-        invalid({ issueIds: ["B"], primaryIssueId: ["A"] }),
-        ["primaryIssueId", "issueIds"],
-        "changed",
-      ),
-    ).toStrictEqual({ kind: "field", message: "A B" });
-    expect(
-      editorFailure(apiError("versionConflict", {}, "x", 4), [], "changed"),
-    ).toStrictEqual({ kind: "changed", message: "changed" });
   });
 });
 
@@ -365,18 +374,5 @@ describe("logging", () => {
         "p",
       ),
     ).toBe("D-1 is rejected. Only an accepted decision can be replaced.");
-  });
-
-  it("places the API's field messages", () => {
-    expect(
-      logFailure(
-        invalid({ madeByUserId: ["Pick a person."], other: ["Odd."] }),
-        "",
-      ),
-    ).toStrictEqual({
-      kind: "fields",
-      errors: { maker: "Pick a person." },
-      formError: "Odd.",
-    });
   });
 });

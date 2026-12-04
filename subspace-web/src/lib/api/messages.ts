@@ -92,3 +92,48 @@ export function showsReference(error: ApiError) {
     ["server", "unknown", "unavailable"].includes(error.kind)
   );
 }
+
+/**
+ * The sentence for a failed write. The API's own words come first: a
+ * 422's field messages, else its `detail` for a refusal, a 422 or a 403.
+ * Everything else, and a problem without words, takes `problemMessage`.
+ * The person never sees a developer string such as "The request failed".
+ */
+export function writeProblem(error: ApiError, what: string) {
+  const fields = Object.values(error.fieldErrors).flat();
+
+  if (error.kind === "invalid" && fields.length > 0) return fields.join(" ");
+
+  const detail = error.problem?.detail ?? "";
+
+  if (detail !== "" && ["refused", "invalid", "forbidden"].includes(error.kind))
+    return detail;
+
+  return problemMessage(error, what);
+}
+
+/**
+ * A 422's field messages, sorted for a form: `fields` holds the messages
+ * of each API field the form shows (keyed by the form's name for it, in
+ * `fieldMap`), joined; `others` lists the rest for a summary.
+ *
+ * ```ts
+ * const { fields, others } = splitFieldErrors(error, { title: "title" });
+ * ```
+ */
+export function splitFieldErrors<Field extends string>(
+  error: ApiError,
+  fieldMap: Readonly<Partial<Record<string, Field>>>,
+) {
+  const fields: Partial<Record<Field, string>> = {};
+  const others: string[] = [];
+
+  for (const [name, messages] of Object.entries(error.fieldErrors)) {
+    const field = Object.hasOwn(fieldMap, name) ? fieldMap[name] : undefined;
+
+    if (field === undefined) others.push(...messages);
+    else fields[field] = [fields[field], ...messages].filter(Boolean).join(" ");
+  }
+
+  return { fields, others };
+}

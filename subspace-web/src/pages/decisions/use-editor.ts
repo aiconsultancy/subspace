@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
-import { editorFailure } from "./lifecycle.ts";
+import { toApiError } from "@/lib/api/errors.ts";
+import { writeProblem } from "@/lib/api/messages.ts";
 
 import type { RefObject } from "react";
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
@@ -33,7 +34,7 @@ export function useEditor(
     EditorProps,
     "decision" | "version" | "onChanged" | "onStale" | "onGone"
   >,
-  fields: readonly string[],
+  /** What it says when the decision moved on under the editor. */
   changed: string,
 ) {
   const [fieldError, setFieldError] = useState<string | null>(null);
@@ -67,38 +68,43 @@ export function useEditor(
 
       return true;
     },
+    /**
+     * A failed save: a 400 or 422 beside the field; a 409 keeps the editor
+     * and its input and re-reads; a 403 closes and re-reads; a 404 means
+     * the decision has gone; anything else shows in the editor.
+     */
     fail: (error: unknown) => {
-      const failure = editorFailure(error, fields, changed);
+      const apiError = toApiError(error);
+      const message = writeProblem(apiError, "decision");
 
-      switch (failure.kind) {
-        case "field": {
-          setFieldError(failure.message);
-          setFormError(null);
+      setFieldError(null);
+      setFormError(null);
+
+      switch (apiError.kind) {
+        case "invalid": {
+          setFieldError(message);
           field.current?.focus();
           break;
         }
 
-        case "changed": {
-          setFieldError(null);
-          setFormError(failure.message);
+        case "versionConflict": {
+          setFormError(changed);
           props.onChanged();
           break;
         }
 
-        case "stale": {
-          props.onStale(failure.message);
+        case "forbidden": {
+          props.onStale(message);
           break;
         }
 
-        case "gone": {
+        case "notFound": {
           props.onGone();
           break;
         }
 
-        case "form": {
-          setFieldError(null);
-          setFormError(failure.message);
-          break;
+        default: {
+          setFormError(message);
         }
       }
     },

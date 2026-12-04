@@ -36,12 +36,7 @@ export function usePrimaryIssue(
   const update = useUpdateDecision(reference);
   const lookup = useIssueLookup();
 
-  const editor = useEditor(
-    select,
-    props,
-    ["primaryIssueId", "issueIds"],
-    primaryIssueChanged,
-  );
+  const editor = useEditor(select, props, primaryIssueChanged);
 
   const [choice, setChoice] = useState(() => {
     if (candidates.length === 1) return candidates[0]?.id ?? "";

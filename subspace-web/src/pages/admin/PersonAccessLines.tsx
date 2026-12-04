@@ -9,7 +9,6 @@ import {
 import { useRosters } from "@/integrations/admin/queries.ts";
 import {
   describeRosterChange,
-  describeRosterProblem,
   describeRosterReadProblem,
   initiativeChain,
   initiativeTree,
@@ -21,6 +20,8 @@ import {
   treeOrder,
 } from "@/integrations/admin/roster.ts";
 import { toApiError } from "@/lib/api/errors.ts";
+
+import { rosterWriteProblem } from "./roster-problem.ts";
 
 import type { AdminInitiative } from "@/integrations/admin/api.ts";
 import type {
@@ -190,7 +191,7 @@ export function PersonAccessLines({
     } catch (error) {
       setErrors((current) => ({
         ...current,
-        [initiative.id]: describeRosterProblem(toApiError(error)),
+        [initiative.id]: rosterWriteProblem(toApiError(error)),
       }));
       // Read it again so the line shows what is saved, with the reason.
       resetRoster(initiative.id);

@@ -22,7 +22,7 @@ export function AssignmentEditor(props: EditorProps) {
 
   const field = useRef<HTMLSelectElement>(null);
 
-  const editor = useEditor(field, props, ["assigneeId"], lifecycleChanged);
+  const editor = useEditor(field, props, lifecycleChanged);
 
   const saving = update.isPending;
 

@@ -1,11 +1,6 @@
-import { writeErrorSentence } from "@/pages/issues/messages.ts";
+import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
 
-import {
-  fieldLabels,
-  newValues,
-  serverErrors,
-  valuesOf,
-} from "./editor-model.ts";
+import { apiFields, fieldLabels, newValues, valuesOf } from "./editor-model.ts";
 
 import type { EditorField, EditorValues } from "./editor-model.ts";
 import type { IssueDetail } from "@/integrations/issues/types.ts";
@@ -76,7 +71,7 @@ export function problemFor(error: ApiError, edit: boolean): EditorProblem {
   if (error.kind === "invalid")
     return {
       message: "Check the highlighted fields.",
-      others: serverErrors(error).others,
+      others: splitFieldErrors(error, apiFields).others,
     };
 
   if (error.kind === "versionConflict" && edit)
@@ -86,7 +81,7 @@ export function problemFor(error: ApiError, edit: boolean): EditorProblem {
       conflict: true,
     };
 
-  return { message: writeErrorSentence(error) };
+  return { message: writeProblem(error, "issue") };
 }
 
 /** The note after loading their changes; `both` names fields both people changed. */

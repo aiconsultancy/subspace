@@ -7,12 +7,13 @@ import {
 } from "@/integrations/admin/mutations.ts";
 import {
   describeRosterChange,
-  describeRosterProblem,
   ownedAbove,
   planRoleChange,
   replacedRole,
 } from "@/integrations/admin/roster.ts";
 import { toApiError } from "@/lib/api/errors.ts";
+
+import { rosterWriteProblem } from "./roster-problem.ts";
 
 import type { Notice } from "./StatusNotice.tsx";
 import type { AdminInitiative } from "@/integrations/admin/api.ts";
@@ -87,7 +88,7 @@ export function useAccessWrite(selfId: string) {
 
       setNotice({
         tone: apiError.kind === "versionConflict" ? "warning" : "error",
-        text: describeRosterProblem(apiError),
+        text: rosterWriteProblem(apiError),
       });
       // Read it afresh so every select shows what is saved.
       resetRoster(target.initiative.id);

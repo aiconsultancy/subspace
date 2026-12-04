@@ -25,12 +25,7 @@ export function WithdrawEditor(props: WithdrawEditorProps) {
 
   const field = useRef<HTMLTextAreaElement>(null);
 
-  const editor = useEditor(
-    field,
-    props,
-    ["withdrawalReason"],
-    lifecycleChanged,
-  );
+  const editor = useEditor(field, props, lifecycleChanged);
 
   const saving = status.isPending;
 

@@ -2,7 +2,6 @@
  * The New issue and Edit drawers' values: filling them, checking them and
  * turning them into the body the API takes.
  */
-import type { ApiError } from "@/lib/api/errors.ts";
 import type {
   CreateIssueBody,
   EditIssueBody,
@@ -179,6 +178,11 @@ export function editBody(
   return Object.keys(body).length === 1 ? null : body;
 }
 
+/** The API's field names are the form's. */
+export const apiFields = Object.fromEntries(
+  fieldOrder.map((field) => [field, field]),
+);
+
 const everyField: readonly EditorField[] = [...fieldOrder, "priority"];
 
 /** The fields' names as the drawer labels them. */
@@ -231,22 +235,6 @@ export function rebase(
   );
 
   return { values: merged, both };
-}
-
-/** A 422's messages: under their fields, and the rest for the callout's list. */
-export function serverErrors(error: ApiError) {
-  const fields: EditorErrors = {};
-  const others: string[] = [];
-
-  for (const [field, messages] of Object.entries(error.fieldErrors)) {
-    const text = messages.join(" ");
-    const known = fieldOrder.find((name) => name === field);
-
-    if (known === undefined) others.push(text);
-    else fields[known] = text;
-  }
-
-  return { fields, others };
 }
 
 /** The first field, in form order, that has an error. */

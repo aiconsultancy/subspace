@@ -1,10 +1,10 @@
 import { useState } from "react";
 
 import { toApiError } from "@/lib/api/errors.ts";
-import { problemMessage } from "@/lib/api/messages.ts";
+import { writeProblem } from "@/lib/api/messages.ts";
 
 import {
-  answerProblemFrom,
+  answerProblem,
   buildAnswer,
   changedWhileAnswering,
   defaultOptionId,
@@ -86,7 +86,7 @@ export function useAnswer(
 
     switch (apiError.kind) {
       case "invalid": {
-        setProblem(answerProblemFrom(apiError));
+        setProblem(answerProblem(apiError));
         break;
       }
 
@@ -107,7 +107,7 @@ export function useAnswer(
 
       case "forbidden": {
         await outcome.reread();
-        outcome.onWarning(apiError.message);
+        outcome.onWarning(writeProblem(apiError, "decision"));
         break;
       }
 
@@ -116,15 +116,10 @@ export function useAnswer(
         break;
       }
 
-      case "refused": {
-        setProblem({ field: "action", message: apiError.message });
-        break;
-      }
-
       default: {
         setProblem({
           field: "action",
-          message: problemMessage(apiError, "decision"),
+          message: writeProblem(apiError, "decision"),
         });
       }
     }

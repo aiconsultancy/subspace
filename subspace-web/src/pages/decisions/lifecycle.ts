@@ -101,63 +101,6 @@ export function primaryIssueBody(
     : { version, primaryIssueId: issueId, issueIds: [...linked, issueId] };
 }
 
-/** How an editor shows a failed save. */
-export type EditorFailure =
-  /** 400 or 422: beside the field. */
-  | { readonly kind: "field"; readonly message: string }
-  /** 409 with a version: keep the editor and its input, re-read, say why. */
-  | { readonly kind: "changed"; readonly message: string }
-  /** 403: close, re-read and say why below the actions. */
-  | { readonly kind: "stale"; readonly message: string }
-  /** 404: the decision is gone, or access to it. */
-  | { readonly kind: "gone" }
-  /** Anything else (a refusal because of the decision's state): in the editor. */
-  | { readonly kind: "form"; readonly message: string };
-
-/** Sorts a failed save: field messages for `fields` first, in order. */
-export function editorFailure(
-  error: unknown,
-  fields: readonly string[],
-  changed: string,
-): EditorFailure {
-  const apiError = toApiError(error);
-
-  switch (apiError.kind) {
-    case "invalid": {
-      const rank = (field: string) => {
-        const index = fields.indexOf(field);
-
-        return index === -1 ? fields.length : index;
-      };
-
-      const messages = Object.keys(apiError.fieldErrors)
-        .toSorted((a, b) => rank(a) - rank(b) || a.localeCompare(b))
-        .flatMap((field) => apiError.fieldErrors[field] ?? []);
-
-      return {
-        kind: "field",
-        message: messages.length > 0 ? messages.join(" ") : apiError.message,
-      };
-    }
-
-    case "versionConflict": {
-      return { kind: "changed", message: changed };
-    }
-
-    case "forbidden": {
-      return { kind: "stale", message: apiError.message };
-    }
-
-    case "notFound": {
-      return { kind: "gone" };
-    }
-
-    default: {
-      return { kind: "form", message: problemMessage(apiError, "decision") };
-    }
-  }
-}
-
 /** A typed issue key that could not be read. */
 export function referenceProblem(
   key: string,
