@@ -111,11 +111,13 @@ for (const theme of ["dark", "light"] as const) {
       await openGallery(page);
       await page
         .getByRole("list", { name: "Documents" })
-        .getByRole("button", { name: /^Session design,/u })
+        .getByRole("button", { name: /^Platform API architecture,/u })
         .click();
       await expect(
-        viewer(page).getByRole("article", { name: "Session design" }),
-      ).toContainText("The API renews the session");
+        viewer(page).getByRole("article", {
+          name: "Platform API architecture",
+        }),
+      ).toContainText("The API keeps its state in one database");
 
       await expectNoViolations(page);
     });
@@ -587,7 +589,9 @@ test.describe("the file viewer", () => {
 
     const documents = page.getByRole("list", { name: "Documents" });
 
-    await documents.getByRole("button", { name: /^Runbook,/u }).click();
+    await documents
+      .getByRole("button", { name: /^Mobile release plan,/u })
+      .click();
 
     const dialog = viewer(page);
 
@@ -596,7 +600,7 @@ test.describe("the file viewer", () => {
 
     await page.keyboard.press("ArrowLeft");
     await expect(
-      dialog.getByRole("article", { name: "Session design" }),
-    ).toContainText("The API renews the session");
+      dialog.getByRole("article", { name: "Platform API architecture" }),
+    ).toContainText("The API keeps its state in one database");
   });
 });

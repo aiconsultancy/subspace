@@ -1,12 +1,12 @@
 /**
- * Sample reference tiles and project documents for content tests and the
+ * Sample reference tiles and document tiles for content tests and the
  * content gallery: what keys resolve to, without the issue, decision and
  * document handlers that other areas own.
  */
+import { projectDocuments } from "./documents.ts";
 import { people } from "./people.ts";
 
 import type { DocumentItem } from "@/components/content/types.ts";
-import type { ProjectDocument } from "@/integrations/documents/types.ts";
 import type { RefResolver, ResolvedRef } from "@/integrations/refs/types.ts";
 
 const ada = { name: people.ada.displayName, agent: false };
@@ -84,64 +84,21 @@ export const sampleRefResolver: RefResolver = async (target) => {
   );
 };
 
+/**
+ * Document tiles: one project document with content and one empty, as the
+ * documents mock serves them.
+ */
 export const sampleDocuments: readonly DocumentItem[] = [
-  {
-    projectKey: "PLAT",
-    id: "00000000-0000-4000-8000-00000000f201",
-    title: "Session design",
-    typeName: "Design",
-    revision: 3,
-  },
-  {
-    projectKey: "PLAT",
-    id: "00000000-0000-4000-8000-00000000f202",
-    title: "Runbook",
-    typeName: null,
-    revision: 1,
-  },
-];
-
-const documentContent: Readonly<Record<string, string>> = {
-  "00000000-0000-4000-8000-00000000f201": [
-    "# Session design",
-    "",
-    "Sessions live in the API, as D-00001-PLAT records. PLAT-1 tracks the refresh bug.",
-    "",
-    "## Refresh",
-    "",
-    "- The API renews the session before it expires.",
-    "- The browser never stores the token.",
-    "",
-  ].join("\n"),
-  "00000000-0000-4000-8000-00000000f202": "",
-};
-
-/** `GET /projects/{project}/documents/{id}` for a sample document, or null. */
-export function sampleProjectDocument(
-  projectKey: string,
-  documentId: string,
-): ProjectDocument | null {
-  const item = sampleDocuments.find(
-    (document) =>
-      document.projectKey === projectKey && document.id === documentId,
-  );
-
-  if (item === undefined) return null;
-
-  return {
-    id: item.id,
-    title: item.title,
-    version: item.revision,
-    revisionNumber: item.revision,
-    archivedAt: null,
-    documentType:
-      item.typeName === null
-        ? null
-        : {
-            id: "00000000-0000-4000-8000-00000000f2a1",
-            name: item.typeName,
-            isActive: true,
-          },
-    content: documentContent[item.id] ?? "",
-  };
-}
+  "Platform API architecture",
+  "Mobile release plan",
+].flatMap((title) =>
+  projectDocuments
+    .filter((document) => document.title === title)
+    .map((document) => ({
+      projectKey: document.projectKey,
+      id: document.id,
+      title: document.title,
+      typeName: document.documentType?.name ?? null,
+      revision: document.revisionNumber,
+    })),
+);
