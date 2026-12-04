@@ -249,21 +249,20 @@ impl Client {
                 }
                 self.require_nett_lifecycle()?;
             }
-            if body["status"] == "rejected" {
-                if let Some(reason) = body
+            if body["status"] == "rejected"
+                && let Some(reason) = body
                     .as_object_mut()
                     .and_then(|object| object.remove("answerNotes"))
-                {
-                    if reason.as_str().is_none_or(|value| {
-                        value.encode_utf16().count() > 1_000
-                            || value.chars().any(|character| {
-                                character.is_control() && !matches!(character, '\r' | '\n' | '\t')
-                            })
-                    }) {
-                        return Err(DecisionWriteError::Invalid);
-                    }
-                    body["rejectionReason"] = reason;
+            {
+                if reason.as_str().is_none_or(|value| {
+                    value.encode_utf16().count() > 1_000
+                        || value.chars().any(|character| {
+                            character.is_control() && !matches!(character, '\r' | '\n' | '\t')
+                        })
+                }) {
+                    return Err(DecisionWriteError::Invalid);
                 }
+                body["rejectionReason"] = reason;
             }
             if body["status"] == "accepted" && !body["selectedOptionId"].is_string() {
                 let decision = self

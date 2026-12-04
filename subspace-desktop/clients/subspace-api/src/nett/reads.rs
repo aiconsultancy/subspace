@@ -551,10 +551,12 @@ mod tests {
                 (200, json!({ "items": [], "nextCursor": null }).to_string())
             });
             let api = client(&mock, "nett-decision-filter-fixture");
-            let mut query = DecisionQuery::default();
-            query.project = Some(ORG.into());
-            query.assigned_to_me = true;
-            query.status = vec![DecisionStatus::Proposed];
+            let query = DecisionQuery {
+                project: Some(ORG.into()),
+                assigned_to_me: true,
+                status: vec![DecisionStatus::Proposed],
+                ..DecisionQuery::default()
+            };
             api.decisions(&query, &PageRequest::default()).unwrap();
 
             let requests = mock.requests();
