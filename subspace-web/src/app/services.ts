@@ -66,9 +66,31 @@ export function createServices(options: ServicesOptions = {}): Services {
     },
   });
 
-  auth.onExpired(() => {
+  /**
+   * Forgets everything held for the person: the live stream, the query
+   * cache and other caches. It runs whenever a session ends (sign-out,
+   * expiry, a refused key) and when a different account signs in.
+   */
+  const forgetSession = () => {
     live.stop();
+    queryClient.clear();
     accessResets.run();
+  };
+
+  auth.onEnded(forgetSession);
+
+  let signedInAs: string | null = null;
+
+  auth.subscribe(() => {
+    const { status, provider, account } = auth.getState();
+
+    if (status !== "signedIn") return;
+
+    const who = JSON.stringify([provider, account?.username, account?.name]);
+
+    if (signedInAs !== null && signedInAs !== who) forgetSession();
+
+    signedInAs = who;
   });
 
   live.subscribe((event) => {

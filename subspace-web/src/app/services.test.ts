@@ -5,7 +5,7 @@ import {
   identityQuery,
   reloadIdentity,
 } from "@/integrations/identity/queries.ts";
-import { setApiMode } from "@/mocks/state.ts";
+import { setApiMode, setPersona } from "@/mocks/state.ts";
 import { server } from "@/test/msw-server.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
@@ -107,5 +107,75 @@ describe("services", () => {
       expect(services.live.getStatus()).toBe("live");
     });
     expect(streams).toHaveLength(1);
+  });
+
+  describe("when a session ends", () => {
+    /** Signs in as `persona` and loads identity as the shell's guard does: once, then kept. */
+    async function signedIn(persona: "admin" | "contributor") {
+      const services = createTestServices();
+
+      await signInAs(services, persona);
+      await loadedIdentity(services);
+
+      return services;
+    }
+
+    async function loadedIdentity(
+      services: ReturnType<typeof createTestServices>,
+    ) {
+      return services.queryClient.query({
+        ...identityQuery(services.api),
+        staleTime: "static",
+      });
+    }
+
+    it("forgets the person's data when the API refuses the session", async () => {
+      const services = await signedIn("admin");
+      const reset = vi.fn<() => void>();
+
+      services.accessResets.register(reset);
+      services.live.start();
+      services.auth.noteUnauthorised();
+
+      expect(services.queryClient.getQueryCache().getAll()).toHaveLength(0);
+      expect(reset).toHaveBeenCalledTimes(1);
+      expect(services.live.getStatus()).toBe("off");
+    });
+
+    it("shows the next person their own identity after an expiry", async () => {
+      const services = await signedIn("admin");
+      const before = await loadedIdentity(services);
+
+      services.auth.noteUnauthorised();
+      setPersona("contributor");
+      await services.auth.signIn("dev", "/");
+
+      const after = await loadedIdentity(services);
+
+      expect(after.me.userId).not.toBe(before.me.userId);
+      expect(after.me.isAdmin).toBe(false);
+    });
+
+    it("forgets the person's data on sign-out", async () => {
+      const services = await signedIn("admin");
+      const reset = vi.fn<() => void>();
+
+      services.accessResets.register(reset);
+      await services.auth.signOut();
+
+      expect(services.queryClient.getQueryCache().getAll()).toHaveLength(0);
+      expect(reset).toHaveBeenCalledTimes(1);
+    });
+
+    it("forgets the data when a different account signs in", async () => {
+      const services = await signedIn("admin");
+      const reset = vi.fn<() => void>();
+
+      services.accessResets.register(reset);
+      await services.auth.signIn("dev", "/", { name: "Someone Else" });
+
+      expect(services.queryClient.getQueryCache().getAll()).toHaveLength(0);
+      expect(reset).toHaveBeenCalledTimes(1);
+    });
   });
 });

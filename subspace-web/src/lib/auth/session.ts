@@ -74,6 +74,10 @@ const session = () => globalThis.sessionStorage;
 
 type Listener = () => void;
 
+function notify(listeners: ReadonlySet<Listener>) {
+  for (const listener of listeners) listener();
+}
+
 /** The notice, or the pairing refusal, for a sign-in that failed. */
 function failure(error: unknown) {
   if (error instanceof PairingRefusedError)
@@ -103,7 +107,8 @@ export class AuthSession {
 
   private adapter: AuthAdapter | null = null;
   private readonly listeners = new Set<Listener>();
-  private readonly signOutListeners = new Set<Listener>();
+  private readonly endListeners = new Set<Listener>();
+  private readonly expiryListeners = new Set<Listener>();
   private initialising: Promise<void> | null = null;
   private readonly options: AuthSessionOptions;
 
@@ -121,12 +126,24 @@ export class AuthSession {
 
   public readonly getState = () => this.state;
 
-  /** Called when a session ends without the person asking (a 401). */
-  public onExpired(listener: Listener) {
-    this.signOutListeners.add(listener);
+  /**
+   * Called whenever a session ends: signed out, expired or refused. The
+   * app forgets everything it holds for the person here.
+   */
+  public onEnded(listener: Listener) {
+    this.endListeners.add(listener);
 
     return () => {
-      this.signOutListeners.delete(listener);
+      this.endListeners.delete(listener);
+    };
+  }
+
+  /** Called when a session ends without the person asking (a 401). */
+  public onExpired(listener: Listener) {
+    this.expiryListeners.add(listener);
+
+    return () => {
+      this.expiryListeners.delete(listener);
     };
   }
 
@@ -185,6 +202,8 @@ export class AuthSession {
     this.adapter = null;
     write(local, providerKey, null);
     this.update({ status: "signedOut", account: null, notice: null });
+    notify(this.endListeners);
+
     await adapter?.signOut();
   }
 
@@ -216,8 +235,8 @@ export class AuthSession {
       account: null,
       notice: this.adapter?.unauthorisedNotice?.() ?? "expired",
     });
-
-    for (const listener of this.signOutListeners) listener();
+    notify(this.endListeners);
+    notify(this.expiryListeners);
   }
 
   private async restore() {

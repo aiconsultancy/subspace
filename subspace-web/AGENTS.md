@@ -116,8 +116,9 @@ mise run e2e        # when routes, the shell or the theme change
   Never open your own stream.
 - **Access resets.** Anything that caches data outside TanStack Query (the
   file-blob cache, for one) registers a reset with
-  `services.accessResets.register(fn)`. Resets run on sign-out, when the
-  session expires and on every access change. The shared file-blob cache's
+  `services.accessResets.register(fn)`. Resets run on every access change
+  and whenever a session ends (sign-out, expiry, a refused paired key) or
+  a different account signs in; the query cache is cleared then too. The shared file-blob cache's
   `clearAll()` is registered there when the file libraries are merged.
 - **Tokens.** Get a bearer token from `services.auth.getAccessToken()` for
   each request, through the API client or the live stream; never cache or

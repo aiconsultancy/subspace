@@ -212,6 +212,27 @@ describe("AuthSession", () => {
     expect(failed.getState().notice).toBe("failed");
   });
 
+  it("tells end listeners about sign-out and expiry alike", async () => {
+    const auth = sessionWith(fakeAdapter());
+    const ended = vi.fn<() => void>();
+    const expired = vi.fn<() => void>();
+
+    auth.onEnded(ended);
+    auth.onExpired(expired);
+    await auth.initialise();
+    await auth.signIn("dev", "/");
+    await auth.signOut();
+
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(expired).not.toHaveBeenCalled();
+
+    await auth.signIn("dev", "/");
+    auth.noteUnauthorised();
+
+    expect(ended).toHaveBeenCalledTimes(2);
+    expect(expired).toHaveBeenCalledTimes(1);
+  });
+
   it("signs out through the adapter", async () => {
     const adapter = fakeAdapter();
     const auth = sessionWith(adapter);
