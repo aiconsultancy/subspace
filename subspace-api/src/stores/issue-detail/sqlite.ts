@@ -115,7 +115,7 @@ export function listRelationsSqlite(
           visible: readableIssuesSqlite(member, policy),
         });
         return yield* linkedRelationPage(scope, linked, limit, (ids) =>
-          issueRowsByIdSqlite(tx, member, ids),
+          issueRowsByIdSqlite(tx, member, ids, policy),
         );
       }),
     ),
