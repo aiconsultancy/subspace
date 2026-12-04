@@ -108,7 +108,7 @@ case "${1:-}" in
         chmod 600 "$irc/"*.password
         if [ "$demo" = 0 ]; then seed_api --workspace-only; else seed_demo; fi
         install_desktop_irc_config
-        echo "API: http://127.0.0.1:${API_PORT:-3000}  IRC: 127.0.0.1:${IRC_PLAIN_PORT:-6667} (TLS ${IRC_TLS_PORT:-6697})"
+        echo "API and web app: http://127.0.0.1:${API_PORT:-3000}  IRC: 127.0.0.1:${IRC_PLAIN_PORT:-6667} (TLS ${IRC_TLS_PORT:-6697})"
         ;;
     demo|seed) seed_demo ;;
     token) docker compose exec -T api bun run --silent auth:dev "$email" "$organisation" ;;

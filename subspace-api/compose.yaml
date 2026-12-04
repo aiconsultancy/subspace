@@ -17,6 +17,10 @@ services:
   api:
     build:
       context: .
+      # The web app, built into the image and served at /. The API-only image needs
+      # args: { WEB: none } in an override instead.
+      additional_contexts:
+        web: ../subspace-web
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://subspace:${POSTGRES_PASSWORD:-subspace-local}@postgres:5432/subspace}
       DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-10}

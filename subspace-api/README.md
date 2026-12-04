@@ -15,7 +15,9 @@ curl --fail http://127.0.0.1:3000/health
 
 PostgreSQL and the API bind to host loopback. The API applies the committed SQL
 migrations before serving requests. The two Compose volumes persist the database,
-uploaded files and the development signing key.
+uploaded files and the development signing key. The image includes the
+[web app](#the-web-app), so `http://127.0.0.1:3000/` opens it with development
+sign-in.
 
 Use `http://127.0.0.1:3000/api` as the desktop API base and select the development
 identity provider. The first development sign-in to each organisation creates an
@@ -108,13 +110,15 @@ To roll back an upgrade, restore the backup taken before the upgrade.
 
 ### Run the image with a local volume
 
-Build the image from this directory. Supply your identity provider and other
-API settings in a private `api.env` file. Leave the database settings out of
-that file for this example. Local blobs and the development signing key, if
-enabled, use their default paths under `/app/.data`.
+Build the image from this directory, with the [web app](#the-web-app) from
+`../subspace-web` as the named build context `web`. Supply your identity
+provider and other API settings in a private `api.env` file. Leave the
+database settings out of that file for this example. Local blobs and the
+development signing key, if enabled, use their default paths under
+`/app/.data`.
 
 ```sh
-docker build -t subspace-api-local .
+docker build --build-context web=../subspace-web -t subspace-api-local .
 docker volume create subspace-api-data
 docker run -d --name subspace-api \
   --env-file api.env \
@@ -541,7 +545,7 @@ links.
 | `IRC_AUTH_HOOK_TOKEN`, `IRC_AUTH_HOOK_TOKEN_FILE`                                      | Bearer token of at least 32 printable bytes for Ergo's auth-script. Set one source.                                  |
 | `IRC_AUTH_ORGANISATION`                                                                | `<provider>:<organisation>` whose people the IRC server signs in, such as `entra:<tenant UUID>`.                     |
 | `IRC_AUTH_SERVERS`                                                                     | Comma-separated `host` or `host:port` of this IRC server, which credentials are bound to.                            |
-| `WEB_DIR`                                                                              | Directory of the built [web app](#the-web-app), served at `/`. Off when unset.                                       |
+| `WEB_DIR`                                                                              | Directory of the built [web app](#the-web-app), served at `/`. The image sets it; off when unset.                    |
 | `WEB_WORKOS_API_HOSTNAME`                                                              | Custom AuthKit domain for the [web app](#sign-in-settings-for-the-web-app). Needs `workos`.                          |
 | `WEB_ENTRA_SCOPE`                                                                      | Web app's Entra scope, by default `api://<ENTRA_AUDIENCE>/<ENTRA_SCOPE>`. Needs `entra`.                             |
 
@@ -576,6 +580,13 @@ The API serves the browser app built from [`subspace-web/`](../subspace-web/)
 at `/`, on the same origin as the API, when `WEB_DIR` names its built
 directory. Without `WEB_DIR` the API serves no app. With it, the API stops
 at start if the directory does not hold `index.html`.
+
+The image builds the app from the named build context `web`, the
+`subspace-web` folder, with the pnpm version its `packageManager` names, and
+sets `WEB_DIR=/app/web`. Compose supplies the context. With `docker build`,
+pass `--build-context web=../subspace-web`, or `--build-arg WEB=none` for an
+API-only image that needs no `web` context and serves no app. The build
+installs the app's packages from the npm registry.
 
 - Every API path wins: `/api/*`, `/health`, `/mcp` and `/openapi.json` keep
   the API's answers, including its 404s.
