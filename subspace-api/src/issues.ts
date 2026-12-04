@@ -59,6 +59,7 @@ import {
 import { issueEditsPostgres } from "./stores/issue-edits/postgres";
 import { editIssueSqlite, setIssueArchivedSqlite } from "./stores/issue-edits/sqlite";
 import { lookupIssuePostgres } from "./stores/issue-lookup/postgres";
+import { lookupReadableIssuePostgres } from "./stores/initiative-access/postgres";
 import {
   finishIssuePage,
   issueCursorScope,
@@ -486,9 +487,10 @@ export const listRelations = (
       db.transaction(
         (tx) =>
           Effect.gen(function* () {
-            const issue = yield* readIssue(tx, member, reference);
             const org = member.organisationId;
             const policy = yield* scopedInitiativePolicy(tx, member);
+            const issue = yield* lookupReadableIssuePostgres(tx, member, policy, reference);
+            if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
             const scope = { org, relations: issue.id };
             const anchor = yield* cursorAnchor(scope, query.cursor);
             const limit = query.limit ?? 50;

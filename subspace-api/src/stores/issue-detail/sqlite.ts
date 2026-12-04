@@ -18,7 +18,10 @@ import { issueRowsByIdSqlite } from "../issue-summary/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { todoDtosWith } from "../todos/policy";
 import { sqliteTodoReadStore } from "../todos/sqlite";
-import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
+import {
+  lookupReadableIssueSqlite,
+  sqliteInitiativeAuthorisation,
+} from "../initiative-access/sqlite";
 import { visibleProjectFilter } from "../initiative-access/query";
 import { issueDetailDto, linkedRelationPage, visibleApprovalStatus } from "./response";
 
@@ -98,8 +101,9 @@ export function listRelationsSqlite(
     db.transaction((tx) =>
       Effect.gen(function* () {
         const org = member.organisationId;
-        const issue = yield* readIssueSqlite(tx, member, reference);
         const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
+        const issue = yield* lookupReadableIssueSqlite(tx, member, policy, reference);
+        if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
         const scope = { org, relations: issue.id };
         const anchor = yield* cursorAnchor(scope, query.cursor);
         const limit = query.limit ?? 50;
