@@ -10,3 +10,9 @@ The screenshots use fictional accounts in the Twilight Two theme. The first is f
 - [Decision assignment and actions](evidence/assignment.png)
 - [Optional comment when confirming a choice](evidence/answer-comment.png)
 - [Optional comment when rejecting a decision](evidence/reject-comment.png)
+
+## NETT connections
+
+The NETT connector enables ordinary decision actions when the selected organisation advertises `decisionLifecycle`. It reads the decision's permissions and eligible people from the current organisation. Assignment, withdrawal and responses use the existing versioned NETT decision route. The connector displays the NETT rejection reason as the response comment and retains the facts from each historical snapshot.
+
+The client tests cover the versioned payloads, response fields and fallback on an older NETT server. The NETT API capability and live compatibility checks govern rollout.

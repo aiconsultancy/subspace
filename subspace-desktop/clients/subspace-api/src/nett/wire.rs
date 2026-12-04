@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 mod decision;
 
 pub(crate) use decision::decision;
+pub(crate) use decision::decision_revision;
 
 use super::scope::Organisation;
 use crate::model::Me;
@@ -447,6 +448,36 @@ mod tests {
         assert_eq!(names, ["Ada", "Grace"]);
         assert_eq!(detail.recorded_by.display_name, "Ada");
         assert_eq!(detail.why, "Speed");
+    }
+
+    #[test]
+    fn decision_lifecycle_maps_members_reasons_and_action_flags() {
+        let detail: DecisionDetail = serde_json::from_value(decision(&json!({
+            "id": "d3", "title": "Review the queue", "status": "withdrawn",
+            "version": 4, "decision": "We use it.", "assigneeId": "u1",
+            "assignee": {"userId": "u1", "displayName": "Ada", "available": true},
+            "canAnswer": false, "canReassign": false, "canWithdraw": false,
+            "withdrawnAt": "2026-12-04T12:00:00Z", "withdrawnByUserId": "u2",
+            "withdrawalReason": "The scope changed."
+        })))
+        .unwrap();
+        assert_eq!(detail.assignee_id.as_deref(), Some("u1"));
+        assert_eq!(detail.assignee.as_ref().unwrap().kind, "human");
+        assert_eq!(detail.can_reassign, Some(false));
+        assert_eq!(detail.can_withdraw, Some(false));
+        assert_eq!(detail.withdrawn_by_user_id.as_deref(), Some("u2"));
+        assert_eq!(
+            detail.withdrawal_reason.as_deref(),
+            Some("The scope changed.")
+        );
+
+        let rejected = decision(&json!({
+            "id": "d4", "title": "Review the queue", "status": "rejected",
+            "decision": "We use it.", "rejectedByUserId": "u1",
+            "rejectionReason": "Keep the current queue."
+        }));
+        assert_eq!(rejected["answerNotes"], "Keep the current queue.");
+        assert_eq!(rejected["rejectedByUserId"], "u1");
     }
 
     #[test]

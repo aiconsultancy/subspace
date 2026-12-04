@@ -76,7 +76,7 @@ impl DecisionQuery {
     }
 }
 
-fn decision_status(status: crate::model::DecisionStatus) -> Result<&'static str, Error> {
+pub(crate) fn decision_status(status: crate::model::DecisionStatus) -> Result<&'static str, Error> {
     use crate::model::DecisionStatus;
     [
         (DecisionStatus::Proposed, "proposed"),
