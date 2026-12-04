@@ -56,9 +56,11 @@ export function createServices(options: ServicesOptions = {}): Services {
     },
   });
 
+  const cache = liveCacheOptions(queryClient, api);
+
   const live = new LiveUpdates({
     transport: options.transport ?? createFetchTransport(getAccessToken),
-    ...liveCacheOptions(queryClient, api),
+    ...cache,
     onUnauthorised: () => {
       auth.noteUnauthorised();
     },
@@ -73,16 +75,40 @@ export function createServices(options: ServicesOptions = {}): Services {
     if (event.type === "accessChanged") accessResets.run();
   });
 
-  // A new identity or project directory can change what the stream watches.
+  /* What the stream depends on: the access mode and the readable projects. */
+  const streamScope = () => {
+    const keys = cache.readableKeys();
+
+    return JSON.stringify([
+      cache.accessOnlyAllowed(),
+      keys ? [...keys].toSorted() : null,
+    ]);
+  };
+
+  let scope = streamScope();
+
+  // A loaded identity or project directory that changes the access mode or
+  // the readable projects can change the stream. Other loads, such as the
+  // identity reload after every reconnection, leave it alone.
   queryClient.getQueryCache().subscribe((event) => {
     const { queryHash } = event.query;
 
     if (
-      event.type === "updated" &&
-      (queryHash.startsWith('["identity"') ||
-        queryHash.startsWith('["projects"'))
+      event.type !== "updated" ||
+      event.action.type !== "success" ||
+      !(
+        queryHash.startsWith('["identity"') ||
+        queryHash.startsWith('["projects"')
+      )
     )
-      live.refresh();
+      return;
+
+    const next = streamScope();
+
+    if (next === scope) return;
+
+    scope = next;
+    live.refresh();
   });
 
   return { auth, accessResets, api, live, queryClient };

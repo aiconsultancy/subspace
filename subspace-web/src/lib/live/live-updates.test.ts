@@ -100,6 +100,43 @@ describe("LiveUpdates", () => {
     expect(live.getStatus()).toBe("connecting");
   });
 
+  it("keeps the stream when a refresh would open the same one", async () => {
+    const { live, streams } = setup({ accessOnlyAllowed: () => true });
+
+    live.start();
+    await settle();
+    streams[0]?.send("ready");
+    live.refresh();
+    live.refresh();
+    await settle(1000);
+
+    expect(streams).toHaveLength(1);
+    expect(streams[0]?.request.signal.aborted).toBe(false);
+    expect(live.getStatus()).toBe("live");
+  });
+
+  it("opens or closes the access-only stream when the mode changes", async () => {
+    let scoped = false;
+    const { live, streams } = setup({ accessOnlyAllowed: () => scoped });
+
+    live.start();
+    await settle();
+    scoped = true;
+    live.refresh();
+    await settle();
+
+    expect(streams).toHaveLength(1);
+    expect(streams[0]?.request.projectKeys).toStrictEqual([]);
+
+    scoped = false;
+    live.refresh();
+    await settle();
+
+    expect(streams[0]?.request.signal.aborted).toBe(true);
+    expect(streams).toHaveLength(1);
+    expect(live.getStatus()).toBe("idle");
+  });
+
   it("watches the union of keys and goes live on ready", async () => {
     const { live, streams, events } = setup();
 

@@ -204,7 +204,12 @@ export class LiveUpdates {
     if (this.holders > 0) this.open(false);
   }
 
-  /** The access mode or directory changed: reconsider the stream. */
+  /**
+   * The access mode or directory changed: reconsider the stream. It opens
+   * again only when the stream it would open differs from the current one:
+   * a project left out as unreadable is readable again, or, with nothing
+   * watched, an access-only stream is now wanted or no longer allowed.
+   */
   public refresh() {
     if (!this.running) return;
 
@@ -219,7 +224,11 @@ export class LiveUpdates {
       return;
     }
 
-    if (this.keys.length === 0) this.schedule(0);
+    if (this.keys.length > 0) return;
+
+    const accessOnly = this.options.accessOnlyAllowed();
+
+    if (accessOnly === (this.status === "idle")) this.schedule(0);
   }
 
   /** Tells listeners that access changed outside the stream. */
