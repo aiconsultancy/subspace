@@ -1,3 +1,4 @@
+import { Input } from "@/components/ui/input.tsx";
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 
@@ -11,9 +12,6 @@ import type { DevSignInDetails } from "@/lib/auth/adapter.ts";
 import type { ProviderKind, SignInProvider } from "@/lib/runtime-config.ts";
 
 const mockBuild = import.meta.env.MODE === "mock";
-
-const inputClass =
-  "h-9 w-full rounded-md border border-input bg-background px-3 text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring";
 
 export interface ProviderButtonsProps {
   /** The configured providers, in the configuration's order. */
@@ -62,14 +60,13 @@ export function ProviderButtons({
           >
             <label htmlFor={nameId} className="flex flex-col gap-1 text-[13px]">
               Name (optional)
-              <input
+              <Input
                 id={nameId}
                 autoComplete="name"
                 value={devName}
                 onChange={(event) => {
                   setDevName(event.target.value);
                 }}
-                className={inputClass}
               />
             </label>
             <label
@@ -77,7 +74,7 @@ export function ProviderButtons({
               className="flex flex-col gap-1 text-[13px]"
             >
               Email (optional)
-              <input
+              <Input
                 id={emailId}
                 type="email"
                 autoComplete="email"
@@ -85,7 +82,6 @@ export function ProviderButtons({
                 onChange={(event) => {
                   setDevEmail(event.target.value);
                 }}
-                className={inputClass}
               />
             </label>
             <Button

@@ -2,7 +2,7 @@ import { FileTiles } from "@/components/content/index.ts";
 import { useAttachments } from "@/integrations/issues/queries.ts";
 import { issueFiles } from "@/pages/issues/components/issue-files.ts";
 
-import { Panel } from "./Panel.tsx";
+import { Panel } from "@/components/patterns/Panel.tsx";
 
 /** The issue's files as tiles that open the file viewer. */
 export function AttachmentsPanel({ issueKey }: { readonly issueKey: string }) {

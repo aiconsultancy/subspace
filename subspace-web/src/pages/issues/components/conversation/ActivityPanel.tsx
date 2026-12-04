@@ -1,6 +1,6 @@
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
-import { Panel } from "@/pages/issues/components/detail/Panel.tsx";
+import { Panel } from "@/components/patterns/Panel.tsx";
 import { useSignInAgain } from "@/pages/issues/use-sign-in-again.ts";
 
 import { ActivityList } from "./ActivityList.tsx";

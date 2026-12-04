@@ -44,3 +44,6 @@ export const refusalTexts: Readonly<Record<PairingRefusal, RefusalText>> = {
     body: "The invite may have worked. Try again with the same invite: this browser kept its key and checks with Subspace first.",
   },
 };
+
+/** The sign-in notices, for the pairing page that shows both. */
+export { signInNotices } from "./sign-in-notices.ts";

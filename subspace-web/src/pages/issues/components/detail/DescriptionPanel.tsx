@@ -1,3 +1,4 @@
+import { panelClass } from "@/components/patterns/classes.ts";
 import { Markdown } from "@/components/content/index.ts";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
@@ -10,7 +11,7 @@ export function DescriptionPanel({ issue }: { readonly issue: IssueDetail }) {
   return (
     <section
       aria-label="Description"
-      className="flex flex-col gap-3 rounded-lg border border-line bg-background p-5 max-[640px]:p-4"
+      className={`${panelClass} flex flex-col gap-3`}
     >
       {summary === "" ? null : (
         <p className="text-[15px] text-foreground">{summary}</p>

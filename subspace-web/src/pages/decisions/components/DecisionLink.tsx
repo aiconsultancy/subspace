@@ -1,6 +1,9 @@
 import { Link } from "@tanstack/react-router";
 
-import { inTextLinkClass, linkClass } from "@/pages/decisions/field-styles.ts";
+import {
+  inTextLinkClass,
+  valueLinkClass,
+} from "@/components/patterns/classes.ts";
 
 export interface DecisionLinkProps {
   readonly identifier: string;
@@ -17,7 +20,7 @@ export function DecisionLink({
     <Link
       to="/decisions/$decisionId"
       params={{ decisionId: identifier }}
-      className={inText ? inTextLinkClass : linkClass}
+      className={inText ? inTextLinkClass : valueLinkClass}
     >
       {identifier}
     </Link>

@@ -1,9 +1,5 @@
-import { cn } from "cn";
-
-import { textareaClass } from "@/pages/issues/components/fields.ts";
-
-import { FieldError } from "./FieldError.tsx";
-import { FieldShell } from "./FieldShell.tsx";
+import { FormField } from "@/components/patterns/FormField.tsx";
+import { Textarea } from "@/components/ui/textarea.tsx";
 
 import type { EditorErrors } from "./editor-model.ts";
 import type { Register } from "./editor-types.ts";
@@ -26,8 +22,8 @@ export function DescriptionField({
   const error = errors.description;
 
   return (
-    <FieldShell label="Description" htmlFor={id}>
-      <textarea
+    <FormField id={id} label="Description" error={error}>
+      <Textarea
         id={id}
         ref={register("description")}
         value={value}
@@ -38,12 +34,11 @@ export function DescriptionField({
         onChange={(event) => {
           onChange(event.target.value);
         }}
-        className={cn(textareaClass, "min-h-35")}
+        className="min-h-35"
       />
       <span id={`${id}-help`} className="text-xs text-muted-foreground">
         Markdown, as in Subspace Desktop.
       </span>
-      <FieldError id={`${id}-error`} text={error} />
-    </FieldShell>
+    </FormField>
   );
 }

@@ -1,3 +1,4 @@
+import { NativeSelect } from "@/components/ui/native-select.tsx";
 import { useState } from "react";
 
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
@@ -20,8 +21,6 @@ import {
   treeOrder,
 } from "@/integrations/admin/roster.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-
-import { selectClass } from "./styles.ts";
 
 import type { AdminInitiative } from "@/integrations/admin/api.ts";
 import type {
@@ -213,9 +212,8 @@ export function PersonAccessLines({
             <label htmlFor={selectId} className="font-semibold">
               {initiative.name}
             </label>
-            <select
+            <NativeSelect
               id={selectId}
-              className={selectClass}
               value={saving[initiative.id] ?? state.direct ?? ""}
               disabled={saving[initiative.id] !== undefined}
               aria-describedby={
@@ -237,7 +235,7 @@ export function PersonAccessLines({
                   {roleLabels[role]}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
             {state.direct !== null && state.inherited !== null ? (
               <p
                 id={describedBy}

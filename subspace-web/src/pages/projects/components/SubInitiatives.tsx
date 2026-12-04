@@ -1,9 +1,12 @@
+import {
+  panelClass,
+  panelHeadingClass,
+} from "@/components/patterns/classes.ts";
 import { Link } from "@tanstack/react-router";
 
 import { Icon } from "@/components/patterns/Icon.tsx";
 
 import { projectCount, roleName } from "@/pages/projects/initiative-view.ts";
-import { panelClass, panelHeadingClass } from "./panel.ts";
 
 import type { Initiative } from "@/integrations/initiatives/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";

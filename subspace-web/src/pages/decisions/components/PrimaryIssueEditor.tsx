@@ -1,11 +1,9 @@
+import { NativeSelect } from "@/components/ui/native-select.tsx";
+import { Input } from "@/components/ui/input.tsx";
+import { Label } from "@/components/ui/label.tsx";
 import { cn } from "cn";
 import { useRef } from "react";
 
-import {
-  describedBy,
-  inputClass,
-  labelClass,
-} from "@/pages/decisions/field-styles.ts";
 import { Button } from "@/pages/decisions/kit.ts";
 import {
   linkAnother,
@@ -13,8 +11,7 @@ import {
 } from "@/pages/decisions/use-primary-issue.ts";
 
 import { EditorButtons } from "./EditorButtons.tsx";
-import { FieldError } from "./FieldError.tsx";
-import { FieldHelp } from "./FieldHelp.tsx";
+import { FieldError } from "@/components/patterns/FieldError.tsx";
 
 import type { EditorProps } from "@/pages/decisions/use-editor.ts";
 
@@ -43,17 +40,14 @@ export function PrimaryIssueEditor(props: PrimaryIssueEditorProps) {
         void primary.save();
       }}
     >
-      <label htmlFor="decision-primary-issue" className={labelClass}>
-        Primary issue
-      </label>
-      <select
+      <Label htmlFor="decision-primary-issue">Primary issue</Label>
+      <NativeSelect
         ref={select}
         id="decision-primary-issue"
-        className={inputClass}
         value={primary.choice}
         disabled={primary.busy}
         aria-invalid={error !== null && !another ? true : undefined}
-        aria-describedby={describedBy(error !== null && !another && errorId)}
+        aria-describedby={error !== null && !another ? errorId : undefined}
         onChange={(event) => {
           primary.choose(event.target.value);
         }}
@@ -67,26 +61,24 @@ export function PrimaryIssueEditor(props: PrimaryIssueEditorProps) {
           </option>
         ))}
         <option value={linkAnother}>Link another issue…</option>
-      </select>
+      </NativeSelect>
       {another ? (
         <>
-          <label htmlFor="decision-primary-key" className={labelClass}>
-            Issue key
-          </label>
+          <Label htmlFor="decision-primary-key">Issue key</Label>
           <div className="flex gap-2">
-            <input
+            <Input
               ref={keyInput}
               id="decision-primary-key"
-              className={inputClass}
               placeholder={`For example ${decision.projectKey}-12`}
               autoComplete="off"
               value={primary.key}
               disabled={primary.busy}
               aria-invalid={error === null ? undefined : true}
-              aria-describedby={describedBy(
-                "decision-primary-help",
-                error !== null && errorId,
-              )}
+              aria-describedby={
+                error === null
+                  ? "decision-primary-help"
+                  : `decision-primary-help ${errorId}`
+              }
               onChange={(event) => {
                 primary.type(event.target.value);
               }}
@@ -109,9 +101,12 @@ export function PrimaryIssueEditor(props: PrimaryIssueEditorProps) {
               {primary.finding ? "Finding…" : "Find"}
             </Button>
           </div>
-          <FieldHelp id="decision-primary-help">
+          <p
+            id="decision-primary-help"
+            className="text-xs text-muted-foreground"
+          >
             {`An issue in ${projectName}. Saving links it to this decision.`}
-          </FieldHelp>
+          </p>
         </>
       ) : null}
       <output

@@ -1,3 +1,4 @@
+import { panelFrameClass } from "@/components/patterns/classes.ts";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { Button } from "@/components/ui/button.tsx";
@@ -34,7 +35,7 @@ export function DailyUpdates({
   return (
     <section
       aria-labelledby="updates-heading"
-      className="mt-4 overflow-hidden rounded-lg border border-line bg-background"
+      className={`${panelFrameClass} mt-4 overflow-hidden`}
     >
       <div className="px-4 pt-4 pb-3 sm:px-6 sm:pt-6">
         <h2

@@ -1,6 +1,5 @@
+import { panelClass } from "@/components/patterns/classes.ts";
 import { useRef } from "react";
-
-import { panelClass } from "@/pages/decisions/field-styles.ts";
 
 import { LifecycleControls } from "./LifecycleControls.tsx";
 import { LinkedIssues } from "./LinkedIssues.tsx";

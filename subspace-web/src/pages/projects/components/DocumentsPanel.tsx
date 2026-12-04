@@ -1,9 +1,11 @@
+import {
+  panelClass,
+  panelHeadingClass,
+} from "@/components/patterns/classes.ts";
 import { useMemo } from "react";
 
 import { DocumentTiles } from "@/components/content/index.ts";
 import { Button } from "@/components/ui/button.tsx";
-
-import { panelClass, panelHeadingClass } from "./panel.ts";
 
 import type { DocumentItem } from "@/components/content/index.ts";
 import type { ProjectDocumentSummary } from "@/integrations/documents/types.ts";

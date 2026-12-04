@@ -1,7 +1,7 @@
 import { LabelTag } from "@/components/patterns/LabelTag.tsx";
 import { checkboxClass } from "@/pages/issues/components/fields.ts";
 
-import { FieldError } from "./FieldError.tsx";
+import { FieldError } from "@/components/patterns/FieldError.tsx";
 
 import type { EditorErrors } from "./editor-model.ts";
 import type { Register } from "./editor-types.ts";
@@ -50,7 +50,7 @@ export function LabelsField({
           </li>
         ))}
       </ul>
-      <FieldError id="issue-editor-labels-error" text={errors.labelIds} />
+      <FieldError id="issue-editor-labels-error">{errors.labelIds}</FieldError>
     </fieldset>
   );
 }

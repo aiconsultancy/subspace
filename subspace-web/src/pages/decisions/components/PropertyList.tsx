@@ -16,7 +16,7 @@ import type {
   DecisionMember,
 } from "@/integrations/decisions/types.ts";
 
-import { linkClass } from "@/pages/decisions/field-styles.ts";
+import { valueLinkClass } from "@/components/patterns/classes.ts";
 
 function chip(person: DecisionMember | null | undefined) {
   return person
@@ -101,7 +101,7 @@ export function PropertyList({
           <Link
             to="/issues/$issueKey"
             params={{ issueKey: primary.identifier }}
-            className={linkClass}
+            className={valueLinkClass}
           >
             {primary.identifier}
           </Link>
@@ -126,7 +126,7 @@ export function PropertyList({
         <Link
           to="/projects/$projectKey"
           params={{ projectKey: decision.projectKey }}
-          className={linkClass}
+          className={valueLinkClass}
         >
           {decision.project.name
             ? `${decision.projectKey} · ${decision.project.name}`

@@ -2,7 +2,7 @@ import { useId } from "react";
 
 import { checkboxClass } from "@/pages/issues/components/fields.ts";
 
-import { FieldError } from "./FieldError.tsx";
+import { FieldError } from "@/components/patterns/FieldError.tsx";
 
 import type { EditorErrors, EditorValues } from "./editor-model.ts";
 import type { Register } from "./editor-types.ts";
@@ -52,7 +52,7 @@ export function TypeField({
           {option.label}
         </label>
       ))}
-      <FieldError id={`${name}-error`} text={errors.type} />
+      <FieldError id={`${name}-error`}>{errors.type}</FieldError>
     </fieldset>
   );
 }

@@ -2,7 +2,7 @@ import { useRelations } from "@/integrations/issues/queries.ts";
 import { flatRow } from "@/integrations/issues/tree.ts";
 import { IssueRow } from "@/pages/issues/components/list/IssueRow.tsx";
 
-import { Panel } from "./Panel.tsx";
+import { Panel } from "@/components/patterns/Panel.tsx";
 
 import type { RelationKind } from "@/integrations/issues/types.ts";
 

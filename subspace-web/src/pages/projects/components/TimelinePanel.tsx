@@ -1,10 +1,13 @@
+import {
+  panelClass,
+  panelHeadingClass,
+} from "@/components/patterns/classes.ts";
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { layoutTimeline, localToday } from "@/pages/projects/timeline.ts";
 
 import { MilestoneList } from "./MilestoneList.tsx";
 import { TimelineDrawing } from "./TimelineDrawing.tsx";
-import { panelClass, panelHeadingClass } from "./panel.ts";
 
 import type { Milestone } from "@/integrations/milestones/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";

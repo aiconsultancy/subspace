@@ -1,6 +1,7 @@
+import { Input } from "@/components/ui/input.tsx";
+import { NativeSelect } from "@/components/ui/native-select.tsx";
 import { useEffect, useRef, useState } from "react";
 
-import { inputClass } from "@/pages/decisions/field-styles.ts";
 import { Button } from "@/pages/decisions/kit.ts";
 
 import type { DecisionFilters } from "@/integrations/decisions/types.ts";
@@ -23,11 +24,6 @@ export interface FilterBarProps {
     options: { readonly replace: boolean },
   ) => void;
 }
-
-/* The tools size to their content, so the row wraps only when it must. */
-const toolClass = inputClass.replace("w-full ", "");
-
-const selectClass = `${toolClass} w-auto max-w-[200px] pr-7`;
 
 /**
  * The log's tools: project, maker, Assigned to me and the search box. The
@@ -75,9 +71,9 @@ export function FilterBar({ filters, projects, onChange }: FilterBarProps) {
           <label htmlFor="decisions-project" className="sr-only">
             Project
           </label>
-          <select
+          <NativeSelect
             id="decisions-project"
-            className={selectClass}
+            className="w-auto max-w-[200px]"
             value={filters.project ?? ""}
             onChange={(event) => {
               onChange(
@@ -95,15 +91,15 @@ export function FilterBar({ filters, projects, onChange }: FilterBarProps) {
                 {project.name}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </>
       ) : null}
       <label htmlFor="decisions-maker" className="sr-only">
         Proposed by
       </label>
-      <select
+      <NativeSelect
         id="decisions-maker"
-        className={selectClass}
+        className="w-auto max-w-[200px]"
         value={filters.maker ?? ""}
         onChange={(event) => {
           const { value } = event.target;
@@ -117,7 +113,7 @@ export function FilterBar({ filters, projects, onChange }: FilterBarProps) {
         <option value="">Proposed by anyone</option>
         <option value="human">Proposed by people</option>
         <option value="agent">Proposed by agents</option>
-      </select>
+      </NativeSelect>
       <Button
         type="button"
         variant="ghost"
@@ -130,11 +126,11 @@ export function FilterBar({ filters, projects, onChange }: FilterBarProps) {
       >
         Assigned to me
       </Button>
-      <input
+      <Input
         type="search"
         aria-label="Search decisions"
         placeholder="Search decisions"
-        className={`${toolClass} w-70 max-w-full`}
+        className="w-70 max-w-full"
         value={text}
         onChange={(event) => {
           type(event.target.value);

@@ -2,7 +2,7 @@ import { useChildren } from "@/integrations/issues/queries.ts";
 import { flatRow } from "@/integrations/issues/tree.ts";
 import { IssueRow } from "@/pages/issues/components/list/IssueRow.tsx";
 
-import { Panel } from "./Panel.tsx";
+import { Panel } from "@/components/patterns/Panel.tsx";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 
@@ -28,7 +28,7 @@ export function SubIssuesPanel({ issue }: { readonly issue: IssueDetail }) {
       title="Sub-issues"
       count={`${String(done)} of ${String(children.length)} done`}
     >
-      <div className="-mx-5 -mb-5 overflow-hidden rounded-b-lg max-[640px]:-mx-4 max-[640px]:-mb-4">
+      <div className="-mx-4 -mb-4 overflow-hidden rounded-b-lg sm:-mx-6 sm:-mb-6">
         {children.map((child) => (
           <IssueRow key={child.id} row={flatRow(child)} showDate={false} />
         ))}

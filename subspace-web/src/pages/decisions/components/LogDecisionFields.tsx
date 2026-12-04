@@ -1,14 +1,11 @@
-import {
-  describedBy,
-  inputClass,
-  invalidWith,
-  labelClass,
-  textareaClass,
-} from "@/pages/decisions/field-styles.ts";
+import { NativeSelect } from "@/components/ui/native-select.tsx";
+import { Input } from "@/components/ui/input.tsx";
+import { Textarea } from "@/components/ui/textarea.tsx";
+import { describedBy, invalidWith } from "@/components/patterns/field-aria.ts";
 import { titleLimit } from "@/pages/decisions/log-decision.ts";
 
 import { EvidenceFields } from "./EvidenceFields.tsx";
-import { Field } from "./Field.tsx";
+import { FormField } from "@/components/patterns/FormField.tsx";
 import { LinkedIssuesField } from "./LinkedIssuesField.tsx";
 
 import type { UserChoice } from "@/integrations/decisions/types.ts";
@@ -38,27 +35,25 @@ export function LogDecisionFields(props: LogDecisionFieldsProps) {
   const others = makers.filter((person) => person.id !== me.id);
 
   const optionalText = (id: string, key: ExtraText, label: string) => (
-    <Field id={id} label={label}>
-      <textarea
+    <FormField id={id} label={label}>
+      <Textarea
         id={id}
         rows={3}
-        className={textareaClass}
         value={values[key]}
         readOnly={disabled}
         onChange={(event) => {
           edit.text(key, event.target.value);
         }}
       />
-    </Field>
+    </FormField>
   );
 
   return (
     <div className="flex flex-col gap-4">
       {projects.length > 1 ? (
-        <Field id="log-project" label="Project" error={errors.project}>
-          <select
+        <FormField id="log-project" label="Project" error={errors.project}>
+          <NativeSelect
             id="log-project"
-            className={inputClass}
             value={values.projectId}
             disabled={disabled}
             aria-invalid={invalidWith(errors.project)}
@@ -72,13 +67,12 @@ export function LogDecisionFields(props: LogDecisionFieldsProps) {
                 {project.name}
               </option>
             ))}
-          </select>
-        </Field>
+          </NativeSelect>
+        </FormField>
       ) : null}
-      <Field id="log-title" label="Title" error={errors.title}>
-        <input
+      <FormField id="log-title" label="Title" error={errors.title}>
+        <Input
           id="log-title"
-          className={inputClass}
           placeholder="What was decided, in one line"
           maxLength={titleLimit}
           value={values.title}
@@ -90,10 +84,12 @@ export function LogDecisionFields(props: LogDecisionFieldsProps) {
             edit.text("title", event.target.value, "title");
           }}
         />
-      </Field>
+      </FormField>
       <div className="grid grid-cols-1 gap-3.5 min-[521px]:grid-cols-2">
         <fieldset className="flex min-w-0 flex-col gap-1.5">
-          <legend className={`${labelClass} mb-1.5`}>Status</legend>
+          <legend className="mb-1.5 text-[13px] font-semibold text-strong">
+            Status
+          </legend>
           {statusChoices.map(([value, label]) => (
             <label key={value} className="flex items-center gap-2 text-[13px]">
               <input
@@ -111,15 +107,14 @@ export function LogDecisionFields(props: LogDecisionFieldsProps) {
             </label>
           ))}
         </fieldset>
-        <Field
+        <FormField
           id="log-date"
           label={values.status === "proposed" ? "Proposed on" : "Decided on"}
           error={errors.decidedOn}
         >
-          <input
+          <Input
             id="log-date"
             type="date"
-            className={inputClass}
             value={values.decidedOn}
             readOnly={disabled}
             aria-invalid={invalidWith(errors.decidedOn)}
@@ -128,12 +123,11 @@ export function LogDecisionFields(props: LogDecisionFieldsProps) {
               edit.text("decidedOn", event.target.value, "decidedOn");
             }}
           />
-        </Field>
+        </FormField>
       </div>
-      <Field id="log-maker" label="Made by" error={errors.maker}>
-        <select
+      <FormField id="log-maker" label="Made by" error={errors.maker}>
+        <NativeSelect
           id="log-maker"
-          className={inputClass}
           value={values.makerId}
           disabled={disabled}
           aria-invalid={invalidWith(errors.maker)}
@@ -148,18 +142,17 @@ export function LogDecisionFields(props: LogDecisionFieldsProps) {
               {person.displayName}
             </option>
           ))}
-        </select>
-      </Field>
-      <Field
+        </NativeSelect>
+      </FormField>
+      <FormField
         id="log-decision"
         label="Decision"
         error={errors.decision}
         help="Markdown works, as in Subspace Desktop."
       >
-        <textarea
+        <Textarea
           id="log-decision"
           rows={5}
-          className={textareaClass}
           value={values.decision}
           readOnly={disabled}
           aria-required="true"
@@ -172,7 +165,7 @@ export function LogDecisionFields(props: LogDecisionFieldsProps) {
             edit.text("decision", event.target.value, "decision");
           }}
         />
-      </Field>
+      </FormField>
       {optionalText("log-why", "why", "Why")}
       <details>
         <summary className="cursor-pointer rounded-sm text-[13px] font-semibold text-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring">
@@ -196,14 +189,13 @@ export function LogDecisionFields(props: LogDecisionFieldsProps) {
           edit.issues(issues);
         }}
       />
-      <Field
+      <FormField
         id="log-supersedes"
         label="Replaces an earlier decision (optional)"
         error={errors.supersedes}
       >
-        <input
+        <Input
           id="log-supersedes"
-          className={inputClass}
           placeholder="For example D-00042-PLAT"
           autoComplete="off"
           value={values.supersedes}
@@ -214,7 +206,7 @@ export function LogDecisionFields(props: LogDecisionFieldsProps) {
             edit.text("supersedes", event.target.value, "supersedes");
           }}
         />
-      </Field>
+      </FormField>
       <EvidenceFields
         values={values}
         edit={edit}

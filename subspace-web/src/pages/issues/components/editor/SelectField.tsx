@@ -1,9 +1,5 @@
-import { cn } from "cn";
-
-import { selectClass } from "@/pages/issues/components/fields.ts";
-
-import { FieldError } from "./FieldError.tsx";
-import { FieldShell } from "./FieldShell.tsx";
+import { FormField } from "@/components/patterns/FormField.tsx";
+import { NativeSelect } from "@/components/ui/native-select.tsx";
 
 import type { EditorErrors, EditorField } from "./editor-model.ts";
 import type { Register } from "./editor-types.ts";
@@ -33,8 +29,8 @@ export function SelectField({
   const error = errors[field];
 
   return (
-    <FieldShell label={label} htmlFor={id}>
-      <select
+    <FormField id={id} label={label} error={error}>
+      <NativeSelect
         id={id}
         ref={register(field)}
         value={value}
@@ -43,15 +39,14 @@ export function SelectField({
         onChange={(event) => {
           onChange(event.target.value);
         }}
-        className={cn(selectClass, "h-9 w-full text-sm")}
+        className="w-full"
       >
         {choices.map((choice) => (
           <option key={choice.id} value={choice.id}>
             {choice.name}
           </option>
         ))}
-      </select>
-      <FieldError id={`${id}-error`} text={error} />
-    </FieldShell>
+      </NativeSelect>
+    </FormField>
   );
 }

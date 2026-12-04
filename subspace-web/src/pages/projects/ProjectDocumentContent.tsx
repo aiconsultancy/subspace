@@ -1,11 +1,10 @@
+import { panelClass } from "@/components/patterns/classes.ts";
 import { useId } from "react";
 
 import { Markdown } from "@/components/content/index.ts";
 import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
-
-import { panelClass } from "./components/panel.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";

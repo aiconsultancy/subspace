@@ -1,6 +1,5 @@
+import { NativeSelect } from "@/components/ui/native-select.tsx";
 import { useId } from "react";
-
-import { selectClass } from "@/pages/issues/components/fields.ts";
 
 export interface Option {
   readonly value: string;
@@ -31,20 +30,19 @@ export function FilterSelect({
       >
         {label}
       </label>
-      <select
+      <NativeSelect
         id={id}
         value={value}
         onChange={(event) => {
           onChange(event.target.value);
         }}
-        className={selectClass}
       >
         {options.map((option) => (
           <option key={option.value} value={option.value}>
             {option.label}
           </option>
         ))}
-      </select>
+      </NativeSelect>
     </div>
   );
 }

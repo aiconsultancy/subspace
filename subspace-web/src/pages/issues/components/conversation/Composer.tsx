@@ -1,7 +1,7 @@
+import { Textarea } from "@/components/ui/textarea.tsx";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
-import { textareaClass } from "@/pages/issues/components/fields.ts";
 
 import type { Conversation } from "./use-conversation.ts";
 
@@ -28,14 +28,14 @@ export function Composer({
       <label htmlFor="issue-comment" className="text-[13px] font-semibold">
         Add a comment
       </label>
-      <textarea
+      <Textarea
         id="issue-comment"
         placeholder="Write a comment."
         value={body}
         onChange={(event) => {
           setBody(event.target.value);
         }}
-        className={`${textareaClass} min-h-22`}
+        className="min-h-22"
       />
       <div className="flex flex-wrap items-center justify-between gap-2 max-[640px]:flex-col max-[640px]:items-start">
         <p className="text-xs text-muted-foreground">

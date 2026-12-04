@@ -1,5 +1,5 @@
+import { panelClass } from "@/components/patterns/classes.ts";
 import { Markdown } from "@/components/content/index.ts";
-import { panelClass } from "@/pages/projects/components/panel.ts";
 
 import { DocumentTitle } from "./components/DocumentTitle.tsx";
 import { OlderRevisionNotice } from "./components/OlderRevisionNotice.tsx";

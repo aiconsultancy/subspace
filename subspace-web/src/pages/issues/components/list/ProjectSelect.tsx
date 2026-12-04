@@ -1,5 +1,4 @@
-import { selectClass } from "@/pages/issues/components/fields.ts";
-
+import { NativeSelect } from "@/components/ui/native-select.tsx";
 import type { Project } from "@/integrations/projects/types.ts";
 
 export interface ProjectSelectProps {
@@ -16,14 +15,13 @@ export function ProjectSelect({
   onSelect,
 }: ProjectSelectProps) {
   return (
-    <select
+    <NativeSelect
       id="issues-project"
       aria-label="Project"
       value={current ?? ""}
       onChange={(event) => {
         onSelect(event.target.value);
       }}
-      className={selectClass}
     >
       {current === null ? (
         <option value="" disabled hidden>
@@ -35,6 +33,6 @@ export function ProjectSelect({
           {`${project.key} · ${project.name}`}
         </option>
       ))}
-    </select>
+    </NativeSelect>
   );
 }

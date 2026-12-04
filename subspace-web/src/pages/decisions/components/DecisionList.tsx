@@ -1,3 +1,4 @@
+import { panelFrameClass } from "@/components/patterns/classes.ts";
 import { describeStatus } from "@/lib/format/statuses.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import {
@@ -107,7 +108,7 @@ export function DecisionList({
     <>
       <ul
         aria-label="Decisions"
-        className="overflow-hidden rounded-lg border border-line bg-background"
+        className={`${panelFrameClass} overflow-hidden`}
       >
         {decisions.map((decision) => (
           <DecisionRow

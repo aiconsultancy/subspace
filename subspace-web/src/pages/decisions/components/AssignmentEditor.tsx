@@ -1,15 +1,13 @@
-import {
-  describedBy,
-  inputClass,
-  labelClass,
-} from "@/pages/decisions/field-styles.ts";
+import { NativeSelect } from "@/components/ui/native-select.tsx";
+import { Label } from "@/components/ui/label.tsx";
+import { describedBy } from "@/components/patterns/field-aria.ts";
 import { lifecycleChanged } from "@/pages/decisions/lifecycle.ts";
 import { useAssignees, useUpdateDecision } from "@/pages/decisions/data.ts";
 import { useEditor } from "@/pages/decisions/use-editor.ts";
 import { byName } from "@/pages/decisions/access.ts";
 
 import { EditorButtons } from "./EditorButtons.tsx";
-import { FieldError } from "./FieldError.tsx";
+import { FieldError } from "@/components/patterns/FieldError.tsx";
 
 import { useRef, useState } from "react";
 
@@ -65,13 +63,10 @@ export function AssignmentEditor(props: EditorProps) {
         );
       }}
     >
-      <label htmlFor="decision-assignee" className={labelClass}>
-        Assign to
-      </label>
-      <select
+      <Label htmlFor="decision-assignee">Assign to</Label>
+      <NativeSelect
         ref={field}
         id="decision-assignee"
-        className={inputClass}
         value={value}
         disabled={saving}
         aria-busy={people.isPending}
@@ -90,7 +85,7 @@ export function AssignmentEditor(props: EditorProps) {
             {person.name}
           </option>
         ))}
-      </select>
+      </NativeSelect>
       {message === null ? null : (
         <FieldError id="decision-assignee-error">{message}</FieldError>
       )}

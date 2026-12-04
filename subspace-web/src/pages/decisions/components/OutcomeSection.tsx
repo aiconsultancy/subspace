@@ -1,3 +1,4 @@
+import { panelClass } from "@/components/patterns/classes.ts";
 import { useEffect, useRef } from "react";
 
 import {
@@ -5,7 +6,7 @@ import {
   revisionNotesOf,
   textOf,
 } from "@/pages/decisions/answering.ts";
-import { panelClass } from "@/pages/decisions/field-styles.ts";
+
 import { DateText, RefText, StatusLozenge } from "@/pages/decisions/kit.ts";
 
 import { OutcomeDetail } from "./OutcomeDetail.tsx";

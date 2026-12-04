@@ -4,7 +4,7 @@ import { useToggleTodo } from "@/integrations/issues/mutations.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeErrorSentence } from "@/pages/issues/messages.ts";
 
-import { Panel } from "./Panel.tsx";
+import { Panel } from "@/components/patterns/Panel.tsx";
 import { TodoItem } from "./TodoItem.tsx";
 
 import type { IssueDetail, IssueTodo } from "@/integrations/issues/types.ts";

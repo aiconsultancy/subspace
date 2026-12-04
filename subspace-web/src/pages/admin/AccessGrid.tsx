@@ -1,9 +1,9 @@
+import { panelFrameClass } from "@/components/patterns/classes.ts";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 
 import { AccessPanel } from "./AccessPanel.tsx";
 import { InitiativePicker } from "./InitiativePicker.tsx";
 import { RefreshNotice } from "./RefreshNotice.tsx";
-import { panelClass } from "./styles.ts";
 
 import type { AccessPageState } from "./use-access-page.ts";
 
@@ -26,7 +26,7 @@ export function AccessGrid({ page }: AccessGridProps) {
           onSelect={page.handleSelect}
         />
         {selected === null ? (
-          <section className={`${panelClass} px-4 sm:px-5`}>
+          <section className={`${panelFrameClass} px-4 sm:px-5`}>
             <EmptyState heading="No initiatives" level={3}>
               Initiatives are created in Subspace Desktop.
             </EmptyState>

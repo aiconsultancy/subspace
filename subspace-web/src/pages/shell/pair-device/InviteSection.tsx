@@ -1,3 +1,4 @@
+import { NativeSelect } from "@/components/ui/native-select.tsx";
 import { useId, useState } from "react";
 
 import { Callout } from "@/components/patterns/Callout.tsx";
@@ -16,9 +17,6 @@ const lifetimeLabels: Readonly<Record<InviteLifetime, string>> = {
   3600: "1 hour",
   86_400: "1 day",
 };
-
-const selectClass =
-  "h-9 w-full rounded-md border border-input bg-background px-2 text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring";
 
 function readLifetime(value: string) {
   return inviteLifetimes.find((lifetime) => String(lifetime) === value);
@@ -57,20 +55,19 @@ export function InviteSection() {
           <label htmlFor={lifetimeId} className="text-[13px] font-medium">
             Works for
           </label>
-          <select
+          <NativeSelect
             id={lifetimeId}
             value={lifetime}
             onChange={(event) => {
               setLifetime(readLifetime(event.target.value) ?? 900);
             }}
-            className={selectClass}
           >
             {inviteLifetimes.map((value) => (
               <option key={value} value={value}>
                 {lifetimeLabels[value]}
               </option>
             ))}
-          </select>
+          </NativeSelect>
           <Button
             type="submit"
             className="self-start"

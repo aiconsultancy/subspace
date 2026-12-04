@@ -1,8 +1,8 @@
-import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import {
   panelClass,
   panelHeadingClass,
-} from "@/pages/projects/components/panel.ts";
+} from "@/components/patterns/classes.ts";
+import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 
 import { DocumentIssueLink } from "./DocumentIssueLink.tsx";
 import { RevisionRow } from "./RevisionRow.tsx";
