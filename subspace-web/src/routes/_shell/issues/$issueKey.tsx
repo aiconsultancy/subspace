@@ -4,6 +4,6 @@ import { titleHead } from "@/lib/page-title.ts";
 import { IssueDetailPage } from "@/pages/issues/IssueDetailPage.tsx";
 
 export const Route = createFileRoute("/_shell/issues/$issueKey")({
-  head: ({ params }) => titleHead(params.issueKey),
+  head: ({ params }) => titleHead(params.issueKey.trim().toUpperCase()),
   component: IssueDetailPage,
 });

@@ -1,0 +1,62 @@
+import { useServices } from "@/app/services-context.ts";
+import { issueKeys } from "@/integrations/issues/keys.ts";
+import {
+  useLiveRefresh,
+  useOnAccessChange,
+} from "@/integrations/live/hooks.ts";
+
+import type {
+  IssueDetail,
+  IssueRelation,
+} from "@/integrations/issues/types.ts";
+import type { IssueChange } from "@/lib/live/live-updates.ts";
+
+/** The keys whose changes show on the issue's page. */
+function relatedKeys(
+  key: string,
+  issue: IssueDetail | undefined,
+  relations: readonly IssueRelation[],
+) {
+  return new Set([
+    key,
+    ...(issue?.parent ? [issue.parent.identifier] : []),
+    ...(issue?.children?.items.map((child) => child.identifier) ?? []),
+    ...relations.map((relation) => relation.identifier),
+  ]);
+}
+
+function concerns(change: IssueChange, keys: ReadonlySet<string>) {
+  return (
+    keys.has(change.identifier) ||
+    (change.parentIdentifier !== null && keys.has(change.parentIdentifier))
+  );
+}
+
+/**
+ * Keeps the issue page current: a change to the issue, its parent, a
+ * sub-issue, a relation or a child of one reads the issue and its
+ * conversation again, keeping the page on screen. An access change closes
+ * what is open and forgets everything read about issues.
+ */
+export function useIssueLive(
+  key: string,
+  issue: IssueDetail | undefined,
+  onAccessChange: () => void,
+) {
+  const { queryClient } = useServices();
+
+  useLiveRefresh(issue ? [issue.projectKey] : [], (change) => {
+    const relations =
+      queryClient.getQueryData<{ readonly items: readonly IssueRelation[] }>(
+        issueKeys.relations(key),
+      )?.items ?? [];
+
+    if (change === null || concerns(change, relatedKeys(key, issue, relations)))
+      void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
+  });
+
+  useOnAccessChange(() => {
+    onAccessChange();
+    void queryClient.resetQueries({ queryKey: issueKeys.all });
+  });
+}

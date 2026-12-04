@@ -1,0 +1,87 @@
+import { useEffect } from "react";
+
+import { editableFields } from "@/integrations/issues/properties.ts";
+
+import { FollowBlock } from "./FollowBlock.tsx";
+import { PropertyRow } from "./PropertyRow.tsx";
+import { rowLabel, rowsFor } from "./property-rows.ts";
+import { usePropertyChoices } from "./use-property-choices.ts";
+import { usePropertyEditor } from "./use-property-editor.ts";
+
+import type {
+  IssueDetail,
+  WorkflowState,
+} from "@/integrations/issues/types.ts";
+import type { Project } from "@/integrations/projects/types.ts";
+
+export interface PropertiesPanelProps {
+  readonly issue: IssueDetail;
+  readonly project: Project | undefined;
+  readonly states: readonly WorkflowState[] | undefined;
+  readonly canEdit: boolean;
+  readonly userId: string;
+  /** Whether a property's draft differs from where it started, for the leave guard. */
+  readonly onDirtyChange: (dirty: boolean) => void;
+  /** A failed follow or unfollow, for the page's notice; null clears it. */
+  readonly onNotice: (notice: string | null) => void;
+}
+
+/** The issue's properties, edited one at a time in place, and Follow. */
+export function PropertiesPanel({
+  issue,
+  project,
+  states,
+  canEdit,
+  userId,
+  onDirtyChange,
+  onNotice,
+}: PropertiesPanelProps) {
+  const editable = editableFields(issue, project?.estimateScale, canEdit);
+  const editor = usePropertyEditor(issue, editable);
+
+  const choices = usePropertyChoices(
+    editor.editing?.field ?? null,
+    issue,
+    project,
+    states,
+  );
+
+  useEffect(() => {
+    onDirtyChange(editor.dirty);
+  }, [editor.dirty, onDirtyChange]);
+
+  useEffect(
+    () => () => {
+      onDirtyChange(false);
+    },
+    [onDirtyChange],
+  );
+
+  return (
+    <aside
+      aria-label="Properties"
+      className="sticky top-20 flex flex-col gap-3 rounded-lg border border-line bg-background p-5 max-[980px]:static max-[640px]:p-4"
+    >
+      <h3 className="text-[15px] font-semibold text-strong">Properties</h3>
+      {editor.lost === null ? null : (
+        <output className="text-xs text-muted-foreground">
+          {`${rowLabel(editor.lost)} can no longer be changed here, so your edit was discarded.`}
+        </output>
+      )}
+      <dl className="flex flex-col text-[13px]">
+        {rowsFor(issue, editable).map((row) => (
+          <PropertyRow
+            key={row}
+            row={row}
+            issue={issue}
+            project={project}
+            editable={editable}
+            editor={editor}
+            choices={choices}
+          />
+        ))}
+      </dl>
+      <FollowBlock issue={issue} userId={userId} onNotice={onNotice} />
+    </aside>
+  );
+}

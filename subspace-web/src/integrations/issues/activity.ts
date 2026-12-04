@@ -1,0 +1,223 @@
+/**
+ * Short activity lines such as "moved this to In progress". The API names
+ * the fields an edit changed, not their values, so most lines say what
+ * changed; a state is named from the project's workflow and a logged
+ * decision by its key. Comment events are left out: the page shows them as
+ * threads. Lines are plain text and may mention keys.
+ */
+import { humanise } from "@/lib/format/statuses.ts";
+import { isRecord } from "@/lib/is-record.ts";
+
+import type { ActivityEntry, IssueType, WorkflowState } from "./types.ts";
+
+export interface ActivityLine {
+  readonly id: string;
+  readonly actorName: string;
+  readonly agent: boolean;
+  readonly text: string;
+  readonly at: string;
+}
+
+export interface ActivityContext {
+  /** The issue's type, for "created this tracker". */
+  readonly issueType: IssueType;
+  /** The project's workflow, to name states. */
+  readonly states?: readonly WorkflowState[] | undefined;
+  /** Decision keys by id, for "logged D-00042-PLAT". */
+  readonly decisionKeys?: ReadonlyMap<string, string>;
+}
+
+const fieldWords: Readonly<Record<string, string>> = {
+  assigneeId: "changed the assignee",
+  ownerId: "changed the owner",
+  priority: "changed the priority",
+  title: "changed the title",
+  summary: "changed the summary",
+  description: "changed the description",
+  type: "changed the type",
+  parentId: "changed the tracker",
+  dueDate: "changed the due date",
+  estimate: "changed the estimate",
+  milestoneId: "changed the milestone",
+  labelIds: "changed the labels",
+  readyForAgents: "changed whether it is ready for agents",
+  relations: "changed the relations",
+  children: "changed its sub-issues",
+  duplicateOf: "changed what it duplicates",
+};
+
+function stringOf(value: unknown) {
+  return typeof value === "string" ? value : null;
+}
+
+/** "a", "a and b", "a, b and c". */
+export function joinClauses(clauses: readonly string[]) {
+  if (clauses.length <= 1) return clauses[0] ?? "";
+
+  return `${clauses.slice(0, -1).join(", ")} and ${clauses.at(-1) ?? ""}`;
+}
+
+function stateName(context: ActivityContext, id: unknown) {
+  const wanted = stringOf(id);
+
+  return context.states?.find((state) => state.id === wanted)?.name ?? null;
+}
+
+function describeField(
+  field: string,
+  data: Readonly<Record<string, unknown>>,
+  context: ActivityContext,
+) {
+  if (field === "stateId") {
+    const name = stateName(context, data["stateId"]);
+
+    return name === null ? "changed the state" : `moved this to ${name}`;
+  }
+
+  if (field === "cycleId")
+    return data["cycleId"] === null ? "removed the cycle" : "changed the cycle";
+
+  return (
+    fieldWords[field] ??
+    `changed the ${humanise(field).toLocaleLowerCase("en-GB")}`
+  );
+}
+
+function describeChange(
+  data: Readonly<Record<string, unknown>>,
+  context: ActivityContext,
+) {
+  const fields = Array.isArray(data["fields"])
+    ? data["fields"].filter(
+        (field): field is string => typeof field === "string",
+      )
+    : [];
+
+  return fields.length === 0
+    ? "changed this issue"
+    : joinClauses(fields.map((field) => describeField(field, data, context)));
+}
+
+const fixedWords: Readonly<Record<string, string>> = {
+  "issue.archived": "archived this",
+  "issue.unarchived": "restored this from the archive",
+  "review.recorded": "recorded a review",
+  "item.completed": "ticked a to-do",
+  "item.reopened": "unticked a to-do",
+  "pull-request.linked": "GitHub: linked a pull request",
+  "pull-request.updated": "GitHub: updated a pull request",
+  "pull-request.unlinked": "GitHub: unlinked a pull request",
+};
+
+/** The sentence for an entry, or null for comment events. */
+export function describeEntry(
+  entry: Pick<ActivityEntry, "kind" | "data">,
+  context: ActivityContext,
+): string | null {
+  const { kind } = entry;
+
+  const data: Readonly<Record<string, unknown>> = isRecord(entry.data)
+    ? entry.data
+    : {};
+
+  if (kind.startsWith("comment.")) return null;
+
+  const fixed = fixedWords[kind];
+
+  if (fixed !== undefined) return fixed;
+
+  switch (kind) {
+    case "issue.created": {
+      return context.issueType === "tracker"
+        ? "created this tracker"
+        : "created this issue";
+    }
+
+    case "issue.changed": {
+      return describeChange(data, context);
+    }
+
+    case "issue.state-derived": {
+      const name = stateName(context, data["stateId"]);
+
+      return name === null
+        ? "updated the state as its sub-issues changed"
+        : `moved this to ${name} as its sub-issues changed`;
+    }
+
+    case "issue.moved": {
+      const old = stringOf(data["oldIdentifier"]);
+
+      return old === null
+        ? "moved this from another project"
+        : `moved this here from ${old}`;
+    }
+
+    case "decision.logged": {
+      const key = context.decisionKeys?.get(stringOf(data["decisionId"]) ?? "");
+
+      return key === undefined ? "logged a decision" : `logged ${key}`;
+    }
+
+    default: {
+      if (kind.startsWith("item.") || kind.startsWith("list."))
+        return "updated the to-dos";
+
+      if (kind.startsWith("documents.")) return "changed the documents";
+
+      return humanise(kind.replace(/^issue\./u, "")).toLocaleLowerCase("en-GB");
+    }
+  }
+}
+
+/** The decision ids that entries mention, to look their keys up. */
+export function loggedDecisionIds(entries: readonly ActivityEntry[]) {
+  return [
+    ...new Set(
+      entries.flatMap((entry) => {
+        if (entry.kind !== "decision.logged" || !isRecord(entry.data))
+          return [];
+
+        const id = stringOf(entry.data["decisionId"]);
+
+        return id === null ? [] : [id];
+      }),
+    ),
+  ];
+}
+
+/** Who did it: the person, the integration's label, else "Subspace" or "Someone". */
+function actorNameOf(actor: ActivityEntry["actor"]) {
+  if (actor.type === "integration")
+    return actor.label.trim() === "" ? "Subspace" : actor.label;
+
+  const name = actor.person.displayName.trim();
+
+  return name === "" ? "Someone" : name;
+}
+
+/** Activity lines, oldest first, without comment events. */
+export function describeActivity(
+  entries: readonly ActivityEntry[],
+  context: ActivityContext,
+): ActivityLine[] {
+  return entries
+    .flatMap((entry) => {
+      const text = describeEntry(entry, context);
+
+      if (text === null) return [];
+
+      const { actor } = entry;
+
+      return [
+        {
+          id: entry.id,
+          actorName: actorNameOf(actor),
+          agent: actor.type === "agent",
+          text,
+          at: entry.displayAt === "" ? entry.occurredAt : entry.displayAt,
+        },
+      ];
+    })
+    .toSorted((a, b) => a.at.localeCompare(b.at));
+}

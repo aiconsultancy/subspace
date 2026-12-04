@@ -1,0 +1,88 @@
+import { useMemo, useState } from "react";
+
+import { useIdentity } from "@/integrations/identity/queries.ts";
+import {
+  canEditAnywhere,
+  editableProjects,
+  viewedInitiativeNames,
+} from "@/integrations/issues/access.ts";
+import { useIssueCounts } from "@/integrations/issues/queries.ts";
+import { myIssuesQuery, myIssuesTabs } from "@/integrations/issues/query.ts";
+import { liveProjectKeys } from "@/integrations/projects/directory.ts";
+import { useProjectDirectory } from "@/integrations/projects/queries.ts";
+
+import { useIssueListView } from "./use-issue-list.ts";
+import { useListLive } from "./use-list-live.ts";
+
+import type { ListControls } from "./use-list-controls.ts";
+import type { MyIssuesTab } from "@/integrations/issues/query.ts";
+
+/** The first tab with issues, else Assigned to me; Assigned to me if counting failed. */
+function firstTabWithIssues(
+  counts: readonly {
+    readonly isError: boolean;
+    readonly data?: number | undefined;
+  }[],
+): MyIssuesTab {
+  if (counts.some((count) => count.isError)) return "assigned";
+
+  const index = counts.findIndex((count) => (count.data ?? 0) > 0);
+
+  return myIssuesTabs[index]?.id ?? "assigned";
+}
+
+/** Everything My issues shows, for the tab in the URL (or the default). */
+export function useMyIssues(
+  urlTab: MyIssuesTab | undefined,
+  controls: ListControls,
+) {
+  const identity = useIdentity();
+  const directory = useProjectDirectory();
+  const { filters, subIssues } = controls;
+  const [firstTab, setFirstTab] = useState<MyIssuesTab | null>(null);
+
+  const tabQueries = useMemo(
+    () => myIssuesTabs.map((tab) => myIssuesQuery(tab.id, filters)),
+    [filters],
+  );
+
+  const counts = useIssueCounts(tabQueries);
+
+  // Chosen once, from the first counts, so a live refresh never switches tab.
+  if (
+    urlTab === undefined &&
+    firstTab === null &&
+    counts.every((count) => !count.isPending)
+  )
+    setFirstTab(firstTabWithIssues(counts));
+
+  const tab = urlTab ?? firstTab;
+
+  const list = useIssueListView(
+    tab === null ? null : myIssuesQuery(tab, filters),
+    { showSubIssues: subIssues, groupBy: "stateType", trackerProject: null },
+  );
+
+  const projects = directory.data ?? [];
+  const editable = editableProjects(identity, projects);
+  const canEdit = canEditAnywhere(identity);
+
+  const refresh = useListLive([...liveProjectKeys(projects)], () => {
+    controls.handleCreatingChange(false);
+  });
+
+  return {
+    tab,
+    counts: counts.map((count) =>
+      count.isError ? null : (count.data ?? null),
+    ),
+    list,
+    editable,
+    canCreate: canEdit && editable.length > 0,
+    readOnlyNames: canEdit ? null : viewedInitiativeNames(identity),
+    handleRetry: () => {
+      void directory.refetch();
+      refresh();
+    },
+  };
+}
