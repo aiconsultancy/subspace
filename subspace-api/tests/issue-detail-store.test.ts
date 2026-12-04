@@ -42,7 +42,7 @@ type Backend = {
 
 const uuid = (value: number) => `00000000-0000-4000-8000-${value.toString(16).padStart(12, "0")}`;
 
-const ORG = uuid(0x1);
+const ORG = uuid(0xa);
 const FOREIGN_ORG = uuid(0x2);
 const ADA = uuid(0x10);
 const BO = uuid(0x11);
@@ -56,7 +56,7 @@ const STARTED = uuid(0x31);
 const DUPLICATE = uuid(0x32);
 const FOREIGN_TODO = uuid(0x33);
 const PARENT = uuid(0x40);
-const DETAIL = uuid(0x41);
+const DETAIL = uuid(0x4a);
 const DUPLICATE_TARGET = uuid(0x42);
 const BLOCKER = uuid(0x43);
 const BLOCKS_EARLY = uuid(0x44);
@@ -219,9 +219,9 @@ function fixture(): Fixture {
       },
     ],
     issues: [
-      issue(PARENT, 1, { type: "tracker", stateId: STARTED }),
+      issue(PARENT, 1, { type: "tracker", stateId: STARTED, archivedAt: ARCHIVED_AT }),
       issue(DETAIL, 2, { type: "tracker", stateId: STARTED, assigneeId: BO, description }),
-      issue(DUPLICATE_TARGET, 3, { stateId: STARTED }),
+      issue(DUPLICATE_TARGET, 3, { stateId: STARTED, archivedAt: ARCHIVED_AT }),
       issue(BLOCKS_EARLY, 4),
       issue(BLOCKER, 5),
       issue(BLOCKS_LATE, 41),
@@ -348,7 +348,7 @@ const linkedKinds = [
 ];
 
 function defineScenarios(getBackend: () => Backend) {
-  test("parent and duplicate references keep their own directions", async () => {
+  test("parent and duplicate references keep their directions and include archived targets", async () => {
     const { detail } = getBackend();
     const child = value(await detail(local, DETAIL));
     expect(child.parent).toEqual({
@@ -358,12 +358,12 @@ function defineScenarios(getBackend: () => Backend) {
       summary: "Detail fixture",
       type: "tracker",
       state: { id: STARTED, name: "Started", type: "started" },
-      archived: false,
+      archived: true,
     });
     expect(child.duplicateOf).toMatchObject({
       id: DUPLICATE_TARGET,
       identifier: "DET-3",
-      archived: false,
+      archived: true,
     });
     expect(value(await detail(local, PARENT)).parent).toBeNull();
     expect(value(await detail(local, DUPLICATED_BY)).duplicateOf).toMatchObject({
@@ -371,6 +371,27 @@ function defineScenarios(getBackend: () => Backend) {
       identifier: "DET-2",
     });
     expect(value(await detail(local, DUPLICATE_TARGET)).duplicateOf).toBeNull();
+    expect(value(await detail(local, PARENT)).archivedAt).toBe(ARCHIVED_AT.toISOString());
+  }, 20000);
+
+  test("upper-case UUID detail keeps the original child cursor scope", async () => {
+    const { detail, children } = getBackend();
+    const lower = value(await detail(local, DETAIL));
+    const upper = value(await detail(local, DETAIL.toUpperCase()));
+    const upperOrganisation = value(
+      await detail({ ...local, organisationId: ORG.toUpperCase() }, DETAIL.toUpperCase()),
+    );
+    expect(upperOrganisation.duplicateOf).toMatchObject({ id: DUPLICATE_TARGET });
+    expect(upperOrganisation.parent).toEqual(lower.parent);
+    expect(upper.id).toBe(DETAIL);
+    expect(upper.parent).toEqual(lower.parent);
+    expect(upper.duplicateOf).toEqual(lower.duplicateOf);
+    expect(upper.children.items).toEqual(lower.children.items);
+    expect(upper.children.nextCursor).toEqual(expect.any(String));
+    expect(upper.children.nextCursor).not.toBe(lower.children.nextCursor);
+    expect(statusOf(await children(local, DETAIL, upper.children.nextCursor ?? undefined))).toBe(
+      400,
+    );
   }, 20000);
 
   test("active children page in number order, leave archived children out and continue", async () => {
@@ -462,7 +483,7 @@ function sqliteBackend(): Promise<Backend> {
             sqliteReadSnapshot(
               db.transaction((tx) =>
                 Effect.flatMap(sqliteMemberOf(tx, viewer), (member) =>
-                  issueDetailSqlite(tx, member, id),
+                  issueDetailSqlite(tx, { ...member, organisationId: viewer.organisationId }, id),
                 ),
               ),
             ),
@@ -522,10 +543,13 @@ function postgresBackend(): Promise<Backend> {
         run((db) =>
           outcome(
             Effect.flatMap(memberRow(db, viewer), (member) =>
-              db.transaction((tx) => detailFrom(tx, member, id), {
-                isolationLevel: "repeatable read",
-                accessMode: "read only",
-              }),
+              db.transaction(
+                (tx) => detailFrom(tx, { ...member, organisationId: viewer.organisationId }, id),
+                {
+                  isolationLevel: "repeatable read",
+                  accessMode: "read only",
+                },
+              ),
             ),
           ),
         ),

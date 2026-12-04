@@ -75,6 +75,7 @@ import { createIssueSqlite } from "./stores/issue-create/sqlite";
 import { issueCreatePostgres } from "./stores/issue-create/postgres";
 import { groupIssuesSqlite, listIssuesSqlite } from "./stores/issue-list/sqlite";
 import { selectLinkedRelationsPostgres } from "./stores/issue-relations/postgres";
+import { duplicateTargetQuery } from "./stores/issue-relations/query";
 import { issueSnapshotPostgres } from "./stores/issue-snapshot/postgres";
 import { issueDto, issueSummariesInOrder } from "./stores/issue-summary/summary";
 import { refreshTrackerStates, datesForState } from "./stores/tracker-refresh/policy";
@@ -118,17 +119,10 @@ export function detailFrom(db: Db, member: Member, id: string) {
     );
     if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
     const issue = row.issue;
-    const [duplicateLink] = yield* db
-      .select({ id: issueRelations.targetId })
-      .from(issueRelations)
-      .where(
-        and(
-          eq(issueRelations.organisationId, org),
-          eq(issueRelations.kind, "duplicateOf"),
-          eq(issueRelations.sourceId, id),
-        ),
-      )
-      .limit(1);
+    const [duplicateLink] = yield* db.execute<{ id: string }>(
+      duplicateTargetQuery({ issueRelations }, org, id),
+      "objects",
+    );
     const linkedIds = [issue.parentId, duplicateLink?.id].filter((target): target is string =>
       Boolean(target),
     );
@@ -137,8 +131,6 @@ export function detailFrom(db: Db, member: Member, id: string) {
           and(inOrg(member), readable, inArray(issues.id, linkedIds)),
         )
       : [];
-    const parent = linked.find(({ issue: target }) => target.id === issue.parentId);
-    const duplicate = linked.find(({ issue: target }) => target.id === duplicateLink?.id);
     const filters = { parent: id, order: "manual" } as const;
     const result = yield* issuePage(
       joinedIssues(db, org),
@@ -147,7 +139,7 @@ export function detailFrom(db: Db, member: Member, id: string) {
       filters.order,
     );
     const snapshot = yield* issueSnapshotPostgres(db, member, [row, ...result.items], row);
-    return issueDetailDto(row, { parent, duplicate }, result, {
+    return issueDetailDto(row, { rows: linked, duplicateId: duplicateLink?.id }, result, {
       snapshot,
       todos: yield* todoDtos(db, member, yield* todoRows(db, member, issue.id)),
     });
