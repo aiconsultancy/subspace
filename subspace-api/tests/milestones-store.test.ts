@@ -730,6 +730,13 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
           stateId: b.states.open,
           milestoneId: later,
         });
+        const archived = yield* b.seedIssue({
+          projectId: web,
+          number: 3,
+          stateId: b.states.open,
+          milestoneId: launch,
+          archived: true,
+        });
 
         expect(
           yield* Effect.flip(b.change(admin, "WEB", launch, { version: 3, remove: true })),
@@ -740,11 +747,14 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
         });
         expect((yield* b.list(admin, "WEB")).items.map(({ id }) => id)).toEqual([later]);
         expect(yield* b.issue(linked)).toEqual({ milestoneId: null, version: 2 });
+        expect(yield* b.issue(archived)).toEqual({ milestoneId: null, version: 2 });
         expect(yield* b.issue(other)).toEqual({ milestoneId: later, version: 1 });
         expect(yield* b.activity(linked)).toEqual(["issue.changed"]);
+        expect(yield* b.activity(archived)).toEqual(["issue.changed"]);
         expect(yield* b.activity(other)).toEqual([]);
         expect(yield* b.audits()).toEqual(["milestoneDeleted"]);
         expect((yield* b.events(linked)).map(({ action }) => action)).toEqual(["issueUpdated"]);
+        expect((yield* b.events(archived)).map(({ action }) => action)).toEqual(["issueUpdated"]);
         expect(yield* b.events(other)).toEqual([]);
       }),
     ));
