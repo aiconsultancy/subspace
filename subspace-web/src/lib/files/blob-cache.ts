@@ -66,7 +66,6 @@ interface UrlEntry {
 export class FileBlobCache {
   private readonly files = new Map<string, FileBytes>();
   private readonly pending = new Map<string, Promise<FileBytes>>();
-  private readonly pendingMarkers = new Map<string, symbol>();
   private readonly objectUrls = new Map<string, UrlEntry>();
   private readonly maxBytes: number;
   private readonly maxFiles: number;
@@ -159,7 +158,12 @@ export class FileBlobCache {
 
     this.pending.set(key, request);
 
-    return request;
+    try {
+      return await request;
+    } finally {
+      // Only this request's own entry: `clearAll` may have let a newer one in.
+      if (this.pending.get(key) === request) this.pending.delete(key);
+    }
   }
 
   private async fetchAndKeep(
@@ -167,23 +171,11 @@ export class FileBlobCache {
     fetcher: () => Promise<FileBytes>,
     generation: number,
   ): Promise<FileBytes> {
-    // Taken before the fetch starts, so `finally` can tell its own request apart.
-    const marker = Symbol(key);
+    const file = await fetcher();
 
-    this.pendingMarkers.set(key, marker);
+    if (generation === this.generation) this.put(key, file);
 
-    try {
-      const file = await fetcher();
-
-      if (generation === this.generation) this.put(key, file);
-
-      return file;
-    } finally {
-      if (this.pendingMarkers.get(key) === marker) {
-        this.pendingMarkers.delete(key);
-        this.pending.delete(key);
-      }
-    }
+    return file;
   }
 
   /**
@@ -237,7 +229,6 @@ export class FileBlobCache {
     this.generation += 1;
     this.files.clear();
     this.pending.clear();
-    this.pendingMarkers.clear();
     this.keptBytes = 0;
 
     for (const key of this.objectUrls.keys()) this.revokeUrl(key);

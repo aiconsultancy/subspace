@@ -127,6 +127,49 @@ describe("FileBlobCache", () => {
     });
   });
 
+  it("does not keep a fetcher that throws before it starts", async () => {
+    const cache = new FileBlobCache({ urls: fakeUrls().urls });
+
+    await expect(
+      cache.load("a", () => {
+        throw new Error("no token");
+      }),
+    ).rejects.toThrow("no token");
+    await expect(
+      cache.load("a", async () => file(1, "again")),
+    ).resolves.toMatchObject({ fileName: "again" });
+  });
+
+  it("keeps sharing a newer request when an older one finishes", async () => {
+    const cache = new FileBlobCache({ urls: fakeUrls().urls });
+    const old = Promise.withResolvers<FileBytes>();
+    const fresh = Promise.withResolvers<FileBytes>();
+    let freshCalls = 0;
+
+    const fetchFresh = async () => {
+      freshCalls += 1;
+
+      return fresh.promise;
+    };
+
+    const before = cache.load("a", async () => old.promise);
+
+    cache.clearAll();
+
+    const after = cache.load("a", fetchFresh);
+
+    old.resolve(file(1, "old"));
+    await before;
+
+    const shared = cache.load("a", fetchFresh);
+
+    fresh.resolve(file(2, "fresh"));
+
+    await expect(after).resolves.toMatchObject({ fileName: "fresh" });
+    await expect(shared).resolves.toMatchObject({ fileName: "fresh" });
+    expect(freshCalls).toBe(1);
+  });
+
   it("answers a request in flight during clearAll but does not keep it", async () => {
     const cache = new FileBlobCache({ urls: fakeUrls().urls });
     const answer = Promise.withResolvers<FileBytes>();
