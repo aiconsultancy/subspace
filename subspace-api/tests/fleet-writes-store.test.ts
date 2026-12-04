@@ -99,6 +99,8 @@ const seedUsers = [
     ...agentNameValues({ name: "Pioneer" }),
     agentRank: "captain" as const,
     agentFleet: "alpha",
+    agentFleetId: ids.alpha,
+    agentShipId: ids.bridge,
     agentModel: "example-model",
     agentIrcNick: "Pioneer",
     username: "Pioneer",
@@ -196,12 +198,25 @@ function cases(harness: Harness) {
           name: "Alpha renamed",
           version: 1,
         });
-        expect(renamed).toMatchObject({ name: "Alpha renamed", version: 2 });
+        expect(renamed).toMatchObject({
+          name: "Alpha renamed",
+          version: 2,
+          agents: [
+            expect.objectContaining({
+              userId: ids.captain,
+              name: "Pioneer",
+              rank: "captain",
+              shipId: ids.bridge,
+              ship: "Bridge",
+            }),
+          ],
+          ships: [{ id: ids.bridge, name: "Bridge", channel: null }],
+        });
 
         const same = yield* updateFleetWith(backend.transact, owner, "alpha", {
           name: "Alpha renamed",
         });
-        expect(same).toMatchObject({ name: "Alpha renamed", version: 2 });
+        expect(same).toEqual(renamed);
 
         yield* refusedWith({
           status: 409,
@@ -391,11 +406,11 @@ function sqliteBackend(db: SqliteDatabase): Backend {
     setup: () =>
       Effect.gen(function* () {
         yield* db.insert(sqlite.organisations).values(seedOrganisations);
-        yield* db.insert(sqlite.users).values(seedUsers);
         yield* db.insert(sqlite.fleets).values(seedFleets);
         yield* db
           .insert(sqlite.ships)
           .values(seedShips.map((ship) => ({ ...ship, ...shipNameValues(ship) })));
+        yield* db.insert(sqlite.users).values(seedUsers);
       }),
     transact: runFleetWritesSqlite(db),
     member: (memberId) =>
@@ -428,9 +443,9 @@ function postgresBackend(db: (typeof Database)["Service"]): Backend {
     setup: () =>
       Effect.gen(function* () {
         yield* db.insert(postgres.organisations).values(seedOrganisations);
-        yield* db.insert(postgres.users).values(seedUsers);
         yield* db.insert(postgres.fleets).values(seedFleets);
         yield* db.insert(postgres.ships).values(seedShips);
+        yield* db.insert(postgres.users).values(seedUsers);
       }),
     transact: runFleetWritesPostgres(db),
     member: (memberId) =>
