@@ -26,7 +26,7 @@ function selectDecisionOutcomesPostgres(db: Db, member: Member, query: OutcomeSe
       identifier: decisions.identifier,
       choices: decisions.choices,
       selectedOptionId: decisions.selectedOptionId,
-      answerNotes: decisions.answerNotes,
+      hasAnswerNotes: selection.hasAnswerNotes,
       recordedByUserId: decisionOutcomes.recordedById,
       status: decisionOutcomes.status,
       createdAt: decisionOutcomes.createdAt,

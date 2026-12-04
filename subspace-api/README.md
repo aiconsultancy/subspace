@@ -725,7 +725,7 @@ or the Slack relay. An acceptance includes the ID of the selected option. Reject
 leaves the selection empty. An expired chat answer leaves the decision proposed
 and still available to resolve in Decisions. The usual decision-outcome feed
 notifies the captain who recorded it. The outcome includes the selected option
-and any answer notes.
+and whether answer notes are available.
 
 In Decisions, a human can add `answerNotes` with either an accepted or
 rejected outcome. Use `notes: "required"` on an option that needs a comment
@@ -813,7 +813,10 @@ name order, and its ships in name order. The deprecated leadership fields
 The active rear admiral can read its fleet's pending decision outcomes with
 `GET /api/v1/fleets/{fleetId}/decision-outcomes`. It supports the usual `limit`
 and `cursor` and returns `id`, `identifier`, `recordedByUserId`, `status` and
-`createdAt` per item. Subspace queues an outcome when a proposal recorded by
+`createdAt` per item. The `hasAnswerNotes` boolean signals whether answer notes
+are present and visible under the caller's approval access. The proposal's
+recorder can read the notes with `subspace_get_recorded_decision_response`.
+Subspace queues an outcome when a proposal recorded by
 an active captain becomes `accepted` or `rejected`. The record and its outcome
 are saved in the same transaction. Rear-admiral outcomes are saved for future
 delivery. After the IRC server echoes the captain's DM, the
