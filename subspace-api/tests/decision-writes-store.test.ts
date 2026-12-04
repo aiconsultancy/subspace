@@ -107,6 +107,7 @@ type Backend = {
   ) => Effect.Effect<readonly Record<string, unknown>[], unknown>;
   readonly outcomes: (decisionId: string) => Effect.Effect<readonly Outcome[], unknown>;
   readonly counts: () => Effect.Effect<Counts, unknown>;
+  readonly markLegacyProposal: (decisionId: string) => Effect.Effect<void, unknown>;
   readonly setActive: (userId: string, active: boolean) => Effect.Effect<void, unknown>;
   readonly setRevision: (documentId: string, revision: number) => Effect.Effect<void, unknown>;
 };
@@ -577,6 +578,12 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
           .where(eq(sqlite.projects.id, ids.nav))
           .pipe(Effect.map(([r]) => r!.n)),
       }),
+    markLegacyProposal: (decisionId) =>
+      db
+        .update(sqlite.decisions)
+        .set({ humanResponseRequired: false })
+        .where(eq(sqlite.decisions.id, decisionId))
+        .pipe(Effect.asVoid),
     setActive: (userId, active) =>
       db
         .update(sqlite.users)
@@ -713,6 +720,12 @@ function postgresBackend(db: PgDb): Backend {
           .where(eq(postgres.projects.id, ids.nav))
           .pipe(Effect.map(([r]) => r!.n)),
       }),
+    markLegacyProposal: (decisionId) =>
+      db
+        .update(postgres.decisions)
+        .set({ humanResponseRequired: false })
+        .where(eq(postgres.decisions.id, decisionId))
+        .pipe(Effect.asVoid),
     setActive: (userId, active) =>
       db
         .update(postgres.users)
@@ -1283,6 +1296,18 @@ function contract(harness: Harness) {
           primaryIssueId: ids.issueOne,
         });
         expect(linked).toMatchObject({ assigneeId: chosen.id, primaryIssueId: ids.issueOne });
+      }),
+    ));
+
+  test("versionless edits preserve legacy proposal answers", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const old = yield* b.create(owner, proposal({ issueIds: [ids.issueOne] }));
+        yield* b.markLegacyProposal(old.id);
+        yield* b.change(owner, old.id, { issueIds: [ids.issueOne] });
+        const accepted = yield* b.change(owner, old.id, { status: "accepted" });
+        expect(accepted.status).toBe("accepted");
       }),
     ));
 
