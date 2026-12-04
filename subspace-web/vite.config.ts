@@ -1,0 +1,115 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+import tailwindcss from "@tailwindcss/vite";
+import { tanstackRouter } from "@tanstack/router-plugin/vite";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vitest/config";
+
+import type { Plugin, PluginOption } from "vite";
+
+const apiOrigin = "http://127.0.0.1:3000";
+const workerFile = "mockServiceWorker.js";
+
+/**
+ * Serves MSW's service worker in mock mode only, so the production build
+ * never contains it. Dev mode serves it from the package; a mock build
+ * emits it beside the app.
+ */
+function workerSource() {
+  return readFileSync(
+    createRequire(import.meta.url).resolve(`msw/${workerFile}`),
+  );
+}
+
+function mockServiceWorker(): Plugin {
+  return {
+    name: "subspace:mock-service-worker",
+    apply: (_config, { mode }) => mode === "mock",
+    configureServer(server) {
+      server.middlewares.use(`/${workerFile}`, (_request, response) => {
+        response.setHeader("Content-Type", "text/javascript");
+        response.end(workerSource());
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: "asset",
+        fileName: workerFile,
+        source: workerSource(),
+      });
+    },
+  };
+}
+
+const testing = process.env["VITEST"] === "true";
+
+const plugins: PluginOption[] = [
+  ...(testing
+    ? []
+    : [
+        tanstackRouter({
+          target: "react",
+          autoCodeSplitting: true,
+          codeSplittingOptions: {
+            defaultBehavior: [
+              ["component"],
+              ["pendingComponent"],
+              ["errorComponent"],
+              ["notFoundComponent"],
+            ],
+          },
+          routesDirectory: "./src/routes",
+          generatedRouteTree: "./src/routeTree.gen.ts",
+          quoteStyle: "double",
+          addExtensions: true,
+        }),
+      ]),
+  react(),
+  tailwindcss(),
+  mockServiceWorker(),
+];
+
+export default defineConfig({
+  plugins,
+  resolve: {
+    alias: { "@": fileURLToPath(new URL("src", import.meta.url)) },
+  },
+  server: {
+    port: 5173,
+    strictPort: true,
+    proxy: {
+      "/api": { target: apiOrigin },
+      "/health": { target: apiOrigin },
+      "/config.json": { target: apiOrigin },
+    },
+  },
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+  },
+  test: {
+    env: { TZ: "UTC" },
+    restoreMocks: true,
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "app",
+          environment: "jsdom",
+          include: ["src/**/*.test.{ts,tsx}"],
+          setupFiles: ["./src/test/setup.ts"],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "scripts",
+          environment: "node",
+          include: ["scripts/**/*.test.ts"],
+        },
+      },
+    ],
+  },
+});

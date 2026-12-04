@@ -1,0 +1,53 @@
+import { use, useLayoutEffect } from "react";
+import { createPortal } from "react-dom";
+
+import { PageChromeContext } from "./page-chrome.ts";
+
+import type { ReactNode } from "react";
+import type { PageWidth } from "./page-chrome.ts";
+
+export interface PageHeaderProps {
+  /** The page's `h1`, shown in the top bar. */
+  readonly title: string;
+  /** One line under the title (hidden on narrow screens). */
+  readonly description?: string;
+  /** Buttons at the top right of the page. */
+  readonly actions?: ReactNode;
+  /** The main column's width (default "wide"). */
+  readonly width?: PageWidth;
+}
+
+/**
+ * Sets the shell's top bar for the current page: title, description,
+ * actions and the main column's width. It renders nothing where it is
+ * placed. Every shell page has exactly one.
+ *
+ * ```tsx
+ * <PageHeader title="My issues" description="Issues you are assigned, own or follow."
+ *   actions={<Button size="sm">New issue</Button>} />
+ * ```
+ */
+export function PageHeader({
+  title,
+  description,
+  actions,
+  width = "wide",
+}: PageHeaderProps) {
+  const chrome = use(PageChromeContext);
+  const publish = chrome?.publish;
+
+  useLayoutEffect(() => {
+    publish?.({ title, description: description ?? null, width });
+  }, [publish, title, description, width]);
+
+  useLayoutEffect(
+    () => () => {
+      publish?.(null);
+    },
+    [publish],
+  );
+
+  if (!chrome?.actionsSlot || actions === undefined) return null;
+
+  return createPortal(actions, chrome.actionsSlot);
+}

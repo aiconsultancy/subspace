@@ -1,0 +1,94 @@
+import type { ApiError } from "./errors.ts";
+
+/**
+ * Wording for a failed load or save. `what` names the thing in lower case:
+ * "issue", "project", "decision", "page", "file", "account".
+ */
+export function problemHeading(error: ApiError, what: string) {
+  switch (error.kind) {
+    case "notFound": {
+      return `${what.charAt(0).toLocaleUpperCase("en-GB")}${what.slice(1)} not found`;
+    }
+
+    case "forbidden":
+    case "accessRequired": {
+      return "Not allowed";
+    }
+
+    case "network": {
+      return "Cannot reach Subspace";
+    }
+
+    case "unauthorised": {
+      return "Signed out";
+    }
+
+    default: {
+      return `This ${what} did not load`;
+    }
+  }
+}
+
+export function problemMessage(error: ApiError, what: string) {
+  switch (error.kind) {
+    case "network": {
+      return "Subspace could not reach the server. Check your connection, then try again.";
+    }
+
+    case "unauthorised": {
+      return "Your sign-in has expired. Sign in again to continue.";
+    }
+
+    case "accessRequired": {
+      return "An administrator needs to add you to an initiative first.";
+    }
+
+    case "forbidden": {
+      return "You do not have permission to do that.";
+    }
+
+    case "notFound": {
+      return `This ${what} isn’t available. It doesn’t exist, or you don’t have access to it.`;
+    }
+
+    case "versionConflict": {
+      return "Someone else changed this while you were working. Reload it and try again.";
+    }
+
+    case "refused":
+    case "invalid": {
+      return error.problem?.detail === undefined || error.problem.detail === ""
+        ? "Subspace refused the change."
+        : error.problem.detail;
+    }
+
+    case "unavailable": {
+      return "Subspace is briefly unavailable. Try again in a moment.";
+    }
+
+    case "gone":
+    case "server":
+    case "unknown": {
+      return "Something went wrong. Try again, and tell a Subspace administrator if it keeps happening.";
+    }
+  }
+}
+
+/** Errors worth a "Try again" button. */
+export function canRetry(error: ApiError) {
+  return [
+    "network",
+    "unavailable",
+    "server",
+    "unknown",
+    "versionConflict",
+  ].includes(error.kind);
+}
+
+/** Errors that show a "Reference: <id>" note. */
+export function showsReference(error: ApiError) {
+  return (
+    error.correlationId !== null &&
+    ["server", "unknown", "unavailable"].includes(error.kind)
+  );
+}

@@ -1,0 +1,60 @@
+# Toolchain and tasks for the Subspace web app. CI and the repository's
+# push hook call `mise run deps` and `mise run check` here.
+
+[tools]
+node = "26.5.0"
+"npm:pnpm" = "11.29.0"
+
+[tasks.deps]
+description = "Install dependencies from the lockfile"
+run = "pnpm install --frozen-lockfile"
+
+[tasks.dev]
+description = "Serve the app on http://localhost:5173 against the API on port 3000 (make stack-up)"
+run = "pnpm dev"
+raw = true
+
+[tasks."dev:mock"]
+description = "Serve the app against the in-browser mock API"
+run = "pnpm dev:mock"
+raw = true
+
+[tasks.build]
+description = "Build the production app into dist/ and check it"
+run = ["pnpm build", "node scripts/conventions/check-dist.ts"]
+
+[tasks.test]
+description = "Run the unit tests"
+run = "pnpm test"
+
+[tasks.e2e]
+description = "Run the Playwright end-to-end tests against the dev server"
+run = "pnpm e2e"
+
+[tasks.api-types]
+description = "Regenerate the API types from ../subspace-api/openapi.json"
+run = "pnpm api-types"
+
+[tasks.format]
+description = "Apply the tool-fixable lint rules and Oxfmt until nothing changes"
+run = "pnpm format"
+
+[tasks.fmt-check]
+description = "Check formatting with Oxfmt"
+run = "pnpm fmt:check"
+
+[tasks.oxlint]
+description = "Lint-list check and type-aware Oxlint (warnings fail)"
+run = "pnpm oxlint"
+
+[tasks.lint]
+description = "Lint-list check, type-aware Oxlint and the Oxfmt check"
+run = "pnpm lint"
+
+[tasks.typecheck]
+description = "Type-check with tsrs"
+run = "pnpm typecheck"
+
+[tasks.check]
+description = "Everything a pull request must pass"
+run = "pnpm check"
