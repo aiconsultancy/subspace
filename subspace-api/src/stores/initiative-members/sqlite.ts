@@ -63,21 +63,11 @@ export function rosterEditsSqlite(
         .pipe(Effect.map(([row]) => row)),
     upsertMembership: (organisationId, initiativeId, userId, role) =>
       tx
-        .insert(initiativeMemberships)
-        .values({ organisationId, initiativeId, userId, role })
-        .onConflictDoUpdate({
-          target: [
-            initiativeMemberships.organisationId,
-            initiativeMemberships.initiativeId,
-            initiativeMemberships.userId,
-          ],
-          set: { role },
-        })
+        .run(query.upsertMembership(organisationId, initiativeId, userId, role))
         .pipe(Effect.asVoid, Effect.andThen(accessChanged)),
     deleteMembership: (organisationId, initiativeId, userId) =>
       tx
-        .delete(initiativeMemberships)
-        .where(query.membership(organisationId, initiativeId, userId))
+        .run(query.deleteMembership(organisationId, initiativeId, userId))
         .pipe(Effect.asVoid, Effect.andThen(accessChanged)),
     setVersion: (organisationId, id, version) =>
       tx

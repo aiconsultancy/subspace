@@ -10,7 +10,7 @@ import { listPeople, recordActiveMemberSqlite } from "../src/initiative-people";
 import { getInitiative, listInitiatives, memberInitiatives } from "../src/initiatives";
 import type { Member } from "../src/identity";
 import { listPeopleWith } from "../src/stores/initiative-members/people";
-import { rosterEditsSqlite } from "../src/stores/initiative-members/sqlite";
+import { rosterEditsSqlite, rosterStoreSqlite } from "../src/stores/initiative-members/sqlite";
 import {
   type IssueActivityPublisher,
   sqliteIssueActivity,
@@ -204,6 +204,68 @@ const accessEvent = (organisationId: string) =>
   JSON.stringify({ organisationId, accessChanged: true });
 
 describe("SQLite initiative roster", () => {
+  test("direct writes retain codecs and defer notifications, including an absent delete", () =>
+    withSqlite((db) =>
+      Effect.gen(function* () {
+        yield* seed(db);
+        const published: string[] = [];
+        const activity = sqliteIssueActivity(db, (payload) =>
+          Effect.sync(() => void published.push(payload)),
+        );
+        const store = rosterStoreSqlite(activity);
+        const before = yield* db.select().from(sqlite.initiatives);
+        yield* store.transaction(
+          (edits) =>
+            Effect.gen(function* () {
+              yield* edits.upsertMembership(
+                ids.org.toUpperCase(),
+                ids.child.toUpperCase(),
+                ids.ben.toUpperCase(),
+                "viewer",
+              );
+              expect(yield* edits.membership(ids.org, ids.child, ids.ben)).toBe("viewer");
+              yield* edits.upsertMembership(ids.org, ids.child, ids.ben, "contributor");
+              expect(yield* edits.membership(ids.org, ids.child, ids.ben)).toBe("contributor");
+              yield* edits.deleteMembership(ids.otherOrg, ids.child, ids.ben);
+              expect(yield* edits.membership(ids.org, ids.child, ids.ben)).toBe("contributor");
+              expect(published).toEqual([]);
+            }),
+          ids.org,
+          "write",
+        );
+        expect(published).toEqual(Array(3).fill(accessEvent(ids.org)));
+        expect(yield* db.select().from(sqlite.initiatives)).toEqual(before);
+        expect(yield* auditActions(db, ids.child)).toEqual([]);
+
+        published.length = 0;
+        yield* store.transaction(
+          (edits) => edits.deleteMembership(ids.org, ids.child, ids.wren),
+          ids.org,
+          "write",
+        );
+        expect(published).toEqual([accessEvent(ids.org)]);
+
+        published.length = 0;
+        yield* Effect.flip(
+          store.transaction(
+            (edits) =>
+              Effect.gen(function* () {
+                yield* edits.deleteMembership(ids.org, ids.child, ids.ben);
+                return yield* Effect.fail("rollback");
+              }),
+            ids.org,
+            "write",
+          ),
+        );
+        expect(published).toEqual([]);
+        expect(
+          yield* db.transaction((tx) =>
+            rosterEditsSqlite(tx, Effect.void).membership(ids.org, ids.child, ids.ben),
+          ),
+        ).toBe("contributor");
+      }),
+    ));
+
   test("records each committed change once, publishes its access event and returns no-ops unchanged", () =>
     withSqlite((db) =>
       Effect.gen(function* () {
