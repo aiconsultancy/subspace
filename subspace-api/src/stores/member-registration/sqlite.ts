@@ -4,7 +4,7 @@ import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { accessColumnsChanged } from "../agent-catalogue/sqlite";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
-import { findSignedInMemberSqlite } from "../member-lookup/sqlite";
+import { findMemberBySubjectSqlite, findSignedInMemberSqlite } from "../member-lookup/sqlite";
 import { issuedPendingInvites } from "../pairing-invite-ops/query";
 import { providerOrganisationClaimSqlite } from "../provider-organisations/sqlite";
 import { allocateUsernameWith } from "../usernames/policy";
@@ -45,13 +45,7 @@ export function memberEditsSqlite(
         )
         .pipe(Effect.map(([org]) => org!.id)),
     memberBySubject: (organisationId, subject) =>
-      tx
-        .select()
-        .from(sqlite.users)
-        .where(
-          and(eq(sqlite.users.organisationId, organisationId), eq(sqlite.users.subject, subject)),
-        )
-        .pipe(Effect.map(([row]) => row)),
+      findMemberBySubjectSqlite(tx, organisationId, subject),
     usernameOf: (memberId) =>
       tx
         .select({ username: sqlite.users.username })
