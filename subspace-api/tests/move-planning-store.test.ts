@@ -160,6 +160,7 @@ function fixtureRows() {
     createdById: ids.member,
     title: fields.identifier,
     summary: "Move planning fixture.",
+    description: "Issue discussion that must not affect the move plan. ".repeat(40),
     estimate: null,
     parentId: null,
     version: 1,
@@ -455,7 +456,7 @@ function scenarios(backend: () => Backend) {
       { id: ids.root, projectId: ids.dst },
       { id: ids.grand, projectId: ids.dst },
     ]);
-    expect(plan.token).toMatch(/^[0-9a-f]{64}$/u);
+    expect(plan.token).toBe("4ceff3843b20cb3183a9d6d96ebfa2f89fe0ef769572aca190839dfc53260253");
   });
 
   test("an identifier in any case and a destination in any UUID case name the same plan", async () => {
