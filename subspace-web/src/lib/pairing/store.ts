@@ -74,8 +74,12 @@ export interface PairingStore {
   readonly listPending: () => Awaitable<PendingDevice[]>;
   readonly writePending: (device: PendingDevice) => Awaitable<void>;
   readonly removePending: (fingerprint: string) => Awaitable<void>;
-  /** Forgets everything: the paired device and every pending key. */
-  readonly clear: () => Awaitable<void>;
+  /**
+   * Forgets the paired device if it is still the one with `fingerprint`.
+   * Another tab may have paired this browser again meanwhile; that key, and
+   * every pending key, stays.
+   */
+  readonly removePaired: (fingerprint: string) => Awaitable<void>;
 }
 
 const pairedKey = "paired";
@@ -187,9 +191,8 @@ export function memoryPairingStore(): PairingStore {
     removePending: (fingerprint) => {
       pending.delete(fingerprint);
     },
-    clear: () => {
-      paired = null;
-      pending.clear();
+    removePaired: (fingerprint) => {
+      if (paired?.fingerprint === fingerprint) paired = null;
     },
   };
 }
@@ -322,9 +325,15 @@ export function indexedDbPairingStore(
         store.delete(pendingKey(fingerprint));
       });
     },
-    clear: async () => {
+    removePaired: async (fingerprint) => {
+      // Read and delete in one transaction, so a key saved meanwhile stays.
       await write((store) => {
-        store.clear();
+        const current = store.get(pairedKey);
+
+        current.addEventListener("success", () => {
+          if (readPairedDevice(current.result)?.fingerprint === fingerprint)
+            store.delete(pairedKey);
+        });
       });
     },
   };

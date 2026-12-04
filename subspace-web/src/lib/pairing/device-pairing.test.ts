@@ -12,6 +12,7 @@ import {
   claimsOf,
   cutOffAfterRedeem,
   dropRedeem,
+  heldRequests,
   loseRedeemAnswer,
   meStatus,
   mockHttp,
@@ -296,5 +297,48 @@ describe("DevicePairing sign-out", () => {
 
     await expect(pairedIn(store)).resolves.toBeNull();
     expect(subject.current()).toBeNull();
+  });
+
+  it("leaves the key another tab saved while it waited for the API", async () => {
+    setPersona("contributor");
+
+    const store = memoryPairingStore();
+    const slowApi = heldRequests();
+    const here = pairing(store, mockHttp(slowApi.intercept));
+
+    await here.pair({ invite: sampleInvite, label: null });
+    slowApi.hold();
+
+    const signingOut = here.signOut();
+
+    // Meanwhile another tab pairs this browser again with a new invite.
+    const there = await pairing(store).pair({
+      invite: mintSampleInvite(),
+      label: null,
+    });
+
+    slowApi.release();
+    await signingOut;
+
+    await expect(pairedIn(store)).resolves.toMatchObject({
+      fingerprint: there.fingerprint,
+    });
+  });
+
+  it("keeps the pending keys of other invites", async () => {
+    setPersona("contributor");
+
+    const store = memoryPairingStore();
+
+    await refusalOf(pairSample(store, mockHttp(dropRedeem)));
+
+    const pending = await pendingIn(store);
+    const subject = pairing(store);
+
+    await subject.pair({ invite: mintSampleInvite(), label: null });
+    await subject.signOut();
+
+    await expect(pairedIn(store)).resolves.toBeNull();
+    await expect(pendingIn(store)).resolves.toStrictEqual(pending);
   });
 });

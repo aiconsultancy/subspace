@@ -220,17 +220,25 @@ export class DevicePairing {
     return stored?.fingerprint === device.fingerprint;
   }
 
-  /** Forgets the key and everything stored, here only. */
+  /**
+   * Forgets this page's key, here only: in memory, and in storage while it
+   * is still the stored one. A key another tab saved meanwhile, and pending
+   * keys, stay.
+   */
   public async forget() {
+    const { device } = this;
+
     this.device = null;
     this.probe = null;
-    await this.store.clear();
+
+    if (device) await this.store.removePaired(device.fingerprint);
   }
 
   /**
    * Signs out: revokes this browser's device at the API when nothing else
    * depends on it (best effort, within a few seconds), then forgets the
-   * key whatever happened.
+   * key whatever happened. Only this key: another tab may have paired the
+   * browser again while the API answered.
    */
   public async signOut() {
     const { device } = this;
@@ -247,8 +255,10 @@ export class DevicePairing {
 
     this.probe = null;
 
+    if (!device) return;
+
     try {
-      await this.store.clear();
+      await this.store.removePaired(device.fingerprint);
     } catch {
       // Storage went away; nothing is left to forget.
     }

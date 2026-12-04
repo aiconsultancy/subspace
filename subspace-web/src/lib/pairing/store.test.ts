@@ -91,7 +91,7 @@ describe("stored records", () => {
 });
 
 describe("memoryPairingStore", () => {
-  it("drops only the confirmed pending key once a device is paired, and clears", async () => {
+  it("drops only the confirmed pending key once a device is paired", async () => {
     const store = memoryPairingStore();
     const other = await pendingDevice("cd".repeat(32));
 
@@ -106,11 +106,22 @@ describe("memoryPairingStore", () => {
 
     await expect(pendingIn(store)).resolves.toStrictEqual([other]);
     await expect(pairedIn(store)).resolves.not.toBeNull();
+  });
 
-    await store.clear();
+  it("removes the paired device only while it is the one named", async () => {
+    const store = memoryPairingStore();
+    const other = await pendingDevice("cd".repeat(32));
+
+    await store.writePending(other);
+    await store.writePaired(await pairedDevice("ab".repeat(32)));
+    await store.removePaired("ef".repeat(32));
+
+    await expect(pairedIn(store)).resolves.not.toBeNull();
+
+    await store.removePaired("ab".repeat(32));
 
     await expect(pairedIn(store)).resolves.toBeNull();
-    await expect(pendingIn(store)).resolves.toStrictEqual([]);
+    await expect(pendingIn(store)).resolves.toStrictEqual([other]);
   });
 });
 
