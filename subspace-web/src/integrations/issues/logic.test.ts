@@ -224,6 +224,66 @@ describe("activity lines", () => {
     ).toStrictEqual(["Subspace created this issue", "Subspace archived this"]);
   });
 
+  it("names a rescaled estimate and a deleted milestone", () => {
+    expect(
+      describeEntry(
+        { kind: "issue.changed", data: { fields: ["estimate"], estimate: 5 } },
+        context,
+      ),
+    ).toBe("estimated this at 5");
+    expect(
+      describeEntry(
+        { kind: "issue.changed", data: { fields: ["estimate"] } },
+        context,
+      ),
+    ).toBe("changed the estimate");
+    expect(
+      describeEntry(
+        {
+          kind: "issue.changed",
+          data: { fields: ["milestoneId"], previousMilestoneId: "m1" },
+        },
+        context,
+      ),
+    ).toBe("removed the milestone");
+  });
+
+  it("tells resolving a thread from reopening it", () => {
+    const actor = {
+      type: "integration" as const,
+      person: null,
+      userId: null,
+      label: "",
+    };
+
+    const resolution = (id: string, occurredAt: string) => ({
+      id,
+      kind: "comment.resolved",
+      occurredAt,
+      displayAt: "",
+      data: { commentId: "c1" },
+      actor,
+      comment: { id: "c1", resolved: true },
+    });
+
+    const entries = [
+      resolution("3", "2026-12-03"),
+      resolution("1", "2026-12-01"),
+      resolution("2", "2026-12-02"),
+    ] as unknown as ActivityEntry[];
+
+    expect(
+      describeActivity(entries, context).map((line) => line.text),
+    ).toStrictEqual([
+      "resolved a thread",
+      "reopened a thread",
+      "resolved a thread",
+    ]);
+    expect(
+      describeEntry({ kind: "comment.resolved", data: {} }, context),
+    ).toBeNull();
+  });
+
   it("joins clauses as a sentence", () => {
     expect(joinClauses(["a", "b", "c"])).toBe("a, b and c");
   });

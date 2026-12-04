@@ -2,8 +2,9 @@
  * Short activity lines such as "moved this to In progress". The API names
  * the fields an edit changed, not their values, so most lines say what
  * changed; a state is named from the project's workflow and a logged
- * decision by its key. Comment events are left out: the page shows them as
- * threads. Lines are plain text and may mention keys.
+ * decision by its key. Comment events are left out (the page shows them as
+ * threads), except resolving and reopening a thread. Lines are plain text
+ * and may mention keys.
  */
 import { humanise } from "@/lib/format/statuses.ts";
 import { isRecord } from "@/lib/is-record.ts";
@@ -77,6 +78,14 @@ function describeField(
   if (field === "cycleId")
     return data["cycleId"] === null ? "removed the cycle" : "changed the cycle";
 
+  // A rescaled estimate names its new value; an edit does not.
+  if (field === "estimate" && typeof data["estimate"] === "number")
+    return `estimated this at ${String(data["estimate"])}`;
+
+  // A deleted milestone names the one it took away.
+  if (field === "milestoneId" && "previousMilestoneId" in data)
+    return "removed the milestone";
+
   return (
     fieldWords[field] ??
     `changed the ${humanise(field).toLocaleLowerCase("en-GB")}`
@@ -109,16 +118,26 @@ const fixedWords: Readonly<Record<string, string>> = {
   "pull-request.unlinked": "GitHub: unlinked a pull request",
 };
 
-/** The sentence for an entry, or null for comment events. */
+/**
+ * The sentence for an entry, or null for comment events. A thread's
+ * resolution shows when `resolved` says which way it went.
+ */
 export function describeEntry(
   entry: Pick<ActivityEntry, "kind" | "data">,
   context: ActivityContext,
+  resolved?: boolean,
 ): string | null {
   const { kind } = entry;
 
   const data: Readonly<Record<string, unknown>> = isRecord(entry.data)
     ? entry.data
     : {};
+
+  if (kind === "comment.resolved") {
+    if (resolved === undefined) return null;
+
+    return resolved ? "resolved a thread" : "reopened a thread";
+  }
 
   if (kind.startsWith("comment.")) return null;
 
@@ -196,14 +215,57 @@ function actorNameOf(actor: ActivityEntry["actor"]) {
   return name === "" ? "Someone" : name;
 }
 
+function commentIdOf(entry: ActivityEntry) {
+  const data: Readonly<Record<string, unknown>> = isRecord(entry.data)
+    ? entry.data
+    : {};
+
+  return stringOf(data["commentId"]) ?? entry.comment?.id ?? null;
+}
+
+/**
+ * Which way each thread resolution went. The API names the comment, not
+ * the change, and sends the comment as it is now: so a thread's latest
+ * resolution matches it, and each one before was the opposite of the next.
+ */
+export function threadResolutions(entries: readonly ActivityEntry[]) {
+  const byThread = Map.groupBy(
+    entries.filter((entry) => entry.kind === "comment.resolved"),
+    (entry) => commentIdOf(entry) ?? "",
+  );
+
+  const resolutions = new Map<string, boolean>();
+
+  for (const [id, events] of byThread) {
+    const ordered = events.toSorted((a, b) =>
+      a.occurredAt.localeCompare(b.occurredAt),
+    );
+
+    const now = ordered.findLast((entry) => entry.comment !== null)?.comment
+      ?.resolved;
+
+    if (id === "" || now === undefined) continue;
+
+    for (const [index, entry] of ordered.entries())
+      resolutions.set(
+        entry.id,
+        (ordered.length - 1 - index) % 2 === 0 ? now : !now,
+      );
+  }
+
+  return resolutions;
+}
+
 /** Activity lines, oldest first, without comment events. */
 export function describeActivity(
   entries: readonly ActivityEntry[],
   context: ActivityContext,
 ): ActivityLine[] {
+  const resolutions = threadResolutions(entries);
+
   return entries
     .flatMap((entry) => {
-      const text = describeEntry(entry, context);
+      const text = describeEntry(entry, context, resolutions.get(entry.id));
 
       if (text === null) return [];
 

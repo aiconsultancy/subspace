@@ -240,6 +240,14 @@ function actorOf(actorId: string) {
 }
 
 /** The issue's activity, newest first, with the decisions it mentions. */
+/** The comment an entry names, as it is now (the API sends it with the entry). */
+function commentOfEntry(data: Readonly<Record<string, unknown>>) {
+  const id = data["commentId"];
+  const record = issueStore().comments.find((comment) => comment.id === id);
+
+  return record ? commentOf(record) : null;
+}
+
 export function activityOf(issue: IssueRecord) {
   const key = keyOf(issue);
 
@@ -274,7 +282,7 @@ export function activityOf(issue: IssueRecord) {
       actor: actorOf(entry.actorId),
       data: entry.data,
       displayAt: entry.at,
-      comment: null,
+      comment: commentOfEntry(entry.data),
     }));
 
   const decisions = entries.flatMap((entry) => {

@@ -172,10 +172,15 @@ function resolveComment(
     });
 
   const resolved = body["resolved"] === true;
+  const me = signedInPerson().id;
 
-  comment.resolvedById = resolved ? signedInPerson().id : null;
+  if (resolved === (comment.resolvedById !== null)) return null;
+
+  comment.resolvedById = resolved ? me : null;
   comment.resolvedAt = resolved ? new Date().toISOString() : null;
   comment.version += 1;
+  // As the API: the entry names the comment, not whether it was resolved.
+  recordActivity(issue, "comment.resolved", me, { commentId: comment.id });
   liveChange(issue, "issueCommentResolved");
 
   return null;
