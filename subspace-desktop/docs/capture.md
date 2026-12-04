@@ -32,7 +32,9 @@ a starting point. For a subtle change, choose the same crop on both captures
 and point at the edge of the changed element so the arrow does not obscure
 it. Use [numbered markers](../../tools/capn/examples/markers.json) when arrows
 would crowd the UI. Choose a muted marker in the margin or a bright filled
-marker over the UI. Capn chooses a contrasting numeral.
+marker over the UI. Capn draws one spot per number, chooses a contrasting
+numeral and puts the labels and matching colours in a separate key below
+the screenshots.
 
 Open the resulting PNG at PR size. Check that each label points to the
 intended control, that sensitive data is absent and that the text is readable.

@@ -38,8 +38,10 @@ and excludes its right and bottom edges. The panel's `rail` is `right` by
 default or `below`. Put the rail below a wide, shallow strip such as a toolbar.
 
 Use [numbered markers](examples/markers.json) when arrows would cross controls
-or each other. Margin markers use a muted fill. Overlay markers use red or
-yellow and repeat in the margin key. Any callout can set `color` to override
+or each other. Each number has one spot. Margin markers sit beside the target
+and use a muted fill. Overlay markers use red or yellow. A separate text key
+below the screenshots pairs each number and label with a matching colour
+swatch. Any callout can set `color` to override
 its fill. Capn picks black or white for the number based on contrast. Don't put
 an overlay marker over text or a control you want readers to compare.
 

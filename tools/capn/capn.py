@@ -14,7 +14,7 @@ from pathlib import Path
 from PIL import Image, ImageColor, ImageDraw, ImageFont
 
 MAX_WIDTH = 1600
-PAD, GAP, RAIL = 32, 24, 248
+PAD, GAP, RAIL, NUMBER_STRIP = 32, 24, 248, 36
 FONTS = (
     Path(__file__).resolve().parents[2]
     / "subspace-desktop/products/subspace/assets/fonts"
@@ -74,7 +74,6 @@ def rect_in(bounds, size, name):
 
 @dataclass(frozen=True)
 class Mark:
-    kind: str
     point: tuple
     label: str
     fill: str
@@ -96,14 +95,14 @@ def make_mark(spec, size, rail, background):
             if rail == "right"
             else ((left + right) / 2, bottom - 1)
         )
-        return Mark(kind, point, label, colour(spec.get("color", RED)), box=box)
+        return Mark(point, label, colour(spec.get("color", RED)), box=box)
     if kind not in ("arrow", "number"):
         raise ValueError("callout kind must be arrow, box or number")
     x, y = coordinates(spec["at"], 2)
     if not (0 <= x < size[0] and 0 <= y < size[1]):
         raise ValueError("callout target is outside the crop")
     if kind == "arrow":
-        return Mark(kind, (x, y), label, colour(spec.get("color", RED)))
+        return Mark((x, y), label, colour(spec.get("color", RED)))
     number = spec["number"]
     placement = spec.get("placement", "margin")
     if (
@@ -117,9 +116,7 @@ def make_mark(spec, size, rail, background):
     overlay = placement == "overlay"
     neutral = "#bed1df" if ink(background) == "#ffffff" else "#43576d"
     default = (RED if number % 2 else YELLOW) if overlay else neutral
-    return Mark(
-        kind, (x, y), label, colour(spec.get("color", default)), number, overlay
-    )
+    return Mark((x, y), label, colour(spec.get("color", default)), number, overlay)
 
 
 def load_panels(spec, directory, background):
@@ -203,6 +200,8 @@ class Panel:
     marks: list
     slots: list
     labels: list
+    numbers: list
+    number_strip: int
     width: int
     height: int
 
@@ -212,7 +211,18 @@ def tilt(index):
 
 
 def prepare_panels(sources, layout, font):
-    sides = [RAIL if rail == "right" and marks else 0 for _, rail, marks in sources]
+    strips = [
+        NUMBER_STRIP
+        if any(mark.number is not None and not mark.overlay for mark in marks)
+        else 0
+        for _, _, marks in sources
+    ]
+    sides = [
+        strip + (RAIL if any(mark.number is None for mark in marks) else 0)
+        if rail == "right"
+        else 0
+        for (_, rail, marks), strip in zip(sources, strips, strict=True)
+    ]
     columns = len(sources) if layout == "side-by-side" else 1
     side_width = sum(sides) if columns > 1 else max(sides)
     image_width = sources[0][0].width
@@ -220,20 +230,26 @@ def prepare_panels(sources, layout, font):
     width = min(image_width, available)
     height = max(1, round(sources[0][0].height * width / image_width))
     panels = []
-    for (image, rail, marks), side in zip(sources, sides, strict=True):
+    for (image, rail, marks), side, number_strip in zip(
+        sources, sides, strips, strict=True
+    ):
         axis = 1 if rail == "right" else 0
-        marks = sorted(marks, key=lambda mark: mark.point[axis])
+        numbers = [mark for mark in marks if mark.number is not None]
+        marks = sorted(
+            (mark for mark in marks if mark.number is None),
+            key=lambda mark: mark.point[axis],
+        )
         spacing = 62 if rail == "right" else 114
         size = max(height if rail == "right" else width, spacing * len(marks))
         # Project the original integer targets onto the rendered screenshot.
         scale = (width / image.width, height / image.height)
-        far_edge = width + 24 if rail == "right" else height + 23
+        far_edge = number_strip + (width + 24 if rail == "right" else height + 23)
         across = 1 - axis
         desired = []
         for index, mark in enumerate(marks):
             at = mark.point[axis] * scale[axis]
             distance = far_edge - mark.point[across] * scale[across]
-            desired.append(at if mark.kind == "number" else at + tilt(index) * distance)
+            desired.append(at + tilt(index) * distance)
         slots = list(distribute(desired, size, spacing))
         label_width = RAIL - 58 if rail == "right" else spacing - 12
         labels = [text_lines(mark.label, font, label_width) for mark in marks]
@@ -245,10 +261,22 @@ def prepare_panels(sources, layout, font):
             else 0
         )
         panel_width, panel_height = (
-            (width + side, size) if rail == "right" else (size, height + extra)
+            (width + side, size)
+            if rail == "right"
+            else (size, height + number_strip + extra)
         )
         panels.append(
-            Panel(image, rail, marks, slots, labels, panel_width, panel_height)
+            Panel(
+                image,
+                rail,
+                marks,
+                slots,
+                labels,
+                numbers,
+                number_strip,
+                panel_width,
+                panel_height,
+            )
         )
     return panels, (width, height)
 
@@ -267,36 +295,41 @@ def draw_panel(canvas, draw, panel, image_size, origin, font, marker_font, foreg
         tip = (x + mark.point[0] * sx, y + mark.point[1] * sy)
         right = panel.rail == "right"
         if right:
-            start = (x + width + 24, y + slot)
+            start = (x + width + panel.number_strip + 24, y + slot)
             note = (start[0] + 22, start[1] - len(label) * (font.size + 6) / 2 + 3)
         else:
-            start = (x + slot, y + height + 23)
+            start = (x + slot, y + height + panel.number_strip + 23)
             note = (start[0], start[1] + 21)
 
-        if mark.kind == "number":
-            if mark.overlay:
-                draw_marker(draw, tip, mark, marker_font)
-            draw_marker(draw, start, mark, marker_font)
-        else:
-            if mark.box is not None:
-                left, top, right_edge, bottom = mark.box
-                x0, y0 = x + math.floor(left * sx), y + math.floor(top * sy)
-                bounds = (
-                    x0,
-                    y0,
-                    max(x0, x + math.ceil(right_edge * sx) - 1),
-                    max(y0, y + math.ceil(bottom * sy) - 1),
-                )
-                draw.rectangle(bounds, outline=ink(mark.fill), width=5)
-                draw.rectangle(bounds, outline=mark.fill, width=2)
-            across, along = (0, 1) if right else (1, 0)
-            distance = abs(start[across] - tip[across])
-            if abs(start[along] - tip[along]) < 0.12 * distance:
-                start = list(start)
-                start[along] = tip[along] + tilt(index) * distance
-                start = tuple(start)
-            draw_arrow(canvas, start, tip, mark.fill)
+        if mark.box is not None:
+            left, top, right_edge, bottom = mark.box
+            x0, y0 = x + math.floor(left * sx), y + math.floor(top * sy)
+            bounds = (
+                x0,
+                y0,
+                max(x0, x + math.ceil(right_edge * sx) - 1),
+                max(y0, y + math.ceil(bottom * sy) - 1),
+            )
+            draw.rectangle(bounds, outline=ink(mark.fill), width=5)
+            draw.rectangle(bounds, outline=mark.fill, width=2)
+        across, along = (0, 1) if right else (1, 0)
+        distance = abs(start[across] - tip[across])
+        if abs(start[along] - tip[along]) < 0.12 * distance:
+            start = list(start)
+            start[along] = tip[along] + tilt(index) * distance
+            start = tuple(start)
+        draw_arrow(canvas, start, tip, mark.fill)
         paint_text(draw, label, *note, font, foreground, anchor="lt" if right else "mt")
+
+    for mark in panel.numbers:
+        point = (x + mark.point[0] * sx, y + mark.point[1] * sy)
+        if not mark.overlay:
+            point = (
+                (x + width + 18, point[1])
+                if panel.rail == "right"
+                else (point[0], y + height + 18)
+            )
+        draw_marker(draw, point, mark, marker_font)
 
 
 def render(spec, directory):
@@ -331,7 +364,18 @@ def render(spec, directory):
         if columns
         else sum(p.height + 28 + GAP for p in panels) - GAP
     )
-    height = header + block + PAD
+    numbers = sorted(
+        (mark for panel in panels for mark in panel.numbers),
+        key=lambda mark: mark.number,
+    )
+    key = [
+        text_lines(f"{mark.number}. {mark.label}", body, width - 2 * PAD - 22)
+        for mark in numbers
+    ]
+    key_height = (
+        GAP + 42 + sum(len(lines) * (body.size + 6) for lines in key) if key else 0
+    )
+    height = header + block + key_height + PAD
     if height > 6000:
         raise ValueError("card exceeds 6000 px in height; use a smaller crop")
     canvas = Image.new("RGB", (width, height), background)
@@ -350,6 +394,19 @@ def render(spec, directory):
             x += panel.width + GAP
         else:
             y += panel.height + 28 + GAP
+
+    if key:
+        y = header + block + GAP
+        draw.line((PAD, y, width - PAD, y), fill=foreground + "48")
+        draw.text((PAD, y + 16), "Key", font=body, fill=foreground, anchor="lt")
+        y += 42
+        for mark, lines in zip(numbers, key, strict=True):
+            draw.rectangle(
+                (PAD, y + 4, PAD + 11, y + 15),
+                fill=mark.fill,
+                outline=foreground + "48",
+            )
+            y = paint_text(draw, lines, PAD + 22, y, body, foreground)
     return canvas
 
 

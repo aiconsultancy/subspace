@@ -141,6 +141,74 @@ class CapnTests(unittest.TestCase):
         self.assertIn("outside the crop", result.stderr)
         self.assertFalse((self.root / "comparison.png").exists())
 
+    def test_numbered_spots_are_unique_and_the_key_stays_put(self):
+        red, blue = (229, 49, 61), (56, 85, 112)
+        self.spec.update(
+            background="#f3f5f8",
+            panels=[
+                {
+                    "image": "after.png",
+                    "rail": "below",
+                    "callouts": [
+                        {
+                            "kind": "number",
+                            "at": [45, 35],
+                            "label": "Wrap icon",
+                            "number": 1,
+                            "placement": "overlay",
+                            "color": "#e5313d",
+                        },
+                        {
+                            "kind": "number",
+                            "at": [184, 40],
+                            "label": "Info icon",
+                            "number": 2,
+                            "color": "#385570",
+                        },
+                    ],
+                },
+            ],
+        )
+        image = self.image()
+
+        def bounds(color, region=image):
+            pixels = [
+                (i % region.width, i // region.width)
+                for i, pixel in enumerate(region.get_flattened_data())
+                if pixel == color
+            ]
+            return (
+                min(x for x, _ in pixels),
+                min(y for _, y in pixels),
+                max(x for x, _ in pixels),
+                max(y for _, y in pixels),
+            )
+
+        left, top, _, bottom = bounds((103, 54, 57))
+        key_top = bottom + 50
+        spots = image.crop((0, 0, image.width, key_top))
+        red_x, red_y, red_x2, red_y2 = bounds(red, spots)
+        blue_x, blue_y, blue_x2, blue_y2 = bounds(blue, spots)
+        self.assertLessEqual(red_y2 - red_y, 28, "an overlay number was drawn twice")
+        self.assertAlmostEqual((red_x + red_x2) / 2, left + 45, delta=1)
+        self.assertAlmostEqual((red_y + red_y2) / 2, top + 35, delta=1)
+        self.assertAlmostEqual((blue_x + blue_x2) / 2, left + 184, delta=1)
+        self.assertGreater(blue_y, bottom, "a margin number was drawn on the UI")
+        self.assertGreaterEqual(key_top - blue_y2, 16)
+        key = image.crop((0, key_top, image.width, image.height))
+        self.assertTrue(red in key.get_flattened_data(), "no red swatch in the key")
+        self.assertTrue(blue in key.get_flattened_data(), "no blue swatch in the key")
+        self.assertTrue((0, 0, 0) in key.get_flattened_data(), "no detached key text")
+
+        self.spec["panels"][0]["callouts"][0]["at"] = [90, 60]
+        output = self.run_capn("moved.png")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        with Image.open(self.root / "moved.png") as moved:
+            self.assertEqual(
+                moved.crop((0, key_top, moved.width, moved.height)).tobytes(),
+                key.tobytes(),
+            )
+
     def test_refuses_to_replace_original(self):
         before = self.after.read_bytes()
         result = self.run_capn("after.png")

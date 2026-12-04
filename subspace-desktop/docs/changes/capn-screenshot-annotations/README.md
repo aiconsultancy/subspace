@@ -13,7 +13,7 @@ card. The original captures remain available for review.
 
 ![A before-and-after decision inspector with angled arrows to the reviewer and Change assignment action](../../../../tools/capn/examples/decision.png)
 
-![A toolbar with a bright overlay marker and a muted marker in the margin](../../../../tools/capn/examples/markers.png)
+![A toolbar with one bright spot for Wrap, one muted spot for Info and a separate text key](../../../../tools/capn/examples/markers.png)
 
 These cards use existing fixture captures. Reproduce them with
 [`tools/capn`](../../../../tools/capn/README.md) and the decision and marker
