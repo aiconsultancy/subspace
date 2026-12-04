@@ -6,22 +6,8 @@ import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import { postgresScopes } from "../workflow/scopes";
-import type { MoveIssueRow, MovePlanReads, MoveProjectRow } from "./contract";
-
-const issueRow = (row: typeof issues.$inferSelect): MoveIssueRow => ({
-  id: row.id,
-  projectId: row.projectId,
-  identifier: row.identifier,
-  version: row.version,
-  type: row.type,
-  stateId: row.stateId,
-  cycleId: row.cycleId,
-  milestoneId: row.milestoneId,
-  estimate: row.estimate,
-  parentId: row.parentId,
-  readyForAgents: row.readyForAgents,
-  archived: row.archivedAt !== null,
-});
+import type { MovePlanReads, MoveProjectRow } from "./contract";
+import { issueColumns, issueRow } from "./issue-row";
 
 const projectRow = (row: typeof projects.$inferSelect): MoveProjectRow => ({
   id: row.id,
@@ -58,7 +44,7 @@ export function movePlanningPostgres(db: EffectPgDatabase): MovePlanReads {
     issues: (organisationId, lock) =>
       Effect.gen(function* () {
         const query = db
-          .select()
+          .select(issueColumns(issues))
           .from(issues)
           .where(eq(issues.organisationId, organisationId))
           .orderBy(asc(issues.identifier), asc(issues.id));

@@ -7,42 +7,11 @@ import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { canonicalId, sqliteScopes } from "../workflow/scopes";
-import type { MoveIssueRow, MovePlanReads, MoveProjectRow } from "./contract";
+import type { MovePlanReads, MoveProjectRow } from "./contract";
+import { issueColumns, issueRow } from "./issue-row";
 import { type MoveQuery, planMoveWith } from "./policy";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
-
-// The lookup returns the PostgreSQL row type, so the mapper names only the fields the plan reads.
-type IssueRecord = Pick<
-  typeof sqlite.issues.$inferSelect,
-  | "id"
-  | "projectId"
-  | "identifier"
-  | "version"
-  | "type"
-  | "stateId"
-  | "cycleId"
-  | "milestoneId"
-  | "estimate"
-  | "parentId"
-  | "readyForAgents"
-  | "archivedAt"
->;
-
-const issueRow = (row: IssueRecord): MoveIssueRow => ({
-  id: row.id,
-  projectId: row.projectId,
-  identifier: row.identifier,
-  version: row.version,
-  type: row.type,
-  stateId: row.stateId,
-  cycleId: row.cycleId,
-  milestoneId: row.milestoneId,
-  estimate: row.estimate,
-  parentId: row.parentId,
-  readyForAgents: row.readyForAgents,
-  archived: row.archivedAt !== null,
-});
 
 const projectRow = (row: typeof sqlite.projects.$inferSelect): MoveProjectRow => ({
   id: row.id,
@@ -76,7 +45,7 @@ export function movePlanningSqlite(tx: SqliteTransaction): MovePlanReads {
       ),
     issues: (organisationId) =>
       tx
-        .select()
+        .select(issueColumns(sqlite.issues))
         .from(sqlite.issues)
         .where(eq(sqlite.issues.organisationId, canonicalId(organisationId)))
         .orderBy(asc(sqlite.issues.identifier), asc(sqlite.issues.id))
