@@ -26,10 +26,6 @@ use crate::environments::EnvironmentManager;
 
 use proxy::PolicyProxy;
 
-pub fn policies() -> Result<BTreeMap<String, Vec<String>>> {
-    policies_at(&crate::workbench_root()?)
-}
-
 pub fn policies_at(root: &Path) -> Result<BTreeMap<String, Vec<String>>> {
     store::read(root)
 }
