@@ -75,7 +75,7 @@ function writableIssue(store: TodoStore, member: Member, reference: string) {
   return Effect.gen(function* () {
     yield* store.lockIssues(member.organisationId);
     const found = yield* readableIssue(store, member, reference);
-    const issue = yield* store.lockIssue(member.organisationId, found.id);
+    const issue = yield* store.lockIssue(member.organisationId, found);
     if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
     const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
     if (issue.archivedAt || project.archivedAt)
