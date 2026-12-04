@@ -42,7 +42,7 @@ export function sqliteTrackerRefreshStore(
         .pipe(Effect.map((rows) => rows.map(({ type }) => type))),
     stateOfType: (projectId, type) =>
       tx
-        .select()
+        .select({ id: sqlite.states.id })
         .from(sqlite.states)
         .where(sqliteScopes.stateOfType(org, projectId, type))
         .orderBy(...sqliteScopes.stateOrder)
