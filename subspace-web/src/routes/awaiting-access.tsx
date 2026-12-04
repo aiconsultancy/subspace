@@ -5,6 +5,7 @@ import { isApiError } from "@/lib/api/errors.ts";
 import { homePath } from "@/lib/auth/return-url.ts";
 import { titleHead } from "@/lib/page-title.ts";
 import { AwaitingAccessPage } from "@/pages/auth/AwaitingAccessPage.tsx";
+import { OpeningPage } from "@/pages/shell/OpeningPage.tsx";
 
 export const Route = createFileRoute("/awaiting-access")({
   head: () => titleHead("Waiting for access"),
@@ -24,4 +25,5 @@ export const Route = createFileRoute("/awaiting-access")({
     if (!waiting) throw redirect({ to: homePath, replace: true });
   },
   component: AwaitingAccessPage,
+  pendingComponent: OpeningPage,
 });

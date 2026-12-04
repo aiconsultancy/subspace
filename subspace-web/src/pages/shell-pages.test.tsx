@@ -154,6 +154,9 @@ describe("problem pages", () => {
     await expect(
       screen.findByRole("heading", { level: 1, name: "Subspace did not open" }),
     ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(document.title).toBe("Problem · Subspace");
+    });
     await expect(axe(container)).resolves.toHaveNoViolations();
 
     server.resetHandlers();
