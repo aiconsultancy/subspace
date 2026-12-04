@@ -1,6 +1,5 @@
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
-import * as sqlite from "../../db/sqlite-schema";
 import { agentEditsSqlite } from "../agent-catalogue/sqlite";
 import { insertEnrolmentTokenSqlite } from "../enrolment-tokens/sqlite";
 import { readFleetShips, sqliteRows } from "../fleet-reads/queries";
@@ -40,18 +39,7 @@ export function fleetProvisioningEditsSqlite(
     projects: (organisationId, repositories) =>
       checkProjectsWith(placement, organisationId, repositories),
     grant: (input) => insertEnrolmentTokenSqlite(tx, input),
-    audit: (organisationId, fields) =>
-      tx
-        .insert(sqlite.auditLogs)
-        .values({
-          ...fields,
-          organisationId: canonical(organisationId),
-          actorType: "integration",
-          actorId: null,
-          actorDisplayName: "Fleet provisioning",
-          source: "cli",
-        })
-        .pipe(Effect.asVoid),
+    audit: placement.audit,
   };
 }
 
