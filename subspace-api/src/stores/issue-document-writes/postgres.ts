@@ -11,8 +11,10 @@ import {
   queueDocumentApprovalWith,
 } from "../decision-writes/policy";
 import { documentReadStorePostgres } from "../document-reads/postgres";
-import { visibleIssuePostgres } from "../document-reads/visible-issue";
-import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
+import {
+  lookupReadableIssuePostgres,
+  postgresInitiativeAuthorisation,
+} from "../initiative-access/postgres";
 import { humanApprovalStorePostgres } from "../human-approvals/postgres";
 import { issueActivityInput } from "../issue-activity/activity";
 import { appendPostgresIssueActivity, touchIssuePostgres } from "../issue-activity/postgres";
@@ -32,7 +34,7 @@ export function documentWritesPostgres(db: Db, member: Member): DocumentWriteSto
     documents: documentReadStorePostgres(db, member),
     issue: (reference) =>
       Effect.flatMap(postgresInitiativeAuthorisation(db).scoped(member), (policy) =>
-        visibleIssuePostgres(db, member, policy, reference),
+        lookupReadableIssuePostgres(db, member, policy, reference),
       ),
     writableProject: (projectId) =>
       readProjectForWrite(db, member, projectId).pipe(Effect.map(({ project }) => project)),
