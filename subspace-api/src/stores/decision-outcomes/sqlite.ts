@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt, or, sql } from "drizzle-orm";
+import { and, eq, inArray, lt, or } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { decisionOutcomes, decisions, epochMilliseconds, users } from "../../db/sqlite-schema";
@@ -10,9 +10,9 @@ import {
   readableProjectIdsSqlite,
 } from "../initiative-access/sqlite";
 import type { DecisionOutcomeStore, OutcomeAcknowledgement, OutcomeSelection } from "./policy";
-import { decisionOutcomeQuery } from "./query";
+import { acknowledgeDecisionOutcomeStatement, decisionOutcomeQuery } from "./query";
 
-type SqliteTransaction = Pick<SqliteDatabase, "all" | "select" | "update">;
+type SqliteTransaction = Pick<SqliteDatabase, "all" | "select">;
 const selection = decisionOutcomeQuery({ decisionOutcomes, decisions, users });
 
 /**
@@ -75,30 +75,15 @@ function acknowledgeDecisionOutcomeSqlite(
   member: Member,
   { fleetId, id, policy }: OutcomeAcknowledgement,
 ) {
-  const readable = policy
-    ? db
-        .select({ id: decisions.id })
-        .from(decisions)
-        .where(
-          and(
-            eq(decisions.organisationId, member.organisationId),
-            inArray(decisions.projectId, readableProjectIdsSqlite(member, policy)),
-          ),
-        )
-    : undefined;
   return db
-    .update(decisionOutcomes)
-    .set({ deliveredAt: sql`coalesce(${decisionOutcomes.deliveredAt}, ${epochMilliseconds})` })
-    .where(
-      and(
-        eq(decisionOutcomes.organisationId, member.organisationId),
-        eq(decisionOutcomes.fleetId, fleetId),
-        eq(decisionOutcomes.decisionId, id.toLowerCase()),
-        readable ? inArray(decisionOutcomes.decisionId, readable) : undefined,
-        eq(decisionOutcomes.recordedByRank, "captain"),
+    .all<{ id: string }>(
+      acknowledgeDecisionOutcomeStatement(
+        { decisionOutcomes, decisions },
+        { organisationId: member.organisationId, fleetId, id: id.toLowerCase() },
+        epochMilliseconds,
+        policy ? readableProjectIdsSqlite(member, policy) : undefined,
       ),
     )
-    .returning({ id: decisionOutcomes.decisionId })
     .pipe(Effect.map((rows) => rows.length > 0));
 }
 
