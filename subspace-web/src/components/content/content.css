@@ -121,13 +121,14 @@
     vertical-align: 0.15em;
   }
 
-  /* The viewer's image background. */
+  /* The viewer's stage behind an image: a quiet grid of 24px squares. */
   .viewer-checkerboard {
-    background-color: var(--background);
+    --checker: color-mix(in srgb, var(--foreground) 6%, transparent);
+
     background-image: conic-gradient(
-      var(--hair) 25%,
+      var(--checker) 25%,
       transparent 0 50%,
-      var(--hair) 0 75%,
+      var(--checker) 0 75%,
       transparent 0
     );
     background-size: 48px 48px;

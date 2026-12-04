@@ -106,7 +106,12 @@ export function FileViewer({ items, index }: FileViewerProps) {
             {current.problem}
           </p>
         )}
-        <ViewerBody items={items} index={index} onMove={move}>
+        <ViewerBody
+          items={items}
+          index={index}
+          onMove={move}
+          checkerboard={current.choice === "image"}
+        >
           <ViewerStage
             item={item}
             title={title}

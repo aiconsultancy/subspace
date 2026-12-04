@@ -21,7 +21,7 @@ export interface ImageViewProps {
 }
 
 /**
- * An image on a checkerboard. Fitted, it fills the stage without going
+ * An image (the stage behind it is a checkerboard). Fitted, it fills the stage without going
  * above its own size; zoomed, it shows at its width times the zoom and its
  * region scrolls and takes focus. SVG shows through a `data:` URL.
  */
@@ -75,7 +75,7 @@ export function ImageView({
       tabIndex={zoom === null ? -1 : 0}
       data-zoomed={zoom === null ? undefined : ""}
       className={cn(
-        "viewer-checkerboard flex size-full p-3 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring sm:p-6",
+        "flex size-full p-3 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring sm:p-6",
         zoom === null
           ? "items-center justify-center overflow-hidden"
           : "overflow-auto",
@@ -112,6 +112,7 @@ export function ImageView({
             }
             className={cn(
               "block",
+              "shadow-md",
               zoom === null
                 ? "max-h-full max-w-full cursor-zoom-in object-contain"
                 : "h-auto cursor-zoom-out",

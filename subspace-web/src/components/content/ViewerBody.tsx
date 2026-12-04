@@ -1,3 +1,5 @@
+import { cn } from "cn";
+
 import { Icon } from "@/components/patterns/Icon.tsx";
 
 import { ViewerStrip } from "./ViewerStrip.tsx";
@@ -9,6 +11,8 @@ export interface ViewerBodyProps {
   readonly items: readonly ViewerItem[];
   readonly index: number;
   readonly onMove: (index: number) => void;
+  /** The stage shows a checkerboard behind images. */
+  readonly checkerboard?: boolean;
   readonly children: ReactNode;
 }
 
@@ -23,6 +27,7 @@ export function ViewerBody({
   items,
   index,
   onMove,
+  checkerboard = false,
   children,
 }: ViewerBodyProps) {
   const count = items.length;
@@ -31,7 +36,10 @@ export function ViewerBody({
   return (
     <>
       <div
-        className="relative min-h-0 flex-1 bg-foreground/3 sm:data-[several]:px-[60px]"
+        className={cn(
+          "relative min-h-0 flex-1 bg-foreground/3 sm:data-[several]:px-[60px]",
+          checkerboard && "viewer-checkerboard",
+        )}
         data-several={several ? "" : undefined}
       >
         {several ? (
