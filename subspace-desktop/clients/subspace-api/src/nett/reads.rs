@@ -503,6 +503,19 @@ impl Client {
     }
 }
 
+fn append_decision_scope(parameters: &mut Vec<(String, String)>, query: &DecisionQuery) {
+    if let Some(project) = query
+        .project
+        .as_deref()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+    {
+        parameters.push(("projectId".into(), project.to_string()));
+    }
+    if query.assigned_to_me {
+        parameters.push(("assignedToMe".into(), "true".into()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::backend::{Feature, SERVED_FOR, served_known};
@@ -740,18 +753,5 @@ mod tests {
         assert_eq!(client.nett_serves(Feature::Attachments), Ok(false));
         assert_eq!(client.nett_serves(Feature::Updates), Ok(false));
         assert_eq!(reads.load(Ordering::SeqCst), 2);
-    }
-}
-
-fn append_decision_scope(parameters: &mut Vec<(String, String)>, query: &DecisionQuery) {
-    if let Some(project) = query
-        .project
-        .as_deref()
-        .and_then(|id| uuid::Uuid::parse_str(id).ok())
-    {
-        parameters.push(("projectId".into(), project.to_string()));
-    }
-    if query.assigned_to_me {
-        parameters.push(("assignedToMe".into(), "true".into()));
     }
 }
