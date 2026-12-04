@@ -58,6 +58,28 @@ describe("FileTiles", () => {
     expect(opener).toHaveFocus();
   });
 
+  it("tabs from Close into the file, then to Previous and Next", async () => {
+    const user = userEvent.setup();
+
+    await renderContent(<FileTiles files={files} label="Attachments" />);
+    await user.click(tile("deployment-notes.txt"));
+
+    const dialog = screen.getByRole("dialog", { name: "deployment-notes.txt" });
+
+    await within(dialog).findByText(/Drain the worker pool\./u);
+    await user.tab();
+
+    expect(
+      within(dialog).getByRole("region", { name: "deployment-notes.txt" }),
+    ).toHaveFocus();
+
+    await user.tab();
+
+    expect(
+      within(dialog).getByRole("button", { name: "Previous" }),
+    ).toHaveFocus();
+  });
+
   it("formats Markdown and shows its source on request", async () => {
     const user = userEvent.setup();
 

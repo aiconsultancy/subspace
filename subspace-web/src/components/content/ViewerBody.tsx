@@ -24,7 +24,8 @@ const NAV_BUTTON =
 
 /**
  * The stage, with Previous and Next beside it and the strip of items below
- * it when there is more than one item.
+ * it when there is more than one item. Previous and Next follow the stage's
+ * content in the tab order, so Tab reaches the content first.
  */
 export function ViewerBody({
   items,
@@ -46,6 +47,7 @@ export function ViewerBody({
         )}
         data-several={several ? "" : undefined}
       >
+        <RefCardHostContext value={cardHost}>{children}</RefCardHostContext>
         {several ? (
           <>
             <button
@@ -74,7 +76,6 @@ export function ViewerBody({
             </button>
           </>
         ) : null}
-        <RefCardHostContext value={cardHost}>{children}</RefCardHostContext>
       </div>
       {several ? (
         <ViewerStrip items={items} index={index} onSelect={onMove} />
