@@ -21,6 +21,13 @@ const MockTools =
       })
     : null;
 
+/* The pairing drawer loads when someone first opens it. */
+const PairDeviceDrawer = lazy(async () => {
+  const module = await import("./pair-device/PairDeviceDrawer.tsx");
+
+  return { default: module.PairDeviceDrawer };
+});
+
 export interface UserMenuProps {
   readonly onSignOut: () => void;
 }
@@ -30,13 +37,15 @@ const focusable =
 
 /**
  * The account button at the right of the top bar and its panel: who is
- * signed in, their role, and sign out (plus the mock tools in mock mode).
+ * signed in, their role, Pair another device (where the API pairs devices),
+ * and sign out (plus the mock tools in mock mode).
  * Escape, a click outside or tabbing away closes it.
  */
 export function UserMenu({ onSignOut }: UserMenuProps) {
   const identity = useIdentity();
   const { auth } = useServices();
   const [open, setOpen] = useState(false);
+  const [pairing, setPairing] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLFieldSetElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -45,6 +54,10 @@ export function UserMenu({ onSignOut }: UserMenuProps) {
   const name = displayNameOf(identity, account?.name);
   const email = identity.me.email ?? account?.username ?? null;
   const role = describeRole(identity);
+
+  const canPair =
+    identity.me.kind === "human" &&
+    auth.getState().providers.some((provider) => provider.kind === "pairing");
 
   useEffect(() => {
     if (!open) return;
@@ -122,6 +135,20 @@ export function UserMenu({ onSignOut }: UserMenuProps) {
             <MockTools signedIn />
           </Suspense>
         ) : null}
+        {canPair ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="self-start"
+            onClick={() => {
+              setOpen(false);
+              setPairing(true);
+            }}
+          >
+            <Icon name="devices" />
+            Pair another device
+          </Button>
+        ) : null}
         <Button
           variant="outline"
           size="sm"
@@ -135,6 +162,11 @@ export function UserMenu({ onSignOut }: UserMenuProps) {
           Sign out
         </Button>
       </fieldset>
+      {pairing ? (
+        <Suspense fallback={null}>
+          <PairDeviceDrawer open onOpenChange={setPairing} />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

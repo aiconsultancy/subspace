@@ -31,6 +31,13 @@ const glyphs = {
   access: <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />,
   moon: <path d="M20 14A8 8 0 019 4a8 8 0 1011 10z" />,
   signOut: <path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10" />,
+  devices: (
+    <>
+      <rect x="3" y="5" width="13" height="10" rx="1.5" />
+      <path d="M7 19h5M9.5 15v4" />
+      <rect x="17" y="9" width="4" height="10" rx="1" />
+    </>
+  ),
   live: (
     <>
       <circle cx="12" cy="12" r="2" />
