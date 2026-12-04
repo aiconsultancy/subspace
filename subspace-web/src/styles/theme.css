@@ -128,3 +128,19 @@
   --tone-cyan: #8a989b;
   --tone-magenta: #c49bc0;
 }
+
+/*
+ * Avatar colours: the hue comes from the initials (`--avatar-h`, set inline
+ * by the Avatar component), as in Subspace Desktop.
+ */
+[data-avatar] {
+  --avatar-border: oklch(0.89 0.05 var(--avatar-h));
+  --avatar-background: oklch(0.97 0.032 var(--avatar-h));
+  --avatar-text: oklch(0.5 0.145 var(--avatar-h));
+}
+
+.dark [data-avatar] {
+  --avatar-border: oklch(0.36 0.06 var(--avatar-h));
+  --avatar-background: oklch(0.3 0.05 var(--avatar-h));
+  --avatar-text: oklch(0.82 0.11 var(--avatar-h));
+}
