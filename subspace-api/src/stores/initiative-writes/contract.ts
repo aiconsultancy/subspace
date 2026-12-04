@@ -59,10 +59,7 @@ export interface InitiativeEdits {
     ids: readonly string[],
     humanOnly: boolean,
   ) => Query<readonly { readonly id: string }[]>;
-  readonly fleet: (
-    organisationId: string,
-    id: string,
-  ) => Query<{ readonly id: string } | undefined>;
+  readonly fleetExists: (organisationId: string, id: string) => Query<boolean>;
   readonly memberships: (
     organisationId: string,
     initiativeId: string,
