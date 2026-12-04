@@ -1,28 +1,19 @@
-import { and, asc, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { epochMilliseconds, uploads } from "../../db/sqlite-schema";
-import { claimUploadStatement, uploadPurgeEligible, uploadRowFilter } from "../uploads/query";
+import type { UploadIdentity } from "../chat-uploads/contract";
+import { claimUploadStatement, eligibleUploads, markUploadPurged } from "../uploads/query";
 import { purgeUploadsWith } from "./cleanup";
 
 export function purgeUploadsSqlite(db: SqliteDatabase) {
   return purgeUploadsWith({
     eligible: (expiration, pendingCutoff) =>
-      db
-        .select({ id: uploads.id, organisationId: uploads.organisationId })
-        .from(uploads)
-        .where(uploadPurgeEligible(uploads, expiration, pendingCutoff))
-        .orderBy(asc(uploads.createdAt))
-        .limit(100),
+      db.all<UploadIdentity>(eligibleUploads(uploads, expiration, pendingCutoff)),
     claim: (row, expiration, pendingCutoff) =>
       db
         .all(claimUploadStatement(uploads, row, expiration, pendingCutoff))
         .pipe(Effect.map((claimed) => claimed.length > 0)),
     markPurged: (row) =>
-      db
-        .update(uploads)
-        .set({ purgedAt: epochMilliseconds })
-        .where(and(uploadRowFilter(uploads, row), isNull(uploads.purgedAt)))
-        .pipe(Effect.asVoid),
+      db.run(markUploadPurged(uploads, row, epochMilliseconds)).pipe(Effect.asVoid),
   });
 }

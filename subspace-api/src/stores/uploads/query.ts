@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import type { UploadIdentity } from "../chat-uploads/contract";
@@ -45,6 +45,17 @@ export const originalAttachment = (table: UploadTable, upload: NewUpload) => ({
 
 export const pendingUpload = (table: UploadTable, row: UploadIdentity) =>
   and(uploadRowFilter(table, row), eq(table.state, "pending"));
+
+export const eligibleUploads = (table: UploadTable, expiration: Date, pendingCutoff: Date) => sql`
+  select ${table.id}, ${table.organisationId} as "organisationId" from ${table}
+  where ${uploadPurgeEligible(table, expiration, pendingCutoff)}
+  order by ${table.createdAt} asc limit 100
+`;
+
+export const markUploadPurged = (table: UploadTable, row: UploadIdentity, now: SQL) => sql`
+  update ${table} set ${sql.identifier(table.purgedAt.name)} = ${now}
+  where ${and(uploadRowFilter(table, row), isNull(table.purgedAt))}
+`;
 
 /** Recheck eligibility in the atomic claim. The caller only needs to know if a row was returned. */
 export const claimUploadStatement = (
