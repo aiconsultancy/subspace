@@ -178,11 +178,19 @@ export function changeDocumentWith(
       );
       return docDto({ doc: saved!, rev, author });
     }
-    if (doc.archivedAt || doc.currentRevision !== change.baseRevision) {
-      return yield* Effect.fail(
-        problem(409, "The document is archived or its revision is stale.", doc.currentRevision),
+    if (doc.archivedAt) {
+      // The HTTP codec emits an undefined property as null. Omit the recovery field entirely.
+      const { currentVersion: _currentVersion, ...refusal } = problem(
+        409,
+        "Unarchive the document before editing.",
       );
+      return yield* Effect.fail(refusal);
     }
+    if (doc.currentRevision !== change.baseRevision)
+      return yield* Effect.fail({
+        ...problem(409, "The document revision is stale.", doc.currentRevision),
+        currentRevision: doc.currentRevision,
+      });
     const title = change.title ?? rev.title;
     const content = change.content ?? rev.content;
     if (title === rev.title && content === rev.content) return docDto({ doc, rev, author });

@@ -41,7 +41,10 @@ export const BadRequest = problemSchema(400, {});
 export const Unauthorised = problemSchema(401, {});
 export const Forbidden = problemSchema(403, {});
 export const Missing = problemSchema(404, {});
-export const Conflict = problemSchema(409, { memberId: Schema.optional(Uuid) });
+export const Conflict = problemSchema(409, {
+  memberId: Schema.optional(Uuid),
+  currentRevision: Schema.optional(Schema.Int),
+});
 export const Gone = problemSchema(410, {});
 export const TooManyRequests = problemSchema(429, {});
 export const InternalError = problemSchema(500, {});

@@ -51,6 +51,7 @@ import {
   listMilestones,
   listProjects,
   Milestone,
+  MilestonePage,
   MilestoneInput,
   Project,
   ProjectInput,
@@ -128,7 +129,7 @@ export const projectGroup = HttpApiGroup.make("projects")
         milestoneId: Schema.optional(Uuid),
         includeContent: Schema.optional(Schema.Boolean),
       },
-      success: pageOf(Milestone),
+      success: MilestonePage,
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("createMilestone", "/projects/:reference/milestones", {

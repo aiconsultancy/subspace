@@ -1,11 +1,14 @@
 import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
+import { postgresReferenceIds } from "../../db/reference-ids";
 import type { Member } from "../../identity";
 import { localMedia } from "../../issue-media";
 import { mentionPeople } from "../../mentions";
 import { lockOrganisation } from "../../organisation-lock";
+import * as tables from "../../schema";
 import { comments, decisions, issueActivity, users } from "../../schema";
+import { decisionApprovalReadsPostgres } from "../decision-access/postgres";
 import { scopeWorkReferences } from "../../work-references";
 import { recordAuditPostgres } from "../audit/postgres";
 import {
@@ -17,6 +20,7 @@ import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { IssueCommentStore } from "./contract";
 import { commentQueries } from "./query";
+import { decisionReferenceQuery, timelineReferences } from "./references";
 
 type Db = (typeof Database)["Service"];
 
@@ -26,8 +30,9 @@ type Db = (typeof Database)["Service"];
  */
 export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentStore {
   const org = member.organisationId;
-  const query = commentQueries({ comments, users, issueActivity, decisions }, org);
-  const { scoped } = postgresInitiativeAuthorisation(db);
+  const query = commentQueries(tables, org);
+  const decision = decisionReferenceQuery(decisions, org);
+  const authorisation = postgresInitiativeAuthorisation(db);
   const commentSelection = () =>
     db
       .select({ comment: comments, author: users })
@@ -37,7 +42,7 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
     ...projectAccessPostgres(db),
     lockForWrite: () => lockOrganisation(db, org, "update").pipe(Effect.asVoid),
     issueByReference: (reference) =>
-      Effect.flatMap(scoped(member), (policy) =>
+      Effect.flatMap(authorisation.scoped(member), (policy) =>
         lookupReadableIssuePostgres(db, member, policy, reference),
       ),
     projectLookup: (organisationId, reference, policy) =>
@@ -64,23 +69,33 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
         .from(issueActivity)
         .leftJoin(users, query.actorJoin)
         .where(query.timeline(issueId)),
-    visibleTimelineData: (projectId, entries) =>
-      Effect.flatMap(scoped(member), (policy) =>
-        scopeWorkReferences(
+    timelineContext: (projectId, entries) =>
+      Effect.gen(function* () {
+        const policy = yield* authorisation.scoped(member);
+        const data = yield* scopeWorkReferences(
           db,
           member,
           policy,
-          entries.map(({ event }) => ({
-            projectId,
-            data: event.data,
-          })),
-        ),
-      ),
-    decisionRefs: (ids) =>
-      db
-        .select({ id: decisions.id, title: decisions.title, status: decisions.status })
-        .from(decisions)
-        .where(query.decisionRefs(ids)),
+          entries.map(({ event }) => ({ projectId, data: event.data })),
+        );
+        const references = yield* timelineReferences(
+          tables,
+          (query) => db.execute(query, "objects"),
+          {
+            member,
+            includeIds: postgresReferenceIds,
+            policy,
+            authorisation,
+            approvals: decisionApprovalReadsPostgres(db, member),
+            readPeople: (ids) => mentionPeople(db, member, ids),
+            readDecisions: (ids, projects) =>
+              db.select(decision.selection).from(decisions).where(decision.scope(ids, projects)),
+          },
+          data,
+          entries,
+        );
+        return { data, references };
+      }),
     insertComment: (values) =>
       db
         .insert(comments)

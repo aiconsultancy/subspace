@@ -49,6 +49,7 @@ import { projectAccessSqlite } from "./stores/project-access/sqlite";
 import {
   listCyclesWith,
   listUsersInScopeWith,
+  type UserListQuery,
   projectStatesWith,
 } from "./stores/project-inventory/policy";
 import { projectInventoryPostgres } from "./stores/project-inventory/postgres";
@@ -75,6 +76,7 @@ import {
   Name,
   NullableString,
   PageQuery,
+  pageOf,
   Paragraph,
   Priority,
   Timestamp,
@@ -217,11 +219,25 @@ export const Milestone = Schema.Struct({
   sortOrder: Schema.Int,
   status: Schema.Literals(["unstarted", "next", "overdue", "done"]),
   completionSource: Schema.NullOr(Schema.Literals(["manual", "issues", "manualAndIssues"])),
-  issueProgress: Schema.optional(Schema.Struct({ total: Schema.Int, done: Schema.Int })),
+  issueProgress: Schema.optional(
+    Schema.Struct({
+      total: Schema.Int,
+      done: Schema.Int,
+      canceled: Schema.Int,
+      duplicate: Schema.Int,
+    }),
+  ),
   completedAt: Schema.NullOr(Timestamp),
   completedBy: Schema.NullOr(Person),
   contentIncluded: Schema.Boolean,
 }).annotate({ identifier: "Milestone" });
+export const MilestonePage = Schema.Struct({
+  ...pageOf(Milestone).fields,
+  totalCount: Schema.Int,
+  doneCount: Schema.Int,
+  today: DateOnly,
+  timeZone: Schema.Literal("UTC"),
+}).annotate({ identifier: "MilestonePage" });
 export const MilestoneInput = Schema.Struct({
   name: Name,
   description: Schema.optional(Schema.NullOr(Paragraph(50_000))),
@@ -449,10 +465,7 @@ export const projectStates = (
       ),
   });
 
-export const listUsers = (
-  member: Member,
-  query: { cursor?: string; limit?: number; project?: string; decisionAssignees?: "true" },
-) =>
+export const listUsers = (member: Member, query: UserListQuery) =>
   onBackend({
     postgres: (db) =>
       db.transaction(
@@ -525,8 +538,9 @@ export function milestoneDto(
   row: typeof milestones.$inferSelect,
   author?: Member,
   includeContent = true,
-  progress?: { total: number; done: number },
+  progress?: typeof Milestone.fields.issueProgress.Type,
   next = false,
+  day = today(),
 ) {
   const complete = Boolean(progress && progress.done > 0 && progress.done === progress.total);
   return {
@@ -541,7 +555,7 @@ export function milestoneDto(
     status:
       row.completedAt || complete
         ? ("done" as const)
-        : row.targetDate && row.targetDate < today()
+        : row.targetDate && row.targetDate < day
           ? ("overdue" as const)
           : next
             ? ("next" as const)
@@ -558,7 +572,11 @@ export function milestoneDto(
 
 export const listMilestones = (member: Member, reference: string, query: MilestoneListQuery) =>
   onBackend({
-    postgres: (db) => listMilestonesWith(milestonesPostgres(db), member, reference, query),
+    postgres: (db) =>
+      db.transaction(
+        (tx) => listMilestonesWith(milestonesPostgres(tx), member, reference, query),
+        readOnly,
+      ),
     sqlite: ({ db }) => listMilestonesSqlite(db, member, reference, query),
   });
 

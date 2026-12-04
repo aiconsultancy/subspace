@@ -18,6 +18,7 @@ type Db = (typeof Database)["Service"];
 
 export const PeopleQuery = Schema.Struct({
   ...PageQuery,
+  kind: Schema.optional(Schema.Literals(["human", "agent"])),
   view: Schema.optional(Schema.Literal("initiativeAccess")),
   project: Schema.optional(Ref),
   decisionAssignees: Schema.optional(Schema.Literal("true")),

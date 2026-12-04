@@ -195,6 +195,108 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
     expect(await adminLookup.json()).toMatchObject({ items: [] });
   });
 
+  test("directory cursors cannot resume a decision assignee lookup", async () => {
+    const path = "/api/v1/users?kind=human&project=EXA&limit=1";
+    const first = await api.call(path, admin.token);
+    expect(first.status).toBe(200);
+    const { nextCursor } = (await first.json()) as { nextCursor: string | null };
+    expect(nextCursor).toBeString();
+    const cursor = encodeURIComponent(nextCursor!);
+    expect((await api.call(`${path}&cursor=${cursor}`, admin.token)).status).toBe(200);
+    expect(
+      (await api.call(`${path}&decisionAssignees=true&cursor=${cursor}`, admin.token)).status,
+    ).toBe(400);
+  });
+
+  test("scoped directory and access roster apply the requested person kind", async () => {
+    const roster = "/api/v1/users?view=initiativeAccess&limit=1";
+    const human = await api.call(`${roster}&kind=human`, admin.token);
+    expect(human.status).toBe(200);
+    const { nextCursor } = (await human.json()) as { nextCursor: string | null };
+    expect(nextCursor).toBeString();
+    const empty = await api.call(`${roster}&kind=agent`, admin.token);
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toMatchObject({ items: [], nextCursor: null });
+    const wrongKind = await api.call(
+      `${roster}&kind=agent&cursor=${encodeURIComponent(nextCursor!)}`,
+      admin.token,
+    );
+    expect(wrongKind.status).toBe(400);
+    const visibleAgents = await api.call("/api/v1/users?kind=agent&project=EXA", viewer.token);
+    expect(visibleAgents.status).toBe(200);
+    expect(await visibleAgents.json()).toMatchObject({ items: [], nextCursor: null });
+  });
+
+  test("issue edits expose label and linked issue references within the reader's scope", async () => {
+    const labelReply = await api.call("/api/v1/labels", admin.token, "POST", {
+      name: "Activity reference",
+      color: "#b40032",
+    });
+    expect(labelReply.status).toBe(201);
+    const { id: labelId } = (await labelReply.json()) as { id: string };
+    const editedIssue = await createIssue(visibleProject, "Activity issue");
+    const path = `/api/v1/issues/${editedIssue}`;
+    const edit = await api.call(path, admin.token, "PATCH", {
+      version: 1,
+      labelIds: [labelId.toUpperCase()],
+      relations: { add: { relatedTo: [visibleIssue, hiddenIssue] } },
+    });
+    expect(edit.status).toBe(200);
+    const activityPath = `${path}/activity`;
+    const adminActivity = await api.call(activityPath, admin.token);
+    expect(adminActivity.status).toBe(200);
+    expect(await adminActivity.json()).toMatchObject({
+      references: {
+        issues: expect.arrayContaining([expect.objectContaining({ identifier: hiddenIssue })]),
+      },
+    });
+    const viewerActivity = await api.call(activityPath, viewer.token);
+    expect(viewerActivity.status).toBe(200);
+    const activity = await viewerActivity.json();
+    expect(activity).toMatchObject({
+      references: {
+        issues: [{ identifier: visibleIssue, title: "Visible issue" }],
+        labels: [{ id: labelId, name: "Activity reference" }],
+        projects: [{ id: visibleProject, name: "Example EXA" }],
+      },
+    });
+    const change = activity.items.find(({ kind }: { kind: string }) => kind === "issue.changed");
+    expect(change.data.labelIds).toEqual([labelId]);
+    expect(change.data.relatedIssueIds).toEqual([activity.references.issues[0].id]);
+  });
+
+  test("HTTP document conflicts carry a revision for stale edits only", async () => {
+    const issue = await createIssue(visibleProject, "Document revision history");
+    const created = await api.call(`/api/v1/issues/${issue}/documents`, admin.token, "POST", {
+      type: "spec",
+      title: "Revision example",
+      content: "First revision",
+    });
+    expect(created.status).toBe(201);
+    const { reference } = (await created.json()) as { reference: string };
+    const path = `/api/v1/documents/${reference}`;
+    const edit = await api.call(path, admin.token, "PUT", {
+      baseRevision: 1,
+      content: "Second revision",
+    });
+    expect(edit.status).toBe(200);
+    const stale = await api.call(path, admin.token, "PUT", {
+      baseRevision: 1,
+      content: "Stale revision",
+    });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ currentVersion: 2, currentRevision: 2 });
+    expect((await api.call(`${path}/archive`, admin.token, "POST")).status).toBe(200);
+    const archived = await api.call(path, admin.token, "PUT", {
+      baseRevision: 2,
+      content: "Archived revision",
+    });
+    expect(archived.status).toBe(409);
+    const error = await archived.json();
+    expect(error).not.toHaveProperty("currentVersion");
+    expect(error).not.toHaveProperty("currentRevision");
+  });
+
   test("decision reads and writes agree on the caller's authority", async () => {
     const list = await api.call("/api/v1/decisions", viewer.token);
     expect(list.status).toBe(200);

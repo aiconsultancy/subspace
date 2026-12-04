@@ -1,3 +1,4 @@
+import type { ActivityReferences } from "../src/issue-contract";
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
@@ -85,13 +86,7 @@ type TimelineItem = {
 type Timeline = {
   readonly items: readonly TimelineItem[];
   readonly nextCursor: string | null;
-  readonly references: {
-    readonly decisions: readonly {
-      readonly id: string;
-      readonly title: string;
-      readonly status: string;
-    }[];
-  };
+  readonly references: typeof ActivityReferences.Type;
 };
 
 type Counts = {
@@ -150,8 +145,13 @@ type Harness = {
   ) => Effect.Effect<Timeline, unknown>;
   /** Inserts a decision row, which a timeline reference names. */
   readonly insertDecision: (decisionId: string) => Effect.Effect<void, unknown>;
-  /** Records a decision.logged activity on an issue, as the decision store does. */
-  readonly logDecision: (issue: IssueName, decisionId: string) => Effect.Effect<void, unknown>;
+  /** Seeds a historical activity payload in the backend's native format. */
+  readonly recordActivity: (
+    issue: IssueName,
+    kind: "decision.logged" | "issue.created" | "issue.moved",
+    data: Record<string, unknown>,
+  ) => Effect.Effect<void, unknown>;
+  readonly scopeGuestToMain: () => Effect.Effect<void, unknown>;
   /** Makes every audit row of the given action fail, so a change rolls back after writing. */
   readonly failEditAudit: () => Effect.Effect<void, unknown>;
   readonly counts: () => Effect.Effect<Counts, unknown>;
@@ -488,7 +488,7 @@ function sqliteHarness(
         })
         .pipe(Effect.asVoid);
     },
-    logDecision: (issue, decisionId) =>
+    recordActivity: (issue, kind, data) =>
       db
         .insert(sqlite.issueActivity)
         .values({
@@ -496,10 +496,34 @@ function sqliteHarness(
           issueId: fx.issues[issue].id,
           actorId: fx.people.admin,
           source: "rest",
-          kind: "decision.logged",
-          data: { decisionId },
+          kind,
+          data,
         })
         .pipe(Effect.asVoid),
+    scopeGuestToMain: () =>
+      Effect.gen(function* () {
+        const initiativeId = id();
+        yield* db.insert(sqlite.initiatives).values({
+          id: initiativeId,
+          name: "Main initiative",
+          organisationId: fx.org,
+          ownerId: fx.people.admin,
+        });
+        yield* db
+          .update(sqlite.projects)
+          .set({ initiativeId })
+          .where(eq(sqlite.projects.id, fx.projects.main));
+        yield* db.insert(sqlite.initiativeMemberships).values({
+          organisationId: fx.org,
+          initiativeId,
+          userId: fx.people.guest,
+          role: "viewer",
+        });
+        yield* db
+          .update(sqlite.organisations)
+          .set({ initiativeAccessMode: "scoped" })
+          .where(eq(sqlite.organisations.id, fx.org));
+      }),
     failEditAudit: () =>
       db.$client`CREATE TRIGGER fail_comment_edit_audit BEFORE INSERT ON audit_logs WHEN NEW.action = 'issueCommentEdited' BEGIN SELECT RAISE(ABORT, 'forced audit failure'); END`.pipe(
         Effect.asVoid,
@@ -641,7 +665,7 @@ function postgresHarness(fx: Fixture, url: string, readEvents: Harness["events"]
           })
           .pipe(Effect.asVoid),
       ),
-    logDecision: (issue, decisionId) =>
+    recordActivity: (issue, kind, data) =>
       onDb((db) =>
         db
           .insert(postgres.issueActivity)
@@ -650,10 +674,36 @@ function postgresHarness(fx: Fixture, url: string, readEvents: Harness["events"]
             issueId: fx.issues[issue].id,
             actorId: fx.people.admin,
             source: "rest",
-            kind: "decision.logged",
-            data: { decisionId },
+            kind,
+            data,
           })
           .pipe(Effect.asVoid),
+      ),
+    scopeGuestToMain: () =>
+      onDb((db) =>
+        Effect.gen(function* () {
+          const initiativeId = id();
+          yield* db.insert(postgres.initiatives).values({
+            id: initiativeId,
+            name: "Main initiative",
+            organisationId: fx.org,
+            ownerId: fx.people.admin,
+          });
+          yield* db
+            .update(postgres.projects)
+            .set({ initiativeId })
+            .where(eq(postgres.projects.id, fx.projects.main));
+          yield* db.insert(postgres.initiativeMemberships).values({
+            organisationId: fx.org,
+            initiativeId,
+            userId: fx.people.guest,
+            role: "viewer",
+          });
+          yield* db
+            .update(postgres.organisations)
+            .set({ initiativeAccessMode: "scoped" })
+            .where(eq(postgres.organisations.id, fx.org));
+        }),
       ),
     failEditAudit: () =>
       onDb((db) =>
@@ -1404,13 +1454,19 @@ for (const engine of engines)
         );
         yield* h.change("admin", "subject", root.id, edit(1, "Timeline root, edited"));
         yield* h.change("guest", "subject", reply.id, { action: "remove", version: 1 });
-        yield* h.logDecision("subject", decision);
-        yield* h.logDecision("subject", id());
+        yield* h.recordActivity("subject", "decision.logged", { decisionId: decision });
+        yield* h.recordActivity("subject", "decision.logged", { decisionId: id() });
 
         const all = yield* h.timeline("guest", "subject", { limit: 50 });
         expect(all.references.decisions).toEqual([
-          { id: decision, title: "Use threads", status: "proposed" },
+          { id: decision, identifier: "MAIN-D1", title: "Use threads", status: "proposed" },
         ]);
+        expect(all.references.issues).toEqual([]);
+        expect(all.references.projects).toEqual([]);
+        expect(all.references.people.map(({ userId }) => userId).sort()).toEqual(
+          [h.fx.people.admin, h.fx.people.guest].sort(),
+        );
+        expect(all.references.labels).toEqual([]);
         const kinds = all.items.map(({ kind }) => kind).sort();
         expect(kinds).toEqual(
           [
@@ -1445,6 +1501,34 @@ for (const engine of engines)
         } while (cursor);
         expect(paged).toEqual(all.items.map(({ id }) => id));
         expect(yield* h.foreignKeyViolations()).toEqual([]);
+      }),
+    );
+
+    scenario("activity only enriches references to readable work and people", (h) =>
+      Effect.gen(function* () {
+        yield* h.scopeGuestToMain();
+        yield* h.recordActivity("subject", "issue.created", {
+          projectId: h.fx.projects.retired,
+          relatedIssueIds: [h.fx.issues.retired.id],
+          mentionUserIds: [h.fx.people.guest, h.fx.people.mentioned],
+        });
+        yield* h.recordActivity("subject", "issue.moved", {
+          sourceProjectId: h.fx.projects.retired,
+        });
+        const admin = yield* h.timeline("admin", "subject", {});
+        expect(admin.references.issues.map(({ id }) => id)).toEqual([h.fx.issues.retired.id]);
+        expect(admin.references.projects.map(({ id }) => id)).toEqual([h.fx.projects.retired]);
+        const guest = yield* h.timeline("guest", "subject", {});
+        expect(guest.references.issues).toEqual([]);
+        expect(guest.references.projects).toEqual([]);
+        const move = guest.items.find(({ kind }) => kind === "issue.moved");
+        expect(move?.data).not.toHaveProperty("sourceProjectId");
+        const creation = guest.items.find(({ kind }) => kind === "issue.created");
+        expect(creation?.data).not.toHaveProperty("projectId");
+        expect(creation?.data).toMatchObject({ relatedIssueIds: [] });
+        expect(guest.references.people.map(({ userId }) => userId).sort()).toEqual(
+          [h.fx.people.admin, h.fx.people.guest].sort(),
+        );
       }),
     );
 

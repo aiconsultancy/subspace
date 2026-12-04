@@ -495,7 +495,10 @@ export const issueTimeline = (
 ) =>
   onBackend({
     postgres: (db) =>
-      issueTimelineWith(postgresIssueCommentStore(db, member), member, reference, query),
+      db.transaction(
+        (tx) => issueTimelineWith(postgresIssueCommentStore(tx, member), member, reference, query),
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
     sqlite: ({ db }) => issueTimelineSqlite(db, member, reference, query),
   });
 

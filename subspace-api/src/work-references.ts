@@ -17,13 +17,16 @@ export function scopeWorkReferencesWith(
 ) {
   return Effect.gen(function* () {
     if (!policy || !events.length) return events.map(({ data }) => data);
-    function ids(...fields: string[]) {
+    const issueFields = ["parentId", "previousParentId", "relatedIssueIds"] as const;
+    function ids(...fields: readonly string[]) {
       return [
         ...new Set(
           events.flatMap(({ data }) =>
             fields.flatMap((field) => {
               const value = data[field];
-              return typeof value === "string" && isUuid(value) ? [value] : [];
+              return (Array.isArray(value) ? value : [value]).filter(
+                (id): id is string => typeof id === "string" && isUuid(id),
+              );
             }),
           ),
         ),
@@ -40,7 +43,8 @@ export function scopeWorkReferencesWith(
       ),
     ];
     const request: WorkReferenceRequest = {
-      projects: ids("sourceProjectId"),
+      projects: ids("sourceProjectId", "projectId"),
+      issues: ids(...issueFields),
       documents: ids("documentId"),
       decisions: ids("decisionId"),
       states: ids("stateId", "previousStateId"),
@@ -52,6 +56,8 @@ export function scopeWorkReferencesWith(
       ],
     };
     const visible = yield* store.visible(member, policy, request);
+    const allowedIssues = new Set(visible.issues);
+    const allowedProjects = new Set(visible.projects);
     const allowedStates = new Set(visible.states);
     const allowedCycles = new Set(visible.cycles);
     const allowedMilestones = new Set(visible.milestones);
@@ -59,7 +65,8 @@ export function scopeWorkReferencesWith(
       visible.repositories.map(({ name, projectId }) => projectId + ":" + name),
     );
     const allowed = {
-      sourceProjectId: new Set(visible.projects),
+      sourceProjectId: allowedProjects,
+      projectId: allowedProjects,
       documentId: new Set(visible.documents),
       decisionId: new Set(visible.decisions),
       stateId: allowedStates,
@@ -71,6 +78,11 @@ export function scopeWorkReferencesWith(
     };
     return events.map(({ data, projectId }) => {
       const projection = { ...data };
+      for (const field of issueFields) {
+        const value = projection[field];
+        if (Array.isArray(value)) projection[field] = value.filter((id) => allowedIssues.has(id));
+        else if (typeof value === "string" && !allowedIssues.has(value)) delete projection[field];
+      }
       for (const [field, ids] of Object.entries(allowed)) {
         const value = projection[field];
         if (typeof value !== "string" || ids.has(value)) continue;

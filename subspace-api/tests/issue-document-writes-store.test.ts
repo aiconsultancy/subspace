@@ -566,7 +566,9 @@ function cases(harness: Harness) {
           yield* Effect.flip(b.change(owner, "NAV-DOC-1", { baseRevision: 0, title: "Stale" })),
         ).toMatchObject({
           status: 409,
-          detail: "The document is archived or its revision is stale.",
+          detail: "The document revision is stale.",
+          currentRevision: 1,
+          currentVersion: 1,
         });
         const same = yield* b.change(owner, "NAV-DOC-1", {
           baseRevision: 1,
@@ -584,6 +586,16 @@ function cases(harness: Harness) {
         ).toMatchObject({ status: 409 });
         expect(yield* b.counts()).toMatchObject({ revisions: 2, documentEvents: 2 });
         expect((yield* b.document("NAV-DOC-1")).revision).toBe(2);
+        yield* b.change(owner, "NAV-DOC-1", true);
+        const refusal = yield* Effect.flip(
+          b.change(owner, "NAV-DOC-1", { baseRevision: 0, title: "Archived" }),
+        );
+        expect(refusal).toMatchObject({
+          status: 409,
+          detail: "Unarchive the document before editing.",
+        });
+        expect(refusal).not.toHaveProperty("currentRevision");
+        expect(refusal).not.toHaveProperty("currentVersion");
       }),
     ));
 

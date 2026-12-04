@@ -46,6 +46,7 @@ function writeEdges(
   creating: boolean,
 ) {
   return Effect.gen(function* () {
+    const touched: string[] = [];
     for (const kind of referenceKinds)
       for (const reference of new Set(references?.[kind])) {
         const other = yield* requireIssue(store, reference);
@@ -55,7 +56,9 @@ function writeEdges(
         const edge = relationEdge(kind, issue.id, other.id);
         if (creating) yield* store.addEdge(edge);
         else yield* store.deleteEdge(edge);
+        touched.push(other.id);
       }
+    return touched;
   });
 }
 
@@ -91,15 +94,16 @@ export function replaceIssueRelationsWith(
   duplicateOf?: string | null,
 ) {
   return Effect.gen(function* () {
-    yield* writeEdges(store, member, issue, remove, false);
-    yield* writeEdges(store, member, issue, add, true);
-    if (duplicateOf === undefined) return;
+    const removed = yield* writeEdges(store, member, issue, remove, false);
+    const added = yield* writeEdges(store, member, issue, add, true);
+    const touched = new Set([...removed, ...added]);
+    if (duplicateOf === undefined) return [...touched];
     yield* store.deleteDuplicateEdges(issue.id);
     const { project } = yield* readProjectWith(store, member, issue.projectId);
     if (duplicateOf === null) {
       const state = yield* store.stateOf(project.id, issue.stateId);
       if (state?.type === "duplicate") yield* store.setState(issue.id, project.defaultStateId);
-      return;
+      return [...touched];
     }
     const target = yield* requireIssue(store, duplicateOf);
     yield* readIssueProjectForWriteWith(store, member, target);
@@ -113,5 +117,7 @@ export function replaceIssueRelationsWith(
       return yield* Effect.fail(problem(409, "The project needs a duplicate state."));
     yield* store.addDuplicateEdge(issue.id, target.id);
     yield* store.setState(issue.id, duplicateState.id);
+    touched.add(target.id);
+    return [...touched];
   });
 }
