@@ -384,16 +384,8 @@ impl Client {
         if let Some(issue) = &query.issue {
             parameters.push(("issueId".into(), self.nett_issue_id(issue)?));
         }
-        if scoped
-            && let Some(project) = query
-                .project
-                .as_deref()
-                .and_then(|id| uuid::Uuid::parse_str(id).ok())
-        {
-            parameters.push(("projectId".into(), project.to_string()));
-        }
-        if scoped && query.assigned_to_me {
-            parameters.push(("assignedToMe".into(), "true".into()));
+        if scoped {
+            append_decision_scope(&mut parameters, query);
         }
         if let Some(search) = query.q.as_ref().filter(|q| !q.trim().is_empty()) {
             parameters.push(("search".into(), search.trim().to_owned()));
@@ -748,5 +740,18 @@ mod tests {
         assert_eq!(client.nett_serves(Feature::Attachments), Ok(false));
         assert_eq!(client.nett_serves(Feature::Updates), Ok(false));
         assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+}
+
+fn append_decision_scope(parameters: &mut Vec<(String, String)>, query: &DecisionQuery) {
+    if let Some(project) = query
+        .project
+        .as_deref()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+    {
+        parameters.push(("projectId".into(), project.to_string()));
+    }
+    if query.assigned_to_me {
+        parameters.push(("assignedToMe".into(), "true".into()));
     }
 }

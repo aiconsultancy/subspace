@@ -11,7 +11,7 @@ pub(crate) use selection::Selection;
 use subspace_api_client::decision_writes::DecisionReview;
 use subspace_api_client::documents::DocumentLink;
 use subspace_api_client::model::{
-    DecisionChoices, DecisionDetail, DecisionOption, DecisionOptionNotes, DesignApproval,
+    DecisionDetail, DecisionOption, DecisionOptionNotes, DesignApproval,
 };
 use subspace_framework::dashboard::action::{Intent, action_button, main_action};
 use subspace_framework::dashboard::fields;
@@ -59,11 +59,7 @@ pub(super) fn render(
     });
     let radios = selection::radio_group(choices, detail, picked, tokens, cx).disabled(!can_answer);
     let actions = (can_answer || can_reject)
-        .then(|| {
-            answer_buttons(
-                choices, detail, picked, selection, can_answer, can_reject, cx,
-            )
-        })
+        .then(|| answer_buttons(detail, picked, selection, (can_answer, can_reject), cx))
         .flatten();
     Some(
         v_flex()
@@ -154,15 +150,14 @@ fn approval_card(
 }
 
 fn answer_buttons(
-    choices: &DecisionChoices,
     detail: &DecisionDetail,
     picked: Option<&str>,
     selection: Option<&Selection>,
-    can_answer: bool,
-    can_reject: bool,
+    (can_answer, can_reject): (bool, bool),
     cx: &mut Context<Decisions>,
 ) -> Option<AnyElement> {
     let version = detail.version?;
+    let choices = detail.choices.as_ref()?;
     let approval_id = detail.id.clone();
     let rejection_id = detail.id.clone();
     let rejection = selection

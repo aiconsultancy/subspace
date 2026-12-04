@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 use crate::Error;
 
+mod feature;
+pub use feature::Feature;
+
 /// Which service the Issues client talks to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
@@ -136,67 +139,6 @@ pub fn service_name() -> &'static str {
     match backend() {
         Backend::Subspace => "Subspace API",
         Backend::Nett => "NETT",
-    }
-}
-
-/// Features a backend may or may not serve. Subspace API serves them all.
-/// NETT is adding most of them, and says which it serves for the selected
-/// organisation; until it does, a NETT build leaves them out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Feature {
-    /// Initiatives with IRC channels, stakeholders and a fleet.
-    InitiativeChannels,
-    /// Temporary chat uploads for pastes and files in Channels.
-    ChatUploads,
-    /// Standalone issue attachments, and uploading comment images.
-    Attachments,
-    /// Moving an issue to another project with a preview.
-    IssueMoves,
-    /// NETT records each move confirmation under its plan token, so an
-    /// identical confirmation after a lost reply replays the recorded
-    /// result instead of being refused.
-    IssueMoveReplay,
-    /// Repository mapping, the reverse lookup and deployment statuses. The
-    /// desktop does not use NETT's yet.
-    Repositories,
-    /// The issue update stream.
-    Updates,
-    /// Assigned and withdrawn decisions, and ordinary response actions.
-    DecisionLifecycle,
-}
-
-impl Feature {
-    const ALL: [Self; 8] = [
-        Self::InitiativeChannels,
-        Self::ChatUploads,
-        Self::Attachments,
-        Self::IssueMoves,
-        Self::IssueMoveReplay,
-        Self::Repositories,
-        Self::Updates,
-        Self::DecisionLifecycle,
-    ];
-
-    /// The name NETT uses for the feature in its capability list.
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::InitiativeChannels => "initiativeChannels",
-            Self::ChatUploads => "chatUploads",
-            Self::Attachments => "attachments",
-            Self::IssueMoves => "issueMoves",
-            Self::IssueMoveReplay => "issueMoveReplay",
-            Self::Repositories => "repositories",
-            Self::Updates => "updates",
-            Self::DecisionLifecycle => "decisionLifecycle",
-        }
-    }
-
-    fn bit(self) -> u8 {
-        1 << Self::ALL
-            .iter()
-            .position(|feature| *feature == self)
-            .unwrap_or(0)
     }
 }
 

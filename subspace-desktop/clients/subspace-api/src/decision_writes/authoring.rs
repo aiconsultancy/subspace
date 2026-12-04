@@ -1,134 +1,18 @@
 //! Versioned decisions written from the Decisions Space.
 
-use serde::Serialize;
 use serde_json::{Value, json};
 use ureq::http::StatusCode;
 
-use crate::{
-    Backend, Client,
-    model::{DecisionDetail, DecisionEvidenceKind},
-    transport,
-};
+use crate::{Backend, Client, model::DecisionDetail, transport};
 
-use super::{
-    DecisionWriteError, EXCERPT_LIMIT, ISSUE_LIMIT, REFERENCE_LIMIT, TEXT_LIMIT, invalid_line,
-    invalid_text,
-};
+use super::DecisionWriteError;
 
+mod payload;
 mod review;
+pub use payload::{DecisionAttribution, DecisionChanges};
 pub use review::DecisionReview;
 
-const DATE_LENGTH: usize = "YYYY-MM-DD".len();
-
-/// Fields editable on a proposed decision. An omitted field keeps its current
-/// value. The replacement link can be kept, removed, or set to a different decision.
-#[derive(Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DecisionChanges {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub decided_on: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub decision: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub why: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub implications: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub alternatives: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tags: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub issue_ids: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub supersedes_id: Option<Option<String>>,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DecisionAttribution {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    made_by_type: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    made_by_user_id: Option<String>,
-    evidence_kind: &'static str,
-    evidence_reference: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    evidence_excerpt: Option<String>,
-}
-
-impl DecisionAttribution {
-    /// Leave the maker to the server for one's own decision. An attributed
-    /// decision identifies a human maker and includes their supporting evidence.
-    pub fn new(
-        human_maker: Option<String>,
-        kind: crate::model::DecisionEvidenceKind,
-        reference: String,
-        excerpt: Option<String>,
-    ) -> Result<Self, DecisionWriteError> {
-        let evidence_kind = match kind {
-            DecisionEvidenceKind::IrcMessage => "ircMessage",
-            DecisionEvidenceKind::TeamsMessage => "teamsMessage",
-            DecisionEvidenceKind::SubspaceComment => "subspaceComment",
-            DecisionEvidenceKind::DocumentOrUrl => "documentOrUrl",
-            DecisionEvidenceKind::Meeting => "meeting",
-            DecisionEvidenceKind::Other => return Err(DecisionWriteError::Evidence),
-        };
-        if invalid_text(&reference, REFERENCE_LIMIT)
-            || excerpt
-                .as_deref()
-                .is_some_and(|text| invalid_text(text, EXCERPT_LIMIT))
-        {
-            return Err(DecisionWriteError::Evidence);
-        }
-        Ok(Self {
-            made_by_type: human_maker.as_ref().map(|_| "human"),
-            made_by_user_id: human_maker,
-            evidence_kind,
-            evidence_reference: reference,
-            evidence_excerpt: excerpt,
-        })
-    }
-}
-
-impl DecisionChanges {
-    fn body(&self) -> Result<Value, DecisionWriteError> {
-        if self.decided_on.as_deref().is_some_and(|date| {
-            date.len() != DATE_LENGTH
-                || chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err()
-        }) {
-            return Err(DecisionWriteError::Date);
-        }
-        if self.title.as_deref().is_some_and(invalid_line)
-            || self
-                .issue_ids
-                .as_ref()
-                .is_some_and(|issues| issues.len() > ISSUE_LIMIT)
-        {
-            return Err(DecisionWriteError::Invalid);
-        }
-        if self
-            .decision
-            .as_deref()
-            .is_some_and(|text| invalid_text(text, TEXT_LIMIT))
-            || [
-                &self.context,
-                &self.why,
-                &self.implications,
-                &self.alternatives,
-            ]
-            .into_iter()
-            .flatten()
-            .any(|text| text.contains('\0') || text.encode_utf16().count() > TEXT_LIMIT)
-        {
-            return Err(DecisionWriteError::Text);
-        }
-        serde_json::to_value(self).map_err(|_| DecisionWriteError::NotSent)
-    }
-}
+const REJECTION_REASON_LIMIT: usize = 1_000;
 
 // qual:allow(coupling, oi) reason: "The versioned write boundary encodes the API payload and decodes one response."
 impl Client {
@@ -242,55 +126,66 @@ impl Client {
         if let Some(rule_version) = rule_version {
             body["approvalRuleVersion"] = json!(rule_version);
         }
-        if self.backend == Backend::Nett {
-            if body["status"] != "accepted" || !body["selectedOptionId"].is_string() {
-                if irc_reference.is_some() {
-                    return Err(DecisionWriteError::Unsupported);
-                }
-                self.require_nett_lifecycle()?;
+        match self.backend {
+            Backend::Nett => self.resolve_nett_decision(id, version, irc_reference, body),
+            Backend::Subspace => {
+                self.write_decision(&["decisions", id, "status"], &body, StatusCode::OK)
             }
-            if body["status"] == "rejected"
-                && let Some(reason) = body
-                    .as_object_mut()
-                    .and_then(|object| object.remove("answerNotes"))
-            {
-                if reason.as_str().is_none_or(|value| {
-                    value.encode_utf16().count() > 1_000
-                        || value.chars().any(|character| {
-                            character.is_control() && !matches!(character, '\r' | '\n' | '\t')
-                        })
-                }) {
-                    return Err(DecisionWriteError::Invalid);
-                }
-                body["rejectionReason"] = reason;
-            }
-            if body["status"] == "accepted" && !body["selectedOptionId"].is_string() {
-                let decision = self
-                    .nett_decision(id)
-                    .map_err(|_| DecisionWriteError::NotSent)?;
-                if decision.version != Some(version) {
-                    return Err(DecisionWriteError::Conflict);
-                }
-                body["decidedOn"] = json!(decision.decided_on);
-                body["deciderIds"] = json!(
-                    decision
-                        .human_makers
-                        .people()
-                        .iter()
-                        .map(|person| &person.user_id)
-                        .collect::<Vec<_>>()
-                );
-                if let Some(predecessor) = &decision.supersedes_id {
-                    let target = self
-                        .nett_decision(predecessor)
-                        .map_err(|_| DecisionWriteError::NotSent)?;
-                    body["supersedesVersion"] =
-                        json!(target.version.ok_or(DecisionWriteError::Conflict)?);
-                }
-            }
-            return self.send_nett_answer(id, &body, false);
         }
-        self.write_decision(&["decisions", id, "status"], &body, StatusCode::OK)
+    }
+
+    fn resolve_nett_decision(
+        &self,
+        id: &str,
+        version: u32,
+        irc_reference: Option<&str>,
+        mut body: Value,
+    ) -> Result<DecisionDetail, DecisionWriteError> {
+        let accepting = body["status"] == "accepted";
+        let structured = body["selectedOptionId"].is_string();
+        if !(accepting && structured) {
+            if irc_reference.is_some() {
+                return Err(DecisionWriteError::Unsupported);
+            }
+            self.require_nett_lifecycle()?;
+        }
+        if body["status"] == "rejected" {
+            rejection_reason(&mut body)?;
+        }
+        if accepting && !structured {
+            self.add_acceptance_fields(id, version, &mut body)?;
+        }
+        self.send_nett_answer(id, &body, false)
+    }
+
+    fn add_acceptance_fields(
+        &self,
+        id: &str,
+        version: u32,
+        body: &mut Value,
+    ) -> Result<(), DecisionWriteError> {
+        let decision = self
+            .nett_decision(id)
+            .map_err(|_| DecisionWriteError::NotSent)?;
+        if decision.version != Some(version) {
+            return Err(DecisionWriteError::Conflict);
+        }
+        body["decidedOn"] = json!(decision.decided_on);
+        body["deciderIds"] = json!(
+            decision
+                .human_makers
+                .people()
+                .iter()
+                .map(|person| &person.user_id)
+                .collect::<Vec<_>>()
+        );
+        if let Some(predecessor) = &decision.supersedes_id {
+            let target = self
+                .nett_decision(predecessor)
+                .map_err(|_| DecisionWriteError::NotSent)?;
+            body["supersedesVersion"] = json!(target.version.ok_or(DecisionWriteError::Conflict)?);
+        }
+        Ok(())
     }
 
     fn require_nett_lifecycle(&self) -> Result<(), DecisionWriteError> {
@@ -353,4 +248,23 @@ impl Client {
         .map_err(|_| DecisionWriteError::Unconfirmed)?;
         super::decode_response(self, response, success, DecisionWriteError::Conflict)
     }
+}
+
+fn rejection_reason(body: &mut Value) -> Result<(), DecisionWriteError> {
+    let Some(reason) = body
+        .as_object_mut()
+        .and_then(|object| object.remove("answerNotes"))
+    else {
+        return Ok(());
+    };
+    if reason.as_str().is_none_or(|value| {
+        value.encode_utf16().count() > REJECTION_REASON_LIMIT
+            || value
+                .chars()
+                .any(|character| character.is_control() && !matches!(character, '\r' | '\n' | '\t'))
+    }) {
+        return Err(DecisionWriteError::Invalid);
+    }
+    body["rejectionReason"] = reason;
+    Ok(())
 }
