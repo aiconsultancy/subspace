@@ -262,6 +262,50 @@ describe("LiveUpdates", () => {
     expect(streams.at(-1)?.request.projectKeys).toStrictEqual(["PLAT"]);
   });
 
+  it("reconnects after a 404 when the directory cannot be reloaded", async () => {
+    const reloadReadableKeys = vi
+      .fn<LiveUpdatesOptions["reloadReadableKeys"]>()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(new Set(["PLAT"]));
+
+    const { live, streams } = setup({
+      readableKeys: () => new Set(["PLAT", "MOB"]),
+      reloadReadableKeys,
+    });
+
+    live.start();
+    live.watch(["PLAT", "MOB"]);
+    await settle(250);
+    streams[0]?.fail(apiErrorFor(404, null));
+    await settle(1200);
+
+    expect(streams).toHaveLength(2);
+
+    streams[1]?.fail(apiErrorFor(404, null));
+    await settle(250);
+
+    expect(reloadReadableKeys).toHaveBeenCalledTimes(2);
+    expect(streams.at(-1)?.request.projectKeys).toStrictEqual(["PLAT"]);
+  });
+
+  it("reconnects after a 404 when identity cannot be reloaded", async () => {
+    const { live, streams } = setup({
+      readableKeys: () => new Set(["PLAT"]),
+      reloadIdentity: vi
+        .fn<LiveUpdatesOptions["reloadIdentity"]>()
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValue(undefined),
+    });
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.fail(apiErrorFor(404, null));
+    await settle(1200);
+
+    expect(streams).toHaveLength(2);
+  });
+
   it("tells the session after repeated 401s, and retries while it lasts", async () => {
     const { live, streams, options } = setup();
 
