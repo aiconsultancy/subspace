@@ -118,6 +118,8 @@ export function workosAdapter(
 
     onUnauthorised() {
       forceRefresh = true;
+
+      return "expired";
     },
   };
 }

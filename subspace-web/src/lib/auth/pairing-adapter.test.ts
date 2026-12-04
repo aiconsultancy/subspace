@@ -3,7 +3,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryPairingStore } from "@/lib/pairing/store.ts";
 import { sampleInvite } from "@/mocks/pairing-state.ts";
 import { setAuthMode, setPersona } from "@/mocks/state.ts";
-import { pairedIn } from "@/test/pairing.ts";
+import { server } from "@/test/msw-server.ts";
+import {
+  mockHttp,
+  pairedIn,
+  probeWith,
+  revokeSigner,
+  whileOnline,
+} from "@/test/pairing.ts";
 
 import { AuthenticationRequiredError } from "./adapter.ts";
 import { createPairingAdapter } from "./pairing-adapter.ts";
@@ -51,20 +58,64 @@ describe("the pairing adapter", () => {
     );
   });
 
-  it("forgets the key on a 401 and says the browser was unpaired", async () => {
-    const { adapter, store } = adapterWith();
+  describe("after the API refused a token", () => {
+    async function paired(fetch = mockHttp().fetch) {
+      const store = memoryPairingStore();
+      const adapter = createPairingAdapter({ store, fetch });
 
-    await adapter.signIn({ invite: sampleInvite, label: null });
-    await adapter.getAccessToken();
-    adapter.onUnauthorised();
+      await adapter.signIn({ invite: sampleInvite, label: null });
+      await adapter.getAccessToken();
 
-    expect(adapter.unauthorisedNotice?.()).toBe("unpaired");
-    await vi.waitFor(async () => {
+      return { adapter, store };
+    }
+
+    it("forgets the key when a fresh /me is refused too", async () => {
+      const { adapter, store } = await paired();
+
+      revokeSigner(await adapter.getAccessToken());
+
+      await expect(adapter.onUnauthorised()).resolves.toBe("unpaired");
       await expect(pairedIn(store)).resolves.toBeNull();
+    });
+
+    it("keeps the session when a fresh /me works", async () => {
+      const { adapter, store } = await paired();
+
+      await expect(adapter.onUnauthorised()).resolves.toBeNull();
+      await expect(pairedIn(store)).resolves.not.toBeNull();
+    });
+
+    it("keeps the key when the API stopped pairing", async () => {
+      const { adapter, store } = await paired();
+
+      setAuthMode("dev");
+
+      await expect(adapter.onUnauthorised()).resolves.toBe("pairingChanged");
+      await expect(pairedIn(store)).resolves.not.toBeNull();
+    });
+
+    it("keeps the key when the API expects another audience", async () => {
+      const { adapter, store } = await paired();
+
+      server.use(probeWith({ audience: "https://other.example.com" }));
+
+      await expect(adapter.onUnauthorised()).resolves.toBe("pairingChanged");
+      await expect(pairedIn(store)).resolves.not.toBeNull();
+    });
+
+    it("keeps the key when /me gives no answer", async () => {
+      let online = true;
+      const layer = mockHttp(whileOnline(() => online));
+      const { adapter, store } = await paired(layer.fetch);
+
+      online = false;
+
+      await expect(adapter.onUnauthorised()).resolves.toBe("expired");
+      await expect(pairedIn(store)).resolves.not.toBeNull();
     });
   });
 
-  it("keeps the key when it asked for sign-in itself", async () => {
+  it("asks for sign-in, keeping the key, when the API stopped pairing", async () => {
     const { adapter, store } = adapterWith();
 
     await adapter.signIn({ invite: sampleInvite, label: null });
@@ -73,12 +124,19 @@ describe("the pairing adapter", () => {
     const fresh = adapterWith(store).adapter;
 
     await fresh.initialise();
-    await expect(fresh.getAccessToken()).rejects.toBeInstanceOf(
-      AuthenticationRequiredError,
-    );
-    fresh.onUnauthorised();
 
-    expect(fresh.unauthorisedNotice?.()).toBe("expired");
+    const error: unknown = await (async () => {
+      try {
+        await fresh.getAccessToken();
+      } catch (caught) {
+        return caught;
+      }
+
+      return null;
+    })();
+
+    expect(error).toBeInstanceOf(AuthenticationRequiredError);
+    expect(error).toHaveProperty("notice", "pairingChanged");
     await expect(pairedIn(store)).resolves.not.toBeNull();
   });
 
@@ -88,9 +146,6 @@ describe("the pairing adapter", () => {
     await expect(adapter.getAccessToken()).rejects.toBeInstanceOf(
       AuthenticationRequiredError,
     );
-    adapter.onUnauthorised();
-
-    expect(adapter.unauthorisedNotice?.()).toBe("expired");
   });
 
   it("forgets the key on sign-out", async () => {

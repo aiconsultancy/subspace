@@ -46,20 +46,29 @@ export interface AuthAdapter {
    * refresh failed for a reason that may pass.
    */
   readonly getAccessToken: () => Awaitable<string>;
-  /** The API refused a token with 401: forget it, so the next one is fresh. */
-  readonly onUnauthorised: () => void;
   /**
-   * The notice for the sign-in page after `onUnauthorised`; "expired" when
-   * the adapter has none of its own.
+   * The API refused a token with 401: forget it, so the next one is fresh,
+   * and say how the session ends: the notice for the sign-in page, or null
+   * when the adapter checked again and the session still works.
    */
-  readonly unauthorisedNotice?: () => AuthNotice;
+  readonly onUnauthorised: () => Awaitable<AuthNotice | null>;
 }
 
-/** The person has to sign in again. */
+/**
+ * The adapter itself asks for sign-in (no session, or a provider that
+ * demands it). The session ends with `notice`, without `onUnauthorised`:
+ * the API refused nothing.
+ */
 export class AuthenticationRequiredError extends Error {
-  public constructor(message = "Sign in again to continue.") {
+  public readonly notice: AuthNotice;
+
+  public constructor(
+    message = "Sign in again to continue.",
+    notice: AuthNotice = "expired",
+  ) {
     super(message);
     this.name = "AuthenticationRequiredError";
+    this.notice = notice;
   }
 }
 

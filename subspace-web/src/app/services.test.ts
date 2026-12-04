@@ -7,7 +7,8 @@ import {
 } from "@/integrations/identity/queries.ts";
 import { setApiMode, setPersona } from "@/mocks/state.ts";
 import { server } from "@/test/msw-server.ts";
-import { createTestServices, signInAs } from "@/test/services.ts";
+import { revokeSigner } from "@/test/pairing.ts";
+import { createTestServices, pairAs, signInAs } from "@/test/services.ts";
 
 import type { UpdateRequest, UpdateTransport } from "@/lib/live/transport.ts";
 
@@ -177,5 +178,28 @@ describe("services", () => {
       expect(services.queryClient.getQueryCache().getAll()).toHaveLength(0);
       expect(reset).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("sends a removed paired browser to sign in, forgetting its key and data", async () => {
+    const services = createTestServices();
+
+    await pairAs(services, "contributor");
+    await services.queryClient.query(identityQuery(services.api));
+
+    revokeSigner(await services.auth.getAccessToken());
+    await expect(
+      services.queryClient.query({
+        ...identityQuery(services.api),
+        staleTime: 0,
+      }),
+    ).rejects.toMatchObject({ kind: "unauthorised" });
+
+    await vi.waitFor(() => {
+      expect(services.auth.getState()).toMatchObject({
+        status: "signedOut",
+        notice: "unpaired",
+      });
+    });
+    expect(services.queryClient.getQueryCache().getAll()).toHaveLength(0);
   });
 });

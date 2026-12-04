@@ -129,7 +129,7 @@ describe("the WorkOS adapter", () => {
   it("refreshes after a 401 and reads AuthKit's errors", async () => {
     const { client, adapter } = fakeAuthKit();
 
-    adapter.onUnauthorised();
+    expect(adapter.onUnauthorised()).toBe("expired");
     await adapter.getAccessToken();
     await adapter.getAccessToken();
 

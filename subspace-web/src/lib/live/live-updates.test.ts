@@ -262,7 +262,7 @@ describe("LiveUpdates", () => {
     expect(streams.at(-1)?.request.projectKeys).toStrictEqual(["PLAT"]);
   });
 
-  it("signs out after repeated 401s", async () => {
+  it("tells the session after repeated 401s, and retries while it lasts", async () => {
     const { live, streams, options } = setup();
 
     live.start();
@@ -275,7 +275,34 @@ describe("LiveUpdates", () => {
     }
 
     expect(options.onUnauthorised).toHaveBeenCalledTimes(1);
+    expect(streams).toHaveLength(4);
+
+    for (let round = 0; round < 3; round++) {
+      streams.at(-1)?.fail(apiErrorFor(401, null));
+      await settle(30_000);
+    }
+
+    expect(options.onUnauthorised).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops when the session ends on repeated 401s", async () => {
+    const { live, streams } = setup({
+      onUnauthorised: () => {
+        live.stop();
+      },
+    });
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+
+    for (let round = 0; round < 3; round++) {
+      streams.at(-1)?.fail(apiErrorFor(401, null));
+      await settle(30_000);
+    }
+
     expect(live.getStatus()).toBe("off");
+    expect(streams).toHaveLength(3);
   });
 
   it("reports waiting for access", async () => {

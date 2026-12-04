@@ -54,6 +54,17 @@ const certificateYears = 10;
 
 type Confirmation = PairedDevice | "unauthorised" | "unknown";
 
+/**
+ * A second look after the API refused this key's token:
+ * - `valid`: a freshly signed `/me` works; the refusal has passed;
+ * - `revoked`: `/me` is refused too: the device was removed, or its person
+ *   can no longer sign in;
+ * - `changed`: the API no longer pairs, or expects tokens for another
+ *   audience;
+ * - `unknown`: no answer either way.
+ */
+export type Recheck = "changed" | "revoked" | "unknown" | "valid";
+
 /** The probe's token profile; the probe has already refused when pairing is off. */
 function profileOf(probe: Probe) {
   const profile = probe.capabilities.deviceToken;
@@ -167,6 +178,42 @@ export class DevicePairing {
       await this.keepProfile(profile);
 
     return this.sign(device, profile, probe?.clockOffsetSeconds ?? 0);
+  }
+
+  /**
+   * Checks the key again after the API refused one of its tokens: probes
+   * afresh (the cached probe may be stale) and asks a freshly signed `/me`.
+   */
+  public async recheck(): Promise<Recheck> {
+    const { device } = this;
+
+    if (!device) return "unknown";
+
+    this.probe = null;
+
+    let probe: Probe;
+
+    try {
+      probe = await this.currentProbe();
+    } catch (error) {
+      return error instanceof PairingRefusedError &&
+        error.reason === "unavailable"
+        ? "changed"
+        : "unknown";
+    }
+
+    const profile = probe.capabilities.deviceToken;
+
+    if (!profile || profile.audience !== device.profile.audience)
+      return "changed";
+
+    const me = await signerOf(
+      this.signedApi(device, profile, probe.clockOffsetSeconds),
+    );
+
+    if (me === "unauthorised") return "revoked";
+
+    return me === "unknown" ? "unknown" : "valid";
   }
 
   /** Forgets the key and everything stored, here only. */

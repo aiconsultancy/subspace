@@ -91,9 +91,12 @@ Signing out forgets the key, and first revokes this browser's device unless
 that would revoke more than this browser: for an administrator, while an
 invite created here may still be unused, or when another device was paired
 with this browser's invite. Remove such a device from Pair another device
-on another browser. If the API refuses this browser's token, it was
-removed or its person can no longer sign in: the key is forgotten and the
-sign-in page says so.
+on another browser. If the API refuses this browser's token, the app
+probes again and signs a fresh `/me`. Only when that is refused too (the
+device was removed, or its person can no longer sign in) is the key
+forgotten, and the sign-in page says so. If the API has stopped pairing or
+now expects another token audience, the key is kept and the sign-in page
+says that pairing has changed; with no answer, the key is kept too.
 
 ## Checks
 

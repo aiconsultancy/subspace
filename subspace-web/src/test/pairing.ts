@@ -9,6 +9,11 @@ import { vi } from "vitest";
 import { fromBase64 } from "@/lib/pairing/encoding.ts";
 import { PairingRefusedError } from "@/lib/pairing/refusals.ts";
 import { problem } from "@/mocks/http.ts";
+import {
+  deviceByFingerprint,
+  deviceTokenFingerprint,
+  revokeDevice,
+} from "@/mocks/pairing-state.ts";
 
 import { server } from "./msw-server.ts";
 
@@ -96,6 +101,15 @@ export async function meStatus(token: string) {
   });
 
   return response.status;
+}
+
+/** Removes, at the mock API, the device whose key signed `token`. */
+export function revokeSigner(token: string) {
+  const device = deviceByFingerprint(deviceTokenFingerprint(token) ?? "");
+
+  if (!device) throw new Error("No device signed this token.");
+
+  revokeDevice(device.id, device.memberId);
 }
 
 export async function pairedIn(store: PairingStore) {

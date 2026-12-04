@@ -61,7 +61,11 @@ export interface LiveUpdatesOptions {
   readonly readableKeys: () => ReadonlySet<string> | null;
   /** Reloads the project directory and returns the readable keys. */
   readonly reloadReadableKeys: () => Promise<ReadonlySet<string> | null>;
-  /** The session ended: send the person to sign in. */
+  /**
+   * The API refused the stream's token again and again. The session
+   * decides: when it ends, it stops this stream; otherwise the stream
+   * keeps retrying.
+   */
   readonly onUnauthorised: () => void;
   /** The API says the person waits for initiative access. */
   readonly onAccessRequired: () => void;
@@ -410,8 +414,8 @@ export class LiveUpdates {
   }
 
   private handleFailure(error: unknown, keys: readonly string[]) {
+    // No token: the session has already ended.
     if (error instanceof AuthenticationRequiredError) {
-      this.options.onUnauthorised();
       this.stop();
 
       return;
@@ -431,10 +435,10 @@ export class LiveUpdates {
         this.unauthorised += 1;
 
         if (this.unauthorised >= unauthorisedLimit) {
+          this.unauthorised = 0;
           this.options.onUnauthorised();
-          this.stop();
 
-          return;
+          if (!this.running) return;
         }
 
         break;

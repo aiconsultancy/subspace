@@ -29,6 +29,8 @@ const notices: Readonly<Record<AuthNotice, string>> = {
   cancelled: "Sign-in was cancelled.",
   failed:
     "Sign-in did not complete. Try again, and ask a Subspace administrator if it keeps failing.",
+  pairingChanged:
+    "Subspace did not accept this browser’s key because its pairing settings have changed: pairing was turned off, or Subspace moved to a new address. This browser keeps its key; reload the page to try it again later, or sign in another way.",
   unpaired:
     "This browser is no longer paired: Subspace did not accept its key. The device may have been removed, or your account can no longer sign in this way. Pair it again with a new invite.",
 };

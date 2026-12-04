@@ -26,9 +26,16 @@ export type AuthStatus =
 
 /**
  * Why the person is back on the sign-in page. `unpaired`: the API refused
- * this browser's paired key, which was then forgotten.
+ * this browser's paired key, which was then forgotten. `pairingChanged`:
+ * the API stopped pairing, or expects keys for a new address; the key is
+ * kept.
  */
-export type AuthNotice = "cancelled" | "expired" | "failed" | "unpaired";
+export type AuthNotice =
+  | "cancelled"
+  | "expired"
+  | "failed"
+  | "pairingChanged"
+  | "unpaired";
 
 export interface AuthState {
   readonly status: AuthStatus;
@@ -110,6 +117,7 @@ export class AuthSession {
   private readonly endListeners = new Set<Listener>();
   private readonly expiryListeners = new Set<Listener>();
   private initialising: Promise<void> | null = null;
+  private checking: Promise<void> | null = null;
   private readonly options: AuthSessionOptions;
 
   public constructor(options: AuthSessionOptions) {
@@ -207,34 +215,80 @@ export class AuthSession {
     await adapter?.signOut();
   }
 
-  /** A bearer token; a provider that demands sign-in ends the session. */
+  /**
+   * A bearer token. When the adapter demands sign-in, the session ends
+   * with the adapter's notice; the API has refused nothing, so the adapter
+   * is not told of a 401.
+   */
   public async getAccessToken() {
-    if (!this.adapter || this.state.status !== "signedIn")
+    const { adapter } = this;
+
+    if (!adapter || this.state.status !== "signedIn")
       throw new AuthenticationRequiredError();
 
     try {
-      return await this.adapter.getAccessToken();
+      return await adapter.getAccessToken();
     } catch (error) {
-      if (error instanceof AuthenticationRequiredError) this.noteUnauthorised();
+      if (
+        error instanceof AuthenticationRequiredError &&
+        this.adapter === adapter
+      )
+        this.expire(error.notice);
 
       throw error;
     }
   }
 
   /**
-   * The API refused the session (401), or the provider asked for sign-in:
-   * the session ends with the "expired" notice, and the app goes to the
-   * sign-in page. Repeated calls do nothing.
+   * The API refused a token (401). The adapter forgets it and may check
+   * again; then the session ends with the adapter's notice and the app
+   * goes to the sign-in page, unless the adapter found that the session
+   * still works. Calls while a check runs, or once signed out, do nothing.
    */
   public noteUnauthorised() {
+    const { adapter } = this;
+
+    if (!adapter || this.state.status !== "signedIn" || this.checking) return;
+
+    const verdict = adapter.onUnauthorised();
+
+    if (verdict === null || typeof verdict === "string") {
+      this.settleUnauthorised(adapter, verdict);
+
+      return;
+    }
+
+    this.checking = this.awaitVerdict(adapter, verdict);
+  }
+
+  private async awaitVerdict(
+    adapter: AuthAdapter,
+    verdict: Promise<AuthNotice | null>,
+  ) {
+    let notice: AuthNotice | null;
+
+    try {
+      notice = await verdict;
+    } catch {
+      notice = "expired";
+    } finally {
+      this.checking = null;
+    }
+
+    this.settleUnauthorised(adapter, notice);
+  }
+
+  private settleUnauthorised(adapter: AuthAdapter, notice: AuthNotice | null) {
+    if (notice === null || this.adapter !== adapter) return;
+
+    this.expire(notice);
+  }
+
+  /** The session ended without the person asking. Repeated calls do nothing. */
+  private expire(notice: AuthNotice) {
     if (this.state.status !== "signedIn") return;
 
-    this.adapter?.onUnauthorised();
-    this.update({
-      status: "signedOut",
-      account: null,
-      notice: this.adapter?.unauthorisedNotice?.() ?? "expired",
-    });
+    this.update({ status: "signedOut", account: null, notice });
     notify(this.endListeners);
     notify(this.expiryListeners);
   }

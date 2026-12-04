@@ -5,7 +5,6 @@ import { indexedDbPairingStore } from "@/lib/pairing/store.ts";
 import { AuthenticationRequiredError } from "./adapter.ts";
 
 import type { AuthAccount, AuthAdapter, SignInDetails } from "./adapter.ts";
-import type { AuthNotice } from "./session.ts";
 import type { PairedDevice, PairingStore } from "@/lib/pairing/store.ts";
 
 export interface PairingAdapterOptions {
@@ -51,10 +50,6 @@ export function createPairingAdapter(
     },
   });
 
-  /** Set when the adapter itself asked for sign-in, so the key is kept. */
-  let refusedHere = false;
-  let notice: AuthNotice = "expired";
-
   return {
     kind: "pairing",
 
@@ -86,9 +81,6 @@ export function createPairingAdapter(
         label: details.label ?? null,
       });
 
-      refusedHere = false;
-      notice = "expired";
-
       return accountOf(device);
     },
 
@@ -97,11 +89,7 @@ export function createPairingAdapter(
     },
 
     async getAccessToken() {
-      if (!pairing.current()) {
-        refusedHere = true;
-
-        throw new AuthenticationRequiredError();
-      }
+      if (!pairing.current()) throw new AuthenticationRequiredError();
 
       try {
         return await pairing.token();
@@ -109,26 +97,38 @@ export function createPairingAdapter(
         if (!(error instanceof PairingRefusedError)) throw error;
 
         // Pairing was turned off: ask for sign-in, but keep the key.
-        refusedHere = true;
-
-        throw new AuthenticationRequiredError();
+        throw new AuthenticationRequiredError(
+          "Subspace no longer accepts paired browsers.",
+          "pairingChanged",
+        );
       }
     },
 
-    onUnauthorised() {
-      if (refusedHere) {
-        refusedHere = false;
-        notice = "expired";
+    /**
+     * A token from this key was refused. The key is forgotten only when a
+     * fresh probe and a freshly signed `/me` are refused too; a change of
+     * pairing at the API, or no answer, keeps it.
+     */
+    async onUnauthorised() {
+      switch (await pairing.recheck()) {
+        case "valid": {
+          return null;
+        }
 
-        return;
+        case "revoked": {
+          await forgetQuietly(pairing);
+
+          return "unpaired";
+        }
+
+        case "changed": {
+          return "pairingChanged";
+        }
+
+        case "unknown": {
+          return "expired";
+        }
       }
-
-      // A fresh token from this key was refused, so the device was revoked or
-      // its person can no longer sign in. The key is no use any more.
-      notice = "unpaired";
-      void forgetQuietly(pairing);
     },
-
-    unauthorisedNotice: () => notice,
   };
 }

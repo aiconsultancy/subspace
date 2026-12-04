@@ -25,7 +25,7 @@ function fakeAdapter(overrides: Partial<AuthAdapter> = {}): AuthAdapter {
     })),
     signOut: vi.fn<AuthAdapter["signOut"]>(async () => {}),
     getAccessToken: vi.fn<AuthAdapter["getAccessToken"]>(async () => "token-1"),
-    onUnauthorised: vi.fn<AuthAdapter["onUnauthorised"]>(),
+    onUnauthorised: vi.fn<AuthAdapter["onUnauthorised"]>(() => "expired"),
     ...overrides,
   };
 }
@@ -69,7 +69,10 @@ describe("AuthSession", () => {
 
   it("ends a session with the adapter's own notice", async () => {
     const auth = sessionWith(
-      fakeAdapter({ kind: "pairing", unauthorisedNotice: () => "unpaired" }),
+      fakeAdapter({
+        kind: "pairing",
+        onUnauthorised: async () => "unpaired" as const,
+      }),
       pairingOnly,
     );
 
@@ -77,10 +80,41 @@ describe("AuthSession", () => {
     await auth.signIn("pairing", "/", { invite: "spair1.EXAMPLE" });
     auth.noteUnauthorised();
 
-    expect(auth.getState()).toMatchObject({
-      status: "signedOut",
-      notice: "unpaired",
+    await vi.waitFor(() => {
+      expect(auth.getState()).toMatchObject({
+        status: "signedOut",
+        notice: "unpaired",
+      });
     });
+  });
+
+  it("keeps the session when the adapter finds it still works", async () => {
+    const { promise, resolve } = Promise.withResolvers<null>();
+
+    const onUnauthorised = vi.fn<AuthAdapter["onUnauthorised"]>(
+      async () => promise,
+    );
+
+    const auth = sessionWith(
+      fakeAdapter({ kind: "pairing", onUnauthorised }),
+      pairingOnly,
+    );
+
+    await auth.initialise();
+    await auth.signIn("pairing", "/", { invite: "spair1.EXAMPLE" });
+    auth.noteUnauthorised();
+    auth.noteUnauthorised();
+
+    expect(onUnauthorised).toHaveBeenCalledTimes(1);
+
+    resolve(null);
+    // Once the check has finished, a new 401 starts another.
+    await vi.waitFor(() => {
+      auth.noteUnauthorised();
+      expect(onUnauthorised).toHaveBeenCalledTimes(2);
+    });
+
+    expect(auth.isSignedIn()).toBe(true);
   });
 
   it("starts signed out with the configured providers", async () => {
@@ -163,22 +197,34 @@ describe("AuthSession", () => {
     );
   });
 
-  it("ends the session when the provider demands sign-in", async () => {
-    const auth = sessionWith(
-      fakeAdapter({
-        getAccessToken: vi.fn<AuthAdapter["getAccessToken"]>(async () => {
-          throw new AuthenticationRequiredError();
-        }),
+  it("ends the session when the provider demands sign-in, without a 401", async () => {
+    const adapter = fakeAdapter({
+      getAccessToken: vi.fn<AuthAdapter["getAccessToken"]>(async () => {
+        throw new AuthenticationRequiredError(
+          "Pairing is off.",
+          "pairingChanged",
+        );
       }),
-    );
+    });
 
+    const auth = sessionWith(adapter);
+    const expired = vi.fn<() => void>();
+
+    auth.onExpired(expired);
     await auth.initialise();
     await auth.signIn("dev", "/");
     await expect(auth.getAccessToken()).rejects.toBeInstanceOf(
       AuthenticationRequiredError,
     );
+    // The API client reports the missing token as a 401 too.
+    auth.noteUnauthorised();
 
-    expect(auth.getState().notice).toBe("expired");
+    expect(auth.getState()).toMatchObject({
+      status: "signedOut",
+      notice: "pairingChanged",
+    });
+    expect(adapter.onUnauthorised).not.toHaveBeenCalled();
+    expect(expired).toHaveBeenCalledTimes(1);
   });
 
   it("says when sign-in was cancelled or failed", async () => {

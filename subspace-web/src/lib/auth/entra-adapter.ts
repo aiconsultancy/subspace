@@ -137,6 +137,7 @@ export function entraAdapter<Account extends EntraAccount>(
 
     onUnauthorised() {
       // MSAL refreshes on its own; a 401 with a fresh token means sign in again.
+      return "expired";
     },
   };
 }
