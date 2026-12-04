@@ -84,10 +84,12 @@ function replaceIssueLinks(
   store: DecisionWriteStore,
   record: DecisionRecord,
   issueIds: readonly string[],
+  existingLinks: readonly string[] = [],
 ) {
   return Effect.gen(function* () {
-    const ids = [...new Set(issueIds)];
+    const ids = [...new Set(issueIds.map((issue) => issue.toLowerCase()))];
     for (const issueId of ids) {
+      if (existingLinks.includes(issueId)) continue;
       const issue = yield* store.issue(issueId);
       if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
       if (issue.projectId !== record.projectId)
@@ -762,16 +764,12 @@ export function changeDecisionWith(
         ? yield* predecessor(store, member, prior.projectId, targetId, id)
         : null;
     yield* saveRevision(store, member, id, [], true);
-    if (issueIds) yield* replaceIssueLinks(store, prior, issueIds);
+    if (issueIds) yield* replaceIssueLinks(store, prior, issueIds, existingLinks);
     yield* store.updateDecision(id, {
       ...fields,
       primaryIssueId,
       assigneeId: defaultAssigneeId ?? fields.assigneeId?.toLowerCase() ?? fields.assigneeId,
-      humanResponseRequired:
-        (!approval && !!issueIds?.length && input.version === prior.version) ||
-        fields.assigneeId !== undefined
-          ? true
-          : undefined,
+      humanResponseRequired: primaryIssueId || fields.assigneeId !== undefined ? true : undefined,
       ...(status ? { status, ...statusFields(status, member.id) } : {}),
       ...resolution,
       ...attribution,
