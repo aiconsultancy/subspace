@@ -6,7 +6,7 @@ import { shipNameChanges, shipNameValues } from "../../db/sqlite-ship-name";
 import { hasConstraint } from "../../fleets";
 import { findFleetSqlite } from "../fleet-lookup/sqlite";
 import { fleetIdScope } from "../fleet-lookup/query";
-import { loadFleetReadsSqlite } from "../fleet-reads/sqlite";
+import { loadFleetReads, sqliteRows } from "../fleet-reads/queries";
 import type { FleetWriteStore, FleetWriteTransaction } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -55,7 +55,8 @@ export function fleetWritesSqlite(tx: SqliteTransaction): FleetWriteStore {
             () => Effect.succeed(null),
           ),
         ),
-    loadFleets: (organisationId, rows) => loadFleetReadsSqlite(tx, canonical(organisationId), rows),
+    loadFleets: (organisationId, rows) =>
+      loadFleetReads(sqliteRows(tx), canonical(organisationId), rows),
     lockShip: (organisationId, shipId) =>
       tx
         .select()

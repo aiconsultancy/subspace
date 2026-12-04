@@ -13,7 +13,7 @@ import {
   projects,
   users,
 } from "../../schema";
-import { loadFleetReadsPostgres } from "../fleet-reads/postgres";
+import { loadFleetReads, postgresRows } from "../fleet-reads/queries";
 import { fleetReadDtos } from "../fleet-reads/reads";
 import { projectLeadJoin } from "../project-lookup/query";
 import { initiativeReadQueries } from "./query";
@@ -48,7 +48,7 @@ export function loadInitiativeRowsPostgres(db: PgReader, organisationId: string)
       .where(reads.contacts(organisationId))
       .orderBy(asc(initiativeStakeholders.name), asc(initiativeStakeholders.id));
     const fleetDtos = fleetReadDtos(
-      yield* loadFleetReadsPostgres(db, organisationId, distinctFleets(rows)),
+      yield* loadFleetReads(postgresRows(db), organisationId, distinctFleets(rows)),
     );
     return joinInitiativeRows(rows, contacts, fleetDtos);
   });
