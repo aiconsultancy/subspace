@@ -739,8 +739,9 @@ An agent proposing a decision on an issue links it in `issueIds`. Supply
 the primary issue's human owner. Standalone proposals can be open. The
 current assignee, primary issue owner, project lead or administrator can send
 `assigneeId` and the current `version` to `PUT /decisions/{id}`; a null ID
-opens it to eligible people. Configured document approvers use their
-existing project rules. List and count decisions with `assignedToMe=true`
+opens it to eligible people. Supply the current version when answering an
+open or assigned proposal. Older plain human proposals still accept answers
+without a version. Configured document approvers use their existing project rules. List and count decisions with `assignedToMe=true`
 to find proposals assigned to the caller.
 
 A fleet officer can withdraw a pending proposal they recorded, and an

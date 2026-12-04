@@ -1075,31 +1075,34 @@ function contract(harness: Harness) {
         const rearAdmiral = yield* b.member(ids.rearAdmiral);
         const crew = yield* b.member(ids.crew);
         const accepted = yield* b.create(captain, proposal({ title: "Captain route" }));
-        yield* b.change(owner, accepted.id, { status: "accepted" });
+        yield* b.change(owner, accepted.id, { status: "accepted", version: accepted.version });
         expect(yield* b.outcomes(accepted.id)).toEqual([
           { status: "accepted", recordedByRank: "captain", fleetId: ids.alpha },
         ]);
         const rejected = yield* b.create(captain, proposal({ title: "Captain rejection" }));
-        yield* b.change(owner, rejected.id, { status: "rejected" });
+        yield* b.change(owner, rejected.id, { status: "rejected", version: rejected.version });
         expect(yield* b.outcomes(rejected.id)).toEqual([
           { status: "rejected", recordedByRank: "captain", fleetId: ids.alpha },
         ]);
         const rear = yield* b.create(rearAdmiral, proposal({ title: "Rear route" }));
-        yield* b.change(owner, rear.id, { status: "accepted" });
+        yield* b.change(owner, rear.id, { status: "accepted", version: rear.version });
         expect(yield* b.outcomes(rear.id)).toEqual([
           { status: "accepted", recordedByRank: "rearAdmiral", fleetId: ids.alpha },
         ]);
         const human = yield* b.create(owner, proposal({ title: "Human route" }));
-        yield* b.change(owner, human.id, { status: "accepted" });
+        yield* b.change(owner, human.id, { status: "accepted", version: human.version });
         const crewProposal = yield* b.create(crew, proposal({ title: "Crew route" }));
-        yield* b.change(owner, crewProposal.id, { status: "accepted" });
+        yield* b.change(owner, crewProposal.id, {
+          status: "accepted",
+          version: crewProposal.version,
+        });
         const createdAccepted = yield* b.create(
           captain,
           proposal({ title: "Born accepted", status: "accepted" }),
         );
         const retired = yield* b.create(captain, proposal({ title: "Retired route" }));
         yield* b.setActive(ids.captain, false);
-        yield* b.change(owner, retired.id, { status: "accepted" });
+        yield* b.change(owner, retired.id, { status: "accepted", version: retired.version });
         expect(yield* b.outcomes(human.id)).toEqual([]);
         expect(yield* b.outcomes(crewProposal.id)).toEqual([]);
         expect(yield* b.outcomes(createdAccepted.id)).toEqual([]);
@@ -1270,6 +1273,31 @@ function contract(harness: Harness) {
           issueIds: [ids.issueOne],
         });
         expect(linked).toMatchObject({ assigneeId: chosen.id, primaryIssueId: ids.issueOne });
+      }),
+    ));
+
+  test("opening an assigned proposal still requires the current version to answer", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const captain = yield* b.member(ids.captain);
+        const proposalWithoutIssue = yield* b.create(captain, proposal());
+        const assigned = yield* b.change(owner, proposalWithoutIssue.id, {
+          assigneeId: owner.id,
+          version: proposalWithoutIssue.version,
+        });
+        const opened = yield* b.change(owner, assigned.id, {
+          assigneeId: null,
+          version: assigned.version,
+        });
+        expect(
+          yield* Effect.flip(b.change(owner, opened.id, { status: "accepted" })),
+        ).toMatchObject({ status: 409 });
+        const accepted = yield* b.change(owner, opened.id, {
+          status: "accepted",
+          version: opened.version,
+        });
+        expect(accepted.status).toBe("accepted");
       }),
     ));
 

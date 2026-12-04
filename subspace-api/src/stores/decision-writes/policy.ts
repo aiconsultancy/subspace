@@ -575,7 +575,7 @@ export function changeDecisionWith(
       yield* notifyDecision(store, id, yield* store.linkedIssueIds(id), "decision.status-changed");
       return result;
     }
-    if (status && (prior.assigneeId || prior.primaryIssueId) && input.version !== prior.version)
+    if (status && prior.humanResponseRequired && input.version !== prior.version)
       return yield* Effect.fail(
         problem(409, "Read the current proposal before answering.", prior.version),
       );
