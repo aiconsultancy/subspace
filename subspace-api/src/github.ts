@@ -43,7 +43,9 @@ export class GithubIntegration extends Context.Service<
   }
 >()("subspace/GithubIntegration") {}
 
-const Repo = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/u));
+export const Repo = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/u),
+);
 const RepoList = Schema.Struct({
   project: Ref,
   version: Version,

@@ -1965,7 +1965,7 @@ class AgentDispatchTests(unittest.TestCase):
                                                      documents, "ses_captain", fleet_tools=True)
             crew_plugin, fleet_plugin = saved["opencode-orion"]["plugins"]
             self.assertEqual(fleet_plugin, {
-                "package": f"/opt/subspace-fleet/src/stargate-{runtime.STARGATE_REF}/src/fleet",
+                "package": f"/opt/subspace-fleet/src/stargate-{cfg['stargate']['ref']}/src/fleet",
                 "options": {"socketPath": control["socketPath"]},
             })
             self.assertIn(runtime.DISPATCH_GRANT, backend["permissions"])
@@ -2367,8 +2367,7 @@ class FleetRecordsTests(unittest.TestCase):
         self.assertEqual((self.api.initiatives[fixture.INITIATIVE]["fleetId"], self.api.initiatives[theirs]["fleetId"]),
                          (ours, other))
         self.assertIn(f"Assigned initiative {fixture.INITIATIVE}.", out.getvalue())
-        self.assertIn(f"Initiative {theirs} belongs to another fleet ({other}), so it was left there. To move it to "
-                      f"example-fleet, run 'subspace-fleetctl assign {theirs} example-fleet'.", out.getvalue())
+        self.assertIn(f"Initiative {theirs} is assigned to {other}. Manage its fleets in Subspace.", out.getvalue())
 
     def test_a_changed_roster_is_reconciled(self):
         self.register()

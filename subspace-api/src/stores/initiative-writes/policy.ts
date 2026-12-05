@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { directFleetIds } from "../../initiative-access";
 import type { Member } from "../../identity";
 import type { ChannelChanges, CreateInitiative, UpdateInitiative } from "../../initiative-contract";
 import { problem } from "../../problems";
@@ -182,22 +183,23 @@ export function updateInitiativeWith(
   );
 }
 
-/** Sets or clears an initiative's fleet for an administrator. The refusal comes before the lock. */
+/** Updates the primary assignment for older clients, or the whole set at the given version. */
 export function assignFleetWith(
   store: InitiativeWriteStore,
   member: Member,
   id: string,
-  fleetId: string | null,
+  assignment: string | null | { fleetIds: readonly string[]; version: number },
 ) {
   return Effect.gen(function* () {
-    if (member.role !== "admin")
+    if (member.role !== "admin" || member.agentRank)
       return yield* Effect.fail(
         problem(403, "Fleet assignment requires organisation admin access."),
       );
-    const organisationId = member.organisationId;
+    const organisationId = member.organisationId.toLowerCase();
     return yield* store.transaction(
       (edits) =>
         Effect.gen(function* () {
+          yield* edits.requireAdmin(member);
           const rows = yield* edits.rows(organisationId);
           const row = rows.get(id)?.initiative;
           if (!row) return yield* Effect.fail(problem(404, "Initiative not found."));
@@ -205,11 +207,33 @@ export function assignFleetWith(
             return yield* Effect.fail(
               problem(409, "Unarchive the initiative branch before editing."),
             );
-          if (fleetId && !(yield* edits.fleetExists(organisationId, fleetId)))
-            return yield* Effect.fail(problem(404, "Fleet not found."));
-          yield* edits.requireAdmin(member);
-          if (row.fleetId !== fleetId)
-            yield* edits.updateInitiative(organisationId, id, { fleetId });
+          const current = directFleetIds(row);
+          const replacing = assignment !== null && typeof assignment === "object";
+          if (replacing && assignment.version !== row.version)
+            return yield* Effect.fail(
+              problem(409, "The initiative version is stale.", row.version),
+            );
+          const requested = replacing
+            ? assignment.fleetIds
+            : assignment === null
+              ? []
+              : [assignment, ...current.filter((fleet) => fleet !== row.fleetId)];
+          const ids = [...new Set(requested.map((fleet) => fleet.toLowerCase()))];
+          const primary = ids[0] ?? null;
+          const links = ids.slice(1).sort();
+          for (const fleet of ids) {
+            if (!(yield* edits.fleetExists(organisationId, fleet)))
+              return yield* Effect.fail(problem(404, "Fleet not found."));
+          }
+          if (
+            (!replacing && assignment !== row.fleetId) ||
+            primary !== row.fleetId ||
+            links.join() !== current.filter((fleet) => fleet !== row.fleetId).join()
+          ) {
+            // Updating the initiative row first serialises fleet-ownership reads with link writes.
+            yield* edits.updateInitiative(organisationId, id, { fleetId: primary });
+            yield* edits.replaceFleetLinks(organisationId, id, links);
+          }
           return yield* edits.read(member, id);
         }),
       organisationId,

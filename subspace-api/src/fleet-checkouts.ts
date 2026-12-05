@@ -1,10 +1,9 @@
+import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
-import * as sqlite from "./db/sqlite-schema";
 import type { Member } from "./identity";
 import { problem } from "./problems";
-import * as postgres from "./schema";
 import { loadInitiativeRowsPostgres } from "./stores/initiative-reads/postgres";
 import {
   fleetAgentOf,
@@ -12,7 +11,16 @@ import {
   type InitiativeRows,
 } from "./stores/initiative-reads/reads";
 import { loadInitiativeRowsSqlite } from "./stores/initiative-reads/sqlite";
-import { mappedRepositoriesQuery } from "./stores/mapped-repositories";
+
+function checkoutRepositories(organisationId: string, initiatives: string[]) {
+  return sql`select distinct repository from initiative_repositories
+    where organisation_id = ${organisationId} and fleet_checkout_enabled
+      and initiative_id in (${sql.join(
+        initiatives.map((id) => sql`${id}`),
+        sql`, `,
+      )})
+    order by repository`;
+}
 
 function checkoutsFor<E, F>(
   member: Member,
@@ -43,7 +51,7 @@ export const listFleetCheckouts = Effect.fnUntraced(function* (member: Member) {
         (tx) =>
           checkoutsFor(member, loadInitiativeRowsPostgres(tx, member.organisationId), (ids) =>
             tx.execute<{ repository: string }>(
-              mappedRepositoriesQuery(postgres, member.organisationId, ids),
+              checkoutRepositories(member.organisationId, ids),
               "objects",
             ),
           ),
@@ -54,7 +62,7 @@ export const listFleetCheckouts = Effect.fnUntraced(function* (member: Member) {
         db.transaction((tx) => {
           const organisation = member.organisationId.toLowerCase();
           return checkoutsFor(member, loadInitiativeRowsSqlite(tx, organisation), (ids) =>
-            tx.all<{ repository: string }>(mappedRepositoriesQuery(sqlite, organisation, ids)),
+            tx.all<{ repository: string }>(checkoutRepositories(organisation, ids)),
           );
         }),
       ),

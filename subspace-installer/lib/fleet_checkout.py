@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import uuid
 from urllib.parse import urlencode
 
 from github_policy import github_repository
@@ -19,6 +20,20 @@ from toolchains import Invalid
 
 REPOSITORY = re.compile(r"[a-z0-9-]{1,39}/[a-z0-9_.-]{1,100}")
 CALENDAR = re.compile(r"[a-zA-Z0-9*~:,./ +_-]{1,100}")
+
+
+def report_activity(command, outcome, summary, subject=None):
+    """Publish a bounded checkout event. Installer diagnostics stay in the local journal."""
+    event = {"id": str(uuid.uuid4()), "kind": "repository.checkout", "outcome": outcome,
+             "subject": subject, "summary": summary}
+    try:
+        sent = subprocess.run([*command, "--method", "POST", "--input", "-", "/api/v1/fleet-activity"],
+                              input=json.dumps(event), text=True, capture_output=True, timeout=8, check=False)
+        if sent.returncode == 0:
+            return
+    except (OSError, subprocess.SubprocessError):
+        pass
+    print("Fleet checkout could not publish an activity event to the Subspace API.", file=sys.stderr)
 
 
 def settings(value, local, enrolled, fleet_api):

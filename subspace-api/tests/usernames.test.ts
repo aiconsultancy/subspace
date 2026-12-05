@@ -933,7 +933,7 @@ describe.skipIf(!testDatabase)("the username backfill", () => {
   test("existing people get usernames oldest first, agents keep their nicks, and a rerun changes nothing", async () => {
     const database = await isolatedDatabase("username_backfill", false);
     try {
-      const folder = fileURLToPath(new URL("../drizzle", import.meta.url));
+      const folder = fileURLToPath(new URL("../drizzle/legacy", import.meta.url));
       const directories = (await readdir(folder)).sort();
       const usernames = directories.find((name) => name.endsWith("_usernames"))!;
       expect(usernames).toBeDefined();

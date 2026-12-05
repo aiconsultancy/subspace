@@ -192,7 +192,7 @@ async function checkFleetCheckout(
       items: { fleetCheckoutEnabled: boolean }[];
     };
     expect(data.items[0]?.fleetCheckoutEnabled).toBe(false);
-    return { endpoint, enable: `${endpoint}/fleet-checkout`, version: data.version };
+    return { id, endpoint, enable: `${endpoint}/fleet-checkout`, version: data.version };
   };
   const own = await linkProject("OWNCO", child.id);
   const unassigned = await linkProject("OUTCO");
@@ -244,7 +244,173 @@ async function checkFleetCheckout(
   );
   expect(both.status).toBe(200);
   expect(await (await desired()).json()).toEqual({ repositories: [repository, additional] });
-  const bothEnabled = (await both.json()) as { version: number };
+  const partner = await api.call("/api/v1/fleets", admin, "POST", {
+    name: "Partner fleet",
+    slug: "checkout-partner",
+    ircHost: "irc.example.com",
+    ircPort: 6697,
+    ircTls: true,
+  });
+  expect(partner.status).toBe(201);
+  const { id: partnerId } = (await partner.json()) as { id: string };
+  const second = await api.call("/api/v1/agents", admin, "POST", {
+    name: "Partner-admiral",
+    rank: "rearAdmiral",
+    fleet: "checkout-partner",
+    defaultModel: "example-model",
+    serviceTokenClientId: crypto.randomUUID(),
+  });
+  expect(second.status).toBe(201);
+  const { userId: partnerUser } = (await second.json()) as { userId: string };
+  const partnerKey = agentKey("ed25519");
+  expect(
+    (
+      await api.call(`/api/v1/agents/${partnerUser}/credentials`, admin, "POST", {
+        certificate: partnerKey.certificate,
+        scopes: ["api"],
+      })
+    ).status,
+  ).toBe(201);
+  const parentPath = `/api/v1/initiatives/${parent.id}`;
+  const { version: parentVersion } = (await (await api.call(parentPath, admin)).json()) as {
+    version: number;
+  };
+  const joined = await api.call(`${parentPath}/fleets`, admin, "PUT", {
+    version: parentVersion,
+    fleetIds: [fleetId, partnerId],
+  });
+  expect(joined.status).toBe(200);
+  expect(await joined.json()).toMatchObject({ fleetId, fleetIds: [fleetId, partnerId] });
+  expect(
+    (
+      await api.call(`${parentPath}/fleets`, admin, "PUT", {
+        version: parentVersion,
+        fleetIds: [fleetId],
+      })
+    ).status,
+  ).toBe(409);
+  const asPartner = () => agentToken(partnerKey, audience);
+  expect(await (await api.call("/api/v1/fleet-checkouts", await asPartner())).json()).toEqual({
+    repositories: [repository, additional],
+  });
+
+  const offered = await api.call("/api/v1/issues", admin, "POST", {
+    projectId: own.id,
+    title: "Shared automatic offer",
+    summary: "Verify which fleet can accept or close an automatic offer.",
+    readyForAgents: true,
+  });
+  expect(offered.status).toBe(201);
+  const { id: issueId, version: issueVersion } = (await offered.json()) as {
+    id: string;
+    version: number;
+  };
+  const clear = { version: issueVersion, readyForAgents: false, primaryFleetDispatch: true };
+  const issuePath = `/api/v1/issues/${issueId}`;
+  expect((await api.call(issuePath, await asPartner(), "PATCH", clear)).status).toBe(409);
+  expect(
+    (
+      await api.call(`${parentPath}/fleets`, admin, "PUT", {
+        version: parentVersion + 1,
+        fleetIds: [partnerId, fleetId],
+      })
+    ).status,
+  ).toBe(200);
+  expect((await api.call(issuePath, await agentToken(key, audience), "PATCH", clear)).status).toBe(
+    409,
+  );
+  expect((await api.call(issuePath, await asPartner(), "PATCH", clear)).status).toBe(200);
+
+  const catalogue = `/api/v1/initiatives/${child.id}/repositories`;
+  const { version: catalogueVersion } = (await (await api.call(catalogue, admin)).json()) as {
+    version: number;
+  };
+  const standalone = "example/initiative-only";
+  expect(
+    (
+      await api.call(catalogue, admin, "PUT", {
+        version: catalogueVersion,
+        repository: standalone,
+        fleetCheckoutEnabled: true,
+      })
+    ).status,
+  ).toBe(200);
+  expect(await (await desired()).json()).toEqual({
+    repositories: [repository, additional, standalone].sort(),
+  });
+  const checkoutDraft = (await (await api.call(own.endpoint, admin)).json()) as {
+    version: number;
+  };
+  expect(
+    (
+      await api.call(catalogue, admin, "PUT", {
+        version: catalogueVersion + 1,
+        repository,
+        fleetCheckoutEnabled: false,
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    (await api.call(own.enable, admin, "PUT", payload(checkoutDraft, [repository]))).status,
+  ).toBe(409);
+
+  const event = {
+    id: crypto.randomUUID(),
+    kind: "repository.checkout",
+    outcome: "failed",
+    subject: standalone,
+    summary: "GitHub denied read access.",
+  };
+  expect((await api.call("/api/v1/fleet-activity", admin, "POST", event)).status).toBe(403);
+  for (const summary of [event.summary, "Duplicate report"]) {
+    expect(
+      (await api.call("/api/v1/fleet-activity", await asPartner(), "POST", { ...event, summary }))
+        .status,
+    ).toBe(204);
+  }
+  expect(
+    (
+      await api.call("/api/v1/fleet-activity", await asPartner(), "POST", {
+        ...event,
+        id: crypto.randomUUID(),
+        outcome: "waiting",
+      })
+    ).status,
+  ).toBe(204);
+  const activity = `/api/v1/fleets/${partnerId}/activity`;
+  expect((await api.call(activity, member)).status).toBe(403);
+  expect((await api.call(activity, await agentToken(key, audience))).status).toBe(403);
+  expect(
+    await (
+      await api.call(`${activity}?outcome=failed&subject=${encodeURIComponent(standalone)}`, admin)
+    ).json(),
+  ).toMatchObject({
+    items: [{ ...event, actorId: partnerUser }],
+    nextCursor: null,
+  });
+  const page = (await (await api.call(`${activity}?limit=1`, admin)).json()) as {
+    items: { id: string }[];
+    nextCursor: string;
+  };
+  const older = (await (
+    await api.call(`${activity}?limit=1&cursor=${encodeURIComponent(page.nextCursor)}`, admin)
+  ).json()) as { items: { id: string }[]; nextCursor: string | null };
+  expect(older.items).toHaveLength(1);
+  expect(older.items[0]?.id).not.toBe(page.items[0]?.id);
+  expect(older.nextCursor).toBeNull();
+  const { version: afterEnable } = (await (await api.call(catalogue, admin)).json()) as {
+    version: number;
+  };
+  expect(
+    (
+      await api.call(
+        `${catalogue}?version=${afterEnable}&repository=${encodeURIComponent(standalone)}`,
+        admin,
+        "DELETE",
+      )
+    ).status,
+  ).toBe(200);
+  const bothEnabled = (await (await api.call(own.endpoint, admin)).json()) as { version: number };
   expect((await api.call(own.enable, admin, "PUT", payload(bothEnabled, []))).status).toBe(200);
   expect(await (await desired()).json()).toEqual({ repositories: [] });
 }

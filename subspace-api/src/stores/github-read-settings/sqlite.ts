@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -46,9 +46,30 @@ export function readsSqlite(tx: SqliteTransaction): GithubReadReads {
       tx
         .select({
           repository: sqlite.projectRepositories.repository,
-          fleetCheckoutEnabled: sqlite.projectRepositories.fleetCheckoutEnabled,
+          fleetCheckoutEnabled:
+            sql`coalesce(${sqlite.initiativeRepositories.fleetCheckoutEnabled}, ${sqlite.projectRepositories.fleetCheckoutEnabled})`.mapWith(
+              sqlite.projectRepositories.fleetCheckoutEnabled,
+            ),
         })
         .from(sqlite.projectRepositories)
+        .innerJoin(
+          sqlite.projects,
+          and(
+            eq(sqlite.projects.organisationId, sqlite.projectRepositories.organisationId),
+            eq(sqlite.projects.id, sqlite.projectRepositories.projectId),
+          ),
+        )
+        .leftJoin(
+          sqlite.initiativeRepositories,
+          and(
+            eq(
+              sqlite.initiativeRepositories.organisationId,
+              sqlite.projectRepositories.organisationId,
+            ),
+            eq(sqlite.initiativeRepositories.initiativeId, sqlite.projects.initiativeId),
+            eq(sqlite.initiativeRepositories.repository, sqlite.projectRepositories.repository),
+          ),
+        )
         .where(
           and(
             eq(sqlite.projectRepositories.organisationId, canonical(organisationId)),

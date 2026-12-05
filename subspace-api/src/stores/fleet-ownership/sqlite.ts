@@ -1,6 +1,8 @@
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { initiatives, projects, users } from "../../db/sqlite-schema";
+import { sqliteRows } from "../fleet-reads/queries";
+import { type FleetLink, fleetLinks } from "../initiative-fleets";
 import type { FleetOwnershipReads } from "./contract";
 import { ownershipRowScope } from "./query";
 
@@ -26,10 +28,14 @@ export function fleetOwnershipSqlite(tx: SqliteTransaction): FleetOwnershipReads
         .where(ownershipRowScope(projects, organisationId, id))
         .pipe(Effect.map(([row]) => row)),
     initiative: (organisationId, id) =>
-      tx
-        .select({ parentId: initiatives.parentId, fleetId: initiatives.fleetId })
-        .from(initiatives)
-        .where(ownershipRowScope(initiatives, organisationId, id))
-        .pipe(Effect.map(([row]) => row)),
+      Effect.gen(function* () {
+        const [row] = yield* tx
+          .select({ parentId: initiatives.parentId, fleetId: initiatives.fleetId })
+          .from(initiatives)
+          .where(ownershipRowScope(initiatives, organisationId, id));
+        if (!row) return undefined;
+        const links = yield* sqliteRows(tx)<FleetLink>(fleetLinks(organisationId, id));
+        return links.length ? { ...row, fleetIds: links.map((link) => link.fleetId) } : row;
+      }),
   };
 }

@@ -3,15 +3,17 @@ import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { loadInitiativePolicy } from "../../initiative-policy";
 import { lockInitiativeWrites } from "../../organisation-lock";
-import { initiativeMemberships, initiatives, users } from "../../schema";
+import { initiativeFleets, initiativeMemberships, initiatives, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { fleetExistsPostgres } from "../fleet-lookup/postgres";
+import { postgresRows } from "../fleet-reads/queries";
 import { fleetOwnershipPostgres } from "../fleet-ownership/postgres";
 import { requireInitiativeAdministrator } from "../initiative-members/policy";
 import { rosterEditsPostgres } from "../initiative-members/postgres";
 import { initiativeMembershipScope } from "../initiative-members/query";
 import { loadInitiativeRowsPostgres, readInitiativeInPostgres } from "../initiative-reads/postgres";
 import { initiativeRowsOf } from "../initiative-reads/reads";
+import { editInitiativeCatalogue } from "../initiative-repositories";
 import type { InitiativeEdits, InitiativeWriteStore } from "./contract";
 
 const membershipScope = initiativeMembershipScope({ initiativeMemberships });
@@ -35,6 +37,22 @@ function initiativeEditsPostgres(tx: EffectPgDatabase): InitiativeEdits {
           ),
         ),
     fleetExists: (organisationId, id) => fleetExistsPostgres(tx, organisationId, id),
+    repositories: editInitiativeCatalogue(postgresRows(tx), (query) => tx.execute(query)),
+    replaceFleetLinks: (organisationId, initiativeId, fleetIds) =>
+      Effect.gen(function* () {
+        yield* tx
+          .delete(initiativeFleets)
+          .where(
+            and(
+              eq(initiativeFleets.organisationId, organisationId),
+              eq(initiativeFleets.initiativeId, initiativeId),
+            ),
+          );
+        if (fleetIds.length)
+          yield* tx
+            .insert(initiativeFleets)
+            .values(fleetIds.map((fleetId) => ({ organisationId, initiativeId, fleetId })));
+      }),
     memberships: (organisationId, initiativeId) =>
       tx
         .select({ userId: initiativeMemberships.userId, role: initiativeMemberships.role })

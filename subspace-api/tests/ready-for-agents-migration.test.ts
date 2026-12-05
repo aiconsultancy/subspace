@@ -10,7 +10,7 @@ import { Database, databaseLayer } from "../src/db";
 import { localDatabase as localServer } from "./local-database";
 
 const testDatabase = process.env.TEST_DATABASE_URL;
-const folder = fileURLToPath(new URL("../drizzle", import.meta.url));
+const folder = fileURLToPath(new URL("../drizzle/legacy", import.meta.url));
 
 function applyMigrations(url: string, migrationsFolder: string) {
   return Effect.runPromise(

@@ -1,11 +1,10 @@
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
 
 import { DescriptionPanel } from "./components/DescriptionPanel.tsx";
-import { DocumentsPanel } from "./components/DocumentsPanel.tsx";
+import { ProjectWorkPanels } from "./ProjectWorkPanels.tsx";
 import { PropertiesAside } from "./components/PropertiesAside.tsx";
 import { StatusSteps } from "./components/StatusSteps.tsx";
 import { TimelinePanel } from "./components/TimelinePanel.tsx";
-import { TrackersPanel } from "./components/TrackersPanel.tsx";
 import { projectByline } from "./project-status.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";
@@ -50,24 +49,7 @@ export function OverviewContent({ project, overview }: OverviewContentProps) {
               overview.milestones.isError
             }
           />
-          <TrackersPanel
-            projectName={project.name}
-            trackers={overview.trackers.data}
-            failed={
-              overview.trackers.data === undefined && overview.trackers.isError
-            }
-          />
-          <DocumentsPanel
-            projectKey={project.key}
-            documents={overview.documents.data}
-            failed={
-              overview.documents.data === undefined &&
-              overview.documents.isError
-            }
-            onRetry={() => {
-              void overview.documents.refetch();
-            }}
-          />
+          <ProjectWorkPanels project={project} overview={overview} />
         </div>
         <PropertiesAside
           project={project}

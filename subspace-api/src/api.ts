@@ -58,6 +58,13 @@ import { onBackend, SelectedDatabase } from "./db/selected";
 import type { SqliteError } from "./db/sqlite";
 import { sqliteRuntimeLayer } from "./db/sqlite-runtime";
 import { managementCheck, managementGroup, managementHandlers } from "./fleet-management";
+import {
+  FleetActivity,
+  FleetActivityQuery,
+  FleetActivityWrite,
+  listFleetActivity,
+  recordFleetActivity,
+} from "./fleet-activity";
 import { reconcileHeadscale } from "./headscale";
 import {
   CreateFleet,
@@ -81,6 +88,7 @@ import {
   githubEventHandlers,
   githubGroup,
   githubHandlers,
+  Repo,
   GithubIntegration,
 } from "./github";
 import { createGitHubClient } from "./github-app";
@@ -93,6 +101,7 @@ import {
   ChannelConfiguration,
   CreateInitiative,
   InitiativeDetail,
+  InitiativeFleetAssignments,
   InitiativeMemberChange,
   InitiativeMemberPage,
   SetInitiativeMember,
@@ -103,6 +112,12 @@ import {
   Version,
 } from "./initiative-contract";
 import { changeInitiativeMember, listInitiativeMembers } from "./initiative-members";
+import {
+  changeInitiativeRepository,
+  InitiativeRepositories,
+  listInitiativeRepositories,
+  UpdateInitiativeRepository,
+} from "./initiative-repositories";
 import { initiativeProfile } from "./initiative-policy";
 import {
   assignFleet,
@@ -216,6 +231,17 @@ const fleetGroup = HttpApiGroup.make("fleets")
       params: fleetParams,
       payload: UpdateFleet,
       success: Fleet,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.get("fleetActivity", "/fleets/:fleetId/activity", {
+      params: { fleetId: Uuid },
+      query: FleetActivityQuery,
+      success: pageOf(FleetActivity),
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.post("recordFleetActivity", "/fleet-activity", {
+      payload: FleetActivityWrite,
+      success: Schema.Void.pipe(HttpApiSchema.status(204)),
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("listDecisionOutcomes", "/fleets/:fleetId/decision-outcomes", {
@@ -345,6 +371,29 @@ const initiativeGroup = HttpApiGroup.make("initiatives")
           }),
         ),
       }),
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.get("initiativeRepositories", "/initiatives/:id/repositories", {
+      params: { id: Uuid },
+      success: InitiativeRepositories,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.put("setInitiativeRepository", "/initiatives/:id/repositories", {
+      params: { id: Uuid },
+      payload: Schema.Struct({ ...UpdateInitiativeRepository.fields, repository: Repo }),
+      success: InitiativeRepositories,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.delete("removeInitiativeRepository", "/initiatives/:id/repositories", {
+      params: { id: Uuid },
+      query: Schema.Struct({ version: Version, repository: Repo }),
+      success: InitiativeRepositories,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.put("assignFleets", "/initiatives/:id/fleets", {
+      params: { id: Uuid },
+      payload: InitiativeFleetAssignments,
+      success: InitiativeDetail,
       error: endpointErrors,
     }),
     HttpApiEndpoint.put("assignFleet", "/initiatives/:id/fleet", {
@@ -490,6 +539,14 @@ const fleetLive = HttpApiBuilder.group(api, "fleets", (handlers) =>
         Effect.flatMap(CurrentMember, (member) => updateFleet(member, params.reference, payload)),
       ),
     )
+    .handle("fleetActivity", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => listFleetActivity(member, params.fleetId, query)),
+      ),
+    )
+    .handle("recordFleetActivity", ({ payload }) =>
+      handleDb(Effect.flatMap(CurrentMember, (member) => recordFleetActivity(member, payload))),
+    )
     .handle("listDecisionOutcomes", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
@@ -579,6 +636,31 @@ const initiativeLive = HttpApiBuilder.group(api, "initiatives", (handlers) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) => listInitiativeProjects(member, params.id, query)),
       ),
+    )
+    .handle("initiativeRepositories", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => listInitiativeRepositories(member, params.id)),
+      ),
+    )
+    .handle("setInitiativeRepository", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          changeInitiativeRepository(member, params.id, payload.repository, payload),
+        ),
+      ),
+    )
+    .handle("removeInitiativeRepository", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          changeInitiativeRepository(member, params.id, query.repository, {
+            version: query.version,
+            remove: true,
+          }),
+        ),
+      ),
+    )
+    .handle("assignFleets", ({ params, payload }) =>
+      handleDb(Effect.flatMap(CurrentMember, (member) => assignFleet(member, params.id, payload))),
     )
     .handle("assignFleet", ({ params, payload }) =>
       handleDb(

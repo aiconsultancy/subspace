@@ -534,6 +534,8 @@ function defineScenarios(getBackend: () => Backend) {
       name: "Alpha Programme",
       channels: "#alpha-programme",
       fleetId: f.alphaFleet,
+      fleetIds: [f.alphaFleet],
+      effectiveFleetIds: [f.alphaFleet],
       stakeholders: stakeholders(f),
       fleet: expect.objectContaining({ id: f.alphaFleet, name: "Alpha fleet" }),
       access: {
@@ -699,6 +701,8 @@ function defineScenarios(getBackend: () => Backend) {
       name: "Alpha Programme",
       channels: "#alpha-programme",
       fleetId: f.alphaFleet,
+      fleetIds: [f.alphaFleet],
+      effectiveFleetIds: [f.alphaFleet],
       stakeholders: stakeholders(f),
       fleet: expect.objectContaining({ id: f.alphaFleet, captainNames: ["Ada Captain"] }),
       access: {

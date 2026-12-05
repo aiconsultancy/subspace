@@ -35,9 +35,7 @@ export function useProjectOverview(projectKey: string) {
 
   const initiativeId = record?.initiativeId ?? null;
 
-  const initiativeName = initiatives.data?.find(
-    (initiative) => initiative.id === initiativeId,
-  )?.name;
+  const initiative = initiatives.data?.find((item) => item.id === initiativeId);
 
   return {
     project,
@@ -48,7 +46,9 @@ export function useProjectOverview(projectKey: string) {
     latest,
     trackers,
     progress,
-    initiativeName,
+    initiativeName: initiative?.name,
+    hasInitiativeRepositories: initiative?.fleetIds !== undefined,
+    canManageRepositories: identity.me.isAdmin && record?.archived === false,
     readOnly: accessFor(identity, initiativeId)?.canEditWork === false,
     handleRetry,
   };

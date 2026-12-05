@@ -83,12 +83,13 @@ def register(cfg):
     for initiative in cfg["api"]["initiatives"]:
         # An initiative of no fleet becomes this one's. One that belongs to another fleet stays there: a routine
         # run never moves work between fleets, which 'assign' (or subspace-setup --initiative) does when asked.
-        owner = api.request("GET", f"/initiatives/{initiative}").get("fleetId")
-        if owner is None:
+        item = api.request("GET", f"/initiatives/{initiative}")
+        owner = item.get("fleetId")
+        effective = item.get("effectiveFleetIds", [owner] if owner else [])
+        if not effective:
             api.assign(initiative, fleet_id)
-        elif owner != fleet_id:
-            print(f"Initiative {initiative} belongs to another fleet ({owner}), so it was left there. To move it to "
-                  f"{cfg['slug']}, run 'subspace-fleetctl assign {initiative} {cfg['slug']}'.")
+        elif fleet_id not in effective:
+            print(f"Initiative {initiative} is assigned to {', '.join(effective)}. Manage its fleets in Subspace.")
 
 
 def attach(member):

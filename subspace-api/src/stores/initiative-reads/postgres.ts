@@ -15,6 +15,7 @@ import {
 import { loadFleetReads, postgresRows } from "../fleet-reads/queries";
 import { fleetReadDtos } from "../fleet-reads/reads";
 import { listProjectRowsPostgres } from "../project-operations/postgres";
+import { type FleetLink, fleetLinks, withFleetLinks } from "../initiative-fleets";
 import { initiativeReadQueries } from "./query";
 import {
   distinctFleets,
@@ -49,7 +50,16 @@ export function loadInitiativeRowsPostgres(db: PgReader, organisationId: string)
     const fleetDtos = fleetReadDtos(
       yield* loadFleetReads(postgresRows(db), organisationId, distinctFleets(rows)),
     );
-    return joinInitiativeRows(rows, contacts, fleetDtos);
+    const links = yield* postgresRows(db)<FleetLink>(fleetLinks(organisationId));
+    const initiativesWithFleets = withFleetLinks(
+      rows.map(({ initiative }) => initiative),
+      links,
+    );
+    return joinInitiativeRows(
+      rows.map((row, index) => ({ ...row, initiative: initiativesWithFleets[index]! })),
+      contacts,
+      fleetDtos,
+    );
   });
 }
 

@@ -2091,10 +2091,22 @@ def planned_secrets(config, scratch):
 
 
 def stargate_release(answers):
-    """The Stargate a run installs, as (tag, commit): the pinned --stargate-ref, else the newest release."""
+    """Select the explicit pin or the latest source compatible with this fleet."""
     if answers.get("stargateRef"):
         return "pinned", answers["stargateRef"]
-    return latest_stargate()
+    tag, ref = latest_stargate()
+    return tag, runtime.shared_fleet_dispatch_ref(tag, ref) if answers.get("agentDispatch") else ref
+
+
+def requested_fleet_api(answers, tag, *, checkout):
+    setting = answers["stargateApi"]
+    if setting != "auto":
+        return setting == "on"
+    if checkout:
+        return True
+    if tag != "pinned":
+        return tuple(int(part) for part in tag[1:].split(".")) >= (0, 40, 0)
+    return None
 
 
 def dispatch_uses_api(answers):
@@ -2233,14 +2245,14 @@ def run_inputs(answers, members, secret_store, stargate_ref, irc_ref, api_block=
     return config, private
 
 
-def planned_run_inputs(answers, members, secret_store, stargate_ref):
+def planned_run_inputs(answers, members, secret_store, stargate_ref, *, stargate_api=False):
     """The inputs a real run writes, as far as is known before the API runs, for the installer's check: the
     API settings it will have (planned_api_block), with stand-ins for the tokens it will get."""
     block = planned_api_block(answers)
     legacy_dispatch = block and answers.get("agentDispatch") and not answers.get("decisionOutcomeDms")
     dispatch = PLANNED_TOKENS["rearAdmiralApiToken"] if legacy_dispatch else ""
     return run_inputs(answers, members, secret_store, stargate_ref, hashlib.sha1(b"dry-run").hexdigest(), block,
-                      False, PLANNED_TOKENS["apiToken"] if block else "", dispatch_token=dispatch)
+                      stargate_api, PLANNED_TOKENS["apiToken"] if block else "", dispatch_token=dispatch)
 
 
 def installed_stargate_source():
@@ -2736,8 +2748,15 @@ def database_checks(answers, migrate):
         raise SetupError(f"The dry run could not check the existing PostgreSQL named in {path}: {error}. The real run "
                          "would stop there too: check the URL, the server's firewall and the role's privileges.") \
             from None
+    legacy_folder = folder / "legacy"
+    legacy = {entry.name for entry in legacy_folder.iterdir() if (entry / "migration.sql").is_file()} \
+        if legacy_folder.is_dir() else set()
+    known = set(local) | legacy
+    baseline = next((name for name in local if name.endswith("_baseline")), None)
+    if baseline and baseline not in applied and applied & legacy:
+        local = [*sorted(legacy), *local]
     pending = [name for name in local if name not in applied]
-    unknown = applied - set(local)
+    unknown = applied - known
     if not pending:
         lines.append(f"database check: it has all {len(local)} of this API's migrations")
     elif migrate:
@@ -3253,31 +3272,49 @@ def seed_demo(answers):
 
 
 def fleet_initiative(token, name, slug, known=None, exclude=(), adopt=False, hint=""):
-    """Create, or find, a fleet's initiative; None when the one setup recorded now belongs to another fleet.
+    """Find the recorded initiative or a matching one, or create it if neither is available.
 
-    known is the initiative setup recorded as the fleet's. With adopt, --initiative named it on this run: it is
-    the fleet's whichever fleet has it now, and adopt_initiative moves it (configure has checked that it exists).
-    Otherwise it stands while it belongs to no fleet or to this one (slug). One that has gone to another fleet
-    since stays there, as only an explicit adoption moves an initiative: setup warns, adding hint, and registers
-    none. One that is gone is replaced by one found by name among initiatives that belong to no fleet or to this
-    one, else created. Setup lists no channels on it: an initiative's channels are its own, beyond its fleet's
-    standard channels, which the fleet and its ships record (fleet_records) and the desktop joins.
+    An explicitly adopted initiative can already have an assigned fleet. A recorded or name-matched
+    initiative stays eligible if it is unassigned or the fleet is already assigned.
     """
     mine = {row["id"]: row for row in api_call(token, "GET", "/me/initiatives").get("items", [])}
+
+    fleet_id = None
+
+    def available(row):
+        nonlocal fleet_id
+        assigned = initiative_fleet_ids(row, effective=True)
+        if not assigned or (row.get("fleet") or {}).get("slug") == slug:
+            return True
+        if not isinstance(row.get("fleetIds"), list):
+            return False
+        if fleet_id is None:
+            try:
+                fleet_id = api_call(token, "GET", f"/fleets/{slug}")["id"]
+            except ApiError as error:
+                if error.status != 404:
+                    raise
+                fleet_id = ""
+        return fleet_id in assigned
+
     row = initiative_row(token, known) if known else None
     require(row or not adopt, f"There is no initiative {known} to adopt.")
-    if row and not adopt and row.get("fleetId") and (row.get("fleet") or {}).get("slug") != slug:
-        say(f"WARNING: initiative {row.get('name')} ({known}), recorded as fleet {slug}'s, now belongs to "
-            f"{fleet_label(row)}. Setup leaves it there and registers no initiative for {slug} on this run: only an "
-            f"explicit adoption moves one. To move it back, run 'sudo subspace-fleetctl assign {known} {slug}'"
-            f"{hint}.")
+    if row and not adopt and not available(row):
+        if isinstance(row.get("fleetIds"), list):
+            say(f"WARNING: initiative {row.get('name')} ({known}) is no longer assigned to fleet {slug}. "
+                f"Run setup with --initiative {known} to add the fleet again{hint}.")
+        else:
+            say(f"WARNING: initiative {row.get('name')} ({known}), recorded as fleet {slug}'s, now belongs to "
+                f"{fleet_label(row)}. Setup leaves it there and registers no initiative for {slug} on this run: only an "
+                f"explicit adoption moves one. To move it back, run 'sudo subspace-fleetctl assign {known} {slug}'"
+                f"{hint}.")
         return None
     found = known if row else None
     cursor = ""
     while not found:
         page = api_call(token, "GET", "/initiatives?limit=100" + (f"&cursor={quote(cursor)}" if cursor else ""))
         found = next((row["id"] for row in page.get("items", []) if row.get("name") == name
-                      and row["id"] not in exclude and (row.get("fleet") is None or (row.get("fleet") or {}).get("slug") == slug)), None)
+                      and row["id"] not in exclude and available(row)), None)
         cursor = page.get("nextCursor") or ""
         if not cursor:
             break
@@ -3324,15 +3361,31 @@ def unknown_initiative(answers, saved):
                      "fleet's current one.")
 
 
+def initiative_fleet_ids(row, *, effective=False):
+    """Read direct or inherited assignments, with a fallback for older APIs."""
+    if effective and isinstance(row.get("effectiveFleetIds"), list):
+        return row["effectiveFleetIds"]
+    fleet_ids = row.get("fleetIds")
+    if isinstance(fleet_ids, list):
+        return fleet_ids
+    return [row["fleetId"]] if row.get("fleetId") else []
+
+
 def adopt_initiative(token, slug, initiative, *, adopt=True):
-    """Assign the initiative --initiative names on this run to this fleet, moving it from any other: the one move
-    of an initiative from another fleet setup makes, and only when asked."""
+    """Add the fleet while keeping current assignments on APIs that support sharing."""
     fleet = api_call(token, "GET", f"/fleets/{slug}")["id"]
     row = api_call(token, "GET", f"/initiatives/{initiative}")
-    if row.get("fleetId") != fleet and (adopt or not row.get("fleetId")):
+    assigned = initiative_fleet_ids(row, effective=True)
+    if fleet in assigned or (assigned and not adopt):
+        return
+    if isinstance(row.get("fleetIds"), list):
+        api_call(token, "PUT", f"/initiatives/{initiative}/fleets",
+                 {"fleetIds": [*assigned, fleet], "version": row["version"]})
+        say(f"added this fleet to initiative {row.get('name')} ({initiative})")
+    else:
         api_call(token, "PUT", f"/initiatives/{initiative}/fleet", {"fleetId": fleet})
         say(f"assigned initiative {row.get('name')} ({initiative}) to this fleet"
-            + (f", moving it from {fleet_label(row)}" if row.get("fleetId") else ""))
+            + (f", moving it from {fleet_label(row)}" if assigned else ""))
 
 
 def agent_reader(answers, members):
@@ -3405,12 +3458,16 @@ def ownership_lines(get, repositories, initiative=None, assigns=False, adopt=Fal
         while initiative_id and initiative_id not in path:
             path.append(initiative_id)
             row = initiative_row(initiative_id)
-            if row.get("fleetId"):
+            if initiative_fleet_ids(row):
                 return row, path
             initiative_id = row.get("parentId")
         return None, path
 
     def remedy(initiative_id, record=True):
+        if isinstance(rows[initiative_id].get("fleetIds"), list):
+            return (f"run setup again with --initiative {initiative_id}" if assigns else
+                    f"ask an administrator to add this fleet to initiative {initiative_id} in Subspace"
+                    + (f", and pass --initiative {initiative_id} to record it as the fleet's" if record else ""))
         if assigns:
             return f"run setup again with --initiative {initiative_id}, which assigns it, and all below it, to this fleet"
         return (f"ask an administrator of the Subspace API to assign it to this fleet (PUT /api/v1/initiatives/"
@@ -3432,7 +3489,7 @@ def ownership_lines(get, repositories, initiative=None, assigns=False, adopt=Fal
                     + ("; a real run finds or creates one by the fleet's name." if assigns else ".")]
         # The run gives it to this fleet: one of no fleet as the installer registers it, one of another fleet only
         # when --initiative names it.
-        takes = assigns and (adopt or not own.get("fleetId"))
+        takes = assigns and (adopt or not initiative_fleet_ids(own, effective=True))
     for repository in repositories:
         page = get(f"/repositories/projects?repository={quote(repository, safe='')}&limit=100")
         for project in page.get("items", []):
@@ -3440,7 +3497,7 @@ def ownership_lines(get, repositories, initiative=None, assigns=False, adopt=Fal
                 continue
             seen.add(project["id"])
             row, path = owner(project.get("initiativeId"))
-            if not row or row["fleetId"] == fleet:
+            if not row or fleet in initiative_fleet_ids(row):
                 ours.append(project["key"])
                 continue
             where = (f"tracker project {project['key']} ({repository}) belongs to {fleet_label(row)} through "
@@ -3451,14 +3508,18 @@ def ownership_lines(get, repositories, initiative=None, assigns=False, adopt=Fal
             else:
                 lines.append(f"WARNING: {where}, so this fleet's officers are refused when they assign its issues or "
                              f"mark them Ready for agents. To make it this fleet's, {remedy(row['id'])}.")
-    if own and own.get("fleetId") != fleet:
+    if own and fleet not in initiative_fleet_ids(own, effective=True):
         name = f"the fleet's initiative {own.get('name')} ({initiative})"
         if takes:
-            moved = f", moving it from {fleet_label(own)}" if own.get("fleetId") else ""
+            moved = (f", moving it from {fleet_label(own)}"
+                     if own.get("fleetId") and not isinstance(own.get("fleetIds"), list) else "")
             lines.append(f"setup assigns {name} to this fleet{moved}.")
         elif assigns:
-            lines.append(f"WARNING: {name} belongs to {fleet_label(own)}, and setup leaves it there. To make it this "
-                         f"fleet's, {remedy(initiative)}.")
+            if isinstance(own.get("fleetIds"), list):
+                lines.append(f"WARNING: {name} is assigned to other fleets. To add this fleet, {remedy(initiative)}.")
+            else:
+                lines.append(f"WARNING: {name} belongs to {fleet_label(own)}, and setup leaves it there. To make it this "
+                             f"fleet's, {remedy(initiative)}.")
         else:
             other = f" but to {fleet_label(own)}" if own.get("fleetId") else ""
             lines.append(f"WARNING: {name} is not assigned to it{other}: {remedy(initiative, record=False)}.")
@@ -3477,9 +3538,8 @@ def manual_adoption(answers, initiative):
     why = ("a hosted API's administrators keep its records" if answers.get("apiUrl") else
            "this VM's API no longer offers development sign-in, through which setup acts as its administrator")
     return (f"WARNING: setup cannot assign the initiative given with --initiative ({initiative}) to this fleet, as "
-            f"{why}. Ask an administrator of the Subspace API to assign it: PUT /api/v1/initiatives/{initiative}/fleet "
-            f'with {{"fleetId": "<the fleet\'s ID>"}}, where the fleet\'s ID is the "id" that GET /api/v1/fleets/'
-            f"{answers['slug']} returns.")
+            f"{why}. Ask an administrator to add fleet {answers['slug']} in Subspace under Initiatives and access.")
+
 
 
 def ownership_check(answers, members, config, adopt=False):
@@ -3592,10 +3652,7 @@ def register_fleet(registration):
     registered = answers.setdefault("registeredFleets", {}).setdefault(slug, {})
     initiative = fleet_initiative(token, name, slug, registered.get("initiativeId"), exclude=[answers.get("initiativeId")])
     if initiative:
-        assigned = api_call(token, "GET", f"/initiatives/{initiative}").get("fleetId")
-        require(assigned in (None, fleet["id"]), f"Initiative {initiative} already belongs to another fleet.")
-        if assigned != fleet["id"]:
-            api_call(token, "PUT", f"/initiatives/{initiative}/fleet", {"fleetId": fleet["id"]})
+        adopt_initiative(token, slug, initiative, adopt=False)
         registered.update(initiativeId=initiative)
     registered.pop("channels", None)
     write_json(INPUTS / "answers.json", answers)
@@ -3913,7 +3970,10 @@ def configure(args):
             "existing PostgreSQL, restore a dump of that database there and set up a fresh VM with "
             "--database-url-file (installer README, 'An existing PostgreSQL').")
     stargate_tag, stargate_ref = stargate_release(answers)
-    say(f"installing Stargate {stargate_tag} ({stargate_ref[:12]})")
+    checkout = bool(read_json(INPUTS / "fleet.json", {}).get("fleetCheckout"))
+    stargate_api = requested_fleet_api(answers, stargate_tag, checkout=checkout)
+    title = "compatible commit" if stargate_ref == runtime.SHARED_FLEET_DISPATCH_REF else stargate_tag
+    say(f"installing Stargate {title} ({stargate_ref[:12]})")
     check_usage_guard_source(answers, rear, stargate_ref)
     members = roster(answers, rear, captains)
     check_officer_tool_source(answers, members, stargate_ref)
@@ -3961,7 +4021,8 @@ def configure(args):
                           history, dispatch_token if dispatch is None else dispatch)
 
     def planned_inputs():
-        return planned_run_inputs(answers, members, secret_store, stargate_ref)
+        return planned_run_inputs(answers, members, secret_store, stargate_ref,
+                                  stargate_api=bool(stargate_api) if checkout else False)
 
     def write_inputs(*args):
         config, private = inputs(*args)
@@ -4039,11 +4100,6 @@ def configure(args):
                 raise SetupError(str(error)) from None
 
     irc_ref = irc_source() if local_irc else None
-    # Releases from v0.40.0 have the Fleet API; a pinned commit is checked after it is installed.
-    stargate_api = {"on": True, "off": False}.get(answers["stargateApi"])
-    if stargate_api is None and stargate_tag != "pinned":
-        stargate_api = tuple(int(part) for part in stargate_tag[1:].split(".")) >= (0, 40, 0)
-
     # The API and PostgreSQL come first. On a single host, Ergo keeps its history in the
     # same PostgreSQL (a second database), so the fleet installer runs once with both.
     # Keep the agents away from operator-only ports and cloud metadata before any service starts.
@@ -4081,7 +4137,7 @@ def configure(args):
             api_block = local_api_block(answers, [initiative] if initiative else [], agent_listener_enabled())
             # Register the fleet, its channels, ships and officers now: agent dispatch signs in as the rear
             # admiral's agent record. The installer's 'fleetctl register' sends the same records again, and
-            # assigns the initiative when it belongs to no fleet; an adopted one setup moves here itself.
+            # assigns the initiative when it belongs to no fleet; setup adds this fleet to an explicitly chosen initiative.
             records = register_own(token, *inputs(irc_ref, api_block, bool(stargate_api), token, history))
             if local_signing:
                 api_block["enrolment"] = True

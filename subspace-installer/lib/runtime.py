@@ -94,6 +94,9 @@ STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
 # against GitHub and moves them together: see "Stargate pin" in subspace-installer/README.md.
 STARGATE_RELEASE = "v0.54.0"
 STARGATE_REF = "b37280620e225da5a4aa9b1552f1e714ec2275e8"
+# The first merged Stargate change to coordinate automatic offers across shared initiatives.
+SHARED_FLEET_DISPATCH_REF = "84708e478cf5d079fa60f305b1511ee68d86678f"
+LAST_LEGACY_DISPATCH_RELEASE = (0, 54, 0)
 # A hosted Subspace API (api.enrolment): Stargate's subspaceAgents section, its signing proxy and its MCP bridge,
 # first in this commit; a checkout has them when it has SUBSPACE_AGENTS_FILE. Releases up to v0.43 lack them.
 SUBSPACE_AGENTS_COMMIT = "5630a5ce9ca1e7cd533bc7a5ab951bb4681757be"
@@ -293,6 +296,11 @@ def url(value, label, loopback_http=False, paths=None, websocket=False):
     if parts.port is not None:
         port(parts.port)
     return value
+
+
+def shared_fleet_dispatch_ref(release, ref):
+    version = tuple(int(part) for part in release.removeprefix("v").split("."))
+    return SHARED_FLEET_DISPATCH_REF if version <= LAST_LEGACY_DISPATCH_RELEASE else ref
 
 
 def source(value, label, repo, ref=None):
@@ -1737,6 +1745,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             raise Invalid(str(error)) from None
     integrations = integrations_config(cfg)
     check_officer_slack(agents, integrations["slack"])
+    compatible_ref = (shared_fleet_dispatch_ref(STARGATE_RELEASE, STARGATE_REF)
+                      if dispatch and dispatch["enabled"] and dispatch["readyOffers"] else STARGATE_REF)
     return {
         "slug": slug, "name": string(cfg["name"], "fleet name"), "officerNames": naming, "members": agents, "irc": irc,
         "medical": medical,
@@ -1756,7 +1766,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "officerCode": officer_web, "sites": sites,
         "maintenance": maintenance_config(cfg.get("maintenance", {})),
         "stargate": {**source({key: stargate[key] for key in ("repo", "ref") if key in stargate},
-                              "Stargate source", STARGATE_REPO, STARGATE_REF), "api": stargate_api},
+                              "Stargate source", STARGATE_REPO, compatible_ref), "api": stargate_api},
         "dashboard": dashboard, "agentsview": view, "api": api,
         "agentDispatch": dispatch and {**dispatch, "token": dispatch_token},
         "incidentMonitoring": monitoring, "incidentMonitoringEnv": monitoring_env,
@@ -3775,13 +3785,26 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     sources = ETC / "repository-sources.json"
     reservations = read_json(sources, private=True) if sources.exists() else {}
 
-    def desired():
-        response = subprocess.run(
-            ["runuser", "-u", user, "--", *subspace_request(cfg, rear["id"]), "/api/v1/fleet-checkouts"],
-            capture_output=True, text=True, timeout=30, check=False,
-        )
-        require(response.returncode == 0, "The Subspace API fleet checkout list could not be read.")
-        return json.loads(response.stdout)["repositories"]
+    request = ["runuser", "-u", user, "--", *subspace_request(cfg, rear["id"])]
+
+    def report(outcome, summary, repository=None):
+        fleet_checkout.report_activity(request, outcome, summary, repository)
+
+    events = []
+
+    def desired(*, defer_failure=False):
+        try:
+            response = subprocess.run(
+                [*request, "/api/v1/fleet-checkouts"], capture_output=True, text=True, timeout=30, check=True,
+            )
+            return json.loads(response.stdout)["repositories"]
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            event = ("failed", "The fleet could not read its checkout list from Subspace.", None)
+            if defer_failure:
+                events.append(event)
+            else:
+                report(*event)
+            raise Invalid("The Subspace API fleet checkout list could not be read.") from error
 
     def private(repo):
         from workspaces import private_credentials
@@ -3905,8 +3928,22 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     planned = validate(config, secrets_snapshot, check_files=False, checkout_rows=saved)
     plan = list(fleet_checkout.additions(planned["repositories"], wanted, reservations))
     signature = {"repositories": sorted(set(wanted)), "stargateRef": cfg["stargate"]["ref"]}
+    previous_names = {fleet_checkout.canonical(row["url"]) for row in previous}
+    local_names = {fleet_checkout.canonical(row["url"]) for row in config.get("repositories", [])}
+    for repo_id, repository in cfg.get("repositories", {}).items():
+        name = fleet_checkout.canonical(repository["url"])
+        if name not in wanted or name not in (previous_names | local_names):
+            continue
+        reference = STATE / "references" / rear["id"] / repo_id / ".git"
+        checkouts = [homes[person["id"]] / "workspace" / repo_id / ".git" for person in captains]
+        if reference.exists() and all(path.exists() for path in checkouts):
+            report("ready", "The fleet has the repository in its active checkouts.", name)
+        else:
+            report("failed", "An active checkout is missing on disk. Check the fleet journal and installer configuration.", name)
     if not receipt.exists() and rejected.exists() and read_json(rejected, private=True) == signature:
         print("Fleet checkout waits for the repository list or Stargate revision to change after rollback.")
+        for name in sorted(set(wanted) - previous_names - local_names):
+            report("waiting", "Checkout activation rolled back. It will retry after the repository list or Stargate revision changes.", name)
         return
     for repo_id, url in plan:
         name = fleet_checkout.canonical(url)
@@ -3922,44 +3959,63 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
                 continue
         except (OSError, Invalid, ValueError, KeyError, subprocess.SubprocessError) as error:
             print(f"Fleet checkout {repo_id} could not be provisioned: {error}", file=sys.stderr)
+            report("failed", "The repository could not be prepared. Check the fleet journal and GitHub App access.", name)
             continue
         saved = next_rows
         progress["staged"] = saved
         write(receipt, json_text(progress), pending=False, durable=True)
-    if not receipt.exists() or not idle():
+    if not receipt.exists():
+        return
+    if not idle():
+        for row in saved:
+            if row not in previous and (name := fleet_checkout.canonical(row["url"])) in wanted:
+                report("waiting", "The repository is staged. Activation is waiting for the fleet to be idle.", name)
         return
 
-    with fleet_checkout.hold_admission(str(APP / "bin/bun"), drain, users):
-        require(fleet_checkout.wait_for(idle, 90), "Fleet checkout waits for idle officers and crew.")
-        authorized = set(desired())
-        ready = [row for row in saved if row in previous or fleet_checkout.canonical(row["url"]) in authorized]
-        if ready == previous:
+    try:
+        with fleet_checkout.hold_admission(str(APP / "bin/bun"), drain, users):
+            require(fleet_checkout.wait_for(idle, 90), "Fleet checkout waits for idle officers and crew.")
+            authorized = set(desired(defer_failure=True))
+            ready = [row for row in saved if row in previous or fleet_checkout.canonical(row["url"]) in authorized]
+            if ready == previous:
+                dirty.unlink(missing_ok=True)
+                receipt.unlink()
+                return
+            signature["repositories"] = sorted(authorized)
+            write(receipt, json_text({**progress, "staged": ready, "phase": "activating", "signature": signature,
+                                      "ircKeys": sorted(active_irc) if active_irc is not None else None}),
+                  pending=False, durable=True)
+            try:
+                activate(ready)
+            except CheckoutBusy as error:
+                activate(previous, restart=False)
+                run("systemctl", "daemon-reload")
+                dirty.unlink(missing_ok=True)
+                write(receipt, json_text(progress), pending=False, durable=True)
+                print(error)
+                for row in ready:
+                    if row not in previous:
+                        events.append(("waiting", "Running fleet work delayed checkout activation.", fleet_checkout.canonical(row["url"])))
+                return
+            except (OSError, Invalid, ValueError, subprocess.SubprocessError):
+                for row in ready:
+                    if row not in previous:
+                        events.append(("failed", "Checkout activation failed. See the fleet journal for the recovery result.", fleet_checkout.canonical(row["url"])))
+                activate(previous, restart=restart_attempted, recovering=True)
+                write(rejected, json_text(signature), pending=False, durable=True)
+                dirty.unlink(missing_ok=True)
+                receipt.unlink()
+                raise
+            write(registry, json_text(ready), durable=True)
+            rejected.unlink(missing_ok=True)
             dirty.unlink(missing_ok=True)
             receipt.unlink()
-            return
-        signature["repositories"] = sorted(authorized)
-        write(receipt, json_text({**progress, "staged": ready, "phase": "activating", "signature": signature,
-                                  "ircKeys": sorted(active_irc) if active_irc is not None else None}),
-              pending=False, durable=True)
-        try:
-            activate(ready)
-        except CheckoutBusy as error:
-            activate(previous, restart=False)
-            run("systemctl", "daemon-reload")
-            dirty.unlink(missing_ok=True)
-            write(receipt, json_text(progress), pending=False, durable=True)
-            print(error)
-            return
-        except (OSError, Invalid, ValueError, subprocess.SubprocessError):
-            activate(previous, restart=restart_attempted, recovering=True)
-            write(rejected, json_text(signature), pending=False, durable=True)
-            dirty.unlink(missing_ok=True)
-            receipt.unlink()
-            raise
-        write(registry, json_text(ready), durable=True)
-        rejected.unlink(missing_ok=True)
-        dirty.unlink(missing_ok=True)
-        receipt.unlink()
+            for row in ready:
+                if row not in previous:
+                    events.append(("ready", "The fleet activated and verified the repository's crew checkouts.", fleet_checkout.canonical(row["url"])))
+    finally:
+        for outcome, summary, name in events:
+            report(outcome, summary, name)
 
 
 def maintain(action):

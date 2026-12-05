@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
-import { initiatives } from "../../db/sqlite-schema";
+import { initiativeFleets, initiatives } from "../../db/sqlite-schema";
 import { maxInitiativeAncestorDepth } from "../../initiative-contract";
 import { Uuid } from "../../validation";
 
@@ -18,7 +18,12 @@ export function initiativePlacementsSqlite(
     "id" in selector
       ? eq(initiatives.id, selector.id.toLowerCase())
       : "fleetId" in selector
-        ? eq(initiatives.fleetId, selector.fleetId.toLowerCase())
+        ? sql`(${initiatives.fleetId} = ${selector.fleetId.toLowerCase()} or exists (
+          select 1 from ${initiativeFleets}
+          where ${initiativeFleets.organisationId} = ${initiatives.organisationId}
+            and ${initiativeFleets.initiativeId} = ${initiatives.id}
+            and ${initiativeFleets.fleetId} = ${selector.fleetId.toLowerCase()}
+        ))`
         : eq(initiatives.name, selector.name);
   return db
     .all<{ id: string; archived: number; fleetId: string | null; ancestorIds: string }>(sql`

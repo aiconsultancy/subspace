@@ -1498,6 +1498,41 @@ class SetupInputsTests(unittest.TestCase):
             self.assertNotIn(fleet_setup.fleet_initiative("t", "Example Fleet", "example-fleet", gone),
                              (gone, adopted))
 
+    def test_dispatch_selects_a_compatible_source_before_the_next_release(self):
+        older = ("v0.54.0", "a" * 40)
+        current = ("v0.54.1", "b" * 40)
+        with patch.object(fleet_setup, "latest_stargate", return_value=older):
+            self.assertEqual(fleet_setup.stargate_release({"agentDispatch": True}),
+                             ("v0.54.0", runtime.SHARED_FLEET_DISPATCH_REF))
+            self.assertEqual(fleet_setup.stargate_release({"agentDispatch": False}), older)
+        with patch.object(fleet_setup, "latest_stargate", return_value=current):
+            self.assertEqual(fleet_setup.stargate_release({"agentDispatch": True}), current)
+
+    def test_adopting_an_initiative_preserves_other_fleets(self):
+        initiative = "00000000-0000-4000-8000-0000000000a1"
+        row = {"id": initiative, "name": "Shared work", "fleetId": None, "fleetIds": [],
+               "effectiveFleetIds": ["first"], "version": 4}
+
+        def call(_token, method, path, body=None):
+            if (method, path) == ("GET", "/me/initiatives"):
+                return {"items": [row]}
+            if (method, path) == ("GET", "/fleets/second"):
+                return {"id": "second"}
+            if (method, path) == ("GET", f"/initiatives/{initiative}"):
+                return row
+            self.assertEqual((method, path, body),
+                             ("PUT", f"/initiatives/{initiative}/fleets", {"fleetIds": ["first", "second"], "version": 4}))
+            row["effectiveFleetIds"] = row["fleetIds"] = body["fleetIds"]
+
+        with patch.object(fleet_setup, "api_call", side_effect=call) as api:
+            fleet_setup.adopt_initiative("t", "second", initiative, adopt=False)
+            self.assertIsNone(fleet_setup.fleet_initiative("t", "Second", "second", initiative))
+            self.assertEqual(row["fleetIds"], [])
+            fleet_setup.adopt_initiative("t", "second", initiative)
+            self.assertEqual(fleet_setup.fleet_initiative("t", "Second", "second", initiative), initiative)
+            fleet_setup.adopt_initiative("t", "second", initiative)
+            self.assertEqual(sum(entry.args[1] == "PUT" for entry in api.call_args_list), 1)
+
     def test_only_initiative_on_the_run_adopts_and_only_one_that_exists(self):
         argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral", "Atlas",
                 "--captains", "Orion", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
@@ -1687,9 +1722,6 @@ class TrackerOwnershipTests(unittest.TestCase):
         members = [{"id": "atlas", "name": "Atlas", "account": "example-fleet-atlas"}]
         initiative = self.WORKSPACE
         said = []
-        request = (f"PUT /api/v1/initiatives/{initiative}/fleet with {{\"fleetId\": \"<the fleet's ID>\"}}, where "
-                   "the fleet's ID is the \"id\" that GET /api/v1/fleets/example-fleet returns.")
-
         def check(answers, adopt=True):
             said.clear()
             fleet_setup.ownership_check({"slug": "example-fleet", "initiativeId": initiative, **answers}, members, {},
@@ -1704,12 +1736,12 @@ class TrackerOwnershipTests(unittest.TestCase):
                 "not checking which fleet owns this fleet's tracker projects: this VM's API has no agent listener",
                 f"WARNING: setup cannot assign the initiative given with --initiative ({initiative}) to this fleet, as "
                 "this VM's API no longer offers development sign-in, through which setup acts as its administrator. "
-                f"Ask an administrator of the Subspace API to assign it: {request}"])
+                "Ask an administrator to add fleet example-fleet in Subspace under Initiatives and access."])
             # A hosted API's officers that have not enrolled yet.
             with patch.object(runtime, "AGENT_SOCKETS", inputs / "agents"), \
                     patch.object(fleet_setup, "installed_stargate_source", return_value=inputs / "stargate"):
-                self.assertIn("as a hosted API's administrators keep its records. Ask an administrator of the "
-                              f"Subspace API to assign it: {request}",
+                self.assertIn("as a hosted API's administrators keep its records. Ask an administrator to add fleet "
+                              "example-fleet in Subspace under Initiatives and access.",
                               check({"api": False, "apiUrl": "https://subspace.example.com"})[-1])
             # Without --initiative on this run, or with development sign-in, which setup assigns through, none.
             self.assertEqual(len(check({"api": True}, adopt=False)), 1)
@@ -1864,7 +1896,7 @@ class AgentDispatchSetupTests(unittest.TestCase):
                     "--comment-reply-wake", flag]
             with self.subTest(flag=flag), patch.object(fleet_setup.pwd, "getpwnam"), \
                     patch.object(fleet_setup, "check_outbound"), \
-                    patch.object(fleet_setup, "stargate_release", return_value=("fixture", "b" * 40)), \
+                    patch.object(fleet_setup, "stargate_release", return_value=("v0.54.0", "b" * 40)), \
                     patch.object(fleet_setup, "check_usage_guard_source"), patch.object(fleet_setup, "say"), \
                     patch.object(fleet_setup, "check_officer_tool_source", check_officer_tool_source), \
                     patch.object(fleet_setup, "save_answers") as save, \
@@ -2020,6 +2052,22 @@ class AgentDispatchSetupTests(unittest.TestCase):
             require_decision_dm_source(checkout, current)
             (cache.parent / f"stargate-{current}").symlink_to(checkout, target_is_directory=True)
             require_decision_dm_source(checkout, current, installed_only=True)
+
+    def test_planned_checkout_keeps_the_fleet_api_for_a_hosted_pinned_dispatcher(self):
+        answers, rear, captains = answers_for([*self.argv, "--agent-dispatch", "--no-assignment-requests"])
+        answers.update(api=False, apiUrl="https://api.example.com", stargateApi="auto")
+        members = fleet_setup.roster(answers, rear, captains)
+        store = fleet_setup.Secrets(fleet_setup.INPUTS, answers["slug"], None)
+        checkout = {"defaultRepository": "project", "calendar": "*-*-* 03:00:00"}
+        fleet_setup.write_fleet(fleet_setup.INPUTS / "fleet.json", {
+            "repositories": [{"id": "project", "url": "https://github.com/example/project.git"}],
+            "fleetCheckout": checkout,
+        })
+        stargate_api = fleet_setup.requested_fleet_api(answers, "pinned", checkout=True)
+        config, secrets = fleet_setup.planned_run_inputs(
+            answers, members, store, runtime.SHARED_FLEET_DISPATCH_REF, stargate_api=stargate_api,
+        )
+        self.assertEqual(validate(config, secrets, check_files=False)["fleetCheckout"], checkout)
 
     def test_decision_dms_and_issue_dispatch_share_enrolled_identity(self):
         answers, rear, captains = answers_for([*self.argv, "--agent-dispatch", "--no-assignment-requests"])

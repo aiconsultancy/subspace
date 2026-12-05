@@ -11,7 +11,16 @@ import {
   Uuid,
 } from "./validation";
 
-const FleetFields = { fleetId: Schema.NullOr(Uuid), fleet: Schema.NullOr(Fleet) };
+const FleetFields = {
+  fleetId: Schema.NullOr(Uuid),
+  fleet: Schema.NullOr(Fleet),
+  fleetIds: Schema.optional(Schema.Array(Uuid)),
+  effectiveFleetIds: Schema.optional(Schema.Array(Uuid)),
+};
+export const InitiativeFleetAssignments = Schema.Struct({
+  fleetIds: Schema.Array(Uuid).check(Schema.isMaxLength(100)),
+  version: Schema.Int.check(Schema.isGreaterThan(0)),
+});
 const Status = Schema.Literals(["planned", "active", "completed", "canceled"]);
 const Channels = Paragraph(8192);
 const MemberIds = Schema.Array(Uuid).check(Schema.isMaxLength(500));

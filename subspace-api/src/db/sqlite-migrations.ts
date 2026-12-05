@@ -1,7 +1,8 @@
 import { fileURLToPath } from "node:url";
 import { migrate } from "drizzle-orm/effect-sqlite-bun/migrator";
-import { readMigrationFiles } from "drizzle-orm/migrator";
+import { sql } from "drizzle-orm";
 import { Effect } from "effect";
+import { migrationLineage, migrationPlan } from "./migration-lineage";
 import type { Base } from "effect/sql/SqlClient";
 import { SqlError } from "effect/sql/SqlError";
 import {
@@ -21,13 +22,9 @@ export interface SqliteMigrationStatus {
   readonly unknown: number;
 }
 
-function migrationNames(migrationsFolder: string) {
+function lineage(folder: string) {
   return Effect.try({
-    try: () => {
-      const names = readMigrationFiles({ migrationsFolder }).map((migration) => migration.name);
-      if (names.length === 0) throw new Error("No SQLite migrations found.");
-      return names;
-    },
+    try: () => migrationLineage(folder),
     catch: () => new SqliteError({ reason: "MigrationsUnreadable" }),
   });
 }
@@ -54,23 +51,11 @@ function appliedMigrations(client: Base) {
   }).pipe(Effect.mapError(connectionFailure));
 }
 
-function migrationStatus(
-  local: readonly string[],
-  applied: readonly string[],
-): SqliteMigrationStatus {
-  const known = new Set(local);
-  const done = new Set(applied);
-  return {
-    pending: local.filter((name) => !done.has(name)).length,
-    unknown: applied.filter((name) => !known.has(name)).length,
-  };
-}
-
 /** Refuse to serve on a database with missing or unrecognised migrations. */
 export const requireSqliteMigrations = Effect.fnUntraced(function* (client: Base) {
-  const expected = yield* migrationNames(sqliteMigrationsFolder);
+  const expected = yield* lineage(sqliteMigrationsFolder);
   const applied = yield* appliedMigrations(client);
-  const { pending, unknown } = migrationStatus(expected, applied);
+  const { pending, unknown } = migrationPlan(expected, applied);
   if (pending > 0) return yield* Effect.fail(new SqliteError({ reason: "MigrationsPending" }));
   if (unknown > 0) return yield* Effect.fail(new SqliteError({ reason: "MigrationsUnknown" }));
 });
@@ -82,7 +67,7 @@ export function migrateSqlite(
   return Effect.scoped(
     Effect.gen(function* () {
       const absolute = yield* parseAbsolutePath(path);
-      const local = yield* migrationNames(migrationsFolder);
+      const local = yield* lineage(migrationsFolder);
       const db = yield* openProvisionedSqlite(absolute);
       // PRAGMA foreign_keys does nothing inside a transaction, so it must be off before the migration
       // starts. A rebuild drops the table it replaces, which would otherwise cascade into referencing rows.
@@ -92,8 +77,15 @@ export function migrateSqlite(
         .withTransaction(
           Effect.gen(function* () {
             const applied = yield* appliedMigrations(db.$client);
-            if (migrationStatus(local, applied).unknown > 0)
+            const plan = migrationPlan(local, applied);
+            if (plan.unknown > 0)
               return yield* Effect.fail(new SqliteError({ reason: "MigrationsUnknown" }));
+            if (plan.bridging) {
+              yield* migrate(db, { migrationsFolder: local.legacyFolder });
+              const { name, hash, folderMillis } = plan.bridging;
+              yield* db.run(sql`INSERT INTO __drizzle_migrations (name, hash, created_at, applied_at)
+                VALUES (${name}, ${hash}, ${folderMillis}, ${new Date().toISOString()})`);
+            }
             yield* Effect.try({
               try: () => migrate(db, { migrationsFolder }),
               catch: () => new SqliteError({ reason: "MigrationsUnreadable" }),
@@ -116,10 +108,11 @@ export function sqliteMigrationStatus(
   return Effect.scoped(
     Effect.gen(function* () {
       const absolute = yield* parseAbsolutePath(path);
-      const local = yield* migrationNames(migrationsFolder);
+      const local = yield* lineage(migrationsFolder);
       const client = yield* openReadonlySqlite(absolute);
       const applied = yield* appliedMigrations(client);
-      return migrationStatus(local, applied);
+      const { pending, unknown } = migrationPlan(local, applied);
+      return { pending, unknown };
     }),
   );
 }
