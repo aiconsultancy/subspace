@@ -4,6 +4,14 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.15.1](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.15.0...subspace-framework-v0.15.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **approvals:** integrate reviewer groups with the decision lifecycle ([ff79a49](https://github.com/aiconsultancy/subspace/commit/ff79a490fba5df9e45d0216b5280bbf6af301914))
+* **decisions:** reconcile main and protect withdrawal details ([288d3bc](https://github.com/aiconsultancy/subspace/commit/288d3bcb7bf244753620c0cf89b39e09151152ad))
+
 ## [0.15.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.14.0...subspace-framework-v0.15.0) (2026-12-04)
 
 
