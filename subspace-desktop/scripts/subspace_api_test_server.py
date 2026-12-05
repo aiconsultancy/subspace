@@ -1840,7 +1840,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == 'GET' and self.server.headscale_settings:
             if path == '/api/v1/me/pairing':
                 return 200, dict(headscaleCoordinator='https://headscale.example.test',
-                                 memberInviteRequests=True)
+                                 memberInviteRequests=True, browserPairingUrl='https://web.example.test/pair')
             if path == f"/api/v1/members/{GRACE['userId']}/devices":
                 return 200, dict(items=[])
             if path == '/api/v1/me/devices':

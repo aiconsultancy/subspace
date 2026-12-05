@@ -963,6 +963,29 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     expect((await redeem(invite, agentKey())).status).toBe(201);
   });
 
+  test("the inviter can see when their browser invite was replaced or used", async () => {
+    const { key } = await pairDevice();
+    const path = "/api/v1/me/pairing/invites";
+    const issue = async () => {
+      const answer = await api.call(path, await deviceToken(key, deviceAudience), "POST", {});
+      expect(answer.status).toBe(201);
+      return (await answer.json()) as { inviteId: string; invite: string };
+    };
+    const status = async (id: string) => {
+      const answer = await api.call(`${path}/${id}`, await deviceToken(key, deviceAudience));
+      expect(answer.status).toBe(200);
+      const record = await answer.json();
+      expect(record).not.toHaveProperty("invite");
+      return record;
+    };
+    const first = await issue();
+    expect(await status(first.inviteId)).toMatchObject({ redeemedAt: null, revokedAt: null });
+    const second = await issue();
+    expect(await status(first.inviteId)).toMatchObject({ revokedAt: expect.any(String) });
+    expect((await redeem(second.invite, agentKey())).status).toBe(201);
+    expect(await status(second.inviteId)).toMatchObject({ redeemedAt: expect.any(String) });
+  });
+
   test("the coordinator is advertised only to signed-in members of its organisation", async () => {
     const { key, owner } = await pairDevice();
     const [{ organisation_id: organisationId }] = (
