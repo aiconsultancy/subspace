@@ -421,30 +421,49 @@ class MigrationTests(unittest.TestCase):
 
 
 class ActivationTests(unittest.TestCase):
-    def test_a_failed_preview_sharing_warns_and_the_units_still_start(self):
-        # install.sh's own start_services, with systemctl and python3 stubbed: share-previews fails.
+    def activate(self, failing="", share=1, pending=False):
+        """install.sh's own start_services with systemctl and python3 stubbed: systemctl fails for the verb failing,
+        and share-previews exits with share."""
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         function = re.search(r"^start_services\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             (root / "etc").mkdir()
             (root / "etc" / "units").write_text("subspace-fleet-web.service\n")
+            if pending:
+                (root / "pending").touch()
             program = f"""set -euo pipefail
 no_systemd=false etc={root}/etc state={root} app={root}/app
-systemctl() {{ echo "systemctl $*"; }}
-python3() {{ echo "python3 $*"; return 1; }}
+systemctl() {{ echo "systemctl $*"; if [[ $1 == "{failing}" ]]; then return 1; fi; }}
+python3() {{ echo "python3 ${{2##*/}}"; return {share}; }}
 grep() {{ return 0; }}
 disable_units() {{ :; }}
 {function}
 start_services
 echo activated
 """
-            result = subprocess.run(["bash", "-c", program], capture_output=True, text=True)
+            return subprocess.run(["bash", "-c", program], capture_output=True, text=True)
+
+    def test_a_failed_preview_sharing_warns_and_the_units_still_start(self):
+        result = self.activate()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("python3 " + str(root / "app/lib/runtime.py") + " share-previews", result.stdout)
-        self.assertIn("systemctl start subspace-fleet-web.service", result.stdout)
-        self.assertTrue(result.stdout.rstrip().endswith("activated"))
+        self.assertEqual(result.stdout.splitlines(), [
+            "systemctl is-enabled --quiet subspace-fleet-web.service", "python3 share-previews",
+            "systemctl start subspace-fleet-web.service", "activated"])
         self.assertIn("warning: earlier previews could not be shared", result.stderr)
+
+    def test_the_publisher_is_stopped_only_after_the_units_are_enabled_and_started_again_if_they_fail(self):
+        # Enabling fails: activation stops before share-previews touches the publisher.
+        result = self.activate(failing="enable", share=0, pending=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.splitlines(), ["systemctl daemon-reload",
+                                                      "systemctl enable subspace-fleet-web.service"])
+        # Starting the units fails after the publisher was stopped: it is started again.
+        result = self.activate(failing="restart", share=0, pending=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.splitlines()[2:], [
+            "python3 share-previews", "systemctl restart subspace-fleet-web.service",
+            "systemctl start subspace-fleet-preview-publisher.service"])
 
 
 class PlanTests(unittest.TestCase):

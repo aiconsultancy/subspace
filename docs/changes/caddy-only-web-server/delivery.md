@@ -234,10 +234,17 @@ changes. Every guided run, dry runs included, holds a setup-wide lock
 each atomically, only once the check has passed, and refuses if the live
 inputs changed meanwhile; Key Vault gets a new value only then, and the
 officers' IRC certificate fingerprints are printed only then. A refused,
-failed or killed run leaves the live inputs as they were. The one change
-before the check outside them is the local demo's overlay account, which the
-check needs and which is a system account with no home or files. Until
-ingress is off the saved answers keep the old `privateNetwork`. A site cannot take private ingress's address and port
+failed or killed run leaves the live inputs as they were. Setup refuses
+symbolic links in the inputs, publishes a folder the run made whole (renamed
+into place), replaces each file only while it is as the run read it, writes
+new Key Vault values just before publishing, and after publishing stops before
+anything acts on the inputs if `fleet.json`, `fleet.secrets/` or the
+toolchain record differ from what the check accepted (`setup_inputs.Guard`).
+Accepted exception (owner's decision): a refused run can leave the local
+demo's overlay account, created before the check only for an explicitly
+requested local demo because the check needs it; it is idempotent and a
+system account with no home or files, and setup says so when it creates it.
+Until ingress is off the saved answers keep the old `privateNetwork`. A site cannot take private ingress's address and port
 in the run that removes it (the installer's host check still sees haproxy):
 remove ingress first, then add the site. Site ports and
 raw upstreams are also checked against the engines' allocated ports

@@ -29,6 +29,7 @@ after a failure or to change a setting.
 
 import argparse
 import base64
+import contextlib
 import functools
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -1180,7 +1181,7 @@ class Secrets:
         self.values = read_json(self.path, {})
         self.slug = slug
         self.vault = KeyVault(vault) if vault else None
-        # With defer, a value new to Key Vault is kept here until publish(): a run refused first writes none there.
+        # With defer, a value new to Key Vault is kept here until flush(): a run refused first writes none there.
         self.pending = {} if defer else None
 
     def get(self, key, make):
@@ -1198,9 +1199,9 @@ class Secrets:
         write_json(self.path, self.values)
         return value
 
-    def publish(self, inputs):
-        """Keep the values in inputs from now on, and write the ones new to Key Vault there."""
-        self.path = inputs / "generated-secrets.json"
+    def flush(self):
+        """Write the values new to Key Vault there, before the run publishes its inputs: a run stopped after this
+        reads them back from Key Vault."""
         for name, value in (self.pending or {}).items():
             self.vault.set(name, value)
         self.pending = None
@@ -3940,9 +3941,17 @@ def summary(answers, members, stargate_api, lockdown_id=""):
 
 # Main ------------------------------------------------------------------------
 
+@contextlib.contextmanager
 def setup_lock():
     """One guided setup at a time on this VM (setup_inputs.lock), from reading the fleet's inputs to the run's end."""
-    return setup_inputs.lock(SETUP_LOCK, lambda: say("waiting for another subspace-setup run on this VM to finish"))
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(setup_inputs.lock(
+                SETUP_LOCK, lambda: say("waiting for another subspace-setup run on this VM to finish")))
+        except OSError as error:
+            raise SetupError(f"Could not take subspace-setup's lock {SETUP_LOCK} ({error.strerror}): run it as root "
+                             "(sudo).") from None
+        yield
 
 
 def staged_configure(args):
@@ -3952,7 +3961,10 @@ def staged_configure(args):
     live = INPUTS
     with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-setup-") as scratch:
         INPUTS = Path(scratch) / "inputs"
-        staging = setup_inputs.Staging(live, INPUTS)
+        try:
+            staging = setup_inputs.Staging(live, INPUTS)
+        except setup_inputs.Refused as error:
+            raise SetupError(str(error)) from None
         try:
             return configure(args, None if args.dry_run else staging)
         finally:
@@ -4083,8 +4095,18 @@ def configure(args, staging):
     secrets_path = INPUTS / "fleet.secrets.json"
 
     dispatch_token = ""
+    # After publishing, the inputs the install is built from, as the check accepted them or setup wrote them.
+    guard = None
+
+    def checked():
+        try:
+            guard.check()
+        except setup_inputs.Changed as error:
+            raise SetupError(str(error)) from None
 
     def inputs(irc_ref, api_block=None, stargate_api=False, token="", history=None, dispatch=None):
+        if guard:
+            checked()
         return run_inputs(answers, members, secret_store, stargate_ref, irc_ref, api_block, stargate_api, token,
                           history, dispatch_token if dispatch is None else dispatch)
 
@@ -4095,6 +4117,7 @@ def configure(args, staging):
         config, private = inputs(*args)
         write_fleet(config_path, config)
         write_json(secrets_path, private)
+        guard.accept()
 
     certificates = operator = None
     say("officer names (" + ("plain: each officer's ID is its IRC account, API name and Stargate ID" if
@@ -4152,21 +4175,25 @@ def configure(args, staging):
     planned_config, planned_private = planned_inputs()
     preflight(planned_config, planned_private)
     local_signing = local_signed_api(planned_config)
-    # The run's inputs become the fleet's: its saved answers, any enrolment token, generated secrets (and Key Vault's
-    # copies) and certificates. From here every path is the live inputs' (the planned inputs name the copy's).
+    # Key Vault first: if its writes or the publish fail, the next run reads the values back from it.
+    secret_store.flush()
+    # The run's inputs become the fleet's: its saved answers, any enrolment token, generated secrets and
+    # certificates. From here every path is the live inputs' (the planned inputs name the copy's).
     try:
         staging.publish()
-    except setup_inputs.Changed as error:
+    except setup_inputs.Refused as error:
         raise SetupError(str(error)) from None
     INPUTS = staging.live
-    secret_store.publish(INPUTS)
+    secret_store.path = INPUTS / "generated-secrets.json"
     config_path, secrets_path = INPUTS / "fleet.json", INPUTS / "fleet.secrets.json"
+    guard = setup_inputs.Guard(INPUTS, ("fleet.json", "fleet.secrets", TOOLCHAIN_RECORD), staging.published)
     if certificates:
         certificates = officer_certificates(members, generate=False)
         if not answers.get("managedSharedIrc"):
             # Printed only now that the certificates they bind are the fleet's.
             for line in certificate_lines(answers, certificates):
                 say(line)
+    checked()
     if not ingress:
         remove_ingress(answers)
     else:
@@ -4186,6 +4213,7 @@ def configure(args, staging):
     # same PostgreSQL (a second database), so the fleet installer runs once with both.
     # Keep the agents away from operator-only ports and cloud metadata before any service starts.
     # This never blocks the operator, so it applies at once and is never rolled back.
+    checked()
     run(HERE / "lockdown.sh", "isolate", *isolation_args(answers, ingress))
     api_block, token, history = None, "", None
     if answers["api"]:
@@ -4234,6 +4262,7 @@ def configure(args, staging):
                 require(re.fullmatch(runtime.ENROLMENT_TOKEN_TEXT, grant),
                         "The local API did not return a fleet enrolment token.")
                 store_enrolment_token(grant)
+                guard.accept()
             if answers["agentDispatch"] and not answers.get("decisionOutcomeDms"):
                 dispatch_token = rear_admiral_token(answers, records)
         else:
@@ -4254,6 +4283,7 @@ def configure(args, staging):
     write_inputs(irc_ref, api_block, stargate_api, token, history)
     # A previous isolation pass could not grant a newly created service account access to PostgreSQL.
     restart_view = managed_agentsview(answers) and set(agentsview_service_users()) != {runtime.VIEW, runtime.VIEW_READER}
+    checked()
     installer(config_path)
     if not answers["api"]:
         api_down()
@@ -4361,6 +4391,8 @@ def local_demo_network_user():
     except KeyError:
         run("useradd", "--system", "--user-group", "--home-dir", f"/var/lib/{LOCAL_DEMO_NETWORK_USER}",
             "--shell", "/usr/sbin/nologin", LOCAL_DEMO_NETWORK_USER)
+        say(f"created the local demo's overlay account {LOCAL_DEMO_NETWORK_USER} (a system account with no home), "
+            "which the fleet installer's check needs; it stays if this run is refused, and the next run uses it")
 
 
 def web_services():
@@ -4606,6 +4638,12 @@ def rename_officers(argv):
     args = rename_parser().parse_args(argv)
     INPUTS = Path(args.inputs)
     require(args.dry_run or os.geteuid() == 0, "Run subspace-setup as root (sudo).")
+    with setup_lock():
+        return rename(args)
+
+
+def rename(args):
+    """rename-officers, with the setup lock held."""
     answers = read_json(INPUTS / "answers.json", {})
     require(answers.get("slug"), "Set the fleet up first.")
     crew = rename_crew(answers, args.crew_names) if args.crew_names else {}
@@ -4938,8 +4976,7 @@ def main(argv):
             raise SetupError("The fleet registration is not valid JSON.") from None
         register_fleet(registration)
     elif argv and argv[0] == "rename-officers":
-        with setup_lock():
-            rename_officers(argv[1:])
+        rename_officers(argv[1:])
     elif argv and argv[0] == "toolchains":
         toolchains_command(argv[1:])
     elif argv and argv[0] == "demo":

@@ -43,6 +43,18 @@ VM, generate this installer's inputs with [`vm/setup.sh`](vm/setup.sh)
 (`subspace-setup` on the VM), add the Subspace API, lock the VM down and
 connect the desktop. The rest of this page describes the installer itself.
 
+`subspace-setup` keeps the fleet's inputs in `/root/fleet`. One run at a time
+holds `/run/lock/subspace-setup.lock`, dry runs included, and works on a private
+copy: a real run publishes its changes there only once the installer has
+accepted them, and a refused or interrupted run leaves `/root/fleet` as it was.
+Do not edit `/root/fleet` while setup runs: a run refuses to publish over an
+edit, and stops before installing if `fleet.json`, `fleet.secrets/` or
+`toolchains.json` change after its check. Keep the inputs as plain files and
+folders; setup refuses a symbolic link there. The one change a refused run
+can leave is a local demo's overlay account (`subspace-local-network`, a system
+account with no home), which setup creates before the check because the check
+needs it; the next run uses it.
+
 Use a fresh Ubuntu 24.04 LTS or Debian 12 VM, on amd64 or arm64. Copy the
 `subspace-installer/` directory onto the VM. Store the fleet files outside
 the repository.

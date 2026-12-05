@@ -189,17 +189,112 @@ def inputs_snapshot(root):
 
 
 class StagingTests(unittest.TestCase):
-    def test_key_vault_gets_a_new_value_only_once_the_run_publishes(self):
+    def test_key_vault_is_written_before_the_inputs_are_published(self):
         with tempfile.TemporaryDirectory() as root, patch.object(fleet_setup, "KeyVault") as vault:
+            live, scratch = Path(root) / "live", Path(root) / "scratch"
+            live.mkdir()
+            (live / "generated-secrets.json").write_text("{}\n")
+            before = inputs_snapshot(live)
             vault.return_value.get.return_value = None
-            store = fleet_setup.Secrets(Path(root), "example", "vault", defer=True)
+            vault.return_value.set.side_effect = fleet_setup.SetupError("Key Vault refused the write.")
+            staging = setup_inputs.Staging(live, scratch)
+            store = fleet_setup.Secrets(scratch, "example", "vault", defer=True)
             value = store.password("ergo-history")
             vault.return_value.set.assert_not_called()
-            live = Path(root) / "live"
+            # Key Vault refuses: the run stops before publishing, and the live inputs are as they were.
+            with self.assertRaisesRegex(fleet_setup.SetupError, "Key Vault refused"):
+                store.flush()
+            self.assertEqual(inputs_snapshot(live), before)
+            # Key Vault takes it, then the publish is refused: the next run reads the value back from Key Vault.
+            vault.return_value.set.side_effect = None
+            store.pending = {"subspace-example-ergo-history": value}
+            store.flush()
+            vault.return_value.set.assert_called_with("subspace-example-ergo-history", value)
+            (live / "fleet.json").write_text("{}\n")
+            with self.assertRaises(setup_inputs.Changed):
+                staging.publish()
+            vault.return_value.get.side_effect = lambda name: value if name == "subspace-example-ergo-history" else None
+            self.assertEqual(fleet_setup.Secrets(live, "example", "vault", defer=True).password("ergo-history"), value)
+
+    def test_links_in_the_inputs_are_refused_before_anything_is_copied(self):
+        with tempfile.TemporaryDirectory() as root:
+            live, elsewhere = Path(root) / "live", Path(root) / "elsewhere"
             live.mkdir()
-            store.publish(live)
-            vault.return_value.set.assert_called_once_with("subspace-example-ergo-history", value)
-            self.assertEqual(store.path, live / "generated-secrets.json")
+            elsewhere.mkdir()
+            (live / "fleet.secrets").symlink_to(elsewhere)
+            with self.assertRaisesRegex(setup_inputs.Refused, f"{live / 'fleet.secrets'} is a symbolic link"):
+                setup_inputs.Staging(live, Path(root) / "scratch")
+            self.assertFalse((Path(root) / "scratch").exists())
+            # Through setup, the refusal is setup's, before anything is read or written.
+            args = fleet_setup.parse_args(["--non-interactive", "--inputs", str(live), "--dry-run"])
+            with patch.object(fleet_setup, "INPUTS", live), patch.object(fleet_setup, "configure") as configure, \
+                    self.assertRaisesRegex(fleet_setup.SetupError, "is a symbolic link"):
+                fleet_setup.staged_configure(args)
+            configure.assert_not_called()
+
+    def test_a_new_folder_is_published_whole_even_if_the_publish_is_cut_short(self):
+        with tempfile.TemporaryDirectory() as root:
+            live, scratch = Path(root) / "live", Path(root) / "scratch"
+            live.mkdir()
+            staging = setup_inputs.Staging(live, scratch)
+            (scratch / "irc-tls").mkdir(mode=0o700)
+            for name in ("cert.pem", "key.pem"):
+                (scratch / "irc-tls" / name).write_text(name)
+            copy = shutil.copy2
+            copies = []
+
+            def interrupted(source, target, **options):
+                copies.append(source)
+                if len(copies) == 2:
+                    raise KeyboardInterrupt
+                return copy(source, target, **options)
+            copytree = shutil.copytree
+            with patch.object(setup_inputs.shutil, "copytree", side_effect=lambda source, target, **options: copytree(
+                    source, target, copy_function=interrupted, **options)), self.assertRaises(KeyboardInterrupt):
+                staging.publish()
+            # After the first file: no irc-tls in the live inputs, only the folder being published beside it.
+            self.assertFalse((live / "irc-tls").exists())
+            self.assertEqual(len(list(live.glob(setup_inputs.PUBLISHING + "*"))), 1)
+            # The next run clears it, and publishes the whole folder.
+            staging = setup_inputs.Staging(live, Path(root) / "again")
+            self.assertEqual(list(live.iterdir()), [])
+            shutil.copytree(scratch / "irc-tls", Path(root) / "again" / "irc-tls")
+            staging.publish()
+            self.assertEqual(sorted(path.name for path in (live / "irc-tls").iterdir()), ["cert.pem", "key.pem"])
+            self.assertEqual(stat.S_IMODE((live / "irc-tls").stat().st_mode), 0o700)
+
+    def test_a_file_edited_while_the_inputs_are_published_is_left_as_edited(self):
+        with tempfile.TemporaryDirectory() as root:
+            live, scratch = Path(root) / "live", Path(root) / "scratch"
+            live.mkdir()
+            (live / "answers.json").write_text("old\n")
+            staging = setup_inputs.Staging(live, scratch)
+            (scratch / "answers.json").write_text("new\n")
+            links = setup_inputs.links
+
+            def editing(path):
+                # After the publish's first look: an operator edits the file before its turn.
+                (live / "answers.json").write_text("edited\n")
+                return links(path)
+            with patch.object(setup_inputs, "links", side_effect=editing), \
+                    self.assertRaisesRegex(setup_inputs.Changed, "answers.json changed while setup published"):
+                staging.publish()
+            self.assertEqual((live / "answers.json").read_text(), "edited\n")
+
+    def test_the_guard_refuses_a_change_setup_did_not_make(self):
+        with tempfile.TemporaryDirectory() as root:
+            live = Path(root)
+            (live / "fleet.secrets").mkdir()
+            (live / "fleet.json").write_text("{}\n")
+            guard = setup_inputs.Guard(live, ("fleet.json", "fleet.secrets"), setup_inputs.tree(live)[0])
+            (live / "answers.json").write_text("not watched\n")
+            guard.check()
+            (live / "fleet.json").write_text('{"setup": true}\n')
+            guard.accept()
+            guard.check()
+            (live / "fleet.secrets" / "token").write_text("hand edit\n")
+            with self.assertRaisesRegex(setup_inputs.Changed, "changed after setup checked them"):
+                guard.check()
 
     def test_a_run_publishes_only_its_own_changes_and_none_over_an_edit_made_meanwhile(self):
         with tempfile.TemporaryDirectory() as root:
@@ -225,7 +320,7 @@ class StagingTests(unittest.TestCase):
 
     def test_one_setup_runs_at_a_time(self):
         said, held = [], threading.Event()
-        descriptor = os.open(fleet_setup.SETUP_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+        descriptor = os.open(fleet_setup.SETUP_LOCK, os.O_RDONLY | os.O_CREAT, 0o644)
         self.addCleanup(os.close, descriptor)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
 
@@ -3727,6 +3822,19 @@ class HostedApiSetupTests(unittest.TestCase):
                                          "--toolchains", "python@3.13", preflight=refused)
         self.assertEqual((error, order), (str(refused), []))
         self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
+
+    def test_an_edit_after_the_check_stops_the_run_before_anything_acts_on_it(self):
+        self.hosted_rerun()
+        publish = fleet_setup.setup_inputs.Staging.publish
+
+        def publishing(staging):
+            publish(staging)
+            # An operator adds a secret by hand once setup's check has passed.
+            (staging.live / "fleet.secrets" / "added-by-hand").write_text("token\n")
+        with patch.object(fleet_setup.setup_inputs.Staging, "publish", publishing):
+            error, order = self.hosted_rerun()
+        self.assertIn("changed after setup checked them", error)
+        self.assertEqual(order, ["check"])
 
     def test_a_hosted_run_checks_then_removes_ingress_isolates_and_installs(self):
         error, order = self.hosted_rerun()

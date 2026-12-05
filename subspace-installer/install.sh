@@ -368,23 +368,28 @@ start_services() {
     for unit in "${removing[@]}"; do
         rm -f -- "/etc/systemd/system/$unit"
     done
-    # After every fallible step before activation: the old preview publisher stops while earlier previews become
-    # the web server's group's, then starts again with the units below. A failure only warns: the units still start,
-    # and the next install shares them.
-    python3 "$app/lib/runtime.py" share-previews ||
-        printf 'subspace-fleet: warning: earlier previews could not be shared with the web server; the next install tries again.\n' >&2
     if [[ -e $state/pending ]]; then
         systemctl daemon-reload
         systemctl enable "${units[@]}"
-        systemctl restart "${units[@]}"
     else
         for unit in "${units[@]}"; do
             if ! systemctl is-enabled --quiet "$unit"; then
                 systemctl enable "$unit"
             fi
         done
+    fi
+    # After every fallible step before the units start: the old preview publisher stops while earlier previews become
+    # the web server's group's, then starts again with the units below, or here if starting them fails. A failure to
+    # share only warns: the next install tries again.
+    trap 'systemctl start subspace-fleet-preview-publisher.service 2>/dev/null || true' ERR
+    python3 "$app/lib/runtime.py" share-previews ||
+        printf 'subspace-fleet: warning: earlier previews could not be shared with the web server; the next install tries again.\n' >&2
+    if [[ -e $state/pending ]]; then
+        systemctl restart "${units[@]}"
+    else
         systemctl start "${units[@]}"
     fi
+    trap - ERR
     rm -f -- "$etc/retired-units"
 }
 
