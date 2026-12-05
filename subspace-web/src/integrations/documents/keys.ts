@@ -5,6 +5,8 @@ import { projectKeys } from "@/integrations/projects/keys.ts";
  * so a project refresh covers them; issue documents under the reference.
  */
 export const documentKeys = {
+  /** Every issue document's reads. */
+  issueDocuments: ["document"] as const,
   projectList: (projectKey: string) =>
     [...projectKeys.project(projectKey), "documents"] as const,
   projectDocument: (projectKey: string, documentId: string) =>

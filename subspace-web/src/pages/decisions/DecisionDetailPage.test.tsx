@@ -5,6 +5,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
+import { holdRefusal } from "@/test/held-refusal.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -45,6 +46,34 @@ describe("a decision", () => {
         }),
       ).toBeNull();
       expect(screen.queryByRole("region", { name: "Your answer" })).toBeNull();
+    });
+
+    it("shows nothing cached for a decision reopened after access changed", async () => {
+      const { router, services } = await opened("/decisions/D-00042-PLAT");
+
+      const heading = {
+        level: 2,
+        name: "Rotate agent API tokens every 30 days",
+      };
+
+      expect(screen.getByRole("heading", heading)).toBeVisible();
+      await router.navigate({ to: "/issues" });
+
+      // Access changes while the page is closed, and the read is refused.
+      services.live.announceAccessChanged();
+
+      const read = holdRefusal("*/api/v1/decisions/:id", 404);
+
+      await router.navigate({ href: "/decisions/D-00042-PLAT" });
+      await read.started;
+
+      expect(screen.queryByRole("heading", heading)).toBeNull();
+      expect(screen.queryByRole("region", { name: "Your answer" })).toBeNull();
+
+      read.release();
+      await expect(
+        screen.findByRole("heading", { name: "Decision not found" }),
+      ).resolves.toBeVisible();
     });
 
     it("shows a proposal with its options, properties and actions", async () => {

@@ -8,6 +8,7 @@ export const decisionKeys = {
   allCounts: ["decisions", "counts"] as const,
   counts: (filters: Omit<DecisionFilters, "status">) =>
     ["decisions", "counts", filters] as const,
+  details: ["decisions", "detail"] as const,
   /** One decision by the reference in the address (an identifier or a UUID), upper-cased. */
   detail: (reference: string) =>
     ["decisions", "detail", reference.toUpperCase()] as const,

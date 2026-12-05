@@ -5,6 +5,7 @@ import { HttpResponse, delay, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
+import { holdRefusal } from "@/test/held-refusal.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -264,6 +265,29 @@ describe("other documents and states", () => {
         name: "Session storage design Design",
       }),
     ).toBeNull();
+  });
+
+  it("shows nothing cached for a document reopened after access changed", async () => {
+    const { router, services } = await renderApp("/documents/PLAT-DOC-4");
+    const heading = { level: 2, name: "Session storage design Design" };
+
+    await screen.findByRole("heading", heading);
+    await router.navigate({ to: "/issues" });
+
+    // Access changes while the page is closed, and the read is refused.
+    services.live.announceAccessChanged();
+
+    const read = holdRefusal("*/api/v1/documents/:reference", 403);
+
+    await router.navigate({ href: "/documents/PLAT-DOC-4" });
+    await read.started;
+
+    expect(screen.queryByRole("heading", heading)).toBeNull();
+
+    read.release();
+    await expect(
+      screen.findByRole("heading", { name: "Document not found" }),
+    ).resolves.toBeVisible();
   });
 
   it("says when the document did not load, and tries again", async () => {
