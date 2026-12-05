@@ -133,7 +133,7 @@ def require(condition, message):
 
 def enabled(cfg):
     """Whether this fleet has anything to serve."""
-    return bool(cfg["mockupPreviews"]["enabled"] or cfg["officerCode"] or cfg["sites"])
+    return bool(mockups.local(cfg["mockupPreviews"]) or cfg["officerCode"] or cfg["sites"])
 
 
 def management(cfg):
@@ -767,7 +767,7 @@ def render(cfg, layout, officer, files, tokens, management_key, caddy):
     files the sites' certificates and keys and tokens their read-gateway tokens."""
     blocks, wanted, endpoints = [], {}, set()
     previews = cfg["mockupPreviews"]
-    if previews["enabled"]:
+    if mockups.local(previews):
         blocks.append(mockups.block(layout.previews, previews["port"]))
     if officer:
         blocks.append(officer.blocks)

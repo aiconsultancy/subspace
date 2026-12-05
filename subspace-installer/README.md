@@ -820,6 +820,60 @@ If the default release lacks it, pass `--stargate-ref` with a compatible
 revision, such as `dd89f0b67211482cc9243fbac4691453fc532671`.
 Use `--no-mockup-previews` when keeping an older, incompatible Stargate pin.
 
+
+#### Cloudflare Access previews
+
+Run the following from the workstation. Start without `--apply` to check the
+Cloudflare account, zone, hostname and Access configuration. Choose a dedicated
+hostname and Worker. Use a reusable Access Allow policy for the intended
+audience and the corresponding identity provider. Use `--email-domain example.com`
+in place of `--policy-id` to have the installer create a reusable policy.
+Pass `--workers-token-file` when using a separate token for Workers and routes.
+
+```bash
+./install.sh preview-cloudflare \
+  --account-id "$CLOUDFLARE_ACCOUNT_ID" --zone-id "$CLOUDFLARE_ZONE_ID" \
+  --hostname previews.example.com --worker example-fleet-previews \
+  --identity-provider-id "$ACCESS_IDP_ID" --policy-id "$ACCESS_POLICY_ID" \
+  --api-token-file "$CLOUDFLARE_TOKEN_FILE" --apply
+```
+
+The workstation token needs Zone Read, DNS Read, Workers Routes Write,
+Workers Scripts Write, Access applications and policies Write, and Access
+identity provider Read in the selected account and zone. The command creates
+or checks the Access application before binding the Worker to its hostname.
+For a planned cutover from a DNS-only A record, pass
+`--replace-dns-only-address` with that record's current address and grant the
+workstation token DNS Write. Confirm the origin redirects a signed-out
+browser to Access before installing the publisher.
+
+After provisioning, the command prints the non-secret publisher settings.
+Combine them with an `apiToken` field for a Workers Scripts Write credential
+in a mode-0600 JSON file. Scope the credential to the preview Worker where
+supported. Run the usual fleet installer with:
+
+```bash
+./install.sh --target example-fleet --yes --stargate-ref "$STARGATE_SHA" \
+  --preview-backend cloudflare --preview-url https://previews.example.com \
+  --preview-cloudflare-credentials-file "$PREVIEW_CREDENTIALS_FILE"
+```
+
+The fleet saves the backend choice and the credential file path for reruns.
+When supplying the path directly to `subspace-setup` or setting
+`mockupPreviews.cloudflareCredentialsFile` in `fleet.json`, use an absolute
+path to a root-owned private file on the VM. Systemd passes it to the publisher.
+The Cloudflare management token stays on the operator workstation.
+
+Captains keep using `stargate_serve`. The publisher uploads static files to
+Workers Static Assets. A preview is served for seven days. The Worker
+requires Cloudflare Access authentication for every file. Remove any
+operator site with `"upstream": "previews"` from the fleet configuration
+before switching to Cloudflare. The new backend starts with an empty
+snapshot. To return to workstation-only Caddy previews, use
+`--preview-backend caddy --preview-url tunnel`. Withdraw any Cloudflare
+previews you want removed immediately while the Cloudflare publisher is still
+active. Other Cloudflare previews continue to expire on their original schedule.
+
 ### Screenshots
 
 Agents always need to take screenshots, of web pages and of desktop apps, so

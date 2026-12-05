@@ -360,7 +360,11 @@ def parse_args(argv):
     parser.add_argument("--stargate-api", choices=["auto", "on", "off"],
                         help="enable Stargate's Fleet API (default auto: when the pinned Stargate has it)")
     parser.add_argument("--mockup-previews", action=argparse.BooleanOptionalAction, default=None,
-                        help="install Caddy and the captain preview tool (default on; keeps the saved choice)")
+                        help="install the captain preview tool (default on; keeps the saved choice)")
+    parser.add_argument("--preview-backend", choices=("caddy", "cloudflare"),
+                        help="serve previews with private Caddy (default) or Cloudflare Access")
+    parser.add_argument("--preview-cloudflare-credentials-file",
+                        help="absolute path to the root-only Cloudflare publisher credentials JSON on the VM")
     parser.add_argument("--impeccable", action=argparse.BooleanOptionalAction, default=None,
                         help="install the Impeccable skill for captains (default on; keeps the saved choice)")
     parser.add_argument("--preview-url", help="dedicated private HTTP or HTTPS preview origin; "
@@ -801,6 +805,10 @@ def gather(args, saved):
     preview = {**installed.get("mockupPreviews", {}), **answers.get("mockupPreviews", {})}
     if args.mockup_previews is not None:
         preview["enabled"] = args.mockup_previews
+    if args.preview_backend is not None:
+        preview["backend"] = args.preview_backend
+    if args.preview_cloudflare_credentials_file is not None:
+        preview["cloudflareCredentialsFile"] = args.preview_cloudflare_credentials_file
     if args.preview_url == "tunnel":
         preview["url"] = None
     elif args.preview_url is not None:
@@ -3957,7 +3965,7 @@ def summary(answers, members, stargate_api, installed, lockdown_id=""):
         ports.insert(0, API_PORT)
     if stargate_api:
         ports.append(STARGATE_API_PORT)
-    if previews_on:
+    if previews_on and not mockups.cloudflare(previews):
         ports.append(previews["port"])
     values = {
         "SUBSPACE_FLEET_SLUG": answers["slug"],
