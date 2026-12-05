@@ -1225,6 +1225,16 @@ def require_peer_message_source(cfg, installed_only=False):
 
 
 def require_officer_tool_sources(cfg, installed_only=False):
+    dispatch = cfg.get("agentDispatch") or {}
+    if dispatch.get("morningSummary"):
+        ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
+        marker = ('options.scope === "initiative"' if dispatch.get("enabled") or dispatch.get("decisionOutcomeDms")
+                  else '"socketPath" in dispatch.api')
+        check_stargate_source(
+            stargate_checkout(ref), repo, ref, "src/app/morning-summary.ts",
+            "Initiative morning summaries require a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
+            installed_only, marker=marker, pinned=True,
+        )
     paths = []
     capabilities = {}
     manifest = "scripts/officer-tools-contract.json"
