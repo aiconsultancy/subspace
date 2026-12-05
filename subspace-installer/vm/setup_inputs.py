@@ -93,6 +93,11 @@ def inside(relative, folder):
     return relative != folder and (folder == "." or relative.startswith(f"{folder}/"))
 
 
+def covered(relative, names):
+    """Whether relative (to the inputs) is one of names, files or folders, or inside one."""
+    return relative is not None and any(relative == name or inside(relative, name) for name in names)
+
+
 def state(path):
     """A file's (SHA-256, mode) as tree() gives it; None when absent, False when not a regular file."""
     try:
@@ -188,14 +193,16 @@ class Guard:
         self.root, self.names = root, tuple(names)
         self.expected = self.watching(checked)
 
-    def watching(self, found):
-        """The watched files and folder modes of a tree() result, keyed by relative path."""
+    def watching(self, found, names=None):
+        """The files and folder modes of a tree() result under names (the watched ones unless given), keyed by
+        relative path, a folder's with a trailing slash."""
+        names = names or self.names
         files, folders = found
-        return {**{relative: value for relative, value in files.items() if self.watched(relative)},
-                **{f"{relative}/": mode for relative, mode in folders.items() if self.watched(relative)}}
+        return {**{relative: value for relative, value in files.items() if covered(relative, names)},
+                **{f"{relative}/": mode for relative, mode in folders.items() if covered(relative, names)}}
 
     def watched(self, relative):
-        return relative is not None and any(relative == name or inside(relative, name) for name in self.names)
+        return covered(relative, self.names)
 
     def relative(self, path):
         try:
@@ -204,9 +211,16 @@ class Guard:
             return None
 
     def verify(self, path):
-        """Before setup reads or replaces path: it is still as checked or as setup wrote it."""
+        """Before setup reads, replaces or sets the mode of path: it is still as checked or as setup wrote it. A
+        folder's mode is compared once recorded; a folder setup makes is new to the record, its files are not."""
         relative = self.relative(path)
-        if self.watched(relative) and not unchanged(self.root / relative, self.expected.get(relative)):
+        if not self.watched(relative):
+            return
+        if (self.root / relative).is_dir():
+            recorded = self.expected.get(f"{relative}/")
+            if recorded is not None and stat.S_IMODE((self.root / relative).stat().st_mode) != recorded:
+                raise Changed(self.changed(f"{relative}/"))
+        elif not unchanged(self.root / relative, self.expected.get(relative)):
             raise Changed(self.changed(relative))
 
     def wrote(self, path):
@@ -223,9 +237,9 @@ class Guard:
     def verify_copy(self, folder, names):
         """The copy in folder of the watched inputs names is exactly what the guard holds (contents, modes and
         entries); then the live inputs once more."""
-        found = {relative: value for relative, value in self.watching(tree(folder)).items()}
+        found = self.watching(tree(folder), names)
         expected = {relative: value for relative, value in self.expected.items()
-                    if any(relative.rstrip("/") == name or relative.startswith(f"{name}/") for name in names)}
+                    if covered(relative.rstrip("/"), names)}
         if found != expected:
             raise Changed(self.changed(sorted(set(found.items()) ^ set(expected.items()))[0][0]))
         self.check()

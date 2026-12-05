@@ -182,6 +182,12 @@ def publish_and_drop_the_copy():
     return patch.object(fleet_setup.setup_inputs.Staging, "publish", publishing)
 
 
+def access(answers):
+    """api_access() as a run resolves it, signed local access from the planned API block."""
+    signed = bool(answers.get("api")) and fleet_setup.local_signed_api({"api": fleet_setup.planned_api_block(answers)})
+    return fleet_setup.api_access(answers, signed)
+
+
 def installed_fleet():
     """The fleet configuration in the inputs, as setup passes the one it installed to summary()."""
     return fleet_setup.read_json(fleet_setup.INPUTS / "fleet.json", {}) or {}
@@ -899,7 +905,7 @@ class SetupInputsTests(unittest.TestCase):
                 patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "metadata_users", return_value=[]):
 
             def port_users():
-                args = fleet_setup.isolation_args(isolation, {})
+                args = fleet_setup.isolation_args(isolation, {}, access(isolation))
                 return [arg for previous, arg in zip(args, args[1:]) if previous == "--port-user"]
 
             self.assertEqual(port_users(), ["3000:ss-fleet-gateway"])
@@ -1995,6 +2001,13 @@ class SetupInputsTests(unittest.TestCase):
                 guard.check()
                 self.assertEqual(stat.S_IMODE((folder / "hook-token").stat().st_mode), 0o444)
                 self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+        # A hand edit is refused when setup sets its mode, not taken for setup's own.
+        (folder / "hook-token").chmod(0o600)
+        (folder / "hook-token").write_text("by hand\n")
+        with patch.object(fleet_setup, "GUARD", guard), \
+                self.assertRaisesRegex(setup_inputs.Changed, "hook-token changed after setup checked"):
+            fleet_setup.set_mode(folder / "hook-token", 0o444)
+        self.assertEqual(stat.S_IMODE((folder / "hook-token").stat().st_mode), 0o600)
 
     def test_a_signed_local_fleet_with_fleet_checkout_reruns_with_an_adopted_initiative(self):
         # A local API with signed access: the plan and the registration both validate the enrolled fleet, which
@@ -2698,20 +2711,21 @@ class AgentDispatchSetupTests(unittest.TestCase):
     def test_only_the_gateway_user_may_also_reach_the_api(self):
         answers = {"operator": "operator", "api": True, "agentDispatch": True, "metadataUsers": []}
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "metadata_users", return_value=[]):
-            self.assertIn("3000:ss-fleet-gateway", fleet_setup.isolation_args(answers, {}))
-            self.assertIn("3000:ss-fleet-gateway", fleet_setup.isolation_args({**answers, "agentDispatch": False}, {}))
-            self.assertNotIn("--port-user", fleet_setup.isolation_args(
-                {**answers, "agentDispatch": False, "agentListener": True, "organisation": "local"}, {}))
+            self.assertIn("3000:ss-fleet-gateway", fleet_setup.isolation_args(answers, {}, access(answers)))
+            self.assertIn("3000:ss-fleet-gateway", fleet_setup.isolation_args({**answers, "agentDispatch": False}, {},
+                                                                     access({**answers, "agentDispatch": False})))
+            listening = {**answers, "agentDispatch": False, "agentListener": True, "organisation": "local"}
+            self.assertNotIn("--port-user", fleet_setup.isolation_args(listening, {}, access(listening)))
         with patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError), \
                 patch.object(fleet_setup, "metadata_users", return_value=[]):
-            self.assertNotIn("--port-user", fleet_setup.isolation_args(answers, {}))
+            self.assertNotIn("--port-user", fleet_setup.isolation_args(answers, {}, access(answers)))
 
     def test_only_the_officers_may_reach_the_agent_listener(self):
         answers = {"operator": "operator", "api": True, "agentDispatch": True, "metadataUsers": [],
                    "agentListener": True, "organisation": "local"}
         config = {"rearAdmiral": {"id": "atlas"}, "captains": [{"id": "orion"}, {"id": "vega"}]}
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "metadata_users", return_value=[]):
-            args = fleet_setup.isolation_args(answers, config)
+            args = fleet_setup.isolation_args(answers, config, access(answers))
         protected = [args[i + 1] for i, arg in enumerate(args) if arg == "--operator-only-port"]
         self.assertEqual(protected, [str(fleet_setup.API_PORT), "5432", str(fleet_setup.AGENT_API_PORT)])
         exceptions = [args[i + 1] for i, arg in enumerate(args) if arg == "--port-user"]
@@ -2719,7 +2733,7 @@ class AgentDispatchSetupTests(unittest.TestCase):
         # Officers not yet created get no exception; setup isolates again after the installer has run.
         with patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError), \
                 patch.object(fleet_setup, "metadata_users", return_value=[]):
-            args = fleet_setup.isolation_args(answers, config)
+            args = fleet_setup.isolation_args(answers, config, access(answers))
         self.assertIn(str(fleet_setup.AGENT_API_PORT), args)
         self.assertNotIn("--port-user", args)
 
@@ -2927,7 +2941,7 @@ class ExternalDatabaseTests(unittest.TestCase):
     def test_the_lockdown_keeps_the_api_ports_and_drops_the_postgresql_one(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "metadata_users", return_value=[]):
-            args = fleet_setup.isolation_args(answers, {"rearAdmiral": {"id": "atlas"}})
+            args = fleet_setup.isolation_args(answers, {"rearAdmiral": {"id": "atlas"}}, access(answers))
         protected = [args[i + 1] for i, arg in enumerate(args) if arg == "--operator-only-port"]
         self.assertEqual(protected, [str(fleet_setup.API_PORT), str(fleet_setup.AGENT_API_PORT)])
         self.assertIn(f"{fleet_setup.API_PORT}:ss-fleet-gateway", args)
@@ -4016,9 +4030,9 @@ class HostedApiSetupTests(unittest.TestCase):
                          stat.S_IMODE(Path(config_path).parent.stat().st_mode)))
         isolation_args, isolated = fleet_setup.isolation_args, []
 
-        def isolating(answers, config, ingress=None, access=None):
+        def isolating(answers, config, access, ingress=None):
             isolated.append(config)
-            return isolation_args(answers, config, ingress, access)
+            return isolation_args(answers, config, access, ingress)
         with patch.object(fleet_setup, "isolation_args", isolating):
             error, _ = self.hosted_rerun(installer=installing)
         self.assertEqual(error, "stop here")

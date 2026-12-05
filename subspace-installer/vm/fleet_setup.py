@@ -211,6 +211,7 @@ def guarded(path, wrote=False):
 
 def set_mode(path, mode):
     """chmod path, through the guard (a file or folder of the inputs the install is built from)."""
+    guarded(path)
     os.chmod(path, mode)
     guarded(path, wrote=True)
 
@@ -4251,7 +4252,8 @@ def configure(args, staging):
     # Keep the agents away from operator-only ports and cloud metadata before any service starts.
     # This never blocks the operator, so it applies at once and is never rolled back.
     run(HERE / "lockdown.sh", "isolate",
-        *isolation_args(answers, read_json(INPUTS / FLEET_CONFIG, {}) or {}, ingress))
+        *isolation_args(answers, read_json(INPUTS / FLEET_CONFIG, {}) or {}, api_access(answers, local_signing),
+                        ingress))
     api_block, token, history = None, "", None
     if answers["api"]:
         run(HERE / "docker.sh")
@@ -4323,8 +4325,7 @@ def configure(args, staging):
     # against the guard's record as it is made. (irc-tls/ and api-irc-auth/ stay the live paths fleet.json names,
     # which the installed fleet keeps using; setup made them, and the guard checks them again here.) From here the
     # run reads no live installer input, so the guard ends.
-    GUARD.check()
-    access = api_access(answers)
+    access = api_access(answers, local_signing)
     config_path = install_copy(staging.scratch.parent / "install")
     GUARD.verify_copy(config_path.parent, INSTALLER_INPUTS)
     GUARD = None
@@ -4336,7 +4337,7 @@ def configure(args, staging):
     if dispatch_uses_api(answers) or answers["api"]:
         # The installer has created the officers' users and Stargate's gateway user: let the gateway, and only it,
         # reach the API's port, and the officers, and only they, reach the agent listener.
-        run(HERE / "lockdown.sh", "isolate", *isolation_args(answers, installed, ingress, access))
+        run(HERE / "lockdown.sh", "isolate", *isolation_args(answers, installed, access, ingress))
     if restart_view:
         run("systemctl", "restart", runtime.PREFIX + "view.service", runtime.PREFIX + "view-reader.service")
     if stargate_api:
@@ -4353,7 +4354,7 @@ def configure(args, staging):
 
     lockdown_id = ""
     if answers["lockdown"]:
-        lockdown = [HERE / "lockdown.sh", "apply", *isolation_args(answers, installed, ingress, access)]
+        lockdown = [HERE / "lockdown.sh", "apply", *isolation_args(answers, installed, access, ingress)]
         for address in answers["sshFrom"]:
             lockdown += ["--ssh-from", address]
         for value in answers["allowPorts"]:
@@ -4463,17 +4464,16 @@ def local_demo_api_tls(folder):
         path.chmod(0o600)
 
 
-def api_access(answers):
-    """The API on this VM's access choices isolation needs, as (signed local access, agent listener)."""
-    if not answers["api"]:
-        return False, False
-    return local_signed_api({"api": planned_api_block(answers)}), api_environment(answers, {})[1]
+def api_access(answers, signed):
+    """The API on this VM's access choices isolation needs, as (signed local access, agent listener): signed is the
+    run's own decision (local_signed_api of its planned inputs)."""
+    return signed, bool(answers["api"]) and api_environment(answers, {})[1]
 
 
-def isolation_args(answers, config, ingress=None, access=None):
+def isolation_args(answers, config, access, ingress=None):
     """lockdown.sh options that keep the agents away from operator-only ports and cloud metadata. access is
-    api_access(), resolved now unless given (after the install, as the run resolved it before)."""
-    signed, listener = access or api_access(answers)
+    api_access(), which a run resolves before the install and keeps after it."""
+    signed, listener = access
     args = ["--operator", answers["operator"], "--protect-metadata"]
     if answers["api"] or (INPUTS / "api.env").is_file():
         # The API (development sign-in) and PostgreSQL, also through their container addresses,

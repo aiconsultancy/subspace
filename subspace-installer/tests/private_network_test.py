@@ -68,7 +68,8 @@ class SetupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as inputs, patch.object(fleet_setup, "INPUTS", Path(inputs)), \
                 patch.object(fleet_setup, "metadata_users", return_value=[]), \
                 patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError):
-            args = fleet_setup.isolation_args(answers, {}, IngressPlan(Network.parse(CHOICE), 3000, "", ""))
+            args = fleet_setup.isolation_args(answers, {}, fleet_setup.api_access(answers, False),
+                                              IngressPlan(Network.parse(CHOICE), 3000, "", ""))
         self.assertIn("3000:subspace-ingress", args)
         self.assertNotIn("443", args)
         self.assertNotIn("6697", args)
