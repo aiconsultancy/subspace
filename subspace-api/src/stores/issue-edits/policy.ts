@@ -140,12 +140,12 @@ export function editIssueWith(
   member: Member,
   reference: string,
   payload: typeof EditIssue.Type,
+  fleetOfferId?: string,
 ) {
   return Effect.gen(function* () {
     const {
       version,
       primaryFleetDispatch,
-      fleetOfferId,
       labelIds,
       parentId,
       relations,
@@ -290,7 +290,6 @@ export function editIssueWith(
     const fields = Object.keys(payload).filter(
       (field) =>
         field !== "version" &&
-        field !== "fleetOfferId" &&
         field !== "assignUnassignedChildren" &&
         field !== "moveOpenChildren" &&
         !(tracker && field === "stateId"),

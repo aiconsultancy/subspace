@@ -160,11 +160,9 @@ async function checkFleetRotation(
     readyForAgents: true,
   });
   expect(offered.status).toBe(201);
-  const { id, version, identifier } = (await offered.json()) as {
-    id: string;
-    version: number;
-    identifier: string;
-  };
+  const issue = (await offered.json()) as { id: string; version: number; identifier: string };
+  const { id, identifier } = issue;
+  let { version } = issue;
   const order = [...fleets].sort((a, b) => a.id.localeCompare(b.id));
   const start = (Number(identifier.split("-").at(-1)) - 1) % order.length;
   const first = order[start]!;
@@ -216,10 +214,10 @@ async function checkFleetRotation(
   ).toBe(409);
   expect(
     (
-      await api.call(path, await second.token(), "PATCH", {
+      await api.call(`${path}/fleet-offer/accept`, await second.token(), "POST", {
         version,
         assigneeId,
-        fleetOfferId: nextId,
+        offerId: nextId,
       })
     ).status,
   ).toBe(409);
@@ -228,23 +226,29 @@ async function checkFleetRotation(
   expect(await claim(second.token, nextId, 30)).toMatchObject({ kind: "held" });
   expect(
     (
-      await api.call(path, await first.token(), "PATCH", {
+      await api.call(`${path}/fleet-offer/accept`, await first.token(), "POST", {
         version,
         assigneeId,
-        fleetOfferId: offerId,
+        offerId,
       })
     ).status,
   ).toBe(409);
+  const edited = await api.call(path, admin, "PATCH", {
+    version,
+    title: "Shared automatic offer (edited)",
+  });
+  expect(edited.status).toBe(200);
   expect(await claim(second.token, nextId, 30, true)).toEqual({ kind: "waiting" });
+  ({ version } = (await edited.json()) as { version: number });
 
   const againId = crypto.randomUUID();
   expect(await claim(first.token, againId, 30)).toMatchObject({ kind: "held" });
   expect(await claim(first.token, againId, 30, true)).toEqual({ kind: "waiting" });
   expect(await claim(second.token, nextId, 30)).toMatchObject({ kind: "held" });
-  const result = await api.call(path, await second.token(), "PATCH", {
+  const result = await api.call(`${path}/fleet-offer/accept`, await second.token(), "POST", {
     version,
     assigneeId,
-    fleetOfferId: nextId,
+    offerId: nextId,
   });
   expect(result.status).toBe(200);
   expect(await result.json()).toMatchObject({

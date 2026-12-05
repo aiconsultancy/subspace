@@ -202,10 +202,15 @@ export const FleetOfferResult = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("held"), remainingMs: Schema.Int }),
 ]);
 
+export const AssignFleetOffer = Schema.Struct({
+  version: Version,
+  assigneeId: Uuid,
+  offerId: Uuid,
+});
+
 export const EditIssue = Schema.Struct({
   /** Require the caller's fleet to still be primary when accepting or closing an automatic offer. */
   primaryFleetDispatch: Schema.optional(Schema.Literal(true)),
-  fleetOfferId: Schema.optional(Uuid),
   relations: Schema.optional(
     Schema.Struct({
       add: Schema.optional(Schema.NullOr(RelationList)),

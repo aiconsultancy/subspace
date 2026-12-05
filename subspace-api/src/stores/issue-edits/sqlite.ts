@@ -160,6 +160,7 @@ export function editIssueSqlite(
   member: Member,
   reference: string,
   payload: typeof EditIssue.Type,
+  fleetOfferId?: string,
 ) {
   return activity.withIssueActivity((tx, append) =>
     Effect.gen(function* () {
@@ -168,6 +169,7 @@ export function editIssueSqlite(
         member,
         reference,
         payload,
+        fleetOfferId,
       );
       return yield* issueDetailSqlite(tx, member, id);
     }),

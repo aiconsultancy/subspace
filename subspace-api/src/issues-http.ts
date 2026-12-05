@@ -6,6 +6,7 @@ import { HumanApprovalStatus, humanApprovalStatus } from "./human-approvals";
 import {
   ActivityPage,
   ActivityQuery,
+  AssignFleetOffer,
   Comment,
   CommentInput,
   EditIssue,
@@ -224,6 +225,15 @@ export const issueGroup = HttpApiGroup.make("issues")
       OpenApi.Description,
       "Claim or pass the current automatic offer turn for a shared issue.",
     ),
+    HttpApiEndpoint.post("assignFleetOffer", "/issues/:reference/fleet-offer/accept", {
+      params,
+      payload: AssignFleetOffer,
+      success: IssueDetail,
+      error: endpointErrors,
+    }).annotate(
+      OpenApi.Description,
+      "Assign the issue to the captain accepting the active fleet offer.",
+    ),
     HttpApiEndpoint.post("archiveIssue", "/issues/:reference/archive", {
       params,
       payload: optionalVersion,
@@ -401,6 +411,13 @@ export const issuesHandlers = (
     .handle("fleetOffer", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) => fleetOffer(member, params.reference, payload)),
+      ),
+    )
+    .handle("assignFleetOffer", ({ params, payload: { offerId, ...edit } }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          editIssue(member, params.reference, edit, offerId),
+        ),
       ),
     )
     .handle("archiveIssue", ({ params, payload }) =>

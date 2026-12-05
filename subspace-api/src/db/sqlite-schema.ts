@@ -1062,6 +1062,7 @@ export const issues = sqliteTable(
       sql`(${t.description} is null) = (${t.descriptionKey} is null)`,
     ),
     dateCheck("issues", t.dueDate),
+    jsonCheck("issues", t.fleetOffer, "object"),
     jsonCheck("issues", t.relayedCrew, "object"),
   ],
 );

@@ -1187,7 +1187,7 @@ describe("PostgreSQL schema conformance", () => {
     expect(actual).toEqual(expected);
   });
 
-  test("every PostgreSQL enum, boolean, date and JSON column is constrained in the baseline DDL", async () => {
+  test("every PostgreSQL enum, boolean, date and JSON column is constrained in migrated SQLite", async () => {
     const client = await openDatabase();
     const ddl = new Map(
       client

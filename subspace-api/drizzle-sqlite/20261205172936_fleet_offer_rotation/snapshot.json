@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "63f96d52-368a-413f-bad3-eeaec310dff3",
+  "id": "4b9e2373-0f4d-41f5-9cd2-47a95e9da62d",
   "prevIds": [
     "03e9fe24-de49-455e-bc7e-50cea959fcb3"
   ],
@@ -11450,6 +11450,12 @@
       "table": "issues",
       "name": "issues_due_date_date",
       "value": "\"due_date\" is date(\"due_date\")",
+      "entityType": "checks"
+    },
+    {
+      "table": "issues",
+      "name": "issues_fleet_offer_json",
+      "value": "json_valid(\"fleet_offer\") and json_type(\"fleet_offer\") = 'object'",
       "entityType": "checks"
     },
     {

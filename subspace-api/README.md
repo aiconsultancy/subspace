@@ -1965,8 +1965,9 @@ the flag.
 The rear admiral claims or passes a turn with
 `POST /api/v1/issues/{reference}/fleet-offer`, using the issue version, an
 offer UUID and a timeout in seconds. A held turn returns the time remaining.
-An automatic assignment uses that UUID as `fleetOfferId` in the versioned
-issue edit. The API checks the live turn and the accepting captain's fleet
+An automatic assignment submits that UUID as `offerId` with the issue
+version and captain's user ID to
+`POST /api/v1/issues/{reference}/fleet-offer/accept`. The API checks the live turn and the accepting captain's fleet
 in the assignment transaction. This endpoint returns `legacy` for issues
 assigned to one fleet so the gateway can use its existing local offer flow.
 

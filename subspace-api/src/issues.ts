@@ -435,7 +435,12 @@ export const createIssue = (
     sqlite: (activity) => createIssueSqlite(activity, member, payload, idempotencyKey),
   });
 
-export const editIssue = (member: Member, reference: string, payload: typeof EditIssue.Type) =>
+export const editIssue = (
+  member: Member,
+  reference: string,
+  payload: typeof EditIssue.Type,
+  fleetOfferId?: string,
+) =>
   onBackend({
     postgres: (db) =>
       db.transaction((tx) =>
@@ -446,11 +451,12 @@ export const editIssue = (member: Member, reference: string, payload: typeof Edi
             member,
             reference,
             payload,
+            fleetOfferId,
           );
           return yield* detailFrom(tx, member, id);
         }),
       ),
-    sqlite: (activity) => editIssueSqlite(activity, member, reference, payload),
+    sqlite: (activity) => editIssueSqlite(activity, member, reference, payload, fleetOfferId),
   });
 
 export const fleetOffer = (
