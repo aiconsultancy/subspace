@@ -18,7 +18,11 @@ export interface FilePreviewBodyProps {
   readonly download: FileDownload;
 }
 
-/** A fetched file's preview, by the kind its bytes and name were judged to be. */
+/**
+ * A fetched file's preview, by the kind its bytes and name were judged to
+ * be. The Office views are keyed on the file, so moving to another cached
+ * file starts afresh rather than keeping a failure or a sheet choice.
+ */
 export function FilePreviewBody({
   item,
   title,
@@ -78,6 +82,7 @@ export function FilePreviewBody({
     case "docx": {
       return (
         <WordView
+          key={item.url}
           item={item}
           blob={blob}
           title={title}
@@ -90,6 +95,7 @@ export function FilePreviewBody({
     case "xlsx": {
       return (
         <SheetView
+          key={item.url}
           item={item}
           blob={blob}
           title={title}
