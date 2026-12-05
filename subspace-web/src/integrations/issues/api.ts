@@ -75,7 +75,12 @@ export async function fetchChildren(
   return fetchIssues(api, { parent: parentKey, includeArchived: "false" });
 }
 
-export async function fetchRelations(api: ApiClient, reference: string) {
+/** An issue's relations after the first page the detail carries, from its cursor. */
+export async function fetchRelations(
+  api: ApiClient,
+  reference: string,
+  cursor: string,
+) {
   return collectPages(
     async (page) =>
       api.unwrap(
@@ -86,7 +91,7 @@ export async function fetchRelations(api: ApiClient, reference: string) {
           },
         }),
       ),
-    { maxPages: 1 },
+    { cursor, maxPages: 1 },
   );
 }
 
@@ -170,26 +175,6 @@ export async function fetchThreads(
   return threads.toSorted((a, b) =>
     a.root.createdAt.localeCompare(b.root.createdAt),
   );
-}
-
-/** Whether `userId` follows the issue, read from its subscribers. */
-export async function fetchFollowing(
-  api: ApiClient,
-  reference: string,
-  userId: string,
-) {
-  const { items } = await collectPages(async (page) =>
-    api.unwrap(
-      api.client.GET("/api/v1/issues/{reference}/subscribers", {
-        params: {
-          path: { reference },
-          query: page,
-        },
-      }),
-    ),
-  );
-
-  return items.some((person) => person.userId === userId);
 }
 
 export async function setFollowing(

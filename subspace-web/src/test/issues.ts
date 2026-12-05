@@ -1,5 +1,7 @@
-/** Queries the issue pages' tests share. */
+/** Queries and set-ups the issue pages' tests share. */
 import { screen } from "@testing-library/react";
+
+import { issueStore, keyOf } from "@/mocks/handlers/issues-store.ts";
 
 /** How long a first page load may take when the whole suite runs at once. */
 const firstLoadMs = 4000;
@@ -34,4 +36,28 @@ export function headerEdit() {
   if (!first) throw new Error("No Edit button");
 
   return first;
+}
+
+/**
+ * Relates `key` to every other issue in its project it is not linked to
+ * yet, so its detail has more relations than its first page holds.
+ */
+export function relateToWholeProject(key: string) {
+  const store = issueStore();
+  const project = key.slice(0, key.indexOf("-") + 1);
+
+  const linked = new Set(
+    store.relations.flatMap((relation) => {
+      if (relation.from === key) return [relation.to];
+
+      return relation.to === key ? [relation.from] : [];
+    }),
+  );
+
+  for (const issue of store.issues) {
+    const other = keyOf(issue);
+
+    if (other.startsWith(project) && other !== key && !linked.has(other))
+      store.relations.push({ from: key, kind: "relatedTo", to: other });
+  }
 }

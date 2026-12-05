@@ -35,7 +35,7 @@ export function IssueMain({ issue, states, canEdit, userId }: IssueMainProps) {
       </div>
       <DescriptionPanel issue={issue} />
       <SubIssuesPanel issue={issue} />
-      <RelationsPanel issueKey={issue.identifier} />
+      <RelationsPanel issue={issue} />
       <TodosPanel issue={issue} canEdit={canEdit} />
       <AttachmentsPanel issueKey={issue.identifier} />
       <ActivityPanel

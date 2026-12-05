@@ -20,7 +20,6 @@ export interface PropertiesPanelProps {
   readonly project: Project | undefined;
   readonly states: readonly WorkflowState[] | undefined;
   readonly canEdit: boolean;
-  readonly userId: string;
   /** Whether a property's draft differs from where it started, for the leave guard. */
   readonly onDirtyChange: (dirty: boolean) => void;
   /** A failed follow or unfollow, for the page's notice; null clears it. */
@@ -33,7 +32,6 @@ export function PropertiesPanel({
   project,
   states,
   canEdit,
-  userId,
   onDirtyChange,
   onNotice,
 }: PropertiesPanelProps) {
@@ -82,7 +80,7 @@ export function PropertiesPanel({
           />
         ))}
       </dl>
-      <FollowBlock issue={issue} userId={userId} onNotice={onNotice} />
+      <FollowBlock issue={issue} onNotice={onNotice} />
     </aside>
   );
 }

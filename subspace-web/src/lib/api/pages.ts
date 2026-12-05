@@ -28,6 +28,8 @@ export interface CollectOptions {
   readonly limit?: number;
   /** Fewer pages than the cap, for a list that shows only its start. */
   readonly maxPages?: number;
+  /** Where to start: the cursor of a first page read elsewhere (a detail's). */
+  readonly cursor?: string;
 }
 
 /** The row type of a page. */
@@ -47,7 +49,7 @@ export interface CollectedPages<P extends Page<unknown>> {
  */
 export async function collectPages<P extends Page<unknown>>(
   read: (page: PageQuery) => Promise<P>,
-  { limit = largestPage, maxPages = pageCap }: CollectOptions = {},
+  { limit = largestPage, maxPages = pageCap, cursor }: CollectOptions = {},
 ): Promise<CollectedPages<P>> {
   async function from(
     page: PageQuery,
@@ -64,5 +66,10 @@ export async function collectPages<P extends Page<unknown>>(
     return from({ ...page, cursor: last.nextCursor }, items, pagesLeft - 1);
   }
 
-  return from({ limit: String(limit) }, [], maxPages);
+  const first: PageQuery =
+    cursor === undefined
+      ? { limit: String(limit) }
+      : { limit: String(limit), cursor };
+
+  return from(first, [], maxPages);
 }

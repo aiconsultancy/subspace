@@ -4,7 +4,7 @@ import { IssueRow } from "@/pages/issues/components/list/IssueRow.tsx";
 
 import { Panel } from "@/components/patterns/Panel.tsx";
 
-import type { RelationKind } from "@/integrations/issues/types.ts";
+import type { IssueDetail, RelationKind } from "@/integrations/issues/types.ts";
 
 const kinds: readonly {
   readonly kind: RelationKind;
@@ -17,10 +17,18 @@ const kinds: readonly {
   { kind: "duplicatedBy", label: "Duplicated by" },
 ];
 
-/** The issue's relations by kind, from the relations endpoint. */
-export function RelationsPanel({ issueKey }: { readonly issueKey: string }) {
-  const relations = useRelations(issueKey, true);
-  const items = relations.data?.items ?? [];
+/**
+ * The issue's relations by kind: the detail's first page, then one more page
+ * from the relations endpoint when the first has more.
+ */
+export function RelationsPanel({ issue }: { readonly issue: IssueDetail }) {
+  const first = issue.relations;
+  const rest = useRelations(issue.identifier, first.nextCursor);
+  const items = [...first.items, ...(rest.data?.items ?? [])];
+
+  const more =
+    first.nextCursor !== null &&
+    (rest.data === undefined ? rest.isError : rest.data.more);
 
   if (items.length === 0) return null;
 
@@ -46,7 +54,7 @@ export function RelationsPanel({ issueKey }: { readonly issueKey: string }) {
               </div>,
             ];
       })}
-      {relations.data?.more === true ? (
+      {more ? (
         <p className="text-xs text-muted-foreground">
           More relations are open in Subspace Desktop.
         </p>

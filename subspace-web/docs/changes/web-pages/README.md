@@ -39,16 +39,16 @@ viewer for everything they show.
   and one set of panels, fields, form footers, discard guard and refresh notice in
   `src/components/patterns/`.
 - The mock API gains every area's handlers and fixtures, worded and paged as the API is.
+- The issue page takes its first 20 relations and Follow from the issue detail, and reads further
+  relations from the detail's `relations.nextCursor` only when there are more.
 - No API changes. Where the API differs from what the pages need, the client adapts:
-  - issue relations come from `GET /issues/{ref}/relations`;
-  - Follow reads `GET /issues/{ref}/subscribers`;
   - milestone counts and "today" are worked out in the browser;
   - activity lines without a reference are plain text.
 
 ## Verification
 
 - `mise run check`: format, type-aware lint with warnings denied, conventions, typecheck,
-  1,693 unit tests and the production build with the entry bundle within its Brotli budget.
+  1,700 unit tests and the production build with the entry bundle within its Brotli budget.
 - `mise run e2e`: 165 Playwright tests in mock mode, both themes, with keyboard paths and axe.
 - A parity audit compared about 1,670 checklist items against screenshots of the reference
   behaviour, in desktop and phone sizes and both themes.

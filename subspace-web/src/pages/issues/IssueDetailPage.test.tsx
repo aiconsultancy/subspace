@@ -4,7 +4,9 @@ import { axe } from "jest-axe";
 import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
-import { loaded } from "@/test/issues.ts";
+import { loaded, relateToWholeProject } from "@/test/issues.ts";
+import { countRequests } from "@/test/live-transport.ts";
+import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 import type { Persona } from "@/mocks/state.ts";
@@ -113,6 +115,58 @@ describe("the issue page", () => {
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Follow" })).toBeEnabled();
     });
+  });
+
+  it("shows the relations and Follow from the issue, without reading them again", async () => {
+    const relations = countRequests(
+      server.events,
+      "/api/v1/issues/PLAT-31/relations",
+    );
+
+    const subscribers = countRequests(
+      server.events,
+      "/api/v1/issues/PLAT-31/subscribers",
+    );
+
+    await issuePage();
+    await loaded(title);
+
+    const panel = screen.getByRole("region", { name: "Relations" });
+
+    expect(
+      within(panel)
+        .getAllByRole("heading", { level: 4 })
+        .map((heading) => heading.textContent),
+    ).toStrictEqual(["Blocked by", "Blocks", "Related to"]);
+    expect(within(panel).getAllByRole("link")).toHaveLength(3);
+    expect(
+      screen.getByRole("button", { name: "Stop following" }),
+    ).toBeEnabled();
+    expect(relations()).toBe(0);
+    expect(subscribers()).toBe(0);
+  });
+
+  it("reads the relations after the issue's first page from its cursor", async () => {
+    relateToWholeProject("PLAT-31");
+
+    const relations = countRequests(
+      server.events,
+      "/api/v1/issues/PLAT-31/relations",
+    );
+
+    await issuePage();
+    await loaded(title);
+
+    const panel = screen.getByRole("region", { name: "Relations" });
+
+    await expect(
+      within(panel).findByRole("link", { name: /PLAT-9/u }),
+    ).resolves.toBeVisible();
+    expect(within(panel).getAllByRole("link")).toHaveLength(23);
+    expect(relations()).toBe(1);
+    expect(
+      within(panel).queryByText("More relations are open in Subspace Desktop."),
+    ).not.toBeInTheDocument();
   });
 
   it("follows and stops following", async () => {

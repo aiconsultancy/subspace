@@ -1,6 +1,5 @@
 import { Button } from "@/components/ui/button.tsx";
 import { useSetFollowing } from "@/integrations/issues/mutations.ts";
-import { useFollowing } from "@/integrations/issues/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 
@@ -8,17 +7,14 @@ import type { IssueDetail } from "@/integrations/issues/types.ts";
 
 export interface FollowBlockProps {
   readonly issue: IssueDetail;
-  readonly userId: string;
   readonly onNotice: (notice: string | null) => void;
 }
 
 /** Follow or Stop following, for everyone, viewers included. */
-export function FollowBlock({ issue, userId, onNotice }: FollowBlockProps) {
-  const key = issue.identifier;
-  const following = useFollowing(key, userId, true);
-  const change = useSetFollowing(key);
+export function FollowBlock({ issue, onNotice }: FollowBlockProps) {
+  const change = useSetFollowing(issue.identifier);
   const what = issue.type === "tracker" ? "tracker" : "issue";
-  const on = following.data === true;
+  const on = issue.subscription.subscribed;
 
   const toggle = async () => {
     onNotice(null);
@@ -35,7 +31,7 @@ export function FollowBlock({ issue, userId, onNotice }: FollowBlockProps) {
       <Button
         variant="secondary"
         size="sm"
-        disabled={change.isPending || following.data === undefined}
+        disabled={change.isPending}
         onClick={() => {
           void toggle();
         }}

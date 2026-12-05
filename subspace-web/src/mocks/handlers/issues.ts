@@ -10,7 +10,7 @@ import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProjects, signedInPerson } from "@/mocks/scope.ts";
 
 import { editProblem, invalidEdit, liveChange } from "./issues-rules.ts";
-import { detailOf, summaryOf } from "./issues-shapes.ts";
+import { detailOf, relationsOf, summaryOf } from "./issues-shapes.ts";
 import {
   canEdit,
   canRead,
@@ -110,40 +110,6 @@ const notFound = () =>
     "This issue isn't available. It doesn't exist, or you don't have access to it.",
   );
 
-interface Relation {
-  readonly issue: IssueRecord;
-  readonly kind:
-    | "blocks"
-    | "blockedBy"
-    | "relatedTo"
-    | "duplicateOf"
-    | "duplicatedBy";
-}
-
-function relationsOf(issue: IssueRecord): Relation[] {
-  const key = keyOf(issue);
-  const found: Relation[] = [];
-
-  const add = (otherKey: string, kind: Relation["kind"]) => {
-    const other = findIssue(otherKey);
-
-    if (other) found.push({ issue: other, kind });
-  };
-
-  for (const relation of issueStore().relations) {
-    if (relation.from === key) add(relation.to, relation.kind);
-
-    if (relation.to === key) {
-      if (relation.kind === "blocks") add(relation.from, "blockedBy");
-      else if (relation.kind === "duplicateOf")
-        add(relation.from, "duplicatedBy");
-      else add(relation.from, "relatedTo");
-    }
-  }
-
-  return found;
-}
-
 function stringOrNull(value: unknown) {
   return typeof value === "string" && value.trim() !== "" ? value : null;
 }
@@ -213,6 +179,7 @@ function createIssue(body: Record<string, unknown>) {
     archivedById: null,
     version: 1,
     followerIds: new Set([me]),
+    followChoiceIds: new Set(),
   };
 
   issueStore().issues.push(issue);
@@ -331,13 +298,7 @@ export const handlers = [
 
       if (!issue) return notFound();
 
-      return pageResponse(
-        relationsOf(issue).map(({ issue: other, kind }) => ({
-          ...summaryOf(other),
-          kind,
-        })),
-        new URL(request.url),
-      );
+      return pageResponse(relationsOf(issue), new URL(request.url));
     }),
   ),
 

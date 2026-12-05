@@ -61,4 +61,17 @@ describe("collectPages", () => {
     expect(result.more).toBe(true);
     expect(list.reads).toStrictEqual([{ limit: "2" }]);
   });
+
+  it("continues from a cursor read elsewhere", async () => {
+    const list = pagedList(7, 2);
+
+    const result = await collectPages(list.read, { limit: 2, cursor: "4" });
+
+    expect(result.items).toStrictEqual([4, 5, 6]);
+    expect(result.more).toBe(false);
+    expect(list.reads).toStrictEqual([
+      { limit: "2", cursor: "4" },
+      { limit: "2", cursor: "6" },
+    ]);
+  });
 });

@@ -61,7 +61,6 @@ export function IssueDetailView({
           project={project}
           states={states}
           canEdit={canEdit}
-          userId={userId}
           onDirtyChange={onPropertyDirtyChange}
           onNotice={setNotice}
         />

@@ -48,8 +48,9 @@ export function useCreateIssue() {
 }
 
 /**
- * Saves an edit. On success the page shows the returned issue and reads its
- * conversation again.
+ * Saves an edit. On success the page shows the returned issue, with its
+ * first page of relations, and reads its conversation and any further
+ * relations again.
  */
 export function useEditIssue(key: string) {
   const { api, queryClient } = useServices();
@@ -68,16 +69,29 @@ export function useEditIssue(key: string) {
   });
 }
 
-/** Follows or stops following; the state comes from the subscribers afterwards. */
+/**
+ * Follows or stops following. The issue shows the answer at once, then
+ * reads the issue again, whose `subscription` owns the state.
+ */
 export function useSetFollowing(key: string) {
   const { api, queryClient } = useServices();
 
   return useMutation({
     mutationFn: async (subscribed: boolean) =>
       setFollowing(api, key, subscribed),
-    onSuccess: async (result) => {
-      queryClient.setQueryData(issueKeys.following(key), result.subscribed);
-      await refreshLists(queryClient);
+    onSuccess: async ({ subscribed, explicitChoice }) => {
+      queryClient.setQueryData<IssueDetail>(issueKeys.detail(key), (issue) =>
+        issue === undefined
+          ? undefined
+          : { ...issue, subscription: { subscribed, explicitChoice } },
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: issueKeys.detail(key),
+          exact: true,
+        }),
+        refreshLists(queryClient),
+      ]);
     },
   });
 }

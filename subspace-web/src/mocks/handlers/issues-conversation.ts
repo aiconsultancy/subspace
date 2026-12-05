@@ -15,7 +15,6 @@ import {
   findIssue,
   issueStore,
   nextId,
-  personById,
   recordActivity,
 } from "./issues-store.ts";
 
@@ -119,7 +118,10 @@ function addComment(
   };
 
   issueStore().comments.push(comment);
-  issue.followerIds.add(signedInPerson().id);
+
+  // Commenting follows the issue, unless the person chose otherwise.
+  if (!issue.followChoiceIds.has(signedInPerson().id))
+    issue.followerIds.add(signedInPerson().id);
   liveChange(issue, "issueCommentAdded");
 
   return HttpResponse.json(commentOf(comment), { status: 201 });
@@ -353,24 +355,6 @@ export const handlers = [
     }),
   ),
 
-  http.get(
-    "*/api/v1/issues/:reference/subscribers",
-    mockRoute(({ params, request }) => {
-      const issue = issueFor(params["reference"]);
-
-      if (!issue) return notFound();
-
-      return pageResponse(
-        [...issue.followerIds].flatMap((id) => {
-          const person = personById(id);
-
-          return person ? [person] : [];
-        }),
-        new URL(request.url),
-      );
-    }),
-  ),
-
   http.put(
     "*/api/v1/issues/:reference/subscription",
     mockRoute(async ({ params, request }) => {
@@ -389,6 +373,8 @@ export const handlers = [
 
       if (body["subscribed"]) issue.followerIds.add(me);
       else issue.followerIds.delete(me);
+
+      issue.followChoiceIds.add(me);
 
       return HttpResponse.json({
         issueId: issue.id,

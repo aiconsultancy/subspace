@@ -21,10 +21,13 @@ type Get<Path extends GetPath> = MethodResponse<Client, "get", Path>;
 /** One row of `GET /issues`. */
 export type IssueSummary = Get<"/api/v1/issues">["items"][number];
 
-/** `GET /issues/{reference}`. It has no relations: read them separately. */
+/**
+ * `GET /issues/{reference}`, with the first page of relations and the
+ * signed-in person's `subscription`.
+ */
 export type IssueDetail = Get<"/api/v1/issues/{reference}">;
 
-/** One entry of `GET /issues/{reference}/relations`. */
+/** One relation, in the detail's first page or `GET /issues/{reference}/relations`. */
 export type IssueRelation =
   Get<"/api/v1/issues/{reference}/relations">["items"][number];
 

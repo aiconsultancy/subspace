@@ -15,7 +15,6 @@ import {
   fetchActivity,
   fetchAttachments,
   fetchChildren,
-  fetchFollowing,
   fetchIssue,
   fetchIssues,
   fetchLabels,
@@ -101,13 +100,17 @@ export function useChildren(key: string, enabled: boolean) {
   });
 }
 
-export function useRelations(key: string, enabled: boolean) {
+/**
+ * An issue's relations after the detail's first page, read only when that
+ * page has a `nextCursor`.
+ */
+export function useRelations(key: string, cursor: string | null) {
   const { api } = useServices();
 
   return useQuery({
-    queryKey: issueKeys.relations(key),
-    queryFn: async () => fetchRelations(api, key),
-    enabled,
+    queryKey: issueKeys.relationsAfter(key, cursor ?? ""),
+    queryFn: async () => fetchRelations(api, key, cursor ?? ""),
+    enabled: cursor !== null,
   });
 }
 
@@ -137,16 +140,6 @@ export function useThreads(key: string, enabled: boolean) {
   return useQuery({
     queryKey: issueKeys.threads(key),
     queryFn: async () => fetchThreads(api, key),
-    enabled,
-  });
-}
-
-export function useFollowing(key: string, userId: string, enabled: boolean) {
-  const { api } = useServices();
-
-  return useQuery({
-    queryKey: issueKeys.following(key),
-    queryFn: async () => fetchFollowing(api, key, userId),
     enabled,
   });
 }

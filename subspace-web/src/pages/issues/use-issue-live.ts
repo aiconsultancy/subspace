@@ -9,6 +9,7 @@ import type {
   IssueDetail,
   IssueRelation,
 } from "@/integrations/issues/types.ts";
+import type { CollectedPages, Page } from "@/lib/api/pages.ts";
 import type { IssueChange } from "@/lib/live/live-updates.ts";
 
 /** The keys whose changes show on the issue's page. */
@@ -46,10 +47,16 @@ export function useIssueLive(
   const { queryClient } = useServices();
 
   useLiveRefresh(issue ? [issue.projectKey] : [], (change) => {
-    const relations =
-      queryClient.getQueryData<{ readonly items: readonly IssueRelation[] }>(
-        issueKeys.relations(key),
-      )?.items ?? [];
+    const cursor = issue?.relations.nextCursor ?? null;
+
+    const relations = [
+      ...(issue?.relations.items ?? []),
+      ...((cursor === null
+        ? undefined
+        : queryClient.getQueryData<CollectedPages<Page<IssueRelation>>>(
+            issueKeys.relationsAfter(key, cursor),
+          )?.items) ?? []),
+    ];
 
     if (change === null || concerns(change, relatedKeys(key, issue, relations)))
       void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });

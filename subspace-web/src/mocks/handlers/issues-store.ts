@@ -50,6 +50,8 @@ export interface IssueRecord {
   archivedById: string | null;
   version: number;
   followerIds: Set<string>;
+  /** People who chose to follow or stop following, which automatic follows respect. */
+  followChoiceIds: Set<string>;
 }
 
 export interface CommentRecord {
@@ -164,6 +166,7 @@ function seedIssues(): IssueRecord[] {
       archivedById: seed.archived ? people[seed.archived.by].id : null,
       version: 1,
       followerIds: new Set((seed.followers ?? []).map((key) => people[key].id)),
+      followChoiceIds: new Set(),
     };
   });
 }

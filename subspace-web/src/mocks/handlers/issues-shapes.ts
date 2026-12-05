@@ -3,9 +3,11 @@ import { findReadable } from "./decisions-store.ts";
 import { sampleAttachment, sampleFiles } from "@/mocks/fixtures/files.ts";
 import { activitySeeds } from "@/mocks/fixtures/issues-conversation.ts";
 import { people, personOf } from "@/mocks/fixtures/people.ts";
+import { signedInPerson } from "@/mocks/scope.ts";
 
 import {
   canRead,
+  findIssue,
   issueById,
   issueByKey,
   issueStore,
@@ -152,10 +154,72 @@ export function todoOf(todo: TodoRecord) {
   };
 }
 
-/** `GET /issues/{reference}`: relations are always null, as the API sends them. */
+type RelationKind =
+  | "blocks"
+  | "blockedBy"
+  | "relatedTo"
+  | "duplicateOf"
+  | "duplicatedBy";
+
+/** How the API orders relations: by kind, key and ID, compared bytewise. */
+function relationOrder(
+  a: { readonly order: string },
+  b: { readonly order: string },
+) {
+  if (a.order === b.order) return 0;
+
+  return a.order < b.order ? -1 : 1;
+}
+
+/**
+ * The readable issues linked to `issue`, both ways, as the API lists them:
+ * each a summary with its kind seen from `issue`.
+ */
+export function relationsOf(issue: IssueRecord) {
+  const key = keyOf(issue);
+
+  const found: { readonly issue: IssueRecord; readonly kind: RelationKind }[] =
+    [];
+
+  const add = (otherKey: string, kind: RelationKind) => {
+    const other = findIssue(otherKey);
+
+    if (other) found.push({ issue: other, kind });
+  };
+
+  for (const relation of issueStore().relations) {
+    if (relation.from === key) add(relation.to, relation.kind);
+
+    if (relation.to === key) {
+      if (relation.kind === "blocks") add(relation.from, "blockedBy");
+      else if (relation.kind === "duplicateOf")
+        add(relation.from, "duplicatedBy");
+      else add(relation.from, "relatedTo");
+    }
+  }
+
+  return found
+    .map(({ issue: other, kind }) => ({
+      order: `${kind}:${keyOf(other)}:${other.id}`,
+      relation: { ...summaryOf(other), kind },
+    }))
+    .toSorted(relationOrder)
+    .map(({ relation }) => relation);
+}
+
+/** Relations in an issue's detail: the first 20, as the API sends them. */
+const detailRelations = 20;
+
+/**
+ * `GET /issues/{reference}`: the first page of sub-issues and of relations
+ * (whose cursor the relations endpoint continues from), and the signed-in
+ * person's subscription.
+ */
 export function detailOf(issue: IssueRecord) {
   const children = childrenOf(issue).filter((child) => canRead(child));
   const firstPage = 50;
+  const relations = relationsOf(issue);
+  const me = signedInPerson().id;
 
   return {
     ...summaryOf(issue),
@@ -178,7 +242,15 @@ export function detailOf(issue: IssueRecord) {
             nextCursor: children.length > firstPage ? String(firstPage) : null,
           }
         : null,
-    relations: null,
+    relations: {
+      items: relations.slice(0, detailRelations),
+      nextCursor:
+        relations.length > detailRelations ? String(detailRelations) : null,
+    },
+    subscription: {
+      subscribed: issue.followerIds.has(me),
+      explicitChoice: issue.followChoiceIds.has(me),
+    },
     humanApproval: null,
   };
 }

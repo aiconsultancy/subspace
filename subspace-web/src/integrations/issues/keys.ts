@@ -14,11 +14,12 @@ export const issueKeys = {
   detail: (key: string) => ["issues", "detail", key] as const,
   children: (key: string) => ["issues", "detail", key, "children"] as const,
   relations: (key: string) => ["issues", "detail", key, "relations"] as const,
+  relationsAfter: (key: string, cursor: string) =>
+    ["issues", "detail", key, "relations", cursor] as const,
   attachments: (key: string) =>
     ["issues", "detail", key, "attachments"] as const,
   activity: (key: string) => ["issues", "detail", key, "activity"] as const,
   threads: (key: string) => ["issues", "detail", key, "threads"] as const,
-  following: (key: string) => ["issues", "detail", key, "following"] as const,
   workflow: (projectKey: string) => ["issues", "workflow", projectKey] as const,
   labels: ["issues", "labels"] as const,
 };

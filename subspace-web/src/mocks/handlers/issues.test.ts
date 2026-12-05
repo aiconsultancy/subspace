@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import { call, request } from "@/test/mock-requests.ts";
 
-import { people } from "@/mocks/fixtures/people.ts";
+import { relateToWholeProject } from "@/test/issues.ts";
+
 import { setPersona } from "@/mocks/state.ts";
 
 interface Row {
@@ -145,19 +146,95 @@ describe("the issue mock", () => {
     );
   });
 
-  it("follows and unfollows through the subscription", async () => {
+  it("gives the detail's first 20 relations in the API's order, continued by the relations", async () => {
+    relateToWholeProject("PLAT-31");
+
+    const detail = await call<{
+      relations: Page & { items: { kind: string }[] };
+    }>("/issues/PLAT-31");
+
+    const { relations } = detail.body;
+
+    expect(relations.items).toHaveLength(20);
+    // By kind, then key bytewise with a colon after it: PLAT-10 before PLAT-1.
+    expect(relations.items.slice(0, 3)).toStrictEqual([
+      expect.objectContaining({ identifier: "PLAT-12", kind: "blockedBy" }),
+      expect.objectContaining({ identifier: "PLAT-5", kind: "blocks" }),
+      expect.objectContaining({ identifier: "PLAT-10", kind: "relatedTo" }),
+    ]);
+    expect(relations.nextCursor).not.toBeNull();
+
+    const rest = await call<Page>(
+      `/issues/PLAT-31/relations?cursor=${String(relations.nextCursor)}`,
+    );
+
+    expect(keys(rest.body)).toStrictEqual(["PLAT-7", "PLAT-8", "PLAT-9"]);
+    expect(rest.body.nextCursor).toBeNull();
+  });
+
+  it("gives the detail no cursor when every relation fits", async () => {
+    const { body } = await call<{ relations: Page }>("/issues/PLAT-31");
+
+    expect(keys(body.relations)).toStrictEqual([
+      "PLAT-12",
+      "PLAT-5",
+      "PLAT-20",
+    ]);
+    expect(body.relations.nextCursor).toBeNull();
+  });
+
+  it("follows and unfollows through the subscription, shown in the detail", async () => {
     setPersona("contributor");
+
+    await request("/issues/PLAT-31/subscription", {
+      method: "PUT",
+      body: { subscribed: false },
+    });
+
+    const unfollowed = await call<{ subscription: unknown }>("/issues/PLAT-31");
 
     await request("/issues/PLAT-31/subscription", {
       method: "PUT",
       body: { subscribed: true },
     });
 
-    const { body } = await call<{ items: { userId: string }[] }>(
-      "/issues/PLAT-31/subscribers",
-    );
+    const followed = await call<{ subscription: unknown }>("/issues/PLAT-31");
 
-    expect(body.items.map((person) => person.userId)).toContain(people.rui.id);
+    expect(unfollowed.body.subscription).toStrictEqual({
+      subscribed: false,
+      explicitChoice: true,
+    });
+    expect(followed.body.subscription).toStrictEqual({
+      subscribed: true,
+      explicitChoice: true,
+    });
+  });
+
+  it("keeps an explicit unfollow when the person comments", async () => {
+    await request("/issues/PLAT-31/subscription", {
+      method: "PUT",
+      body: { subscribed: false },
+    });
+    await request("/issues/PLAT-31/comments", {
+      method: "POST",
+      body: { body: "Still looking.", parentCommentId: null },
+    });
+
+    const { body } = await call<{ subscription: unknown }>("/issues/PLAT-31");
+
+    expect(body.subscription).toStrictEqual({
+      subscribed: false,
+      explicitChoice: true,
+    });
+  });
+
+  it("follows automatically without an explicit choice", async () => {
+    const { body } = await call<{ subscription: unknown }>("/issues/PLAT-31");
+
+    expect(body.subscription).toStrictEqual({
+      subscribed: true,
+      explicitChoice: false,
+    });
   });
 
   it("ticks a to-do with its version", async () => {
