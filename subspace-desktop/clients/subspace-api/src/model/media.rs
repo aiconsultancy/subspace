@@ -19,6 +19,8 @@ pub struct IssueMedia {
     #[serde(default)]
     pub url: String,
     #[serde(default)]
+    pub(crate) markdown_reference: Option<String>,
+    #[serde(default)]
     pub sha256: String,
     #[serde(default)]
     pub(crate) removal: Removal,

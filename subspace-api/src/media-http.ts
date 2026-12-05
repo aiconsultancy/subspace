@@ -190,7 +190,7 @@ export const mediaHandlers = (
       handleDb(Effect.flatMap(CurrentMember, (member) => issueBytes(member, params.id, "image"))),
     )
     .handle("fileBytes", ({ params }) =>
-      handleDb(Effect.flatMap(CurrentMember, (member) => issueBytes(member, params.id, "file"))),
+      handleDb(Effect.flatMap(CurrentMember, (member) => issueBytes(member, params.id))),
     )
     .handle("deleteImage", ({ params }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => deleteMedia(member, params.id, "image"))),

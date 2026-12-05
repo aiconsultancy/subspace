@@ -5,6 +5,7 @@ mod worker;
 use super::{CommentDraft, DraftKey};
 use crate::{
     hub::{Hub, ScopeGeneration, lock},
+    media::{LEGACY_MARKDOWN_MEDIA_PREFIX, MARKDOWN_MEDIA_PREFIX},
     model::IssueMedia,
     uploads::{ImageDeclaration, UploadError},
 };
@@ -146,14 +147,20 @@ impl Attachment {
             .as_ref()
             .filter(|_| row.state == AttachmentState::Ready && !row.removed)?;
         let marker = if row.declaration.is_image() { "!" } else { "" };
+        // Older upload APIs recognize only their legacy tag when binding files.
+        let portable = format!("{MARKDOWN_MEDIA_PREFIX}{}", media.media_id);
+        let target = if media.markdown_reference.as_deref() == Some(portable.as_str()) {
+            portable
+        } else {
+            format!("{LEGACY_MARKDOWN_MEDIA_PREFIX}{}", media.media_id)
+        };
         Some(format!(
-            "{marker}[{}](nett-media:{})",
+            "{marker}[{}]({target})",
             if marker.is_empty() {
                 "Attached file"
             } else {
                 "Attached image"
-            },
-            media.media_id
+            }
         ))
     }
 }

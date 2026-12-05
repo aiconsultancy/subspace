@@ -33,13 +33,15 @@ describe("the sample file routes", () => {
     expect((await response.arrayBuffer()).byteLength).toBe(file.sizeBytes);
   });
 
-  it("serves images in Markdown at the media path only", async () => {
+  it("serves embedded and linked images without accepting files at the image route", async () => {
     const image = sample("screenshot.png");
+    const file = sample("deployment-notes.txt");
 
     expect((await get(sampleFileUrl(image))).status).toBe(200);
-    expect((await get(`/api/v1/issues/attachments/${image.id}`)).status).toBe(
-      404,
-    );
+    const linked = await get(`/api/v1/issues/attachments/${image.id}`);
+    expect(linked.status).toBe(200);
+    expect(linked.headers.get("Content-Type")).toBe("image/png");
+    expect((await get(`/api/v1/issues/media/${file.id}`)).status).toBe(404);
   });
 
   it("answers 404 for unknown files and files in projects the persona cannot read", async () => {

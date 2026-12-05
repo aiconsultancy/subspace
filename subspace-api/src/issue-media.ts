@@ -5,7 +5,13 @@ import { type Database } from "./db";
 import { type Member } from "./identity";
 import { problem } from "./problems";
 import { comments, documentRevisions, issueDocuments, uploads } from "./schema";
-import { issueMediaPath, issueMediaQueries, issueMediaRoutes } from "./stores/issue-media/query";
+import {
+  issueMediaPath,
+  issueMediaQueries,
+  issueMediaRoutes,
+  issueMediaReferencePrefix,
+  legacyIssueMediaReferencePrefix,
+} from "./stores/issue-media/query";
 import { isUuid } from "./validation";
 
 type Db = (typeof Database)["Service"];
@@ -49,6 +55,22 @@ export function mediaRemovalWith<E>(
 export const mediaUrl = (row: Row) =>
   `${issueMediaPath}${issueMediaRoutes[row.kind === "image" ? "image" : "file"]}${row.id}`;
 
+const mediaReferencePrefixes = [issueMediaReferencePrefix, legacyIssueMediaReferencePrefix];
+const imageReferencePrefixes = [
+  ...mediaReferencePrefixes,
+  `${issueMediaPath}${issueMediaRoutes.image}`,
+];
+
+export const issueMediaReference = (id: string) => `${issueMediaReferencePrefix}${id}`;
+
+/** Find the ID in an image reference, including legacy Markdown and API paths. */
+export function issueImageId(href: string) {
+  const prefix = imageReferencePrefixes.find((prefix) => href.startsWith(prefix));
+  if (!prefix) return null;
+  const id = href.slice(prefix.length);
+  return isUuid(id) && id === id.toLowerCase() ? id : null;
+}
+
 export function mediaDescriptor(row: Row) {
   return {
     fileName: row.fileName,
@@ -57,6 +79,7 @@ export function mediaDescriptor(row: Row) {
     sha256: row.sha256,
     url: mediaUrl(row),
     mediaId: row.id,
+    markdownReference: issueMediaReference(row.id),
     version: 1,
     kind: row.kind === "image" ? ("image" as const) : ("file" as const),
     expiresAt: null,
@@ -92,25 +115,24 @@ export function localMediaWith<E>(
 ) {
   return Effect.gen(function* () {
     if (!body) return [];
-    // Match only the API's managed paths. Absolute external URLs and other
-    // links remain ordinary Markdown and are never fetched by this service.
+    // Retain support for existing API paths. Tags are parsed only as Markdown destinations.
     const found = [
       ...body.matchAll(
         /(?:^|[\s(<])\/api\/v1\/issues\/(media|attachments)\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?=[)\s>]|$)/giu,
       ),
     ].map((match) => ({
       id: match[2]!.toLowerCase(),
-      kind: match[1]?.toLowerCase() === "media" ? "image" : "file",
+      kind: match[1]?.toLowerCase() === "media" ? "image" : "",
     }));
     marked.walkTokens(marked.lexer(body), (token) => {
-      if (
-        (token.type !== "image" && token.type !== "link") ||
-        !token.href.startsWith("nett-media:")
-      )
-        return;
-      const id = token.href.slice("nett-media:".length);
-      if (isUuid(id))
-        found.push({ id: id.toLowerCase(), kind: token.type === "image" ? "image" : "" });
+      if (token.type !== "image" && token.type !== "link") return;
+      const prefix = mediaReferencePrefixes.find((prefix) => token.href.startsWith(prefix));
+      if (!prefix) return;
+      const id = token.href.slice(prefix.length);
+      const canonical = id.toLowerCase();
+      if (isUuid(id) && (prefix !== issueMediaReferencePrefix || id === canonical)) {
+        found.push({ id: canonical, kind: token.type === "image" ? "image" : "" });
+      }
     });
     if (!found.length) return [];
     const ids = [...new Set(found.map(({ id }) => id))];

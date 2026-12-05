@@ -95,7 +95,7 @@ function fixture() {
       currentRevision: 2,
       archivedAt: new Date(),
     },
-    revisions: [`nett-media:${historical}`, "No references in the latest revision."].map(
+    revisions: [`subspace-media:${historical}`, "No references in the latest revision."].map(
       (content, index) => ({
         organisationId,
         documentId,
@@ -120,6 +120,8 @@ function verify(data: ReturnType<typeof fixture>, read: Read) {
       `[Notes](nett-media:${data.file})`,
       `![Image](/api/v1/issues/media/${data.image.toUpperCase()})`,
       `[Again](/api/v1/issues/attachments/${data.file})`,
+      `![New image](subspace-media:${data.image}) [New file](subspace-media:${data.file})`,
+      `[Linked image](subspace-media:${data.image})`,
       `[External](https://example.com/api/v1/issues/attachments/${crypto.randomUUID()})`,
     ].join("\n");
     expect(yield* read(data.issueId, good, true)).toMatchObject([
@@ -128,6 +130,8 @@ function verify(data: ReturnType<typeof fixture>, read: Read) {
     ]);
     for (const bad of [
       `![Wrong kind](nett-media:${data.file})`,
+      `![Wrong kind](subspace-media:${data.file})`,
+      `![Different issue](subspace-media:${data.elsewhere})`,
       `[Pending](nett-media:${data.pending})`,
       `[Another issue](nett-media:${data.elsewhere})`,
     ]) {
@@ -169,7 +173,7 @@ function verifyRemoval(
     const issue = {
       id: data.issueId,
       organisationId: data.organisation.id,
-      description: `> /API/V1/ISSUES/MEDIA/${data.image.toUpperCase()}\n> nett-media:${data.elsewhere}`,
+      description: `> /API/V1/ISSUES/ATTACHMENTS/${data.image.toUpperCase()}\n> nett-media:${data.elsewhere}`,
       archivedAt: null,
     };
     const ids = [data.image, data.file, data.historical, data.unlinked, data.elsewhere];

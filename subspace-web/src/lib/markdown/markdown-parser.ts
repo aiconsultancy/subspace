@@ -55,6 +55,25 @@ const LOWEST_HEADING = 6;
 /** How far Markdown headings move down. */
 const HEADING_OFFSET = 2;
 
+/** Managed attachment references stored in issue and document Markdown. */
+const MANAGED_MEDIA =
+  /^(subspace|nett)-media:([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$/u;
+
+function fileTarget(
+  href: string,
+  area: "media" | "attachments",
+): string | null {
+  const [, scheme, id] = MANAGED_MEDIA.exec(href.trim()) ?? [];
+
+  if (id === undefined) return safeHref(href);
+
+  const canonical = id.toLowerCase();
+
+  if (scheme === "subspace" && id !== canonical) return null;
+
+  return `/api/v1/issues/${area}/${canonical}`;
+}
+
 function imageLabel(text: string): string {
   return `[Image: ${escapeHtml(text.trim() === "" ? "Image" : text)}]`;
 }
@@ -76,7 +95,7 @@ function renderImage(
   { href, text, title }: Tokens.Image,
   options: MarkdownParserOptions,
 ): string {
-  const target = safeHref(href);
+  const target = fileTarget(href, "media");
   const alt = text.trim() === "" ? "Image" : text;
 
   if (target === null)
@@ -105,7 +124,7 @@ function renderer(options: MarkdownParserOptions): RendererObject {
     },
     link({ href, title, tokens }) {
       const text = this.parser.parseInline(tokens);
-      const target = safeHref(href);
+      const target = fileTarget(href, "attachments");
 
       if (target === null)
         return `<span class="${MARKDOWN_CLASSES.blockedLink}">${text}</span>`;

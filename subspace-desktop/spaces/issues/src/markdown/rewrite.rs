@@ -83,7 +83,7 @@ impl<'a> Reader<'a> {
     }
 
     fn image(&self, url: &str, alt: &str) -> String {
-        match url.strip_prefix("nett-media:") {
+        match managed_media_id(url) {
             Some(id) => self.media(id, Some(alt)),
             None => external_image(url, alt),
         }
@@ -98,7 +98,12 @@ impl<'a> Reader<'a> {
         {
             return "*Attachment unavailable*".into();
         }
-        let Some(media) = self.options.media.iter().find(|media| media.id == id) else {
+        let Some(media) = self
+            .options
+            .media
+            .iter()
+            .find(|media| media.id.eq_ignore_ascii_case(id))
+        else {
             return "*Attachment unavailable*".into();
         };
         if let Some(alt) = alt
@@ -109,7 +114,12 @@ impl<'a> Reader<'a> {
             } else {
                 alt.trim()
             };
-            return format!("[{}](subspace-media:{})", literal(label), media.id);
+            return format!(
+                "[{}]({}:{})",
+                literal(label),
+                super::IMAGE_VIEWER_SCHEME,
+                media.id
+            );
         }
         format!(
             "[{} ({}, {})](subspace-file:{})",
@@ -123,12 +133,12 @@ impl<'a> Reader<'a> {
     fn link(&self, node: &Node, url: &str, range: Range<usize>) -> String {
         let label = visible_label(node);
         if url.split_once(':').is_some_and(|(scheme, _)| {
-            scheme.eq_ignore_ascii_case("subspace-media")
+            scheme.eq_ignore_ascii_case(super::IMAGE_VIEWER_SCHEME)
                 || scheme.eq_ignore_ascii_case("subspace-file")
         }) {
             return literal_label(&label);
         }
-        if let Some(id) = url.strip_prefix("nett-media:") {
+        if let Some(id) = managed_media_id(url) {
             return self.media(id, None);
         }
         if let Some(id) = url
@@ -187,6 +197,12 @@ impl<'a> Reader<'a> {
             &self.source[end..range.end]
         )
     }
+}
+
+fn managed_media_id(url: &str) -> Option<&str> {
+    super::MANAGED_MEDIA_PREFIXES
+        .iter()
+        .find_map(|&prefix| url.strip_prefix(prefix))
 }
 
 fn bracket_edits(source: &str, range: Range<usize>, mut edits: Vec<Edit>) -> Vec<Edit> {

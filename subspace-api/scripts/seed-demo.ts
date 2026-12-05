@@ -340,7 +340,8 @@ async function seedCollaboration(
   const captain = actors.get(spec.captain)!;
   const issue = rows[0]!;
   const media = await issueFile(lead.api, issue.id, fixture.file, image(fixture.file), "images");
-  const screenshot = `\n\n![${fixture.alt}](nett-media:${media.id})`;
+  const reference = media.markdownReference ?? media.url;
+  const screenshot = `\n\n![${fixture.alt}](${reference})`;
   const report = fixture.report + screenshot;
   const thread = await addComment(
     lead,
@@ -410,13 +411,13 @@ async function seedCollaboration(
     await addComment(
       captain,
       issue,
-      `[Download the rehearsal trace](nett-media:${attachment.mediaId})`,
+      `[Download the rehearsal trace](${attachment.markdownReference ?? attachment.url})`,
       dateAt(-2, 11),
       history,
       thread,
     );
   }
-  return media.url;
+  return reference;
 }
 
 async function seedDecisions(admin: Client, projectsByKey: Map<string, SeededProject>) {

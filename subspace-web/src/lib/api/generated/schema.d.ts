@@ -3279,6 +3279,7 @@ export interface components {
             sizeBytes: number;
             sha256: string;
             url: string;
+            markdownReference?: string;
             expiresAt: null;
             publicFileId: string;
             /** @enum {string} */
@@ -3294,6 +3295,7 @@ export interface components {
             sizeBytes: number;
             sha256: string;
             url: string;
+            markdownReference?: string;
             uploadedBy: components["schemas"]["Person"];
             createdAt: string;
             relayedCrew: null;

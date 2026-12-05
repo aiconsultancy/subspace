@@ -224,7 +224,13 @@ pub(super) fn managed_image_ids(content: &str) -> HashSet<String> {
 }
 
 fn managed_image_id(url: &str) -> Option<&str> {
-    let id = url.strip_prefix("nett-media:")?;
+    let id = [
+        crate::media::MARKDOWN_MEDIA_PREFIX,
+        crate::media::LEGACY_MARKDOWN_MEDIA_PREFIX,
+        crate::media::ISSUE_IMAGE_PATH,
+    ]
+    .into_iter()
+    .find_map(|prefix| url.strip_prefix(prefix))?;
     let parsed = uuid::Uuid::parse_str(id).ok()?;
     (parsed.hyphenated().to_string() == id).then_some(id)
 }
@@ -239,7 +245,7 @@ mod tests {
         let reference = "00000000-0000-4000-8000-000000000002";
         let file = "00000000-0000-4000-8000-000000000003";
         let content = format!(
-            "![Screen](nett-media:{inline})\n\n![Saved][r]\n\n[r]: nett-media:{reference}\n\n[File](nett-media:{file}) `![Code](nett-media:{file})` ![Invalid](nett-media:{inline}extra)"
+            "![Screen](subspace-media:{inline})\n\n![Saved][r]\n\n[r]: nett-media:{reference}\n\n[File](nett-media:{file}) `![Code](nett-media:{file})` ![Invalid](nett-media:{inline}extra)"
         );
         assert_eq!(
             managed_image_ids(&content),

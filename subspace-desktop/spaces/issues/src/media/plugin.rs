@@ -51,7 +51,10 @@ impl MarkdownPlugin for MediaPlugin {
         let Node::Link(link) = node else {
             return None;
         };
-        let (id, image) = if let Some(id) = link.url.strip_prefix("subspace-media:") {
+        let image_id = link.url.split_once(':').and_then(|(scheme, id)| {
+            (scheme == crate::markdown::IMAGE_VIEWER_SCHEME).then_some(id)
+        });
+        let (id, image) = if let Some(id) = image_id {
             (id, true)
         } else {
             (link.url.strip_prefix("subspace-file:")?, false)

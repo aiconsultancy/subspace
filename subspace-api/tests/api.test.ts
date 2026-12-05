@@ -59,7 +59,13 @@ async function signIn(email: string, organisation: string) {
 
 type Item = { id: string; name: string; version: number };
 type Page<T> = { items: T[]; nextCursor: string | null };
-type Attachment = { mediaId: string; kind: string; url: string; removal?: string };
+type Attachment = {
+  mediaId: string;
+  kind: string;
+  url: string;
+  markdownReference?: string;
+  removal?: string;
+};
 const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
 
 function multipart(path: string, name: string, body: Blob) {
@@ -890,6 +896,7 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
       "example.txt",
       new Blob(["example"], { type: "text/plain" }),
     );
+    expect(txt.markdownReference).toBe(`subspace-media:${txt.mediaId}`);
     expect((await json<Page<Item>>(200, `${prefix}/attachments`, admin)).items).toHaveLength(1);
     const content = await request(`/issues/attachments/${txt.mediaId}`, {}, ordinary);
     expect(await content.text()).toBe("example");
@@ -903,10 +910,14 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
       new Blob([gif], { type: "image/gif" }),
     );
     expect(uploaded.status).toBe(201);
-    const image = (await uploaded.json()) as { id: string };
+    const image = (await uploaded.json()) as { id: string; markdownReference: string };
+    expect(image.markdownReference).toBe(`subspace-media:${image.id}`);
     expect((await json<Page<Item>>(200, `${prefix}/images`, admin)).items[0]?.id).toBe(image.id);
     const bytes = await request(`/issues/media/${image.id}`, {}, admin);
     expect(Buffer.from(await bytes.arrayBuffer())).toEqual(gif);
+    const imageLink = await request(`/issues/attachments/${image.id}`, {}, ordinary);
+    expect(Buffer.from(await imageLink.arrayBuffer())).toEqual(gif);
+    await json(404, `/issues/attachments/${image.id}`, other);
     expect(await json<boolean>(200, `/issues/media/${image.id}/delete`, admin, "POST", {})).toBe(
       true,
     );

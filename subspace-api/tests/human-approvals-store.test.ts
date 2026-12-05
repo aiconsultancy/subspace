@@ -505,6 +505,12 @@ function cases(run: Harness) {
           frontendDesignRequired: true,
           items: [{ documentType: "design", status: "approved", decisionReference: "D-00009-WEB" }],
         });
+        yield* b.setContent(ids.designDoc, 1, `![Login](subspace-media:${ids.validImage})`);
+        yield* b.require(ids.issue);
+        expect(yield* b.status(ids.issue)).toMatchObject({
+          allMet: true,
+          items: [{ status: "approved", decisionReference: "D-00009-WEB" }],
+        });
       }),
     ));
 
