@@ -20,11 +20,11 @@ export interface DecisionViewProps {
 /** One decision's page: header, breadcrumbs, announcements and the content. */
 export function DecisionView({ reference, logged }: DecisionViewProps) {
   const page = useDecisionPage(reference);
-  const { decision } = page;
-  const identifier = decision.data?.identifier ?? reference;
+  const { decision, record } = page;
+  const identifier = record?.identifier ?? reference;
 
   const failed =
-    decision.data === undefined && decision.isError && !decision.isFetching;
+    record === undefined && decision.isError && !decision.isFetching;
 
   return (
     <>
@@ -38,9 +38,7 @@ export function DecisionView({ reference, logged }: DecisionViewProps) {
       <output aria-live="polite" className="sr-only">
         {page.announcement}
       </output>
-      <RefreshNotice
-        failed={decision.data !== undefined && decision.isRefetchError}
-      />
+      <RefreshNotice failed={record !== undefined && decision.isRefetchError} />
       {failed ? (
         <ProblemState
           error={toApiError(decision.error)}
@@ -59,14 +57,14 @@ export function DecisionView({ reference, logged }: DecisionViewProps) {
           }
         />
       ) : null}
-      {!failed && decision.data === undefined ? (
+      {!failed && record === undefined ? (
         <Skeleton variant="rows" count={6} label="Loading decision" />
       ) : null}
-      {decision.data === undefined ? null : (
+      {record === undefined ? null : (
         <DecisionContent
           key={page.generation}
           page={page}
-          decision={decision.data}
+          decision={record}
           reference={reference}
           logged={logged}
         />

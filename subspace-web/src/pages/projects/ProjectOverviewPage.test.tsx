@@ -23,6 +23,21 @@ function failingTimes(times: number, status: number) {
 }
 
 describe("a project's overview", () => {
+  it("stops showing a cached project once access to it is gone", async () => {
+    const { services } = await renderApp("/projects/plat");
+
+    await screen.findByRole("heading", { level: 2, name: "Platform API" });
+    server.use(http.get("*/api/v1/projects/:project", failWith(403)));
+    await services.queryClient.invalidateQueries();
+
+    await expect(
+      screen.findByRole("heading", { name: "Not allowed" }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.queryByRole("heading", { level: 2, name: "Platform API" }),
+    ).toBeNull();
+  });
+
   it("shows the project, its status and the tab title", async () => {
     const { container } = await renderApp("/projects/plat");
 

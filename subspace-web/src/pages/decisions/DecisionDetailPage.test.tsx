@@ -1,9 +1,11 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
+import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
+import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 async function opened(
@@ -23,6 +25,28 @@ function answerSection() {
 
 describe("a decision", () => {
   describe("reading", () => {
+    it("stops showing a cached decision and its controls once it is gone", async () => {
+      const { services } = await opened("/decisions/D-00042-PLAT");
+
+      server.use(
+        http.get("*/api/v1/decisions/:id", () =>
+          HttpResponse.json({ detail: "Not found." }, { status: 404 }),
+        ),
+      );
+      await services.queryClient.invalidateQueries();
+
+      await expect(
+        screen.findByRole("heading", { name: "Decision not found" }),
+      ).resolves.toBeVisible();
+      expect(
+        screen.queryByRole("heading", {
+          level: 2,
+          name: "Rotate agent API tokens every 30 days",
+        }),
+      ).toBeNull();
+      expect(screen.queryByRole("region", { name: "Your answer" })).toBeNull();
+    });
+
     it("shows a proposal with its options, properties and actions", async () => {
       const { container } = await opened("/decisions/D-00042-PLAT");
 

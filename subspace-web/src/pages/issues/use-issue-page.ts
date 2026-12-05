@@ -8,7 +8,7 @@ import {
   projectByKey,
   useProjectDirectory,
 } from "@/integrations/projects/directory.ts";
-import { toApiError } from "@/lib/api/errors.ts";
+import { toApiError, unlessGone } from "@/lib/api/errors.ts";
 
 import { useIssueLive } from "./use-issue-live.ts";
 
@@ -23,12 +23,7 @@ export function useIssuePage(key: string, onAccessChange: () => void) {
   const directory = useProjectDirectory();
   const query = useIssue(key);
   const failure = query.error === null ? null : toApiError(query.error);
-
-  const gone =
-    failure !== null &&
-    (failure.kind === "notFound" || failure.kind === "forbidden");
-
-  const issue = gone ? undefined : query.data;
+  const issue = unlessGone(query.data, query.error);
 
   const project = issue
     ? projectByKey(directory.data ?? [], issue.projectKey)

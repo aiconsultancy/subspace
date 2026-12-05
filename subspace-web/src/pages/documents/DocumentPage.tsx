@@ -24,7 +24,7 @@ export function DocumentPage() {
   const reference = route.useParams().reference.trim().toUpperCase();
   const requested = parseRevision(route.useSearch().revision?.toString());
   const page = useDocumentPage(reference, requested);
-  const document = page.document.data;
+  const document = page.record;
 
   if (document === undefined)
     return (

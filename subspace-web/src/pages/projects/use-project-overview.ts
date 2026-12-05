@@ -6,6 +6,7 @@ import { useTrackers } from "@/integrations/issues/queries.ts";
 import { useMilestones } from "@/integrations/milestones/queries.ts";
 import { useLatestUpdate } from "@/integrations/project-updates/queries.ts";
 import { useProgress, useProject } from "@/integrations/projects/queries.ts";
+import { unlessGone } from "@/lib/api/errors.ts";
 
 import { useProjectRefresh } from "./use-project-refresh.ts";
 
@@ -18,6 +19,8 @@ import { useProjectRefresh } from "./use-project-refresh.ts";
 export function useProjectOverview(projectKey: string) {
   const identity = useIdentity();
   const project = useProject(projectKey);
+  // Gone after a 403 or 404, even when an older copy is cached.
+  const record = unlessGone(project.data, project.error);
   const milestones = useMilestones(projectKey);
   const documents = useProjectDocuments(projectKey);
   const latest = useLatestUpdate(projectKey);
@@ -27,10 +30,10 @@ export function useProjectOverview(projectKey: string) {
 
   const handleRetry = useProjectRefresh(
     projectKey,
-    project.data !== undefined && !project.data.archived,
+    record !== undefined && !record.archived,
   );
 
-  const initiativeId = project.data?.initiativeId ?? null;
+  const initiativeId = record?.initiativeId ?? null;
 
   const initiativeName = initiatives.data?.find(
     (initiative) => initiative.id === initiativeId,
@@ -38,6 +41,8 @@ export function useProjectOverview(projectKey: string) {
 
   return {
     project,
+    /** The project to show: undefined while it loads or once it is gone. */
+    record,
     milestones,
     documents,
     latest,

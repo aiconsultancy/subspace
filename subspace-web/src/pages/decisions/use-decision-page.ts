@@ -11,6 +11,7 @@ import {
 } from "@/integrations/projects/directory.ts";
 import { accessFor } from "@/integrations/identity/identity.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
+import { unlessGone } from "@/lib/api/errors.ts";
 import { useDecisionRefresh } from "./use-decision-refresh.ts";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
@@ -25,13 +26,15 @@ export function useDecisionPage(reference: string) {
   const identity = useIdentity();
   const directory = useProjectDirectory();
   const decision = useDecision(reference);
-  const revisions = useDecisionRevisions(decision.data?.id);
+  // Gone after a 403 or 404, even when an older copy is cached.
+  const record = unlessGone(decision.data, decision.error);
+  const revisions = useDecisionRevisions(record?.id);
   const [announcement, setAnnouncement] = useState("");
   const [generation, setGeneration] = useState(0);
   const [ownHeading, setOwnHeading] = useState<string | null>(null);
   const [focusOutcome, setFocusOutcome] = useState(false);
 
-  const projectKey = decision.data?.projectKey;
+  const projectKey = record?.projectKey;
 
   const project =
     projectKey === undefined
@@ -39,16 +42,14 @@ export function useDecisionPage(reference: string) {
       : projectByKey(directory.data ?? [], projectKey);
 
   // Access changed: drop open editors, clear the page and read it again.
-  const { reread, reload } = useDecisionRefresh(
-    reference,
-    decision.data,
-    () => {
-      setGeneration((value) => value + 1);
-    },
-  );
+  const { reread, reload } = useDecisionRefresh(reference, record, () => {
+    setGeneration((value) => value + 1);
+  });
 
   return {
     decision,
+    /** The decision to show: undefined while it loads or once it is gone. */
+    record,
     revisions,
     identity,
     project,

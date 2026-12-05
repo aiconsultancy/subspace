@@ -194,3 +194,15 @@ export function toApiError(error: unknown) {
     correlationId: null,
   });
 }
+
+/**
+ * A detail query's record, or undefined once its latest read was refused
+ * (403) or found nothing (404). Access to the record has gone, so an older
+ * copy in the cache must not stay on screen; other failed refreshes keep
+ * the last good data.
+ */
+export function unlessGone<T>(data: T | undefined, error: unknown) {
+  return isApiError(error, "notFound") || isApiError(error, "forbidden")
+    ? undefined
+    : data;
+}

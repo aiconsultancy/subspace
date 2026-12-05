@@ -245,6 +245,27 @@ describe("other documents and states", () => {
     ).resolves.toBeVisible();
   });
 
+  it("stops showing a cached document once access to it is gone", async () => {
+    const { services } = await renderApp("/documents/PLAT-DOC-4");
+
+    await screen.findByRole("heading", {
+      level: 2,
+      name: "Session storage design Design",
+    });
+    server.use(http.get("*/api/v1/documents/:reference", failWith(403)));
+    await services.queryClient.invalidateQueries();
+
+    await expect(
+      screen.findByRole("heading", { name: "Document not found" }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.queryByRole("heading", {
+        level: 2,
+        name: "Session storage design Design",
+      }),
+    ).toBeNull();
+  });
+
   it("says when the document did not load, and tries again", async () => {
     const user = userEvent.setup();
 

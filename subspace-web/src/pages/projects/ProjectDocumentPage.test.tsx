@@ -110,6 +110,25 @@ describe("a project document", () => {
     ).resolves.toBeVisible();
   });
 
+  it("stops showing a cached document once it is not found", async () => {
+    const { services } = await renderApp(architecture);
+
+    await screen.findByRole("article", { name: "Platform API architecture" });
+    server.use(
+      http.get("*/api/v1/projects/:project/documents/:documentId", () =>
+        HttpResponse.json({ detail: "No." }, { status: 404 }),
+      ),
+    );
+    await services.queryClient.invalidateQueries();
+
+    await expect(
+      screen.findByRole("heading", { name: "Document not found" }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.queryByRole("article", { name: "Platform API architecture" }),
+    ).toBeNull();
+  });
+
   it("says when the document did not load, and tries again", async () => {
     const user = userEvent.setup();
 

@@ -22,7 +22,7 @@ export function ProjectDocumentPage() {
   const key = params.projectKey.trim().toUpperCase();
   const { title } = route.useLoaderData();
   const page = useProjectDocumentPage(key, params.documentId);
-  const document = page.document.data;
+  const document = page.record;
 
   useTabTitle(routeId, title, document?.title ?? "Document");
 

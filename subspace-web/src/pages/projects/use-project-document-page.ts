@@ -5,6 +5,7 @@ import { useProjectDocument } from "@/integrations/documents/queries.ts";
 import { accessFor } from "@/integrations/identity/identity.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useOnAccessChange } from "@/integrations/live/hooks.ts";
+import { unlessGone } from "@/lib/api/errors.ts";
 import {
   projectByKey,
   useProjectDirectory,
@@ -20,6 +21,8 @@ export function useProjectDocumentPage(projectKey: string, documentId: string) {
   const queryClient = useQueryClient();
   const identity = useIdentity();
   const document = useProjectDocument(projectKey, documentId);
+  // Gone after a 403 or 404, even when an older copy is cached.
+  const record = unlessGone(document.data, document.error);
   const directory = useProjectDirectory();
 
   const found = projectByKey(directory.data ?? [], projectKey);
@@ -37,6 +40,8 @@ export function useProjectDocumentPage(projectKey: string, documentId: string) {
 
   return {
     document,
+    /** The document to show: undefined while it loads or once it is gone. */
+    record,
     project,
     readOnly,
     handleRetry: () => {

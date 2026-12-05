@@ -22,7 +22,7 @@ export function ProjectOverviewPage() {
   const key = route.useParams().projectKey.trim().toUpperCase();
   const { title } = route.useLoaderData();
   const overview = useProjectOverview(key);
-  const project = overview.project.data;
+  const project = overview.record;
 
   useTabTitle("/_shell/projects/$projectKey/", title, project?.name ?? key);
 

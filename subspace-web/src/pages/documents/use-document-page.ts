@@ -31,7 +31,7 @@ export function useDocumentPage(
   const directory = useProjectDirectory();
   const reads = useDocumentReads(reference, requested);
   const issue = reads.issue.data;
-  const issueId = reads.document.data?.issueId;
+  const issueId = reads.record?.issueId;
 
   // The document's own reads, and its issue (read through the issue's key).
   const queryKeys = [
