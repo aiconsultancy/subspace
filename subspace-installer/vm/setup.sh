@@ -16,6 +16,7 @@
 #   subspace-setup rename-officers     give an installed fleet's officers plain names (--help)
 #   subspace-setup toolchains [detect] the recorded toolchains, or a proposal from the repositories
 #   subspace-setup demo                seed the fictional demo data again
+#   subspace-setup edit [FILE]         edit a file in /root/fleet (fleet.json) while no setup runs
 #
 # The host installer (install.sh or install.ps1 at the repository root) copies
 # this payload to /opt/subspace/bootstrap and links this script as

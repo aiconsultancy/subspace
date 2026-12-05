@@ -234,7 +234,10 @@ changes. Every guided run, dry runs included, holds a setup-wide lock
 each atomically, only once the check has passed, and refuses if the live
 inputs changed meanwhile; Key Vault gets a new value only then, and the
 officers' IRC certificate fingerprints are printed only then. A refused,
-failed or killed run leaves the live inputs as they were. Setup refuses
+failed or killed run, before publishing begins, leaves the live inputs as
+they were; one killed during the final replaces can leave a mix of new and old
+files for those few renames, which the next real run (it clears the staging
+area) publishes over. Setup refuses
 symbolic links in the inputs (their root included); a publish first prepares
 every file and every folder the run made in setup's own area beside the inputs
 (`/root/.fleet.setup`, marked as setup's, cleared only by real runs), then
@@ -247,10 +250,14 @@ writes the installer's inputs (`fleet.json`, `fleet.secrets.json`,
 change setup did not make when setup uses that file and, for all of them, just
 before the install, folder modes included: the installer installs exactly what
 the check accepted or setup wrote since, from a root-only copy made right after
-that last check, which the run then reads too. Editors that ignore the lock
+that last check and verified against the guard's record as it is made, and
+the run's later steps get that installed configuration. `irc-tls/` and
+`api-irc-auth/` stay the live paths `fleet.json` names (the installed fleet
+keeps using them): setup made them, and the guard checks them at the copy;
+the installer reads them live. Editors that ignore the lock
 can still save in the instant between setup's last look and its replace; the
-README gives `sudo flock /run/subspace-setup.lock …` as the way to edit the
-inputs safely.
+README gives `sudo subspace-setup edit [FILE]` (setup's own lock) as the way to
+edit the inputs safely.
 Accepted exception (owner's decision): a refused run can leave the local
 demo's overlay account, created before the check only for an explicitly
 requested local demo because the check needs it; it is idempotent and a

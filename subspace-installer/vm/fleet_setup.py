@@ -40,6 +40,7 @@ from pathlib import Path
 import pwd
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import stat
@@ -208,6 +209,12 @@ def guarded(path, wrote=False):
         GUARD.wrote(path) if wrote else GUARD.verify(path)
 
 
+def set_mode(path, mode):
+    """chmod path, through the guard (a file or folder of the inputs the install is built from)."""
+    os.chmod(path, mode)
+    guarded(path, wrote=True)
+
+
 def read_json(path, default=None):
     guarded(path)
     try:
@@ -216,12 +223,13 @@ def read_json(path, default=None):
         return default
 
 
-def write_private(path, text):
+def write_private(path, text, mode=0o600):
+    """Write path atomically with its final mode (0600 unless given), through the guard."""
     path = Path(path)
     guarded(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as handle:
-        os.fchmod(handle.fileno(), 0o600)
+        os.fchmod(handle.fileno(), mode)
         handle.write(text)
         temporary = handle.name
     guarded(path)
@@ -3093,12 +3101,13 @@ def api_irc_hook(answers, environment, secret_store):
         return []
 
     directory.mkdir(mode=0o700, exist_ok=True)
-    os.chmod(directory, 0o700)
+    set_mode(directory, 0o700)
     for name, path in files.items():
+        # Containers run under distinct UIDs, so the files are readable by all; the owner-only host directory
+        # protects them.
         if not path.is_file():
-            write_private(path, secret_store.password(f"irc-{name}") + "\n")
-        # Containers run under distinct UIDs. The owner-only host directory protects both files.
-        os.chmod(path, 0o444)
+            write_private(path, secret_store.password(f"irc-{name}") + "\n", mode=0o444)
+        set_mode(path, 0o444)
     return [f"      - {json.dumps(f'{path}:{API_IRC_MOUNT}/{name}:ro')}" for name, path in files.items()]
 
 
@@ -3981,6 +3990,18 @@ def summary(answers, members, stargate_api, installed, lockdown_id=""):
 
 # Main ------------------------------------------------------------------------
 
+def edit_inputs(argv):
+    """subspace-setup edit [FILE]: open $EDITOR on a file of the fleet's inputs (fleet.json unless named) while
+    holding setup's lock, so no run publishes over the edit or installs it unchecked."""
+    require(os.geteuid() == 0, "Run subspace-setup as root (sudo).")
+    require(len(argv) <= 1, "Use: subspace-setup edit [FILE], a file in the fleet's inputs.")
+    path = INPUTS / (argv[0] if argv else FLEET_CONFIG)
+    require(path.resolve().parent.is_relative_to(INPUTS.resolve()) and not path.is_symlink(),
+            f"subspace-setup edit opens a file in {INPUTS}.")
+    with setup_lock():
+        run(*shlex.split(os.environ.get("EDITOR") or "vi"), path)
+
+
 def setup_lock():
     """One guided setup at a time on this VM (setup_inputs.lock, root's), from reading the fleet's inputs to the
     run's end. A dry run as another user changes nothing, so it takes none."""
@@ -4298,11 +4319,14 @@ def configure(args, staging):
     write_inputs(irc_ref, api_block, stargate_api, token, history)
     # A previous isolation pass could not grant a newly created service account access to PostgreSQL.
     restart_view = managed_agentsview(answers) and set(agentsview_service_users()) != {runtime.VIEW, runtime.VIEW_READER}
-    # The installer installs exactly what the check accepted or setup wrote since: a copy of its inputs, made just
-    # after the last look. (irc-tls/ and api-irc-auth/ stay the live paths fleet.json names: the installed fleet
-    # keeps using them after this run.) From here nothing reads the live installer inputs, so the guard ends.
+    # The installer installs exactly what the check accepted or setup wrote since: a copy of its inputs, verified
+    # against the guard's record as it is made. (irc-tls/ and api-irc-auth/ stay the live paths fleet.json names,
+    # which the installed fleet keeps using; setup made them, and the guard checks them again here.) From here the
+    # run reads no live installer input, so the guard ends.
     GUARD.check()
+    access = api_access(answers)
     config_path = install_copy(staging.scratch.parent / "install")
+    GUARD.verify_copy(config_path.parent, INSTALLER_INPUTS)
     GUARD = None
     installer(config_path)
     # What was installed, which every later step goes by.
@@ -4312,7 +4336,7 @@ def configure(args, staging):
     if dispatch_uses_api(answers) or answers["api"]:
         # The installer has created the officers' users and Stargate's gateway user: let the gateway, and only it,
         # reach the API's port, and the officers, and only they, reach the agent listener.
-        run(HERE / "lockdown.sh", "isolate", *isolation_args(answers, installed, ingress))
+        run(HERE / "lockdown.sh", "isolate", *isolation_args(answers, installed, ingress, access))
     if restart_view:
         run("systemctl", "restart", runtime.PREFIX + "view.service", runtime.PREFIX + "view-reader.service")
     if stargate_api:
@@ -4329,7 +4353,7 @@ def configure(args, staging):
 
     lockdown_id = ""
     if answers["lockdown"]:
-        lockdown = [HERE / "lockdown.sh", "apply", *isolation_args(answers, installed, ingress)]
+        lockdown = [HERE / "lockdown.sh", "apply", *isolation_args(answers, installed, ingress, access)]
         for address in answers["sshFrom"]:
             lockdown += ["--ssh-from", address]
         for value in answers["allowPorts"]:
@@ -4439,8 +4463,17 @@ def local_demo_api_tls(folder):
         path.chmod(0o600)
 
 
-def isolation_args(answers, config, ingress=None):
-    """lockdown.sh options that keep the agents away from operator-only ports and cloud metadata."""
+def api_access(answers):
+    """The API on this VM's access choices isolation needs, as (signed local access, agent listener)."""
+    if not answers["api"]:
+        return False, False
+    return local_signed_api({"api": planned_api_block(answers)}), api_environment(answers, {})[1]
+
+
+def isolation_args(answers, config, ingress=None, access=None):
+    """lockdown.sh options that keep the agents away from operator-only ports and cloud metadata. access is
+    api_access(), resolved now unless given (after the install, as the run resolved it before)."""
+    signed, listener = access or api_access(answers)
     args = ["--operator", answers["operator"], "--protect-metadata"]
     if answers["api"] or (INPUTS / "api.env").is_file():
         # The API (development sign-in) and PostgreSQL, also through their container addresses,
@@ -4459,8 +4492,7 @@ def isolation_args(answers, config, ingress=None):
                     args += ["--port-user", f"{runtime.SUBSPACE_DATABASE_PORT}:{user}"]
         try:
             pwd.getpwnam(GATEWAY_USER)
-            gateway = dispatch_uses_api(answers) or (answers["api"] and local_signed_api(
-                {"api": planned_api_block(answers)}))
+            gateway = dispatch_uses_api(answers) or signed
         except KeyError:
             gateway = False  # Not yet created: setup isolates again once the installer has run.
         if gateway:
@@ -4468,7 +4500,7 @@ def isolation_args(answers, config, ingress=None):
             args += ["--port-user", f"{API_PORT}:{GATEWAY_USER}"]
         # Keep the legacy port restricted even when it is off. Admit officers only while setup enables it.
         args += ["--operator-only-port", str(AGENT_API_PORT)]
-        if answers["api"] and api_environment(answers, {})[1]:
+        if listener:
             for user in officer_users(config):
                 args += ["--port-user", f"{AGENT_API_PORT}:{user}"]
     for user in metadata_users(answers, config):
@@ -5000,6 +5032,8 @@ def main(argv):
         rename_officers(argv[1:])
     elif argv and argv[0] == "toolchains":
         toolchains_command(argv[1:])
+    elif argv and argv[0] == "edit":
+        edit_inputs(argv[1:])
     elif argv and argv[0] == "demo":
         answers = read_json(INPUTS / "answers.json", {})
         require(answers.get("api"), "The Subspace API is not set up on this VM.")

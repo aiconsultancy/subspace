@@ -47,15 +47,18 @@ connect the desktop. The rest of this page describes the installer itself.
 holds root's lock `/run/subspace-setup.lock` and works on a private copy: a real
 run publishes its changes there only once the installer has accepted them,
 preparing everything in `/root/.fleet.setup` first and replacing nothing if
-`/root/fleet` changed meanwhile, and the installer then runs on a copy of what
-was checked. A refused or interrupted run leaves `/root/fleet` as it was. Setup
-refuses rather than overwrites when it notices a change it did not make, but it
-cannot see an edit saved in the instant before it replaces a file, so do not
-edit `/root/fleet` while setup runs; to edit it safely at any time, hold the
-same lock:
+`/root/fleet` changed meanwhile, and the installer then runs on a verified copy
+of what was checked. A run refused, or interrupted before it starts publishing,
+leaves `/root/fleet` as it was; one interrupted while it replaces files can
+leave some of its files published and some not, which the next run (run setup
+again) clears up and publishes over. Setup refuses rather than overwrites when
+it notices a change it did not make, but it cannot see an edit saved in the
+instant before it replaces a file, so do not edit `/root/fleet` while setup
+runs. To edit a file there safely at any time, use setup's own lock:
 
 ```sh
-sudo flock /run/subspace-setup.lock sh -c '${EDITOR:-vi} /root/fleet/fleet.json'
+sudo subspace-setup edit              # fleet.json
+sudo subspace-setup edit FILE         # another file in /root/fleet, such as fleet.secrets/NAME
 ```
 
 Keep the inputs as plain files and folders; setup refuses a symbolic link

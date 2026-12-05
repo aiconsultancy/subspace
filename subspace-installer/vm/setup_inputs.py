@@ -210,13 +210,25 @@ class Guard:
             raise Changed(self.changed(relative))
 
     def wrote(self, path):
-        """After setup wrote path (and made or set the modes of the folders above it)."""
+        """After setup wrote path, or set its mode (a folder's too), and made or set the folders above it."""
         relative = self.relative(path)
-        if self.watched(relative):
+        if self.watched(relative) and (self.root / relative).is_dir():
+            self.expected[f"{relative}/"] = stat.S_IMODE((self.root / relative).stat().st_mode)
+        elif self.watched(relative):
             self.expected[relative] = state(self.root / relative)
             for folder in Path(relative).parents:
                 if self.watched(str(folder)):
                     self.expected[f"{folder}/"] = stat.S_IMODE((self.root / folder).stat().st_mode)
+
+    def verify_copy(self, folder, names):
+        """The copy in folder of the watched inputs names is exactly what the guard holds (contents, modes and
+        entries); then the live inputs once more."""
+        found = {relative: value for relative, value in self.watching(tree(folder)).items()}
+        expected = {relative: value for relative, value in self.expected.items()
+                    if any(relative.rstrip("/") == name or relative.startswith(f"{name}/") for name in names)}
+        if found != expected:
+            raise Changed(self.changed(sorted(set(found.items()) ^ set(expected.items()))[0][0]))
+        self.check()
 
     def check(self):
         found = self.watching(tree(self.root))

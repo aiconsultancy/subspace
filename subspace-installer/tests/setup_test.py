@@ -380,6 +380,29 @@ class StagingTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE((live / "fleet.secrets" / "token").stat().st_mode), 0o600)
             self.assertEqual((live / "fleet.json").read_text(), "{}\n")
 
+    def test_edit_opens_an_input_under_setups_own_lock(self):
+        with tempfile.TemporaryDirectory() as root:
+            inputs, lock = Path(root) / "fleet", Path(root) / "run" / "subspace-setup.lock"
+            inputs.mkdir()
+            lock.parent.mkdir()
+            edited = []
+
+            def editor(*command, **_):
+                # The editor runs while setup's lock, made 0600 from nothing, is held.
+                edited.append((command, stat.S_IMODE(lock.stat().st_mode), setup_inputs.LOCKED))
+            with patch.object(fleet_setup, "INPUTS", inputs), patch.object(fleet_setup, "SETUP_LOCK", lock), \
+                    patch.object(fleet_setup.os, "geteuid", return_value=0), \
+                    patch.dict(fleet_setup.os.environ, {"EDITOR": "fixture-editor --wait"}), \
+                    patch.object(fleet_setup, "run", side_effect=editor):
+                fleet_setup.main(["edit"])
+                fleet_setup.main(["edit", "fleet.secrets/token"])
+                with self.assertRaisesRegex(fleet_setup.SetupError, "opens a file in"):
+                    fleet_setup.main(["edit", "../elsewhere"])
+            self.assertEqual(edited, [
+                (("fixture-editor", "--wait", inputs / "fleet.json"), 0o600, True),
+                (("fixture-editor", "--wait", inputs / "fleet.secrets/token"), 0o600, True)])
+            self.assertFalse(setup_inputs.LOCKED)
+
     def test_one_setup_runs_at_a_time_under_a_lock_only_its_account_holds(self):
         said, held = [], threading.Event()
         path = fleet_setup.SETUP_LOCK
@@ -1916,6 +1939,62 @@ class SetupInputsTests(unittest.TestCase):
             self.assertEqual(fleet_setup.fleet_initiative("t", "Second", "second", initiative), initiative)
             fleet_setup.adopt_initiative("t", "second", initiative)
             self.assertEqual(sum(entry.args[1] == "PUT" for entry in api.call_args_list), 1)
+
+    def test_a_first_local_api_run_writes_its_irc_hook_through_the_guard(self):
+        # A fresh single-VM fleet: local Ergo and a local API with development sign-in. api_up runs for real but for
+        # Compose, after publishing, so the guard sees its writes, the IRC hook files among them (0444).
+        argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral", "Atlas",
+                "--captains", "Orion", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
+                "--irc-auth", "password"]
+        api = fixture.Subspace()
+        payload = Path(self.directory.name) / "payload"
+        (payload / "subspace-api").mkdir(parents=True)
+        (payload / "subspace-api" / "compose.yaml").write_text("services: {}\n")
+        (payload / "subspace-web").mkdir()
+        (payload / "subspace-web" / "package.json").write_text("{}\n")
+        installed = []
+
+        def call(_token, method, path, body=None):
+            if method == "POST" and path == "/fleets/example-fleet/enrolment-tokens":
+                return {"token": "senr1." + "B" * 64}
+            return api.call(method, path, body)
+        with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
+                patch.object(runtime, "directory"), patch.object(runtime, "account"), \
+                patch.object(fleet_setup, "PAYLOAD", payload), \
+                patch.object(fleet_setup, "API_DIR", Path(self.directory.name) / "opt" / "api"), \
+                patch.object(fleet_setup, "compose"), patch.object(fleet_setup, "run"), \
+                patch.object(fleet_setup, "installer", side_effect=lambda path, dry_run=False, **_: installed.append(
+                    (path, dry_run))), \
+                patch.object(fleet_setup, "history_database", return_value=None), \
+                patch.object(fleet_setup, "api_token", return_value="header.payload.signature"), \
+                patch.object(fleet_setup, "api_call", side_effect=call), \
+                patch.object(fleet_setup, "irc_source", return_value="a" * 40), patch.object(fleet_setup, "say"), \
+                patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
+                self.assertRaisesRegex(fleet_setup.SetupError, "stop here"):
+            fleet_setup.setup(fleet_setup.parse_args(argv))
+        # The check (a dry run), then the install, which the guard let through.
+        self.assertEqual([dry_run for _, dry_run in installed], [True, False])
+        for name in ("hook-token", "credential-secret"):
+            self.assertEqual(stat.S_IMODE((fleet_setup.INPUTS / "api-irc-auth" / name).stat().st_mode), 0o444)
+
+    def test_the_irc_hook_files_are_written_through_the_guard(self):
+        environment = {"AUTH_PROVIDERS": "dev", "ENABLE_DEV_AUTH": "true"}
+        answers = {"irc": "local", "organisation": "local"}
+        store = fleet_setup.Secrets("example-fleet", None)
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                folder = fleet_setup.INPUTS / "api-irc-auth"
+                if existing:
+                    # From an earlier run, with modes setup now corrects.
+                    folder.chmod(0o755)
+                    (folder / "hook-token").chmod(0o600)
+                guard = setup_inputs.Guard(fleet_setup.INPUTS, fleet_setup.INSTALL_INPUTS,
+                                           setup_inputs.tree(fleet_setup.INPUTS))
+                with patch.object(fleet_setup, "GUARD", guard):
+                    fleet_setup.api_irc_hook(answers, dict(environment), store)
+                guard.check()
+                self.assertEqual(stat.S_IMODE((folder / "hook-token").stat().st_mode), 0o444)
+                self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
 
     def test_a_signed_local_fleet_with_fleet_checkout_reruns_with_an_adopted_initiative(self):
         # A local API with signed access: the plan and the registration both validate the enrolled fleet, which
@@ -3924,25 +4003,23 @@ class HostedApiSetupTests(unittest.TestCase):
         self.hosted_rerun()
         install_copy, seen = fleet_setup.install_copy, []
 
-        def copying(folder):
-            config = install_copy(folder)
-            # Just after the last check: a hand edit and a new secret in the live inputs.
+        def edit():
             (fleet_setup.INPUTS / "fleet.json").write_text('{"edited": "by hand"}\n')
             (fleet_setup.INPUTS / "fleet.secrets" / "added-by-hand").write_text("token\n")
-            return config
 
         def installing(config_path, **_):
+            # While the installer runs: a hand edit and a new secret in the live inputs.
+            edit()
             seen.append((config_path, json.loads(Path(config_path).read_text()),
                          sorted(path.name for path in (Path(config_path).parent / "fleet.secrets").iterdir()),
                          (Path(config_path).parent / "fleet.secrets.json").is_file(),
                          stat.S_IMODE(Path(config_path).parent.stat().st_mode)))
         isolation_args, isolated = fleet_setup.isolation_args, []
 
-        def isolating(answers, config, ingress=None):
+        def isolating(answers, config, ingress=None, access=None):
             isolated.append(config)
-            return isolation_args(answers, config, ingress)
-        with patch.object(fleet_setup, "install_copy", copying), \
-                patch.object(fleet_setup, "isolation_args", isolating):
+            return isolation_args(answers, config, ingress, access)
+        with patch.object(fleet_setup, "isolation_args", isolating):
             error, _ = self.hosted_rerun(installer=installing)
         self.assertEqual(error, "stop here")
         # The run's later decisions (here the isolation after the install) go by what was installed too.
@@ -3954,6 +4031,25 @@ class HostedApiSetupTests(unittest.TestCase):
         self.assertNotIn("added-by-hand", secrets)
         self.assertTrue(credentials)
         self.assertEqual(mode, 0o700)
+        # While the copy is made: an edit in the live inputs, or a copy that is not what was checked, is refused
+        # before the installer runs.
+        (fleet_setup.INPUTS / "fleet.json").unlink()
+        (fleet_setup.INPUTS / "fleet.secrets" / "added-by-hand").unlink()
+        for change in ("live", "copy"):
+            def copying(folder, change=change):
+                config = install_copy(folder)
+                if change == "live":
+                    edit()
+                else:
+                    (folder / "fleet.secrets.json").write_text("{}\n")
+                return config
+            seen.clear()
+            with self.subTest(change=change), patch.object(fleet_setup, "install_copy", copying):
+                error, order = self.hosted_rerun(installer=installing)
+                self.assertIn("changed after setup checked", error)
+                self.assertEqual(seen, [])
+            for path in (fleet_setup.INPUTS / "fleet.json", fleet_setup.INPUTS / "fleet.secrets" / "added-by-hand"):
+                path.unlink(missing_ok=True)
 
     def test_a_hosted_run_checks_then_removes_ingress_isolates_and_installs(self):
         error, order = self.hosted_rerun()
