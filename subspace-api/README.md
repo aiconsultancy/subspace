@@ -2116,20 +2116,33 @@ Retry after `through` has passed on the API server. Initiative readers can use
 `GET /api/v1/initiatives/{id}/daily-updates` with inclusive `from` and `through` dates.
 Pass the returned `nextBefore` as `before` to page to older updates.
 
+Fresh databases apply one schema baseline plus any later migrations. For a
+database with legacy history, `bun run db:migrate` applies its remaining legacy
+migrations and records the baseline in the same migration transaction. Keep a
+backup of the existing database before upgrading. `bun run db:migrate --check`
+reports pending migrations without applying them.
+
 See [OpenAPI](openapi.json) for versioned routes, request shapes, status codes and
 responses. The running server serves its enabled contract at `/openapi.json`.
-Administrators can update the enabled fleet checkouts for a project's linked
-repositories with `PUT /api/v1/projects/{reference}/repositories/fleet-checkout`.
-Send the current project version and the complete list of linked repositories
-to enable. New links start disabled. A rear admiral reads the distinct enabled
-repositories for their fleet at `GET /api/v1/fleet-checkouts`. The fleet comes
-from the agent's registration and each project uses its initiative's nearest
-fleet assignment. Archived projects and initiatives do not supply checkouts.
+Initiatives own the GitHub repository list and the checkout setting for each
+repository. Administrators read and edit the list at
+`/api/v1/initiatives/{id}/repositories` using the current initiative version.
+Projects select repositories through their existing repository links, which
+also drive PR tracking. Several projects may link the same repository.
 
-Fleets have a flat IRC configuration for installer writes and an additive
-`irc` object for desktop reads. Assign and unassign a fleet with
-`PUT /api/v1/initiatives/{id}/fleet`, supplying a fleet UUID or null in
-`fleetId`. Initiative list, detail and member responses include the assigned fleet.
+Set an initiative's fleet assignments with `PUT /api/v1/initiatives/{id}/fleets`,
+supplying `fleetIds` and the current `version`. The first ID is the primary
+fleet for features that need one recipient. With an empty list the initiative
+inherits the nearest ancestor's assignments. The singular `fleet` and `fleetId`
+fields continue to describe the direct primary assignment.
+
+A signed rear admiral reads the distinct enabled repositories for its fleet at
+`GET /api/v1/fleet-checkouts`. The list includes active branches assigned to
+that fleet, directly or through inheritance. The fleet posts checkout events to
+`POST /api/v1/fleet-activity`. Organisation administrators and agents of that
+fleet can read the paginated log at `GET /api/v1/fleets/{fleetId}/activity`, with
+optional `kind`, `outcome` and `subject` filters. Events use a client-supplied
+UUID so the same report can be sent again without adding a duplicate.
 
 ```sh
 bun install --frozen-lockfile

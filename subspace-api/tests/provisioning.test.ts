@@ -413,8 +413,16 @@ describe.skipIf(!testDatabase)("fleet provisioning on PostgreSQL", () => {
 
     const second = await provision({ ...input, initiative: { ...input.initiative, adopt: true } });
     expect(second.initiativeId).toBe(first.initiativeId);
+    expect(
+      (
+        await database.client.query(
+          "SELECT fleet_id FROM initiative_fleets WHERE initiative_id = $1",
+          [first.initiativeId],
+        )
+      ).rows,
+    ).toEqual([{ fleet_id: second.fleetId }]);
     expect(second.projects).toEqual([
-      { id: project.id, key: "EX", repository: "example/repository", fleetId: second.fleetId },
+      { id: project.id, key: "EX", repository: "example/repository", fleetId: first.fleetId },
     ]);
     expect(
       (

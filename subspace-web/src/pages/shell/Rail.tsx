@@ -194,6 +194,14 @@ export function Rail({
               icon="access"
               active={active === "access"}
             />
+            <RailItem
+              collapsed={collapsed}
+              onNavigate={onNavigate}
+              to="/admin/fleet-activity"
+              label="Fleet activity"
+              icon="live"
+              active={active === "fleetActivity"}
+            />
           </ul>
         </>
       ) : null}

@@ -4,6 +4,7 @@ import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { fleetExistsSqlite } from "../fleet-lookup/sqlite";
+import { sqliteRows } from "../fleet-reads/queries";
 import { fleetOwnershipSqlite } from "../fleet-ownership/sqlite";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { requireInitiativeAdministrator } from "../initiative-members/policy";
@@ -12,6 +13,7 @@ import { initiativeMembershipScope } from "../initiative-members/query";
 import { initiativeRowsOf } from "../initiative-reads/reads";
 import { loadInitiativeRowsSqlite, readInitiativeInSqlite } from "../initiative-reads/sqlite";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
+import { editInitiativeCatalogue } from "../initiative-repositories";
 import type { InitiativeChanges, InitiativeEdits, InitiativeWriteStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -68,6 +70,22 @@ export function initiativeEditsSqlite(
           ),
         ),
     fleetExists: (organisationId, id) => fleetExistsSqlite(tx, organisationId, id),
+    repositories: editInitiativeCatalogue(sqliteRows(tx), (query) => tx.run(query)),
+    replaceFleetLinks: (organisationId, initiativeId, fleetIds) =>
+      Effect.gen(function* () {
+        yield* tx
+          .delete(sqlite.initiativeFleets)
+          .where(
+            and(
+              eq(sqlite.initiativeFleets.organisationId, organisationId),
+              eq(sqlite.initiativeFleets.initiativeId, initiativeId),
+            ),
+          );
+        if (fleetIds.length)
+          yield* tx
+            .insert(sqlite.initiativeFleets)
+            .values(fleetIds.map((fleetId) => ({ organisationId, initiativeId, fleetId })));
+      }),
     memberships: (organisationId, initiativeId) =>
       tx
         .select({

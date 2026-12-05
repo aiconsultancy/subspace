@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { directFleetIds } from "../../initiative-access";
 import type { Member } from "../../identity";
 import { problem } from "../../problems";
 import type { FleetOwnershipReads } from "./contract";
@@ -30,7 +31,7 @@ export const dispatchesIssue = (input: DispatchInput) =>
  * read here, or waits until this transaction commits. Ancestors above the first fleet are not read,
  * because they cannot change the answer.
  */
-export function lockInitiativeFleetWith(
+export function lockInitiativeFleetsWith(
   reads: FleetOwnershipReads,
   organisationId: string,
   initiativeId: string | null,
@@ -42,12 +43,17 @@ export function lockInitiativeFleetWith(
       visited.add(id);
       const initiative = yield* reads.initiative(organisationId, id);
       if (!initiative) break;
-      if (initiative.fleetId) return initiative.fleetId;
+      const fleets = directFleetIds(initiative);
+      if (fleets.length > 0) return fleets;
       id = initiative.parentId;
     }
-    return null;
+    return [];
   });
 }
+
+/** Primary fleet used by features that need a single recipient. */
+export const lockInitiativeFleetWith = (...args: Parameters<typeof lockInitiativeFleetsWith>) =>
+  Effect.map(lockInitiativeFleetsWith(...args), ([primary]) => primary ?? null);
 
 /**
  * Reads the fleet that owns a project: its initiative's fleet, or else the fleet of that
@@ -58,7 +64,7 @@ export function lockInitiativeFleetWith(
  * initiative therefore either commits first and is read here, or waits until this transaction
  * commits.
  */
-export function lockProjectFleetWith(
+function lockProjectFleetsWith(
   reads: FleetOwnershipReads,
   organisationId: string,
   projectId: string,
@@ -66,9 +72,12 @@ export function lockProjectFleetWith(
   return Effect.gen(function* () {
     const project = yield* reads.project(organisationId, projectId);
     if (!project) return yield* Effect.fail(problem(404, "Project not found."));
-    return yield* lockInitiativeFleetWith(reads, organisationId, project.initiativeId);
+    return yield* lockInitiativeFleetsWith(reads, organisationId, project.initiativeId);
   });
 }
+
+export const lockProjectFleetWith = (...args: Parameters<typeof lockProjectFleetsWith>) =>
+  Effect.map(lockProjectFleetsWith(...args), ([primary]) => primary ?? null);
 
 /**
  * Reads the fleet of a fleet agent under the caller's lock, so a concurrent re-registration is
@@ -99,8 +108,9 @@ function refuseForeignProjectsWith(
     const fleetId = yield* lockAgentFleetWith(reads, member);
     if (!fleetId) return;
     for (const projectId of [...new Set(projectIds)].sort()) {
-      const owner = yield* lockProjectFleetWith(reads, member.organisationId, projectId);
-      if (owner !== null && owner !== fleetId) return yield* Effect.fail(problem(403, detail));
+      const owners = yield* lockProjectFleetsWith(reads, member.organisationId, projectId);
+      if (owners.length && !owners.includes(fleetId))
+        return yield* Effect.fail(problem(403, detail));
     }
   });
 }
@@ -118,6 +128,27 @@ export function requireFleetOwnershipWith(
   return dispatchesIssue(input)
     ? refuseForeignProjectsWith(reads, member, [projectId], foreignFleetDetail)
     : Effect.void;
+}
+
+/** Check automatic offers under the same ownership locks used by ordinary issue edits. */
+export function requirePrimaryFleetWith(
+  reads: FleetOwnershipReads,
+  member: Actor,
+  projectId: string,
+  version: number,
+) {
+  return Effect.gen(function* () {
+    const agent = member.agentRank
+      ? yield* reads.agent(member.organisationId, member.id)
+      : undefined;
+    if (!agent?.fleetId || agent.agentRank !== "rearAdmiral")
+      return yield* Effect.fail(problem(403, "Automatic offers require a fleet rear admiral."));
+    const primary = yield* lockProjectFleetWith(reads, member.organisationId, projectId);
+    if (primary !== agent.fleetId)
+      return yield* Effect.fail(
+        problem(409, "The fleet is no longer primary for automatic offers.", version),
+      );
+  });
 }
 
 /**
@@ -160,8 +191,8 @@ export function requireReparentOwnershipWith(
     if (!fleetId) return;
     const ids = [...new Set([initiativeId, ...(parentId ? [parentId] : [])])].sort();
     for (const id of ids) {
-      const owner = yield* lockInitiativeFleetWith(reads, member.organisationId, id);
-      if (owner !== null && owner !== fleetId)
+      const owners = yield* lockInitiativeFleetsWith(reads, member.organisationId, id);
+      if (owners.some((owner) => owner !== fleetId))
         return yield* Effect.fail(problem(403, foreignFleetReparentDetail));
     }
   });

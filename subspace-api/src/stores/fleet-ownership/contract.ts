@@ -23,5 +23,12 @@ export type FleetOwnershipReads = {
   readonly initiative: (
     organisationId: string,
     id: string,
-  ) => Query<{ readonly parentId: string | null; readonly fleetId: string | null } | undefined>;
+  ) => Query<
+    | {
+        readonly parentId: string | null;
+        readonly fleetId: string | null;
+        readonly fleetIds?: readonly string[];
+      }
+    | undefined
+  >;
 };

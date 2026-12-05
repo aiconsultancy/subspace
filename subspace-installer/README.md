@@ -3522,8 +3522,9 @@ can add a `fleetCheckout` block to its fleet definition:
 
 Set `defaultRepository` to the first repository in the operator's
 `repositories` list. Choose a maintenance time when the fleet is normally
-idle. An organisation administrator can then enable checkout for existing
-repository links in Projects settings. The fleet reads its own links through
+idle. An organisation administrator can assign fleets and enable repository
+checkout in Subspace Web under **Admin → Initiatives and access**. The fleet
+reads the distinct enabled repositories from its assigned initiatives through
 the rear admiral's signing proxy, and uses the installed GitHub Apps for
 private clones and existing GitHub operations. An operator must grant any
 missing GitHub App access.
@@ -3534,6 +3535,10 @@ then verifies their crew mappings before releasing the drain. If the new
 configuration fails to start, it attempts to restore the previous registry
 and configuration. A rolled-back checkout list waits for a list or Stargate
 revision change before retrying. Busy fleets retry at the next configured time.
+Checkout results appear under **Admin → Fleet activity**. Filter by fleet,
+outcome or repository. The systemd journal retains the detailed installer
+output.
+
 Enabling another repository cannot select it as the default. Turning off checkout in admin stops future
 provisioning. To take a repository out of a fleet that already received it,
 also remove its entry from `/etc/subspace-fleet/fleet-checkouts.json`, with

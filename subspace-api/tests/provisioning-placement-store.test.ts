@@ -344,7 +344,7 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
       }),
   ],
   [
-    "refuses to move another fleet's initiative without adoption, then audits an adopted move",
+    "preserves the primary fleet and audits when another fleet explicitly adopts the initiative",
     (a) =>
       Effect.gen(function* () {
         const error = yield* a
@@ -358,7 +358,7 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
           )
           .pipe(Effect.catch((cause) => Effect.succeed(cause)));
         expect((error as Error).message).toBe(
-          "This initiative belongs to another fleet. Explicitly adopt it to move it.",
+          "This initiative is assigned to another fleet. Explicitly adopt it to join it.",
         );
         const id = yield* a.run((store, owner) =>
           reconcileInitiativeWith(
@@ -371,7 +371,7 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
         expect(id).toBe(ids.bravoProposal);
         const state = yield* a.state();
         expect(state.initiatives.find((row) => row.id === ids.bravoProposal)?.fleetId).toBe(
-          ids.alpha,
+          ids.bravo,
         );
         expect(state.audits).toContain("initiativeFleetAssigned");
       }),

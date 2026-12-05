@@ -8,6 +8,7 @@ import { loadFleetReads, sqliteRows } from "../fleet-reads/queries";
 import { fleetReadDtos } from "../fleet-reads/reads";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { listProjectRowsSqlite } from "../project-operations/sqlite";
+import { type FleetLink, fleetLinks, withFleetLinks } from "../initiative-fleets";
 import { initiativeReadQueries } from "./query";
 import {
   distinctFleets,
@@ -44,7 +45,16 @@ export function loadInitiativeRowsSqlite(db: SqliteReader, organisationId: strin
     const fleetDtos = fleetReadDtos(
       yield* loadFleetReads(sqliteRows(db), organisationId, distinctFleets(rows)),
     );
-    return joinInitiativeRows(rows, contacts, fleetDtos);
+    const links = yield* sqliteRows(db)<FleetLink>(fleetLinks(organisationId));
+    const initiativesWithFleets = withFleetLinks(
+      rows.map(({ initiative }) => initiative),
+      links,
+    );
+    return joinInitiativeRows(
+      rows.map((row, index) => ({ ...row, initiative: initiativesWithFleets[index]! })),
+      contacts,
+      fleetDtos,
+    );
   });
 }
 

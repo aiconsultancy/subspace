@@ -6,6 +6,7 @@ import type { InitiativePolicy } from "../../initiative-policy";
 import type { problem } from "../../problems";
 import type { initiatives } from "../../schema";
 import type { AuditActor, AuditFields } from "../audit/contract";
+import type { editInitiativeCatalogue } from "../initiative-repositories";
 import type { FleetOwnershipReads } from "../fleet-ownership/contract";
 import type { MembershipRole } from "../initiative-members/contract";
 import type {
@@ -60,6 +61,12 @@ export interface InitiativeEdits {
     humanOnly: boolean,
   ) => Query<readonly { readonly id: string }[]>;
   readonly fleetExists: (organisationId: string, id: string) => Query<boolean>;
+  readonly repositories: ReturnType<typeof editInitiativeCatalogue>;
+  readonly replaceFleetLinks: (
+    organisationId: string,
+    initiativeId: string,
+    fleetIds: readonly string[],
+  ) => Query<void>;
   readonly memberships: (
     organisationId: string,
     initiativeId: string,

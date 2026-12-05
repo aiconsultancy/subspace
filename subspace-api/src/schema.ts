@@ -79,6 +79,39 @@ export const fleets = pgTable(
   ],
 );
 
+export const fleetActivity = pgTable(
+  "fleet_activity",
+  {
+    organisationId: organisationId(),
+    fleetId: uuid("fleet_id").notNull(),
+    id: uuid("id").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    actorName: text("actor_name").notNull(),
+    kind: text().notNull(),
+    outcome: text({ enum: ["ready", "waiting", "failed", "info"] }).notNull(),
+    subject: text(),
+    summary: text().notNull(),
+    occurredAtMs: bigint("occurred_at_ms", { mode: "number" }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organisationId, table.fleetId, table.id] }),
+    foreignKey({
+      columns: [table.organisationId, table.fleetId],
+      foreignColumns: [fleets.organisationId, fleets.id],
+    }).onDelete("cascade"),
+    check(
+      "fleet_activity_outcome",
+      sql`${table.outcome} in ('ready', 'waiting', 'failed', 'info')`,
+    ),
+    index("fleet_activity_timeline").on(
+      table.organisationId,
+      table.fleetId,
+      table.occurredAtMs,
+      table.id,
+    ),
+  ],
+);
+
 export const ships = pgTable(
   "ships",
   {
@@ -496,6 +529,46 @@ export const memberActivity = pgTable(
     foreignKey({
       columns: [table.organisationId, table.userId],
       foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+// The primary assignment stays on initiatives.fleet_id for existing clients and single-recipient jobs.
+// This relation holds the initiative's further assigned fleets.
+export const initiativeFleets = pgTable(
+  "initiative_fleets",
+  {
+    organisationId: organisationId(),
+    initiativeId: uuid("initiative_id").notNull(),
+    fleetId: uuid("fleet_id").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organisationId, table.initiativeId, table.fleetId] }),
+    index().on(table.organisationId, table.fleetId),
+    foreignKey({
+      columns: [table.organisationId, table.initiativeId],
+      foreignColumns: [initiatives.organisationId, initiatives.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.organisationId, table.fleetId],
+      foreignColumns: [fleets.organisationId, fleets.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const initiativeRepositories = pgTable(
+  "initiative_repositories",
+  {
+    organisationId: organisationId(),
+    initiativeId: uuid("initiative_id").notNull(),
+    repository: text().notNull(),
+    fleetCheckoutEnabled: boolean("fleet_checkout_enabled").notNull().default(false),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organisationId, table.initiativeId, table.repository] }),
+    foreignKey({
+      columns: [table.organisationId, table.initiativeId],
+      foreignColumns: [initiatives.organisationId, initiatives.id],
     }).onDelete("cascade"),
   ],
 );

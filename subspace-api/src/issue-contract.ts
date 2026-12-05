@@ -184,6 +184,8 @@ export const IdempotentIssue = Schema.Struct({
 }).annotate({ identifier: "IdempotentIssue" });
 
 export const EditIssue = Schema.Struct({
+  /** Require the caller's fleet to still be primary when accepting or closing an automatic offer. */
+  primaryFleetDispatch: Schema.optional(Schema.Literal(true)),
   relations: Schema.optional(
     Schema.Struct({
       add: Schema.optional(Schema.NullOr(RelationList)),

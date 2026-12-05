@@ -1,5 +1,6 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
+import { directFleetIds } from "../../initiative-access";
 import type { Member } from "../../identity";
 import { type InitiativeQuery, maxInitiativeAncestorDepth } from "../../initiative-contract";
 import {
@@ -14,7 +15,7 @@ import type { initiatives, initiativeStakeholders, projects, users } from "../..
 import { dateTime, today } from "../../validation";
 import { fleetReadDto } from "../fleet-reads/reads";
 
-export type InitiativeRow = typeof initiatives.$inferSelect;
+export type InitiativeRow = typeof initiatives.$inferSelect & { fleetIds?: readonly string[] };
 type ContactRow = typeof initiativeStakeholders.$inferSelect;
 type ProjectRow = typeof projects.$inferSelect;
 type UserRow = typeof users.$inferSelect;
@@ -127,9 +128,11 @@ export function ancestors(row: InitiativeRow, rows: InitiativeRows) {
   return result;
 }
 
-/** The fleet an initiative belongs to: its own, or else its nearest ancestor's. */
-function effectiveFleet(row: InitiativeRow, rows: InitiativeRows) {
-  return row.fleetId ?? ancestors(row, rows).findLast((parent) => parent.fleetId)?.fleetId ?? null;
+/** Each branch inherits the nearest nonempty set of fleet assignments. */
+function effectiveFleets(row: InitiativeRow, rows: InitiativeRows) {
+  return (
+    [row, ...ancestors(row, rows).reverse()].map(directFleetIds).find((ids) => ids.length > 0) ?? []
+  );
 }
 
 /**
@@ -143,7 +146,9 @@ export function fleetAgentOf(
   rows: InitiativeRows,
 ) {
   return Boolean(
-    member.agentRank && member.agentFleetId && effectiveFleet(row, rows) === member.agentFleetId,
+    member.agentRank &&
+    member.agentFleetId &&
+    effectiveFleets(row, rows).includes(member.agentFleetId),
   );
 }
 
@@ -155,13 +160,20 @@ function visiblePath(row: InitiativeRow, rows: InitiativeRows, policy: Initiativ
   return ancestors(row, rows).filter(({ id }) => policy.grants.has(id));
 }
 
-function membership(row: InitiativeEntry, member: Member, policy: InitiativePolicy) {
+function membership(
+  row: InitiativeEntry,
+  member: Member,
+  policy: InitiativePolicy,
+  rows: InitiativeRows,
+) {
   const { id, name, channels, fleetId } = row.initiative;
   return {
     id,
     name,
     channels,
     fleetId,
+    fleetIds: directFleetIds(row.initiative),
+    effectiveFleetIds: effectiveFleets(row.initiative, rows),
     stakeholders: row.stakeholders,
     access: initiativeAccessDto(member, row.initiative, policy),
     fleet: row.fleet,
@@ -192,7 +204,7 @@ function detail(
     .map(({ project }) => project)
     .filter((p) => !p.archivedAt && p.initiativeId && subtree.has(p.initiativeId));
   return {
-    ...membership(row, member, policy),
+    ...membership(row, member, policy, rows),
     parentId:
       initiative.parentId && policy.grants.has(initiative.parentId) ? initiative.parentId : null,
     path: path.map(({ id, name, archived }) => ({ id, name, archived })),
@@ -250,7 +262,7 @@ export function memberInitiativesWith(store: InitiativeReads, member: Member) {
             : ids.has(initiative.id) || fleetAgentOf(member, initiative, rows)) &&
           !inArchivedBranch(initiative, rows),
       )
-      .map((row) => membership(row, member, policy));
+      .map((row) => membership(row, member, policy, rows));
     return { items };
   });
 }

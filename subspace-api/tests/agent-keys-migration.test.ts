@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyMigrations, isolatedDatabase, testDatabase } from "./entra-stack";
 
-const folder = fileURLToPath(new URL("../drizzle", import.meta.url));
+const folder = fileURLToPath(new URL("../drizzle/legacy", import.meta.url));
 
 test.skipIf(!testDatabase)(
   "the agent key and enrolment migrations apply to a database with data, and again",

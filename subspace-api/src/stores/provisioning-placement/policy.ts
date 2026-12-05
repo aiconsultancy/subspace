@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import type { Member } from "../../identity";
 import { problem } from "../../problems";
 import { repositoryProjectReferencesWith } from "../github-read-settings/policy";
-import { lockInitiativeFleetWith, lockProjectFleetWith } from "../fleet-ownership/policy";
+import { lockInitiativeFleetsWith, lockProjectFleetWith } from "../fleet-ownership/policy";
 import { BootstrapRefused } from "../owner-bootstrap/policy";
 import { assignFleetWith, createInitiativeWith } from "../initiative-writes/policy";
 import type { ProvisioningPlacementStore } from "./contract";
@@ -34,7 +34,11 @@ function selectInitiativeWith(
       rows.length > 1
         ? Effect.fail(new BootstrapRefused(`${detail} Supply the intended initiative ID.`))
         : Effect.void;
-    const assigned = active.filter((row) => row.fleetId === fleet.id);
+    const assigned = yield* Effect.filter(active, (row) =>
+      Effect.map(lockInitiativeFleetsWith(store.ownership, fleet.organisationId, row.id), (ids) =>
+        ids.includes(fleet.id),
+      ),
+    );
     yield* several(assigned, "Several initiatives match.");
     if (assigned.length) return assigned[0]!.id;
     // None of this name on the fleet: the fleet's own initiative, so a renamed fleet keeps it rather
@@ -67,19 +71,26 @@ export function reconcileInitiativeWith(
         description: `Work for the ${spec.fleet.name} fleet. Talk to the rear admiral in ${spec.fleet.starbaseChannel}.`,
         channelConfiguration: { memberUserIds: [owner.id] },
       })).id;
-    const previousFleetId = yield* lockInitiativeFleetWith(
+    const assigned = yield* lockInitiativeFleetsWith(
       store.ownership,
       fleet.organisationId,
       initiativeId,
     );
-    if (previousFleetId === fleet.id) return initiativeId;
-    if (previousFleetId !== null && !spec.initiative?.adopt)
+    if (assigned.includes(fleet.id)) return initiativeId;
+    if (assigned.length > 0 && !spec.initiative?.adopt)
       return yield* Effect.fail(
         new BootstrapRefused(
-          "This initiative belongs to another fleet. Explicitly adopt it to move it.",
+          "This initiative is assigned to another fleet. Explicitly adopt it to join it.",
         ),
       );
-    yield* assignFleetWith(store.initiatives, owner, initiativeId, fleet.id);
+    const initiative = yield* store.initiatives.transaction(
+      (edits) => edits.read(owner, initiativeId),
+      fleet.organisationId,
+    );
+    yield* assignFleetWith(store.initiatives, owner, initiativeId, {
+      fleetIds: [...assigned, fleet.id],
+      version: initiative.version,
+    });
     yield* store.audit(fleet.organisationId, {
       action: id ? "initiativeFleetAssigned" : "fleetInitiativeCreated",
       entityType: "Initiative",
@@ -87,7 +98,7 @@ export function reconcileInitiativeWith(
       summary: id
         ? "Assigned an initiative on the API host."
         : "Created the fleet initiative on the API host.",
-      changes: { fleetId: fleet.id, previousFleetId },
+      changes: { fleetId: fleet.id, previousFleetId: assigned[0] ?? null },
     });
     return initiativeId;
   });

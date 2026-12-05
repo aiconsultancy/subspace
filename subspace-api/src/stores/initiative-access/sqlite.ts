@@ -1,5 +1,5 @@
-import { and, eq, inArray } from "drizzle-orm";
-import { Effect } from "effect";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { Effect, Schema } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import {
   initiativeMemberships,
@@ -15,6 +15,12 @@ import { initiativeAuthorisation, type InitiativePolicy } from "./policy";
 import { initiativeGrantQueries, readableIds } from "./query";
 
 type Reader = Pick<SqliteDatabase, "select">;
+const decodeFleetIds = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+const linkedFleetIds =
+  sql`coalesce((select json_group_array(fleet_id order by fleet_id) from initiative_fleets f
+  where f.organisation_id = ${initiatives.organisationId} and f.initiative_id = ${initiatives.id}), '[]')`.mapWith(
+    decodeFleetIds,
+  );
 const grants = initiativeGrantQueries({ initiatives, initiativeMemberships });
 
 export function sqliteInitiativeAuthorisation(db: Reader) {
@@ -27,7 +33,7 @@ export function sqliteInitiativeAuthorisation(db: Reader) {
         .pipe(Effect.map(([row]) => row?.mode)),
     nodes: (member, narrow) =>
       db
-        .select(grants.nodes)
+        .select({ ...grants.nodes, fleetIds: linkedFleetIds })
         .from(initiatives)
         .leftJoin(initiativeMemberships, grants.grantJoin(member.id, narrow))
         .where(grants.nodeScope(member.organisationId)),

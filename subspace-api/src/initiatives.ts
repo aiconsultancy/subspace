@@ -9,7 +9,7 @@ import {
   type InitiativeQuery,
   type UpdateInitiative,
 } from "./initiative-contract";
-import { initiatives } from "./schema";
+import { initiativeFleets, initiatives } from "./schema";
 import {
   assignFleetWith,
   createInitiativeWith,
@@ -79,10 +79,16 @@ export const updateInitiative = (
       updateInitiativeWith(initiativeWritesSqlite(activity), member, id, payload),
   });
 
-export const assignFleet = (member: Member, id: string, fleetId: string | null) =>
+export const assignFleet = (
+  member: Member,
+  id: string,
+  assignment: Parameters<typeof assignFleetWith>[3],
+) =>
   onBackend({
-    postgres: (db) => assignFleetWith(initiativeWritesPostgres(db), member, id, fleetId),
-    sqlite: (activity) => assignFleetWith(initiativeWritesSqlite(activity), member, id, fleetId),
+    postgres: (db) =>
+      assignFleetWith(initiativeWritesPostgres(db), member, id.toLowerCase(), assignment),
+    sqlite: (activity) =>
+      assignFleetWith(initiativeWritesSqlite(activity), member, id.toLowerCase(), assignment),
   });
 
 export const updateChannels = (member: Member, id: string, payload: typeof ChannelChanges.Type) =>
@@ -101,7 +107,12 @@ export function initiativePlacements(
     "id" in selector
       ? eq(initiatives.id, selector.id)
       : "fleetId" in selector
-        ? eq(initiatives.fleetId, selector.fleetId)
+        ? sql`(${initiatives.fleetId} = ${selector.fleetId} or exists (
+          select 1 from ${initiativeFleets}
+          where ${initiativeFleets.organisationId} = ${initiatives.organisationId}
+            and ${initiativeFleets.initiativeId} = ${initiatives.id}
+            and ${initiativeFleets.fleetId} = ${selector.fleetId}
+        ))`
         : eq(initiatives.name, selector.name);
   return db
     .execute<{ id: string; archived: boolean; fleetId: string | null; ancestorIds: string[] }>(sql`

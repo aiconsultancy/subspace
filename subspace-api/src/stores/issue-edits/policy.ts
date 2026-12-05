@@ -6,7 +6,7 @@ import type { EditIssue } from "../../issue-contract";
 import { validatedMentionsWith } from "../../mentions";
 import { problem, validationProblem } from "../../problems";
 import type { stateTypes } from "../../schema";
-import { requireFleetOwnershipWith } from "../fleet-ownership/policy";
+import { requireFleetOwnershipWith, requirePrimaryFleetWith } from "../fleet-ownership/policy";
 import { readIssueProjectForWriteWith, readProjectForWriteWith } from "../project-access/policy";
 import { hasFrontendLabelWith, requireHumanApprovalsWith } from "../human-approvals/policy";
 import {
@@ -142,6 +142,7 @@ export function editIssueWith(
   return Effect.gen(function* () {
     const {
       version,
+      primaryFleetDispatch,
       labelIds,
       parentId,
       relations,
@@ -164,7 +165,11 @@ export function editIssueWith(
     ) {
       return yield* Effect.fail(problem(400, "Supply an issue field to update."));
     }
-    yield* requireFleetOwnershipWith(store.fleet, member, issue.projectId, editable);
+    if (primaryFleetDispatch) {
+      yield* requirePrimaryFleetWith(store.fleet, member, issue.projectId, issue.version);
+    } else {
+      yield* requireFleetOwnershipWith(store.fleet, member, issue.projectId, editable);
+    }
     const tracker = (editable.type ?? issue.type) === "tracker";
     if (
       tracker &&

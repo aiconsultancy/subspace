@@ -3,8 +3,6 @@
  * every migration applied, and the real API process on an ephemeral loopback port that trusts a
  * fictional Entra tenant whose keys only this test holds.
  */
-import { fileURLToPath } from "node:url";
-import { migrate } from "drizzle-orm/effect-postgres/migrator";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
 import pg from "pg";
@@ -12,17 +10,17 @@ import { server } from "../src/api";
 import { type RemoteFetch } from "../src/auth";
 import { config } from "../src/config";
 import { Database, databaseLayer } from "../src/db";
+import { migratePostgres } from "../src/db/postgres-migrations";
 import { type Storage } from "../src/storage";
 import { localDatabase } from "./local-database";
 
 export const testDatabase = process.env.TEST_DATABASE_URL;
-const folder = fileURLToPath(new URL("../drizzle", import.meta.url));
 
-export function applyMigrations(url: string, migrationsFolder = folder) {
+export function applyMigrations(url: string, migrationsFolder?: string) {
   return Effect.runPromise(
     Effect.gen(function* () {
       const db = yield* Database;
-      yield* migrate(db, { migrationsFolder });
+      yield* migratePostgres(db, migrationsFolder);
     }).pipe(Effect.provide(databaseLayer(url, 2))),
   );
 }

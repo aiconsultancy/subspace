@@ -54,6 +54,10 @@ function scripted(...replies: { table: unknown; rows: unknown[] }[]) {
   const reads: string[] = [];
   const keys: unknown[] = [];
   const db = {
+    execute: (query: SQL) => {
+      expect(dialect.sqlToQuery(query).sql).toContain("from initiative_fleets");
+      return Effect.succeed([]);
+    },
     select: () => ({
       from: (table: Parameters<typeof getTableName>[0]) => ({
         where: (condition: SQL) => ({

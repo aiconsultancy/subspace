@@ -9,6 +9,7 @@ import {
 } from "../../initiative-policy";
 import {
   githubDeploymentStatuses,
+  initiativeRepositories,
   projectRepositories,
   projects,
   pullRequestLinks,
@@ -56,9 +57,27 @@ function readsPostgres(db: EffectPgDatabase): GithubReadReads {
       db
         .select({
           repository: projectRepositories.repository,
-          fleetCheckoutEnabled: projectRepositories.fleetCheckoutEnabled,
+          fleetCheckoutEnabled:
+            sql`coalesce(${initiativeRepositories.fleetCheckoutEnabled}, ${projectRepositories.fleetCheckoutEnabled})`.mapWith(
+              projectRepositories.fleetCheckoutEnabled,
+            ),
         })
         .from(projectRepositories)
+        .innerJoin(
+          projects,
+          and(
+            eq(projects.organisationId, projectRepositories.organisationId),
+            eq(projects.id, projectRepositories.projectId),
+          ),
+        )
+        .leftJoin(
+          initiativeRepositories,
+          and(
+            eq(initiativeRepositories.organisationId, projectRepositories.organisationId),
+            eq(initiativeRepositories.initiativeId, projects.initiativeId),
+            eq(initiativeRepositories.repository, projectRepositories.repository),
+          ),
+        )
         .where(
           and(
             eq(projectRepositories.organisationId, organisationId),

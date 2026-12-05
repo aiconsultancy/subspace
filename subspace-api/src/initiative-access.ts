@@ -9,8 +9,17 @@ export type InitiativeScopeNode = {
   parentId: string | null;
   ownerId: string;
   fleetId: string | null;
+  fleetIds?: readonly string[];
   archived: boolean;
 };
+
+/** Direct assignments, with the primary fleet first for single-recipient features. */
+export const directFleetIds = ({
+  fleetId,
+  fleetIds,
+}: Pick<InitiativeScopeNode, "fleetId" | "fleetIds">) => [
+  ...new Set([...(fleetId ? [fleetId] : []), ...(fleetIds ?? [])]),
+];
 
 type InitiativeGrant = {
   role: Role | "owner" | null;
@@ -53,8 +62,13 @@ function grantForBranch(
         fromInitiativeId: row.id,
       };
   }
-  const fleet = branch.find((row) => row.fleetId !== null);
-  if (caller.agentRank && caller.agentFleetId && fleet?.fleetId === caller.agentFleetId) {
+  const fleet = branch.find((row) => directFleetIds(row).length > 0);
+  if (
+    fleet &&
+    caller.agentRank &&
+    caller.agentFleetId &&
+    directFleetIds(fleet).includes(caller.agentFleetId)
+  ) {
     return { role: "contributor", source: "fleet", fromInitiativeId: fleet.id };
   }
   return null;

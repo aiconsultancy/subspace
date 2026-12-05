@@ -5,6 +5,7 @@ import { toApiError } from "@/lib/api/errors.ts";
 
 import { AccessGrid } from "./AccessGrid.tsx";
 import { AdminTop } from "./AdminTop.tsx";
+import { InitiativeFleetSettings } from "./InitiativeFleetSettings.tsx";
 import { GrantDrawer } from "./GrantDrawer.tsx";
 import { useAccessPage } from "./use-access-page.ts";
 
@@ -42,6 +43,9 @@ export function AccessPage() {
         ) : null}
 
         {initiatives.data === undefined ? null : <AccessGrid page={page} />}
+        {selected?.fleetIds === undefined ? null : (
+          <InitiativeFleetSettings key={selected.id} initiative={selected} />
+        )}
       </div>
 
       {grant === null || selected === null ? null : (

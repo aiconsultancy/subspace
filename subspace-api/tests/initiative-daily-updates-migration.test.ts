@@ -10,7 +10,7 @@ test("the forward SQLite migration keeps legacy PRs unobserved and triggers comm
     db.run("PRAGMA foreign_keys = ON");
     const apply = async (directory: string) => {
       const text = await readFile(
-        new URL(`../drizzle-sqlite/${directory}/migration.sql`, import.meta.url),
+        new URL(`../drizzle-sqlite/legacy/${directory}/migration.sql`, import.meta.url),
         "utf8",
       );
       for (const statement of text.split("--> statement-breakpoint")) {

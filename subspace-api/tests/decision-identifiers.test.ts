@@ -11,7 +11,7 @@ import {
   testDatabase,
 } from "./entra-stack";
 
-const folder = fileURLToPath(new URL("../drizzle", import.meta.url));
+const folder = fileURLToPath(new URL("../drizzle/legacy", import.meta.url));
 
 test.skipIf(!testDatabase)(
   "decision references backfill, resolve across REST and MCP, and persist across changes",

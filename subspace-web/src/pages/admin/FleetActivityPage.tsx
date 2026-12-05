@@ -1,0 +1,208 @@
+import { PageHeader } from "@/components/patterns/PageHeader.tsx";
+import { ProblemState } from "@/components/patterns/ProblemState.tsx";
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
+import { Skeleton } from "@/components/patterns/Skeleton.tsx";
+import { Button } from "@/components/ui/button.tsx";
+import { Input } from "@/components/ui/input.tsx";
+import { toApiError } from "@/lib/api/errors.ts";
+import { outcomes, useFleetActivity } from "./use-fleet-activity.ts";
+
+const selectClass =
+  "h-9 rounded-md border border-line bg-card px-2 text-sm focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring";
+
+const eventTime = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+/** A filterable fleet maintenance and audit timeline for organisation administrators. */
+export function FleetActivityPage() {
+  const {
+    fleets,
+    fleetId,
+    setSelected,
+    activity,
+    outcome,
+    setOutcome,
+    kind,
+    setKind,
+    subjectInput,
+    setSubjectInput,
+    setSubject,
+    rows,
+    problem,
+    refresh,
+  } = useFleetActivity();
+
+  return (
+    <>
+      <PageHeader
+        title="Fleet activity"
+        width="wide"
+        actions={
+          <Button
+            variant="outline"
+            disabled={!fleetId || activity.isFetching}
+            onClick={refresh}
+          >
+            Refresh
+          </Button>
+        }
+      />
+      {fleets.data?.length ? (
+        <form
+          className="mb-4 flex flex-wrap items-end gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setSubject(subjectInput.trim().toLowerCase());
+          }}
+        >
+          <label className="flex flex-col gap-1 text-sm">
+            Fleet
+            <select
+              className={selectClass}
+              value={fleetId}
+              onChange={(event) => {
+                setSelected(event.target.value);
+              }}
+            >
+              {fleets.data.map((fleet) => (
+                <option key={fleet.id} value={fleet.id}>
+                  {fleet.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-sm">
+            Event type
+            <select
+              className={selectClass}
+              value={kind}
+              onChange={(event) => {
+                setKind(event.target.value);
+              }}
+            >
+              <option value="">All types</option>
+              <option value="repository.checkout">Repository checkout</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-sm">
+            Outcome
+            <select
+              className={selectClass}
+              value={outcome}
+              onChange={(event) => {
+                const value = event.target.value;
+                setOutcome(
+                  value === "ready" ||
+                    value === "waiting" ||
+                    value === "failed" ||
+                    value === "info"
+                    ? value
+                    : "",
+                );
+              }}
+            >
+              <option value="">All outcomes</option>
+              {Object.entries(outcomes).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label
+            htmlFor="fleet-activity-repository"
+            className="flex flex-col gap-1 text-sm"
+          >
+            Repository
+            <Input
+              id="fleet-activity-repository"
+              placeholder="owner/repo"
+              maxLength={160}
+              value={subjectInput}
+              onChange={(event) => {
+                setSubjectInput(event.target.value);
+              }}
+            />
+          </label>
+          <Button type="submit" variant="outline">
+            Apply
+          </Button>
+        </form>
+      ) : null}
+      <RefreshNotice
+        failed={
+          (activity.isError && activity.data !== undefined) ||
+          (fleets.isError && fleets.data !== undefined)
+        }
+      />
+      {problem ? (
+        <ProblemState
+          error={toApiError(problem)}
+          what="fleet activity"
+          onRetry={refresh}
+        />
+      ) : null}
+      {fleets.isPending || (fleetId !== "" && activity.isPending) ? (
+        <Skeleton variant="rows" count={5} label="Loading fleet activity" />
+      ) : null}
+      {fleets.data?.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          No fleets are registered.
+        </p>
+      ) : null}
+      {activity.data && rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          No activity matches these filters.
+        </p>
+      ) : null}
+      {rows.length > 0 ? (
+        <ol
+          aria-label="Fleet events"
+          className="divide-y divide-line border-y border-line"
+        >
+          {rows.map((entry) => (
+            <li
+              key={entry.id}
+              className="grid gap-1 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-4"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-sm font-medium text-strong">
+                  {outcomes[entry.outcome]} ·{" "}
+                  {entry.kind === "repository.checkout"
+                    ? "Repository checkout"
+                    : entry.kind}
+                </p>
+                <p className="text-sm break-words">{entry.summary}</p>
+                {entry.subject ? (
+                  <p className="text-xs break-words text-muted-foreground">
+                    {entry.subject}
+                  </p>
+                ) : null}
+              </div>
+              <div className="text-xs text-muted-foreground sm:text-right">
+                <time dateTime={entry.occurredAt}>
+                  {eventTime.format(new Date(entry.occurredAt))}
+                </time>
+                {entry.actorName ? <p>{entry.actorName}</p> : null}
+              </div>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+      {activity.hasNextPage ? (
+        <Button
+          className="mt-3"
+          variant="outline"
+          disabled={activity.isFetchingNextPage}
+          onClick={() => {
+            void activity.fetchNextPage();
+          }}
+        >
+          Load older activity
+        </Button>
+      ) : null}
+    </>
+  );
+}

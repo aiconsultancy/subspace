@@ -430,7 +430,7 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
           a.provision({ ...second, initiative: { id: first.initiativeId } }),
         );
         expect((refusal as Error).message).toBe(
-          "This initiative belongs to another fleet. Explicitly adopt it to move it.",
+          "This initiative is assigned to another fleet. Explicitly adopt it to join it.",
         );
         expect(yield* a.snapshot(externalId)).toEqual(before);
 
@@ -441,7 +441,7 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
         expect(adopted.initiativeId).toBe(first.initiativeId);
         const state = yield* a.snapshot(externalId);
         expect(state.initiatives.find((row) => row.id === first.initiativeId)?.fleetId).toBe(
-          adopted.fleetId,
+          first.fleetId,
         );
         expect(state.audits).toContain("initiativeFleetAssigned");
       }),
