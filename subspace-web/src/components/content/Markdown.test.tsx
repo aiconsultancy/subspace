@@ -16,6 +16,14 @@ function planUrl() {
   return sampleFileUrl(plan);
 }
 
+function sampleImage() {
+  const file = sampleFiles.find(({ area }) => area === "media");
+
+  if (file === undefined) throw new Error("No sample embedded image.");
+
+  return file;
+}
+
 async function renderMarkdown(source: string) {
   return renderContent(<Markdown source={source} />);
 }
@@ -65,6 +73,24 @@ describe("Markdown", () => {
 
     await expect(
       within(dialog).findByRole("heading", { name: "Release plan" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("loads embedded document images and opens them in the viewer", async () => {
+    const user = userEvent.setup();
+    const file = sampleImage();
+
+    await renderMarkdown(`![Design screenshot](nett-media:${file.id})`);
+
+    const image = await screen.findByRole("img", { name: "Design screenshot" });
+
+    expect(image).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Design screenshot" }));
+
+    const viewer = await screen.findByRole("dialog");
+
+    await expect(
+      within(viewer).findByRole("img", { name: file.fileName }),
     ).resolves.toBeVisible();
   });
 

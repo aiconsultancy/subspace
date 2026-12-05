@@ -165,6 +165,11 @@ describe("images", () => {
       `<img class="markdown-file-image" data-file-src="${MEDIA}" alt="Image" data-file-index="0">`,
     ],
     [
+      "a malformed embedded image reference",
+      "![x](nett-media:../attachments/example)",
+      '<span class="markdown-image-link">[Image: x]</span>',
+    ],
+    [
       "another site's image",
       "![Chart](https://example.com/chart.gif)",
       '<a class="markdown-image-link" href="https://example.com/chart.gif" target="_blank" rel="noopener noreferrer">[Image: Chart]</a>',

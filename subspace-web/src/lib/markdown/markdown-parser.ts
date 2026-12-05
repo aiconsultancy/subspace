@@ -55,6 +55,10 @@ const LOWEST_HEADING = 6;
 /** How far Markdown headings move down. */
 const HEADING_OFFSET = 2;
 
+/** Image references stored in issue and document Markdown. */
+const EMBEDDED_ISSUE_IMAGE =
+  /^nett-media:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu;
+
 function imageLabel(text: string): string {
   return `[Image: ${escapeHtml(text.trim() === "" ? "Image" : text)}]`;
 }
@@ -76,7 +80,13 @@ function renderImage(
   { href, text, title }: Tokens.Image,
   options: MarkdownParserOptions,
 ): string {
-  const target = safeHref(href);
+  const mediaId = EMBEDDED_ISSUE_IMAGE.exec(href.trim())?.[1];
+
+  const target =
+    mediaId === undefined
+      ? safeHref(href)
+      : `/api/v1/issues/media/${mediaId.toLowerCase()}`;
+
   const alt = text.trim() === "" ? "Image" : text;
 
   if (target === null)
