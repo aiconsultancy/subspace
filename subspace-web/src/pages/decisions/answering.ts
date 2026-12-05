@@ -9,7 +9,8 @@
  * - Answer and Reject carry an optional comment on any proposal, required
  *   only by an option that asks for notes;
  * - under a project's reviewer rule an approval is a reviewer's vote: it
- *   carries the rule's version, so a vote under a changed rule is refused.
+ *   carries the rule's version, so a vote under a changed rule is refused,
+ *   and signing off takes no comment (feedback goes with Request changes).
  *
  * Whether the person may answer at all is the API's `canAnswer`.
  */
@@ -120,14 +121,20 @@ function notesRule(option: DecisionOption | null) {
 
 /**
  * Whether the form asks for notes with this option, and whether they are
- * required; null when it shows no notes box.
+ * required; null when it shows no notes box (a reviewer's sign-off).
  */
 export function notesAskedFor(
-  decision: WithChoices,
+  decision: WithRule,
   optionId: string | null,
-): "optional" | "required" {
+): "optional" | "required" | null {
   if (answerKind(decision) === "approval" && optionId === requestChanges)
     return "required";
+
+  if (
+    ruleVersionOf(decision) !== null &&
+    optionId === approvalOf(decision)?.approveId
+  )
+    return null;
 
   return notesRule(optionById(decision, optionId)) === "required"
     ? "required"
@@ -216,7 +223,8 @@ function approvalAnswer(
     ...rule,
   };
 
-  if (notes !== "") body.answerNotes = notes;
+  // A reviewer's sign-off takes no comment; it is not offered one.
+  if (notes !== "" && ruleVersion === null) body.answerNotes = notes;
 
   return { ok: true, body };
 }

@@ -57,6 +57,12 @@ describe("an answer while the proposal changes", () => {
   it("votes under the reviewer rule the person saw", async () => {
     const { user } = await opened("/decisions/D-00041-PLAT");
 
+    // A reviewer's sign-off takes no comment.
+    expect(
+      screen.getByRole("radio", { name: /Sign off revision 5/u }),
+    ).toBeChecked();
+    expect(screen.queryByRole("textbox")).toBeNull();
+
     // The project's reviewer rule changes; the decision itself does not.
     saveRecord(withNewRule("D-00041-PLAT"));
     await user.click(screen.getByRole("button", { name: "Answer" }));

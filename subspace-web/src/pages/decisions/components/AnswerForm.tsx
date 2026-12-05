@@ -95,18 +95,20 @@ export function AnswerForm({ decision, reference, outcome }: AnswerFormProps) {
           }}
         />
       )}
-      <NotesBox
-        ref={notesRef}
-        label={notesLabel(decision, answer.optionId, rule)}
-        required={rule === "required"}
-        value={answer.notes}
-        error={problem?.field === "notes" ? problem.message : null}
-        hintId={hint}
-        saving={saving}
-        onChange={(value) => {
-          answer.write(value);
-        }}
-      />
+      {rule === null ? null : (
+        <NotesBox
+          ref={notesRef}
+          label={notesLabel(decision, answer.optionId, rule)}
+          required={rule === "required"}
+          value={answer.notes}
+          error={problem?.field === "notes" ? problem.message : null}
+          hintId={hint}
+          saving={saving}
+          onChange={(value) => {
+            answer.write(value);
+          }}
+        />
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <Button
           type="submit"

@@ -212,12 +212,13 @@ describe("answering", () => {
     });
   });
 
-  it("votes under the reviewer rule the person saw", () => {
+  it("votes under the reviewer rule the person saw, without a comment", () => {
+    expect(notesAskedFor(approval, "approve-design")).toBeNull();
     expect(
       buildAnswer(approval, {
         action: "accept",
         optionId: "approve-design",
-        notes: "",
+        notes: "Looks good.",
       }),
     ).toStrictEqual({
       ok: true,
@@ -237,6 +238,27 @@ describe("answering", () => {
     ).toMatchObject({
       ok: true,
       body: { approvalRuleVersion: designRuleVersion },
+    });
+  });
+
+  it("keeps a sign-off's comment when no reviewer rule applies", () => {
+    const unruled = { ...approval, approvalProgress: null };
+
+    expect(notesAskedFor(unruled, "approve-design")).toBe("optional");
+    expect(
+      buildAnswer(unruled, {
+        action: "accept",
+        optionId: "approve-design",
+        notes: "Looks good.",
+      }),
+    ).toStrictEqual({
+      ok: true,
+      body: {
+        status: "accepted",
+        selectedOptionId: "approve-design",
+        version: approval.version,
+        answerNotes: "Looks good.",
+      },
     });
   });
 

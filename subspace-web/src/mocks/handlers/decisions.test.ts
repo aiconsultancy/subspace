@@ -176,6 +176,21 @@ describe("the decisions mock", () => {
       });
     });
 
+    it("refuses a comment on a reviewer's sign-off", async () => {
+      const response = await send("PUT", "/decisions/D-00041-PLAT/status", {
+        status: "accepted",
+        version: 1,
+        selectedOptionId: "approve-design",
+        approvalRuleVersion: designRuleVersion,
+        answerNotes: "Looks good.",
+      });
+
+      expect(response.status).toBe(400);
+      await expect(json(response)).resolves.toMatchObject({
+        detail: "Send approval feedback with Request changes.",
+      });
+    });
+
     it("lets only a selected reviewer vote", async () => {
       setPersona("contributor");
 

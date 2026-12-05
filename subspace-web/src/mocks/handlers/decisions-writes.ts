@@ -129,6 +129,10 @@ function signOff(
         : ["status", "selectedOptionId", "answerNotes", "madeBy"],
     );
 
+  // Like the API: a reviewer's approval takes no comment.
+  if (notes !== "")
+    return invalid("Send approval feedback with Request changes.");
+
   const approvedBy = [...progress.approvedBy, signedInPerson().id];
 
   if (progress.mode === "all" && approvedBy.length < progress.approvers.length)
