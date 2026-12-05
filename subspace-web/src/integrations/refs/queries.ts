@@ -2,6 +2,7 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { createContext, use, useMemo } from "react";
 
 import { useServices } from "@/app/services-context.ts";
+import { issueKeys } from "@/integrations/issues/keys.ts";
 import { useLiveRefresh } from "@/integrations/live/hooks.ts";
 import { projectDirectoryQuery } from "@/integrations/projects/directory.ts";
 import { compileRefPattern } from "@/lib/refs/ref-pattern.ts";
@@ -80,12 +81,22 @@ export function useRefPattern(): RefPattern | null {
 
 /**
  * Keeps the resolved issue keys of these projects current: a live change
- * to an issue re-reads its tile, and a reconnection re-reads them all.
+ * to an issue re-reads its tile, and a reconnection re-reads them all. A
+ * tile reads through the issue's own query, so that is marked stale first
+ * (without fetching it here), and the tile's read fetches the issue again.
  */
 export function useLiveRefs(projectKeys: readonly string[]) {
   const { queryClient } = useServices();
 
   useLiveRefresh(projectKeys, (change) => {
+    void queryClient.invalidateQueries({
+      queryKey:
+        change === null
+          ? issueKeys.details
+          : issueKeys.detail(change.identifier),
+      exact: change !== null,
+      refetchType: "none",
+    });
     void queryClient.invalidateQueries({
       queryKey:
         change === null ? refKeys.all : refKeys.ref("issue", change.identifier),
