@@ -4,7 +4,12 @@ import { workflows } from "@/mocks/fixtures/issues.ts";
 import { detailOf } from "@/mocks/handlers/issues-shapes.ts";
 import { issueByKey } from "@/mocks/handlers/issues-store.ts";
 
-import { describeActivity, describeEntry, joinClauses } from "./activity.ts";
+import {
+  describeActivity,
+  describeEntry,
+  joinClauses,
+  loggedDecisionIds,
+} from "./activity.ts";
 import { assigneeChoices, ownerChoices, parentChoices } from "./choices.ts";
 import { changeFor, editableFields } from "./properties.ts";
 import {
@@ -177,6 +182,56 @@ describe("activity lines", () => {
         decisionKeys: new Map([["d1", "D-00042-PLAT"]]),
       }),
     ).toBe("logged D-00042-PLAT");
+  });
+
+  it("says what happened to a document, by the API's document kinds", () => {
+    const line = (kind: string) =>
+      describeEntry(
+        {
+          kind,
+          data: { documentId: "x1", reference: "PLAT-DOC-1", revision: 2 },
+        },
+        context,
+      );
+
+    expect(line("document.created")).toBe("added PLAT-DOC-1");
+    expect(line("document.revised")).toBe("revised PLAT-DOC-1");
+    expect(line("document.archived")).toBe("archived PLAT-DOC-1");
+    expect(line("document.unarchived")).toBe("restored PLAT-DOC-1");
+    expect(describeEntry({ kind: "document.created", data: {} }, context)).toBe(
+      "added a document",
+    );
+  });
+
+  it("names a linked decision whose status or text changed", () => {
+    const keys = {
+      ...context,
+      decisionKeys: new Map([["d1", "D-00042-PLAT"]]),
+    };
+
+    const status = {
+      kind: "decision.status-changed",
+      data: { decisionId: "d1" },
+    };
+
+    const updated = { kind: "decision.updated", data: { decisionId: "d1" } };
+
+    expect(describeEntry(status, keys)).toBe(
+      "changed the status of D-00042-PLAT",
+    );
+    expect(describeEntry(status, context)).toBe(
+      "changed the status of a decision",
+    );
+    expect(describeEntry(updated, keys)).toBe("updated D-00042-PLAT");
+    expect(
+      loggedDecisionIds([status, updated] as unknown as ActivityEntry[]),
+    ).toStrictEqual(["d1"]);
+  });
+
+  it("words an unknown kind without its dots", () => {
+    expect(describeEntry({ kind: "widget.re-tuned", data: {} }, context)).toBe(
+      "widget re tuned",
+    );
   });
 
   it("leaves comment events out and sorts oldest first", () => {

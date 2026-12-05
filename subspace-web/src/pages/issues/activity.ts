@@ -1,10 +1,10 @@
 /**
  * Short activity lines such as "moved this to In progress". The API names
  * the fields an edit changed, not their values, so most lines say what
- * changed; a state is named from the project's workflow and a logged
- * decision by its key. Comment events are left out (the page shows them as
- * threads), except resolving and reopening a thread. Lines are plain text
- * and may mention keys.
+ * changed; a state is named from the project's workflow, and a document
+ * or a decision by its key. Comment events are left out (the page shows
+ * them as threads), except resolving and reopening a thread. Lines are
+ * plain text and may mention keys.
  */
 import { humanise } from "@/lib/format/statuses.ts";
 import { isRecord } from "@/lib/is-record.ts";
@@ -122,6 +122,34 @@ const fixedWords: Readonly<Record<string, string>> = {
   "pull-request.unlinked": "GitHub: unlinked a pull request",
 };
 
+/** What happened to an issue's document, by the API's `document.*` kinds. */
+const documentWords: Readonly<Record<string, string>> = {
+  "document.created": "added",
+  "document.revised": "revised",
+  "document.archived": "archived",
+  "document.unarchived": "restored",
+};
+
+function describeDocument(
+  kind: string,
+  data: Readonly<Record<string, unknown>>,
+) {
+  const reference = stringOf(data["reference"]);
+  const verb = documentWords[kind];
+
+  if (verb === undefined) return "changed the documents";
+
+  return `${verb} ${reference ?? "a document"}`;
+}
+
+/** A decision the entry names, by its key when known. */
+function decisionName(
+  data: Readonly<Record<string, unknown>>,
+  context: ActivityContext,
+) {
+  return context.decisionKeys?.get(stringOf(data["decisionId"]) ?? "");
+}
+
 /**
  * The sentence for an entry, or null for comment events. A thread's
  * resolution shows when `resolved` says which way it went.
@@ -177,18 +205,34 @@ export function describeEntry(
     }
 
     case "decision.logged": {
-      const key = context.decisionKeys?.get(stringOf(data["decisionId"]) ?? "");
+      const key = decisionName(data, context);
 
       return key === undefined ? "logged a decision" : `logged ${key}`;
+    }
+
+    case "decision.status-changed": {
+      const key = decisionName(data, context);
+
+      return key === undefined
+        ? "changed the status of a decision"
+        : `changed the status of ${key}`;
+    }
+
+    case "decision.updated": {
+      const key = decisionName(data, context);
+
+      return key === undefined ? "updated a decision" : `updated ${key}`;
     }
 
     default: {
       if (kind.startsWith("item.") || kind.startsWith("list."))
         return "updated the to-dos";
 
-      if (kind.startsWith("documents.")) return "changed the documents";
+      if (kind.startsWith("document.")) return describeDocument(kind, data);
 
-      return humanise(kind.replace(/^issue\./u, "")).toLocaleLowerCase("en-GB");
+      return humanise(
+        kind.replace(/^issue\./u, "").replaceAll(".", " "),
+      ).toLocaleLowerCase("en-GB");
     }
   }
 }
@@ -198,7 +242,7 @@ export function loggedDecisionIds(entries: readonly ActivityEntry[]) {
   return [
     ...new Set(
       entries.flatMap((entry) => {
-        if (entry.kind !== "decision.logged" || !isRecord(entry.data))
+        if (!entry.kind.startsWith("decision.") || !isRecord(entry.data))
           return [];
 
         const id = stringOf(entry.data["decisionId"]);
