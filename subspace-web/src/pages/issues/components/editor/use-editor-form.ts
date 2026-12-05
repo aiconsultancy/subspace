@@ -34,7 +34,9 @@ export function useEditorForm(mode: EditorMode) {
      */
     rebase: (issue: IssueDetail) => {
       const theirs = valuesOf(issue);
-      const moved = rebase(values, start.values, theirs);
+      // The form's values now, not when the reload began: the person may
+      // have typed while the issue was read.
+      const moved = rebase(form.state.values, start.values, theirs);
 
       setStart({ values: theirs, version: issue.version });
       setFilled(moved.values);

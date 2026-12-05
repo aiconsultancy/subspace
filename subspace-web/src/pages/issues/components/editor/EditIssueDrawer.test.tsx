@@ -1,11 +1,13 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
+import { http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { editIssue, fetchIssue } from "@/integrations/issues/api.ts";
 import { failNext } from "@/mocks/state.ts";
 import { headerEdit, loaded } from "@/test/issues.ts";
+import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 async function openEdit(key = "PLAT-31") {
@@ -86,6 +88,53 @@ describe("the Edit drawer", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
+  });
+
+  it("keeps what the person types while their changes load", async () => {
+    const { user, drawer, services } = await openEdit();
+    const title = within(drawer).getByRole("textbox", { name: "Title" });
+
+    await user.click(title);
+    await user.paste(" now");
+
+    const current = await fetchIssue(services.api, "PLAT-31");
+
+    await editIssue(services.api, "PLAT-31", {
+      version: current.version,
+      priority: 4,
+    });
+    await user.click(
+      within(drawer).getByRole("button", { name: "Save changes" }),
+    );
+    await within(drawer).findByRole("alert");
+
+    // Their changes take a while to load; the person keeps typing.
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+
+    server.use(
+      http.get(
+        "*/api/v1/issues/PLAT-31",
+        async () => {
+          await held;
+        },
+        { once: true },
+      ),
+    );
+    await user.click(
+      within(drawer).getByRole("button", { name: "Load their changes" }),
+    );
+    await user.click(title);
+    await user.paste(" too");
+    release();
+
+    await waitFor(() => {
+      expect(
+        within(drawer).getByRole("combobox", { name: "Priority" }),
+      ).toHaveDisplayValue("Low");
+    });
+    expect(title).toHaveValue(
+      "Stream issue changes to the web app over server-sent events now too",
+    );
   });
 
   it("keeps the person's changes on top of theirs after a conflict", async () => {
