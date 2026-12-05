@@ -6,6 +6,18 @@ mod rewrite;
 
 use markdown::{Constructs, ParseOptions};
 
+use subspace_api_client::media::{
+    ISSUE_ATTACHMENT_PATH, ISSUE_IMAGE_PATH, LEGACY_MARKDOWN_MEDIA_PREFIX, MARKDOWN_MEDIA_PREFIX,
+};
+
+pub(crate) const MANAGED_MEDIA_PREFIXES: [&str; 4] = [
+    MARKDOWN_MEDIA_PREFIX,
+    LEGACY_MARKDOWN_MEDIA_PREFIX,
+    ISSUE_IMAGE_PATH,
+    ISSUE_ATTACHMENT_PATH,
+];
+pub(crate) const IMAGE_VIEWER_SCHEME: &str = "subspace-image";
+
 pub struct Media {
     id: String,
     name: String,

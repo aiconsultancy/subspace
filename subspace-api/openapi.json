@@ -50510,6 +50510,9 @@
           "url": {
             "type": "string"
           },
+          "markdownReference": {
+            "type": "string"
+          },
           "expiresAt": {
             "type": "null"
           },
@@ -50569,6 +50572,9 @@
             "type": "string"
           },
           "url": {
+            "type": "string"
+          },
+          "markdownReference": {
             "type": "string"
           },
           "uploadedBy": {

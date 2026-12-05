@@ -8,12 +8,20 @@ import { sampleFileUrl, sampleFiles } from "@/mocks/fixtures/files.ts";
 import { renderContent } from "./content-test-render.tsx";
 import { Markdown } from "./Markdown.tsx";
 
-function planUrl() {
+function samplePlan() {
   const plan = sampleFiles.find((file) => file.fileName === "release-plan.md");
 
   if (plan === undefined) throw new Error("No sample plan.");
 
-  return sampleFileUrl(plan);
+  return plan;
+}
+
+function sampleImage() {
+  const file = sampleFiles.find(({ area }) => area === "media");
+
+  if (file === undefined) throw new Error("No sample embedded image.");
+
+  return file;
 }
 
 async function renderMarkdown(source: string) {
@@ -53,18 +61,61 @@ describe("Markdown", () => {
     errors.mockRestore();
   });
 
-  it("opens issue-file links in the viewer", async () => {
+  it.each([sampleFileUrl(samplePlan()), `subspace-media:${samplePlan().id}`])(
+    "opens the issue file %s in the viewer",
+    async (destination) => {
+      const user = userEvent.setup();
+
+      await renderMarkdown(`See the [plan](${destination}).`);
+      await user.click(screen.getByRole("link", { name: "plan" }));
+
+      const dialog = await screen.findByRole("dialog", {
+        name: "release-plan.md",
+      });
+
+      await expect(
+        within(dialog).findByRole("heading", { name: "Release plan" }),
+      ).resolves.toBeVisible();
+    },
+  );
+
+  it.each(["subspace-media", "nett-media"])(
+    "loads a %s image and opens the viewer",
+    async (scheme) => {
+      const user = userEvent.setup();
+      const file = sampleImage();
+
+      await renderMarkdown(`![Design screenshot](${scheme}:${file.id})`);
+
+      const image = await screen.findByRole("img", {
+        name: "Design screenshot",
+      });
+
+      expect(image).toBeVisible();
+      await user.click(
+        screen.getByRole("button", { name: "Design screenshot" }),
+      );
+
+      const viewer = await screen.findByRole("dialog");
+
+      await expect(
+        within(viewer).findByRole("img", { name: file.fileName }),
+      ).resolves.toBeVisible();
+    },
+  );
+
+  it("opens a linked image without embedding it", async () => {
     const user = userEvent.setup();
+    const file = sampleImage();
 
-    await renderMarkdown(`See the [plan](${planUrl()}).`);
-    await user.click(screen.getByRole("link", { name: "plan" }));
+    await renderMarkdown(`[Design screenshot](subspace-media:${file.id})`);
+    expect(screen.queryByRole("img", { name: "Design screenshot" })).toBeNull();
 
-    const dialog = await screen.findByRole("dialog", {
-      name: "release-plan.md",
-    });
+    await user.click(screen.getByRole("link", { name: "Design screenshot" }));
 
+    const viewer = await screen.findByRole("dialog");
     await expect(
-      within(dialog).findByRole("heading", { name: "Release plan" }),
+      within(viewer).findByRole("img", { name: file.fileName }),
     ).resolves.toBeVisible();
   });
 

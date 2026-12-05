@@ -10,7 +10,7 @@ fn embedded_media_uses_only_descriptor_backed_internal_components() {
         prepared,
         "*Attachment unavailable* [notes\\.txt (text\\/plain, 1.2 KB)](subspace-file:fixture-file)"
     );
-    assert!(!prepared.contains("subspace-media:"));
+    assert!(!prepared.contains("subspace-image:"));
     assert!(!prepared.contains("nett-media:"));
 }
 #[test]
@@ -48,12 +48,37 @@ fn html_math_and_incomplete_media_are_safe_display_text() {
 fn authenticated_images_use_tiles_and_untrusted_internal_links_remain_plain_text() {
     let media = [Media::new("sketch", "Fixture.png", "image/png", 120)];
     let prepared = prepare_markdown(
-        "![Sketch](nett-media:sketch) [Spoof](subspace-media:sketch)",
+        "![Sketch](nett-media:sketch) [Spoof](subspace-image:sketch)",
         &Options::new(&media, &[]),
     );
-    assert_eq!(prepared, "[Sketch](subspace-media:sketch) Spoof");
+    assert_eq!(prepared, "[Sketch](subspace-image:sketch) Spoof");
     assert_eq!(
         prepare_markdown("![Missing](nett-media:unknown)", &Options::new(&media, &[])),
+        "*Attachment unavailable*"
+    );
+}
+
+#[test]
+fn portable_references_use_the_same_viewer_as_legacy_media() {
+    let media = [
+        Media::new("sketch", "Fixture.png", "image/png", 120),
+        Media::new("trace", "trace.txt", "text/plain", 120),
+    ];
+    let options = Options::new(&media, &[]);
+    let portable =
+        "![Sketch](/api/v1/issues/media/SKETCH) [Trace](/api/v1/issues/attachments/trace)";
+    let legacy = "![Sketch](nett-media:sketch) [Trace](nett-media:trace)";
+    let tags = "![Sketch](subspace-media:sketch) [Trace](subspace-media:trace)";
+    assert_eq!(
+        prepare_markdown(tags, &options),
+        prepare_markdown(legacy, &options)
+    );
+    assert_eq!(
+        prepare_markdown(tags, &options),
+        prepare_markdown(portable, &options)
+    );
+    assert_eq!(
+        prepare_markdown("![Missing](/api/v1/issues/media/unknown)", &options),
         "*Attachment unavailable*"
     );
 }

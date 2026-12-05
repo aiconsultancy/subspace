@@ -9,12 +9,12 @@ import { sampleFiles } from "@/mocks/fixtures/files.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 import { canReadProject } from "@/mocks/scope.ts";
 
-import type { SampleFile } from "@/mocks/fixtures/files.ts";
-
-function fileRoute(area: SampleFile["area"]) {
+function fileRoute(imageOnly = false) {
   return mockRoute<{ id: string }>(async ({ params }) => {
     const file = sampleFiles.find(
-      (candidate) => candidate.area === area && candidate.id === params.id,
+      (candidate) =>
+        candidate.id === params.id &&
+        (!imageOnly || candidate.area === "media"),
     );
 
     if (file === undefined || !canReadProject(file.projectKey))
@@ -34,6 +34,6 @@ function fileRoute(area: SampleFile["area"]) {
 }
 
 export const handlers = [
-  http.get("*/api/v1/issues/attachments/:id", fileRoute("attachments")),
-  http.get("*/api/v1/issues/media/:id", fileRoute("media")),
+  http.get("*/api/v1/issues/attachments/:id", fileRoute()),
+  http.get("*/api/v1/issues/media/:id", fileRoute(true)),
 ];

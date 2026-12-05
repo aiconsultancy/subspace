@@ -9,6 +9,8 @@ type MediaTables = Pick<
 
 export const issueMediaPath = "/api/v1/issues/";
 export const issueMediaRoutes = { image: "media/", file: "attachments/" };
+export const issueMediaReferencePrefix = "subspace-media:";
+export const legacyIssueMediaReferencePrefix = "nett-media:";
 
 type LinkedIssue = {
   readonly id: string;
@@ -21,14 +23,15 @@ export function issueMediaQueries(
   idText: SQLWrapper,
   contains: (body: SQLWrapper, target: SQLWrapper) => SQL,
 ) {
-  const route = sql`case when ${uploads.kind} = 'image' then ${issueMediaRoutes.image} else ${issueMediaRoutes.file} end`;
-  const path = sql`${issueMediaPath} || (${route}) || ${idText}`;
-  const editor = sql`'nett-media:' || ${idText}`;
+  const image = sql`${issueMediaPath + issueMediaRoutes.image} || ${idText}`;
+  const attachment = sql`${issueMediaPath + issueMediaRoutes.file} || ${idText}`;
+  const reference = sql`${issueMediaReferencePrefix} || ${idText}`;
+  const legacy = sql`${legacyIssueMediaReferencePrefix} || ${idText}`;
 
-  // Find both API and Markdown-editor references, including in link labels or quoted text. A
-  // false positive is safer than deleting linked bytes.
+  // Include quoted and historical references. A false positive is safer than deleting linked bytes.
   const references = (body: SQLWrapper) =>
-    sql`(${contains(body, path)} or ${contains(body, editor)})`;
+    sql`((${uploads.kind} = 'image' and ${contains(body, image)})
+      or ${contains(body, attachment)} or ${contains(body, reference)} or ${contains(body, legacy)})`;
   const issueUploads = (organisationId: string, issueId: string, ids: readonly string[]) =>
     and(
       eq(uploads.organisationId, organisationId),

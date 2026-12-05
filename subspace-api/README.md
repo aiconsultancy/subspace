@@ -257,6 +257,19 @@ information as `humanApproval` when a requirement applies. An earlier
 approval cannot satisfy a new revision. Approval permits starting or handing
 off work and leaves the issue's status as it was.
 
+Use `![Screenshot](subspace-media:<uuid>)` for an issue image in Markdown and
+`[File](subspace-media:<uuid>)` to link an issue file or image. Save the lowercase attachment UUID
+returned by the upload. Updated servers include the full tag as
+`markdownReference` in the upload response. The tag is independent of the API
+hostname and the file download URL. Clients resolve it using their backend's
+authenticated
+attachment API. A reference does not grant access to the issue or the file.
+
+The Subspace API also accepts existing `nett-media:` references and relative
+issue media URLs. References can be updated in place on the same deployment.
+When moving to a different database, the attachment records and their bytes
+must be available on the destination for those references to resolve.
+
 Standalone issue attachments are listed at `GET /api/v1/issues/{reference}/attachments`.
 Their `removal` field is `available`, `linked` or `archived`.
 `POST /api/v1/issues/attachments/{id}/remove` removes an eligible file from the

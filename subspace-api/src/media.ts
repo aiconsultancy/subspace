@@ -12,7 +12,7 @@ import {
   word,
 } from "./file-validation";
 import { type Member } from "./identity";
-import { mediaDescriptor, mediaUrl } from "./issue-media";
+import { issueMediaReference, mediaDescriptor, mediaUrl } from "./issue-media";
 import { type ChatUploadInput } from "./media-contract";
 import { byKey, page } from "./paging";
 import { problem } from "./problems";
@@ -101,6 +101,7 @@ const chatDto = (row: Row) => ({
 const imageDto = (row: Row, member: Member) => ({
   ...fileFacts(row),
   id: row.id,
+  markdownReference: issueMediaReference(row.id),
   issueId: row.issueId!,
   uploadedBy: person(member)!,
   createdAt: dateTime(row.createdAt),
@@ -592,10 +593,10 @@ const readIssueMedia = (media: MediaReadStore, member: Member, id: string, kind?
     return row;
   });
 
-export const issueBytesWith = (media: MediaReadStore, member: Member, id: string, kind: Kind) =>
+export const issueBytesWith = (media: MediaReadStore, member: Member, id: string, kind?: Kind) =>
   Effect.flatMap(readIssueMedia(media, member, id, kind), readBytes);
 
-export const issueBytes = (member: Member, id: string, kind: Kind) =>
+export const issueBytes = (member: Member, id: string, kind?: Kind) =>
   withStores(({ reads }) => issueBytesWith(reads, member, id, kind));
 
 /** An MCP image result is carried as an image block, separate from JSON tool results. */

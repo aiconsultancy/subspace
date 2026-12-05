@@ -1,7 +1,7 @@
 import type { Client } from "./api";
 
 const assets = new URL("./assets/", import.meta.url);
-type Media = { id?: string; mediaId?: string; fileName: string; sha256: string; url: string };
+type Media = { fileName: string; sha256: string; url: string; markdownReference?: string };
 
 export function image(name: string) {
   return Bun.file(new URL(name, assets));

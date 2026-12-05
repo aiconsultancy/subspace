@@ -4,7 +4,7 @@ use crate::{
     tests::{common, connected},
     uploads::{ImageDeclaration, UploadError},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -74,6 +74,19 @@ fn uncertain_rows_check_metadata_without_a_second_post_then_cleanup_on_remove() 
 
 #[test]
 fn pending_intake_blocks_post_and_successful_posts_bind_only_ready_media() {
+    assert_upload_reference(false, "nett-media:uploaded-1");
+    assert_upload_reference(true, "subspace-media:uploaded-1");
+}
+
+fn saved_attachment(supports_shared_tag: bool) -> String {
+    let mut uploaded = saved();
+    if supports_shared_tag {
+        uploaded["markdownReference"] = json!("subspace-media:uploaded-1");
+    }
+    uploaded.to_string()
+}
+
+fn assert_upload_reference(supports_shared_tag: bool, target: &str) {
     let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = bodies.clone();
     let mock = Mock::new(move |request| {
@@ -84,7 +97,7 @@ fn pending_intake_blocks_post_and_successful_posts_bind_only_ready_media() {
             .is_some_and(|p| p.ends_with("/attachments"))
         {
             return if request.method == "POST" {
-                (201, saved().to_string())
+                (201, saved_attachment(supports_shared_tag))
             } else {
                 (200, crate::tests::page(vec![], None))
             };
@@ -123,7 +136,7 @@ fn pending_intake_blocks_post_and_successful_posts_bind_only_ready_media() {
     });
     assert_eq!(
         bodies.lock().unwrap().as_slice(),
-        ["Review\n\n[Attached file](nett-media:uploaded-1)"]
+        [format!("Review\n\n[Attached file]({target})")]
     );
     assert!(
         hub.comment_draft("1", None)

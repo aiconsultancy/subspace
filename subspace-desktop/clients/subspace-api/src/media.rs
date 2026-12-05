@@ -8,6 +8,10 @@ use crate::{
 use serde::Deserialize;
 
 const MAX_MEDIA_PAGE: u32 = 100;
+pub const MARKDOWN_MEDIA_PREFIX: &str = "subspace-media:";
+pub const LEGACY_MARKDOWN_MEDIA_PREFIX: &str = "nett-media:";
+pub const ISSUE_IMAGE_PATH: &str = "/api/v1/issues/media/";
+pub const ISSUE_ATTACHMENT_PATH: &str = "/api/v1/issues/attachments/";
 pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// The largest text attachment the issue viewer reads and shows.
 pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
@@ -21,6 +25,8 @@ pub struct ImageMetadata {
     pub content_type: String,
     pub size_bytes: i64,
     pub url: String,
+    #[serde(default)]
+    pub(crate) markdown_reference: Option<String>,
     pub sha256: String,
     pub created_at: String,
     pub uploaded_by: crate::model::Person,
@@ -43,6 +49,7 @@ impl ImageMetadata {
             content_type: self.content_type,
             size_bytes: self.size_bytes,
             url: self.url,
+            markdown_reference: self.markdown_reference,
             sha256: self.sha256,
             public_file_id: String::new(),
             expires_at: None,

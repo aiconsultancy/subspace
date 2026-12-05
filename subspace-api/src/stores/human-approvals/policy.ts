@@ -8,8 +8,9 @@ import {
 } from "../../decision-choices";
 import { approvalType } from "../../document-approval-policy";
 import { Version } from "../../initiative-contract";
+import { issueImageId } from "../../issue-media";
 import { problem } from "../../problems";
-import { isUuid, Line, Uuid } from "../../validation";
+import { Line, Uuid } from "../../validation";
 import type {
   ApprovalIssue,
   ApprovalProject,
@@ -41,9 +42,9 @@ const isApprovalConflict = (error: unknown) =>
 function screenshotIds(content: string) {
   const ids = new Set<string>();
   marked.walkTokens(marked.lexer(content), (token) => {
-    if (token.type !== "image" || !token.href.startsWith("nett-media:")) return;
-    const id = token.href.slice("nett-media:".length);
-    if (isUuid(id) && id === id.toLowerCase()) ids.add(id);
+    if (token.type !== "image") return;
+    const id = issueImageId(token.href);
+    if (id !== null) ids.add(id);
   });
   return [...ids];
 }
