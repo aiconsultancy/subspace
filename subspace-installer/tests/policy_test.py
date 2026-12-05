@@ -193,6 +193,13 @@ class SiteTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "which the officer code view already serves"):
             validate(config, officer_secrets(), check_files=False)
 
+    def test_loopback_api_endpoints_are_read_the_same_way_everywhere(self):
+        api = {"url": "http://[::1]:3000", "agentUrl": "http://localhost:3101", "agentMcpUrl": "http://127.0.0.1:3101/mcp"}
+        self.assertTrue(runtime.loopback_api(api))
+        self.assertEqual(runtime.loopback_api_ports(api), {3000, 3101})
+        self.assertEqual(runtime.loopback_api_ports({"url": "https://api.example.com"}), set())
+        self.assertEqual(runtime.loopback_api_ports(None), set())
+        self.assertFalse(runtime.loopback_api({"url": "http://127.0.0.1:3100"}))
     def test_the_web_server_reaches_only_the_services_its_sites_name(self):
         cfg = {
             "agentsview": {"enabled": True, "port": 8080}, "dashboard": {"port": 8070}, "proxy": {"port": 8317},
@@ -241,14 +248,17 @@ class SiteTests(unittest.TestCase):
         cfg = {"proxy": {"port": 8317, "key": "fixture", "requestRetries": 2},
                "sites": [{**self.site, "upstream": "cliproxy", "management": {}}]}
         with patch.object(runtime, "account", return_value=Path("/fixture")), \
-                patch.object(runtime, "management_hash", return_value="$2a$10$fixture") as hashed, \
+                patch.object(runtime.web, "management_hash", return_value="$2a$10$fixture") as hashed, \
+                tempfile.TemporaryDirectory() as etc, patch.object(runtime, "ETC", Path(etc)), \
                 patch.object(runtime, "save_settings") as save, patch.object(runtime, "serve_unit") as unit:
             runtime.render_proxy(cfg, {"proxy-management-key": "fixture-management-key"})
             options = save.call_args.args[1]["management"]
             self.assertFalse(options["disable-control-panel"])
             # The panel can read proxy.json back: it holds only the bcrypt form CLIProxyAPI accepts.
             self.assertEqual(options["secret-key"], "$2a$10$fixture")
-            hashed.assert_called_once_with("fixture-management-key")
+            cache = Path(etc) / runtime.web.MANAGEMENT_HASH
+            hashed.assert_called_once_with(runtime.APP / "bin/caddy", cache, "fixture-management-key")
+            cache.write_text("digest hash\n")
             self.assertNotIn("fixture-management-key", json.dumps(save.call_args.args[1]))
             # CLIProxyAPI downloads its panel into its own writable home, not beside the read-only config.
             self.assertEqual(unit.call_args.kwargs["env"], {"MANAGEMENT_STATIC_PATH": "/fixture/static"})
@@ -258,22 +268,24 @@ class SiteTests(unittest.TestCase):
             self.assertTrue(save.call_args.args[1]["management"]["disable-control-panel"])
             self.assertEqual(save.call_args.args[1]["management"]["secret-key"], "fixture-management-key")
             self.assertIsNone(unit.call_args.kwargs["env"])
+            # Without the panel, the hash's cache goes.
+            self.assertFalse(cache.exists())
 
     @unittest.skipUnless(os.environ.get("CADDY"), "Hashing the management key needs the pinned Caddy (CADDY).")
     def test_the_management_keys_hash_is_caddys_bcrypt_at_cliproxyapis_cost_and_kept_while_the_key_is(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "app/bin").mkdir(parents=True)
-            (root / "app/bin/caddy").symlink_to(os.environ["CADDY"])
-            with patch.object(runtime, "APP", root / "app"), patch.object(runtime, "ETC", root), \
-                    patch.object(runtime, "write", side_effect=lambda path, text: path.write_text(text)):
-                first = runtime.management_hash("fixture-management-key")
-                self.assertRegex(first, r"^\$2a\$10\$[./A-Za-z0-9]{53}$")
-                self.assertNotIn("fixture-management-key", (root / "proxy-management-key.bcrypt").read_text())
-                with patch.object(runtime.subprocess, "run") as run:
-                    self.assertEqual(runtime.management_hash("fixture-management-key"), first)
-                run.assert_not_called()
-                self.assertNotEqual(runtime.management_hash("another-management-key"), first)
+            cache = Path(tmp) / runtime.web.MANAGEMENT_HASH
+            first = runtime.web.management_hash(os.environ["CADDY"], cache, "fixture-management-key")
+            self.assertRegex(first, r"^\$2a\$10\$[./A-Za-z0-9]{53}$")
+            self.assertNotIn("fixture-management-key", cache.read_text())
+            self.assertEqual(stat.S_IMODE(cache.stat().st_mode), 0o600)
+            with patch.object(runtime.web.subprocess, "run") as run:
+                self.assertEqual(runtime.web.management_hash(os.environ["CADDY"], cache, "fixture-management-key"),
+                                 first)
+            run.assert_not_called()
+            self.assertNotEqual(runtime.web.management_hash(os.environ["CADDY"], cache, "another-management-key"),
+                                first)
+
 
 class IncidentMonitoringTests(unittest.TestCase):
     watch = {

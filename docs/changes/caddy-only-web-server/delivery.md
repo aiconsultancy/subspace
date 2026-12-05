@@ -148,8 +148,9 @@ the nginx include's routes in Caddy:
 
 The management key is the installer's existing `proxy-management-key`
 (amended REQ-06). With a management site, proxy.json holds only its bcrypt form
-(cost 10, from `caddy hash-password`, kept in a root-only file while the key
-is unchanged), because the panel can read proxy.json back and CLIProxyAPI cannot
+(cost 10, from `caddy hash-password` through `web.management_hash()`, kept in
+the root-only `web.MANAGEMENT_HASH` file while the key is unchanged and removed
+when the panel is off), because the panel can read proxy.json back and CLIProxyAPI cannot
 write its own hash under `ProtectSystem=strict`; Caddy refuses the raw
 `config.yaml` routes; the plaintext key is a root:ss-fleet-web 0640 file Caddy
 reads per request; and the unit sets `MANAGEMENT_STATIC_PATH` to
@@ -157,6 +158,17 @@ reads per request; and the unit sets `MANAGEMENT_STATIC_PATH` to
 panel beside its read-only config. It is generated when absent, embedded only
 in the root-owned, `0640 root:ss-fleet-web` Caddyfile, never printed. With a
 management site the installer turns CLIProxyAPI's control panel on.
+
+**Fleet service ports.** `validate()` resolves every fleet service's loopback
+port once, on or off and with its default, into one table keyed like
+`web.UPSTREAMS` and the firewall (dashboard, proxy, agentsview,
+agentsview-history, previews, stargate-api, subspace-api, subspace-agent-api,
+postgres). The services a site may name are the enabled subset; the ports a raw
+upstream may not use are all of them, plus `loopback_api_ports(api)` (url,
+agentUrl, agentMcpUrl) and the engines' ports (`ENGINE_PORTS`, shared with
+`allocate_ports`). `LOOPBACK_HOSTS` (localhost, 127.0.0.1, ::1) is the one
+loopback host set in `runtime.py` and `fleet_setup.py`. The unit gets
+`CAP_NET_BIND_SERVICE` only when a rendered listener is below 1024.
 
 **Validation (REQ-03).** `validate()` refuses structural problems (non-private
 or unspecified address, unknown upstream, empty `allow`, duplicate hostname on

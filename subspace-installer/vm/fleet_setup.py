@@ -76,7 +76,7 @@ API_IRC_HOOK_SETTINGS = {"IRC_AUTH_ORGANISATION", "IRC_AUTH_SERVERS", "IRC_AUTH_
 # sign-in or administrator route, so unlike API_PORT the agents' Linux users may reach it.
 AGENT_API_PORT = runtime.SUBSPACE_AGENT_API_PORT
 SIGNED_LOCAL_API = "# subspace-setup: signed local officer access selected"
-STARGATE_API_PORT = 8484
+STARGATE_API_PORT = runtime.STARGATE_API_PORT
 STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
 OUTBOUND_TIMEOUT = 8
 OUTBOUND_HELP = ("Open outbound HTTPS (TCP 443) from the VM to github.com and *.githubusercontent.com, "
@@ -2669,7 +2669,7 @@ def database_url(path):
     except ValueError:
         raise SetupError(f"The database URL in {path} is not a valid URL.") from None
     require(parts.scheme in ("postgres", "postgresql"), f"The database URL in {path} must start with postgresql://.")
-    require(hosts and not {host.lower() for host in hosts} & {"localhost", "127.0.0.1", "::1"},
+    require(hosts and not {host.lower() for host in hosts} & runtime.LOOPBACK_HOSTS,
             f"The database URL in {path} must name the PostgreSQL server's host. Loopback is the API container "
             "itself, not this VM.")
     require(parts.path.strip("/") or parse_qs(parts.query).get("dbname"),
@@ -3560,7 +3560,7 @@ def register_fleet(registration):
             fields["fleetApiUrl"] = fleet_records.fleet_api_url(registration["fleetApiUrl"])
         except fleet_records.Refused as error:
             raise SetupError(f"The registration has an invalid fleetApiUrl. {error}") from None
-        require(urlsplit(fields["fleetApiUrl"]).hostname not in ("localhost", LOOPBACK, "::1"),
+        require(urlsplit(fields["fleetApiUrl"]).hostname not in runtime.LOOPBACK_HOSTS,
                 "A further fleet's Fleet API address cannot be on the desktop's loopback, which the first fleet's "
                 "SSH tunnel uses. Give that fleet an HTTPS address with --fleet-api-url, or 'tunnel' to leave it out.")
     elif "fleetApiUrl" in registration:
@@ -3832,7 +3832,7 @@ def planned_private_ingress(network, answers, *, accept_officer_tracker_access_l
             f"Private ingress sets its own firewall policy for TCP {https} and {irc_tls}. Remove them from --allow-port.")
     for path in (FLEET_ETC / "fleet.json", INPUTS / "fleet.json"):
         api = read_json(path, {}).get("api") or {}
-        if urlsplit(api.get("url", "")).hostname in {"localhost", LOOPBACK, "::1"}:
+        if urlsplit(api.get("url", "")).hostname in runtime.LOOPBACK_HOSTS:
             impact = ("Production sign-in removes officers' installer-managed tracker access (Subspace MCP and REST "
                       "tools, signed enrolment and dispatch) until setup supports SSO fleet registration.")
             require(accept_officer_tracker_access_loss,

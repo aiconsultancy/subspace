@@ -307,6 +307,10 @@ class RenderTests(unittest.TestCase):
 
 
 class MigrationTests(unittest.TestCase):
+    def start(self, patcher):
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_the_replaced_servers_files_go_and_earlier_previews_become_readable(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -323,16 +327,16 @@ class MigrationTests(unittest.TestCase):
             (previews / "public").symlink_to("bundles")
             (systemd / "subspace-local-gateway.service").write_text("[Unit]\\n")
             group = SimpleNamespace(gr_gid=os.getgid())
+            self.start(patch.object(web, "LOCAL_DEMO_NETWORK", demo))
             with patch.object(web.grp, "getgrnam", return_value=group):
-                self.assertEqual(web.migrate(etc, previews, systemd, shared=True, demo=demo),
-                                 ["subspace-local-gateway.service"])
+                self.assertEqual(web.migrate(etc, previews, systemd, shared=True), ["subspace-local-gateway.service"])
             self.assertFalse(any((etc / name).exists() for name in web.REPLACED_FILES))
             self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o640)
             self.assertEqual(stat.S_IMODE((previews / "bundles").stat().st_mode), 0o2750)
             (systemd / "subspace-local-gateway.service").unlink()
             published.chmod(0o600)
             # Without previews the store is left alone.
-            self.assertEqual(web.migrate(etc, previews, systemd, shared=False, demo=demo), [])
+            self.assertEqual(web.migrate(etc, previews, systemd, shared=False), [])
             self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o600)
             # The demo's Headscale files stay.
             self.assertEqual(sorted(path.name for path in demo.iterdir()), ["headscale.yaml"])
@@ -346,9 +350,9 @@ class MigrationTests(unittest.TestCase):
             # The walk lists an entry the publisher has removed by the time it is changed.
             listing = [(str(previews), [], ["gone.html", "kept.html"])]
             with patch.object(web.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid())), \
+                    patch.object(web, "LOCAL_DEMO_NETWORK", previews / "demo"), \
                     patch.object(web.os, "walk", return_value=listing):
-                self.assertEqual(web.migrate(previews / "etc", previews, previews / "systemd", shared=True,
-                                             demo=previews / "demo"), [])
+                self.assertEqual(web.migrate(previews / "etc", previews, previews / "systemd", shared=True), [])
             self.assertEqual(stat.S_IMODE(kept.stat().st_mode), 0o640)
 
 
@@ -364,7 +368,8 @@ class PlanTests(unittest.TestCase):
                    "officerCode": {"address": "10.20.0.6"}}
             layout = web.Layout(folder / "web", folder / "caddy", folder / "previews")
             with patch.object(web, "adapt", side_effect=lambda caddy, text: {"adapted": text}):
-                plan = web.render(cfg, layout, ("# officer block\\n", "officer cert", "officer key"), files, {},
+                plan = web.render(cfg, layout, web.Officer("# officer block\\n", "officer cert", "officer key"), files,
+                                  {},
                                   "fixture-management-key", "caddy")
             self.assertEqual(sorted(plan.files), ["keys/management-key", "static/bootstrap.js",
                                                   "tls/officer-code.crt", "tls/officer-code.key",
@@ -380,6 +385,10 @@ class PlanTests(unittest.TestCase):
             self.assertIn(f"tls {layout.settings}/tls/site-fleet.crt {layout.settings}/tls/site-fleet.key", plan.caddyfile)
             self.assertEqual(plan.endpoints, ["10.20.0.6 443", "10.20.0.6 8443"])
             self.assertTrue(plan.privileged)
+            # Only a listener below 1024 needs CAP_NET_BIND_SERVICE.
+            high = {"mockupPreviews": {"enabled": True, "port": 8090}, "officerCode": None, "sites": sites[1:]}
+            with patch.object(web, "adapt", return_value={}):
+                self.assertFalse(web.render(high, layout, None, files, {}, "fixture-management-key", "caddy").privileged)
             self.assertEqual(web.services(sites), ["proxy", "stargate-api"])
             self.assertTrue(web.enabled(cfg) and web.management(cfg))
             self.assertFalse(web.enabled({"mockupPreviews": {"enabled": False}, "officerCode": None, "sites": []}))

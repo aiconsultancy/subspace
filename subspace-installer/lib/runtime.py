@@ -111,13 +111,16 @@ ENROLMENT_TOKEN_TEXT = r"senr1\.[A-Za-z0-9_-]{64}"
 FLEET_API_ORIGINS = ["subspace://*", "https://subspace.fleet-console"]
 SUBSPACE_REPO = "https://github.com/aiconsultancy/subspace.git"
 LOOPBACK = "127.0.0.1"
+# Host names that are this VM's loopback, wherever a URL may name one.
+LOOPBACK_HOSTS = frozenset({"localhost", LOOPBACK, "::1"})
 SUBSPACE_API_PORT = 3000
 SUBSPACE_AGENT_API_PORT = 3001
 SUBSPACE_DATABASE_PORT = 5432
+STARGATE_API_PORT = 8484
+# The OpenCode engines' allocated loopback ports, under STATE.
+ENGINE_PORTS = "engine-ports.json"
 # Matches the Ergo container's service group in subspace-irc/Dockerfile.
 ERGO_GID = 10001
-# The local demo's network folder (vm/local-demo-network.sh), where its replaced Caddy left files.
-LOCAL_DEMO_NETWORK = Path("/etc/subspace-local-network")
 ACCOUNT = r"[a-zA-Z][a-zA-Z0-9_-]{0,31}"
 ERGO_ACCOUNT = r"[a-z][a-z0-9_-]{0,31}"
 UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
@@ -278,7 +281,7 @@ def absolute_file(value, check=True):
 def url(value, label, loopback_http=False, paths=None, websocket=False):
     value = string(value, label, 2048)
     parts = urlsplit(value)
-    local = parts.hostname in {"localhost", LOOPBACK, "::1"}
+    local = parts.hostname in LOOPBACK_HOSTS
     secure = "wss" if websocket else "https"
     plain = "ws" if websocket else "http"
     require(
@@ -598,7 +601,7 @@ def api_config(value):
     if "agentUrl" in value:
         # The API's agent-only listener, on this VM's loopback: agents name themselves there and need no token.
         agent_url = url(value["agentUrl"], "API agent listener URL", True, ("", "/"))
-        require(urlsplit(agent_url).hostname in {"localhost", LOOPBACK, "::1"},
+        require(urlsplit(agent_url).hostname in LOOPBACK_HOSTS,
                 "api.agentUrl must be the agent listener on this VM's loopback.")
         cfg["agentMcpUrl"] = f"{agent_url.rstrip('/')}/mcp"
         # Officers then get the Subspace API skill: refuse the configuration now, naming the file, if it is missing.
@@ -1545,7 +1548,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             # Exact serialised origins, or Stargate's whole-label * patterns, such as subspace://*.
             pattern(origin, r"[a-z][a-z0-9+.-]*://[a-z0-9*](?:[a-z0-9*.-]*[a-z0-9*])?(?::[0-9]{1,5})?",
                     "Fleet API CORS origin")
-        stargate_api = {"port": port(options.get("port", 8484)), "corsOrigins": origins}
+        stargate_api = {"port": port(options.get("port", STARGATE_API_PORT)), "corsOrigins": origins}
     listeners = [dashboard["port"], proxy_port]
     if view["enabled"]:
         listeners.append(view["port"])
@@ -1566,14 +1569,17 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         except fleet_records.Refused as error:
             raise Invalid(str(error)) from None
     officer_web = officer_code.config(cfg.get("officerCode"), check_files)
-    occupied = ({SUBSPACE_API_PORT, SUBSPACE_AGENT_API_PORT, SUBSPACE_DATABASE_PORT}
+    # Every fleet service's loopback port, on or off, by the service keys web.UPSTREAMS and the firewall use.
+    history_port = port(view_options.get("historyPort", agentsview.READER_PORT))
+    ports = {"dashboard": dashboard["port"], "proxy": proxy_port, "agentsview": view["port"],
+             "agentsview-history": history_port, "previews": previews["port"],
+             "stargate-api": stargate_api["port"] if stargate_api else STARGATE_API_PORT,
+             "subspace-api": SUBSPACE_API_PORT, "subspace-agent-api": SUBSPACE_AGENT_API_PORT,
+             "postgres": SUBSPACE_DATABASE_PORT}
+    occupied = ({ports[key] for key in ("subspace-api", "subspace-agent-api", "postgres")}
                 if memory_options["localApi"] else set())
     if previews["enabled"] or officer_web:
-        for key in ("url", "agentMcpUrl"):
-            if endpoint := (api or {}).get(key):
-                parts = urlsplit(endpoint)
-                if parts.hostname in {"localhost", LOOPBACK, "::1"}:
-                    occupied.add(parts.port or (443 if parts.scheme == "https" else 80))
+        occupied |= loopback_api_ports(api)
     if previews["enabled"]:
         require(previews["port"] >= 1024, "The unprivileged preview port must be at least 1024.")
         require(previews["port"] not in occupied, "The preview port conflicts with a local Subspace API service.")
@@ -1584,22 +1590,12 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         require(routes, "OfficerCode needs at least one OpenCode officer.")
         officer_hosts = [(officer_web["address"], 443, urlsplit(route["url"]).hostname) for route in routes.values()]
     require(len(set(listeners)) == len(listeners), "Fleet listeners need distinct ports.")
-    # The fleet services a site may name (web.UPSTREAMS), by service key, with their loopback ports when on.
-    services = {"stargate-api": stargate_api and stargate_api["port"], "dashboard": dashboard["port"],
-                "agentsview": view["port"] if view["enabled"] else None, "proxy": proxy_port,
-                "previews": previews["port"] if previews["enabled"] else None,
-                "subspace-api": SUBSPACE_API_PORT if memory_options["localApi"] or loopback_api(api) else None}
-    # Every loopback port a fleet service has or may have, on or off: a site reaches each only by naming the
-    # service, with that upstream's guards (the API's development sign-in block, say), never as a raw port.
-    protected = {SUBSPACE_API_PORT, SUBSPACE_AGENT_API_PORT, SUBSPACE_DATABASE_PORT, dashboard["port"], proxy_port,
-                 view["port"], agentsview.READER_PORT, previews["port"], (stargate_api or {}).get("port", 8484),
-                 *installed_engine_ports()}
-    if type(view_options.get("historyPort")) is int:
-        protected.add(view_options["historyPort"])
-    for key in ("url", "agentUrl", "agentMcpUrl"):
-        parts = urlsplit((api or {}).get(key) or "")
-        if parts.hostname in {"localhost", LOOPBACK, "::1"}:
-            protected.add(parts.port or (443 if parts.scheme == "https" else 80))
+    # The services a site may name, when on; and every port a service has or may have, which a site reaches only
+    # by naming the service, with that upstream's guards (the API's development sign-in block, say).
+    on = {"agentsview": view["enabled"], "stargate-api": bool(stargate_api), "previews": previews["enabled"],
+          "subspace-api": memory_options["localApi"] or loopback_api(api)}
+    services = {key: value if on.get(key, True) else None for key, value in ports.items()}
+    protected = {*ports.values(), *loopback_api_ports(api), *engine_ports()}
     sites = web.config(cfg.get("sites"), services, set(listeners) | occupied, officer_hosts, protected)
     # The web server's private listeners, and the other loopback services its sites name: no engine may take
     # their ports.
@@ -1633,7 +1629,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     if {"agentsviewDatabaseUrl", "agentsviewReaderUrl"} & private.keys():
         view["databaseUrl"], view["readerUrl"] = agentsview.postgres_urls(
             private.get("agentsviewDatabaseUrl"), private.get("agentsviewReaderUrl"), allow_managed=True)
-        view["historyPort"] = port(view_options.get("historyPort", agentsview.READER_PORT))
+        view["historyPort"] = history_port
         if view["enabled"]:
             if agentsview.managed_postgres(view["databaseUrl"]):
                 require(SUBSPACE_DATABASE_PORT not in listeners, "The bundled PostgreSQL needs its own listener.")
@@ -2832,7 +2828,7 @@ def memory_plan(cfg, total=None):
     # The API and its PostgreSQL run on this VM: memory.localApi, which subspace-setup sets whatever the API's
     # sign-in (its api block is there only with development sign-in), or an api block on this VM's loopback.
     api_here = cfg["memory"]["localApi"] or (bool(api) and not enrolled(cfg)
-                                             and urlsplit(api["url"]).hostname in {"localhost", LOOPBACK, "::1"})
+                                             and urlsplit(api["url"]).hostname in LOOPBACK_HOSTS)
     officers = [{"id": person["id"], "role": person["role"], "memory": person["memory"]} for person in cfg["members"]]
     return memory.plan(cfg["memory"], officers, memory.total_memory() if total is None else total,
                        api_here=api_here, irc_here=cfg["irc"]["mode"] == "local")
@@ -3167,7 +3163,10 @@ def render_proxy(cfg, tokens):
         key = tokens["proxy-management-key"]
         # The paired panel can read this file back, so it then holds only the key's bcrypt form, which CLIProxyAPI
         # accepts as is (it cannot write its own hash back to the read-only file).
-        options["management"]["secret-key"] = management_hash(key) if panel else key
+        hashed = ETC / web.MANAGEMENT_HASH
+        options["management"]["secret-key"] = web.management_hash(APP / "bin/caddy", hashed, key) if panel else key
+    if not panel:
+        (ETC / web.MANAGEMENT_HASH).unlink(missing_ok=True)
     config_path = save_settings("proxy", options, PROXY)
     # CLIProxyAPI keeps the panel it downloads beside its config unless told otherwise; /etc is read-only to it.
     env = {"MANAGEMENT_STATIC_PATH": str(home / "static")} if panel else None
@@ -3175,32 +3174,24 @@ def render_proxy(cfg, tokens):
                       env=env, service_options=memory.SHARED_OPTIONS)
 
 
-def management_hash(key):
-    """CLIProxyAPI's bcrypt form of its management key, at CLIProxyAPI's own cost (10), from the pinned Caddy, which
-    the web server needs anyway. Kept while the key is the same, so proxy.json changes only with the key."""
-    path = ETC / "proxy-management-key.bcrypt"
-    digest = hashlib.sha256(key.encode()).hexdigest()
-    if path.exists():
-        saved_digest, _, saved = path.read_text().strip().partition(" ")
-        if hmac.compare_digest(saved_digest, digest) and saved.startswith("$2"):
-            return saved
-    result = subprocess.run([str(APP / "bin/caddy"), "hash-password", "--algorithm", "bcrypt", "--bcrypt-cost", "10"],
-                            input=key, capture_output=True, text=True)
-    value = result.stdout.strip()
-    require(result.returncode == 0 and value.startswith("$2"), "Caddy could not hash the CLIProxyAPI management key.")
-    write(path, f"{digest} {value}\n")
-    return value
-
-
 def loopback_api(api):
     """Whether the api block's Subspace API is this VM's, on its usual loopback port."""
     parts = urlsplit((api or {}).get("url") or "")
-    return parts.hostname in {"localhost", LOOPBACK} and parts.port == SUBSPACE_API_PORT
+    return parts.hostname in LOOPBACK_HOSTS and parts.port == SUBSPACE_API_PORT
 
 
-def installed_engine_ports():
+def loopback_api_ports(api):
+    """The loopback ports the api block's Subspace API endpoints name: url, agentUrl and agentMcpUrl."""
+    ports = set()
+    for parts in (urlsplit((api or {}).get(key) or "") for key in ("url", "agentUrl", "agentMcpUrl")):
+        if parts.hostname in LOOPBACK_HOSTS:
+            ports.add(parts.port or (443 if parts.scheme == "https" else 80))
+    return ports
+
+
+def engine_ports():
     """The OpenCode engines' allocated loopback ports, when this run can read them."""
-    path = STATE / "engine-ports.json"
+    path = STATE / ENGINE_PORTS
     return set(read_json(path).values()) if os.access(path, os.R_OK) else set()
 
 
@@ -3320,7 +3311,8 @@ def render_web(cfg, ports, seed, tokens, after):
             routes = officer_code.roster(options, cfg["members"])
             blocks = officer_code.caddyfile(options, routes, ports, lambda officer: engine_password(seed, officer),
                                             web.tls(*(layout.settings / name for name in web.OFFICER_TLS)))
-            officer = (blocks, Path(options["tlsCertificate"]).read_text(), Path(options["tlsPrivateKey"]).read_text())
+            officer = web.Officer(blocks, Path(options["tlsCertificate"]).read_text(),
+                                  Path(options["tlsPrivateKey"]).read_text())
             write(officer_sites, json_text({options["fleetId"]: {"officer_code": routes}}), 0o644)
             write(officer_network, json_text({"operator_https": {route["url"]: options["address"]
                                                                  for route in routes.values()}}), 0o644)
@@ -4126,7 +4118,7 @@ def medical_units(cfg, credentials, after):
 
 
 def allocate_ports(cfg):
-    path = STATE / "engine-ports.json"
+    path = STATE / ENGINE_PORTS
     ports = read_json(path) if path.exists() else {}
     unavailable = set(ports.values()) | set(cfg["listeners"])
     for person in cfg["members"]:
@@ -4603,7 +4595,7 @@ def render(cfg, extra, prune=False):
         # Before the previews, whose store the web server's group reads.
         account(web.USER, STATE / "web")
     previews = render_mockups(cfg)
-    replaced = web.migrate(ETC, STATE / mockups.STORE, SYSTEMD, shared=bool(previews), demo=LOCAL_DEMO_NETWORK)
+    replaced = web.migrate(ETC, STATE / mockups.STORE, SYSTEMD, shared=bool(previews))
     units.extend(previews)
     units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
     units.insert(0, render_firewall(cfg))

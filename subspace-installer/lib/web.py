@@ -24,7 +24,7 @@ import subprocess
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from agent_files import private_directory, private_file
+from agent_files import private_directory, private_file, write_private
 import mockups
 import officer_code
 from toolchains import Invalid
@@ -64,7 +64,11 @@ OFFICER_TLS = ("tls/officer-code.crt", "tls/officer-code.key")
 # Read-gateway tokens and the CLIProxyAPI management key, as files in Layout.settings that Caddy reads per request
 # ({file.*}), so neither the Caddyfile nor its JSON holds them. Never under static/, which Caddy serves.
 TOKENS_FOLDER = "tokens"
-MANAGEMENT_KEY = "keys/management-key"
+KEYS_FOLDER = "keys"
+MANAGEMENT_KEY = f"{KEYS_FOLDER}/management-key"
+# The management key's bcrypt form for CLIProxyAPI's own config, with the key's SHA-256, root's alone in
+# /etc/subspace-fleet while the paired panel is on.
+MANAGEMENT_HASH = "proxy-management-key.bcrypt"
 # Files in /etc/subspace-fleet the render writes for others: the TLS listeners, which vm/audit.sh reads, and the
 # fleet services the web server connects to, which subspace-setup admits it to in the lockdown.
 LISTENERS_FILE = "web-listeners"
@@ -72,7 +76,9 @@ SERVICES_FILE = "web-services"
 # Caddy's http_port: a site there cannot serve HTTPS.
 HTTP_PORT = 80
 # The folders of Layout.settings that render() owns: each holds exactly the plan's files.
-FOLDERS = ("tls", "static", TOKENS_FOLDER, "keys")
+FOLDERS = ("tls", "static", TOKENS_FOLDER, KEYS_FOLDER)
+# Below this a listener needs CAP_NET_BIND_SERVICE.
+PRIVILEGED_PORTS = 1024
 
 
 @dataclass(frozen=True)
@@ -86,7 +92,7 @@ class Layout:
 @dataclass(frozen=True)
 class Plan:
     """What render() decided: files (paths relative to Layout.settings) for the web server's group, the Caddyfile,
-    the JSON Caddy runs, the TLS listeners ("address port") and whether one needs a privileged port."""
+    the JSON Caddy runs, the TLS listeners ("address port") and whether one is on a privileged port."""
     files: dict
     caddyfile: str
     config: dict
@@ -98,15 +104,23 @@ class Plan:
 class Context:
     """What one site's block needs besides the site: its certificate and key paths, the folder of secret files
     Caddy reads per request (read-gateway tokens in tokens, the CLIProxyAPI management key), the preview file
-    handlers, the folder of static files and the path, known only to Caddy's own configuration, at which the panel
-    page fetches CLIProxyAPI's panel."""
+    handlers, the folder of static files and, with the paired panel, the path at which its page fetches
+    CLIProxyAPI's panel (panel_path)."""
     certificate: Path
     key: Path
     tokens: Path
     management_key: Path
     previews: str
     static: Path
-    panel: str = ""
+    panel: str | None
+
+
+@dataclass(frozen=True)
+class Officer:
+    """The officer code view's rendered site blocks and the operator's certificate and key for them."""
+    blocks: str
+    certificate: str
+    key: str
 
 
 def require(condition, message):
@@ -122,6 +136,28 @@ def enabled(cfg):
 def management(cfg):
     """Whether a site serves the paired CLIProxyAPI panel."""
     return any("management" in site for site in cfg["sites"])
+
+
+def management_hash(caddy, cache, key):
+    """CLIProxyAPI's bcrypt form of its management key, at CLIProxyAPI's own cost (10), from the pinned Caddy. Kept
+    in cache while the key is the same, so CLIProxyAPI's config changes only with the key."""
+    digest = hashlib.sha256(key.encode()).hexdigest()
+    if cache.exists():
+        saved_digest, _, saved = cache.read_text().strip().partition(" ")
+        if hmac.compare_digest(saved_digest, digest) and saved.startswith("$2"):
+            return saved
+    result = subprocess.run([str(caddy), "hash-password", "--algorithm", "bcrypt", "--bcrypt-cost", "10"],
+                            input=key, capture_output=True, text=True)
+    value = result.stdout.strip()
+    require(result.returncode == 0 and value.startswith("$2"), "Caddy could not hash the CLIProxyAPI management key.")
+    write_private(cache, f"{digest} {value}\n".encode())
+    return value
+
+
+def panel_path(management_key):
+    """Where the panel page's own request fetches CLIProxyAPI's panel: a path only Caddy's configuration names,
+    derived from the management key, so no client of a site can make that request."""
+    return "/subspace-management/panel-" + hmac.new(management_key.encode(), b"panel", hashlib.sha256).hexdigest()
 
 
 def services(sites):
@@ -707,22 +743,22 @@ def site_block(site, context):
 
 
 def render(cfg, layout, officer, files, tokens, management_key, caddy):
-    """The web server's files for the checked configuration. officer is the officer code view's (blocks,
-    certificate, key), or None; files the sites' certificates and keys and tokens their read-gateway tokens."""
+    """The web server's files for the checked configuration. officer is the officer code view's Officer, or None;
+    files the sites' certificates and keys and tokens their read-gateway tokens."""
     blocks, wanted, endpoints = [], {}, set()
     previews = cfg["mockupPreviews"]
     if previews["enabled"]:
         blocks.append(mockups.block(layout.previews, previews["port"]))
     if officer:
-        blocks.append(officer[0])
-        wanted.update(zip(OFFICER_TLS, officer[1:]))
-        endpoints.add(f"{cfg['officerCode']['address']} 443")
+        blocks.append(officer.blocks)
+        wanted.update(zip(OFFICER_TLS, (officer.certificate, officer.key)))
+        endpoints.add((cfg["officerCode"]["address"], 443))
     static = layout.settings / "static"
-    panel = ""
+    panel = None
     if management(cfg):
         wanted["static/bootstrap.js"] = PANEL_SCRIPT.read_text()
         wanted[MANAGEMENT_KEY] = management_key
-        panel = "/subspace-management/panel-" + hmac.new(management_key.encode(), b"panel", hashlib.sha256).hexdigest()
+        panel = panel_path(management_key)
     wanted.update((f"{TOKENS_FOLDER}/{name}", token) for name, token in tokens.items())
     handlers = mockups.files(layout.previews)
     for site in cfg["sites"]:
@@ -731,9 +767,10 @@ def render(cfg, layout, officer, files, tokens, management_key, caddy):
         context = Context(layout.settings / copies["certificate"], layout.settings / copies["key"],
                           layout.settings / TOKENS_FOLDER, layout.settings / MANAGEMENT_KEY, handlers, static, panel)
         blocks.append(site_block(site, context))
-        endpoints.add(f"{site['address']} {site['port']}")
+        endpoints.add((site["address"], site["port"]))
     text = caddyfile(layout.storage, blocks)
-    return Plan(wanted, text, adapt(caddy, text), sorted(endpoints), bool(cfg["officerCode"] or cfg["sites"]))
+    return Plan(wanted, text, adapt(caddy, text), [f"{address} {port}" for address, port in sorted(endpoints)],
+                any(port < PRIVILEGED_PORTS for _, port in endpoints))
 
 
 # Upgrade --------------------------------------------------------------------------------------------------------
@@ -745,15 +782,17 @@ REPLACED_FILES = ("preview.Caddyfile", "officer-code/Caddyfile", "officer-code/t
 REPLACED_UNITS = ("subspace-local-gateway.service",)
 # The local demo's Caddyfile and its API certificate, in /etc/subspace-local-network beside the demo's Headscale
 # files, which stay.
+LOCAL_DEMO_NETWORK = Path("/etc/subspace-local-network")
 REPLACED_DEMO_FILES = ("Caddyfile", "api.crt", "api.key")
 
 
-def migrate(etc, previews, systemd, shared, demo):
-    """Remove the replaced servers' files (demo is the local demo's folder) and, when shared, give the web server's
-    group read access to previews published before it served them (new ones get it from the publisher's UMask and
-    the setgid store). The publisher may remove a preview meanwhile. Returns the replaced units still installed,
-    for the installer to retire."""
-    for path in (*(etc / name for name in REPLACED_FILES), *(demo / name for name in REPLACED_DEMO_FILES)):
+def migrate(etc, previews, systemd, shared):
+    """Remove the replaced servers' files and, when shared, give the web server's group read access to previews
+    published before it served them (new ones get it from the publisher's UMask and the setgid store). The
+    publisher may remove a preview meanwhile. Returns the replaced units still installed, for the installer to
+    retire."""
+    replaced = [*(etc / name for name in REPLACED_FILES), *(LOCAL_DEMO_NETWORK / name for name in REPLACED_DEMO_FILES)]
+    for path in replaced:
         path.unlink(missing_ok=True)
     if shared:
         gid = grp.getgrnam(USER).gr_gid
