@@ -813,6 +813,7 @@ export const issues = pgTable(
     stateId: uuid("state_id").notNull(),
     assigneeId: uuid("assignee_id"),
     readyForAgents: boolean("ready_for_agents").default(false).notNull(),
+    fleetOffer: jsonb("fleet_offer").$type<import("./issue-contract").FleetOfferTurn>(),
     ownerId: uuid("owner_id"),
     createdById: uuid("created_by_id").notNull(),
     idempotencyKey: text("idempotency_key"),

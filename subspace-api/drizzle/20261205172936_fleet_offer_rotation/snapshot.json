@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "562b6c57-9fae-42c7-a74c-ce1647622991",
+  "prevIds": [
+    "80f86f99-7bce-4a4f-85e2-94f66c236828"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "issues",
+        "fleet_offer"
+      ],
+      "writes": [
+        "s|col|public.issues.fleet_offer",
+        "n|col|public.issues.fleet_offer",
+        "e|col|public.issues.fleet_offer"
+      ],
+      "reads": [
+        "n|tbl|public.issues",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issues",
+        "name": "fleet_offer",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

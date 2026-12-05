@@ -23,7 +23,7 @@ export interface DailyUpdateStore {
   lock: (organisationId: string) => Query<void>;
   policy: (member: Member) => Query<InitiativePolicy>;
   registered: (member: Member, fleet: string) => Query<boolean>;
-  fleet: (organisationId: string, id: string) => Query<string | null>;
+  fleets: (organisationId: string, id: string) => Query<readonly string[]>;
   list: (member: Member, id: string, query: ListQuery) => Query<readonly DailyUpdate[]>;
   previous: (member: Member, id: string, date: string) => Query<DailyUpdate | undefined>;
   names: (member: Member, ids: readonly string[]) => Query<readonly { id: string; name: string }[]>;

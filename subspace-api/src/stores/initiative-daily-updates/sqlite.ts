@@ -2,7 +2,7 @@ import { desc } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
-import { lockInitiativeFleetWith } from "../fleet-ownership/policy";
+import { lockInitiativeFleetsWith } from "../fleet-ownership/policy";
 import { fleetOwnershipSqlite } from "../fleet-ownership/sqlite";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import type { DailyUpdateStore } from "./contract";
@@ -23,7 +23,7 @@ export function dailyUpdatesSqlite(db: Tx): DailyUpdateStore {
         .from(sqlite.users)
         .where(query.registered(member.organisationId, member.id, fleet))
         .pipe(Effect.map((rows) => rows.length > 0)),
-    fleet: (org, id) => lockInitiativeFleetWith(fleetOwnershipSqlite(db), org, id),
+    fleets: (org, id) => lockInitiativeFleetsWith(fleetOwnershipSqlite(db), org, id),
     list: (member, id, filters) =>
       db
         .select()

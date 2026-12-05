@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { issueTextChanges } from "../../db/sqlite-issue-text";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
-import type { EditIssue } from "../../issue-contract";
+import type { EditIssue, FleetOfferRequest } from "../../issue-contract";
 import { humanApprovalReadsSqlite } from "../human-approvals/sqlite";
 import {
   type SqliteIssueTransaction,
@@ -17,6 +17,7 @@ import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { issueDetailSqlite } from "../issue-detail/sqlite";
 import type { IssueChange, IssueEditStore } from "./contract";
 import { editIssueWith, setIssueArchivedWith } from "./policy";
+import { fleetOfferWith } from "./fleet-offers";
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
@@ -86,6 +87,12 @@ export function issueEditsSqlite(
     ...projectAccessSqlite(tx),
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectSqlite(tx, canonical(organisationId), reference, policy),
+    writeFleetOffer: (issueId, fleetOffer) =>
+      tx
+        .update(sqlite.issues)
+        .set({ fleetOffer })
+        .where(and(eq(sqlite.issues.organisationId, org), eq(sqlite.issues.id, canonical(issueId))))
+        .pipe(Effect.asVoid),
     stateTypeOf: (stateId) =>
       tx
         .select({ type: sqlite.states.type })
@@ -153,6 +160,7 @@ export function editIssueSqlite(
   member: Member,
   reference: string,
   payload: typeof EditIssue.Type,
+  fleetOfferId?: string,
 ) {
   return activity.withIssueActivity((tx, append) =>
     Effect.gen(function* () {
@@ -161,9 +169,21 @@ export function editIssueSqlite(
         member,
         reference,
         payload,
+        fleetOfferId,
       );
       return yield* issueDetailSqlite(tx, member, id);
     }),
+  );
+}
+
+export function fleetOfferSqlite(
+  activity: SqliteIssueActivity,
+  member: Member,
+  reference: string,
+  request: typeof FleetOfferRequest.Type,
+) {
+  return activity.withIssueActivity((tx, append) =>
+    fleetOfferWith(issueEditsSqlite(tx, member, append), member, reference, request),
   );
 }
 

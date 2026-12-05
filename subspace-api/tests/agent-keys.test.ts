@@ -147,6 +147,115 @@ test("the credential routes are documented", () => {
   ).toEqual(["delete"]);
 });
 
+async function checkFleetRotation(
+  api: Awaited<ReturnType<typeof startApi>>,
+  admin: string,
+  projectId: string,
+  fleets: readonly { id: string; slug: string; token: () => Promise<string> }[],
+) {
+  const offered = await api.call("/api/v1/issues", admin, "POST", {
+    projectId,
+    title: "Shared automatic offer",
+    summary: "Verify that one fleet holds the current automatic offer.",
+    readyForAgents: true,
+  });
+  expect(offered.status).toBe(201);
+  const issue = (await offered.json()) as { id: string; version: number; identifier: string };
+  const { id, identifier } = issue;
+  let { version } = issue;
+  const order = [...fleets].sort((a, b) => a.id.localeCompare(b.id));
+  const start = (Number(identifier.split("-").at(-1)) - 1) % order.length;
+  const first = order[start]!;
+  const second = order[(start + 1) % order.length]!;
+  const path = `/api/v1/issues/${id}`;
+  const offerId = crypto.randomUUID();
+  const nextId = crypto.randomUUID();
+  const claim = async (
+    token: () => Promise<string>,
+    id: string,
+    timeoutSeconds: number,
+    release?: true,
+  ) => {
+    const response = await api.call(`${path}/fleet-offer`, await token(), "POST", {
+      offerId: id,
+      timeoutSeconds,
+      release,
+    });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const [current, waiting] = await Promise.all([
+    claim(first.token, offerId, 1),
+    claim(second.token, nextId, 1),
+  ]);
+  expect(current).toMatchObject({ kind: "held" });
+  expect(waiting).toEqual({ kind: "waiting" });
+
+  const agent = await api.call("/api/v1/agents", admin, "POST", {
+    name: "Offer-captain",
+    rank: "captain",
+    fleet: second.slug,
+    ship: "Offer test ship",
+    defaultModel: "example-model",
+    serviceTokenClientId: crypto.randomUUID(),
+  });
+  expect(agent.status).toBe(201);
+  const { userId: assigneeId } = (await agent.json()) as { userId: string };
+
+  expect(
+    (
+      await api.call(path, await first.token(), "PATCH", {
+        version,
+        readyForAgents: false,
+        primaryFleetDispatch: true,
+      })
+    ).status,
+  ).toBe(409);
+  expect(
+    (
+      await api.call(`${path}/fleet-offer/accept`, await second.token(), "POST", {
+        version,
+        assigneeId,
+        offerId: nextId,
+      })
+    ).status,
+  ).toBe(409);
+
+  await Bun.sleep(1100);
+  expect(await claim(second.token, nextId, 30)).toMatchObject({ kind: "held" });
+  expect(
+    (
+      await api.call(`${path}/fleet-offer/accept`, await first.token(), "POST", {
+        version,
+        assigneeId,
+        offerId,
+      })
+    ).status,
+  ).toBe(409);
+  const edited = await api.call(path, admin, "PATCH", {
+    version,
+    title: "Shared automatic offer (edited)",
+  });
+  expect(edited.status).toBe(200);
+  expect(await claim(second.token, nextId, 30, true)).toEqual({ kind: "waiting" });
+  ({ version } = (await edited.json()) as { version: number });
+
+  const againId = crypto.randomUUID();
+  expect(await claim(first.token, againId, 30)).toMatchObject({ kind: "held" });
+  expect(await claim(first.token, againId, 30, true)).toEqual({ kind: "waiting" });
+  expect(await claim(second.token, nextId, 30)).toMatchObject({ kind: "held" });
+  const result = await api.call(`${path}/fleet-offer/accept`, await second.token(), "POST", {
+    version,
+    assigneeId,
+    offerId: nextId,
+  });
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({
+    assignee: { userId: assigneeId },
+    readyForAgents: false,
+  });
+}
+
 async function checkFleetCheckout(
   api: Awaited<ReturnType<typeof startApi>>,
   admin: string,
@@ -294,32 +403,10 @@ async function checkFleetCheckout(
     repositories: [repository, additional],
   });
 
-  const offered = await api.call("/api/v1/issues", admin, "POST", {
-    projectId: own.id,
-    title: "Shared automatic offer",
-    summary: "Verify which fleet can accept or close an automatic offer.",
-    readyForAgents: true,
-  });
-  expect(offered.status).toBe(201);
-  const { id: issueId, version: issueVersion } = (await offered.json()) as {
-    id: string;
-    version: number;
-  };
-  const clear = { version: issueVersion, readyForAgents: false, primaryFleetDispatch: true };
-  const issuePath = `/api/v1/issues/${issueId}`;
-  expect((await api.call(issuePath, await asPartner(), "PATCH", clear)).status).toBe(409);
-  expect(
-    (
-      await api.call(`${parentPath}/fleets`, admin, "PUT", {
-        version: parentVersion + 1,
-        fleetIds: [partnerId, fleetId],
-      })
-    ).status,
-  ).toBe(200);
-  expect((await api.call(issuePath, await agentToken(key, audience), "PATCH", clear)).status).toBe(
-    409,
-  );
-  expect((await api.call(issuePath, await asPartner(), "PATCH", clear)).status).toBe(200);
+  await checkFleetRotation(api, admin, own.id, [
+    { id: fleetId, slug: "keys", token: () => agentToken(key, audience) },
+    { id: partnerId, slug: "checkout-partner", token: asPartner },
+  ]);
 
   const catalogue = `/api/v1/initiatives/${child.id}/repositories`;
   const { version: catalogueVersion } = (await (await api.call(catalogue, admin)).json()) as {

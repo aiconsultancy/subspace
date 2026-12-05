@@ -14,6 +14,8 @@ export type IssueEditRow = Pick<
   typeof issues.$inferSelect,
   | "id"
   | "projectId"
+  | "number"
+  | "fleetOffer"
   | "type"
   | "stateId"
   | "assigneeId"
@@ -58,6 +60,7 @@ export type IssueChange = {
   readonly cycleJoinedAt?: Date | null;
   readonly relayedCrew?: RelayedCrew | null;
   readonly readyForAgents?: boolean;
+  readonly fleetOffer?: IssueEditRow["fleetOffer"];
   readonly parentId?: string | null;
   readonly startedAt?: Date | null;
   readonly completedAt?: Date | null;
@@ -93,6 +96,11 @@ export type IssueEditStore = Pick<
     readonly approvals: HumanApprovalReads;
     /** Resolves an issue ID or identifier in the organisation, with the columns an edit checks. */
     readonly issue: (reference: string) => Query<IssueEditRow | undefined>;
+    /** Stores offer progress without updating issue activity or version. */
+    readonly writeFleetOffer: (
+      issueId: string,
+      offer: NonNullable<IssueEditRow["fleetOffer"]>,
+    ) => Query<void>;
     /** The workflow state type of a stored state, which may be a state in any project. */
     readonly stateTypeOf: (stateId: string) => Query<(typeof stateTypes)[number] | undefined>;
     readonly trackerChildren: (trackerId: string) => Query<readonly TrackerChild[]>;

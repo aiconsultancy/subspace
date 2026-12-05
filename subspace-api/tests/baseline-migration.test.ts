@@ -32,7 +32,7 @@ const organisations = "SELECT external_id FROM organisations";
 const countReceipts = (table: string) =>
   `SELECT count(*) AS count FROM ${table} WHERE name = '${baseline}'`;
 
-test("SQLite installs one migration on a fresh database and upgrades older databases in place", async () => {
+test("SQLite installs the baseline and later migrations, and upgrades legacy databases in place", async () => {
   const fresh = await isolatedSqliteDatabase();
   const earlier = await mkdtemp(join(tmpdir(), "subspace-legacy-sqlite-"));
   const old = join(earlier, "legacy.db");
@@ -53,9 +53,9 @@ test("SQLite installs one migration on a fresh database and upgrades older datab
       unknown: 0,
     });
     using clean = new Sqlite(fresh.path, { readonly: true });
-    expect(clean.query("SELECT name FROM __drizzle_migrations").all()).toEqual([
-      { name: baseline },
-    ]);
+    expect(clean.query("SELECT name FROM __drizzle_migrations ORDER BY created_at").all()).toEqual(
+      migrationLineage(sqliteMigrationsFolder).active.map(({ name }) => ({ name })),
+    );
   } finally {
     await fresh.drop();
     await rm(earlier, { recursive: true, force: true });
@@ -63,7 +63,7 @@ test("SQLite installs one migration on a fresh database and upgrades older datab
 });
 
 test.skipIf(!testDatabase)(
-  "PostgreSQL installs one migration on a fresh database and upgrades older databases in place",
+  "PostgreSQL installs the baseline and later migrations, and upgrades legacy databases in place",
   async () => {
     const fresh = await isolatedDatabase("baseline_fresh");
     const old = await isolatedDatabase("baseline_legacy", false);
@@ -86,8 +86,12 @@ test.skipIf(!testDatabase)(
         { count: "1" },
       ]);
       expect(
-        (await fresh.client.query("SELECT name FROM drizzle.__drizzle_migrations")).rows,
-      ).toEqual([{ name: baseline }]);
+        (
+          await fresh.client.query(
+            "SELECT name FROM drizzle.__drizzle_migrations ORDER BY created_at",
+          )
+        ).rows,
+      ).toEqual(migrationLineage(postgresMigrationsFolder).active.map(({ name }) => ({ name })));
     } finally {
       await Promise.all([fresh.drop(), old.drop(), rm(earlier, { recursive: true, force: true })]);
     }

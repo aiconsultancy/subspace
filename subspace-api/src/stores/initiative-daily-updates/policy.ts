@@ -1,12 +1,12 @@
 import { Effect } from "effect";
 import type { Member } from "../../identity";
-import { initiativeLineage } from "../../initiative-access";
+import { directFleetIds, initiativeLineage } from "../../initiative-access";
 import { problem } from "../../problems";
 import type { DailyUpdate, DailyUpdateStore, Evidence, ListQuery } from "./contract";
 
 export const evidenceLimit = 12;
 const pageSize = 25;
-const officerRequired = "A verified Rear Admiral of this initiative's fleet is required.";
+const officerRequired = "A verified Rear Admiral of an assigned fleet is required.";
 const windowStillOpen = "The reporting window is still open. Retry after the cutoff.";
 const verified = (member: Member) =>
   member.active && member.agentRank === "rearAdmiral" && Boolean(member.keyCredential);
@@ -65,18 +65,13 @@ export function publishWith(
     if (!scope) return yield* Effect.fail(problem(404, "Initiative not found."));
     if (
       !(yield* store.registered(member, fleet)) ||
-      (yield* store.fleet(member.organisationId, id)) !== fleet ||
+      !(yield* store.fleets(member.organisationId, id)).includes(fleet) ||
       scope.role === "viewer"
     )
       return yield* Effect.fail(problem(403, officerRequired));
     if (scope.archived) return yield* Effect.fail(problem(409, "The initiative is archived."));
     const previous = yield* store.previous(member, id, reportDate);
-    if (previous) {
-      if (previous.authorId === member.id) return result(previous);
-      return yield* Effect.fail(
-        problem(409, "An update already exists for this initiative and date."),
-      );
-    }
+    if (previous) return result(previous);
     if (through.getTime() > Date.now()) return yield* Effect.fail(problem(503, windowStillOpen));
     const [target] = yield* store.names(member, [id]);
     if (!target) return yield* Effect.fail(problem(404, "Initiative not found."));
@@ -105,13 +100,14 @@ export function activityWith(
     if (through.getTime() > Date.now()) return yield* Effect.fail(problem(503, windowStillOpen));
     const policy = yield* store.policy(member);
     const eligible = [...policy.grants]
-      .filter(
-        ([id, scope]) =>
-          (!query.after || id > query.after) &&
-          !scope.archived &&
-          scope.role !== "viewer" &&
-          initiativeLineage(id, policy.rows).find((row) => row.fleetId)?.fleetId === fleet,
-      )
+      .filter(([id, scope]) => {
+        if ((query.after && id <= query.after) || scope.archived || scope.role === "viewer")
+          return false;
+        const fleets = initiativeLineage(id, policy.rows)
+          .map(directFleetIds)
+          .find((assigned) => assigned.length > 0);
+        return fleets?.includes(fleet) ?? false;
+      })
       .map(([id]) => id)
       .sort()
       .slice(0, pageSize + 1);

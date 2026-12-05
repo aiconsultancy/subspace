@@ -65,6 +65,12 @@ export function issueEditsPostgres(db: Db, member: Member): IssueEditStore {
     ...projectAccessPostgres(db),
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectPostgres(db, organisationId, reference, policy),
+    writeFleetOffer: (issueId, fleetOffer) =>
+      db
+        .update(issues)
+        .set({ fleetOffer })
+        .where(and(eq(issues.organisationId, org), eq(issues.id, issueId)))
+        .pipe(Effect.asVoid),
     stateTypeOf: (stateId) =>
       db
         .select({ type: states.type })

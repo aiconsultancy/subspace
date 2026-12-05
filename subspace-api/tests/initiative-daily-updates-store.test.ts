@@ -140,12 +140,29 @@ type Backend = {
   archive: () => Effect.Effect<void, unknown>;
   revoke: () => Effect.Effect<void, unknown>;
   reportCount: () => Effect.Effect<number, unknown>;
+  addPartner: () => Effect.Effect<Member, unknown>;
   addEmptyInitiatives: () => Effect.Effect<void, unknown>;
   viewer: () => Effect.Effect<void, unknown>;
   approval: () => Effect.Effect<void, unknown>;
   seedReports: () => Effect.Effect<void, unknown>;
   attribution: () => Effect.Effect<void, unknown>;
 };
+
+function partnerFixture(f: Fixture) {
+  const fleet = { ...f.fleet, id: crypto.randomUUID(), slug: "partner", name: "Partner fleet" };
+  const officer = {
+    ...f.officer,
+    id: crypto.randomUUID(),
+    subject: "partner-officer",
+    displayName: "Partner officer",
+    username: "partner-officer",
+    agentIrcNick: "partner-officer",
+    agentFleet: fleet.slug,
+    agentFleetId: fleet.id,
+  };
+  const assignment = { organisationId: f.org, initiativeId: f.initiative.id, fleetId: fleet.id };
+  return { fleet, officer, assignment };
+}
 
 function attributionFixture(f: Fixture) {
   const foreign = {
@@ -292,6 +309,23 @@ function seedSqlite(db: SqliteDatabase) {
           .set({ active: false })
           .where(eq(sqlite.users.id, member!.id))
           .pipe(Effect.asVoid),
+      addPartner: () =>
+        Effect.gen(function* () {
+          const { fleet, officer, assignment } = partnerFixture(f);
+          yield* db.insert(sqlite.fleets).values(fleet);
+          yield* db.insert(sqlite.initiativeFleets).values(assignment);
+          const [partner] = yield* db
+            .insert(sqlite.users)
+            .values({ ...officer, ...agentNameValues({ name: officer.displayName }) })
+            .returning();
+          yield* db.insert(sqlite.initiativeMemberships).values({
+            organisationId: f.org,
+            initiativeId: f.initiative.id,
+            userId: officer.id,
+            role: "contributor",
+          });
+          return { ...partner!, keyCredential: { id: crypto.randomUUID(), scopes: ["api"] } };
+        }),
       reportCount: () =>
         db
           .select()
@@ -417,6 +451,20 @@ function seedPostgres(db: (typeof Database)["Service"]) {
           .set({ active: false })
           .where(eq(postgres.users.id, member!.id))
           .pipe(Effect.asVoid),
+      addPartner: () =>
+        Effect.gen(function* () {
+          const { fleet, officer, assignment } = partnerFixture(f);
+          yield* db.insert(postgres.fleets).values(fleet);
+          yield* db.insert(postgres.initiativeFleets).values(assignment);
+          const [partner] = yield* db.insert(postgres.users).values(officer).returning();
+          yield* db.insert(postgres.initiativeMemberships).values({
+            organisationId: f.org,
+            initiativeId: f.initiative.id,
+            userId: officer.id,
+            role: "contributor",
+          });
+          return { ...partner!, keyCredential: { id: crypto.randomUUID(), scopes: ["api"] } };
+        }),
       reportCount: () =>
         db
           .select()
@@ -486,6 +534,33 @@ function seedPostgres(db: (typeof Database)["Service"]) {
 }
 
 function cases(run: (use: (b: Backend) => Effect.Effect<void, unknown>) => Promise<void>) {
+  test("both assigned fleets can discover the activity and share the first published briefing", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        const partner = yield* b.addPartner();
+        const activity = yield* initiativeDailyUpdateActivity(
+          partner,
+          partner.agentFleetId!,
+          window,
+        );
+        expect(activity.items.map((row) => row.initiativeId)).toEqual([b.f.initiative.id]);
+        const first = yield* publishInitiativeDailyUpdate(
+          partner,
+          b.f.initiative.id,
+          reportDate,
+          window,
+        );
+        const duplicate = yield* publishInitiativeDailyUpdate(
+          b.member,
+          b.f.initiative.id,
+          reportDate,
+          window,
+        );
+        expect(duplicate).toEqual(first);
+        expect(yield* b.reportCount()).toBe(1);
+      }).pipe(Effect.provideService(SelectedDatabase, b.selected)),
+    ));
+
   test("observations preserve exact title/state when GitHub's timestamp is unchanged; polling alone adds none", () =>
     run((b) =>
       Effect.gen(function* () {

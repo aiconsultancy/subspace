@@ -954,6 +954,7 @@ export const issues = sqliteTable(
     stateId: uuid("state_id").notNull(),
     assigneeId: uuid("assignee_id"),
     readyForAgents: bool("ready_for_agents").notNull().default(false),
+    fleetOffer: json<import("../issue-contract").FleetOfferTurn>("fleet_offer"),
     ownerId: uuid("owner_id"),
     createdById: uuid("created_by_id").notNull(),
     idempotencyKey: text("idempotency_key"),
@@ -1061,6 +1062,7 @@ export const issues = sqliteTable(
       sql`(${t.description} is null) = (${t.descriptionKey} is null)`,
     ),
     dateCheck("issues", t.dueDate),
+    jsonCheck("issues", t.fleetOffer, "object"),
     jsonCheck("issues", t.relayedCrew, "object"),
   ],
 );
