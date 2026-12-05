@@ -7,7 +7,9 @@
  * - a design or document approval is signed off with its approve option or
  *   sent back with "request-changes" and written notes; it has no Reject;
  * - Answer and Reject carry an optional comment on any proposal, required
- *   only by an option that asks for notes.
+ *   only by an option that asks for notes;
+ * - under a project's reviewer rule an approval is a reviewer's vote: it
+ *   carries the rule's version, so a vote under a changed rule is refused.
  *
  * Whether the person may answer at all is the API's `canAnswer`.
  */
@@ -50,6 +52,15 @@ export interface Approval {
 }
 
 type WithChoices = Pick<DecisionDetail, "choices">;
+
+type WithRule = WithChoices & Pick<DecisionDetail, "approvalProgress">;
+
+/** The reviewer rule an approval is voted under, if the project sets one. */
+export function ruleVersionOf(decision: WithRule) {
+  return approvalOf(decision) === null
+    ? null
+    : (decision.approvalProgress?.ruleVersion ?? null);
+}
 
 export function approvalOf(decision: WithChoices): Approval | null {
   const design = decision.choices?.designApproval;
@@ -167,8 +178,11 @@ function approvalAnswer(
   approval: Approval,
   draft: AnswerDraft,
   version: number,
+  ruleVersion: string | null,
 ): BuiltAnswer {
   const notes = draft.notes.trim();
+  // A vote under a reviewer rule names the rule it was cast under.
+  const rule = ruleVersion === null ? {} : { approvalRuleVersion: ruleVersion };
 
   if (draft.action === "reject" || draft.optionId === null)
     return fail("option", "Approve this revision or ask for changes.");
@@ -185,6 +199,7 @@ function approvalAnswer(
         selectedOptionId: requestChanges,
         revisionNotes: notes,
         version,
+        ...rule,
       },
     };
   }
@@ -198,6 +213,7 @@ function approvalAnswer(
     status: "accepted",
     selectedOptionId: approval.approveId,
     version,
+    ...rule,
   };
 
   if (notes !== "") body.answerNotes = notes;
@@ -205,14 +221,23 @@ function approvalAnswer(
   return { ok: true, body };
 }
 
-/** The status request for a draft answer, or what is wrong with it. */
+/**
+ * The status request for a draft answer, or what is wrong with it. The
+ * version and reviewer rule are the ones the person answered from.
+ */
 export function buildAnswer(
-  decision: Pick<DecisionDetail, "choices" | "version">,
+  decision: Pick<DecisionDetail, "choices" | "version" | "approvalProgress">,
   draft: AnswerDraft,
 ): BuiltAnswer {
   const approval = approvalOf(decision);
 
-  if (approval) return approvalAnswer(approval, draft, decision.version);
+  if (approval)
+    return approvalAnswer(
+      approval,
+      draft,
+      decision.version,
+      ruleVersionOf(decision),
+    );
 
   const kind = answerKind(decision);
   const option = optionById(decision, draft.optionId);

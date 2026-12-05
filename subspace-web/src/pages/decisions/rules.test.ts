@@ -19,7 +19,7 @@ import {
   primaryCandidates,
   primaryIssueBody,
 } from "./lifecycle.ts";
-import { linkedIssues } from "@/mocks/fixtures/decisions.ts";
+import { designRuleVersion, linkedIssues } from "@/mocks/fixtures/decisions.ts";
 
 import { predecessorProblem, validateLog } from "./log-decision.ts";
 import { describeRevision, listOf } from "./revisions.ts";
@@ -209,6 +209,34 @@ describe("answering", () => {
         selectedOptionId: "request-changes",
         revisionNotes: "Fix the table.",
       },
+    });
+  });
+
+  it("votes under the reviewer rule the person saw", () => {
+    expect(
+      buildAnswer(approval, {
+        action: "accept",
+        optionId: "approve-design",
+        notes: "",
+      }),
+    ).toStrictEqual({
+      ok: true,
+      body: {
+        status: "accepted",
+        selectedOptionId: "approve-design",
+        version: approval.version,
+        approvalRuleVersion: designRuleVersion,
+      },
+    });
+    expect(
+      buildAnswer(approval, {
+        action: "accept",
+        optionId: "request-changes",
+        notes: "Fix the table.",
+      }),
+    ).toMatchObject({
+      ok: true,
+      body: { approvalRuleVersion: designRuleVersion },
     });
   });
 

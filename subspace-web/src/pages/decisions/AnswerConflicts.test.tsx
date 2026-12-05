@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { fetchDecision, updateDecision } from "@/integrations/decisions/api.ts";
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
+import { findReadable, saveRecord } from "@/mocks/handlers/decisions-store.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -32,11 +33,48 @@ function withoutOption(decision: DecisionDetail, optionId: string) {
   };
 }
 
+/** The mock's stored approval, now under a newer reviewer rule (all must approve). */
+function withNewRule(reference: string) {
+  const record = findReadable(reference);
+
+  if (!record?.approvalProgress) throw new Error(`No rule on ${reference}`);
+
+  return {
+    ...record,
+    approvalProgress: {
+      ...record.approvalProgress,
+      mode: "all" as const,
+      ruleVersion: "00000000-0000-4000-8000-000000004901",
+    },
+  };
+}
+
 function answerSection() {
   return screen.getByRole("region", { name: "Your answer" });
 }
 
 describe("an answer while the proposal changes", () => {
+  it("votes under the reviewer rule the person saw", async () => {
+    const { user } = await opened("/decisions/D-00041-PLAT");
+
+    // The project's reviewer rule changes; the decision itself does not.
+    saveRecord(withNewRule("D-00041-PLAT"));
+    await user.click(screen.getByRole("button", { name: "Answer" }));
+
+    await expect(
+      within(answerSection()).findByText(
+        "This decision changed while you were answering. Check it, then answer again.",
+      ),
+    ).resolves.toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Answer" }));
+    await expect(
+      screen.findByRole("heading", {
+        name: "You signed off PLAT-DOC-4 revision 5",
+      }),
+    ).resolves.toBeVisible();
+  });
+
   it("answers against the version the person started from", async () => {
     const { user, services } = await opened("/decisions/D-00042-PLAT");
 

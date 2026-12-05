@@ -14,7 +14,10 @@ import {
 import { useChangeDecisionStatus } from "@/integrations/decisions/mutations.ts";
 
 import type { AnswerProblem } from "./answering.ts";
-import type { DecisionDetail } from "@/integrations/decisions/types.ts";
+import type {
+  ApprovalProgress,
+  DecisionDetail,
+} from "@/integrations/decisions/types.ts";
 
 export type AnswerAction = "accept" | "reject";
 
@@ -31,9 +34,13 @@ export interface AnswerOutcome {
   readonly onGone: () => void;
 }
 
-/** What the person started answering: the version they saw and their option. */
+/**
+ * What the person started answering: the version and reviewer rule they
+ * saw, and their option.
+ */
 interface Started {
   readonly version: number;
+  readonly approvalProgress: ApprovalProgress | null;
   readonly optionId: string | null;
   /** The option's label, to name it if it disappears. */
   readonly label: string | null;
@@ -58,9 +65,12 @@ export function useAnswer(
 
   const startWith = (
     optionId: string | null,
-    version: number | undefined,
+    from: Pick<Started, "version" | "approvalProgress"> | undefined,
   ): Started => ({
-    version: version ?? decision.version,
+    version: from?.version ?? decision.version,
+    approvalProgress: from
+      ? from.approvalProgress
+      : (decision.approvalProgress ?? null),
     optionId,
     label: optionById(decision, optionId)?.label ?? null,
   });
@@ -97,7 +107,13 @@ export function useAnswer(
         else if (latest.status === "proposed") {
           // They have been told to check it: the next answer is against it.
           setStarted((current) =>
-            current === null ? null : { ...current, version: latest.version },
+            current === null
+              ? null
+              : {
+                  ...current,
+                  version: latest.version,
+                  approvalProgress: latest.approvalProgress ?? null,
+                },
           );
           outcome.onWarning(changedWhileAnswering);
         } else outcome.onAnsweredMeanwhile();
@@ -131,7 +147,15 @@ export function useAnswer(
 
     const from = started ?? startWith(optionId, undefined);
     const draft = { action, optionId, notes };
-    const built = buildAnswer({ ...decision, version: from.version }, draft);
+
+    const built = buildAnswer(
+      {
+        ...decision,
+        version: from.version,
+        approvalProgress: from.approvalProgress,
+      },
+      draft,
+    );
 
     if (!built.ok) {
       setProblem(built.problem);
@@ -167,7 +191,7 @@ export function useAnswer(
     choose: (id: string) => {
       // Choosing again after an option went is answering the newer proposal.
       setStarted((current) =>
-        startWith(id, current === null || gone ? undefined : current.version),
+        startWith(id, current === null || gone ? undefined : current),
       );
       setProblem(null);
     },

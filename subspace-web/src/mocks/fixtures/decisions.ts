@@ -10,6 +10,7 @@ import { issueIdOf, issueSeeds } from "./issues.ts";
 import { people } from "./people.ts";
 
 import type {
+  ApprovalProgress,
   ChatAnswerSource,
   DecisionChoices,
   DecisionStatus,
@@ -46,6 +47,8 @@ export interface FixtureDecision {
   readonly alternatives: string;
   readonly implications: string;
   readonly choices: DecisionChoices | null;
+  /** An approval's reviewer rule and votes, when the project sets one. */
+  readonly approvalProgress: ApprovalProgress | null;
   readonly selectedOptionId: string | null;
   readonly answerNotes: string | null;
   readonly chatAnswerSource: ChatAnswerSource | null;
@@ -75,6 +78,9 @@ export interface FixtureDecision {
 function uuid(block: number, sequence: number) {
   return `00000000-0000-4000-8000-000000${String(block)}${String(sequence).padStart(3, "0")}`;
 }
+
+/** The version of PLAT's design reviewer rule. */
+export const designRuleVersion = "00000000-0000-4000-8000-000000004900";
 
 export function decisionId(sequence: number) {
   return uuid(4, sequence);
@@ -145,6 +151,7 @@ function decision(spec: Spec): FixtureDecision {
     alternatives: "",
     implications: "",
     choices: null,
+    approvalProgress: null,
     selectedOptionId: null,
     answerNotes: null,
     chatAnswerSource: null,
@@ -254,6 +261,13 @@ const current: readonly FixtureDecision[] = [
         documentRevision: 5,
         documentReference: "PLAT-DOC-4",
       },
+    },
+    // Any one of the project's design reviewers signs it off.
+    approvalProgress: {
+      mode: "any",
+      approvers: [ada],
+      ruleVersion: designRuleVersion,
+      approvedBy: [],
     },
     links: [linkedIssues.plat12],
     primaryIssueId: linkedIssues.plat12.id,

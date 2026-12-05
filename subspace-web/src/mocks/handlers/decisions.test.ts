@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { get, json, send } from "@/test/mock-requests.ts";
 
-import { linkedIssues } from "@/mocks/fixtures/decisions.ts";
+import { designRuleVersion, linkedIssues } from "@/mocks/fixtures/decisions.ts";
 import { people } from "@/mocks/fixtures/people.ts";
 import { setPersona } from "@/mocks/state.ts";
 
@@ -158,6 +158,48 @@ describe("the decisions mock", () => {
       });
 
       expect(response.status).toBe(403);
+    });
+
+    it("refuses a vote under a changed reviewer rule", async () => {
+      const response = await send("PUT", "/decisions/D-00041-PLAT/status", {
+        status: "accepted",
+        version: 1,
+        selectedOptionId: "approve-design",
+        approvalRuleVersion: "00000000-0000-4000-8000-000000004999",
+      });
+
+      expect(response.status).toBe(409);
+      await expect(json(response)).resolves.toMatchObject({
+        detail:
+          "The approval rule changed. Read the current decision before voting.",
+        currentVersion: 1,
+      });
+    });
+
+    it("lets only a selected reviewer vote", async () => {
+      setPersona("contributor");
+
+      const response = await send("PUT", "/decisions/D-00041-PLAT/status", {
+        status: "accepted",
+        version: 1,
+        selectedOptionId: "approve-design",
+      });
+
+      expect(response.status).toBe(403);
+    });
+
+    it("signs off under the reviewer rule", async () => {
+      const response = await send("PUT", "/decisions/D-00041-PLAT/status", {
+        status: "accepted",
+        version: 1,
+        selectedOptionId: "approve-design",
+        approvalRuleVersion: designRuleVersion,
+      });
+
+      await expect(json(response)).resolves.toMatchObject({
+        status: "accepted",
+        approvalProgress: { approvedBy: [people.ada.id] },
+      });
     });
 
     it("asks for revision notes on a changes request", async () => {

@@ -109,7 +109,16 @@ export function answerRefusal(record: FixtureDecision): string | null {
   if (record.assigneeId !== null && record.assigneeId !== me.id)
     return "The assigned person must answer this decision.";
 
+  const progress = approvalOf(record) === null ? null : record.approvalProgress;
+
   if (
+    progress !== null &&
+    (!progress.approvers.includes(me.id) || progress.approvedBy.includes(me.id))
+  )
+    return "Only a selected reviewer who has not voted can answer.";
+
+  if (
+    progress === null &&
     approvalOf(record) !== null &&
     record.requiredApproverId !== null &&
     record.requiredApproverId !== me.id
@@ -264,6 +273,7 @@ export function toDetail(record: FixtureDecision): DecisionDetail {
     implications: record.implications,
     alternatives: record.alternatives,
     choices: record.choices,
+    approvalProgress: record.approvalProgress,
     selectedOptionId: record.selectedOptionId,
     chatAnswerSource: record.chatAnswerSource,
     acceptedAt: accepted.at,

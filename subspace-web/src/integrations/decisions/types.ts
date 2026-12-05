@@ -30,6 +30,9 @@ export type ApprovalTarget = NonNullable<DecisionChoices["designApproval"]>;
 /** The chat message that answered a decision: an IRC or a Slack message. */
 export type ChatAnswerSource = NonNullable<DecisionDetail["chatAnswerSource"]>;
 
+/** An approval's reviewer rule (any or all of its approvers) and the votes so far. */
+export type ApprovalProgress = NonNullable<DecisionDetail["approvalProgress"]>;
+
 export type DecisionPage =
   operations["decisions.decisions"]["responses"][200]["content"]["application/json"];
 

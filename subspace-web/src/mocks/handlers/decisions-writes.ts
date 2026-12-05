@@ -105,6 +105,50 @@ function withdraw(record: FixtureDecision, body: DecisionStatusBody): Outcome {
   );
 }
 
+/** Signs off an approval; under a reviewer rule it is a vote. */
+function signOff(
+  record: FixtureDecision,
+  body: DecisionStatusBody,
+  approve: string,
+): Outcome {
+  const notes = body.answerNotes?.trim() ?? "";
+  const progress = record.approvalProgress;
+
+  if (progress === null)
+    return revise(
+      record,
+      {
+        status: "accepted",
+        selectedOptionId: approve,
+        answerNotes: notes === "" ? null : notes,
+        answeredAt: new Date().toISOString(),
+        answeredById: signedInPerson().id,
+      },
+      notes === ""
+        ? ["status", "selectedOptionId", "madeBy"]
+        : ["status", "selectedOptionId", "answerNotes", "madeBy"],
+    );
+
+  const approvedBy = [...progress.approvedBy, signedInPerson().id];
+
+  if (progress.mode === "all" && approvedBy.length < progress.approvers.length)
+    return revise(record, { approvalProgress: { ...progress, approvedBy } }, [
+      "approvalProgress",
+    ]);
+
+  return revise(
+    record,
+    {
+      status: "accepted",
+      selectedOptionId: approve,
+      approvalProgress: { ...progress, approvedBy },
+      answeredAt: new Date().toISOString(),
+      answeredById: signedInPerson().id,
+    },
+    ["status", "selectedOptionId", "madeBy", "approvalProgress"],
+  );
+}
+
 function answerApproval(
   record: FixtureDecision,
   body: DecisionStatusBody,
@@ -119,16 +163,7 @@ function answerApproval(
   if (!choices || !target) return invalid("This proposal has no approval.");
 
   if (body.status === "accepted" && body.selectedOptionId === approve)
-    return revise(
-      record,
-      {
-        status: "accepted",
-        selectedOptionId: approve,
-        answeredAt: new Date().toISOString(),
-        answeredById: signedInPerson().id,
-      },
-      ["status", "selectedOptionId", "madeBy"],
-    );
+    return signOff(record, body, approve);
 
   const notes = body.revisionNotes?.trim() ?? "";
 
@@ -189,6 +224,19 @@ export function changeStatus(
   if (closed) return closed;
 
   if (body.status === "withdrawn") return withdraw(record, body);
+
+  // Like the API: a vote sent under an older reviewer rule is refused.
+  if (
+    body.approvalRuleVersion !== undefined &&
+    body.approvalRuleVersion !==
+      (approvalField(record) === null
+        ? undefined
+        : record.approvalProgress?.ruleVersion)
+  )
+    return stale(
+      record,
+      "The approval rule changed. Read the current decision before voting.",
+    );
 
   const refusal = answerRefusal(record);
 
@@ -433,6 +481,7 @@ export function logDecision(body: LogDecisionBody): Outcome {
     alternatives: body.alternatives ?? "",
     implications: body.implications ?? "",
     choices: null,
+    approvalProgress: null,
     selectedOptionId: null,
     answerNotes: null,
     chatAnswerSource: null,
