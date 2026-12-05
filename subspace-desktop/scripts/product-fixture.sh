@@ -25,7 +25,7 @@ setup_product_fixture() {
     cp "$root/../"{LICENSE,NOTICE} "$fixture_repo/"
     cp -R "$root/licenses" "$fixture/licenses"
     cp "$root/spaces/actions/assets/"{README.md,OCTICONS-LICENSE.txt} "$fixture/spaces/actions/assets/"
-    printf '[tools]\nrust = { version = "1.77.0", mr_boxington = true }\nmr-boxington = "1.19.0"\n' >"$fixture/mise.toml"
+    printf '[tools]\nrust = { version = "1.77.0", mr_boxington = true }\nmr-boxington = "2.0.0"\n' >"$fixture/mise.toml"
     local rust_docs="$fixture/fake sysroot/share/doc/rust"
     mkdir -p "$rust_docs/licenses"
     printf '<p>Fixture standard library copyright</p>\n' >"$rust_docs/COPYRIGHT-library.html"
