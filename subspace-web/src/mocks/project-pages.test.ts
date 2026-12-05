@@ -97,7 +97,7 @@ describe("the mock project and document pages", () => {
     ]);
   });
 
-  it("lists revisions newest first, at most 100 a page", async () => {
+  it("lists revisions newest first, at most 200 a page as the API", async () => {
     const page = await json<{ items: readonly { number: number }[] }>(
       await get("/api/v1/documents/PLAT-DOC-4/revisions"),
     );
@@ -106,7 +106,10 @@ describe("the mock project and document pages", () => {
       5, 4, 3, 2, 1,
     ]);
     expect(
-      (await get("/api/v1/documents/PLAT-DOC-4/revisions?limit=101")).status,
+      (await get("/api/v1/documents/PLAT-DOC-4/revisions?limit=200")).status,
+    ).toBe(200);
+    expect(
+      (await get("/api/v1/documents/PLAT-DOC-4/revisions?limit=201")).status,
     ).toBe(400);
   });
 

@@ -135,7 +135,7 @@ export const handlers = [
         .toReversed()
         .map((revision) => revisionMetadata(revision));
 
-      return pageResponse(items, new URL(request.url), { maxLimit: 100 });
+      return pageResponse(items, new URL(request.url));
     }),
   ),
 

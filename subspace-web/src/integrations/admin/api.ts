@@ -8,24 +8,19 @@ import { collectPages } from "@/lib/api/pages.ts";
 import type { MembershipRole, Roster } from "./types.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 
-/** The largest roster page the API accepts. */
-const rosterPage = 100;
-
 /** Times a roster read starts again after the roster changed under it. */
 const rosterRestarts = 2;
 
 async function readRoster(api: ApiClient, initiativeId: string) {
-  const { items, last } = await collectPages(
-    async (page) =>
-      api.unwrap(
-        api.client.GET("/api/v1/initiatives/{id}/members", {
-          params: {
-            path: { id: initiativeId },
-            query: page,
-          },
-        }),
-      ),
-    { limit: rosterPage },
+  const { items, last } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/initiatives/{id}/members", {
+        params: {
+          path: { id: initiativeId },
+          query: page,
+        },
+      }),
+    ),
   );
 
   return {

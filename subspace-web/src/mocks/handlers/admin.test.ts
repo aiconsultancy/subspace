@@ -81,11 +81,16 @@ describe("the administration mock", () => {
     ).resolves.toMatchObject({ status: 403 });
   });
 
-  it("pages a roster, at most 100 a page, with cursors for one version", async () => {
+  it("pages a roster at most 200 a page, as the API", async () => {
     await expect(
-      call(`${membersOf(initiativeIds.platform)}?limit=101`),
+      call(`${membersOf(initiativeIds.platform)}?limit=200`),
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(
+      call(`${membersOf(initiativeIds.platform)}?limit=201`),
     ).resolves.toMatchObject({ status: 400 });
+  });
 
+  it("pages a roster with cursors for one version", async () => {
     const first = await call(`${membersOf(initiativeIds.platform)}?limit=2`);
     const page = first.body as RosterBody;
 

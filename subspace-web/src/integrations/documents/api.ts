@@ -3,9 +3,6 @@ import { collectPages } from "@/lib/api/pages.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { DocumentRevision, ProjectDocumentSummary } from "./types.ts";
 
-/** The largest page of a document's revisions the API accepts. */
-const revisionsPage = 100;
-
 /** Every document of a project, archived ones included, every page up to the cap. */
 export async function fetchProjectDocuments(
   api: ApiClient,
@@ -52,17 +49,15 @@ export async function fetchRevisions(
   api: ApiClient,
   reference: string,
 ): Promise<readonly DocumentRevision[]> {
-  const { items } = await collectPages(
-    async (page) =>
-      api.unwrap(
-        api.client.GET("/api/v1/documents/{reference}/revisions", {
-          params: {
-            path: { reference },
-            query: page,
-          },
-        }),
-      ),
-    { limit: revisionsPage },
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/documents/{reference}/revisions", {
+        params: {
+          path: { reference },
+          query: page,
+        },
+      }),
+    ),
   );
 
   return items;

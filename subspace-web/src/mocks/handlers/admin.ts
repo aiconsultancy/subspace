@@ -394,7 +394,7 @@ export const handlers = [
 
       if (read instanceof Response) return read;
 
-      const page = paginate(read.items, read.paged, { maxLimit: 100 });
+      const page = paginate(read.items, read.paged);
 
       if (page instanceof Response) return page;
 
