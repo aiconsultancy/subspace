@@ -2374,6 +2374,14 @@ Enrolled fleets use the rear admiral's existing local signing socket on a
 compatible Stargate version. The gateway can make requests as that officer
 without a separate token in the installer secrets.
 
+For a fleet with signed officer access, set
+`agentDispatch.morningSummary` to `{"scope": "initiative", "timezone": "Europe/London"}`
+in the fleet inputs. Use an API and Stargate revision with initiative daily updates.
+The installer uses the rear admiral's signing socket. The gateway checks for work
+at 08:30 in that time zone and publishes to the initiative's feed. Use the same
+time zone on all fleets assigned to a shared initiative so the reporting windows line up.
+Leave the setting out or set it to `false` to switch it off.
+
 **Bearer credential for direct API connections.** The dispatcher calls the API as the rear admiral, so
 assignments, comments and flag changes are recorded as the rear admiral's.
 Give it a bearer token for the rear admiral's own API agent identity, not the

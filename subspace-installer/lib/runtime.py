@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agent_files import collect_cloud, private_directory, private_file, provision_cloud, write_private
 import agentsview
@@ -638,7 +639,7 @@ def agent_dispatch_config(value, api, agents):
     Timings default to Stargate's own and use its ranges, so the generated block always passes its check.
     """
     value = fields(value, "agentDispatch", "enabled decisionOutcomeDms pollIntervalSeconds answerTimeoutSeconds retryLadderSeconds "
-                   "assignmentRequests assignmentReminderSeconds readyOffers commentReplyWake")
+                   "assignmentRequests assignmentReminderSeconds readyOffers commentReplyWake morningSummary")
     settings = {
         "enabled": boolean(value.get("enabled", False)),
         "decisionOutcomeDms": boolean(value.get("decisionOutcomeDms", False)),
@@ -657,9 +658,22 @@ def agent_dispatch_config(value, api, agents):
                                                              "agentDispatch.assignmentReminderSeconds", 3600, 604800)
     settings["retryLadderSeconds"] = [dispatch_seconds(wait, "Each agentDispatch.retryLadderSeconds entry", 60, 604800)
                                       for wait in ladder]
-    if not (settings["enabled"] or settings["decisionOutcomeDms"]):
+    summary = value.get("morningSummary", False)
+    if summary is not False:
+        summary = fields(summary, "agentDispatch.morningSummary", "scope timezone", ["scope", "timezone"])
+        require(summary["scope"] == "initiative", "The fleet installer supports initiative morning summaries.")
+        require(api and api.get("enrolment"), "Initiative morning summaries require signed officer access (api.enrolment).")
+        timezone = string(summary["timezone"], "initiative morning summary time zone")
+        try:
+            ZoneInfo(timezone)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise Invalid("Choose an IANA time zone for the initiative morning summary.") from None
+        settings["morningSummary"] = {"scope": "initiative", "timezone": timezone}
+    if not (settings["enabled"] or settings["decisionOutcomeDms"] or "morningSummary" in settings):
         return None
-    option = "agentDispatch.decisionOutcomeDms" if settings["decisionOutcomeDms"] else "agentDispatch.enabled"
+    option = "agentDispatch.enabled"
+    if not settings["enabled"]:
+        option = "agentDispatch.decisionOutcomeDms" if settings["decisionOutcomeDms"] else "agentDispatch.morningSummary"
     require(api is not None, f"Dispatch is on but the fleet has no Subspace API registration. Set api.url or switch {option} off.")
     if settings["decisionOutcomeDms"]:
         require(api.get("enrolment"), "Decision outcome DMs require signed officer access (api.enrolment). "
@@ -1731,6 +1745,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     dispatch_token = private.get("rearAdmiralApiToken") or None
     if (dispatch or {}).get("decisionOutcomeDms"):
         require(dispatch_token is None, "Decision outcome DMs use signed officer access. Remove rearAdmiralApiToken.")
+    if (dispatch or {}).get("morningSummary"):
+        require(dispatch_token is None, "Initiative morning summaries use signed officer access. Remove rearAdmiralApiToken.")
     if dispatch and (dispatch_token is not None or not api.get("enrolment")):
         require(dispatch_token is not None, "Agent dispatch is on: supply rearAdmiralApiToken in the secrets file, a "
                 "bearer token for the rear admiral's own Subspace API agent identity (rank rearAdmiral, in this fleet).")
@@ -4326,6 +4342,8 @@ def agent_dispatch_settings(cfg):
         **({"decisionOutcomeDms": True} if dispatch["decisionOutcomeDms"] else {}),
         **{key: dispatch[key] for key in DISPATCH_DEFAULTS},
     }
+    if "morningSummary" in dispatch:
+        block["morningSummary"] = dispatch["morningSummary"]
     if supports_assignment_requests and dispatch["enabled"]:
         block["readyOffers"] = dispatch["readyOffers"]
         block["assignmentRequests"] = {

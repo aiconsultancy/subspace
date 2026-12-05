@@ -1931,6 +1931,24 @@ class AgentDispatchTests(unittest.TestCase):
         self.assertTrue(block["assignmentRequests"]["shipChannels"])
         self.assertEqual(environment, {})
 
+    def test_initiative_morning_summary_uses_the_rear_admiral_signing_socket(self):
+        summary = {"scope": "initiative", "timezone": "Europe/London"}
+        self.config["agentDispatch"] = {"morningSummary": summary}
+        with self.assertRaisesRegex(Invalid, "requires signed officer access|require signed officer access"):
+            validate(self.config, self.secrets)
+        self.config["api"]["enrolment"] = True
+        del self.secrets["apiToken"]
+        cfg = validate(self.config, self.secrets)
+        with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
+            block, environment = runtime.agent_dispatch_settings(cfg)
+        self.assertEqual(block["api"], {"socketPath": str(runtime.agent_socket(cfg["members"][0]["id"]))})
+        self.assertEqual(block["morningSummary"], summary)
+        self.assertFalse(block["enabled"])
+        self.assertEqual(environment, {})
+        self.config["agentDispatch"]["morningSummary"]["timezone"] = "Example/Unknown"
+        with self.assertRaisesRegex(Invalid, "IANA time zone"):
+            validate(self.config, self.secrets)
+
     def test_issue_reply_wakes_require_assignment_requests_and_fleet_audit(self):
         self.enable(commentReplyWake=True, assignmentRequests=False)
         with self.assertRaisesRegex(Invalid, "Reply dispatch needs agentDispatch.assignmentRequests"):
