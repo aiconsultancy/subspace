@@ -146,6 +146,7 @@ class Staging:
         made = {folder for folder in folders if folder not in self.before[1]}
         whole = sorted(folder for folder in made if not any(inside(folder, other) for other in made))
         for number, folder in enumerate(whole):
+            # A first run's whole inputs are folder ".": self.live / "." is the inputs' folder itself.
             staged = self.area / f"folder-{number}"
             shutil.copytree(self.scratch / folder, staged)
             os.chmod(staged, folders[folder])
@@ -186,8 +187,6 @@ class Guard:
         """checked: the (files, folders), as tree() gives them, that the installer accepted (Staging.published)."""
         self.root, self.names = root, tuple(names)
         self.expected = self.watching(checked)
-        # Once the installer has its copy of some inputs (copy(), after the last check), those are read from there.
-        self.copy, self.copied = None, ()
 
     def watching(self, found):
         """The watched files and folder modes of a tree() result, keyed by relative path."""
@@ -203,14 +202,6 @@ class Guard:
             return str(Path(path).relative_to(self.root))
         except ValueError:
             return None
-
-    def source(self, path):
-        """Where setup reads path from: the installer's copy of it, once there is one, else path."""
-        relative = self.relative(path)
-        if self.copy and relative is not None and any(relative == name or inside(relative, name)
-                                                      for name in self.copied):
-            return self.copy / relative
-        return Path(path)
 
     def verify(self, path):
         """Before setup reads or replaces path: it is still as checked or as setup wrote it."""

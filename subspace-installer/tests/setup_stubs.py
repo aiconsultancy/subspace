@@ -12,7 +12,7 @@ STUBS = {
     # Setup's outbound check; OutboundTests checks the real one.
     "check_outbound": lambda answers: None,
     # A fleet's tracker, read as its rear admiral; TrackerOwnershipTests checks the real reader.
-    "agent_reader": lambda answers, members: (None, "the tests reach no Subspace API"),
+    "agent_reader": lambda answers, members, config: (None, "the tests reach no Subspace API"),
     # Stargate's newest release: a run without --stargate-ref installs this one.
     "latest_stargate": lambda: ("v0.0.0", "d" * 40),
     # The explicit Stargate source checks; their own tests use the real ones.

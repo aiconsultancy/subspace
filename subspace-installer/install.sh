@@ -385,12 +385,9 @@ start_services() {
     publisher=$(python3 "$app/lib/runtime.py" preview-publisher)
     python3 "$app/lib/runtime.py" share-previews ||
         printf 'subspace-fleet: warning: earlier previews could not be shared with the web server; the next install tries again.\n' >&2
-    if [[ -e $state/pending ]]; then
-        if ! systemctl restart "${units[@]}"; then
-            systemctl start "$publisher" || true
-            return 1
-        fi
-    elif ! systemctl start "${units[@]}"; then
+    local activation=start
+    if [[ -e $state/pending ]]; then activation=restart; fi
+    if ! systemctl "$activation" "${units[@]}"; then
         systemctl start "$publisher" || true
         return 1
     fi
