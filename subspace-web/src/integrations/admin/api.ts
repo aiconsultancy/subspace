@@ -31,11 +31,19 @@ async function readRoster(api: ApiClient, initiativeId: string) {
   } satisfies Roster;
 }
 
+/**
+ * The API's answer to a cursor from another roster version: the version is
+ * part of the cursor's filters, so a change between pages makes it invalid.
+ */
+const staleCursor = "The cursor is invalid for these filters.";
+
 /** The roster changed between pages: its cursor no longer holds. */
 function rosterMoved(error: unknown) {
   return (
     isApiError(error, "versionConflict") ||
-    (isApiError(error, "invalid") && error.fieldErrors["cursor"] !== undefined)
+    (isApiError(error, "invalid") &&
+      (error.fieldErrors["cursor"] !== undefined ||
+        error.problem?.detail === staleCursor))
   );
 }
 

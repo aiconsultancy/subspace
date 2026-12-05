@@ -15,7 +15,10 @@ async function signedIn() {
   return services.api;
 }
 
-/** A roster that changes under every second page until `settleOn` reads. */
+/**
+ * A roster that changes under every second page until `settleOn` reads. The
+ * stale cursor gets the API's answer: the version is one of its filters.
+ */
 function conflictingRoster(counter: { firstPages: number; settleOn: number }) {
   return http.get("*/api/v1/initiatives/:id/members", ({ request }) => {
     const cursor = new URL(request.url).searchParams.get("cursor");
@@ -24,13 +27,13 @@ function conflictingRoster(counter: { firstPages: number; settleOn: number }) {
       return HttpResponse.json(
         {
           type: "about:blank",
-          title: "Conflict",
-          status: 409,
-          detail: "Changed.",
-          currentVersion: counter.firstPages + 1,
+          title: "Bad Request",
+          status: 400,
+          detail: "The cursor is invalid for these filters.",
+          errors: {},
         },
         {
-          status: 409,
+          status: 400,
           headers: { "Content-Type": "application/problem+json" },
         },
       );
@@ -81,7 +84,7 @@ describe("the administration API", () => {
 
     await expect(
       fetchRoster(api, initiativeIds.platform),
-    ).rejects.toMatchObject({ kind: "versionConflict" });
+    ).rejects.toMatchObject({ kind: "invalid" });
     expect(counter.firstPages).toBe(3);
   });
 

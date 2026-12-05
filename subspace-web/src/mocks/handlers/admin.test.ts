@@ -90,7 +90,7 @@ describe("the administration mock", () => {
     ).resolves.toMatchObject({ status: 400 });
   });
 
-  it("pages a roster with cursors for one version", async () => {
+  it("pages a roster with cursors for one version, refusing a stale one as the API does", async () => {
     const first = await call(`${membersOf(initiativeIds.platform)}?limit=2`);
     const page = first.body as RosterBody;
 
@@ -107,7 +107,10 @@ describe("the administration mock", () => {
       call(
         `${membersOf(initiativeIds.platform)}?cursor=${String(page.nextCursor)}`,
       ),
-    ).resolves.toMatchObject({ status: 409, body: { currentVersion: 5 } });
+    ).resolves.toMatchObject({
+      status: 400,
+      body: { detail: "The cursor is invalid for these filters.", errors: {} },
+    });
   });
 
   it("sends no access event for a membership change in organisation mode, as the API", async () => {

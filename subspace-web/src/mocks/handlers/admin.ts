@@ -239,9 +239,10 @@ function rosterPage(id: string, roster: RosterState, url: URL) {
   if (cursor !== null) {
     const [version, offset] = cursor.split(".");
 
+    // The API keeps the version among a cursor's filters.
     if (Number(version) !== roster.version)
-      return problem(409, "The roster changed since this cursor.", {
-        currentVersion: roster.version,
+      return problem(400, "The cursor is invalid for these filters.", {
+        errors: {},
       });
 
     paged.searchParams.set("cursor", offset ?? "0");
