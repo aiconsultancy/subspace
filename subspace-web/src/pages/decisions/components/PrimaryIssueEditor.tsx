@@ -4,6 +4,7 @@ import { cn } from "cn";
 import { useRef } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
+import { tooManyLinks } from "@/pages/decisions/lifecycle.ts";
 import {
   linkAnother,
   usePrimaryIssue,
@@ -59,8 +60,13 @@ export function PrimaryIssueEditor(props: PrimaryIssueEditorProps) {
             {`${issue.identifier} · ${issue.title}`}
           </option>
         ))}
-        <option value={linkAnother}>Link another issue…</option>
+        {primary.canLink ? (
+          <option value={linkAnother}>Link another issue…</option>
+        ) : null}
       </NativeSelect>
+      {primary.canLink ? null : (
+        <p className="text-xs text-muted-foreground">{tooManyLinks}</p>
+      )}
       {another ? (
         <>
           <Label htmlFor="decision-primary-key">Issue key</Label>

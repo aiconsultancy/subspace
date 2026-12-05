@@ -266,15 +266,23 @@ function primaryChange(
   record: FixtureDecision,
   body: UpdateDecisionBody,
 ): Outcome {
-  const links = body.issueIds
-    ? body.issueIds.flatMap(
-        (id) =>
-          record.links.find((link) => link.id === id) ?? knownIssue(id) ?? [],
-      )
-    : record.links;
+  const requested = body.issueIds?.flatMap(
+    (id) => record.links.find((link) => link.id === id) ?? knownIssue(id) ?? [],
+  );
 
-  if (body.issueIds && links.length !== body.issueIds.length)
+  if (body.issueIds && requested?.length !== body.issueIds.length)
     return problem(404, "Issue not found.");
+
+  // Like the API, `issueIds` replaces the links the person can read; every
+  // readable link it leaves out is removed, and unreadable ones stay.
+  const links = requested
+    ? [
+        ...record.links.filter(
+          (link) => !canReadKey(link.identifier.split("-")[0] ?? ""),
+        ),
+        ...requested,
+      ]
+    : record.links;
 
   const primary = links.find((link) => link.id === body.primaryIssueId);
 

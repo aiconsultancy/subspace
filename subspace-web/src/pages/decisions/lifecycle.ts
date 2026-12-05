@@ -88,17 +88,36 @@ export function primaryCandidates(
   );
 }
 
-/** The update for a primary issue; a new one is linked in the same request. */
+/**
+ * Whether the decision lists every issue it links. The API lists the
+ * first 50; linking another issue replaces the whole list, so it is only
+ * safe when none is missing from it.
+ */
+export function listsEveryLink(decision: Pick<Decision, "issues">) {
+  return decision.issues.count <= decision.issues.items.length;
+}
+
+/** Why a new issue cannot be linked as primary here. */
+export const tooManyLinks =
+  "This decision links more issues than are listed here, so choose one of the listed issues.";
+
+/**
+ * The update for a primary issue; a new one is linked in the same request.
+ * Null for a new issue when the decision does not list every link, as the
+ * replacement list would unlink the ones it leaves out.
+ */
 export function primaryIssueBody(
   decision: Pick<Decision, "issues">,
   version: number,
   issueId: string,
-): UpdateDecisionBody {
+): UpdateDecisionBody | null {
   const linked = decision.issues.items.map((issue) => issue.id);
 
-  return linked.includes(issueId)
-    ? { version, primaryIssueId: issueId }
-    : { version, primaryIssueId: issueId, issueIds: [...linked, issueId] };
+  if (linked.includes(issueId)) return { version, primaryIssueId: issueId };
+
+  return listsEveryLink(decision)
+    ? { version, primaryIssueId: issueId, issueIds: [...linked, issueId] }
+    : null;
 }
 
 /** A typed issue key that could not be read. */

@@ -4,10 +4,12 @@ import { useIssueLookup } from "@/integrations/issues/queries.ts";
 import { useUpdateDecision } from "@/integrations/decisions/mutations.ts";
 import {
   choosePrimaryIssue,
+  listsEveryLink,
   primaryCandidates,
   primaryIssueBody,
   primaryIssueChanged,
   referenceProblem,
+  tooManyLinks,
 } from "./lifecycle.ts";
 import { useEditor } from "./use-editor.ts";
 
@@ -24,7 +26,8 @@ interface Found {
 
 /**
  * Set primary issue: a linked issue in the decision's project, or another
- * issue found by its key and linked when saving.
+ * issue found by its key and linked when saving. Another issue is offered
+ * only when the decision lists every issue it links.
  */
 export function usePrimaryIssue(
   props: EditorProps,
@@ -34,6 +37,7 @@ export function usePrimaryIssue(
 ) {
   const { decision, reference, version, onSaved } = props;
   const candidates = primaryCandidates(decision);
+  const canLink = listsEveryLink(decision);
   const update = useUpdateDecision(reference);
   const lookup = useIssueLookup();
 
@@ -42,7 +46,7 @@ export function usePrimaryIssue(
   const [choice, setChoice] = useState(() => {
     if (candidates.length === 1) return candidates[0]?.id ?? "";
 
-    return candidates.length === 0 ? linkAnother : "";
+    return candidates.length === 0 && canLink ? linkAnother : "";
   });
 
   const [key, setKey] = useState("");
@@ -124,7 +128,15 @@ export function usePrimaryIssue(
 
     if (editor.stale()) return;
 
-    update.mutate(primaryIssueBody(decision, version, chosen.id), {
+    const body = primaryIssueBody(decision, version, chosen.id);
+
+    if (body === null) {
+      editor.invalid(tooManyLinks);
+
+      return;
+    }
+
+    update.mutate(body, {
       onSuccess: () => {
         onSaved(`Primary issue set to ${chosen.identifier}.`);
       },
@@ -135,6 +147,8 @@ export function usePrimaryIssue(
   return {
     editor,
     candidates,
+    /** Another issue can be found and linked (every link is listed). */
+    canLink,
     choice,
     key,
     status,

@@ -14,10 +14,13 @@ import {
 import { readFilters, searchFor } from "./filters.ts";
 import {
   listShowsNoPrimaryIssue,
+  listsEveryLink,
   mayChoosePrimaryIssue,
   primaryCandidates,
   primaryIssueBody,
 } from "./lifecycle.ts";
+import { linkedIssues } from "@/mocks/fixtures/decisions.ts";
+
 import { predecessorProblem, validateLog } from "./log-decision.ts";
 import { describeRevision, listOf } from "./revisions.ts";
 
@@ -281,6 +284,24 @@ describe("the lifecycle", () => {
       version: 3,
       primaryIssueId: "new",
       issueIds: [...linked, "new"],
+    });
+  });
+
+  it("does not link a new primary issue when some links are not listed", () => {
+    const decision = detail("D-00042-PLAT");
+
+    const unlisted = {
+      ...decision,
+      issues: { ...decision.issues, count: 51 },
+    };
+
+    const first = linkedIssues.plat12.id;
+
+    expect(listsEveryLink(unlisted)).toBe(false);
+    expect(primaryIssueBody(unlisted, 3, "new")).toBeNull();
+    expect(primaryIssueBody(unlisted, 3, first)).toStrictEqual({
+      version: 3,
+      primaryIssueId: first,
     });
   });
 });

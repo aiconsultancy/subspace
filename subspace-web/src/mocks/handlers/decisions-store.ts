@@ -205,13 +205,14 @@ export function toItem(record: FixtureDecision): Decision {
     supersededById: record.supersededById,
     supersedes: related(record.supersedesId),
     supersededBy: related(record.supersededById),
+    // Like the API: the first 50 readable links, and how many there are.
     issues: {
-      items: visible.map(({ id, identifier, title }) => ({
+      items: visible.slice(0, 50).map(({ id, identifier, title }) => ({
         id,
         identifier,
         title,
       })),
-      count: record.links.length,
+      count: visible.length,
     },
     tags: [...record.tags],
     madeByType: record.madeByType,

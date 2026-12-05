@@ -55,6 +55,19 @@ describe("the decisions mock", () => {
       expect(one.status).toBe(404);
     });
 
+    it("lists and counts only the links the person can read", async () => {
+      setPersona("viewer");
+
+      const detail = await json<{
+        issues: { items: { identifier: string }[]; count: number };
+      }>(await get("/decisions/D-00042-PLAT"));
+
+      expect(
+        detail.issues.items.map((issue) => issue.identifier),
+      ).toStrictEqual(["PLAT-12", "PLAT-17", "PLAT-31"]);
+      expect(detail.issues.count).toBe(3);
+    });
+
     it("finds a decision by identifier in any case", async () => {
       const response = await get("/decisions/d-00042-plat");
 

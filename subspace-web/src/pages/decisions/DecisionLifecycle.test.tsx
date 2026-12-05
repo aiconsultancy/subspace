@@ -4,6 +4,7 @@ import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
+import { findReadable, toDetail } from "@/mocks/handlers/decisions-store.ts";
 import { problem } from "@/mocks/http.ts";
 import { failNext } from "@/mocks/state.ts";
 import { server } from "@/test/msw-server.ts";
@@ -15,6 +16,15 @@ async function opened(path = "/decisions/D-00042-PLAT") {
   await screen.findByRole("heading", { level: 2 });
 
   return { user: userEvent.setup(), ...rendered };
+}
+
+/** D-00042-PLAT as the mock answers it. */
+function proposalDetail() {
+  const record = findReadable("D-00042-PLAT");
+
+  if (!record) throw new Error("No fixture D-00042-PLAT");
+
+  return toDetail(record);
 }
 
 function aside() {
@@ -219,6 +229,34 @@ describe("the decision lifecycle", () => {
     await expect(
       screen.findByText("Links PLAT-24: Rate-limit the token endpoint"),
     ).resolves.toBeVisible();
+  });
+
+  it("offers only listed issues when the decision links more than it lists", async () => {
+    server.use(
+      http.get("*/api/v1/decisions/:id", () => {
+        const detail = proposalDetail();
+
+        return HttpResponse.json({
+          ...detail,
+          issues: { ...detail.issues, count: 60 },
+        });
+      }),
+    );
+
+    const { user } = await opened();
+
+    await user.click(screen.getByRole("button", { name: "Set primary issue" }));
+
+    const select = screen.getByLabelText("Primary issue");
+
+    expect(
+      within(select).queryByRole("option", { name: "Link another issue…" }),
+    ).toBeNull();
+    expect(
+      screen.getByText(
+        "This decision links more issues than are listed here, so choose one of the listed issues.",
+      ),
+    ).toBeVisible();
   });
 
   it("offers no lifecycle actions to a contributor who may not use them", async () => {
