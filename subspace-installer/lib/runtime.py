@@ -120,6 +120,10 @@ SUBSPACE_API_PORT = 3000
 SUBSPACE_AGENT_API_PORT = 3001
 SUBSPACE_DATABASE_PORT = 5432
 STARGATE_API_PORT = 8484
+# The mockup publisher's service (subspace-fleet-preview-publisher.service).
+PREVIEW_PUBLISHER = "preview-publisher"
+# The gateway runs this file of the checkout (gateway.json entrypoint).
+STARGATE_MAIN = "src/main.ts"
 # The OpenCode engines' allocated loopback ports, under STATE.
 ENGINE_PORTS = "engine-ports.json"
 # Matches the Ergo container's service group in subspace-irc/Dockerfile.
@@ -724,7 +728,7 @@ def incident_monitoring_environment(watches, values):
 
 def require_incident_monitoring_source(repo, ref, installed_only=False):
     check_stargate_source(
-        APP / "src" / f"stargate-{ref}", repo, ref, "src/config/settings-schema.ts",
+        stargate_checkout(ref), repo, ref, "src/config/settings-schema.ts",
         "Incident monitoring requires a compatible Stargate revision. Choose --stargate-ref or disable monitoring.",
         installed_only, marker="incidentMonitoringFields",
     )
@@ -948,7 +952,7 @@ def stargate_crew_names_free(cfg):
     """Whether the installed Stargate's crew plugin takes a crew member's name that differs from its ID. Stargate
     releases to date refuse it ('Agent IDs must match assigned names'); a checkout that is not installed yet is
     taken as refusing."""
-    team = APP / "src" / f"stargate-{cfg['stargate']['ref']}" / "src/coordination/crew/team.ts"
+    team = stargate_checkout(cfg["stargate"]["ref"]) / "src/coordination/crew/team.ts"
     try:
         return "Agent IDs must match assigned names" not in team.read_text()
     except OSError:
@@ -1183,7 +1187,7 @@ def require_usage_guard_source(cfg, installed_only=False):
 
     ref = cfg["stargate"]["ref"]
     repo = cfg["stargate"]["repo"]
-    source = APP / "src" / f"stargate-{ref}"
+    source = stargate_checkout(ref)
     message = ("Usage guard requires a newer Stargate. For a guided fleet, re-run subspace-setup "
                "--stargate-ref latest or --no-usage-guard. For a hand-written fleet.json, update "
                "stargate.ref or turn off usageGuard.")
@@ -1197,7 +1201,7 @@ def require_usage_guard_source(cfg, installed_only=False):
 def require_peer_message_source(cfg, installed_only=False):
     if cfg.get("captainPeerMessages"):
         ref = cfg["stargate"]["ref"]
-        check_stargate_source(APP / "src" / f"stargate-{ref}", cfg["stargate"]["repo"], ref,
+        check_stargate_source(stargate_checkout(ref), cfg["stargate"]["repo"], ref,
                               "plugins/opencode/fleet/plugin.ts",
                               "Captain peer messages require a Stargate revision with peerMessages support. "
                               "Select a compatible --stargate-ref or use --no-captain-peer-messages.",
@@ -1295,7 +1299,7 @@ class StargateSourceUnavailable(Invalid):
 
 def require_decision_dm_source(repo, ref, installed_only=False):
     check_stargate_source(
-        APP / "src" / f"stargate-{ref}", repo, ref, "src/config/composition.ts",
+        stargate_checkout(ref), repo, ref, "src/config/composition.ts",
         "Decision outcome DMs require a Stargate revision with signed dispatch and IRC decision DMs. "
         "Choose a compatible --stargate-ref.", installed_only,
         marker="decisionOutcomeDms: Schema.optional", pinned=True,
@@ -1305,6 +1309,11 @@ def require_decision_dm_source(repo, ref, installed_only=False):
             (ASSIGNMENT_REQUESTS_SOURCE, ASSIGNMENT_REQUESTS_MARKER),
         ),
     )
+
+
+def stargate_checkout(ref):
+    """Where the installer keeps Stargate's checkout of commit ref."""
+    return APP / "src" / f"stargate-{ref}"
 
 
 def check_stargate_source(source, repo, ref, path, message, installed_only, marker=None, pinned=False, also=(),
@@ -1603,8 +1612,12 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     on = {"agentsview": view["enabled"], "stargate-api": bool(stargate_api), "previews": previews["enabled"],
           "subspace-api": memory_options["localApi"] or loopback_api(api)}
     services = {key: value if on.get(key, True) else None for key, value in ports.items()}
-    protected = {*ports.values(), *loopback_api_ports(api), *engine_ports()}
-    sites = web.config(cfg.get("sites"), services, set(listeners) | occupied, officer_hosts, protected)
+    # Each port's owner, as a refused site names it.
+    owners = {number: f"the {key} service's" for key, number in reversed(ports.items())}
+    owners.update((number, "the api block's Subspace API") for number in loopback_api_ports(api))
+    engines = {number: engine_owner(officer) for officer, number in engine_ports().items()}
+    reserved = {**{number: owners.get(number, "a fleet listener's") for number in {*listeners, *occupied}}, **engines}
+    sites = web.config(cfg.get("sites"), services, reserved, officer_hosts, owners)
     # The web server's private listeners, and the other loopback services its sites name: no engine may take
     # their ports.
     web_ports = {site["port"] for site in sites} | {site["target"] for site in sites if type(site["upstream"]) is int}
@@ -1939,6 +1952,9 @@ def extra_snapshot(cfg, directory, previous, prune):
         tokens["proxy-management-key"] = secrets.token_hex(32)
     if "proxy-management-key" in tokens:
         require(tokens["proxy-management-key"] != cfg["proxy"]["key"], "Use distinct proxy management and model client keys.")
+        require(len(tokens["proxy-management-key"]) <= web.BCRYPT_BYTES or not web.management(cfg),
+                f"A management site keeps the proxy management key as a bcrypt hash, which takes at most "
+                f"{web.BCRYPT_BYTES} characters: supply a proxy-management-key of 20 to {web.BCRYPT_BYTES}.")
     medical = {} if prune else previous.get("medical", {}).copy()
     if cfg["medical"]:
         for path in (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD):
@@ -2194,7 +2210,7 @@ def agent_socket(agent_id):
 
 
 def stargate_entry(cfg):
-    return APP / "src" / f"stargate-{cfg['stargate']['ref']}" / "src/main.ts"
+    return stargate_checkout(cfg["stargate"]["ref"]) / STARGATE_MAIN
 
 
 def stargate_tool(cfg, script):
@@ -2273,12 +2289,12 @@ def subspace_request_script(cfg):
 
 def stargate_has_subspace_agents(cfg):
     """Whether the installed Stargate checkout has the subspaceAgents section (SUBSPACE_AGENTS_FILE)."""
-    return (APP / "src" / f"stargate-{cfg['stargate']['ref']}" / SUBSPACE_AGENTS_FILE).is_file()
+    return (stargate_checkout(cfg["stargate"]["ref"]) / SUBSPACE_AGENTS_FILE).is_file()
 
 
 def stargate_has_officer_model(cfg):
     """Whether the installed gateway accepts display-only officer model metadata."""
-    schema = APP / "src" / f"stargate-{cfg['stargate']['ref']}" / "src/transports/irc/config.ts"
+    schema = stargate_checkout(cfg["stargate"]["ref"]) / "src/transports/irc/config.ts"
     try:
         return "officerModel: Schema.optional" in schema.read_text()
     except (OSError, UnicodeDecodeError):
@@ -2289,7 +2305,7 @@ def stargate_has_pull_request_repositories(cfg):
     """Whether the installed Stargate checkout's Fleet API takes api.pullRequestRepositories. Releases from v0.42.0
     do; v0.40 and v0.41 refuse the key in their config check, so their gateway would not start. The Fleet API's
     configuration sits beside its server, which moved between releases (FLEET_API_SERVERS in subspace-setup)."""
-    for schema in (APP / "src" / f"stargate-{cfg['stargate']['ref']}").glob("src/**/api/v1/config.ts"):
+    for schema in stargate_checkout(cfg["stargate"]["ref"]).glob("src/**/api/v1/config.ts"):
         try:
             if "pullRequestRepositories" in schema.read_text():
                 return True
@@ -2303,12 +2319,12 @@ ASSIGNMENT_REQUESTS_MARKER = "assignmentRequests: Schema.optional"
 
 
 def stargate_has_assignment_requests(cfg):
-    schema = APP / "src" / f"stargate-{cfg['stargate']['ref']}" / ASSIGNMENT_REQUESTS_SOURCE
+    schema = stargate_checkout(cfg["stargate"]["ref"]) / ASSIGNMENT_REQUESTS_SOURCE
     return schema.is_file() and ASSIGNMENT_REQUESTS_MARKER in schema.read_text()
 
 
 def require_assignment_requests_source(ref, repo):
-    check_stargate_source(APP / "src" / f"stargate-{ref}", repo, ref, ASSIGNMENT_REQUESTS_SOURCE,
+    check_stargate_source(stargate_checkout(ref), repo, ref, ASSIGNMENT_REQUESTS_SOURCE,
                           "Agent dispatch needs a Stargate revision with assignment requests. "
                           "Select a compatible --stargate-ref or use --no-agent-dispatch.",
                           False, marker=ASSIGNMENT_REQUESTS_MARKER)
@@ -2796,7 +2812,7 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
             }
         if session_id:
             engine["plugins"] = [{
-                "package": str(APP / "src" / f"stargate-{cfg['stargate']['ref']}"),
+                "package": str(stargate_checkout(cfg["stargate"]["ref"])),
                 "options": crew_options(cfg, person, home, engine_port, session_id, workspace),
             }]
             if fleet_tools:
@@ -2804,7 +2820,7 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
                 if cfg.get("captainPeerMessages"):
                     options["peerMessages"] = True
                 engine["plugins"].append({
-                    "package": str(APP / "src" / f"stargate-{cfg['stargate']['ref']}" / "src/fleet"),
+                    "package": str(stargate_checkout(cfg["stargate"]["ref"]) / "src/fleet"),
                     "options": options,
                 })
             backend["sessionID"] = session_id
@@ -3199,10 +3215,26 @@ def loopback_api_ports(api):
     return ports
 
 
+def stop_units(units):
+    """Stop units now; whether each has stopped (inactive or failed) or is not installed."""
+    subprocess.run(["systemctl", "stop", *units], check=False, capture_output=True)
+    def state(unit, name):
+        shown = subprocess.run(["systemctl", "show", "--property", name, "--value", unit], check=False,
+                               capture_output=True, text=True)
+        return shown.stdout.strip() if shown.returncode == 0 else None
+    return all(state(unit, "LoadState") == "not-found" or state(unit, "ActiveState") in {"inactive", "failed"}
+               for unit in units)
+
+
+def engine_owner(officer):
+    """An OpenCode engine's port owner, as refusals name it."""
+    return f"officer {officer}'s OpenCode engine"
+
+
 def engine_ports():
-    """The OpenCode engines' allocated loopback ports, when this run can read them."""
+    """The OpenCode engines' allocated loopback ports by officer, when this run can read them."""
     path = STATE / ENGINE_PORTS
-    return set(read_json(path).values()) if os.access(path, os.R_OK) else set()
+    return read_json(path) if os.access(path, os.R_OK) else {}
 
 
 def management_key_wanted(cfg):
@@ -3304,7 +3336,7 @@ def render_mockups(cfg):
 
     broker = [*stargate_tool(cfg, mockups.SCRIPT), "broker", str(home), str(sockets),
               mockups.address(options) + "/", *captains]
-    return [serve_unit("preview-publisher", "Stargate mockup publisher", " ".join(broker), mockups.USER,
+    return [serve_unit(PREVIEW_PUBLISHER, "Stargate mockup publisher", " ".join(broker), mockups.USER,
                        user_paths=[home, *private_sockets], toolchain=False, umask="0027")]
 
 
@@ -3364,7 +3396,7 @@ def agent_egress(values):
         raise Invalid("Invalid agent egress destination. Use HOST:PORT or [IPv6]:PORT.") from None
 
 
-def render_firewall(cfg):
+def render_firewall(cfg, engines):
     try:
         admins = {pwd.getpwnam(user).pw_uid for user in cfg["operators"]}
     except KeyError:
@@ -3386,6 +3418,19 @@ def render_firewall(cfg):
         dns = network.resolvers()
     except OSError as error:
         raise Invalid(f"Could not resolve the officer network policy: {error}") from None
+    # The web server's own connections: its loopback targets, and its API origins on HTTPS as they resolve now.
+    # Only an origin on this host needs the rule (others leave by another interface), so one that does not resolve
+    # is reported and left out, not fatal.
+    web_allowed = set()
+    if served := web.enabled(cfg):
+        loopback, origins = web.egress(cfg, engines)
+        web_allowed = {row for number in loopback for row in network.destinations(LOOPBACK, number)}
+        for host in sorted(origins):
+            try:
+                web_allowed.update(network.destinations(host, 443))
+            except OSError as error:
+                print(f"subspace-fleet: {host} did not resolve ({error}), so the web server may not reach it on this "
+                      "host; run the installer again once it does.", file=sys.stderr)
     ports = {service: cfg[service]["port"] for service in ("dashboard", "proxy")}
     if cfg["agentsview"]["enabled"]:
         ports["agentsview"] = cfg["agentsview"]["port"]
@@ -3413,7 +3458,9 @@ def render_firewall(cfg):
     config = ETC / "firewall.nft"
     write(config, network.rules(ports, admins, clients, pwd.getpwnam(VIEW).pw_uid,
                                 officers=officers.values(), dns=dns, allowed=allowed, clients=service_clients,
-                                loopback_sites=loopback_sites, history_reader=history_reader), 0o600)
+                                loopback_sites=loopback_sites, history_reader=history_reader,
+                                web_uid=pwd.getpwnam(web.USER).pw_uid if served else None,
+                                web_allowed=web_allowed), 0o600)
     write(SYSTEMD / FIREWALL, "\n".join([
         "[Unit]", "Description=Subspace fleet local service firewall",
         "After=nftables.service",
@@ -3830,7 +3877,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         except (HTTPError, URLError) as error:
             raise Invalid("GitHub repository visibility is unavailable.") from error
 
-    stargate = APP / "src" / f"stargate-{cfg['stargate']['ref']}"
+    stargate = stargate_checkout(cfg["stargate"]["ref"])
     drain = fleet_checkout.drain_source(stargate)
     port = cfg["stargate"]["api"]["port"]
     # The installer uses the same maintenance lock. Capture the applied registration
@@ -4185,7 +4232,8 @@ def allocate_ports(cfg):
             require(number is not None, "No port remains for an OpenCode engine.")
             ports[person["id"]] = number
             unavailable.add(number)
-        require(ports[person["id"]] not in cfg["listeners"], "A service listener conflicts with an allocated OpenCode port.")
+        require(ports[person["id"]] not in cfg["listeners"],
+                f"Fleet listener {ports[person['id']]} is {engine_owner(person['id'])} port.")
     write(path, json_text(ports))
     return ports
 
@@ -4619,7 +4667,7 @@ def render(cfg, extra, prune=False):
         config_path = save_settings(name, settings, user)
         runtime_path = save_settings(group, {
             "environment": environment, "config": str(config_path),
-            "entrypoint": str(APP / "src" / f"stargate-{cfg['stargate']['ref']}" / "src/main.ts"),
+            "entrypoint": str(stargate_checkout(cfg["stargate"]["ref"]) / STARGATE_MAIN),
         }, user)
         checks.append([user, str(runtime_path)])
         units.append(serve_unit(
@@ -4651,10 +4699,10 @@ def render(cfg, extra, prune=False):
         # Before the previews, whose store the web server's group reads.
         account(web.USER, STATE / "web")
     previews = render_mockups(cfg)
-    replaced = web.migrate(ETC, STATE / mockups.STORE, SYSTEMD, shared=bool(previews))
+    replaced = web.migrate(ETC, SYSTEMD)
     units.extend(previews)
     units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
-    units.insert(0, render_firewall(cfg))
+    units.insert(0, render_firewall(cfg, ports))
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
@@ -5004,7 +5052,7 @@ def main(args):
             print(usage_guard_line(cfg["usageGuard"], cfg["members"][0]))
             for line in names_plan(cfg):
                 print(line)
-            if (APP / "src" / f"stargate-{cfg['stargate']['ref']}").is_dir():
+            if stargate_checkout(cfg["stargate"]["ref"]).is_dir():
                 check_crew_ids(cfg)
             elif any(crew_id(worker["name"]) != worker["id"] for person in cfg["members"] for worker in person["crew"]):
                 print(f"Stargate {cfg['stargate']['ref'][:12]} is not checked out here yet: the install checks, once "
@@ -5037,7 +5085,7 @@ def main(args):
             if enrolled(cfg):
                 print(f"Subspace API at {cfg['api']['origin']}: each officer enrols its own key through "
                       "Stargate and uses its signing proxy. No administrator token is kept in the fleet configuration.")
-                if (APP / "src" / f"stargate-{cfg['stargate']['ref']}").is_dir():
+                if stargate_checkout(cfg["stargate"]["ref"]).is_dir():
                     require_subspace_agents(cfg)
                 else:
                     print(f"The install stops unless Stargate {cfg['stargate']['ref'][:12]} has its subspaceAgents "
@@ -5100,6 +5148,16 @@ def main(args):
                        check_files=False)
         for line in memory.apply_swap(cfg["memory"]["swap"], memory.swap_state(), memory.total_memory()):
             print(line)
+    elif verb == "preview-publisher":
+        # The publisher's unit, for install.sh to start it again if activation fails after share-previews.
+        print(f"{PREFIX}{PREVIEW_PUBLISHER}.service")
+    elif verb == "share-previews":
+        # In install.sh's activation, just before the units start: previews published before the web server served
+        # them become its group's (lib/web.py share_previews).
+        unit = f"{PREFIX}{PREVIEW_PUBLISHER}.service"
+        if (SYSTEMD / unit).is_file():
+            web.share_previews(ETC, STATE / mockups.STORE, lambda: stop_units([unit]),
+                               lambda: subprocess.run(["systemctl", "start", unit], check=False))
     elif verb == "memory-summary":
         # The install summary: each engine's limits and why, limits set by hand, and the VM's swap.
         cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),

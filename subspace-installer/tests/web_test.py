@@ -1,12 +1,15 @@
 """Operator sites: fleet.json checks, the secrets directory's site files, host checks and the rendered Caddy
 configuration, run against local fixtures when Caddy is on PATH."""
 
+import contextlib
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import ssl
@@ -32,7 +35,7 @@ FLEET = "00000000-0000-4000-8000-000000000001"
 # The fleet services' loopback ports, by web.UPSTREAMS service key.
 UPSTREAMS = {"stargate-api": 8484, "dashboard": 8070, "agentsview": 8080, "proxy": 8317, "previews": 8090,
              "subspace-api": 3000}
-RESERVED = {3000, 8070, 8080, 8090, 8317, 8484}
+RESERVED = dict.fromkeys((3000, 8070, 8080, 8090, 8317, 8484), "a fleet service's")
 HOSTS = ("stargate.fleet.example.com", "sessions.fleet.example.com", "previews.fleet.example.com",
          "cpa.fleet.example.com", "cpa2.fleet.example.com", "unused.fleet.example.com")
 
@@ -211,6 +214,10 @@ class HostTests(unittest.TestCase):
         refused = [
             ("LISTEN 0 4096 *:443 *:* uid:33", r"another process \(www-data\) already listens on \*:443"),
             ("LISTEN 0 4096 0.0.0.0:443 0.0.0.0:*", "another process already listens on 0.0.0.0:443"),
+            # Private ingress's haproxy: removed in one run, the site added in the next.
+            ('LISTEN 0 20 10.20.0.6:443 0.0.0.0:* users:(("haproxy",pid=9,fd=6)) uid:0',
+             r"haproxy \(root\) already listens on 10.20.0.6:443. Remove private ingress first \(sudo subspace-setup "
+             r"--private-network off\), then add the site in another run"),
             # An officer, or any fleet account other than the web server's, holding the site's port is refused.
             ('LISTEN 0 5 10.20.0.6:443 0.0.0.0:* users:(("python3",pid=7,fd=3)) uid:1001',
              r"python3 \(ss-orion\) already listens on 10.20.0.6:443"),
@@ -261,9 +268,15 @@ class RenderTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "port 80 is Caddy's HTTP port"):
             web.config([site(port=80)], UPSTREAMS, RESERVED)
         # A fleet service's port, on or off, is reached only by naming the service.
-        with self.assertRaisesRegex(Invalid, "upstream 3001 is a fleet service's port: name the service"):
-            web.config([site(upstream=3001)], {**UPSTREAMS, "subspace-api": None}, set(), protected={3000, 3001})
-        self.assertEqual(web.config([site(upstream=9000)], UPSTREAMS, set(), protected={3000})[0]["target"], 9000)
+        with self.assertRaisesRegex(Invalid, "upstream 3001 is the agent listener's port: a site reaches a fleet "
+                                    "service only by its name"):
+            web.config([site(upstream=3001)], {**UPSTREAMS, "subspace-api": None}, {},
+                       protected={3000: "the API's", 3001: "the agent listener's"})
+        # A port the fleet's listeners or engines hold is refused as a site's port too, naming its owner.
+        with self.assertRaisesRegex(Invalid, "port 4096 is officer orion's OpenCode engine port"):
+            web.config([site(port=4096)], UPSTREAMS, {4096: "officer orion's OpenCode engine"})
+        self.assertEqual(web.config([site(upstream=9000)], UPSTREAMS, {}, protected={3000: "the API's"})[0]["target"],
+                         9000)
 
     def test_an_api_site_never_serves_development_sign_in(self):
         block = self.render(site(name="demo-api", hosts=["api.subspace.test"], upstream="api"))
@@ -328,35 +341,148 @@ class MigrationTests(unittest.TestCase):
             (systemd / "subspace-local-gateway.service").write_text("[Unit]\\n")
             group = SimpleNamespace(gr_gid=os.getgid())
             self.start(patch.object(web, "LOCAL_DEMO_NETWORK", demo))
-            with patch.object(web.grp, "getgrnam", return_value=group):
-                self.assertEqual(web.migrate(etc, previews, systemd, shared=True), ["subspace-local-gateway.service"])
+            self.start(patch.object(web.grp, "getgrnam", return_value=group))
+            stopped = []
+            self.assertEqual(web.migrate(etc, systemd), ["subspace-local-gateway.service"])
             self.assertFalse(any((etc / name).exists() for name in web.REPLACED_FILES))
+            # The render leaves the store alone: the activation shares it.
+            self.assertEqual((stopped, stat.S_IMODE(published.stat().st_mode)), ([], 0o600))
+            # Then the old publisher stops before the walk, once.
+            web.share_previews(etc, previews, lambda: stopped.append("publisher") or True, None)
+            self.assertEqual(stopped, ["publisher"])
             self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o640)
             self.assertEqual(stat.S_IMODE((previews / "bundles").stat().st_mode), 0o2750)
+            self.assertTrue((etc / web.PREVIEWS_SHARED).exists())
             (systemd / "subspace-local-gateway.service").unlink()
             published.chmod(0o600)
-            # Without previews the store is left alone.
-            self.assertEqual(web.migrate(etc, previews, systemd, shared=False), [])
-            self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o600)
+            self.assertEqual(web.migrate(etc, systemd), [])
+            web.share_previews(etc, previews, lambda: stopped.append("publisher") or True, None)
+            self.assertEqual((stopped, stat.S_IMODE(published.stat().st_mode)), (["publisher"], 0o600))
             # The demo's Headscale files stay.
             self.assertEqual(sorted(path.name for path in demo.iterdir()), ["headscale.yaml"])
 
-    def test_a_preview_the_publisher_removes_meanwhile_is_skipped(self):
+    def test_a_publisher_that_did_not_stop_leaves_the_migration_to_the_next_run(self):
         with tempfile.TemporaryDirectory() as work:
-            previews = Path(work)
-            kept = previews / "kept.html"
-            kept.write_text("kept")
-            kept.chmod(0o600)
-            # The walk lists an entry the publisher has removed by the time it is changed.
-            listing = [(str(previews), [], ["gone.html", "kept.html"])]
+            root = Path(work)
+            (root / "etc").mkdir()
+            previews = root / "previews"
+            previews.mkdir()
+            published = previews / "index.html"
+            published.write_text("preview")
+            published.chmod(0o600)
+            self.start(patch.object(web, "LOCAL_DEMO_NETWORK", root / "demo"))
+            self.start(patch.object(web.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid())))
+            started = []
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                web.share_previews(root / "etc", previews, lambda: False, lambda: started.append("publisher"))
+            self.assertIn("the preview publisher did not stop", said.getvalue())
+            self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o600)
+            self.assertFalse((root / "etc" / web.PREVIEWS_SHARED).exists())
+            # A walk that fails starts the publisher it stopped again, and leaves no marker.
+            with patch.object(web, "share", side_effect=PermissionError("denied")), \
+                    self.assertRaises(PermissionError):
+                web.share_previews(root / "etc", previews, lambda: True, lambda: started.append("publisher"))
+            self.assertEqual(started, ["publisher"])
+            self.assertFalse((root / "etc" / web.PREVIEWS_SHARED).exists())
+            web.share_previews(root / "etc", previews, lambda: True, lambda: started.append("publisher"))
+            self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o640)
+            self.assertTrue((root / "etc" / web.PREVIEWS_SHARED).exists())
+            self.assertEqual(started, ["publisher"])
+
+    def test_a_preview_the_publisher_removes_or_swaps_for_a_link_meanwhile_is_left(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            previews, outside = root / "previews", root / "outside"
+            previews.mkdir()
+            (root / "etc").mkdir()
+            kept, swapped, target = previews / "kept.html", previews / "swapped.html", outside / "secret"
+            outside.mkdir()
+            for path in (kept, swapped, target):
+                path.write_text("text")
+                path.chmod(0o600)
+            fwalk = os.fwalk
+
+            def racing(*args, **kwargs):
+                # After the walk lists the folder, the publisher removes one entry and swaps another for a link.
+                for entry in fwalk(*args, **kwargs):
+                    if entry[0] == str(previews):
+                        (previews / "gone.html").unlink(missing_ok=True)
+                        swapped.unlink()
+                        swapped.symlink_to(target)
+                    yield entry
+            (previews / "gone.html").write_text("gone")
             with patch.object(web.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid())), \
-                    patch.object(web, "LOCAL_DEMO_NETWORK", previews / "demo"), \
-                    patch.object(web.os, "walk", return_value=listing):
-                self.assertEqual(web.migrate(previews / "etc", previews, previews / "systemd", shared=True), [])
+                    patch.object(web, "LOCAL_DEMO_NETWORK", root / "demo"), \
+                    patch.object(web.os, "fwalk", side_effect=racing):
+                web.share_previews(root / "etc", previews, lambda: True, None)
             self.assertEqual(stat.S_IMODE(kept.stat().st_mode), 0o640)
+            # The link's target, outside the store, is untouched.
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+
+class ActivationTests(unittest.TestCase):
+    def activate(self, failing="", share=1, pending=False):
+        """install.sh's own start_services with systemctl and python3 stubbed: systemctl fails for the verb failing,
+        and share-previews exits with share."""
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        function = re.search(r"^start_services\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "etc").mkdir()
+            (root / "etc" / "units").write_text("subspace-fleet-web.service\n")
+            if pending:
+                (root / "pending").touch()
+            program = f"""set -euo pipefail
+no_systemd=false etc={root}/etc state={root} app={root}/app
+systemctl() {{ echo "systemctl $*"; if [[ $1 == "{failing}" ]]; then return 1; fi; }}
+python3() {{
+    if [[ $2 == preview-publisher ]]; then echo subspace-fleet-preview-publisher.service; return 0; fi
+    echo "python3 $2"; return {share}
+}}
+grep() {{ return 0; }}
+disable_units() {{ :; }}
+{function}
+start_services
+echo activated
+"""
+            return subprocess.run(["bash", "-c", program], capture_output=True, text=True)
+
+    def test_a_failed_preview_sharing_warns_and_the_units_still_start(self):
+        result = self.activate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "systemctl is-enabled --quiet subspace-fleet-web.service", "python3 share-previews",
+            "systemctl start subspace-fleet-web.service", "activated"])
+        self.assertIn("warning: earlier previews could not be shared", result.stderr)
+
+    def test_the_publisher_is_stopped_only_after_the_units_are_enabled_and_started_again_if_they_fail(self):
+        # Enabling fails: activation stops before share-previews touches the publisher.
+        result = self.activate(failing="enable", share=0, pending=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.splitlines(), ["systemctl daemon-reload",
+                                                      "systemctl enable subspace-fleet-web.service"])
+        # Starting the units fails after the publisher was stopped: it is started again.
+        result = self.activate(failing="restart", share=0, pending=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.splitlines()[2:], [
+            "python3 share-previews", "systemctl restart subspace-fleet-web.service",
+            "systemctl start subspace-fleet-preview-publisher.service"])
 
 
 class PlanTests(unittest.TestCase):
+    def test_the_web_server_reaches_its_targets_engines_and_api_origins_only(self):
+        sites = [{"target": 8080}, {"target": None}, {"target": 9000}]
+        cfg = {"sites": sites, "officerCode": None, "members": []}
+        # No HTTPS origin without a management site or the officer code view.
+        self.assertEqual(web.egress(cfg, {"orion": 4096}), ({8080, 9000}, set()))
+        sites.append({"target": 8317, "management": {"apiOrigin": "https://api.example.com"}})
+        cfg.update(officerCode={"domain": "code.fleet.example.com", "apiOrigin": "https://subspace.example.com"},
+                   members=[{"id": "orion", "name": "Orion", "harness": {"type": "opencode"}},
+                            {"id": "atlas", "name": "Atlas", "harness": {"type": "claude-sdk"}}])
+        self.assertEqual(web.egress(cfg, {"orion": 4096, "vega": 4097}),
+                         ({4096, 8080, 8317, 9000}, {"api.example.com", "subspace.example.com"}))
+
+
     def test_render_plans_every_file_and_listener_and_serves_nothing_else(self):
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work)
@@ -507,13 +633,16 @@ class LiveSiteTests(unittest.TestCase):
                      allow=["127.0.0.1/32"], upstream="previews", paths=["/p/"], methods=["GET"]),
                 site(name="api", hosts=["api.fleet.example.com"], port=port, address="127.0.0.1",
                      allow=["127.0.0.1/32"], upstream="api"),
+                site(name="api-gateway", hosts=["api-read.fleet.example.com"], port=port, address="127.0.0.1",
+                     allow=["127.0.0.1/32"], upstream="api",
+                     readGateway={"sources": ["127.0.0.1/32"], "credential": "token"}),
                 site(name="elsewhere", hosts=["unused.fleet.example.com"], port=port, address="127.0.0.1",
                      allow=["127.0.0.2/32"], upstream="dashboard"),
                 site(name="cpa", hosts=["cpa.fleet.example.com", "cpa2.fleet.example.com"], port=port,
                      address="127.0.0.1", allow=["127.0.0.1/32"], upstream="cliproxy",
                      management={"fleetId": FLEET, "apiOrigin": "https://api.example.com"}),
             ]
-            sites = web.config([{**entry, **loopback} for entry in entries], dict.fromkeys(UPSTREAMS, service), set())
+            sites = web.config([{**entry, **loopback} for entry in entries], dict.fromkeys(UPSTREAMS, service), {})
             # The session check goes to a local fixture rather than an HTTPS API.
             [panel] = [checked for checked in sites if "management" in checked]
             panel["management"]["apiOrigin"] = f"http://127.0.0.1:{api_port}"
@@ -604,6 +733,12 @@ class LiveSiteTests(unittest.TestCase):
                     })
                     self.assertEqual(request("api.fleet.example.com", "/health")[:3:2], (200, b"GET /health"))
                     self.assertEqual(seen[-1][2]["Host"], "api.fleet.example.com")
+                    # Through a read gateway too, the API sees its client's name; other upstreams their own.
+                    self.assertEqual(request("api-read.fleet.example.com", "/api/v1/me")[0], 200)
+                    self.assertEqual((seen[-1][2]["Host"], seen[-1][2]["Authorization"]),
+                                     ("api-read.fleet.example.com", "Bearer fixture-service-token-0001"))
+                    request("sessions.fleet.example.com", "/api/v1/sessions")
+                    self.assertEqual(seen[-1][2]["Host"], f"127.0.0.1:{service}")
                     # A11: previews are files under /p/, GET only.
                     self.assertEqual(request("previews.fleet.example.com", "/p/orion/demo/")[2], b"preview")
                     self.assertEqual(request("previews.fleet.example.com", "/p/orion/demo/", "POST", body=b"")[0], 403)

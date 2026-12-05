@@ -43,6 +43,29 @@ VM, generate this installer's inputs with [`vm/setup.sh`](vm/setup.sh)
 (`subspace-setup` on the VM), add the Subspace API, lock the VM down and
 connect the desktop. The rest of this page describes the installer itself.
 
+`subspace-setup` keeps the fleet's inputs in `/root/fleet`. One run at a time
+holds root's lock `/run/subspace-setup.lock` and works on a private copy: a real
+run publishes its changes there only once the installer has accepted them,
+preparing everything in `/root/.fleet.setup` first and replacing nothing if
+`/root/fleet` changed meanwhile, and the installer then runs on a verified copy
+of what was checked. A run refused, or interrupted before it starts publishing,
+leaves `/root/fleet` as it was; one interrupted while it replaces files can
+leave some of its files published and some not, which the next run (run setup
+again) clears up and publishes over. Setup refuses rather than overwrites when
+it notices a change it did not make, but it cannot see an edit saved in the
+instant before it replaces a file, so do not edit `/root/fleet` while setup
+runs. To edit a file there safely at any time, use setup's own lock:
+
+```sh
+sudo subspace-setup edit              # fleet.json
+sudo subspace-setup edit FILE         # another file in /root/fleet, such as fleet.secrets/NAME
+```
+
+Keep the inputs as plain files and folders; setup refuses a symbolic link
+there. The one change a refused run can leave is a local demo's overlay account
+(`subspace-local-network`, a system account with no home), which setup creates
+before the check because the check needs it; the next run uses it.
+
 Use a fresh Ubuntu 24.04 LTS or Debian 12 VM, on amd64 or arm64. Copy the
 `subspace-installer/` directory onto the VM. Store the fleet files outside
 the repository.
@@ -3041,9 +3064,16 @@ the service.
 
 Each site needs its port open: add it to `--allow-port` when the installer
 manages the VM firewall, and allow it in the network's own policy from the
-same sources as `allow`. The web server's account can reach only the fleet
-services its sites name. `./install.sh audit` lists each site listener with
-its address and fails one that is not private.
+same sources as `allow`. The connections the web server's account opens on
+the VM go only to the fleet services its sites name, the OfficerCode engines,
+the resolvers' DNS and, with a management site or OfficerCode, the addresses
+its `apiOrigin` resolves to when the installer runs (run it again if they
+change). `./install.sh audit` lists each site listener with its address and
+fails one that is not private, or one the web server does not listen on.
+
+A site cannot take private ingress's address and port in the run that removes
+private ingress: run `sudo subspace-setup --private-network off` first, then
+add the site.
 
 The lockdown's agent isolation, which `subspace-setup` manages, keeps the
 Subspace API's port from every account but root, the operators and named

@@ -26,8 +26,12 @@ import screenshots  # noqa: E402
 import toolchains  # noqa: E402
 from toolchains import Invalid  # noqa: E402
 
+import setup_stubs  # noqa: E402
+
 
 def setUpModule():
+    # Setup never fetches a pinned Stargate commit here: none has a Fleet API.
+    setup_stubs.install(fleet_setup, "stargate_files")
     # Setup without private ingress removes the proxy and retires the account its receipt records: never the
     # host's. remove() runs systemctl and unlinks the proxy's files itself, so it is a stub here, and nothing may
     # reach the private network module's own command runner.
@@ -1516,7 +1520,6 @@ class SetupRecordTests(unittest.TestCase):
                 patch.object(fleet_setup, "run", side_effect=run), patch.object(fleet_setup, "api_down"), \
                 patch.object(fleet_setup, "check_outbound"), patch.object(fleet_setup, "ownership_check"), \
                 patch.object(fleet_setup, "irc_source", return_value="a" * 40), \
-                patch.object(fleet_setup, "confirm_fleet_api", return_value=False), \
                 patch.object(fleet_setup, "installed_stargate_source"), \
                 patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
                 patch.object(toolchains, "detect", side_effect=RuntimeError("a repository's file")), \

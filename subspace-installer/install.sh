@@ -371,14 +371,25 @@ start_services() {
     if [[ -e $state/pending ]]; then
         systemctl daemon-reload
         systemctl enable "${units[@]}"
-        systemctl restart "${units[@]}"
     else
         for unit in "${units[@]}"; do
             if ! systemctl is-enabled --quiet "$unit"; then
                 systemctl enable "$unit"
             fi
         done
-        systemctl start "${units[@]}"
+    fi
+    # After every fallible step before the units start: the old preview publisher stops while earlier previews become
+    # the web server's group's, then starts again with the units below, or here if starting them fails. A failure to
+    # share only warns: the next install tries again.
+    local publisher
+    publisher=$(python3 "$app/lib/runtime.py" preview-publisher)
+    python3 "$app/lib/runtime.py" share-previews ||
+        printf 'subspace-fleet: warning: earlier previews could not be shared with the web server; the next install tries again.\n' >&2
+    local activation=start
+    if [[ -e $state/pending ]]; then activation=restart; fi
+    if ! systemctl "$activation" "${units[@]}"; then
+        systemctl start "$publisher" || true
+        return 1
     fi
     rm -f -- "$etc/retired-units"
 }

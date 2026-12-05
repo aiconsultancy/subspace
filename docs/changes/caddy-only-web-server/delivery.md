@@ -26,6 +26,14 @@ terminate HTTP.
 In scope: REQ-01 to REQ-08. Out of scope: REQ-09 (AICD migration) and REQ-10
 (`saturn` install), which use this delivery once it ships.
 
+PR #190 was squash-merged into main at head 9c994f132 (merge commit
+9f650e089), before the second round of model reviews finished. The fixes for
+that round's findings (task-10, "Follow-up: model reviews of 9c994f132") land
+in a follow-up PR from `fix/web-sites-review-findings`, on top of #194
+(94247f937). #194 had partly fixed the guided Fleet API planning for fleets
+with `fleetCheckout`; the follow-up replaces that with one decision
+(`fleet_api_choice()`) for the plan, its check, the install and the rename.
+
 ## Implementation approach
 
 **Operator sites in `fleet.json`.** A new top-level `sites` array:
@@ -89,6 +97,13 @@ run; `render()` returns a `Plan` (files for the web server's group, the
 Caddyfile, the adapted JSON, the TLS listeners and whether a privileged port is
 needed) and does no I/O beyond `caddy adapt` on standard input; `migrate()` is
 the upgrade from the replaced servers (their files, earlier previews' group,
+shared once by `web.share_previews()`, which install.sh's activation runs
+(`runtime.py share-previews`) after every fallible step and just before the
+units start: it stops the old publisher, walks with `os.fwalk` changing each
+entry through a descriptor opened with `O_NOFOLLOW`, writes the
+`web-previews-shared` marker only after systemd confirmed the stop and the
+walk completed, and starts the publisher again if the walk fails;
+`install.sh --no-systemd` activates nothing, so it shares nothing,
 and the local demo's old gateway unit, which it hands to the installer's
 retired units). `runtime.render_web()` only writes the plan and the unit. The
 Caddyfile is: one global
@@ -181,7 +196,21 @@ accounts' own listeners are not conflicts). Both run before `install.sh`
 changes anything.
 
 **Firewall and audit (REQ-07).** `network.rules` admits `ss-fleet-web` only to
-the loopback ports of the fleet services its sites name (`web.services()`).
+the loopback ports of the fleet services its sites name (`web.services()`), and
+a chain of its own (`network.web_rules()`, output priority -110, before
+Docker's DNAT rewrites a published loopback port) sends every new TCP or UDP
+connection it opens to this host (`fib daddr type local`) or to Docker's
+bridges (`docker0`, `br-*`) to a list of exact destinations: its sites'
+targets and the officer code view's engines on 127.0.0.1, DNS over TCP and UDP
+to the resolvers, and HTTPS only to the addresses the management sites' and
+OfficerCode's `apiOrigin` resolve to at install time (`web.egress()`), so it
+cannot reach an engine, local Ergo (on loopback or its container's address) or
+any unnamed service. Its listeners' replies belong to connections others
+opened and are never matched. The kernel test
+(`tests/web_firewall_kernel_test.py`, in its own network namespace, only
+where `SUBSPACE_KERNEL_TEST=1` marks a disposable host; smoke-container.sh
+runs it when nftables works there) runs full requests through a loopback
+Caddy listener and checks a bridged service and UDP.
 It also writes `/etc/subspace-fleet/web-services`, those services one per line,
 which `subspace-setup` reads to admit `ss-fleet-web` to the Subspace API's port
 3000 in the lockdown's agent isolation. The installer's own firewall cannot own
@@ -190,7 +219,54 @@ Docker's DNAT and before the fleet table, and a reject in one base chain is
 final. The render writes
 `/etc/subspace-fleet/web-listeners` (one `address port` per TLS listener);
 `audit.sh` reports each Caddy listener found there as PASS when private and
-FAIL otherwise.
+FAIL otherwise, and FAILs a recorded listener that Caddy does not hold.
+
+**Guided setup order.** `subspace-setup` decides once whether Stargate gets its
+Fleet API (`fleet_api_choice()`: `--stargate-api`, a release from v0.40.0, or
+a pinned commit's tree), and the plan, its check and the install all use that
+decision, so a `stargate` site is checked as installed; `--stargate-api on`
+with a source that lacks it is refused before anything is planned. The
+installer's check (`preflight`) runs on every real run before private ingress
+is removed or quiesced, before the isolation is applied and before the API
+changes. Every guided run, dry runs included, holds a setup-wide lock
+(root's `/run/subspace-setup.lock`, created 0600 and refused if another account owns it; a non-root dry run, which changes nothing, takes none) and works on a private copy of the inputs
+(`Staging`): a real run publishes the files it changed into the live inputs,
+each atomically, only once the check has passed, and refuses if the live
+inputs changed meanwhile; Key Vault gets a new value only then, and the
+officers' IRC certificate fingerprints are printed only then. A refused,
+failed or killed run, before publishing begins, leaves the live inputs as
+they were; one killed during the final replaces can leave a mix of new and old
+files for those few renames, which the next real run (it clears the staging
+area) publishes over. Setup refuses
+symbolic links in the inputs (their root included); a publish first prepares
+every file and every folder the run made in setup's own area beside the inputs
+(`/root/.fleet.setup`, marked as setup's, cleared only by real runs), then
+looks at the live inputs once more and replaces nothing if they changed, and
+only then replaces and renames; setup writes new Key Vault values just before
+publishing, and after publishing reads and
+writes the installer's inputs (`fleet.json`, `fleet.secrets.json`,
+`fleet.secrets/`) and the toolchain record only through a guard
+(`setup_inputs.Guard`, from setup's own reader and writer), which refuses any
+change setup did not make when setup uses that file and, for all of them, just
+before the install, folder modes included: the installer installs exactly what
+the check accepted or setup wrote since, from a root-only copy made right after
+that last check and verified against the guard's record as it is made, and
+the run's later steps get that installed configuration. `irc-tls/` and
+`api-irc-auth/` stay the live paths `fleet.json` names (the installed fleet
+keeps using them): setup made them, and the guard checks them at the copy;
+the installer reads them live. Editors that ignore the lock
+can still save in the instant between setup's last look and its replace; the
+README gives `sudo subspace-setup edit [FILE]` (setup's own lock) as the way to
+edit the inputs safely.
+Accepted exception (owner's decision): a refused run can leave the local
+demo's overlay account, created before the check only for an explicitly
+requested local demo because the check needs it; it is idempotent and a
+system account with no home or files, and setup says so when it creates it.
+Until ingress is off the saved answers keep the old `privateNetwork`. A site cannot take private ingress's address and port
+in the run that removes it (the installer's host check still sees haproxy):
+remove ingress first, then add the site. Site ports and
+raw upstreams are also checked against the engines' allocated ports
+(`engine-ports.json`), naming the officer, even while an engine is stopped.
 
 **Overlay sites replace `cmd/fleet-gateway` (REQ-01, REQ-02).** The Go gateway
 served per-hostname services on a loopback TLS listener that an overlay node
@@ -264,7 +340,7 @@ Results are recorded in each task's Evidence. `smoke.sh` passed every step up to
 - The whole Caddy configuration is first adapted at render, after prepare. Port 80, the one site setting Caddy refuses that validate() did not, is now refused up front; adapting in prepare would need the pinned Caddy before install.sh has installed it.
 - The previews file server follows symlinks. Stargate's publisher (`scripts/preview-store.ts`, `preview-bundle.ts`) writes regular files only (staged symlinks and hard links are refused) and its only symlinks point at its own bundles, so serving another file needs the publisher's account; Caddy has no option to refuse symlinks there.
 - The local demo was not run end to end (it needs a Lima VM and downloads Headscale); its parts are tested offline.
-- Follow-up (deferred from the code review, F4): render Caddy's JSON directly instead of a Caddyfile adapted by `caddy adapt` and patched to drop its catch-all TLS policy.
+- Follow-up (deferred from the code review, F4): render Caddy's JSON directly instead of a Caddyfile adapted by `caddy adapt` and patched to drop its catch-all TLS policy. That also replaces the site blocks' string splicing, such as the `header_up Host` line the `api` and other upstreams share (`web.site_block`).
 - An existing local demo VM gets a new API certificate on its next setup run; the host installer refreshes the Desktop profile's `api_ca_pem` on the same run.
 
 - Follow-up (owner, 5 December 2026): `lib/runtime.py` (~5,000 lines) and `vm/fleet_setup.py` (~4,800) are too large. Split them by concern in a separate behaviour-preserving PR after this one merges, with byte-identical rendering as the check.

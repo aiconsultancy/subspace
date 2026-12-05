@@ -19,6 +19,14 @@ import fleet_setup  # noqa: E402
 import private_network  # noqa: E402
 from private_network import IngressPlan, Network, PrivateNetworkError, check_certificate, check_running_api  # noqa: E402
 
+import setup_stubs  # noqa: E402
+
+
+def setUpModule():
+    # Setup reaches no network here: no pinned Stargate commit is fetched and no Stargate source is checked, which
+    # setup_test covers.
+    setup_stubs.install(fleet_setup, "stargate_files", "check_usage_guard_source", "check_officer_tool_source")
+
 
 CHOICE = "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"
 V6 = "fleet.example.com,example0,fd00:20::4,fd00:21::/64"
@@ -60,7 +68,8 @@ class SetupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as inputs, patch.object(fleet_setup, "INPUTS", Path(inputs)), \
                 patch.object(fleet_setup, "metadata_users", return_value=[]), \
                 patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError):
-            args = fleet_setup.isolation_args(answers, IngressPlan(Network.parse(CHOICE), 3000, "", ""))
+            args = fleet_setup.isolation_args(answers, {}, fleet_setup.api_access(answers, False),
+                                              IngressPlan(Network.parse(CHOICE), 3000, "", ""))
         self.assertIn("3000:subspace-ingress", args)
         self.assertNotIn("443", args)
         self.assertNotIn("6697", args)
@@ -188,7 +197,6 @@ class SetupTests(unittest.TestCase):
                         (fleet_setup, "installer", {}),
                         (fleet_setup, "run", {"side_effect": run}), (fleet_setup, "check_outbound", {}),
                         (fleet_setup, "irc_source", {"return_value": "a" * 40}),
-                        (fleet_setup, "confirm_fleet_api", {"return_value": False}),
                         (fleet_setup, "installed_stargate_source", {}),
                         (fleet_setup, "summary", {"side_effect": summary})):
                     stack.enter_context(patch.object(target, attribute, **value))
@@ -207,7 +215,7 @@ class SetupTests(unittest.TestCase):
                     self.assertFalse(receipt.exists())
                 else:
                     self.assertEqual(receipt.read_text(), "901:902\n")
-                # Off disables the proxy before it records off or replaces isolation.
+                # Off disables the proxy, once its check has passed, before it records off or replaces isolation.
                 self.assertEqual(order[0], "remove")
                 self.assertIn("lockdown.sh isolate", order)
                 if warning is None:
@@ -837,6 +845,13 @@ esac
                             choice="", web_listeners="203.0.113.4 443\n")
         self.assertEqual(public.returncode, 1)
         self.assertIn("FAIL  The web server listens for its sites on non-private address 203.0.113.4:443.", public.stdout)
+        # A recorded listener nothing holds fails, even with every other listener as expected.
+        missing = self.audit(sockets, choice="", web_listeners="10.20.2.4 443\nfd00:20::4 8443\n127.0.0.1 18444\n"
+                             "10.20.2.4 9443\n")
+        self.assertEqual(missing.returncode, 1, missing.stdout)
+        self.assertIn("FAIL  The web server does not listen on its recorded site address 10.20.2.4 port 9443.",
+                      missing.stdout)
+        self.assertNotIn("listens on its recorded site address 10.20.2.4 port 443", missing.stdout)
 
     def test_ipv6_interface_suffix_is_not_part_of_the_listener_address(self):
         sockets = '\n'.join(f'tcp LISTEN 0 20 [fd00:20::4]%example0:{port} [::]:* users:(("haproxy",pid=1,fd=6))'
