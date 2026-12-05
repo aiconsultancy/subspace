@@ -1,4 +1,5 @@
 //! Settings for Subspace sign-in on a Headscale-connected fleet.
+mod browser;
 mod invite;
 mod lifecycle;
 mod member_invite;
@@ -9,9 +10,9 @@ use gpui_kit::{
     AnyWindowHandle, AppContext as _, Context, Entity, PromptLevel, SharedString, Subscription,
     Window,
 };
-use lifecycle::{Message, retained_page, update_page};
+use lifecycle::{InviteOptions, Message, retained_page, update_page};
 use subspace_api_client::issue_writes::{ChoiceSource, IssueSaveError};
-use subspace_api_client::{Client, Error, pairing::Device};
+use subspace_api_client::{Client, Error, pairing::Device, signed_in_generation};
 use subspace_framework::{lucide::IconName, shell::SettingsExtension};
 use uuid::Uuid;
 
@@ -37,11 +38,14 @@ impl SelectItem for Member {
 
 struct Page {
     window: AnyWindowHandle,
+    account: Option<u64>,
     people: Entity<SelectState<SearchableVec<Member>>>,
     admin: bool,
     member_invites: bool,
     new_member: Option<member_invite::Draft>,
     invite_network: InviteNetwork,
+    browser_url: Option<url::Url>,
+    browser_invite: browser::BrowserInvite,
     selected: Option<Uuid>,
     devices: Vec<Device>,
     loading: bool,
@@ -66,11 +70,14 @@ impl Page {
         let selected = message.as_ref().and_then(Message::recovery_member);
         let mut page = Self {
             window: window.window_handle(),
+            account: signed_in_generation(),
             people,
             admin: false,
             member_invites: false,
             new_member: None,
             invite_network: InviteNetwork::Unavailable,
+            browser_url: None,
+            browser_invite: browser::BrowserInvite::None,
             selected,
             devices: Vec::new(),
             loading: true,
@@ -112,6 +119,9 @@ impl Page {
                     let me = api.me()?;
                     let people = me.is_admin.then(|| member_choices(&api, &me.user_id));
                     let options = api.pairing_invite_options();
+                    let browser_url = options.as_ref().ok().and_then(|opts| {
+                        browser::pairing_url(opts.browser_pairing_url.as_deref()?)
+                    });
                     let member_invites = options
                         .as_ref()
                         .is_ok_and(|opts| opts.member_invite_requests);
@@ -124,33 +134,16 @@ impl Page {
                         Ok(None) => InviteNetwork::Separate,
                         Ok(Some(_)) | Err(_) => InviteNetwork::Unavailable,
                     };
-                    Ok::<_, Error>((people, invite_network, member_invites))
+                    Ok::<_, Error>(InviteOptions {
+                        people,
+                        network: invite_network,
+                        member_invites,
+                        browser_url,
+                    })
                 })
                 .await;
             update_page(&page, handle, cx, |this, window, cx| {
-                this.admin = false;
-                this.member_invites = false;
-                match result {
-                    Ok((Some(Ok(choices)), invite_network, member_invites)) => {
-                        this.invite_network = invite_network;
-                        this.admin = true;
-                        this.member_invites = member_invites;
-                        this.set_member_choices(choices, window, cx);
-                    }
-                    Ok((Some(Err(_)), invite_network, _)) => {
-                        this.invite_network = invite_network;
-                        this.message.get_or_insert_with(|| {
-                            Message::Device("Could not load fleet members.".into())
-                        });
-                    }
-                    Ok((None, invite_network, _)) => {
-                        this.invite_network = invite_network;
-                    }
-                    Err(error) => {
-                        this.message
-                            .get_or_insert_with(|| Message::Device(error_message(error)));
-                    }
-                }
+                this.apply_invite_options(result, window, cx);
                 if !this.admin {
                     this.selected = None;
                     this.devices.clear();

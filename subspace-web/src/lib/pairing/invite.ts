@@ -23,6 +23,21 @@ export function readInvite(text: string) {
   return invitePattern.test(invite) ? invite : undefined;
 }
 
+/** Read the Desktop handoff once from the response to its local form POST. */
+export function takeDesktopInvite() {
+  const handoff = document.querySelector<HTMLMetaElement>(
+    'meta[name="subspace-desktop-invite"]',
+  );
+
+  if (!handoff) return;
+
+  const invite = readInvite(handoff.content);
+
+  handoff.remove();
+
+  return invite;
+}
+
 const firstPrintable = 0x20;
 const deleteCharacter = 0x7f;
 
@@ -87,4 +102,12 @@ export function defaultLabel(hints: BrowserHints) {
     first(platforms, hints.platform ?? "") ?? first(platforms, hints.userAgent);
 
   return normaliseLabel(platform ? `${browser} on ${platform}` : browser);
+}
+
+/** Default device label for the browser that is currently pairing. */
+export function browserLabel() {
+  return defaultLabel({
+    userAgent: navigator.userAgent,
+    platform: navigator.platform,
+  });
 }

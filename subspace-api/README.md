@@ -547,6 +547,7 @@ links.
 | `IRC_AUTH_ORGANISATION`                                                                | `<provider>:<organisation>` whose people the IRC server signs in, such as `entra:<tenant UUID>`.                     |
 | `IRC_AUTH_SERVERS`                                                                     | Comma-separated `host` or `host:port` of this IRC server, which credentials are bound to.                            |
 | `WEB_DIR`                                                                              | Directory of the built [web app](#the-web-app), served at `/`. The image sets it; off when unset.                    |
+| `WEB_PUBLIC_ORIGIN`                                                                    | Browser app's HTTPS origin for Desktop pairing when it differs from the device token audience.                       |
 | `WEB_WORKOS_API_HOSTNAME`                                                              | Custom AuthKit domain for the [web app](#sign-in-settings-for-the-web-app). Needs `workos`.                          |
 | `WEB_ENTRA_SCOPE`                                                                      | Web app's Entra scope, by default `api://<ENTRA_AUDIENCE>/<ENTRA_SCOPE>`. Needs `entra`.                             |
 

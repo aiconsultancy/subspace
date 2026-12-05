@@ -1,4 +1,4 @@
-use super::{InviteNetwork, Page};
+use super::{InviteNetwork, Page, browser::BrowserAction};
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window,
@@ -10,6 +10,7 @@ use subspace_framework::dashboard::{
     action::{Intent, action_button},
     anchored, fields,
 };
+use subspace_framework::lucide::IconName;
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -24,6 +25,11 @@ impl Render for Page {
                 &tokens,
                 "Device changes take effect immediately.",
             ))
+            .children(
+                self.browser_url
+                    .as_ref()
+                    .map(|_| self.browser_section(&tokens, cx)),
+            )
             .children(self.member_invites.then(|| self.new_member_section(cx)))
             .children(
                 self.message
@@ -33,6 +39,9 @@ impl Render for Page {
             .children(
                 self.admin
                     .then(|| anchored::select(&self.people).disabled(busy)),
+            )
+            .children(
+                (!self.unavailable && !self.loading).then(|| self.invite_section(&tokens, cx)),
             )
             .children(
                 self.loading
@@ -49,9 +58,6 @@ impl Render for Page {
                 self.devices
                     .iter()
                     .map(|device| device_row(device, &tokens, busy, cx)),
-            )
-            .children(
-                (!self.unavailable && !self.loading).then(|| self.invite_section(&tokens, cx)),
             )
     }
 }
@@ -71,13 +77,51 @@ impl Page {
         }
     }
 
+    fn browser_section(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let busy = self.loading || self.working;
+        let open = action_button(
+            "pair-default-browser",
+            Intent::Primary,
+            Some(IconName::ExternalLink),
+            "Pair default browser",
+        )
+        .disabled(busy)
+        .on_click(cx.listener(|page, _, _, cx| page.pair_browser(BrowserAction::Open, cx)));
+        let copy = action_button(
+            "copy-browser-invite",
+            Intent::Neutral,
+            Some(IconName::Copy),
+            "Copy browser invite",
+        )
+        .disabled(busy)
+        .on_click(cx.listener(|page, _, _, cx| page.pair_browser(BrowserAction::Copy, cx)));
+
+        v_flex()
+            .gap_2()
+            .child(fields::heading("Browser sign-in", cx))
+            .child(h_flex().flex_wrap().gap_2().child(open).child(copy))
+            .child(fields::note(
+                tokens,
+                "A new invite replaces any pending invite for your account.",
+            ))
+            .children(
+                self.browser_invite
+                    .note()
+                    .map(|note| fields::note(tokens, note)),
+            )
+    }
+
     fn invite_section(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let available = !self.working && !self.loading;
         let managed = matches!(self.invite_network, InviteNetwork::Managed(_));
         let unavailable = matches!(self.invite_network, InviteNetwork::Unavailable);
         let create = action_button(
             "create-device-invite",
-            Intent::Primary,
+            if self.browser_url.is_some() {
+                Intent::Neutral
+            } else {
+                Intent::Primary
+            },
             None,
             if managed {
                 "Create device invite…"
@@ -94,6 +138,7 @@ impl Page {
                 this.load_members(cx);
             }));
         v_flex().gap_2()
+            .child(h_flex().flex_wrap().gap_2().child(create).child(refresh))
             .child(fields::note(tokens, if unavailable {
                 "Could not verify the Headscale coordinator. Refresh before creating an invite."
             } else if managed {
@@ -101,7 +146,6 @@ impl Page {
             } else {
                 "This fleet supplies Headscale enrolment keys separately. Creating a sign-in invite replaces any pending invite for that person."
             }))
-            .child(h_flex().gap_2().child(create).child(refresh))
     }
 }
 

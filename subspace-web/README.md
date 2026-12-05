@@ -90,6 +90,10 @@ tab, so each tab checks that every token it gets is still for the person it
 signed in as; a token for someone else signs the tab out.
 
 **Workstation pairing** signs in with a key that belongs to this browser.
+In Subspace Desktop, open **Settings › Headscale › Browser sign-in** and choose
+**Pair default browser** to open and sign in to the web app. Use **Copy browser
+invite** to pair another browser from its sign-in page. The invite works once,
+and Desktop shows when it was used.
 Someone signed in elsewhere creates a one-time invite (account menu, Pair
 another device), or an administrator issues one. On the sign-in page,
 Pair this browser takes the invite and an optional name. The browser then:

@@ -55,6 +55,49 @@ describe("pair this browser", () => {
     });
   });
 
+  it("pairs automatically when Desktop posts an invite", async () => {
+    const handoff = document.createElement("meta");
+
+    handoff.name = "subspace-desktop-invite";
+    handoff.content = sampleInvite;
+    document.head.append(handoff);
+
+    try {
+      const { router } = await openPairPage();
+
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe("/decisions");
+      });
+      expect(handoff.isConnected).toBe(false);
+    } finally {
+      handoff.remove();
+    }
+  });
+
+  it("identifies an existing browser session when Desktop posts an invite", async () => {
+    const redeemed = countRedemptions();
+    const handoff = document.createElement("meta");
+
+    handoff.name = "subspace-desktop-invite";
+    handoff.content = sampleInvite;
+    document.head.append(handoff);
+
+    try {
+      await renderApp("/pair", { persona: "admin", auth: "both" });
+
+      await expect(
+        screen.findByRole("heading", {
+          name: "This browser is already signed in",
+        }),
+      ).resolves.toBeVisible();
+      expect(screen.getByRole("link", { name: "Open Subspace" })).toBeVisible();
+      expect(handoff.isConnected).toBe(false);
+      expect(redeemed).not.toHaveBeenCalled();
+    } finally {
+      handoff.remove();
+    }
+  });
+
   it("offers pairing on the sign-in page", async () => {
     const user = userEvent.setup();
 

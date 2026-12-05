@@ -17,7 +17,7 @@ export const refusalTexts: Readonly<Record<PairingRefusal, RefusalText>> = {
   },
   inviteUnusable: {
     title: "This invite cannot be used",
-    body: "It may have expired, been used already, or been replaced by a newer invite. Ask for a new one.",
+    body: "It may have expired, been used, or been replaced. Create a fresh browser invite from a device that’s signed in, or ask a Subspace administrator for a replacement.",
   },
   credentialConflict: {
     title: "This browser’s key is already registered",

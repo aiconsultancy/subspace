@@ -1,5 +1,10 @@
 import { Input } from "@/components/ui/input.tsx";
-import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import {
+  Link,
+  useNavigate,
+  useRouteContext,
+  useSearch,
+} from "@tanstack/react-router";
 import { useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { Callout } from "@/components/patterns/Callout.tsx";
@@ -7,7 +12,7 @@ import { Button } from "@/components/ui/button.tsx";
 import { useServices } from "@/app/services-context.ts";
 import { takeReturnUrl } from "@/lib/auth/session.ts";
 import {
-  defaultLabel,
+  browserLabel,
   labelMaxLength,
   normaliseLabel,
   readInvite,
@@ -18,30 +23,20 @@ import { SignInLayout } from "./SignInLayout.tsx";
 
 import type { SubmitEvent } from "react";
 
-function browserLabel() {
-  return (
-    defaultLabel({
-      userAgent: globalThis.navigator.userAgent,
-      platform: globalThis.navigator.platform,
-    }) ?? ""
-  );
-}
-
 /**
- * Pairing this browser: the person pastes an invite from one of their
- * signed-in devices (or an administrator), may name the browser, and the
- * browser registers its own key. The invite field always starts empty: an
- * invite never travels in an address.
+ * Pairing this browser with a Desktop handoff or a pasted invite. The
+ * browser registers its own key with the same sign-in flow in both cases.
  */
 export function PairBrowserPage() {
   const { auth } = useServices();
   const state = useSyncExternalStore(auth.subscribe, auth.getState);
   const search = useSearch({ from: "/pair" });
   const navigate = useNavigate();
-  const [invite, setInvite] = useState("");
-  const [label, setLabel] = useState(browserLabel);
+  const { desktopInvite, signedInHandoff } = useRouteContext({ from: "/pair" });
+  const [invite, setInvite] = useState(desktopInvite ?? "");
+  const [label, setLabel] = useState(() => browserLabel() ?? "");
   const [inviteInvalid, setInviteInvalid] = useState(false);
-  const [attempted, setAttempted] = useState(false);
+  const [attempted, setAttempted] = useState(desktopInvite !== null);
   const inviteRef = useRef<HTMLInputElement>(null);
   const inviteId = useId();
   const inviteHelpId = useId();
@@ -56,6 +51,28 @@ export function PairBrowserPage() {
   const otherProviders = state.providers.some(
     (provider) => provider.kind !== "pairing",
   );
+
+  if (signedInHandoff && state.status === "signedIn") {
+    const account = state.account?.username ?? state.account?.name;
+
+    return (
+      <SignInLayout>
+        <h2 className="text-2xl font-semibold text-strong">
+          This browser is already signed in
+        </h2>
+        {account && (
+          <p className="text-muted-foreground">Signed in as {account}.</p>
+        )}
+        <p className="text-muted-foreground">
+          To pair a different account, sign out in Subspace and start pairing
+          again from Desktop.
+        </p>
+        <Button asChild size="lg">
+          <Link to="/">Open Subspace</Link>
+        </Button>
+      </SignInLayout>
+    );
+  }
 
   const onSubmit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -123,6 +140,7 @@ export function PairBrowserPage() {
             ref={inviteRef}
             id={inviteId}
             name="invite"
+            disabled={busy}
             autoComplete="off"
             autoCapitalize="off"
             spellCheck={false}
@@ -144,9 +162,9 @@ export function PairBrowserPage() {
             </p>
           ) : null}
           <p id={inviteHelpId} className="text-xs text-muted-foreground">
-            To get one, choose Pair another device in the account menu on a
-            device that is already signed in, or ask a Subspace administrator.
-            An invite works once.
+            Use Copy browser invite in Subspace Desktop, or Pair another device
+            in the account menu of a browser that’s signed in. You can also ask
+            a Subspace administrator. An invite works once.
           </p>
         </div>
         <div className="flex flex-col gap-1">
@@ -156,6 +174,7 @@ export function PairBrowserPage() {
           <Input
             id={labelId}
             name="label"
+            disabled={busy}
             autoComplete="off"
             maxLength={labelMaxLength}
             value={label}
