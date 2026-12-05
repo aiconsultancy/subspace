@@ -1,4 +1,4 @@
-//! Select and embed the Windows icon resources.
+//! Configure linking and embed the Windows icon resources.
 
 pub(crate) fn embed() -> Result<(), embed_resource::CompilationResult> {
     println!("cargo:rerun-if-changed=assets");
@@ -7,6 +7,11 @@ pub(crate) fn embed() -> Result<(), embed_resource::CompilationResult> {
     println!("cargo:rerun-if-env-changed=SUBSPACE_RELEASE_CHANNEL");
 
     if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() == Some("windows".as_ref()) {
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            // Deep GPUI paint trees can exhaust the default 1 MiB UI stack.
+            // Reserve 4 MiB until GPUI Fast includes longbridge/gpui-fast#224.
+            println!("cargo:rustc-link-arg-bin=subspace=/STACK:4194304");
+        }
         let resource = if std::env::var("SUBSPACE_RELEASE_CHANNEL").as_deref() == Ok("nightly") {
             "app-nightly.rc"
         } else {
