@@ -167,6 +167,26 @@ class SiteTests(unittest.TestCase):
         config["sites"] = [{**self.site, "address": "0.0.0.0"}]
         with self.assertRaisesRegex(Invalid, "Site sessions listens on 0.0.0.0"):
             validate(config, officer_secrets())
+        # A raw loopback port that is any fleet service's, on or off, is refused: the service is reached only by
+        # its name, with that upstream's guards (the API's development sign-in block, say).
+        self.assertNotIn("api", config.get("stargate", {}))  # Stargate's Fleet API is off here, so 8484 is unused.
+        for target in (3000, 3001, 5432, 8070, 8080, 8086, 8090, 8317, 8484):
+            config["sites"] = [{**self.site, "upstream": target}]
+            with self.subTest(target=target), self.assertRaisesRegex(Invalid, f"upstream {target} is a fleet service"):
+                validate(config, officer_secrets())
+        config["api"] = {"url": "http://127.0.0.1:3100", "agentUrl": "http://127.0.0.1:3101"}
+        for target in (3100, 3101):
+            config["sites"] = [{**self.site, "upstream": target}]
+            with self.subTest(target=target), self.assertRaisesRegex(Invalid, f"upstream {target} is a fleet service"):
+                validate(config, api_secrets())
+        config.pop("api")
+        config["sites"] = [{**self.site, "upstream": 9000}]
+        fleet = validate(config, officer_secrets())
+        self.assertEqual(fleet["sites"][0]["target"], 9000)
+        self.assertIn(9000, fleet["listeners"])
+        config["sites"] = [{**self.site, "port": 80}]
+        with self.assertRaisesRegex(Invalid, "port 80 is Caddy's HTTP port"):
+            validate(config, officer_secrets())
         captain = config["captains"][0]["id"]
         config["officerCode"] = {**OfficerCodeTests.options}
         config["sites"] = [{**self.site, "hosts": [f"{captain}.code.fleet.example.com"]}]
@@ -217,16 +237,43 @@ class SiteTests(unittest.TestCase):
         # The private site's port stays open to the network; only the fleet services' ports are closed to it.
         self.assertIn('iifname != "lo" tcp dport { 8070, 8080, 8317, 8484 } reject', rules)
 
-    def test_a_management_site_turns_on_the_cliproxy_panel(self):
+    def test_a_management_site_turns_on_the_cliproxy_panel_with_only_the_keys_hash_and_a_writable_panel(self):
         cfg = {"proxy": {"port": 8317, "key": "fixture", "requestRetries": 2},
                "sites": [{**self.site, "upstream": "cliproxy", "management": {}}]}
         with patch.object(runtime, "account", return_value=Path("/fixture")), \
-                patch.object(runtime, "save_settings") as save, patch.object(runtime, "serve_unit"):
+                patch.object(runtime, "management_hash", return_value="$2a$10$fixture") as hashed, \
+                patch.object(runtime, "save_settings") as save, patch.object(runtime, "serve_unit") as unit:
             runtime.render_proxy(cfg, {"proxy-management-key": "fixture-management-key"})
-            self.assertFalse(save.call_args.args[1]["management"]["disable-control-panel"])
+            options = save.call_args.args[1]["management"]
+            self.assertFalse(options["disable-control-panel"])
+            # The panel can read proxy.json back: it holds only the bcrypt form CLIProxyAPI accepts.
+            self.assertEqual(options["secret-key"], "$2a$10$fixture")
+            hashed.assert_called_once_with("fixture-management-key")
+            self.assertNotIn("fixture-management-key", json.dumps(save.call_args.args[1]))
+            # CLIProxyAPI downloads its panel into its own writable home, not beside the read-only config.
+            self.assertEqual(unit.call_args.kwargs["env"], {"MANAGEMENT_STATIC_PATH": "/fixture/static"})
+            self.assertEqual(unit.call_args.kwargs["user_paths"], [Path("/fixture")])
             cfg["sites"] = []
-            runtime.render_proxy(cfg, {})
+            runtime.render_proxy(cfg, {"proxy-management-key": "fixture-management-key"})
             self.assertTrue(save.call_args.args[1]["management"]["disable-control-panel"])
+            self.assertEqual(save.call_args.args[1]["management"]["secret-key"], "fixture-management-key")
+            self.assertIsNone(unit.call_args.kwargs["env"])
+
+    @unittest.skipUnless(os.environ.get("CADDY"), "Hashing the management key needs the pinned Caddy (CADDY).")
+    def test_the_management_keys_hash_is_caddys_bcrypt_at_cliproxyapis_cost_and_kept_while_the_key_is(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app/bin").mkdir(parents=True)
+            (root / "app/bin/caddy").symlink_to(os.environ["CADDY"])
+            with patch.object(runtime, "APP", root / "app"), patch.object(runtime, "ETC", root), \
+                    patch.object(runtime, "write", side_effect=lambda path, text: path.write_text(text)):
+                first = runtime.management_hash("fixture-management-key")
+                self.assertRegex(first, r"^\$2a\$10\$[./A-Za-z0-9]{53}$")
+                self.assertNotIn("fixture-management-key", (root / "proxy-management-key.bcrypt").read_text())
+                with patch.object(runtime.subprocess, "run") as run:
+                    self.assertEqual(runtime.management_hash("fixture-management-key"), first)
+                run.assert_not_called()
+                self.assertNotEqual(runtime.management_hash("another-management-key"), first)
 
 class IncidentMonitoringTests(unittest.TestCase):
     watch = {

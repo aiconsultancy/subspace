@@ -4000,15 +4000,18 @@ def configure(args):
         say("dry run complete; nothing on this VM changed")
         return
 
+    # Before ingress is quiesced or the API changes, check that the installer will accept the planned inputs, its
+    # sites' files and listeners included: a refused run must not have taken private ingress down, changed the API
+    # or, with --migrate, migrated it.
+    if ingress or answers["api"]:
+        config, private = planned_inputs()
+        preflight(config, private)
     if ingress:
         # Never proxy the API while changing its sign-in settings, even if setup is interrupted.
         ingress.quiesce(write_private=write_private, run=run)
     local_signing = False
     if answers["api"]:
-        # The API comes first (its token and registration go into the fleet's inputs), so check now that the
-        # installer will accept those inputs: with --migrate, a refused run must not have migrated the database.
-        config, private = planned_inputs()
-        preflight(config, private)
+        # The API comes first: its token and registration go into the fleet's inputs.
         local_signing = local_signed_api(config)
         if local_signing:
             try:
@@ -4214,7 +4217,7 @@ def local_demo_network_user():
 def web_services():
     """The fleet services the installed web server connects to (lib/web.py services), as the installer recorded
     them from its checked configuration. None before the first install that serves a site."""
-    path = runtime.ETC / "web-services"
+    path = runtime.ETC / runtime.web.SERVICES_FILE
     return set(path.read_text().split()) if path.is_file() else set()
 
 

@@ -3017,14 +3017,26 @@ as root so it can name the process.
 The installed copies of the site files live in `/etc/subspace-fleet/sites/`,
 root's alone, and later runs keep them, with or without a secrets directory.
 Replace a certificate or token by putting the new file in the secrets
-directory and running setup again; the web server restarts with it and never
-sends the old token again. Run setup again before a certificate expires.
+directory and running setup again; the web server reads each token from its
+own file on every request, so it sends only the new token from then on. Run
+setup again before a certificate expires. A site's port cannot be 80, Caddy's
+HTTP port, and a loopback port that any fleet service has or may have, the
+Subspace API's and its agent listener's included, is reached only by naming
+the service.
 
 Each site needs its port open: add it to `--allow-port` when the installer
 manages the VM firewall, and allow it in the network's own policy from the
 same sources as `allow`. The web server's account can reach only the fleet
 services its sites name. `./install.sh audit` lists each site listener with
 its address and fails one that is not private.
+
+The lockdown's agent isolation, which `subspace-setup` manages, keeps the
+Subspace API's port from every account but root, the operators and named
+services. Only `subspace-setup` changes it: after adding or removing an `api`
+site, run `sudo subspace-setup`, not `install.sh` alone, so the lockdown
+admits the web server to the API's port, or stops admitting it. A VM without
+`subspace-setup`'s lockdown has no such exception to change.
+
 ## Configuration reference
 
 | Field | Meaning and default |
@@ -3091,7 +3103,7 @@ row is on.
 | `<member-id>/irc-client.pem` | An officer's existing IRC certificate and key, with `irc.auth` `certificate` ([IRC sign-in](#irc-sign-in)); without it the VM generates one | `/etc/subspace-fleet/irc-certs/<member-id>.pem`, owned by the gateway user that serves the officer |
 | `medical/sentry-auth-token`, `medical/irc-password` | The [medical ship](#medical-ship) | Root-only files that systemd gives its service |
 | `proxy-management-key` | [Crew quota](#crew-quota) notices | Root-only `/etc/subspace-fleet/extra-secrets.json`, and the gateway's quota watcher |
-| `sites/<file>` | The certificates, keys and read-gateway tokens that [operator sites](#operator-sites) name | Root-only `/etc/subspace-fleet/sites/<file>`; the web server gets copies of the certificates and keys and the tokens in its configuration |
+| `sites/<file>` | The certificates, keys and read-gateway tokens that [operator sites](#operator-sites) name | Root-only `/etc/subspace-fleet/sites/<file>`; the web server gets copies of the certificates and keys, and each token as a file it reads per request |
 | `subspace-enrolment-token` | [A hosted Subspace API](#a-hosted-subspace-api) (`api.enrolment`): the fleet's `senr1.` enrolment token | Root-only `/etc/subspace-fleet/extra-secrets.json`, and the gateway user's `/var/lib/subspace-fleet/gateway/subspace-enrolment-token` (mode `0600`) |
 
 Upgrades without a secrets directory keep the installed copies, and
@@ -3273,6 +3285,9 @@ one is refused, none of them is applied.
   `officerCode` its `tlsCertificate` and `tlsPrivateKey`, stop and remove the
   other server, and then upgrade. The `./install.sh cliproxy-management`
   command is gone too; a `cliproxy` site with `management` replaces it.
+  After adding or removing an `api` site, upgrade with `sudo subspace-setup`
+  so the lockdown's exception for the API's port follows (see
+  [Operator sites](#operator-sites)).
 
 - **Screenshot tools on every fleet VM.** The next run of an existing fleet
   installs the [screenshot tools](#screenshots): Xvfb, `x11-xkb-utils`,

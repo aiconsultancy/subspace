@@ -440,13 +440,18 @@ def write(example):
     address = site_address()
     sites = WORK / "fleet.secrets" / "sites"
     sites.mkdir(parents=True, mode=0o700)
-    certificate(sites, "fleet", ["sessions.fleet.example.com"])
+    certificate(sites, "fleet", ["sessions.fleet.example.com", "cpa.fleet.example.com"])
     (sites / "sessions-token").write_text("fixture-sessions-token-0001\n")
     (sites / "sessions-token").chmod(0o600)
     cfg["sites"] = [{"name": "sessions", "hosts": ["sessions.fleet.example.com"], "address": address,
                      "upstream": "agentsview", "certificate": "fleet.crt", "key": "fleet.key",
                      "allow": ["10.20.1.5/32", f"{address}/32"],
-                     "readGateway": {"sources": [f"{address}/32"], "credential": "sessions-token"}}]
+                     "readGateway": {"sources": [f"{address}/32"], "credential": "sessions-token"}},
+                    # The paired CLIProxyAPI panel, which keeps only the management key's hash in proxy.json.
+                    {"name": "cpa", "hosts": ["cpa.fleet.example.com"], "address": address, "port": 8443,
+                     "upstream": "cliproxy", "certificate": "fleet.crt", "key": "fleet.key", "allow": ["10.20.1.5/32"],
+                     "management": {"fleetId": "00000000-0000-4000-8000-000000000001",
+                                    "apiOrigin": "https://api.example.com"}}]
     cfg["medical"].update(enabled=True, baseUrl="http://127.0.0.1:18081",
                           projects=["your-project", "other-project"], intervalSeconds=300)
     cfg["repositories"] = [
@@ -609,7 +614,9 @@ def check_shape(phase):
     # The fixture's sessions site names AgentsView, so the web server may reach it, and nothing else.
     view_users = {0, operator, pwd.getpwnam("ss-fleet-view").pw_uid, pwd.getpwnam("ss-fleet-web").pw_uid}
     assert f'tcp dport 8080 meta skuid != {{ {", ".join(map(str, sorted(view_users)))} }}' in firewall
-    model_uids = {0, operator, pwd.getpwnam("ss-fleet-gateway").pw_uid, *(pwd.getpwnam(f"ss-{agent}").pw_uid for agent in MEMBERS)}
+    # The fixture's cpa site names CLIProxyAPI, so the web server may reach it too.
+    model_uids = {0, operator, pwd.getpwnam("ss-fleet-gateway").pw_uid, pwd.getpwnam("ss-fleet-web").pw_uid,
+                  *(pwd.getpwnam(f"ss-{agent}").pw_uid for agent in MEMBERS)}
     for worker in CREW:
         try:
             pwd.getpwnam(f"ss-orion-{worker}")

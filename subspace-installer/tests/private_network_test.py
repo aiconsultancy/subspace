@@ -821,9 +821,13 @@ esac
 
     def test_the_web_server_passes_only_on_its_recorded_private_site_listeners(self):
         sockets = ('tcp LISTEN 0 4096 10.20.2.4:443 0.0.0.0:* users:(("caddy",pid=7,fd=8))\n'
-                   'tcp LISTEN 0 4096 [fd00:20::4]:8443 [::]:* users:(("caddy",pid=7,fd=9))')
-        result = self.audit(sockets, choice="", web_listeners="10.20.2.4 443\nfd00:20::4 8443\n")
+                   'tcp LISTEN 0 4096 [fd00:20::4]:8443 [::]:* users:(("caddy",pid=7,fd=9))\n'
+                   'tcp LISTEN 0 4096 127.0.0.1:18444 0.0.0.0:* users:(("caddy",pid=7,fd=10))')
+        result = self.audit(sockets, choice="", web_listeners="10.20.2.4 443\nfd00:20::4 8443\n127.0.0.1 18444\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # An overlay site's loopback listener is reported too.
+        self.assertIn("PASS  The web server listens for an overlay site on loopback address 127.0.0.1:18444.",
+                      result.stdout)
         self.assertIn("PASS  The web server listens for its sites on private address 10.20.2.4:443.", result.stdout)
         self.assertIn("PASS  The web server listens for its sites on private address [fd00:20::4]:8443.", result.stdout)
         unrecorded = self.audit(sockets, choice="", web_listeners="10.20.2.4 443\n")

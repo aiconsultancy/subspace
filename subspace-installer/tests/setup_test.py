@@ -22,7 +22,7 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 
@@ -222,6 +222,30 @@ class UsageGuardAnswersTests(unittest.TestCase):
             run.assert_not_called()
             self.assertEqual(list(Path(root).iterdir()), [])
 
+    def test_a_refused_preflight_leaves_private_ingress_running(self):
+        with tempfile.TemporaryDirectory() as root:
+            args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",
+                                           "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+                                           *CREW, "--stargate-ref", "a" * 40,
+                                           "--private-network", "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"])
+            ingress = MagicMock()
+            refused = fleet_setup.SetupError("Site sessions: this VM does not have the address 10.20.0.6.")
+            with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
+                    patch.object(fleet_setup, "check_officer_tool_source"), \
+                    patch.object(fleet_setup, "check_usage_guard_source"), \
+                    patch.object(fleet_setup, "configure_decision_outcome_dms"), \
+                    patch.object(fleet_setup, "stargate_release", return_value=("pinned", "a" * 40)), \
+                    patch.object(fleet_setup, "planned_private_ingress", return_value=ingress), \
+                    patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
+                    patch.object(fleet_setup, "local_irc_tls"), \
+                    patch.object(fleet_setup, "preflight", side_effect=refused) as preflight, \
+                    patch.object(fleet_setup, "run") as run, patch.object(fleet_setup, "api_up") as api, \
+                    self.assertRaisesRegex(fleet_setup.SetupError, "Site sessions"):
+                fleet_setup.setup(args)
+            preflight.assert_called_once()
+            ingress.quiesce.assert_not_called()
+            api.assert_not_called()
+            self.assertNotIn("isolate", [str(arg) for call in run.call_args_list for arg in call.args])
     def test_stale_officer_pin_is_refused_before_local_registration(self):
         with tempfile.TemporaryDirectory() as root:
             args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",

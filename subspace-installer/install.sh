@@ -153,7 +153,9 @@ uninstall() {
     if [[ -f $etc/units || -f $etc/retired-units ]]; then
         mapfile -t units < <(sort -u -- "$etc/"*units)
         for unit in "${units[@]}"; do
-            [[ $unit =~ ^subspace-fleet-[a-z0-9@-]+\.(service|socket|timer|target)$ ]] || die 'Invalid installed unit name.'
+            # Fleet units, and the local demo's replaced gateway (web.REPLACED_UNITS in lib/web.py) while retired.
+            [[ $unit =~ ^subspace-fleet-[a-z0-9@-]+\.(service|socket|timer|target)$ || $unit == subspace-local-gateway.service ]] ||
+                die 'Invalid installed unit name.'
             if [[ -f /etc/systemd/system/$unit ]]; then
                 enabled+=("$unit")
             fi

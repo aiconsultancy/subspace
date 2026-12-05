@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import errno
 import grp
+import hashlib
+import hmac
 from ipaddress import IPv6Network, ip_address, ip_network
 import json
 import os
@@ -59,6 +61,18 @@ DELIMITERS = ("[[subspace-panel", "subspace-panel]]")
 PANEL_SCRIPT = Path(__file__).resolve().parent / "cliproxy-panel.js"
 TLS_PROTOCOLS = "tls1.2 tls1.3"
 OFFICER_TLS = ("tls/officer-code.crt", "tls/officer-code.key")
+# Read-gateway tokens and the CLIProxyAPI management key, as files in Layout.settings that Caddy reads per request
+# ({file.*}), so neither the Caddyfile nor its JSON holds them. Never under static/, which Caddy serves.
+TOKENS_FOLDER = "tokens"
+MANAGEMENT_KEY = "keys/management-key"
+# Files in /etc/subspace-fleet the render writes for others: the TLS listeners, which vm/audit.sh reads, and the
+# fleet services the web server connects to, which subspace-setup admits it to in the lockdown.
+LISTENERS_FILE = "web-listeners"
+SERVICES_FILE = "web-services"
+# Caddy's http_port: a site there cannot serve HTTPS.
+HTTP_PORT = 80
+# The folders of Layout.settings that render() owns: each holds exactly the plan's files.
+FOLDERS = ("tls", "static", TOKENS_FOLDER, "keys")
 
 
 @dataclass(frozen=True)
@@ -82,14 +96,17 @@ class Plan:
 
 @dataclass(frozen=True)
 class Context:
-    """What one site's block needs besides the site: its certificate and key paths, the read-gateway tokens, the
-    preview file handlers, the CLIProxyAPI management key and the folder of static files."""
+    """What one site's block needs besides the site: its certificate and key paths, the folder of secret files
+    Caddy reads per request (read-gateway tokens in tokens, the CLIProxyAPI management key), the preview file
+    handlers, the folder of static files and the path, known only to Caddy's own configuration, at which the panel
+    page fetches CLIProxyAPI's panel."""
     certificate: Path
     key: Path
-    tokens: dict
+    tokens: Path
+    management_key: Path
     previews: str
-    management_key: str | None
     static: Path
+    panel: str = ""
 
 
 def require(condition, message):
@@ -115,10 +132,12 @@ def services(sites):
 
 # Configuration -------------------------------------------------------------------------------------------------
 
-def config(value, ports, reserved, officer_hosts=()):
+def config(value, ports, reserved, officer_hosts=(), protected=()):
     """fleet.json's sites, checked, each with its loopback target port (None for previews). ports maps each fleet
-    service the fleet runs, by UPSTREAMS key, to its loopback port; reserved holds the fleet's service ports;
-    officer_hosts the (address, port, host) the officer code view serves."""
+    service the fleet runs, by UPSTREAMS key, to its loopback port; reserved holds the fleet's listener ports, which
+    no site listens on; protected every port a fleet service has or may have, on or off, which a site reaches only
+    by naming the service (with its guards), never as a loopback port; officer_hosts the (address, port, host)
+    the officer code view serves."""
     if value is None:
         return []
     require(isinstance(value, list), "sites must be an array of site objects.")
@@ -134,7 +153,7 @@ def config(value, ports, reserved, officer_hosts=()):
         site = {"name": entry["name"]}
         site.update(listener(entry, label, reserved, overlays))
         site["hosts"] = hostnames(entry["hosts"], site, label, hosts)
-        site.update(upstream(entry["upstream"], label, ports, reserved))
+        site.update(upstream(entry["upstream"], label, ports, set(reserved) | set(protected)))
         for key in ("certificate", "key"):
             site[key] = secret_name(entry[key], f"{label} {key}")
         site["allow"] = networks(entry["allow"], f"{label} allow")
@@ -157,6 +176,7 @@ def listener(entry, label, reserved, overlays):
             f"{label} overlayUser must name the Linux account of the overlay node that forwards to it.")
     site = {"address": address(entry["address"], label, overlay is not None), "port": entry.get("port", 443)}
     require(type(site["port"]) is int and 1 <= site["port"] <= 65535, f"{label} needs a port from 1 to 65535.")
+    require(site["port"] != HTTP_PORT, f"{label} port {HTTP_PORT} is Caddy's HTTP port, where it cannot serve HTTPS.")
     require(site["port"] not in reserved, f"{label} port {site['port']} is a fleet service's port.")
     if overlay is not None:
         site["overlayUser"] = overlay
@@ -366,6 +386,8 @@ def check_files(sites, files, now=None):
     for site in sites:
         label = f"Site {site['name']}"
         name = f"{label}: certificate {site['certificate']}"
+        for kind in ("certificate", "key"):
+            require(files[site[kind]].isascii(), f"{label}: {kind} {site[kind]} must be ASCII PEM.")
         starts, ends, names = certificate(files[site["certificate"]], name)
         require(ssl.cert_time_to_seconds(ends) > now, f"{name} expired on {ends}.")
         require(ssl.cert_time_to_seconds(starts) <= now, f"{name} is not valid until {starts}.")
@@ -529,8 +551,10 @@ def session_check(api, path, indent, denied):
 {pad}}}"""
 
 
-def panel_routes(site, key, static):
+def panel_routes(site, context):
     options = site["management"]
+    key = f"{{file.{context.management_key}}}"
+    static = context.static
     check = f"/api/v1/fleets/{options['fleetId']}/management-session/check"
     upstream = f"127.0.0.1:{site['target']}"
     left, right = DELIMITERS
@@ -546,7 +570,7 @@ def panel_routes(site, key, static):
             handle_response @forbidden {
                 respond 403
             }"""
-    page = (f'{left}- $page := httpInclude "/subspace-management/panel" -{right}'
+    page = (f'{left}- $page := httpInclude "{context.panel}" -{right}'
             f'{left}- $parts := splitn "<head>" 2 $page -{right}'
             f'{left}- if eq (len $parts) 2 -{right}{left} $parts._0 {right}'
             '<head><script src="/subspace-management/bootstrap.js" defer></script>'
@@ -574,6 +598,8 @@ def panel_routes(site, key, static):
             file_server
         }}
         respond /subspace-management/sign-in-required 401
+        # The raw config file: the installer owns it, and its writes cannot land under ProtectSystem.
+        respond @rawConfig 403
         route @pairedManagement {{
             header Cache-Control "private, no-store"
             @foreignOrigin {{
@@ -625,23 +651,28 @@ def site_block(site, context):
     if gateway:
         cidrs = " ".join(gateway["sources"])
         matchers.append(f"@gatewayWrite {{\n        remote_ip {cidrs}\n        not method {READ_METHODS}\n    }}")
+        # A read-only source opens no connection upgrade, such as a WebSocket, with the stored credential.
+        matchers.append(f"@gatewayUpgrade {{\n        remote_ip {cidrs}\n        header Upgrade *\n    }}")
         matchers.append(f"@gateway remote_ip {cidrs}")
         handlers.append("respond @gatewayWrite 403")
+        handlers.append("respond @gatewayUpgrade 403")
         handlers.append(f"""reverse_proxy @gateway {target} {{
             header_up Host {{upstream_hostport}}
-            header_up Authorization "Bearer {context.tokens[gateway['credential']]}"
+            header_up Authorization "Bearer {{file.{context.tokens / gateway['credential']}}}"
             header_up -Cookie
             header_up -X-API-Key
         }}""")
     include = ""
     if "management" in site:
-        matchers.append("@panelInclude {\n        path /subspace-management/panel\n        remote_ip 127.0.0.1/32\n"
+        matchers.append(f"@panelInclude {{\n        path {context.panel}\n        remote_ip 127.0.0.1/32\n"
                         "        header Caddy-Templates-Include *\n    }")
         matchers.append("@management path_regexp ^/(v0|v8)/management(/|$)")
+        matchers.append("@rawConfig path /v0/management/config.yaml /v8/management/config.yaml")
         matchers.append("@pairedManagement {\n        path_regexp ^/(v0|v8)/management(/|$)\n"
                         f'        header Authorization "Bearer {MANAGED_SESSION}"\n    }}')
-        # templates' httpInclude asks for the panel as a loopback request, which no client of a private
-        # listener can make; the panel itself is CLIProxyAPI's public sign-in page.
+        # templates' httpInclude asks for the panel as a loopback request with its own header, at a path that only
+        # Caddy's configuration names (derived from the management key). It comes first because that request has
+        # no allowed source; a client of a loopback overlay site that sends the header still cannot name the path.
         include = f"""        route @panelInclude {{
             rewrite * /management.html
             reverse_proxy {target} {{
@@ -651,7 +682,7 @@ def site_block(site, context):
             }}
         }}
 """
-        handlers.append(panel_routes(site, context.management_key, context.static).strip())
+        handlers.append(panel_routes(site, context).strip())
     if upstream == FILE_SERVED:
         handlers.append(context.previews.strip())
     elif upstream == "api":
@@ -687,14 +718,18 @@ def render(cfg, layout, officer, files, tokens, management_key, caddy):
         wanted.update(zip(OFFICER_TLS, officer[1:]))
         endpoints.add(f"{cfg['officerCode']['address']} 443")
     static = layout.settings / "static"
+    panel = ""
     if management(cfg):
         wanted["static/bootstrap.js"] = PANEL_SCRIPT.read_text()
+        wanted[MANAGEMENT_KEY] = management_key
+        panel = "/subspace-management/panel-" + hmac.new(management_key.encode(), b"panel", hashlib.sha256).hexdigest()
+    wanted.update((f"{TOKENS_FOLDER}/{name}", token) for name, token in tokens.items())
     handlers = mockups.files(layout.previews)
     for site in cfg["sites"]:
         copies = {kind: f"tls/site-{site[kind]}" for kind in ("certificate", "key")}
         wanted.update((copy, files[site[kind]].decode("ascii")) for kind, copy in copies.items())
-        context = Context(layout.settings / copies["certificate"], layout.settings / copies["key"], tokens, handlers,
-                          management_key, static)
+        context = Context(layout.settings / copies["certificate"], layout.settings / copies["key"],
+                          layout.settings / TOKENS_FOLDER, layout.settings / MANAGEMENT_KEY, handlers, static, panel)
         blocks.append(site_block(site, context))
         endpoints.add(f"{site['address']} {site['port']}")
     text = caddyfile(layout.storage, blocks)
@@ -708,25 +743,36 @@ def render(cfg, layout, officer, files, tokens, management_key, caddy):
 REPLACED_ACCOUNTS = ("ss-fleet-preview", "ss-fleet-officer-code", "subspace-local-gateway")
 REPLACED_FILES = ("preview.Caddyfile", "officer-code/Caddyfile", "officer-code/tls.crt", "officer-code/tls.key")
 REPLACED_UNITS = ("subspace-local-gateway.service",)
+# The local demo's Caddyfile and its API certificate, in /etc/subspace-local-network beside the demo's Headscale
+# files, which stay.
+REPLACED_DEMO_FILES = ("Caddyfile", "api.crt", "api.key")
 
 
-def migrate(etc, previews, systemd, shared):
-    """Remove the replaced servers' files and, when shared, give the web server's group read access to previews
-    published before it served them (new ones get it from the publisher's UMask and the setgid store). Returns the
-    replaced units still installed, for the installer to retire."""
-    for name in REPLACED_FILES:
-        (etc / name).unlink(missing_ok=True)
+def migrate(etc, previews, systemd, shared, demo):
+    """Remove the replaced servers' files (demo is the local demo's folder) and, when shared, give the web server's
+    group read access to previews published before it served them (new ones get it from the publisher's UMask and
+    the setgid store). The publisher may remove a preview meanwhile. Returns the replaced units still installed,
+    for the installer to retire."""
+    for path in (*(etc / name for name in REPLACED_FILES), *(demo / name for name in REPLACED_DEMO_FILES)):
+        path.unlink(missing_ok=True)
     if shared:
         gid = grp.getgrnam(USER).gr_gid
         for root, folders, names in os.walk(previews):
             for name in [*folders, *names]:
-                path = Path(root) / name
-                info = path.lstat()
-                if stat.S_ISLNK(info.st_mode):
+                try:
+                    share(Path(root) / name, gid)
+                except FileNotFoundError:
                     continue
-                if info.st_gid != gid:
-                    os.lchown(path, -1, gid)
-                mode = 0o2750 if stat.S_ISDIR(info.st_mode) else stat.S_IMODE(info.st_mode) & 0o700 | 0o040
-                if stat.S_IMODE(info.st_mode) != mode:
-                    path.chmod(mode)
     return [unit for unit in REPLACED_UNITS if (systemd / unit).exists()]
+
+
+def share(path, gid):
+    """Give gid read access to a published preview's entry, as the publisher's UMask and setgid store would."""
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        return
+    if info.st_gid != gid:
+        os.lchown(path, -1, gid)
+    mode = 0o2750 if stat.S_ISDIR(info.st_mode) else stat.S_IMODE(info.st_mode) & 0o700 | 0o040
+    if stat.S_IMODE(info.st_mode) != mode:
+        path.chmod(mode)

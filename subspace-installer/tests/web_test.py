@@ -171,6 +171,8 @@ class FileTests(unittest.TestCase):
         other_crt, other_key = certificate(self.root, ["stargate.fleet.example.com"], "other")
         with self.assertRaisesRegex(Invalid, "key fleet.key is not an unencrypted key for certificate"):
             web.check_files(self.sites, {**files, "fleet.key": other_key.read_bytes()})
+        with self.assertRaisesRegex(Invalid, "certificate fleet.crt must be ASCII PEM"):
+            web.check_files(self.sites, {**files, "fleet.crt": files["fleet.crt"] + "\u00e9".encode()})
         with self.assertRaisesRegex(Invalid, "not a PEM certificate"):
             web.check_files(self.sites, {**files, "fleet.crt": b"not a certificate"})
         with self.assertRaisesRegex(Invalid, "must hold one bearer token"):
@@ -229,12 +231,11 @@ class HostTests(unittest.TestCase):
 
 
 class RenderTests(unittest.TestCase):
-    def render(self, entry, token="fixture-service-token-0001"):
+    def render(self, entry):
         [checked] = web.config([entry], UPSTREAMS, RESERVED)
-        tokens = {checked["readGateway"]["credential"]: token} if "readGateway" in checked else {}
-        return web.site_block(checked, web.Context(Path("/tls/site.crt"), Path("/tls/site.key"), tokens,
-                                                   mockups.files(Path("/previews")), "fixture-management-key",
-                                                   Path("/static")))
+        return web.site_block(checked, web.Context(Path("/tls/site.crt"), Path("/tls/site.key"), Path("/tokens"),
+                                                   Path("/keys/management-key"), mockups.files(Path("/previews")),
+                                                   Path("/static"), "/subspace-management/panel-fixture"))
 
     def test_a_site_block_restricts_sources_paths_and_methods(self):
         block = self.render(site(paths=["/api/"], methods=["GET"]))
@@ -246,15 +247,23 @@ class RenderTests(unittest.TestCase):
         self.assertIn("reverse_proxy 127.0.0.1:8484 {\n            header_up Host {upstream_hostport}", block)
         self.assertNotIn("Authorization", block)
 
-    def test_a_read_gateway_sends_only_the_current_credential(self):
-        entry = site(readGateway={"sources": ["10.20.0.6/32"], "credential": "stargate-token"},
-                     allow=["10.20.1.5/32", "10.20.0.6/32"])
-        first = self.render(entry)
-        self.assertIn('header_up Authorization "Bearer fixture-service-token-0001"', first)
-        self.assertIn("not method GET HEAD OPTIONS", first)
-        replaced = self.render(entry, "fixture-service-token-0002")
-        self.assertIn("fixture-service-token-0002", replaced)
-        self.assertNotIn("fixture-service-token-0001", replaced)
+    def test_a_read_gateway_reads_its_credential_from_a_file_and_refuses_writes_and_upgrades(self):
+        block = self.render(site(readGateway={"sources": ["10.20.0.6/32"], "credential": "stargate-token"},
+                                 allow=["10.20.1.5/32", "10.20.0.6/32"]))
+        # Caddy reads the token file on each request: neither the Caddyfile nor its JSON holds the token, and a
+        # replaced file is the only one sent.
+        self.assertIn('header_up Authorization "Bearer {file./tokens/stargate-token}"', block)
+        self.assertIn("not method GET HEAD OPTIONS", block)
+        self.assertIn("@gatewayUpgrade {\n        remote_ip 10.20.0.6/32\n        header Upgrade *\n    }", block)
+        self.assertIn("respond @gatewayUpgrade 403", block)
+
+    def test_port_80_and_any_fleet_service_port_are_refused(self):
+        with self.assertRaisesRegex(Invalid, "port 80 is Caddy's HTTP port"):
+            web.config([site(port=80)], UPSTREAMS, RESERVED)
+        # A fleet service's port, on or off, is reached only by naming the service.
+        with self.assertRaisesRegex(Invalid, "upstream 3001 is a fleet service's port: name the service"):
+            web.config([site(upstream=3001)], {**UPSTREAMS, "subspace-api": None}, set(), protected={3000, 3001})
+        self.assertEqual(web.config([site(upstream=9000)], UPSTREAMS, set(), protected={3000})[0]["target"], 9000)
 
     def test_an_api_site_never_serves_development_sign_in(self):
         block = self.render(site(name="demo-api", hosts=["api.subspace.test"], upstream="api"))
@@ -281,9 +290,8 @@ class RenderTests(unittest.TestCase):
                           site(name="cpa", hosts=["cpa.fleet.example.com"], upstream="cliproxy",
                                management={"fleetId": FLEET, "apiOrigin": "https://api.example.com"})):
                 [checked] = web.config([entry], UPSTREAMS, RESERVED)
-                blocks.append(web.site_block(checked, web.Context(crt, key, {"token": "fixture-service-token-0001"},
-                                                                  mockups.files(folder), "fixture-management-key",
-                                                                  folder)))
+                blocks.append(web.site_block(checked, web.Context(crt, key, folder, folder / "key", mockups.files(folder),
+                                                                  folder, "/subspace-management/panel-fixture")))
             text = web.caddyfile(folder / "caddy", blocks)
             adapted = web.adapt(CADDY, text)
             text = json.dumps(adapted)
@@ -302,11 +310,13 @@ class MigrationTests(unittest.TestCase):
     def test_the_replaced_servers_files_go_and_earlier_previews_become_readable(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            etc, previews, systemd = root / "etc", root / "previews", root / "systemd"
-            for path in (etc / "officer-code", previews / "bundles" / "one", systemd):
+            etc, previews, systemd, demo = root / "etc", root / "previews", root / "systemd", root / "demo"
+            for path in (etc / "officer-code", previews / "bundles" / "one", systemd, demo):
                 path.mkdir(parents=True)
             for name in web.REPLACED_FILES:
                 (etc / name).write_text("old")
+            for name in (*web.REPLACED_DEMO_FILES, "headscale.yaml"):
+                (demo / name).write_text("demo")
             published = previews / "bundles" / "one" / "index.html"
             published.write_text("preview")
             published.chmod(0o600)
@@ -314,15 +324,32 @@ class MigrationTests(unittest.TestCase):
             (systemd / "subspace-local-gateway.service").write_text("[Unit]\\n")
             group = SimpleNamespace(gr_gid=os.getgid())
             with patch.object(web.grp, "getgrnam", return_value=group):
-                self.assertEqual(web.migrate(etc, previews, systemd, shared=True), ["subspace-local-gateway.service"])
+                self.assertEqual(web.migrate(etc, previews, systemd, shared=True, demo=demo),
+                                 ["subspace-local-gateway.service"])
             self.assertFalse(any((etc / name).exists() for name in web.REPLACED_FILES))
             self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o640)
             self.assertEqual(stat.S_IMODE((previews / "bundles").stat().st_mode), 0o2750)
             (systemd / "subspace-local-gateway.service").unlink()
             published.chmod(0o600)
             # Without previews the store is left alone.
-            self.assertEqual(web.migrate(etc, previews, systemd, shared=False), [])
+            self.assertEqual(web.migrate(etc, previews, systemd, shared=False, demo=demo), [])
             self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o600)
+            # The demo's Headscale files stay.
+            self.assertEqual(sorted(path.name for path in demo.iterdir()), ["headscale.yaml"])
+
+    def test_a_preview_the_publisher_removes_meanwhile_is_skipped(self):
+        with tempfile.TemporaryDirectory() as work:
+            previews = Path(work)
+            kept = previews / "kept.html"
+            kept.write_text("kept")
+            kept.chmod(0o600)
+            # The walk lists an entry the publisher has removed by the time it is changed.
+            listing = [(str(previews), [], ["gone.html", "kept.html"])]
+            with patch.object(web.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid())), \
+                    patch.object(web.os, "walk", return_value=listing):
+                self.assertEqual(web.migrate(previews / "etc", previews, previews / "systemd", shared=True,
+                                             demo=previews / "demo"), [])
+            self.assertEqual(stat.S_IMODE(kept.stat().st_mode), 0o640)
 
 
 class PlanTests(unittest.TestCase):
@@ -339,10 +366,15 @@ class PlanTests(unittest.TestCase):
             with patch.object(web, "adapt", side_effect=lambda caddy, text: {"adapted": text}):
                 plan = web.render(cfg, layout, ("# officer block\\n", "officer cert", "officer key"), files, {},
                                   "fixture-management-key", "caddy")
-            self.assertEqual(sorted(plan.files), ["static/bootstrap.js", "tls/officer-code.crt", "tls/officer-code.key",
+            self.assertEqual(sorted(plan.files), ["keys/management-key", "static/bootstrap.js",
+                                                  "tls/officer-code.crt", "tls/officer-code.key",
                                                   "tls/site-cpa.key", "tls/site-fleet.crt", "tls/site-fleet.key"])
             self.assertEqual(plan.files["tls/site-fleet.key"], "key\\n")
             self.assertEqual(plan.config, {"adapted": plan.caddyfile})
+            self.assertEqual(plan.files["keys/management-key"], "fixture-management-key")
+            self.assertNotIn("fixture-management-key", plan.caddyfile)
+            # The panel's own include path is named only in Caddy's configuration.
+            self.assertRegex(plan.caddyfile, r"path /subspace-management/panel-[0-9a-f]{64}\n")
             self.assertEqual(plan.caddyfile.count("admin off"), 1)
             self.assertIn("# officer block", plan.caddyfile)
             self.assertIn(f"tls {layout.settings}/tls/site-fleet.crt {layout.settings}/tls/site-fleet.key", plan.caddyfile)
@@ -488,6 +520,10 @@ class LiveSiteTests(unittest.TestCase):
                 (layout.settings / name).write_text(content)
             config = folder / "caddy.json"
             config.write_text(json.dumps(plan.config))
+            # Neither the Caddyfile nor the JSON Caddy runs holds a token or the management key.
+            for secret in ("fixture-service-token-0001", "fixture-management-key"):
+                self.assertNotIn(secret, plan.caddyfile)
+                self.assertNotIn(secret, config.read_text())
             context = ssl.create_default_context(cafile=str(crt))
 
             def request(host, path, method="GET", headers=None, body=None):
@@ -563,6 +599,16 @@ class LiveSiteTests(unittest.TestCase):
                     self.assertEqual(request("previews.fleet.example.com", "/p/orion/demo/")[2], b"preview")
                     self.assertEqual(request("previews.fleet.example.com", "/p/orion/demo/", "POST", body=b"")[0], 403)
                     self.assertEqual(request("previews.fleet.example.com", "/")[0], 404)
+                    # A read-gateway source opens no upgraded connection with the stored token.
+                    count = len(seen)
+                    self.assertEqual(request("sessions.fleet.example.com", "/api/v1/events", headers={
+                        "Connection": "Upgrade", "Upgrade": "websocket"})[0], 403)
+                    self.assertEqual(len(seen), count)
+                    # A14: a replaced token file is read on the next request, with no restart.
+                    (layout.settings / "tokens/token").write_text("fixture-service-token-0002")
+                    request("sessions.fleet.example.com", "/api/v1/sessions")
+                    self.assertEqual(seen[-1][2]["Authorization"], "Bearer fixture-service-token-0002")
+                    (layout.settings / "tokens/token").write_text("fixture-service-token-0001")
                     # A12, A13: the read gateway swaps in the stored token and drops cookies and API keys.
                     count = len(seen)
                     status, _, _ = request("sessions.fleet.example.com", "/api/v1/sessions", headers={
@@ -616,6 +662,18 @@ class LiveSiteTests(unittest.TestCase):
                             self.assertEqual(len(seen), count + 1)
                     self.assertEqual(request("cpa.fleet.example.com", "/v8/management/config", headers={
                         **paired, "Cookie": "subspace_management_session=wrong"})[0], 401)
+                    # The raw config file is never served through the site, to a paired panel or a key holder.
+                    count = len(seen)
+                    for path, headers in (("/v8/management/config.yaml", paired), ("/v0/management/config.yaml", paired),
+                                          ("/V8/management//config.yaml", {"Authorization": "Bearer own-key"})):
+                        self.assertEqual(request("cpa.fleet.example.com", path, headers=headers)[0], 403, path)
+                    self.assertEqual(len(seen), count)
+                    # Only Caddy's own templates request reaches the panel include: a loopback client of the site that
+                    # sends the include header at the old path is an ordinary request to CLIProxyAPI.
+                    status, _, body = request("cpa.fleet.example.com", "/subspace-management/panel",
+                                              headers={"Caddy-Templates-Include": "1"})
+                    self.assertEqual(seen[-1][1], "/subspace-management/panel")
+                    self.assertNotIn(b"<title>Panel</title>", body)
                     status, _, _ = request("cpa.fleet.example.com", "/v0/management/config",
                                            headers={"Authorization": "Bearer own-key", "Cookie": session})
                     self.assertEqual(seen[-1][2]["Authorization"], "Bearer own-key")

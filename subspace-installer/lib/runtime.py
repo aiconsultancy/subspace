@@ -116,6 +116,8 @@ SUBSPACE_AGENT_API_PORT = 3001
 SUBSPACE_DATABASE_PORT = 5432
 # Matches the Ergo container's service group in subspace-irc/Dockerfile.
 ERGO_GID = 10001
+# The local demo's network folder (vm/local-demo-network.sh), where its replaced Caddy left files.
+LOCAL_DEMO_NETWORK = Path("/etc/subspace-local-network")
 ACCOUNT = r"[a-zA-Z][a-zA-Z0-9_-]{0,31}"
 ERGO_ACCOUNT = r"[a-z][a-z0-9_-]{0,31}"
 UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
@@ -1587,9 +1589,22 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
                 "agentsview": view["port"] if view["enabled"] else None, "proxy": proxy_port,
                 "previews": previews["port"] if previews["enabled"] else None,
                 "subspace-api": SUBSPACE_API_PORT if memory_options["localApi"] or loopback_api(api) else None}
-    sites = web.config(cfg.get("sites"), services, set(listeners) | occupied, officer_hosts)
-    # The web server's private listeners: no engine may take their ports.
-    listeners.extend(sorted(({site["port"] for site in sites} | ({443} if officer_web else set())) - set(listeners)))
+    # Every loopback port a fleet service has or may have, on or off: a site reaches each only by naming the
+    # service, with that upstream's guards (the API's development sign-in block, say), never as a raw port.
+    protected = {SUBSPACE_API_PORT, SUBSPACE_AGENT_API_PORT, SUBSPACE_DATABASE_PORT, dashboard["port"], proxy_port,
+                 view["port"], agentsview.READER_PORT, previews["port"], (stargate_api or {}).get("port", 8484),
+                 *installed_engine_ports()}
+    if type(view_options.get("historyPort")) is int:
+        protected.add(view_options["historyPort"])
+    for key in ("url", "agentUrl", "agentMcpUrl"):
+        parts = urlsplit((api or {}).get(key) or "")
+        if parts.hostname in {"localhost", LOOPBACK, "::1"}:
+            protected.add(parts.port or (443 if parts.scheme == "https" else 80))
+    sites = web.config(cfg.get("sites"), services, set(listeners) | occupied, officer_hosts, protected)
+    # The web server's private listeners, and the other loopback services its sites name: no engine may take
+    # their ports.
+    web_ports = {site["port"] for site in sites} | {site["target"] for site in sites if type(site["upstream"]) is int}
+    listeners.extend(sorted((web_ports | ({443} if officer_web else set())) - set(listeners)))
     require(not (api or {}).get("fleetApiUrl") or stargate_api,
             "api.fleetApiUrl is the address of Stargate's Fleet API, which is off: set stargate.api, or remove it.")
     checkout = fleet_checkout.settings(cfg.get("fleetCheckout"), local_repositories,
@@ -3138,26 +3153,55 @@ def irc_officer(cfg, person, registration):
 def render_proxy(cfg, tokens):
     home = account(PROXY, STATE / "proxy")
     proxy = cfg["proxy"]
+    panel = web.management(cfg)
     options = {
         "server": {"host": LOOPBACK, "port": proxy["port"], "kv-store": {"disabled": True}},
         "oauth": {"auth-dir": str(home / "auth")},
         "access": {"api-keys": [proxy["key"]]},
         # The paired panel is CLIProxyAPI's own, served through the web server's management site.
-        "management": {"allow-remote": False, "disable-control-panel": not web.management(cfg)},
+        "management": {"allow-remote": False, "disable-control-panel": not panel},
         "routing": {"retry": {"request-retry": proxy["requestRetries"]}},
         "plugins": {"enabled": False},
     }
     if "proxy-management-key" in tokens:
-        options["management"]["secret-key"] = tokens["proxy-management-key"]
+        key = tokens["proxy-management-key"]
+        # The paired panel can read this file back, so it then holds only the key's bcrypt form, which CLIProxyAPI
+        # accepts as is (it cannot write its own hash back to the read-only file).
+        options["management"]["secret-key"] = management_hash(key) if panel else key
     config_path = save_settings("proxy", options, PROXY)
+    # CLIProxyAPI keeps the panel it downloads beside its config unless told otherwise; /etc is read-only to it.
+    env = {"MANAGEMENT_STATIC_PATH": str(home / "static")} if panel else None
     return serve_unit("proxy", "CLIProxyAPI model proxy", f"{APP}/bin/cli-proxy-api --local-model --config {config_path}", PROXY, user_paths=[home],
-                      service_options=memory.SHARED_OPTIONS)
+                      env=env, service_options=memory.SHARED_OPTIONS)
+
+
+def management_hash(key):
+    """CLIProxyAPI's bcrypt form of its management key, at CLIProxyAPI's own cost (10), from the pinned Caddy, which
+    the web server needs anyway. Kept while the key is the same, so proxy.json changes only with the key."""
+    path = ETC / "proxy-management-key.bcrypt"
+    digest = hashlib.sha256(key.encode()).hexdigest()
+    if path.exists():
+        saved_digest, _, saved = path.read_text().strip().partition(" ")
+        if hmac.compare_digest(saved_digest, digest) and saved.startswith("$2"):
+            return saved
+    result = subprocess.run([str(APP / "bin/caddy"), "hash-password", "--algorithm", "bcrypt", "--bcrypt-cost", "10"],
+                            input=key, capture_output=True, text=True)
+    value = result.stdout.strip()
+    require(result.returncode == 0 and value.startswith("$2"), "Caddy could not hash the CLIProxyAPI management key.")
+    write(path, f"{digest} {value}\n")
+    return value
 
 
 def loopback_api(api):
     """Whether the api block's Subspace API is this VM's, on its usual loopback port."""
     parts = urlsplit((api or {}).get("url") or "")
     return parts.hostname in {"localhost", LOOPBACK} and parts.port == SUBSPACE_API_PORT
+
+
+def installed_engine_ports():
+    """The OpenCode engines' allocated loopback ports, when this run can read them."""
+    path = STATE / "engine-ports.json"
+    return set(read_json(path).values()) if os.access(path, os.R_OK) else set()
 
 
 def management_key_wanted(cfg):
@@ -3242,7 +3286,7 @@ def render_mockups(cfg):
         mockups.TMPFILES.unlink(missing_ok=True)
         return []
     # The web server, whose account render() creates first, reads the published previews through the group.
-    home = account(mockups.USER, STATE / "previews", 0o2750, web.USER)
+    home = account(mockups.USER, STATE / mockups.STORE, 0o2750, web.USER)
     sockets = mockups.SOCKETS
     directory(sockets.parent, 0o711)
     directory(sockets, 0o711)
@@ -3265,9 +3309,9 @@ def render_mockups(cfg):
 
 def render_web(cfg, ports, seed, tokens, after):
     """The fleet's one web server (lib/web.py): previews, the officer code view and the operator's sites."""
-    layout = web.Layout(ETC / "web", STATE / "web" / "caddy", STATE / "previews")
+    layout = web.Layout(ETC / "web", STATE / "web" / "caddy", STATE / mockups.STORE)
     caddy, adapted, listeners, upstreams = (layout.settings / "Caddyfile", layout.settings / "caddy.json",
-                                            ETC / "web-listeners", ETC / "web-services")
+                                            ETC / web.LISTENERS_FILE, ETC / web.SERVICES_FILE)
     officer_sites, officer_network = ETC / "officer-code-sites.json", ETC / "officer-code-network.json"
     plan = None
     if web.enabled(cfg):
@@ -3284,7 +3328,7 @@ def render_web(cfg, ports, seed, tokens, after):
         plan = web.render(cfg, layout, officer, files, web.tokens(cfg["sites"], files),
                           tokens.get("proxy-management-key"), APP / "bin/caddy")
         directory(layout.storage, 0o700, web.USER)
-        for folder in (layout.settings, layout.settings / "tls", layout.settings / "static"):
+        for folder in (layout.settings, *(layout.settings / name for name in web.FOLDERS)):
             directory(folder, 0o750, group=web.USER)
         for name, content in plan.files.items():
             write(layout.settings / name, content, 0o640, web.USER)
@@ -3296,7 +3340,7 @@ def render_web(cfg, ports, seed, tokens, after):
     if not cfg["officerCode"]:
         officer_sites.unlink(missing_ok=True)
         officer_network.unlink(missing_ok=True)
-    for folder in ("tls", "static"):
+    for folder in web.FOLDERS:
         for path in (layout.settings / folder).glob("*"):
             if f"{folder}/{path.name}" not in (plan.files if plan else {}):
                 path.unlink()
@@ -4559,7 +4603,7 @@ def render(cfg, extra, prune=False):
         # Before the previews, whose store the web server's group reads.
         account(web.USER, STATE / "web")
     previews = render_mockups(cfg)
-    replaced = web.migrate(ETC, STATE / "previews", SYSTEMD, shared=bool(previews))
+    replaced = web.migrate(ETC, STATE / mockups.STORE, SYSTEMD, shared=bool(previews), demo=LOCAL_DEMO_NETWORK)
     units.extend(previews)
     units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
     units.insert(0, render_firewall(cfg))

@@ -147,7 +147,14 @@ the nginx include's routes in Caddy:
   with `Cookie` removed.
 
 The management key is the installer's existing `proxy-management-key`
-(amended REQ-06): the one CLIProxyAPI is configured with. It is generated when absent, embedded only
+(amended REQ-06). With a management site, proxy.json holds only its bcrypt form
+(cost 10, from `caddy hash-password`, kept in a root-only file while the key
+is unchanged), because the panel can read proxy.json back and CLIProxyAPI cannot
+write its own hash under `ProtectSystem=strict`; Caddy refuses the raw
+`config.yaml` routes; the plaintext key is a root:ss-fleet-web 0640 file Caddy
+reads per request; and the unit sets `MANAGEMENT_STATIC_PATH` to
+`/var/lib/subspace-fleet/proxy/static`, as CLIProxyAPI otherwise downloads its
+panel beside its read-only config. It is generated when absent, embedded only
 in the root-owned, `0640 root:ss-fleet-web` Caddyfile, never printed. With a
 management site the installer turns CLIProxyAPI's control panel on.
 
@@ -241,6 +248,9 @@ Results are recorded in each task's Evidence. `smoke.sh` passed every step up to
 - Previews published while an old publisher is still running (between render and restart) keep `0600` modes until the next run converges them.
 - Release with the next installer release; operators must move nginx sites into `sites` before upgrading.
 - The development sign-in block relies on no other API route starting with `/api/v1/auth/dev`; a future route there would be refused by every `api` site.
+- Only `subspace-setup` reconciles the lockdown's exception for the API's port; the README says to run it after adding or removing an `api` site.
+- The whole Caddy configuration is first adapted at render, after prepare. Port 80, the one site setting Caddy refuses that validate() did not, is now refused up front; adapting in prepare would need the pinned Caddy before install.sh has installed it.
+- The previews file server follows symlinks. Stargate's publisher (`scripts/preview-store.ts`, `preview-bundle.ts`) writes regular files only (staged symlinks and hard links are refused) and its only symlinks point at its own bundles, so serving another file needs the publisher's account; Caddy has no option to refuse symlinks there.
 - The local demo was not run end to end (it needs a Lima VM and downloads Headscale); its parts are tested offline.
 - Follow-up (deferred from the code review, F4): render Caddy's JSON directly instead of a Caddyfile adapted by `caddy adapt` and patched to drop its catch-all TLS policy.
 - An existing local demo VM gets a new API certificate on its next setup run; the host installer refreshes the Desktop profile's `api_ca_pem` on the same run.
@@ -257,4 +267,5 @@ Results are recorded in each task's Evidence. `smoke.sh` passed every step up to
 - [task-06-docs.md](task-06-docs.md): documentation and nginx removal.
 - [task-07-overlay-sites-and-fleet-gateway.md](task-07-overlay-sites-and-fleet-gateway.md): loopback overlay sites and removal of `cmd/fleet-gateway`.
 - [task-08-local-demo-and-teams.md](task-08-local-demo-and-teams.md): the local demo's API on the one Caddy; Teams guidance.
+- [task-10-model-review-fixes.md](task-10-model-review-fixes.md): the model reviews' findings on PR #190 (panel asset path, management key at rest, preflight before ingress, raw-port guard, and the P2/P3 list).
 - [task-09-review-structure.md](task-09-review-structure.md): the code review's structural fixes (web rendering in `lib/web.py`, one upstream table, no cross-process planned accounts).

@@ -410,10 +410,12 @@ On the fleet VM, declare a `cliproxy`
 }
 ```
 
-The installer turns on CLIProxyAPI's control panel and gives the web server
-the fleet's CLIProxyAPI management key, the secrets directory's
-`proxy-management-key` or one it generates. The key stays in the web server's
-root-owned configuration; it is never printed, logged or sent to the browser.
+The installer turns on CLIProxyAPI's control panel, which CLIProxyAPI keeps in
+its own home, and gives the web server the fleet's CLIProxyAPI management key,
+the secrets directory's `proxy-management-key` or one it generates. The key
+stays in a root-owned file the web server reads; CLIProxyAPI's own config holds
+only its bcrypt hash, the raw config file is not served through the site, and
+the key is never printed, logged or sent to the browser.
 The web server checks each paired session with the Subspace API, supplies the
 key to CLIProxyAPI on loopback, and refuses changes from other origins.
 

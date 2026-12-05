@@ -466,8 +466,9 @@ class InstalledFleet(unittest.TestCase):
         caddyfile = (self.etc / "web/Caddyfile").read_text()
         self.assertEqual(caddyfile.count("admin off"), 1)
         for text in ("http://:8090 {", "https://orion.code.fleet.example.com {", "https://sessions.fleet.example.com {",
-                     "https://cpa.fleet.example.com:8443 {", 'Authorization "Bearer fixture-view-token-0001"',
-                     'Authorization "Bearer fixture-proxy-management-key"',
+                     "https://cpa.fleet.example.com:8443 {",
+                     f'Authorization "Bearer {{file.{self.etc}/web/tokens/view-token}}"',
+                     f'Authorization "Bearer {{file.{self.etc}/web/keys/management-key}}"',
                      f"tls {self.etc}/web/tls/site-fleet.crt {self.etc}/web/tls/site-fleet.key"):
             self.assertIn(text, caddyfile)
         self.assertEqual((self.etc / "web-listeners").read_text(), "10.20.0.6 443\n10.20.0.7 8443\n")
@@ -477,6 +478,11 @@ class InstalledFleet(unittest.TestCase):
         self.assertIn("User=ss-fleet-web", unit)
         self.assertIn(f"caddy run --config {self.etc}/web/caddy.json", unit)
         self.assertEqual(json.loads((self.etc / "web/caddy.json").read_text()), {"adapted": len(caddyfile)})
+        # The token and the management key are files Caddy reads per request, not part of its configuration.
+        self.assertEqual((self.etc / "web/tokens/view-token").read_text(), "fixture-view-token-0001")
+        self.assertEqual((self.etc / "web/keys/management-key").read_text(), "fixture-proxy-management-key")
+        for secret in ("fixture-view-token-0001", "fixture-proxy-management-key"):
+            self.assertNotIn(secret, caddyfile)
         # The fleet services the web server connects to, for subspace-setup's lockdown.
         self.assertEqual((self.etc / "web-services").read_text(), "agentsview\nproxy\n")
         self.assertIn("AmbientCapabilities=CAP_NET_BIND_SERVICE", unit)
@@ -486,9 +492,9 @@ class InstalledFleet(unittest.TestCase):
         config["sites"] = [view]
         self.render(config, secrets)
         caddyfile = (self.etc / "web/Caddyfile").read_text()
-        self.assertIn("fixture-view-token-0002", caddyfile)
-        self.assertNotIn("fixture-view-token-0001", caddyfile)
+        self.assertEqual((self.etc / "web/tokens/view-token").read_text(), "fixture-view-token-0002")
         self.assertNotIn("cpa.fleet.example.com", caddyfile)
+        self.assertFalse((self.etc / "web/keys/management-key").exists())
         self.assertEqual((self.etc / "web-listeners").read_text(), "10.20.0.6 443\n")
         self.assertEqual((self.etc / "web-services").read_text(), "agentsview\n")
         self.assertNotIn("bootstrap.js", os.listdir(self.etc / "web/static"))
