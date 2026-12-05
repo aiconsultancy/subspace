@@ -1650,6 +1650,7 @@ class FixtureServer(ThreadingHTTPServer):
         for row, detail in self.fixture.decisions.values():
             save_decision_revision(self.fixture, row, detail, ['created'])
         self.fleet_initiative = fleet_initiative(fleet_api_url, fleet_irc_port)
+        self.secondary_fleet = None
         self.irc_credential = irc_credential
         # Off: the fixture person belongs to no initiative.
         self.memberships = memberships
@@ -1863,6 +1864,8 @@ class Handler(BaseHTTPRequestHandler):
                 dict(id='ca2aabe7-68bd-4e82-9b76-d577ddf987ac', name='Design Studio', channels='#design, #releases'),
                 dict(id='47d093d1-2498-4943-b0fd-b816d3b83425', name='Observatory', channels='#data, #forecast'),
             ] + ([self.server.fleet_initiative] if fixture.fleet else []))
+        if method == 'GET' and path == '/api/v1/fleets/borealis' and self.server.secondary_fleet:
+            return 200, self.server.secondary_fleet
         if method == 'GET' and path == '/api/v1/projects':
             return 200, page(fixture.projects, query, 'projects')
         checkout = re.fullmatch(r'/api/v1/projects/([^/]+)/repositories(/fleet-checkout)?', path)
@@ -2262,6 +2265,8 @@ def main():
                         help='Choose which fictional Decisions response to capture.')
     parser.add_argument('--fleet', action='store_true',
                         help='Add the fictional FLT, NAV, MAP, WARP and RELAY projects and their issues, for web Space evidence.')
+    parser.add_argument('--shared-fleets', action='store_true',
+                        help='Assign a second fleet to the fleet fixture initiative.')
     parser.add_argument('--fleet-api-url', metavar='URL',
                         help="With --fleet, the aurora fleet's Fleet API address (default http://127.0.0.1:18484).")
     parser.add_argument('--fleet-irc-port', type=int, metavar='PORT',
@@ -2279,11 +2284,16 @@ def main():
     args = parser.parse_args()
     with FixtureServer(args.port, args.access_jwt, fail_chat_uploads=args.fail_chat_uploads,
                        updates_stream=not args.no_updates_stream, change_after=args.change_after,
-                       decision_scenario=args.decision_scenario, fleet=args.fleet,
+                       decision_scenario=args.decision_scenario, fleet=args.fleet or args.shared_fleets,
                        fleet_api_url=args.fleet_api_url, irc_credential=args.irc_credential,
                        memberships=not args.no_memberships,
                        initiatives_delay=args.initiatives_delay, fleet_irc_port=args.fleet_irc_port,
                        headscale_settings=args.headscale_settings, fleet_checkout=args.fleet_checkout) as server:
+        if args.shared_fleets:
+            ids = ['aurora', 'borealis']
+            server.fleet_initiative.update(fleetIds=ids, effectiveFleetIds=ids)
+            server.secondary_fleet = dict(id='borealis', name='Borealis',
+                                          fleetApiUrl='https://borealis.example.test')
         print(f'Subspace API fixture on {server.origin}', flush=True)
         print(f'SUBSPACE_API_URL={server.origin}/api', flush=True)
         server.serve_forever()

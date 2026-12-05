@@ -390,6 +390,10 @@ fn settled_choice(
 /// An initiative assigned to a fleet whose details could not be read.
 fn fleet_unresolved(item: &MemberInitiative) -> bool {
     item.fleet_id.is_some() && item.fleet.is_none()
+        || item
+            .assigned_fleet_ids()
+            .iter()
+            .any(|id| item.assigned_fleets().all(|fleet| &fleet.id != id))
 }
 
 fn authoritative(identity: &Result<String, Error>) -> bool {

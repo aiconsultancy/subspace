@@ -48,6 +48,7 @@
 #   CAPTURE_FLEET=1            the fixture adds the neutral FLT project and the demo world's NAV, MAP,
 #                              WARP and RELAY issues for web Space evidence
 #   CAPTURE_FLEET_SITES=<file> copy a fictional fleet-sites.json beside the fixture connection file
+#   CAPTURE_SHARED_FLEETS=1   give the fleet fixture initiative a second assigned fleet
 #   CAPTURE_FLEET_API=1        a fictional Stargate Fleet API (the aurora fleet) on loopback; saves the
 #                              Settings > Fleets token and configures the built-in Fleet Console on
 #                              macOS. With CAPTURE_FLEET=1 the API's aurora fleet records the address
@@ -181,6 +182,7 @@ if [ -n "${CAPTURE_INITIATIVES_DELAY:-}" ]; then
     api_args+=(--initiatives-delay "$CAPTURE_INITIATIVES_DELAY")
 fi
 if [ -n "${CAPTURE_FLEET:-}" ]; then api_args+=(--fleet); fi
+if [ -n "${CAPTURE_SHARED_FLEETS:-}" ]; then api_args+=(--shared-fleets); fi
 if [ -n "${CAPTURE_FLEET_IRC_PORT:-}" ]; then api_args+=(--fleet-irc-port "$CAPTURE_FLEET_IRC_PORT"); fi
 fleet_api=""
 if [ -n "${CAPTURE_FLEET_API:-}" ]; then
