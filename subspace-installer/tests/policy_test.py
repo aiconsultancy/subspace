@@ -269,14 +269,22 @@ class SiteTests(unittest.TestCase):
         self.assertIn("ip daddr 10.20.0.9 tcp dport 443 return", write.call_args_list[4].args[1])
         self.assertIn("missing.example.com did not resolve", said.getvalue())
         rules = write.call_args_list[0].args[1]
-        # The connections the web server opens on this host go to its sites' upstreams and the resolvers' DNS
+        # The connections the web server opens to this host go to its sites' upstreams and the resolvers' DNS
         # alone: not an engine (4096), the dashboard, Stargate's Fleet API or HTTPS, which no site needs. Its
         # listeners' replies are not new connections, so they are never matched.
-        self.assertIn('oifname "lo" meta skuid 705 meta l4proto tcp ct state new jump web_destinations', rules)
-        chain = rules[rules.index("chain web_destinations {"):]
-        self.assertEqual([line.strip() for line in chain[:chain.index("}")].splitlines()[1:-1]], [
-            "ip daddr 127.0.0.53 tcp dport 53 return", "ip daddr 127.0.0.1 tcp dport 8080 return",
-            "ip daddr 127.0.0.1 tcp dport 8317 return", "reject with tcp reset"])
+        # This host's addresses and Docker's bridges, before Docker's DNAT, TCP and UDP.
+        def chain(name):
+            lines = [line.strip() for line in rules[rules.index(f"chain {name} {{"):].splitlines()[1:]]
+            return lines[:lines.index("}")]
+        self.assertEqual(chain("web_output"), [
+            "type filter hook output priority -110; policy accept;",
+            "meta skuid 705 meta l4proto { tcp, udp } ct state new fib daddr type local jump web_destinations",
+            'meta skuid 705 meta l4proto { tcp, udp } ct state new oifname "docker0" jump web_destinations',
+            'meta skuid 705 meta l4proto { tcp, udp } ct state new oifname "br-*" jump web_destinations'])
+        self.assertEqual(chain("web_destinations"), [
+            "ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 return",
+            "ip daddr 127.0.0.1 tcp dport 8080 return", "ip daddr 127.0.0.1 tcp dport 8317 return",
+            "meta l4proto tcp reject with tcp reset", "reject"])
         self.assertNotIn("web_destinations", write.call_args_list[2].args[1])
         self.assertIn("dport 8080 meta skuid != { 0, 701, 705 }", rules)
         self.assertIn("dport 8317 meta skuid != { 0, 703, 704, 705 }", rules)

@@ -810,28 +810,37 @@ REPLACED_DEMO_FILES = ("Caddyfile", "api.crt", "api.key")
 PREVIEWS_SHARED = "web-previews-shared"
 
 
-def migrate(etc, previews, systemd, stop_publisher):
-    """Remove the replaced servers' files and, with stop_publisher (else None) and not yet done, give the web
-    server's group read access to previews published before it served them (new ones get it from the publisher's
-    UMask and the setgid store). The publisher still running wrote with its old UMask, so stop_publisher() stops it
-    first, saying whether it has; the install starts it again. The marker is written only after a confirmed stop
-    and a whole walk, so a failed stop leaves the migration to the next run. Returns the replaced units still
-    installed, for the installer to retire."""
+def migrate(etc, systemd):
+    """Remove the replaced servers' files. Returns the replaced units still installed, for the installer to
+    retire."""
     replaced = [*(etc / name for name in REPLACED_FILES), *(LOCAL_DEMO_NETWORK / name for name in REPLACED_DEMO_FILES)]
     for path in replaced:
         path.unlink(missing_ok=True)
+    return [unit for unit in REPLACED_UNITS if (systemd / unit).exists()]
+
+
+def share_previews(etc, previews, stop_publisher, start_publisher):
+    """Once, give the web server's group read access to previews published before it served them (new ones get it
+    from the publisher's UMask and the setgid store). The publisher still running wrote with its old UMask, so
+    stop_publisher() stops it first, saying whether it has; the activation that follows starts it again, and a
+    failed walk starts it here before stopping. The marker is written only after a confirmed stop and a whole
+    walk, so anything less leaves the sharing to the next install."""
     marker = etc / PREVIEWS_SHARED
-    if stop_publisher and not marker.exists():
-        if not stop_publisher():
-            print("subspace-fleet: the preview publisher did not stop, so previews published before the web server "
-                  "served them stay as they are until the next install.", file=sys.stderr)
-            return [unit for unit in REPLACED_UNITS if (systemd / unit).exists()]
+    if marker.exists():
+        return
+    if not stop_publisher():
+        print("subspace-fleet: the preview publisher did not stop, so previews published before the web server "
+              "served them stay as they are until the next install.", file=sys.stderr)
+        return
+    try:
         gid = grp.getgrnam(USER).gr_gid
         for _, folders, names, folder in os.fwalk(previews):
             for name in (*folders, *names):
                 share(folder, name, gid)
-        marker.write_text("")
-    return [unit for unit in REPLACED_UNITS if (systemd / unit).exists()]
+    except BaseException:
+        start_publisher()
+        raise
+    marker.write_text("")
 
 
 def share(folder, name, gid):

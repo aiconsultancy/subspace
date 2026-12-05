@@ -4433,7 +4433,7 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def render(cfg, extra, prune=False, systemd=True):
+def render(cfg, extra, prune=False):
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -4690,10 +4690,7 @@ def render(cfg, extra, prune=False, systemd=True):
         # Before the previews, whose store the web server's group reads.
         account(web.USER, STATE / "web")
     previews = render_mockups(cfg)
-    # Previews published before the web server served them are shared once the old publisher has stopped, which
-    # needs systemd: install.sh --no-systemd starts no unit again, so it leaves them to an install with systemd.
-    stop = (lambda: stop_units(previews)) if previews and systemd else None
-    replaced = web.migrate(ETC, STATE / mockups.STORE, SYSTEMD, stop)
+    replaced = web.migrate(ETC, SYSTEMD)
     units.extend(previews)
     units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
     units.insert(0, render_firewall(cfg, ports))
@@ -4930,9 +4927,8 @@ def main(args):
         configured = validate(config, read_json(ETC / "secrets.json", private=True), check_files=False)
         print(usage_guard_line(configured["usageGuard"], configured["members"][0]))
         return
-    # install.sh --no-systemd: the plan says what a run that leaves systemd and swap alone would do, and the render
-    # stops no unit (install.sh starts none again).
-    managed = not (verb in {"plan", "render"} and tail[-1:] == ["no-systemd"])
+    # install.sh --dry-run --no-systemd: the plan says what a run that leaves systemd and swap alone would do.
+    managed = not (verb == "plan" and tail[-1:] == ["no-systemd"])
     if not managed:
         tail = tail[:-1]
     if verb in {"prepare", "plan", "render"}:
@@ -4966,7 +4962,7 @@ def main(args):
             for root in captain_roots(cfg).values():
                 if root["notice"]:
                     print(root["notice"])
-            render(cfg, read_json(cache, private=True), prune, systemd=managed)
+            render(cfg, read_json(cache, private=True), prune)
             return
         directory = Path(tail[-2]) if tail[-2] else None
         previous = read_json(cache, private=True) if os.access(cache, os.R_OK) else {}
@@ -5143,6 +5139,13 @@ def main(args):
                        check_files=False)
         for line in memory.apply_swap(cfg["memory"]["swap"], memory.swap_state(), memory.total_memory()):
             print(line)
+    elif verb == "share-previews":
+        # In install.sh's activation, just before the units start: previews published before the web server served
+        # them become its group's (lib/web.py share_previews).
+        unit = f"{PREFIX}preview-publisher.service"
+        if (SYSTEMD / unit).is_file():
+            web.share_previews(ETC, STATE / mockups.STORE, lambda: stop_units([unit]),
+                               lambda: subprocess.run(["systemctl", "start", unit], check=False))
     elif verb == "memory-summary":
         # The install summary: each engine's limits and why, limits set by hand, and the VM's swap.
         cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),

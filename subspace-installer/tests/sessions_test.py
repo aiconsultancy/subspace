@@ -457,10 +457,13 @@ class InstalledFleet(unittest.TestCase):
                  "management": {"fleetId": FLEET_UUID, "apiOrigin": "https://api.example.com"}}
         config["sites"] = [view, panel]
         # An upgraded local demo VM still has its own gateway unit, which the installer retires.
-        with patch.object(runtime.web, "migrate", return_value=["subspace-local-gateway.service"]) as migrate:
+        with patch.object(runtime.web, "migrate", return_value=["subspace-local-gateway.service"]):
             self.render(config, secrets)
-        # With systemd, the old preview publisher is stopped through systemctl before the previews are shared.
-        stop = migrate.call_args.args[3]
+        # In install.sh's activation, the old preview publisher is stopped through systemctl before the earlier
+        # previews are shared, and started again if the sharing fails.
+        with patch.object(runtime.web, "share_previews") as share:
+            runtime.main(["share-previews"])
+        stop, start = share.call_args.args[2:]
         with patch.object(runtime.subprocess, "run", side_effect=[
                 subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 0, "loaded\n"),
                 subprocess.CompletedProcess([], 0, "active\n")]) as run:
@@ -470,10 +473,9 @@ class InstalledFleet(unittest.TestCase):
             with patch.object(runtime.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 5), *(
                     subprocess.CompletedProcess([], 0, f"{state}\n") for state in states)]):
                 self.assertEqual(stop(), stopped, states)
-        # install.sh --no-systemd: nothing is stopped, and the migration waits for an install with systemd.
-        with patch.object(runtime.web, "migrate", return_value=[]) as migrate:
-            runtime.render(runtime.validate(config, secrets), {"tokens": MANAGEMENT_KEY, "cloud": {}}, systemd=False)
-        self.assertIsNone(migrate.call_args.args[3])
+        with patch.object(runtime.subprocess, "run") as run:
+            start()
+        self.assertEqual(run.call_args.args[0], ["systemctl", "start", "subspace-fleet-preview-publisher.service"])
         self.assertIn("subspace-local-gateway.service", (self.etc / "retired-units").read_text().splitlines())
         units = (self.etc / "units").read_text().splitlines()
         self.assertEqual([unit for unit in units if unit.startswith("subspace-fleet-web")], ["subspace-fleet-web.service"])

@@ -1,5 +1,13 @@
-"""The web server's firewall rules in the kernel: a privileged Linux host with nftables, setpriv and the pinned Caddy
-(CADDY). Elsewhere every test is skipped."""
+"""The web server's firewall rules in the kernel, with the pinned Caddy (CADDY) and real nftables.
+
+It creates accounts, a bridge and a network namespace, so it runs only where SUBSPACE_KERNEL_TEST=1 says the host
+is disposable (a privileged container; smoke-container.sh runs it when nftables works there), and always in a
+private network namespace of its own, whose nftables tables are not the host's:
+
+    docker run --rm --privileged -v "$PWD:/src:ro" -v /path/to/caddy:/caddy:ro ubuntu:24.04 bash -c \\
+        'apt-get update && apt-get install -y python3 nftables iproute2 && \\
+         SUBSPACE_KERNEL_TEST=1 CADDY=/caddy python3 /src/subspace-installer/tests/web_firewall_kernel_test.py'
+"""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
@@ -7,6 +15,7 @@ import os
 from pathlib import Path
 import pwd
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -18,11 +27,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import network  # noqa: E402
 
 WEB, CLIENT = "ss-fleet-web", "subspace-test-client"
-LISTENER, ALLOWED, OTHER = 18090, 18080, 18081
-READY = os.geteuid() == 0 and shutil.which("nft") and shutil.which("setpriv") and os.environ.get("CADDY")
+LISTENER, ALLOWED, OTHER, UDP = 18090, 18080, 18081, 18054
+BRIDGE, PEER, NAMESPACE = "br-subspacetst", "vh-subspacetst", "subspace-kernel-test"
+BRIDGED = ("172.31.250.1", "172.31.250.2")
+RESOLVER = "127.0.0.53"
+DISPOSABLE = os.environ.get("SUBSPACE_KERNEL_TEST") == "1"
+PRIVATE = os.environ.get("SUBSPACE_KERNEL_NETNS") == "1"
+TOOLS = all(shutil.which(tool) for tool in ("nft", "setpriv", "unshare", "ip", "useradd"))
+READY = DISPOSABLE and PRIVATE and os.geteuid() == 0 and TOOLS and os.environ.get("CADDY")
 
 
-def serve(port, text):
+def serve(port, text, host="127.0.0.1"):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             body = text.encode()
@@ -33,8 +48,24 @@ def serve(port, text):
 
         def log_message(self, *_):
             pass
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = ThreadingHTTPServer((host, port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def echo(host, port):
+    """A UDP server that answers each datagram with itself."""
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind((host, port))
+
+    def answer():
+        while True:
+            try:
+                data, peer = server.recvfrom(512)
+            except OSError:
+                return
+            server.sendto(data, peer)
+    threading.Thread(target=answer, daemon=True).start()
     return server
 
 
@@ -46,22 +77,56 @@ def as_user(user, code, *args):
 GET = ("import sys, urllib.request, urllib.error\n"
        "try:\n    print(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode())\n"
        "except urllib.error.HTTPError as error:\n    print(error.code)\n")
-CONNECT = "import socket, sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=3).close()"
+CONNECT = "import socket, sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=3).close()"
+DATAGRAM = ("import socket, sys\nudp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\nudp.settimeout(2)\n"
+            "udp.connect((sys.argv[1], int(sys.argv[2])))\nudp.send(b'ping')\nassert udp.recv(16) == b'ping'\n")
 
 
-@unittest.skipUnless(READY, "Needs root, nftables, setpriv and the pinned Caddy (CADDY).")
+def ip(*args):
+    subprocess.run(["ip", *args], check=True)
+
+
+@unittest.skipUnless(READY, "Needs SUBSPACE_KERNEL_TEST=1 on a disposable root host, run as a script (which enters "
+                     "its own network namespace), with nftables, setpriv, unshare, iproute2 and CADDY.")
 class WebFirewallKernelTests(unittest.TestCase):
-    def setUp(self):
+    @classmethod
+    def setUpClass(cls):
         for user in (WEB, CLIENT):
             try:
                 pwd.getpwnam(user)
             except KeyError:
                 subprocess.run(["useradd", "--system", "--no-create-home", user], check=True)
+        ip("link", "set", "lo", "up")
+        # A container's network as Docker makes one: a br-* bridge with a service behind it in its own namespace.
+        ip("netns", "add", NAMESPACE)
+        ip("link", "add", BRIDGE, "type", "bridge")
+        ip("addr", "add", f"{BRIDGED[0]}/24", "dev", BRIDGE)
+        ip("link", "set", BRIDGE, "up")
+        ip("link", "add", PEER, "type", "veth", "peer", "name", "eth0", "netns", NAMESPACE)
+        ip("link", "set", PEER, "master", BRIDGE, "up")
+        ip("-n", NAMESPACE, "addr", "add", f"{BRIDGED[1]}/24", "dev", "eth0")
+        ip("-n", NAMESPACE, "link", "set", "eth0", "up")
+        ip("-n", NAMESPACE, "link", "set", "lo", "up")
+        cls.servers = [serve(ALLOWED, "allowed upstream"), serve(OTHER, "other service")]
+        cls.echoes = [echo("127.0.0.1", UDP), echo(RESOLVER, 53)]
+        cls.container = subprocess.Popen(["ip", "netns", "exec", NAMESPACE, sys.executable, "-m", "http.server",
+                                          "--bind", BRIDGED[1], str(OTHER)],
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    @classmethod
+    def tearDownClass(cls):
+        for server in cls.servers:
+            server.shutdown()
+        for server in cls.echoes:
+            server.close()
+        cls.container.terminate()
+        cls.container.wait()
+        subprocess.run(["ip", "netns", "del", NAMESPACE], check=False)
+
+    def setUp(self):
         self.work = Path(tempfile.mkdtemp())
         self.work.chmod(0o755)
         self.addCleanup(shutil.rmtree, self.work)
-        for server in (serve(ALLOWED, "allowed upstream"), serve(OTHER, "other service")):
-            self.addCleanup(server.shutdown)
         caddyfile = self.work / "Caddyfile"
         caddyfile.write_text(f"""{{
 \tadmin off
@@ -83,13 +148,11 @@ http://127.0.0.1:{LISTENER} {{
         self.addCleanup(caddy.wait)
         self.addCleanup(caddy.terminate)
         deadline = time.monotonic() + 10
-        while "allowed upstream" not in self.get(CLIENT, "/"):
-            self.assertLess(time.monotonic(), deadline, "Caddy did not start")
+        while "allowed upstream" not in self.get(CLIENT, "/") or as_user(CLIENT, CONNECT, *BRIDGED[1:], OTHER).returncode:
+            self.assertLess(time.monotonic(), deadline, "Caddy or the bridged service did not start")
             time.sleep(0.2)
-        web = pwd.getpwnam(WEB).pw_uid
-        rules = network.rules({"dashboard": 8070}, set(), set(), 0, web_uid=web,
-                              web_allowed=network.destinations("127.0.0.1", ALLOWED),
-                              dns=[ip_address("127.0.0.53")])
+        rules = network.rules({"dashboard": 8070}, set(), set(), 0, web_uid=pwd.getpwnam(WEB).pw_uid,
+                              web_allowed=network.destinations("127.0.0.1", ALLOWED), dns=[ip_address(RESOLVER)])
         (self.work / "fleet.nft").write_text(rules)
         subprocess.run(["nft", "-f", str(self.work / "fleet.nft")], check=True)
         self.addCleanup(subprocess.run, ["nft", "delete", "table", "inet", "subspace_fleet"], check=False)
@@ -105,11 +168,24 @@ http://127.0.0.1:{LISTENER} {{
         self.assertEqual(self.get("root", "/"), "allowed upstream")
         # Through it, a destination the rules do not list is refused (Caddy answers 502).
         self.assertEqual(self.get(CLIENT, "/other"), "502")
-        # Directly, the web server reaches its destination alone; another account reaches both.
-        self.assertEqual(as_user(WEB, CONNECT, ALLOWED).returncode, 0)
-        self.assertNotEqual(as_user(WEB, CONNECT, OTHER).returncode, 0)
-        self.assertEqual(as_user(CLIENT, CONNECT, OTHER).returncode, 0)
+        # Directly, the web server reaches its destination alone; another account reaches the rest.
+        self.assertEqual(as_user(WEB, CONNECT, "127.0.0.1", ALLOWED).returncode, 0)
+        self.assertNotEqual(as_user(WEB, CONNECT, "127.0.0.1", OTHER).returncode, 0)
+        self.assertEqual(as_user(CLIENT, CONNECT, "127.0.0.1", OTHER).returncode, 0)
+
+    def test_containers_and_udp_on_this_host_are_covered_too(self):
+        # A service behind a Docker-style bridge: refused to the web server, reached by another account.
+        self.assertNotEqual(as_user(WEB, CONNECT, BRIDGED[1], OTHER).returncode, 0)
+        self.assertEqual(as_user(CLIENT, CONNECT, BRIDGED[1], OTHER).returncode, 0)
+        # UDP to this host: the resolver answers the web server; another local UDP service does not.
+        self.assertEqual(as_user(WEB, DATAGRAM, RESOLVER, 53).returncode, 0)
+        self.assertNotEqual(as_user(WEB, DATAGRAM, "127.0.0.1", UDP).returncode, 0)
+        self.assertEqual(as_user(CLIENT, DATAGRAM, "127.0.0.1", UDP).returncode, 0)
 
 
 if __name__ == "__main__":
+    if DISPOSABLE and not PRIVATE and os.geteuid() == 0 and TOOLS:
+        # Its own network namespace: its nftables table, bridge and addresses are never the host's.
+        os.execvpe("unshare", ["unshare", "--net", "--", sys.executable, __file__, *sys.argv[1:]],
+                   {**os.environ, "SUBSPACE_KERNEL_NETNS": "1"})
     unittest.main()

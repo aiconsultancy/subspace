@@ -342,21 +342,20 @@ class MigrationTests(unittest.TestCase):
             self.start(patch.object(web, "LOCAL_DEMO_NETWORK", demo))
             self.start(patch.object(web.grp, "getgrnam", return_value=group))
             stopped = []
-            self.assertEqual(web.migrate(etc, previews, systemd, None),
-                             ["subspace-local-gateway.service"])
+            self.assertEqual(web.migrate(etc, systemd), ["subspace-local-gateway.service"])
             self.assertFalse(any((etc / name).exists() for name in web.REPLACED_FILES))
-            # Without previews the store is left alone.
+            # The render leaves the store alone: the activation shares it.
             self.assertEqual((stopped, stat.S_IMODE(published.stat().st_mode)), ([], 0o600))
-            # With them, the old publisher stops before the walk, once.
-            self.assertEqual(web.migrate(etc, previews, systemd, lambda: stopped.append("publisher") or True),
-                             ["subspace-local-gateway.service"])
+            # Then the old publisher stops before the walk, once.
+            web.share_previews(etc, previews, lambda: stopped.append("publisher") or True, None)
             self.assertEqual(stopped, ["publisher"])
             self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o640)
             self.assertEqual(stat.S_IMODE((previews / "bundles").stat().st_mode), 0o2750)
             self.assertTrue((etc / web.PREVIEWS_SHARED).exists())
             (systemd / "subspace-local-gateway.service").unlink()
             published.chmod(0o600)
-            self.assertEqual(web.migrate(etc, previews, systemd, lambda: stopped.append("publisher") or True), [])
+            self.assertEqual(web.migrate(etc, systemd), [])
+            web.share_previews(etc, previews, lambda: stopped.append("publisher") or True, None)
             self.assertEqual((stopped, stat.S_IMODE(published.stat().st_mode)), (["publisher"], 0o600))
             # The demo's Headscale files stay.
             self.assertEqual(sorted(path.name for path in demo.iterdir()), ["headscale.yaml"])
@@ -372,14 +371,22 @@ class MigrationTests(unittest.TestCase):
             published.chmod(0o600)
             self.start(patch.object(web, "LOCAL_DEMO_NETWORK", root / "demo"))
             self.start(patch.object(web.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid())))
+            started = []
             with contextlib.redirect_stderr(io.StringIO()) as said:
-                self.assertEqual(web.migrate(root / "etc", previews, root / "systemd", lambda: False), [])
+                web.share_previews(root / "etc", previews, lambda: False, lambda: started.append("publisher"))
             self.assertIn("the preview publisher did not stop", said.getvalue())
             self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o600)
             self.assertFalse((root / "etc" / web.PREVIEWS_SHARED).exists())
-            web.migrate(root / "etc", previews, root / "systemd", lambda: True)
+            # A walk that fails starts the publisher it stopped again, and leaves no marker.
+            with patch.object(web, "share", side_effect=PermissionError("denied")), \
+                    self.assertRaises(PermissionError):
+                web.share_previews(root / "etc", previews, lambda: True, lambda: started.append("publisher"))
+            self.assertEqual(started, ["publisher"])
+            self.assertFalse((root / "etc" / web.PREVIEWS_SHARED).exists())
+            web.share_previews(root / "etc", previews, lambda: True, lambda: started.append("publisher"))
             self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o640)
             self.assertTrue((root / "etc" / web.PREVIEWS_SHARED).exists())
+            self.assertEqual(started, ["publisher"])
 
     def test_a_preview_the_publisher_removes_or_swaps_for_a_link_meanwhile_is_left(self):
         with tempfile.TemporaryDirectory() as work:
@@ -406,7 +413,7 @@ class MigrationTests(unittest.TestCase):
             with patch.object(web.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid())), \
                     patch.object(web, "LOCAL_DEMO_NETWORK", root / "demo"), \
                     patch.object(web.os, "fwalk", side_effect=racing):
-                self.assertEqual(web.migrate(root / "etc", previews, root / "systemd", lambda: True), [])
+                web.share_previews(root / "etc", previews, lambda: True, None)
             self.assertEqual(stat.S_IMODE(kept.stat().st_mode), 0o640)
             # The link's target, outside the store, is untouched.
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)

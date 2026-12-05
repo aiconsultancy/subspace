@@ -58,14 +58,26 @@ def egress_rules(officers, dns, allowed):
     return ruleset
 
 
-def web_rules(dns, allowed):
-    """The web server's own connections on this host: DNS over TCP to the resolvers and its allowed destinations."""
-    ruleset = ["    chain web_destinations {"]
+# Docker's bridges, where local containers (Ergo, the Subspace API) listen: the default one and compose networks'.
+DOCKER_BRIDGES = ("docker0", "br-*")
+
+
+def web_rules(uid, dns, allowed):
+    """The connections the web server's UID opens to this host (any of its addresses) and its containers (Docker's
+    bridges), TCP and UDP: DNS to the resolvers and its allowed (address, port, _) TCP destinations, nothing else.
+    Matched before Docker's DNAT rewrites a published loopback port (priority -110, as the lockdown's isolation),
+    and only for new connections, so its listeners' replies, which belong to connections others opened, pass."""
+    new = f"meta skuid {uid} meta l4proto {{ tcp, udp }} ct state new"
+    ruleset = ["    chain web_output {", "        type filter hook output priority -110; policy accept;",
+               f"        {new} fib daddr type local jump web_destinations",
+               *(f'        {new} oifname "{bridge}" jump web_destinations' for bridge in DOCKER_BRIDGES),
+               "    }", "    chain web_destinations {"]
     for address in sorted(dns, key=lambda value: (value.version, int(value))):
-        ruleset.append(f"        {'ip' if address.version == 4 else 'ip6'} daddr {address} tcp dport 53 return")
+        family = "ip" if address.version == 4 else "ip6"
+        ruleset.append(f"        {family} daddr {address} meta l4proto {{ tcp, udp }} th dport 53 return")
     for address, port, _ in sorted(allowed, key=lambda row: (row[0].version, int(row[0]), row[1])):
         ruleset.append(f"        {'ip' if address.version == 4 else 'ip6'} daddr {address} tcp dport {port} return")
-    return [*ruleset, "        reject with tcp reset", "    }"]
+    return [*ruleset, "        meta l4proto tcp reject with tcp reset", "        reject", "    }"]
 
 
 def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allowed=(), clients={},
@@ -73,14 +85,11 @@ def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allow
     """Match local client socket owners, independently of the listener UID. clients maps a service to further
     UIDs that may connect to it, such as the captains to previews and the web server to the services its sites
     name. loopback_sites maps a loopback site listener, (address, port), to the overlay node UIDs that alone, with
-    root and the operators, may connect to it. web_uid is the web server's UID: the connections it opens on this
-    host go only to web_allowed (address, port, _) and the resolvers' DNS over TCP; its listeners' replies, which
-    belong to connections others opened, are not matched."""
+    root and the operators, may connect to it. web_uid is the web server's UID, whose own connections to this host
+    and its containers go only to web_allowed and the resolvers (web_rules)."""
     admin_ids = {0, *admins}
     listeners = ", ".join(str(port) for port in sorted(ports.values()))
     output = []
-    if web_uid is not None:
-        output.append(f'        oifname "lo" meta skuid {web_uid} meta l4proto tcp ct state new jump web_destinations')
     service_clients = {"proxy": set(model_clients), "agentsview": {view_user}, "agentsview-history": set(officers)}
     for service, uids in clients.items():
         service_clients.setdefault(service, set()).update(uids)
@@ -113,7 +122,7 @@ def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allow
         *inbound,
         "    }",
         *egress_rules(officers, dns, allowed),
-        *(web_rules(dns, web_allowed) if web_uid is not None else []),
+        *(web_rules(web_uid, dns, web_allowed) if web_uid is not None else []),
         "}",
         "",
     ])

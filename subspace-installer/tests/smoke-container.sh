@@ -260,6 +260,8 @@ if nft -f "$etc/firewall.nft" >"$work/nft.log" 2>&1; then
     nft -f "$etc/firewall.nft"
     python3 /installer/tests/fixture.py check_firewall "$work"
     nft delete table inet subspace_fleet
+    # The web server's rule in the kernel, in a network namespace of the test's own (this container is disposable).
+    SUBSPACE_KERNEL_TEST=1 CADDY="$app/bin/caddy" python3 /installer/tests/web_firewall_kernel_test.py
 elif grep -Eq 'Operation not permitted|Permission denied' "$work/nft.log"; then
     printf 'Container lacks nftables privileges. Generated rules and service dependencies passed.\n'
 else

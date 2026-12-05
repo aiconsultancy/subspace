@@ -97,11 +97,13 @@ run; `render()` returns a `Plan` (files for the web server's group, the
 Caddyfile, the adapted JSON, the TLS listeners and whether a privileged port is
 needed) and does no I/O beyond `caddy adapt` on standard input; `migrate()` is
 the upgrade from the replaced servers (their files, earlier previews' group,
-shared once behind the `web-previews-shared` marker, written only after
-systemd confirms the old publisher stopped (or is not installed) and the walk
-completed, walking with `os.fwalk` and changing each entry through a
-descriptor opened with `O_NOFOLLOW`; `install.sh --no-systemd`, which starts
-no unit again, stops none and leaves this to an install with systemd,
+shared once by `web.share_previews()`, which install.sh's activation runs
+(`runtime.py share-previews`) after every fallible step and just before the
+units start: it stops the old publisher, walks with `os.fwalk` changing each
+entry through a descriptor opened with `O_NOFOLLOW`, writes the
+`web-previews-shared` marker only after systemd confirmed the stop and the
+walk completed, and starts the publisher again if the walk fails;
+`install.sh --no-systemd` activates nothing, so it shares nothing,
 and the local demo's old gateway unit, which it hands to the installer's
 retired units). `runtime.render_web()` only writes the plan and the unit. The
 Caddyfile is: one global
@@ -195,15 +197,20 @@ changes anything.
 
 **Firewall and audit (REQ-07).** `network.rules` admits `ss-fleet-web` only to
 the loopback ports of the fleet services its sites name (`web.services()`), and
-a rule of its own sends every new TCP connection it opens on this host
-(`ct state new`) to a chain of exact destinations (`network.web_rules()`): its
-sites' targets and the officer code view's engines on 127.0.0.1, DNS over TCP
+a chain of its own (`network.web_rules()`, output priority -110, before
+Docker's DNAT rewrites a published loopback port) sends every new TCP or UDP
+connection it opens to this host (`fib daddr type local`) or to Docker's
+bridges (`docker0`, `br-*`) to a list of exact destinations: its sites'
+targets and the officer code view's engines on 127.0.0.1, DNS over TCP and UDP
 to the resolvers, and HTTPS only to the addresses the management sites' and
 OfficerCode's `apiOrigin` resolve to at install time (`web.egress()`), so it
-cannot reach an engine, local Ergo or any unnamed service. Its listeners'
-replies belong to connections others opened and are never matched; the
-kernel test (`tests/web_firewall_kernel_test.py`) runs a full request through
-a loopback Caddy listener with the rules loaded.
+cannot reach an engine, local Ergo (on loopback or its container's address) or
+any unnamed service. Its listeners' replies belong to connections others
+opened and are never matched. The kernel test
+(`tests/web_firewall_kernel_test.py`, in its own network namespace, only
+where `SUBSPACE_KERNEL_TEST=1` marks a disposable host; smoke-container.sh
+runs it when nftables works there) runs full requests through a loopback
+Caddy listener and checks a bridged service and UDP.
 It also writes `/etc/subspace-fleet/web-services`, those services one per line,
 which `subspace-setup` reads to admit `ss-fleet-web` to the Subspace API's port
 3000 in the lockdown's agent isolation. The installer's own firewall cannot own
@@ -221,10 +228,16 @@ decision, so a `stargate` site is checked as installed; `--stargate-api on`
 with a source that lacks it is refused before anything is planned. The
 installer's check (`preflight`) runs on every real run before private ingress
 is removed or quiesced, before the isolation is applied and before the API
-changes. What the run saves before that check (answers, an enrolment token, the
-toolchain record, secrets it makes) is restored byte for byte if it stops
-first (`staged_inputs()`), and until ingress is off the saved answers keep the
-old `privateNetwork`. A site cannot take private ingress's address and port
+changes. Every guided run, dry runs included, holds a setup-wide lock
+(`/run/lock/subspace-setup.lock`) and works on a private copy of the inputs
+(`Staging`): a real run publishes the files it changed into the live inputs,
+each atomically, only once the check has passed, and refuses if the live
+inputs changed meanwhile; Key Vault gets a new value only then, and the
+officers' IRC certificate fingerprints are printed only then. A refused,
+failed or killed run leaves the live inputs as they were. The one change
+before the check outside them is the local demo's overlay account, which the
+check needs and which is a system account with no home or files. Until
+ingress is off the saved answers keep the old `privateNetwork`. A site cannot take private ingress's address and port
 in the run that removes it (the installer's host check still sees haproxy):
 remove ingress first, then add the site. Site ports and
 raw upstreams are also checked against the engines' allocated ports

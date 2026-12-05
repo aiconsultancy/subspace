@@ -19,11 +19,13 @@ import fleet_setup  # noqa: E402
 import private_network  # noqa: E402
 from private_network import IngressPlan, Network, PrivateNetworkError, check_certificate, check_running_api  # noqa: E402
 
-# Setup reaches no network here: it fetches no pinned Stargate commit (none has a Fleet API) and checks no
-# Stargate source, which setup_test covers.
-fleet_setup.stargate_files = lambda ref: frozenset()
-fleet_setup.check_usage_guard_source = lambda *_args: None
-fleet_setup.check_officer_tool_source = lambda *_args: None
+import setup_stubs  # noqa: E402
+
+
+def setUpModule():
+    # Setup reaches no network here: no pinned Stargate commit is fetched and no Stargate source is checked, which
+    # setup_test covers.
+    setup_stubs.install(fleet_setup, "stargate_files", "check_usage_guard_source", "check_officer_tool_source")
 
 
 CHOICE = "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"
