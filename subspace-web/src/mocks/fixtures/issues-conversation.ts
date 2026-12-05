@@ -19,7 +19,8 @@ export interface CommentSeed {
   readonly media?: readonly string[];
 }
 
-function commentId(n: number) {
+/** A sample comment's id. */
+export function commentId(n: number) {
   return `00000000-0000-4000-8000-0000000006${String(n).padStart(2, "0")}`;
 }
 

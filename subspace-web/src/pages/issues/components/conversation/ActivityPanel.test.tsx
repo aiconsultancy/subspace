@@ -2,7 +2,10 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
+import { issueKeys } from "@/integrations/issues/keys.ts";
+import { commentId } from "@/mocks/fixtures/issues-conversation.ts";
 import { failNext } from "@/mocks/state.ts";
+import { send } from "@/test/mock-requests.ts";
 import { loaded } from "@/test/issues.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -139,6 +142,46 @@ describe("the conversation", () => {
         within(panel).queryByRole("textbox", { name: "Edit comment" }),
       ).not.toBeInTheDocument();
     });
+  });
+
+  it("refuses to save over an edit made in another tab, and shows it", async () => {
+    const { user, panel, services } = await activity();
+    const own = article(panel, "Proxies buffer responses");
+
+    await user.click(within(own).getByRole("button", { name: "Edit" }));
+
+    const box = within(panel).getByRole("textbox", { name: "Edit comment" });
+
+    await user.clear(box);
+    await user.type(box, "My draft.");
+
+    // Another tab saves first, and this one reads the comments again.
+    await send("PUT", `/issues/PLAT-31/comments/${commentId(4)}`, {
+      body: "Their edit.",
+      version: 1,
+    });
+    await services.queryClient.refetchQueries({
+      queryKey: issueKeys.threads("PLAT-31"),
+    });
+    await user.click(within(panel).getByRole("button", { name: "Save" }));
+
+    await expect(within(panel).findByRole("alert")).resolves.toHaveTextContent(
+      "Someone else changed this comment while you were working.",
+    );
+    expect(box).toHaveDisplayValue("My draft.");
+
+    const newer = await within(panel).findByRole("region", {
+      name: "The newer comment",
+    });
+
+    expect(newer).toHaveTextContent("Their edit.");
+
+    await user.click(within(panel).getByRole("button", { name: "Save" }));
+
+    await expect(within(panel).findByText("My draft.")).resolves.toBeVisible();
+    expect(
+      within(panel).queryByRole("textbox", { name: "Edit comment" }),
+    ).not.toBeInTheDocument();
   });
 
   it("says when there are no comments, without the Comments heading", async () => {

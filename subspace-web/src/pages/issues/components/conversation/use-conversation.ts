@@ -15,6 +15,7 @@ import {
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 
+import type { Thread } from "@/integrations/issues/api.ts";
 import type {
   Comment,
   IssueDetail,
@@ -23,6 +24,32 @@ import type {
 
 const conflictText =
   "Someone else changed this comment while you were working. It has been reloaded with your text kept; save it again.";
+
+/**
+ * The comment being edited: the version the person started from (sent with
+ * the save, so a newer edit is refused with a 409) and, after a conflict,
+ * the newer text they are now editing on top of.
+ */
+interface Editing {
+  readonly id: string;
+  readonly version: number;
+  readonly newer: string | null;
+}
+
+function findComment(
+  threads: readonly Thread[] | undefined,
+  id: string,
+): Comment | undefined {
+  for (const thread of threads ?? []) {
+    if (thread.root.id === id) return thread.root;
+
+    const reply = thread.replies.find((comment) => comment.id === id);
+
+    if (reply) return reply;
+  }
+
+  return undefined;
+}
 
 /**
  * The Activity panel's data and state: activity lines, comment threads,
@@ -41,7 +68,7 @@ export function useConversation(
   const decisionKeys = useDecisionKeys(loggedDecisionIds(entries));
   const writes = useCommentWrites(key);
   const [replyTo, setReplyTo] = useState<string | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const fail = (error: unknown) => {
@@ -70,6 +97,24 @@ export function useConversation(
 
   const failed = threads.data === undefined ? threads.error : activity.error;
 
+  // After a conflict: read the comments again, and edit on top of the
+  // newer comment, which is shown above the person's kept text.
+  const rebaseEdit = async (id: string) => {
+    await queryClient.refetchQueries({ queryKey: issueKeys.threads(key) });
+
+    const latest = findComment(
+      queryClient.getQueryData<readonly Thread[]>(issueKeys.threads(key)),
+      id,
+    );
+
+    if (latest)
+      setEditing((current) =>
+        current?.id === id
+          ? { id, version: latest.version, newer: latest.body }
+          : current,
+      );
+  };
+
   return {
     lines:
       activity.data === undefined
@@ -93,14 +138,20 @@ export function useConversation(
     busy: writes.busy,
     notice,
     replyTo,
-    editingId,
+    editingId: editing?.id ?? null,
+    /** The newer comment, after a conflict while editing. */
+    newerText: editing?.newer ?? null,
     startReply: (id: string | null) => {
-      setEditingId(null);
+      setEditing(null);
       setReplyTo(id);
     },
-    startEdit: (id: string | null) => {
+    startEdit: (comment: Comment | null) => {
       setReplyTo(null);
-      setEditingId(id);
+      setEditing(
+        comment === null
+          ? null
+          : { id: comment.id, version: comment.version, newer: null },
+      );
     },
     comment: async (body: string) => {
       if (body.trim() === "") {
@@ -116,11 +167,25 @@ export function useConversation(
         setReplyTo(null);
     },
     edit: async (comment: Comment, body: string) => {
-      if (
-        body.trim() === comment.body.trim() ||
-        (await attempt(async () => writes.edit(comment, body.trim())))
-      )
-        setEditingId(null);
+      const version =
+        editing?.id === comment.id ? editing.version : comment.version;
+
+      if (body.trim() === comment.body.trim()) {
+        setEditing(null);
+
+        return;
+      }
+
+      try {
+        await writes.edit({ id: comment.id, version }, body.trim());
+        setNotice(null);
+        setEditing(null);
+      } catch (error) {
+        fail(error);
+
+        if (toApiError(error).kind === "versionConflict")
+          await rebaseEdit(comment.id);
+      }
     },
     setResolved: async (root: Comment, resolved: boolean) => {
       await attempt(async () => writes.resolve(root, resolved));

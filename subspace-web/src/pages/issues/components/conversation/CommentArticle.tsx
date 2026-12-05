@@ -58,6 +58,17 @@ export function CommentArticle({
           This comment was deleted.
         </p>
       ) : null}
+      {!deleted && editing && conversation.newerText !== null ? (
+        <section
+          aria-label="The newer comment"
+          className="flex flex-col gap-1 rounded-md border border-line p-2.5 text-sm"
+        >
+          <p className="text-xs text-muted-foreground">
+            The comment now reads:
+          </p>
+          <Markdown source={conversation.newerText} />
+        </section>
+      ) : null}
       {!deleted && editing ? (
         <CommentForm
           label="Edit comment"

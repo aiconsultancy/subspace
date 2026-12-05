@@ -16,7 +16,7 @@ export function useCommentWrites(key: string) {
     busy: post.isPending || edit.isPending || resolve.isPending,
     post: async (body: string, parentCommentId: string | null) =>
       post.mutateAsync({ body, parentCommentId }),
-    edit: async (comment: Comment, body: string) =>
+    edit: async (comment: Pick<Comment, "id" | "version">, body: string) =>
       edit.mutateAsync({ comment, body }),
     resolve: async (root: Comment, resolved: boolean) =>
       resolve.mutateAsync({ comment: root, resolved }),

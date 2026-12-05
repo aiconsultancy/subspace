@@ -44,7 +44,7 @@ export function CommentActions({
           variant="ghost"
           size="sm"
           onClick={() => {
-            conversation.startEdit(comment.id);
+            conversation.startEdit(comment);
           }}
         >
           Edit
