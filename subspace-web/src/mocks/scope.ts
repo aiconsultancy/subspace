@@ -64,13 +64,16 @@ function organisationAccess(admin: boolean) {
   } satisfies InitiativeAccess;
 }
 
-/** The persona's access to one initiative, or null when it has none. */
+/**
+ * The persona's access to one initiative, or undefined when it has none.
+ * In organisation mode everyone reaches every initiative, even someone in
+ * none: the API never makes them wait.
+ */
 export function initiativeAccess(initiativeId: string) {
   const person = signedInPerson();
   const { api } = mockState();
 
-  if (api === "organisation")
-    return waitsForAccess() ? undefined : organisationAccess(person.isAdmin);
+  if (api === "organisation") return organisationAccess(person.isAdmin);
 
   const role = person.roles[initiativeId] ?? null;
 
@@ -79,9 +82,24 @@ export function initiativeAccess(initiativeId: string) {
   return accessFor(role, person.isAdmin);
 }
 
+/**
+ * In organisation mode `GET /me/initiatives` lists only the initiatives the
+ * person is a member of (an owner is not a member), each with the
+ * organisation-wide access.
+ */
+function isMemberOf(initiativeId: string) {
+  const role = signedInPerson().roles[initiativeId];
+
+  return role === "viewer" || role === "contributor";
+}
+
 /** `GET /me/initiatives` for the persona, sorted as the API sorts. */
 export function memberInitiatives(): MemberInitiative[] {
+  const organisation = mockState().api === "organisation";
+
   return initiatives.flatMap((initiative) => {
+    if (organisation && !isMemberOf(initiative.id)) return [];
+
     const access = initiativeAccess(initiative.id);
 
     if (access === undefined) return [];

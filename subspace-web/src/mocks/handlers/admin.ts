@@ -299,7 +299,11 @@ function changeRoster(
   else roster.members.set(userId, role);
 
   roster.version = version + 1;
-  emitLive({ event: "accessChanged", data: {} });
+
+  // Only scoped access changes with a membership; in organisation mode
+  // everyone reaches every project, so the API sends no event.
+  if (mockState().api === "accessContract")
+    emitLive({ event: "accessChanged", data: {} });
 
   return HttpResponse.json({
     initiativeId: id,

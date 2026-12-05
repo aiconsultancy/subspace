@@ -40,11 +40,27 @@ describe("fetchIdentity", () => {
     expect(identity.initiatives).toStrictEqual([]);
   });
 
-  it("makes someone wait when organisation mode refuses their initiatives", async () => {
+  it("never makes anyone wait in organisation mode, as the API sends an empty list", async () => {
     setApiMode("organisation");
 
     await expect(identityOf("waiting")).resolves.toMatchObject({
-      waiting: true,
+      waiting: false,
+      initiatives: [],
+    });
+  });
+
+  it("lists only memberships in organisation mode, with organisation-wide access", async () => {
+    setApiMode("organisation");
+
+    const identity = await identityOf("admin");
+
+    // The administrator owns Platform launch but is a member of Mobile client only.
+    expect(identity.initiatives.map((item) => item.name)).toStrictEqual([
+      "Mobile client",
+    ]);
+    expect(identity.initiatives[0]?.access).toMatchObject({
+      role: null,
+      source: "organisationAdmin",
     });
   });
 
@@ -73,7 +89,10 @@ describe("describeRole", () => {
   it("says Member where the initiatives carry no role", async () => {
     setApiMode("organisation");
 
-    expect(describeRole(await identityOf("viewer"))).toBe("Member");
+    expect(describeRole(await identityOf("viewer"))).toBe(
+      "Member · Platform launch",
+    );
+    expect(describeRole(await identityOf("waiting"))).toBe("Member");
   });
 });
 

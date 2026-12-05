@@ -13,8 +13,9 @@ export async function fetchMe(api: ApiClient): Promise<Me> {
 
 /**
  * Loads `/me`, then `/me/initiatives`. The person waits for access when
- * `/me` says so, when the list answers "initiative access required", or, in
- * organisation mode, when the list is refused. Administrators never wait.
+ * `/me` says so or the list answers "initiative access required".
+ * Administrators never wait. In organisation mode the API never refuses:
+ * someone in no initiative gets an empty list and reaches every project.
  */
 export async function fetchIdentity(api: ApiClient): Promise<Identity> {
   const me = await fetchMe(api);
@@ -29,12 +30,8 @@ export async function fetchIdentity(api: ApiClient): Promise<Identity> {
 
     return identityFrom(me, items);
   } catch (error) {
-    const refused =
-      isApiError(error, "accessRequired") ||
-      (isApiError(error, "forbidden") &&
-        me.initiativeAccessMode === "organisation");
-
-    if (refused && !me.isAdmin) return identityFrom(me, null);
+    if (isApiError(error, "accessRequired") && !me.isAdmin)
+      return identityFrom(me, null);
 
     throw error;
   }

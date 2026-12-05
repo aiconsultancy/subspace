@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { call } from "@/test/mock-requests.ts";
 
 import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
-import { onLive, setPersona } from "@/mocks/state.ts";
+import { onLive, setApiMode, setPersona } from "@/mocks/state.ts";
 
 interface Listed {
   items: { id: string; name: string; ownerId: string; version: number }[];
@@ -103,6 +103,24 @@ describe("the administration mock", () => {
         `${membersOf(initiativeIds.platform)}?cursor=${String(page.nextCursor)}`,
       ),
     ).resolves.toMatchObject({ status: 409, body: { currentVersion: 5 } });
+  });
+
+  it("sends no access event for a membership change in organisation mode, as the API", async () => {
+    setApiMode("organisation");
+
+    const events: string[] = [];
+
+    onLive((event) => {
+      events.push(event.event);
+    });
+
+    await expect(
+      call(`${membersOf(initiativeIds.research)}/${people.mei.id}`, {
+        method: "PUT",
+        body: { role: "contributor", version: 1 },
+      }),
+    ).resolves.toMatchObject({ status: 200, body: { version: 2 } });
+    expect(events).toStrictEqual([]);
   });
 
   it("writes against the version, and answers a stale one with 409", async () => {
