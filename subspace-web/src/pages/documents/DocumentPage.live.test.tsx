@@ -1,4 +1,5 @@
 import { screen, waitFor } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { editIssue, fetchIssue } from "@/integrations/issues/api.ts";
@@ -59,6 +60,62 @@ describe("an issue document, live", () => {
 
     await waitFor(() => {
       expect(tile()).toMatchObject({ title: "Issue tokens that expire" });
+    });
+  });
+
+  it("renames a tile again when a second change arrives during the first read", async () => {
+    const { live, services } = await renderLive("/documents/PLAT-DOC-4");
+    const tileKey = refKeys.ref("issue", "PLAT-12");
+    const tile = () => services.queryClient.getQueryData<ResolvedRef>(tileKey);
+
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+    });
+    await waitFor(() => {
+      expect(tile()).toMatchObject({
+        title: "Issue short-lived API tokens to agents",
+      });
+    });
+
+    const current = await fetchIssue(services.api, "PLAT-12");
+
+    const first = await editIssue(services.api, "PLAT-12", {
+      version: current.version,
+      title: "Issue tokens that expire",
+    });
+
+    // The read after the first change is slow, and answers as of that change.
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+
+    const { promise: reading, resolve: started } =
+      Promise.withResolvers<void>();
+
+    server.use(
+      http.get(
+        "*/api/v1/issues/PLAT-12",
+        async () => {
+          started();
+          await held;
+
+          return HttpResponse.json(first);
+        },
+        { once: true },
+      ),
+    );
+    live.change("PLAT", platTwelve, "PLAT-12");
+    await reading;
+
+    await editIssue(services.api, "PLAT-12", {
+      version: first.version,
+      title: "Issue tokens that expire within the hour",
+    });
+    live.change("PLAT", platTwelve, "PLAT-12");
+    release();
+
+    await waitFor(() => {
+      expect(tile()).toMatchObject({
+        title: "Issue tokens that expire within the hour",
+      });
     });
   });
 

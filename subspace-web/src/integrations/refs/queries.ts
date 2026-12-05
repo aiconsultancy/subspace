@@ -84,19 +84,29 @@ export function useRefPattern(): RefPattern | null {
  * to an issue re-reads its tile, and a reconnection re-reads them all. A
  * tile reads through the issue's own query, so that is marked stale first
  * (without fetching it here), and the tile's read fetches the issue again.
+ * A read of the issue already under way may answer as of before this
+ * change, and the tile's read would reuse it, so that read starts again.
  */
 export function useLiveRefs(projectKeys: readonly string[]) {
   const { queryClient } = useServices();
 
   useLiveRefresh(projectKeys, (change) => {
-    void queryClient.invalidateQueries({
+    const issues = {
       queryKey:
         change === null
           ? issueKeys.details
           : issueKeys.detail(change.identifier),
       exact: change !== null,
-      refetchType: "none",
-    });
+    };
+
+    void queryClient.invalidateQueries({ ...issues, refetchType: "none" });
+    void queryClient.refetchQueries(
+      {
+        ...issues,
+        predicate: (query) => query.state.fetchStatus === "fetching",
+      },
+      { cancelRefetch: true },
+    );
     void queryClient.invalidateQueries({
       queryKey:
         change === null ? refKeys.all : refKeys.ref("issue", change.identifier),
