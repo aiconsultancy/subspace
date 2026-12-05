@@ -58,19 +58,29 @@ def egress_rules(officers, dns, allowed):
     return ruleset
 
 
+def web_rules(dns, allowed):
+    """The web server's own connections on this host: DNS over TCP to the resolvers and its allowed destinations."""
+    ruleset = ["    chain web_destinations {"]
+    for address in sorted(dns, key=lambda value: (value.version, int(value))):
+        ruleset.append(f"        {'ip' if address.version == 4 else 'ip6'} daddr {address} tcp dport 53 return")
+    for address, port, _ in sorted(allowed, key=lambda row: (row[0].version, int(row[0]), row[1])):
+        ruleset.append(f"        {'ip' if address.version == 4 else 'ip6'} daddr {address} tcp dport {port} return")
+    return [*ruleset, "        reject with tcp reset", "    }"]
+
+
 def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allowed=(), clients={},
-          loopback_sites={}, history_reader=None, web_uid=None, web_ports=()):
+          loopback_sites={}, history_reader=None, web_uid=None, web_allowed=()):
     """Match local client socket owners, independently of the listener UID. clients maps a service to further
     UIDs that may connect to it, such as the captains to previews and the web server to the services its sites
     name. loopback_sites maps a loopback site listener, (address, port), to the overlay node UIDs that alone, with
-    root and the operators, may connect to it. web_uid is the web server's UID, which on this host may connect
-    to the TCP ports in web_ports alone."""
+    root and the operators, may connect to it. web_uid is the web server's UID: the connections it opens on this
+    host go only to web_allowed (address, port, _) and the resolvers' DNS over TCP; its listeners' replies, which
+    belong to connections others opened, are not matched."""
     admin_ids = {0, *admins}
     listeners = ", ".join(str(port) for port in sorted(ports.values()))
     output = []
     if web_uid is not None:
-        reachable = ", ".join(map(str, sorted(web_ports)))
-        output.append(f'        oifname "lo" meta skuid {web_uid} tcp dport != {{ {reachable} }} reject with tcp reset')
+        output.append(f'        oifname "lo" meta skuid {web_uid} meta l4proto tcp ct state new jump web_destinations')
     service_clients = {"proxy": set(model_clients), "agentsview": {view_user}, "agentsview-history": set(officers)}
     for service, uids in clients.items():
         service_clients.setdefault(service, set()).update(uids)
@@ -103,6 +113,7 @@ def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allow
         *inbound,
         "    }",
         *egress_rules(officers, dns, allowed),
+        *(web_rules(dns, web_allowed) if web_uid is not None else []),
         "}",
         "",
     ])

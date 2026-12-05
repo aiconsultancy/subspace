@@ -3207,9 +3207,14 @@ def loopback_api_ports(api):
 
 
 def stop_units(units):
-    """Stop units now, where systemd runs this host (not in install.sh --no-systemd's containers)."""
-    if Path("/run/systemd/system").is_dir():
-        subprocess.run(["systemctl", "stop", *units], check=False, capture_output=True)
+    """Stop units now; whether each has stopped (inactive or failed) or is not installed."""
+    subprocess.run(["systemctl", "stop", *units], check=False, capture_output=True)
+    def state(unit, name):
+        shown = subprocess.run(["systemctl", "show", "--property", name, "--value", unit], check=False,
+                               capture_output=True, text=True)
+        return shown.stdout.strip() if shown.returncode == 0 else None
+    return all(state(unit, "LoadState") == "not-found" or state(unit, "ActiveState") in {"inactive", "failed"}
+               for unit in units)
 
 
 def engine_owner(officer):
@@ -3404,6 +3409,19 @@ def render_firewall(cfg, engines):
         dns = network.resolvers()
     except OSError as error:
         raise Invalid(f"Could not resolve the officer network policy: {error}") from None
+    # The web server's own connections: its loopback targets, and its API origins on HTTPS as they resolve now.
+    # Only an origin on this host needs the rule (others leave by another interface), so one that does not resolve
+    # is reported and left out, not fatal.
+    web_allowed = set()
+    if served := web.enabled(cfg):
+        loopback, origins = web.egress(cfg, engines)
+        web_allowed = {row for number in loopback for row in network.destinations(LOOPBACK, number)}
+        for host in sorted(origins):
+            try:
+                web_allowed.update(network.destinations(host, 443))
+            except OSError as error:
+                print(f"subspace-fleet: {host} did not resolve ({error}), so the web server may not reach it on this "
+                      "host; run the installer again once it does.", file=sys.stderr)
     ports = {service: cfg[service]["port"] for service in ("dashboard", "proxy")}
     if cfg["agentsview"]["enabled"]:
         ports["agentsview"] = cfg["agentsview"]["port"]
@@ -3428,14 +3446,12 @@ def render_firewall(cfg, engines):
     # A loopback site's listener is for its overlay node's forwarding alone (web.check_host found the account).
     loopback_sites = {(site["address"], site["port"]): {pwd.getpwnam(site["overlayUser"]).pw_uid}
                       for site in cfg["sites"] if "overlayUser" in site}
-    # And no other port on this host: not an engine, Ergo or any service its sites do not name.
-    served = web.enabled(cfg)
     config = ETC / "firewall.nft"
     write(config, network.rules(ports, admins, clients, pwd.getpwnam(VIEW).pw_uid,
                                 officers=officers.values(), dns=dns, allowed=allowed, clients=service_clients,
                                 loopback_sites=loopback_sites, history_reader=history_reader,
                                 web_uid=pwd.getpwnam(web.USER).pw_uid if served else None,
-                                web_ports=web.local_ports(cfg, engines) if served else ()), 0o600)
+                                web_allowed=web_allowed), 0o600)
     write(SYSTEMD / FIREWALL, "\n".join([
         "[Unit]", "Description=Subspace fleet local service firewall",
         "After=nftables.service",
@@ -4417,7 +4433,7 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def render(cfg, extra, prune=False):
+def render(cfg, extra, prune=False, systemd=True):
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -4674,7 +4690,10 @@ def render(cfg, extra, prune=False):
         # Before the previews, whose store the web server's group reads.
         account(web.USER, STATE / "web")
     previews = render_mockups(cfg)
-    replaced = web.migrate(ETC, STATE / mockups.STORE, SYSTEMD, (lambda: stop_units(previews)) if previews else None)
+    # Previews published before the web server served them are shared once the old publisher has stopped, which
+    # needs systemd: install.sh --no-systemd starts no unit again, so it leaves them to an install with systemd.
+    stop = (lambda: stop_units(previews)) if previews and systemd else None
+    replaced = web.migrate(ETC, STATE / mockups.STORE, SYSTEMD, stop)
     units.extend(previews)
     units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
     units.insert(0, render_firewall(cfg, ports))
@@ -4911,8 +4930,9 @@ def main(args):
         configured = validate(config, read_json(ETC / "secrets.json", private=True), check_files=False)
         print(usage_guard_line(configured["usageGuard"], configured["members"][0]))
         return
-    # install.sh --dry-run --no-systemd: the plan says what a run that leaves systemd and swap alone would do.
-    managed = not (verb == "plan" and tail[-1:] == ["no-systemd"])
+    # install.sh --no-systemd: the plan says what a run that leaves systemd and swap alone would do, and the render
+    # stops no unit (install.sh starts none again).
+    managed = not (verb in {"plan", "render"} and tail[-1:] == ["no-systemd"])
     if not managed:
         tail = tail[:-1]
     if verb in {"prepare", "plan", "render"}:
@@ -4946,7 +4966,7 @@ def main(args):
             for root in captain_roots(cfg).values():
                 if root["notice"]:
                     print(root["notice"])
-            render(cfg, read_json(cache, private=True), prune)
+            render(cfg, read_json(cache, private=True), prune, systemd=managed)
             return
         directory = Path(tail[-2]) if tail[-2] else None
         previous = read_json(cache, private=True) if os.access(cache, os.R_OK) else {}

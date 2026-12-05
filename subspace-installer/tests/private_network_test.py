@@ -19,6 +19,12 @@ import fleet_setup  # noqa: E402
 import private_network  # noqa: E402
 from private_network import IngressPlan, Network, PrivateNetworkError, check_certificate, check_running_api  # noqa: E402
 
+# Setup reaches no network here: it fetches no pinned Stargate commit (none has a Fleet API) and checks no
+# Stargate source, which setup_test covers.
+fleet_setup.stargate_files = lambda ref: frozenset()
+fleet_setup.check_usage_guard_source = lambda *_args: None
+fleet_setup.check_officer_tool_source = lambda *_args: None
+
 
 CHOICE = "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"
 V6 = "fleet.example.com,example0,fd00:20::4,fd00:21::/64"
@@ -188,7 +194,6 @@ class SetupTests(unittest.TestCase):
                         (fleet_setup, "installer", {}),
                         (fleet_setup, "run", {"side_effect": run}), (fleet_setup, "check_outbound", {}),
                         (fleet_setup, "irc_source", {"return_value": "a" * 40}),
-                        (fleet_setup, "stargate_files", {"return_value": set()}),
                         (fleet_setup, "installed_stargate_source", {}),
                         (fleet_setup, "summary", {"side_effect": summary})):
                     stack.enter_context(patch.object(target, attribute, **value))

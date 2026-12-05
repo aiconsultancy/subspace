@@ -29,6 +29,7 @@ after a failure or to change a setting.
 
 import argparse
 import base64
+import contextlib
 import functools
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -2280,19 +2281,23 @@ def checkout_files(source):
 
 
 def fleet_api_choice(answers, tag, ref):
-    """Whether this run gives Stargate its Fleet API: as --stargate-api says; otherwise (auto) a release from
-    v0.40.0 has it, and a pinned commit is looked in."""
-    requested = {"on": True, "off": False}.get(answers["stargateApi"])
-    if requested is not None:
-        return requested
+    """Whether this run gives Stargate its Fleet API: never with --stargate-api off; otherwise when the chosen
+    source has it (a release from v0.40.0, or a pinned commit with its server). --stargate-api on with a source
+    that lacks it stops setup before anything is planned."""
+    setting = answers["stargateApi"]
+    if setting == "off":
+        return False
     if tag != "pinned":
-        return tuple(int(part) for part in tag[1:].split(".")) >= (0, 40, 0)
-    if found := fleet_api_server(stargate_files(ref)):
-        say(f"Stargate {ref[:12]} has its Fleet API in {found}; it is on")
-        return True
-    say(f"NOTE: Stargate {ref[:12]} has no Fleet API (looked for {FLEET_API_LOOKED}), so it stays off: "
-        + FLEET_API_OFF)
-    return False
+        found = "v0.40.0 or later" if tuple(int(part) for part in tag[1:].split(".")) >= (0, 40, 0) else None
+    else:
+        found = fleet_api_server(stargate_files(ref))
+    source = f"Stargate {tag} ({ref[:12]})" if tag != "pinned" else f"Stargate {ref[:12]}"
+    require(found or setting != "on", f"--stargate-api on, but {source} has no Fleet API (looked for "
+            f"{FLEET_API_LOOKED}). Pass --stargate-api off, or a --stargate-ref that has it (v0.40.0 or later).")
+    if tag == "pinned":
+        say(f"{source} has its Fleet API in {found}; it is on" if found else
+            f"NOTE: {source} has no Fleet API (looked for {FLEET_API_LOOKED}), so it stays off: " + FLEET_API_OFF)
+    return bool(found)
 
 
 def require_installed_fleet_api(source):
@@ -3915,6 +3920,45 @@ def summary(answers, members, stargate_api, lockdown_id=""):
 
 # Main ------------------------------------------------------------------------
 
+@contextlib.contextmanager
+def staged_inputs():
+    """Restore the fleet's inputs byte for byte, and remove what the run added, if it stops (refused, failed or
+    interrupted) inside the block: what it saved there is committed only when the block completes. Links are
+    neither read nor restored."""
+    before, folders = inputs_files()
+    try:
+        yield
+    except BaseException:
+        after, created = inputs_files()
+        for relative in after.keys() - before.keys():
+            (INPUTS / relative).unlink()
+        for relative, (content, mode) in before.items():
+            if after.get(relative) != (content, mode):
+                path = INPUTS / relative
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+                    os.fchmod(handle.fileno(), mode)
+                    handle.write(content)
+                os.replace(handle.name, path)
+        for relative in sorted(created - folders, key=len, reverse=True):
+            with contextlib.suppress(OSError):
+                (INPUTS / relative).rmdir()
+        raise
+
+
+def inputs_files():
+    """The fleet's inputs as ({file: (content, mode)}, {folder}), relative to INPUTS; links are left out."""
+    files, folders = {}, set()
+    for root, names, entries in os.walk(INPUTS):
+        base = Path(root).relative_to(INPUTS)
+        folders.update(str(base / name) for name in names if not (Path(root) / name).is_symlink())
+        for name in entries:
+            info = (Path(root) / name).lstat()
+            if stat.S_ISREG(info.st_mode):
+                files[str(base / name)] = ((Path(root) / name).read_bytes(), stat.S_IMODE(info.st_mode))
+    return files, folders
+
+
 def save_answers_keeping_ingress(answers, saved):
     """Save this run's answers with the saved private ingress setting, until remove_ingress() has turned ingress
     off: an interrupted run must not record off while ingress may still come back on boot."""
@@ -3928,8 +3972,10 @@ def remove_ingress(answers):
 
 
 def planned_private_ingress(network, answers, *, accept_officer_tracker_access_loss=False):
+    installed = (" Private ingress is still installed on this VM: pass --private-network off to remove it."
+                 if private_network.UNIT.is_file() else "")
     require(answers["api"] and answers["irc"] == "local" and answers["lockdown"],
-            "--private-network requires an API and Ergo on this VM and lockdown enabled.")
+            "--private-network requires an API and Ergo on this VM and lockdown enabled." + installed)
     require(not answers["agentDispatch"], "Guided agent dispatch still uses development sign-in; pass --no-agent-dispatch.")
     https, irc_tls = private_network.PORTS
     require(not (set(map(int, answers["allowPorts"])) & {https, irc_tls}),
@@ -4028,91 +4074,94 @@ def configure(args):
     # The plan, its check and the install all give Stargate its Fleet API or none, so a site naming it is checked
     # as it is installed.
     stargate_api = fleet_api_choice(answers, stargate_tag, stargate_ref)
-    if ingress:
-        save_answers(answers)
-    else:
-        save_answers_keeping_ingress(answers, saved)
-    if enrolment:
-        store_enrolment_token(enrolment)
-    # A dry run neither reads nor writes Key Vault: a value the copied store lacks is made up for validation.
-    secret_store = Secrets(INPUTS, answers["slug"], None if args.dry_run else answers.get("keyVault"))
-    # The toolchains as confirmed, with this run's choices: fleet.json's toolchains and systemPackages come from it.
-    record, changes = update_toolchains(args, answers)
-    for line in changes:
-        say(line)
-    local_irc = answers["irc"] == "local"
-    config_path = INPUTS / "fleet.json"
-    secrets_path = INPUTS / "fleet.secrets.json"
-
-    dispatch_token = ""
-
-    def inputs(irc_ref, api_block=None, stargate_api=False, token="", history=None, dispatch=None):
-        return run_inputs(answers, members, secret_store, stargate_ref, irc_ref, api_block, stargate_api, token,
-                          history, dispatch_token if dispatch is None else dispatch)
-
-    def planned_inputs():
-        return planned_run_inputs(answers, members, secret_store, stargate_ref, stargate_api=stargate_api)
-
-    def write_inputs(*args):
-        config, private = inputs(*args)
-        write_fleet(config_path, config)
-        write_json(secrets_path, private)
-
-    certificates = operator = None
-    say("officer names (" + ("plain: each officer's ID is its IRC account, API name and Stargate ID" if
-                             answers["officerNames"] == "plain" else "fleet-prefixed, as installed; 'subspace-setup "
-                             "rename-officers' gives them plain names") + "): "
-        + ", ".join(person["account"] for person in members))
-    if answers.get("localDemo") and not args.dry_run:
-        # The demo API site's overlay account and certificate, before the preflight dry run checks them. A dry run
-        # on a fresh VM checks a planned certificate (planned_secrets) and reports the missing account.
-        local_demo_network_user()
-        local_demo_api_tls(INPUTS / "fleet.secrets" / runtime.web.SECRETS)
-    if local_irc and answers.get("ircAuth") == "certificate":
-        local_irc_tls(leaf=answers.get("localDemo", False))
-    elif answers.get("ircAuth") == "certificate":
-        operator = irc_operator(args)
-        certificates = officer_certificates(members, generate=not args.dry_run)
-        if answers.get("managedSharedIrc") and not args.dry_run:
-            irc_bundle(answers, members, secret_store, certificates)
+    # Everything the run saves from here (answers, an enrolment token, the toolchain record, secrets it makes) is
+    # put back as it was if the run stops before the installer's check below has passed.
+    with staged_inputs():
+        if ingress:
+            save_answers(answers)
         else:
-            for line in certificate_lines(answers, certificates):
-                say(line)
-        if operator and args.dry_run:
-            check_certificates(answers, members, certificates, operator, register=False)
-    elif not local_irc:
-        irc_bundle(answers, members, secret_store)
-    if external_database(answers):
-        for line in external_plan(answers, args.migrate):
+            save_answers_keeping_ingress(answers, saved)
+        if enrolment:
+            store_enrolment_token(enrolment)
+        # A dry run neither reads nor writes Key Vault: a value the copied store lacks is made up for validation.
+        secret_store = Secrets(INPUTS, answers["slug"], None if args.dry_run else answers.get("keyVault"))
+        # The toolchains as confirmed, with this run's choices: fleet.json's toolchains and systemPackages come from it.
+        record, changes = update_toolchains(args, answers)
+        for line in changes:
             say(line)
-    # Before setup changes anything here, on the IRC server or in the API: every officer's name must be free there.
-    problems = irc_name_problems(answers, members, certificates, operator)
-    if answers.get("apiUrl"):
-        problems += hosted_name_problems(answers, members, enrolment)
-    elif answers["api"] and (INPUTS / "api.env").is_file() and dev_auth_enabled() and api_healthy():
-        problems += local_name_problems(answers, members, api_reader(answers))
-    require_names(problems)
-    if args.dry_run:
-        if external_database(answers):
-            database_checks(answers, args.migrate)
-        config, private = planned_inputs()
-        write_fleet(config_path, config)
-        write_json(secrets_path, private)
-        if answers["agentDispatch"] and not config["agentDispatch"]["enabled"]:
-            say("agent dispatch needs the API, which the dry run leaves out; the real run checks it")
-        with tempfile.TemporaryDirectory(prefix="subspace-planned-secrets-") as scratch:
-            installer(config_path, dry_run=True, secrets_dir=planned_secrets(config, Path(scratch)))
-        ownership_check(answers, members, read_json(config_path, {}), adopt=bool(args.initiative))
-        if answers["toolchains"] == "derive":
-            propose_safely(read_json(config_path, {}), read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)
-        say("dry run complete; nothing on this VM changed")
-        return
+        local_irc = answers["irc"] == "local"
+        config_path = INPUTS / "fleet.json"
+        secrets_path = INPUTS / "fleet.secrets.json"
 
-    # Before ingress is removed or quiesced, the isolation is applied or the API changes, check that the installer
-    # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
-    # private ingress down, changed the firewall or the API or, with --migrate, migrated it.
-    config, private = planned_inputs()
-    preflight(config, private)
+        dispatch_token = ""
+
+        def inputs(irc_ref, api_block=None, stargate_api=False, token="", history=None, dispatch=None):
+            return run_inputs(answers, members, secret_store, stargate_ref, irc_ref, api_block, stargate_api, token,
+                              history, dispatch_token if dispatch is None else dispatch)
+
+        def planned_inputs():
+            return planned_run_inputs(answers, members, secret_store, stargate_ref, stargate_api=stargate_api)
+
+        def write_inputs(*args):
+            config, private = inputs(*args)
+            write_fleet(config_path, config)
+            write_json(secrets_path, private)
+
+        certificates = operator = None
+        say("officer names (" + ("plain: each officer's ID is its IRC account, API name and Stargate ID" if
+                                 answers["officerNames"] == "plain" else "fleet-prefixed, as installed; 'subspace-setup "
+                                 "rename-officers' gives them plain names") + "): "
+            + ", ".join(person["account"] for person in members))
+        if answers.get("localDemo") and not args.dry_run:
+            # The demo API site's overlay account and certificate, before the preflight dry run checks them. A dry run
+            # on a fresh VM checks a planned certificate (planned_secrets) and reports the missing account.
+            local_demo_network_user()
+            local_demo_api_tls(INPUTS / "fleet.secrets" / runtime.web.SECRETS)
+        if local_irc and answers.get("ircAuth") == "certificate":
+            local_irc_tls(leaf=answers.get("localDemo", False))
+        elif answers.get("ircAuth") == "certificate":
+            operator = irc_operator(args)
+            certificates = officer_certificates(members, generate=not args.dry_run)
+            if answers.get("managedSharedIrc") and not args.dry_run:
+                irc_bundle(answers, members, secret_store, certificates)
+            else:
+                for line in certificate_lines(answers, certificates):
+                    say(line)
+            if operator and args.dry_run:
+                check_certificates(answers, members, certificates, operator, register=False)
+        elif not local_irc:
+            irc_bundle(answers, members, secret_store)
+        if external_database(answers):
+            for line in external_plan(answers, args.migrate):
+                say(line)
+        # Before setup changes anything here, on the IRC server or in the API: every officer's name must be free there.
+        problems = irc_name_problems(answers, members, certificates, operator)
+        if answers.get("apiUrl"):
+            problems += hosted_name_problems(answers, members, enrolment)
+        elif answers["api"] and (INPUTS / "api.env").is_file() and dev_auth_enabled() and api_healthy():
+            problems += local_name_problems(answers, members, api_reader(answers))
+        require_names(problems)
+        if args.dry_run:
+            if external_database(answers):
+                database_checks(answers, args.migrate)
+            config, private = planned_inputs()
+            write_fleet(config_path, config)
+            write_json(secrets_path, private)
+            if answers["agentDispatch"] and not config["agentDispatch"]["enabled"]:
+                say("agent dispatch needs the API, which the dry run leaves out; the real run checks it")
+            with tempfile.TemporaryDirectory(prefix="subspace-planned-secrets-") as scratch:
+                installer(config_path, dry_run=True, secrets_dir=planned_secrets(config, Path(scratch)))
+            ownership_check(answers, members, read_json(config_path, {}), adopt=bool(args.initiative))
+            if answers["toolchains"] == "derive":
+                propose_safely(read_json(config_path, {}), read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)
+            say("dry run complete; nothing on this VM changed")
+            return
+
+        # Before ingress is removed or quiesced, the isolation is applied or the API changes, check that the installer
+        # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
+        # private ingress down, changed the firewall or the API or, with --migrate, migrated it.
+        config, private = planned_inputs()
+        preflight(config, private)
     if not ingress:
         remove_ingress(answers)
     else:
@@ -4168,9 +4217,11 @@ def configure(args):
             # Register the fleet, its channels, ships and officers now: agent dispatch signs in as the rear
             # admiral's agent record. The installer's 'fleetctl register' sends the same records again, and
             # assigns the initiative when it belongs to no fleet; setup adds this fleet to an explicitly chosen initiative.
-            records = register_own(token, *inputs(irc_ref, api_block, stargate_api, token, history))
+            # The records are validated as the fleet is installed, signed access included (fleetCheckout needs it);
+            # the administrator's token stays this call's own credential.
             if local_signing:
                 api_block["enrolment"] = True
+            records = register_own(token, *inputs(irc_ref, api_block, stargate_api, token, history))
             if initiative and (adopt or api_block.get("enrolment")):
                 adopt_initiative(token, answers["slug"], initiative, adopt=adopt)
             if api_block.get("enrolment"):

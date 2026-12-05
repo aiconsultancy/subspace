@@ -97,9 +97,11 @@ run; `render()` returns a `Plan` (files for the web server's group, the
 Caddyfile, the adapted JSON, the TLS listeners and whether a privileged port is
 needed) and does no I/O beyond `caddy adapt` on standard input; `migrate()` is
 the upgrade from the replaced servers (their files, earlier previews' group,
-shared once behind the `web-previews-shared` marker after the old publisher is
-stopped, walking with `os.fwalk` and changing each entry through a descriptor
-opened with `O_NOFOLLOW`,
+shared once behind the `web-previews-shared` marker, written only after
+systemd confirms the old publisher stopped (or is not installed) and the walk
+completed, walking with `os.fwalk` and changing each entry through a
+descriptor opened with `O_NOFOLLOW`; `install.sh --no-systemd`, which starts
+no unit again, stops none and leaves this to an install with systemd,
 and the local demo's old gateway unit, which it hands to the installer's
 retired units). `runtime.render_web()` only writes the plan and the unit. The
 Caddyfile is: one global
@@ -193,10 +195,15 @@ changes anything.
 
 **Firewall and audit (REQ-07).** `network.rules` admits `ss-fleet-web` only to
 the loopback ports of the fleet services its sites name (`web.services()`), and
-a rule of its own refuses it every other TCP port on this host
-(`web.local_ports()`: its sites' targets, the officer code view's engines, 443
-for the `apiOrigin` checks, and 53 for a local resolver), so it cannot reach an
-engine, local Ergo or any unnamed service.
+a rule of its own sends every new TCP connection it opens on this host
+(`ct state new`) to a chain of exact destinations (`network.web_rules()`): its
+sites' targets and the officer code view's engines on 127.0.0.1, DNS over TCP
+to the resolvers, and HTTPS only to the addresses the management sites' and
+OfficerCode's `apiOrigin` resolve to at install time (`web.egress()`), so it
+cannot reach an engine, local Ergo or any unnamed service. Its listeners'
+replies belong to connections others opened and are never matched; the
+kernel test (`tests/web_firewall_kernel_test.py`) runs a full request through
+a loopback Caddy listener with the rules loaded.
 It also writes `/etc/subspace-fleet/web-services`, those services one per line,
 which `subspace-setup` reads to admit `ss-fleet-web` to the Subspace API's port
 3000 in the lockdown's agent isolation. The installer's own firewall cannot own
@@ -210,10 +217,16 @@ FAIL otherwise, and FAILs a recorded listener that Caddy does not hold.
 **Guided setup order.** `subspace-setup` decides once whether Stargate gets its
 Fleet API (`fleet_api_choice()`: `--stargate-api`, a release from v0.40.0, or
 a pinned commit's tree), and the plan, its check and the install all use that
-decision, so a `stargate` site is checked as installed. The installer's check
-(`preflight`) runs on every real run before private ingress is removed or
-quiesced, before the isolation is applied and before the API changes; until
-ingress is off, the saved answers keep the old `privateNetwork`. Site ports and
+decision, so a `stargate` site is checked as installed; `--stargate-api on`
+with a source that lacks it is refused before anything is planned. The
+installer's check (`preflight`) runs on every real run before private ingress
+is removed or quiesced, before the isolation is applied and before the API
+changes. What the run saves before that check (answers, an enrolment token, the
+toolchain record, secrets it makes) is restored byte for byte if it stops
+first (`staged_inputs()`), and until ingress is off the saved answers keep the
+old `privateNetwork`. A site cannot take private ingress's address and port
+in the run that removes it (the installer's host check still sees haproxy):
+remove ingress first, then add the site. Site ports and
 raw upstreams are also checked against the engines' allocated ports
 (`engine-ports.json`), naming the officer, even while an engine is stopped.
 

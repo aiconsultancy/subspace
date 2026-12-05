@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import pwd
@@ -246,12 +247,37 @@ class SiteTests(unittest.TestCase):
             (root / "identity").mkdir()
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
                     patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
-                    patch.object(runtime.network, "resolvers", return_value=[]):
+                    patch.object(runtime.network, "resolvers", return_value=[ipaddress.ip_address("127.0.0.53")]):
                 runtime.render_firewall(cfg, {"example": 4096})
+                # Without anything to serve, the web server has no rule of its own.
+                runtime.render_firewall({**cfg, "sites": []}, {"example": 4096})
+                # A management site's API origin is allowed on HTTPS at the address it resolves to; one that does not
+                # resolve is reported and left out.
+                destinations = runtime.network.destinations
+
+                def resolve(host, port, uid=None):
+                    if host == "missing.example.com":
+                        raise OSError("Name or service not known")
+                    if host == "api.example.com":
+                        return {(ipaddress.ip_address("10.20.0.9"), port, uid)}
+                    return destinations(host, port, uid)
+                managed = [{**cfg["sites"][1], "management": {"apiOrigin": f"https://{host}"}}
+                           for host in ("api.example.com", "missing.example.com")]
+                with patch.object(runtime.network, "destinations", side_effect=resolve), \
+                        contextlib.redirect_stderr(io.StringIO()) as said:
+                    runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096})
+        self.assertIn("ip daddr 10.20.0.9 tcp dport 443 return", write.call_args_list[4].args[1])
+        self.assertIn("missing.example.com did not resolve", said.getvalue())
         rules = write.call_args_list[0].args[1]
-        # On this host the web server reaches its sites' upstreams and HTTPS, never another fleet port: not an
-        # engine (4096), the dashboard or Stargate's Fleet API, which no site names.
-        self.assertIn('oifname "lo" meta skuid 705 tcp dport != { 53, 443, 8080, 8317 } reject with tcp reset', rules)
+        # The connections the web server opens on this host go to its sites' upstreams and the resolvers' DNS
+        # alone: not an engine (4096), the dashboard, Stargate's Fleet API or HTTPS, which no site needs. Its
+        # listeners' replies are not new connections, so they are never matched.
+        self.assertIn('oifname "lo" meta skuid 705 meta l4proto tcp ct state new jump web_destinations', rules)
+        chain = rules[rules.index("chain web_destinations {"):]
+        self.assertEqual([line.strip() for line in chain[:chain.index("}")].splitlines()[1:-1]], [
+            "ip daddr 127.0.0.53 tcp dport 53 return", "ip daddr 127.0.0.1 tcp dport 8080 return",
+            "ip daddr 127.0.0.1 tcp dport 8317 return", "reject with tcp reset"])
+        self.assertNotIn("web_destinations", write.call_args_list[2].args[1])
         self.assertIn("dport 8080 meta skuid != { 0, 701, 705 }", rules)
         self.assertIn("dport 8317 meta skuid != { 0, 703, 704, 705 }", rules)
         self.assertIn("dport 8070 meta skuid != { 0 }", rules)

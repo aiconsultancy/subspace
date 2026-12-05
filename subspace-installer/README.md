@@ -3041,9 +3041,16 @@ the service.
 
 Each site needs its port open: add it to `--allow-port` when the installer
 manages the VM firewall, and allow it in the network's own policy from the
-same sources as `allow`. The web server's account can reach only the fleet
-services its sites name. `./install.sh audit` lists each site listener with
-its address and fails one that is not private.
+same sources as `allow`. The connections the web server's account opens on
+the VM go only to the fleet services its sites name, the OfficerCode engines,
+the resolvers' DNS and, with a management site or OfficerCode, the addresses
+its `apiOrigin` resolves to when the installer runs (run it again if they
+change). `./install.sh audit` lists each site listener with its address and
+fails one that is not private, or one the web server does not listen on.
+
+A site cannot take private ingress's address and port in the run that removes
+private ingress: run `sudo subspace-setup --private-network off` first, then
+add the site.
 
 The lockdown's agent isolation, which `subspace-setup` manages, keeps the
 Subspace API's port from every account but root, the operators and named

@@ -26,6 +26,9 @@ import screenshots  # noqa: E402
 import toolchains  # noqa: E402
 from toolchains import Invalid  # noqa: E402
 
+# Setup never fetches a pinned Stargate commit here: none has a Fleet API.
+fleet_setup.stargate_files = lambda ref: frozenset()
+
 
 def setUpModule():
     # Setup without private ingress removes the proxy and retires the account its receipt records: never the

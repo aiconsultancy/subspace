@@ -494,7 +494,10 @@ fi
 if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; then
     ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
 fi
-python3 "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets"
+render=(render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets")
+# With --no-systemd the render stops no unit: nothing would start it again.
+if "$no_systemd"; then render+=(no-systemd); fi
+python3 "$app/lib/runtime.py" "${render[@]}"
 python3 "$app/lib/runtime.py" check
 if ! "$no_systemd"; then
     # Swap for the engines' swap allowances, before they start (lib/memory.py). A problem is reported, never fatal.

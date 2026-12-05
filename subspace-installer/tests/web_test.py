@@ -1,9 +1,11 @@
 """Operator sites: fleet.json checks, the secrets directory's site files, host checks and the rendered Caddy
 configuration, run against local fixtures when Caddy is on PATH."""
 
+import contextlib
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -211,6 +213,10 @@ class HostTests(unittest.TestCase):
         refused = [
             ("LISTEN 0 4096 *:443 *:* uid:33", r"another process \(www-data\) already listens on \*:443"),
             ("LISTEN 0 4096 0.0.0.0:443 0.0.0.0:*", "another process already listens on 0.0.0.0:443"),
+            # Private ingress's haproxy: removed in one run, the site added in the next.
+            ('LISTEN 0 20 10.20.0.6:443 0.0.0.0:* users:(("haproxy",pid=9,fd=6)) uid:0',
+             r"haproxy \(root\) already listens on 10.20.0.6:443. Remove private ingress first \(sudo subspace-setup "
+             r"--private-network off\), then add the site in another run"),
             # An officer, or any fleet account other than the web server's, holding the site's port is refused.
             ('LISTEN 0 5 10.20.0.6:443 0.0.0.0:* users:(("python3",pid=7,fd=3)) uid:1001',
              r"python3 \(ss-orion\) already listens on 10.20.0.6:443"),
@@ -342,7 +348,7 @@ class MigrationTests(unittest.TestCase):
             # Without previews the store is left alone.
             self.assertEqual((stopped, stat.S_IMODE(published.stat().st_mode)), ([], 0o600))
             # With them, the old publisher stops before the walk, once.
-            self.assertEqual(web.migrate(etc, previews, systemd, lambda: stopped.append("publisher")),
+            self.assertEqual(web.migrate(etc, previews, systemd, lambda: stopped.append("publisher") or True),
                              ["subspace-local-gateway.service"])
             self.assertEqual(stopped, ["publisher"])
             self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o640)
@@ -350,10 +356,30 @@ class MigrationTests(unittest.TestCase):
             self.assertTrue((etc / web.PREVIEWS_SHARED).exists())
             (systemd / "subspace-local-gateway.service").unlink()
             published.chmod(0o600)
-            self.assertEqual(web.migrate(etc, previews, systemd, lambda: stopped.append("publisher")), [])
+            self.assertEqual(web.migrate(etc, previews, systemd, lambda: stopped.append("publisher") or True), [])
             self.assertEqual((stopped, stat.S_IMODE(published.stat().st_mode)), (["publisher"], 0o600))
             # The demo's Headscale files stay.
             self.assertEqual(sorted(path.name for path in demo.iterdir()), ["headscale.yaml"])
+
+    def test_a_publisher_that_did_not_stop_leaves_the_migration_to_the_next_run(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "etc").mkdir()
+            previews = root / "previews"
+            previews.mkdir()
+            published = previews / "index.html"
+            published.write_text("preview")
+            published.chmod(0o600)
+            self.start(patch.object(web, "LOCAL_DEMO_NETWORK", root / "demo"))
+            self.start(patch.object(web.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid())))
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertEqual(web.migrate(root / "etc", previews, root / "systemd", lambda: False), [])
+            self.assertIn("the preview publisher did not stop", said.getvalue())
+            self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o600)
+            self.assertFalse((root / "etc" / web.PREVIEWS_SHARED).exists())
+            web.migrate(root / "etc", previews, root / "systemd", lambda: True)
+            self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o640)
+            self.assertTrue((root / "etc" / web.PREVIEWS_SHARED).exists())
 
     def test_a_preview_the_publisher_removes_or_swaps_for_a_link_meanwhile_is_left(self):
         with tempfile.TemporaryDirectory() as work:
@@ -380,21 +406,24 @@ class MigrationTests(unittest.TestCase):
             with patch.object(web.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid())), \
                     patch.object(web, "LOCAL_DEMO_NETWORK", root / "demo"), \
                     patch.object(web.os, "fwalk", side_effect=racing):
-                self.assertEqual(web.migrate(root / "etc", previews, root / "systemd", lambda: None), [])
+                self.assertEqual(web.migrate(root / "etc", previews, root / "systemd", lambda: True), [])
             self.assertEqual(stat.S_IMODE(kept.stat().st_mode), 0o640)
             # The link's target, outside the store, is untouched.
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
 
 
 class PlanTests(unittest.TestCase):
-    def test_the_web_server_reaches_its_targets_https_and_the_officer_code_engines(self):
+    def test_the_web_server_reaches_its_targets_engines_and_api_origins_only(self):
         sites = [{"target": 8080}, {"target": None}, {"target": 9000}]
         cfg = {"sites": sites, "officerCode": None, "members": []}
-        self.assertEqual(web.local_ports(cfg, {"orion": 4096}), {53, 443, 8080, 9000})
-        cfg.update(officerCode={"domain": "code.fleet.example.com"}, members=[
-            {"id": "orion", "name": "Orion", "harness": {"type": "opencode"}},
-            {"id": "atlas", "name": "Atlas", "harness": {"type": "claude-sdk"}}])
-        self.assertEqual(web.local_ports(cfg, {"orion": 4096, "vega": 4097}), {53, 443, 4096, 8080, 9000})
+        # No HTTPS origin without a management site or the officer code view.
+        self.assertEqual(web.egress(cfg, {"orion": 4096}), ({8080, 9000}, set()))
+        sites.append({"target": 8317, "management": {"apiOrigin": "https://api.example.com"}})
+        cfg.update(officerCode={"domain": "code.fleet.example.com", "apiOrigin": "https://subspace.example.com"},
+                   members=[{"id": "orion", "name": "Orion", "harness": {"type": "opencode"}},
+                            {"id": "atlas", "name": "Atlas", "harness": {"type": "claude-sdk"}}])
+        self.assertEqual(web.egress(cfg, {"orion": 4096, "vega": 4097}),
+                         ({4096, 8080, 8317, 9000}, {"api.example.com", "subspace.example.com"}))
 
 
     def test_render_plans_every_file_and_listener_and_serves_nothing_else(self):

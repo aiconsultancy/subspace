@@ -21,6 +21,7 @@ import socket
 import ssl
 import stat
 import subprocess
+import sys
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -77,8 +78,6 @@ LISTENERS_FILE = "web-listeners"
 SERVICES_FILE = "web-services"
 # Caddy's http_port: a site there cannot serve HTTPS.
 HTTP_PORT = 80
-HTTPS_PORT = 443
-DNS_PORT = 53
 # The folders of Layout.settings that render() owns: each holds exactly the plan's files.
 FOLDERS = ("tls", "static", TOKENS_FOLDER, KEYS_FOLDER)
 # Below this a listener needs CAP_NET_BIND_SERVICE.
@@ -170,15 +169,16 @@ def services(sites):
                    if site["upstream"] in UPSTREAMS and site["upstream"] != FILE_SERVED})
 
 
-def local_ports(cfg, engines):
-    """Every TCP port the web server may connect to on this host, where the fleet firewall refuses it any other:
-    its sites' targets, the officer code view's OpenCode engines (engines maps officers to ports), HTTPS, as
-    the management session and officer code checks reach their apiOrigin there, a name this host may serve, and
-    a local resolver's DNS over TCP."""
-    ports = {DNS_PORT, HTTPS_PORT, *(site["target"] for site in cfg["sites"] if site["target"] is not None)}
+def egress(cfg, engines):
+    """What the web server connects to, which the fleet firewall lets it reach on this host and nothing else: the
+    loopback ports of its sites' targets and the officer code view's OpenCode engines (engines maps officers to
+    ports), and the API origins' host names, on HTTPS, that the management session and officer code checks ask."""
+    ports = {site["target"] for site in cfg["sites"] if site["target"] is not None}
+    origins = {urlsplit(site["management"]["apiOrigin"]).hostname for site in cfg["sites"] if "management" in site}
     if options := cfg["officerCode"]:
         ports.update(engines[officer] for officer in officer_code.roster(options, cfg["members"]))
-    return ports
+        origins.add(urlsplit(options["apiOrigin"]).hostname)
+    return ports, origins
 
 
 # Configuration -------------------------------------------------------------------------------------------------
@@ -540,8 +540,11 @@ def check_host(sites):
             if number != site["port"] or host not in (site["address"], "*", "0.0.0.0", "::") or web_server(name, uid):
                 continue
             owner = account_name(uid) or (f"uid {uid}" if uid is not None else None)
+            # Private ingress's haproxy is removed by subspace-setup only once this check has passed.
+            remedy = ("Remove private ingress first (sudo subspace-setup --private-network off), then add the site "
+                      "in another run" if name == "haproxy" else "Stop it")
             raise Invalid(f"Site {site['name']}: {name or 'another process'}{f' ({owner})' if owner else ''} already "
-                          f"listens on {host}:{number}. Stop it, or choose another address or port.")
+                          f"listens on {host}:{number}. {remedy}, or choose another address or port.")
 
 # Rendering --------------------------------------------------------------------------------------------------------
 
@@ -808,17 +811,21 @@ PREVIEWS_SHARED = "web-previews-shared"
 
 
 def migrate(etc, previews, systemd, stop_publisher):
-    """Remove the replaced servers' files and, with previews (stop_publisher, else None) and not yet done, give
-    the web server's group read access to previews published before it served them (new ones get it from the
-    publisher's UMask and the setgid store). The publisher still running wrote with its old UMask, so
-    stop_publisher() stops it first; the install starts it again. Returns the replaced units still installed, for
-    the installer to retire."""
+    """Remove the replaced servers' files and, with stop_publisher (else None) and not yet done, give the web
+    server's group read access to previews published before it served them (new ones get it from the publisher's
+    UMask and the setgid store). The publisher still running wrote with its old UMask, so stop_publisher() stops it
+    first, saying whether it has; the install starts it again. The marker is written only after a confirmed stop
+    and a whole walk, so a failed stop leaves the migration to the next run. Returns the replaced units still
+    installed, for the installer to retire."""
     replaced = [*(etc / name for name in REPLACED_FILES), *(LOCAL_DEMO_NETWORK / name for name in REPLACED_DEMO_FILES)]
     for path in replaced:
         path.unlink(missing_ok=True)
     marker = etc / PREVIEWS_SHARED
     if stop_publisher and not marker.exists():
-        stop_publisher()
+        if not stop_publisher():
+            print("subspace-fleet: the preview publisher did not stop, so previews published before the web server "
+                  "served them stay as they are until the next install.", file=sys.stderr)
+            return [unit for unit in REPLACED_UNITS if (systemd / unit).exists()]
         gid = grp.getgrnam(USER).gr_gid
         for _, folders, names, folder in os.fwalk(previews):
             for name in (*folders, *names):
