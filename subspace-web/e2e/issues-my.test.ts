@@ -1,6 +1,11 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations } from "./helpers.ts";
+import {
+  expectHeldOpen,
+  expectNoViolations,
+  expectTheme,
+  settled,
+} from "./helpers.ts";
 
 import type { Page } from "@playwright/test";
 
@@ -23,6 +28,7 @@ for (const theme of ["dark", "light"] as const) {
 
     test("has no accessibility violations", async ({ page }) => {
       await openMyIssues(page);
+      await expectTheme(page, theme);
 
       await expectNoViolations(page);
     });
@@ -97,6 +103,27 @@ test.describe("My issues by keyboard", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: "New issue" })).toBeHidden();
     await expect(button).toBeFocused();
+  });
+
+  test("asks, in place, before Escape or a click outside drops a draft", async ({
+    page,
+  }) => {
+    await openMyIssues(page);
+    await page.getByRole("button", { name: "New issue" }).click();
+
+    const dialog = page.getByRole("dialog", { name: "New issue" });
+
+    await settled(dialog);
+    await dialog.getByRole("textbox", { name: "Title" }).fill("Draft issue");
+    await page.keyboard.press("Escape");
+    await expectHeldOpen(dialog);
+
+    await page.keyboard.press("Enter");
+    await page.mouse.click(100, 360);
+    await expectHeldOpen(dialog);
+
+    await dialog.getByRole("button", { name: "Discard" }).click();
+    await expect(dialog).toBeHidden();
   });
 
   test("sets and clears a filter from the Filters panel", async ({ page }) => {

@@ -1,24 +1,15 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations } from "./helpers.ts";
+import {
+  expectHeldOpen,
+  expectNoViolations,
+  expectTheme,
+  settled,
+} from "./helpers.ts";
 
-import type { Locator, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 const asAdmin = "as=admin&latency=0";
-
-/** Waits for the drawer's opening animation, which axe would measure half-done. */
-async function settled(dialog: Locator) {
-  await dialog.evaluate(async (element) => {
-    await Promise.all(
-      element
-        .getAnimations({ subtree: true })
-        .map(
-          async (animation: { readonly finished: Promise<unknown> }) =>
-            animation.finished,
-        ),
-    );
-  });
-}
 
 async function openDrawer(page: Page, query = "") {
   await page.goto(`/decisions?${query}${asAdmin}`);
@@ -45,6 +36,7 @@ for (const theme of ["dark", "light"] as const) {
     }) => {
       const dialog = await openDrawer(page);
 
+      await expectTheme(page, theme);
       await expectNoViolations(page);
 
       // By keyboard: a hovered button is mid-transition when axe measures it.
@@ -89,9 +81,7 @@ test.describe("Log a decision by keyboard", () => {
     await expect(
       dialog.getByText("Discard this decision? What you entered is lost."),
     ).toBeVisible();
-    await expect(
-      dialog.getByRole("button", { name: "Keep editing" }),
-    ).toBeFocused();
+    await expectHeldOpen(dialog);
     await page.keyboard.press("Enter");
     await expect(dialog.getByLabel("Title")).toHaveValue("Draft");
 
@@ -99,5 +89,18 @@ test.describe("Log a decision by keyboard", () => {
     await dialog.getByRole("button", { name: "Discard" }).focus();
     await page.keyboard.press("Enter");
     await expect(dialog).toBeHidden();
+  });
+
+  test("asks, in place, before a click outside drops a draft", async ({
+    page,
+  }) => {
+    const dialog = await openDrawer(page);
+
+    await dialog.getByLabel("Title").fill("Draft");
+    await page.mouse.click(100, 360);
+
+    await expectHeldOpen(dialog);
+    await dialog.getByRole("button", { name: "Keep editing" }).click();
+    await expect(dialog.getByLabel("Title")).toHaveValue("Draft");
   });
 });
