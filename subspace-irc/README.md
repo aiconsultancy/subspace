@@ -133,13 +133,12 @@ Account holders can turn either default off with `NickServ SET`.
 
 ### Sign in through the Subspace API
 
-Sign-in through the API needs the companion Subspace API change that adds
-`POST /api/v1/me/irc-credential` and `POST /api/v1/irc/authenticate`
-(pull request 81); this checkout's API does not have those endpoints yet. On
-the API side, set `IRC_CREDENTIAL_SECRET`, `IRC_AUTH_HOOK_TOKEN`,
-`IRC_AUTH_ORGANISATION` and `IRC_AUTH_SERVERS`, the host names this IRC
-server is reached by. The API issues credentials only for those servers. Its
-README describes each setting.
+The Subspace API issues IRC credentials at `POST /api/v1/me/irc-credential`
+and checks them at `POST /api/v1/irc/authenticate`. To enable sign-in, set
+`IRC_CREDENTIAL_SECRET`, `IRC_AUTH_HOOK_TOKEN`, `IRC_AUTH_ORGANISATION` and
+`IRC_AUTH_SERVERS` on the API. In `IRC_AUTH_SERVERS`, list the host names
+clients use to reach the IRC server, with optional ports. See the
+[API setup](../subspace-api/README.md#irc-sign-in) for details.
 
 Set `IRC_AUTH_API_URL` to the Subspace API's base URL, such as
 `https://api.example.com`, and supply the API's `IRC_AUTH_HOOK_TOKEN` as the
