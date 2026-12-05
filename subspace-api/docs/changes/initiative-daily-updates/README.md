@@ -6,13 +6,13 @@ Give each initiative a dated briefing when its projects have recorded work.
 
 ## Specification
 
-The signed Rear Admiral of the initiative's effective fleet can request
-publication. The API builds the briefing from the initiative's direct
+The signed Rear Admiral of any fleet assigned to the initiative can request
+publication. The API builds one shared briefing from the initiative's direct
 projects, including issue and decision activity and synced pull-request
 observations. It checks repository associations again during publication.
-Quiet initiatives have no briefing. A same-author retry returns the saved
-update for that date. Discovery and new publication requests before the reporting cutoff
-return 503 so the scheduler can retry the same window.
+Quiet initiatives have no briefing. Subsequent requests return the saved
+briefing and its original author. Discovery and new publication requests
+before the reporting cutoff return 503 so the scheduler can retry the same window.
 
 Initiative readers can choose a date or page through older briefings.
 See [initiative daily updates](../../../README.md#initiative-daily-updates)

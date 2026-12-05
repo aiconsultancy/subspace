@@ -22,6 +22,8 @@ import { replaceIssueRelationsWith } from "../issue-relation-writes/policy";
 import { datesForState, refreshTrackerStates } from "../tracker-refresh/policy";
 import type { IssueEditRow, IssueEditStore, TrackerMoveType } from "./contract";
 
+import { requireFleetOfferWith } from "./fleet-offers";
+
 type TrackerMove = { readonly id: string; readonly type: TrackerMoveType };
 
 /** Clears the flag in a write that leaves the issue terminal or archived, and names the change. */
@@ -143,6 +145,7 @@ export function editIssueWith(
     const {
       version,
       primaryFleetDispatch,
+      fleetOfferId,
       labelIds,
       parentId,
       relations,
@@ -165,7 +168,9 @@ export function editIssueWith(
     ) {
       return yield* Effect.fail(problem(400, "Supply an issue field to update."));
     }
-    if (primaryFleetDispatch) {
+    if (fleetOfferId) {
+      yield* requireFleetOfferWith(store, member, issue, fleetOfferId, editable.assigneeId);
+    } else if (primaryFleetDispatch) {
       yield* requirePrimaryFleetWith(store.fleet, member, issue.projectId, issue.version);
     } else {
       yield* requireFleetOwnershipWith(store.fleet, member, issue.projectId, editable);
@@ -261,6 +266,7 @@ export function editIssueWith(
           : {}),
         ...(!tracker && state ? datesForState(state, issue) : {}),
         readyForAgents: ready.readyForAgents,
+        fleetOffer: issue.readyForAgents && ready.readyForAgents ? undefined : null,
         parentId: parent,
         version: version + 1,
       },
@@ -284,6 +290,7 @@ export function editIssueWith(
     const fields = Object.keys(payload).filter(
       (field) =>
         field !== "version" &&
+        field !== "fleetOfferId" &&
         field !== "assignUnassignedChildren" &&
         field !== "moveOpenChildren" &&
         !(tracker && field === "stateId"),

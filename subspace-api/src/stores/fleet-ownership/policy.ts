@@ -64,7 +64,7 @@ export const lockInitiativeFleetWith = (...args: Parameters<typeof lockInitiativ
  * initiative therefore either commits first and is read here, or waits until this transaction
  * commits.
  */
-function lockProjectFleetsWith(
+export function lockProjectFleetsWith(
   reads: FleetOwnershipReads,
   organisationId: string,
   projectId: string,
@@ -143,8 +143,12 @@ export function requirePrimaryFleetWith(
       : undefined;
     if (!agent?.fleetId || agent.agentRank !== "rearAdmiral")
       return yield* Effect.fail(problem(403, "Automatic offers require a fleet rear admiral."));
-    const primary = yield* lockProjectFleetWith(reads, member.organisationId, projectId);
-    if (primary !== agent.fleetId)
+    const fleets = yield* lockProjectFleetsWith(reads, member.organisationId, projectId);
+    if (fleets.length > 1)
+      return yield* Effect.fail(
+        problem(409, "Shared fleet offers require a current turn.", version),
+      );
+    if (fleets[0] !== agent.fleetId)
       return yield* Effect.fail(
         problem(409, "The fleet is no longer primary for automatic offers.", version),
       );

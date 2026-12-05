@@ -1,10 +1,11 @@
 import { desc } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
-import { lockInitiativeFleet } from "../../fleet-ownership";
 import { loadInitiativePolicy } from "../../initiative-policy";
 import { lockInitiativeWrites } from "../../organisation-lock";
 import * as pg from "../../schema";
+import { lockInitiativeFleetsWith } from "../fleet-ownership/policy";
+import { fleetOwnershipPostgres } from "../fleet-ownership/postgres";
 import type { DailyUpdateStore } from "./contract";
 import { decodeEvidence } from "./evidence";
 import { dailyQueries, evidenceQueries } from "./query";
@@ -21,7 +22,7 @@ export function dailyUpdatesPostgres(db: Db): DailyUpdateStore {
         .from(pg.users)
         .where(query.registered(member.organisationId, member.id, fleet))
         .pipe(Effect.map((rows) => rows.length > 0)),
-    fleet: (org, id) => lockInitiativeFleet(db, org, id),
+    fleets: (org, id) => lockInitiativeFleetsWith(fleetOwnershipPostgres(db), org, id),
     list: (member, id, filters) =>
       db
         .select()

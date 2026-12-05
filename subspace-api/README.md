@@ -1954,10 +1954,26 @@ owned issues. An issue with both roles appears once. Other filters, such as
 project, search text and state, still apply. The MCP tool
 `subspace_list_issues` accepts the same filters.
 
+### Shared fleet offers
+
+When more than one fleet serves a Ready issue, Subspace gives one fleet at a
+time a turn to offer it. Successive issue numbers start with different fleets.
+If the current fleet passes or its window expires, the next assigned fleet
+gets a turn. The issue stays Ready until someone takes it or a person clears
+the flag.
+
+The rear admiral claims or passes a turn with
+`POST /api/v1/issues/{reference}/fleet-offer`, using the issue version, an
+offer UUID and a timeout in seconds. A held turn returns the time remaining.
+An automatic assignment uses that UUID as `fleetOfferId` in the versioned
+issue edit. The API checks the live turn and the accepting captain's fleet
+in the assignment transaction. This endpoint returns `legacy` for issues
+assigned to one fleet so the gateway can use its existing local offer flow.
+
 ## Fleet ownership
 
-A project belongs to its initiative's fleet, or else to the fleet of that
-initiative's nearest ancestor with one. A project without an initiative, or
+A project belongs to its initiative's assigned fleets, or else to those of
+its nearest ancestor with a fleet assignment. A project without an initiative, or
 with no fleet anywhere on its initiative path, belongs to no fleet.
 
 An agent registered to a fleet, shown by `kind: "agent"` and a non-null
@@ -2113,7 +2129,7 @@ See the [change record](docs/changes/initiative-daily-updates/README.md).
 Use `GET /api/v1/fleets/{fleetId}/initiative-daily-update-activity` from the fleet's signed Rear Admiral
 connection. Supply inclusive `from` and exclusive `through` timestamps no more than 26 hours apart.
 Follow `nextAfter` as `after` even when a page has no active initiatives. An initiative inherits the
-nearest fleet assignment and takes activity from its direct, unarchived projects. The evidence includes
+nearest set of fleet assignments and takes activity from its direct, unarchived projects, including work by any fleet. The evidence includes
 issues, decisions and synced pull requests. A shared repository can contribute through tracked work
 attributed to the initiative's own projects. A project with no initiative does not make its
 repository shared for this purpose. A synced pull-request update counts in the window
@@ -2123,7 +2139,8 @@ Publish with `PUT /api/v1/initiatives/{id}/daily-updates/{reportDate}` and the s
 `from` and `through` used for discovery, plus the scheduler's IANA `timeZone`.
 The date must match the end of the window in that time zone.
 The API assembles the Markdown from current, attributable activity and derives its author
-from the verified Rear Admiral credential. A same-author retry returns the saved row.
+from the verified Rear Admiral credential. Any assigned fleet can publish the shared briefing.
+Later requests for the same initiative and date return the saved row with its original author.
 An empty window returns 204 and creates no briefing. Discovery and new publication return a retryable 503 while the window is open.
 Retry after `through` has passed on the API server. Initiative readers can use
 `GET /api/v1/initiatives/{id}/daily-updates` with inclusive `from` and `through` dates.

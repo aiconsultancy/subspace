@@ -13,6 +13,7 @@ import {
 import {
   type CommentInput,
   type EditIssue,
+  type FleetOfferRequest,
   type GroupQuery,
   type IssueQuery,
   type NewIssue,
@@ -60,7 +61,12 @@ import {
   setIssueArchivedWith,
 } from "./stores/issue-edits/policy";
 import { issueEditsPostgres } from "./stores/issue-edits/postgres";
-import { editIssueSqlite, setIssueArchivedSqlite } from "./stores/issue-edits/sqlite";
+import { fleetOfferWith } from "./stores/issue-edits/fleet-offers";
+import {
+  editIssueSqlite,
+  fleetOfferSqlite,
+  setIssueArchivedSqlite,
+} from "./stores/issue-edits/sqlite";
 import { lookupIssuePostgres } from "./stores/issue-lookup/postgres";
 import { lookupReadableIssuePostgres } from "./stores/initiative-access/postgres";
 import {
@@ -445,6 +451,22 @@ export const editIssue = (member: Member, reference: string, payload: typeof Edi
         }),
       ),
     sqlite: (activity) => editIssueSqlite(activity, member, reference, payload),
+  });
+
+export const fleetOffer = (
+  member: Member,
+  reference: string,
+  request: typeof FleetOfferRequest.Type,
+) =>
+  onBackend({
+    postgres: (db) =>
+      db.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* lockIssues(tx, member);
+          return yield* fleetOfferWith(issueEditsPostgres(tx, member), member, reference, request);
+        }),
+      ),
+    sqlite: (activity) => fleetOfferSqlite(activity, member, reference, request),
   });
 
 export { commentKey } from "./stores/issue-comments/policy";

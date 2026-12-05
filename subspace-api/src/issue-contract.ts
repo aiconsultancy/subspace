@@ -183,9 +183,29 @@ export const IdempotentIssue = Schema.Struct({
   ),
 }).annotate({ identifier: "IdempotentIssue" });
 
+export type FleetOfferTurn = {
+  fleetId: string;
+  offerId: string | null;
+  expiresAt: number;
+};
+
+export const FleetOfferRequest = Schema.Struct({
+  version: Version,
+  offerId: Uuid,
+  timeoutSeconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3_600 })),
+  release: Schema.optional(Schema.Literal(true)),
+});
+
+export const FleetOfferResult = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("legacy") }),
+  Schema.Struct({ kind: Schema.Literal("waiting") }),
+  Schema.Struct({ kind: Schema.Literal("held"), remainingMs: Schema.Int }),
+]);
+
 export const EditIssue = Schema.Struct({
   /** Require the caller's fleet to still be primary when accepting or closing an automatic offer. */
   primaryFleetDispatch: Schema.optional(Schema.Literal(true)),
+  fleetOfferId: Schema.optional(Uuid),
   relations: Schema.optional(
     Schema.Struct({
       add: Schema.optional(Schema.NullOr(RelationList)),
