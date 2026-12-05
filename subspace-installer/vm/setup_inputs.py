@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import shutil
 import stat
-import tempfile
 
 # Whether this process holds the lock: a run inside another (rename-officers' switch) takes it again freely.
 LOCKED = False
@@ -22,8 +21,14 @@ class Changed(Refused):
     """The live inputs changed while the run worked on its copy."""
 
 
-# A folder being published, beside its place, until it is renamed there whole.
-PUBLISHING = ".publishing-"
+# Setup's own area beside the inputs, on their filesystem, where a publish prepares everything before it replaces
+# anything; the marker file says the folder is setup's.
+AREA_MARKER = ".subspace-setup"
+
+
+def area(live):
+    """Where a publish of the inputs in live prepares its files: /root/.fleet.setup for /root/fleet."""
+    return live.with_name(f".{live.name}.setup")
 
 
 @contextlib.contextmanager
@@ -33,13 +38,16 @@ def lock(path, waiting):
     if LOCKED:
         yield
         return
-    # Read-only and readable by all, so a dry run as another user can take it too; it holds nothing.
+    # The running account's alone (root's, in a folder only root writes): another account could hold it forever.
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC, 0o644)
+        descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     except OSError as error:
         raise Refused(f"Could not take subspace-setup's lock {path} ({error.strerror}): run it as root (sudo).") \
             from None
     try:
+        if os.fstat(descriptor).st_uid != os.getuid():
+            raise Refused(f"subspace-setup's lock {path} belongs to another account: remove it, then run setup again.")
+        os.fchmod(descriptor, 0o600)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -108,63 +116,65 @@ class Staging:
 
     def __init__(self, live, scratch, publishing):
         """publishing: a real run's, which may publish (and so clears what an interrupted publish left)."""
-        self.live, self.scratch = live, scratch
-        if live.is_dir():
-            if found := links(live):
-                raise Refused(f"{found[0]} is a symbolic link: setup keeps the fleet's inputs in {live} as plain "
-                              "files and folders. Replace it with what it points to, then run setup again.")
-        if publishing and live.is_dir():
-            # A folder an interrupted publish left beside its place.
-            for top, names, _ in os.walk(live):
-                for name in [name for name in names if name.startswith(PUBLISHING)]:
-                    shutil.rmtree(Path(top) / name)
-                    names.remove(name)
+        self.live, self.scratch, self.area = live, scratch, area(live)
+        if found := [live] if live.is_symlink() else links(live) if live.is_dir() else []:
+            raise Refused(f"{found[0]} is a symbolic link: setup keeps the fleet's inputs in {live} as plain files and "
+                          "folders. Replace it with what it points to, then run setup again.")
+        if publishing and self.area.exists():
+            if not (self.area / AREA_MARKER).is_file() or self.area.is_symlink():
+                raise Refused(f"{self.area} is not subspace-setup's: move it away, then run setup again.")
+            # What an interrupted publish left.
+            shutil.rmtree(self.area)
         self.before = tree(live)
         if live.is_dir():
             shutil.copytree(live, scratch)
 
     def publish(self):
-        """Copy what the run changed into the live inputs: a folder it made whole (renamed into place), each other
-        file atomically, each only while it is still as the run read it. A change made meanwhile (an operator's
-        edit, say) stops it with Changed; up front, with nothing published."""
-        if tree(self.live) != self.before:
-            raise Changed(f"The fleet's inputs in {self.live} changed while setup ran, so it publishes none of this "
-                          "run's: run setup again.")
+        """Copy what the run changed into the live inputs: first prepare every file and every folder it made (whole)
+        in setup's area, then make sure the live inputs are still as the run read them, and only then replace and
+        rename. A change found (an operator's edit) stops it with Changed before anything is replaced."""
+        self.require_unchanged()
         if found := links(self.scratch):
             raise Refused(f"Setup made a symbolic link in its copy of the inputs, {found[0]}, so it publishes none.")
         files, folders = tree(self.scratch)
         # What the installer checked: the inputs the install must still be built from (Guard).
-        self.published = files
+        self.published = files, folders
+        self.area.mkdir(mode=0o700)
+        (self.area / AREA_MARKER).touch(mode=0o600)
+        moves, removals = [], [self.live / relative for relative in self.before[0].keys() - files.keys()]
         # Each new folder that is not inside another (a first run's whole inputs, ".", included) is published whole.
         made = {folder for folder in folders if folder not in self.before[1]}
         whole = sorted(folder for folder in made if not any(inside(folder, other) for other in made))
-        for folder in whole:
-            target = self.live / folder
-            staged = Path(tempfile.mkdtemp(prefix=PUBLISHING, dir=target.parent))
-            shutil.copytree(self.scratch / folder, staged, dirs_exist_ok=True)
+        for number, folder in enumerate(whole):
+            staged = self.area / f"folder-{number}"
+            shutil.copytree(self.scratch / folder, staged)
             os.chmod(staged, folders[folder])
-            os.rename(staged, target)
-        for folder, mode in sorted(folders.items()):
-            if folder not in made and stat.S_IMODE((self.live / folder).stat().st_mode) != mode:
-                os.chmod(self.live / folder, mode)
-        for relative, (digest, mode) in sorted(files.items()):
-            before = self.before[0].get(relative)
-            if before == (digest, mode) or any(inside(relative, folder) for folder in whole):
+            moves.append((staged, self.live / folder))
+        for number, (relative, (digest, mode)) in enumerate(sorted(files.items())):
+            if self.before[0].get(relative) == (digest, mode) or any(inside(relative, folder) for folder in whole):
                 continue
-            target = self.live / relative
-            self.require_unchanged(target, before)
-            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as handle:
+            staged = self.area / f"file-{number}"
+            with staged.open("wb") as handle:
                 os.fchmod(handle.fileno(), mode)
                 handle.write((self.scratch / relative).read_bytes())
-            os.replace(handle.name, target)
-        for relative in self.before[0].keys() - files.keys():
-            self.require_unchanged(self.live / relative, self.before[0][relative])
-            (self.live / relative).unlink(missing_ok=True)
+            moves.append((staged, self.live / relative))
+        modes = [(self.live / folder, mode) for folder, mode in sorted(folders.items())
+                 if folder not in made and self.before[1].get(folder) != mode]
+        # Everything is ready: the last look, then the changes, none of them refused from here.
+        self.require_unchanged()
+        for staged, target in moves:
+            os.replace(staged, target)
+        for target in removals:
+            target.unlink(missing_ok=True)
+        for folder, mode in modes:
+            os.chmod(folder, mode)
+        shutil.rmtree(self.area)
 
-    def require_unchanged(self, path, before):
-        if not unchanged(path, before):
-            raise Changed(f"{path} changed while setup published the fleet's inputs: run setup again, and leave them "
-                          "alone while it runs.")
+    def require_unchanged(self):
+        if tree(self.live) != self.before:
+            raise Changed(f"The fleet's inputs in {self.live} changed while setup ran, so it publishes none of this "
+                          "run's (it refuses rather than overwrites): run setup again, and leave them alone while it "
+                          "runs.")
 
 
 class Guard:
@@ -173,9 +183,17 @@ class Guard:
     the install: a change setup did not make (a hand edit while it runs) is refused before anything uses it."""
 
     def __init__(self, root, names, checked):
-        """checked: the files, as tree() gives them, that the installer accepted (Staging.published)."""
+        """checked: the (files, folders), as tree() gives them, that the installer accepted (Staging.published)."""
         self.root, self.names = root, tuple(names)
-        self.expected = {relative: value for relative, value in checked.items() if self.watched(relative)}
+        self.expected = self.watching(checked)
+        # Once the installer has its copy of some inputs (copy(), after the last check), those are read from there.
+        self.copy, self.copied = None, ()
+
+    def watching(self, found):
+        """The watched files and folder modes of a tree() result, keyed by relative path."""
+        files, folders = found
+        return {**{relative: value for relative, value in files.items() if self.watched(relative)},
+                **{f"{relative}/": mode for relative, mode in folders.items() if self.watched(relative)}}
 
     def watched(self, relative):
         return relative is not None and any(relative == name or inside(relative, name) for name in self.names)
@@ -186,6 +204,14 @@ class Guard:
         except ValueError:
             return None
 
+    def source(self, path):
+        """Where setup reads path from: the installer's copy of it, once there is one, else path."""
+        relative = self.relative(path)
+        if self.copy and relative is not None and any(relative == name or inside(relative, name)
+                                                      for name in self.copied):
+            return self.copy / relative
+        return Path(path)
+
     def verify(self, path):
         """Before setup reads or replaces path: it is still as checked or as setup wrote it."""
         relative = self.relative(path)
@@ -193,16 +219,18 @@ class Guard:
             raise Changed(self.changed(relative))
 
     def wrote(self, path):
-        """After setup wrote path."""
+        """After setup wrote path (and made or set the modes of the folders above it)."""
         relative = self.relative(path)
         if self.watched(relative):
             self.expected[relative] = state(self.root / relative)
+            for folder in Path(relative).parents:
+                if self.watched(str(folder)):
+                    self.expected[f"{folder}/"] = stat.S_IMODE((self.root / folder).stat().st_mode)
 
     def check(self):
-        files = {relative: value for relative, value in tree(self.root)[0].items() if self.watched(relative)}
-        if files != self.expected:
-            changed = sorted(set(files.items()) ^ set(self.expected.items()))[0][0]
-            raise Changed(self.changed(changed))
+        found = self.watching(tree(self.root))
+        if found != self.expected:
+            raise Changed(self.changed(sorted(set(found.items()) ^ set(self.expected.items()))[0][0]))
 
     def changed(self, relative):
         return (f"{self.root / relative} changed after setup checked the fleet's inputs (it installs only what the "

@@ -234,38 +234,59 @@ class StagingTests(unittest.TestCase):
                 fleet_setup.staged_configure(args)
             configure.assert_not_called()
 
-    def test_a_new_folder_is_published_whole_even_if_the_publish_is_cut_short(self):
-        with tempfile.TemporaryDirectory() as root:
-            live, scratch = Path(root) / "live", Path(root) / "scratch"
-            live.mkdir()
-            staging = setup_inputs.Staging(live, scratch, publishing=True)
-            (scratch / "irc-tls").mkdir(mode=0o700)
-            for name in ("cert.pem", "key.pem"):
-                (scratch / "irc-tls" / name).write_text(name)
-            copy = shutil.copy2
-            copies = []
+    def test_a_publish_cut_short_changes_nothing_and_the_next_run_clears_what_it_left(self):
+        for first in (False, True):
+            with self.subTest(first_run=first), tempfile.TemporaryDirectory() as root:
+                live, scratch = Path(root) / "fleet", Path(root) / "scratch"
+                if not first:
+                    live.mkdir()
+                staging = setup_inputs.Staging(live, scratch, publishing=True)
+                (scratch / "irc-tls").mkdir(parents=True, mode=0o700)
+                for name in ("cert.pem", "key.pem"):
+                    (scratch / "irc-tls" / name).write_text(name)
+                copy = shutil.copy2
 
-            def interrupted(source, target, **options):
-                copies.append(source)
-                if len(copies) == 2:
-                    raise KeyboardInterrupt
-                return copy(source, target, **options)
-            copytree = shutil.copytree
-            with patch.object(setup_inputs.shutil, "copytree", side_effect=lambda source, target, **options: copytree(
-                    source, target, copy_function=interrupted, **options)), self.assertRaises(KeyboardInterrupt):
+                def interrupted(source, target, **options):
+                    if source.endswith("key.pem"):
+                        raise KeyboardInterrupt
+                    return copy(source, target, **options)
+                copytree = shutil.copytree
+                # copytree calls itself, positionally, for each folder inside.
+                with patch.object(setup_inputs.shutil, "copytree", side_effect=lambda source, target, *_, **__:
+                                  copytree(source, target, copy_function=interrupted)), \
+                        self.assertRaises(KeyboardInterrupt):
+                    staging.publish()
+                # Killed while preparing: the live inputs are as they were; what it prepared is in setup's area.
+                area = setup_inputs.area(live)
+                self.assertEqual(live.exists(), not first)
+                self.assertFalse((live / "irc-tls").exists())
+                self.assertTrue((area / setup_inputs.AREA_MARKER).is_file())
+                # A dry run leaves the area (it publishes nothing); the next real run clears it and publishes.
+                setup_inputs.Staging(live, Path(root) / "dry", publishing=False)
+                self.assertTrue(area.exists())
+                staging = setup_inputs.Staging(live, Path(root) / "again", publishing=True)
+                self.assertFalse(area.exists())
+                shutil.copytree(scratch, Path(root) / "again", dirs_exist_ok=True)
                 staging.publish()
-            # After the first file: no irc-tls in the live inputs, only the folder being published beside it.
-            self.assertFalse((live / "irc-tls").exists())
-            self.assertEqual(len(list(live.glob(setup_inputs.PUBLISHING + "*"))), 1)
-            # A dry run leaves it (it publishes nothing); the next real run clears it, and publishes the whole folder.
-            setup_inputs.Staging(live, Path(root) / "dry", publishing=False)
-            self.assertEqual(len(list(live.glob(setup_inputs.PUBLISHING + "*"))), 1)
-            staging = setup_inputs.Staging(live, Path(root) / "again", publishing=True)
-            self.assertEqual(list(live.iterdir()), [])
-            shutil.copytree(scratch / "irc-tls", Path(root) / "again" / "irc-tls")
-            staging.publish()
-            self.assertEqual(sorted(path.name for path in (live / "irc-tls").iterdir()), ["cert.pem", "key.pem"])
-            self.assertEqual(stat.S_IMODE((live / "irc-tls").stat().st_mode), 0o700)
+                self.assertEqual(sorted(path.name for path in (live / "irc-tls").iterdir()), ["cert.pem", "key.pem"])
+                self.assertEqual(stat.S_IMODE((live / "irc-tls").stat().st_mode), 0o700)
+                self.assertFalse(area.exists())
+
+    def test_a_folder_that_is_not_setups_is_never_cleared(self):
+        with tempfile.TemporaryDirectory() as root:
+            live = Path(root) / "fleet"
+            live.mkdir()
+            setup_inputs.area(live).mkdir()
+            (setup_inputs.area(live) / "backup").write_text("the operator's\n")
+            with self.assertRaisesRegex(setup_inputs.Refused, "is not subspace-setup's"):
+                setup_inputs.Staging(live, Path(root) / "scratch", publishing=True)
+            self.assertTrue((setup_inputs.area(live) / "backup").is_file())
+            # The inputs' root itself may not be a link either.
+            (Path(root) / "elsewhere").mkdir()
+            linked = Path(root) / "linked"
+            linked.symlink_to(Path(root) / "elsewhere")
+            with self.assertRaisesRegex(setup_inputs.Refused, f"{linked} is a symbolic link"):
+                setup_inputs.Staging(linked, Path(root) / "scratch", publishing=False)
 
     def test_a_first_runs_inputs_are_published_as_one_new_folder(self):
         with tempfile.TemporaryDirectory() as root:
@@ -279,30 +300,38 @@ class StagingTests(unittest.TestCase):
             self.assertEqual(setup_inputs.tree(live), setup_inputs.tree(scratch))
             self.assertEqual([path.name for path in Path(root).iterdir() if path.name.startswith(".")], [])
 
-    def test_a_file_edited_while_the_inputs_are_published_is_left_as_edited(self):
+    def test_a_change_found_at_the_last_look_leaves_every_live_file_untouched(self):
         with tempfile.TemporaryDirectory() as root:
             live, scratch = Path(root) / "live", Path(root) / "scratch"
             live.mkdir()
-            (live / "answers.json").write_text("old\n")
+            for name in ("answers.json", "fleet.json", "old.json"):
+                (live / name).write_text("old\n")
             staging = setup_inputs.Staging(live, scratch, publishing=True)
             (scratch / "answers.json").write_text("new\n")
-            links = setup_inputs.links
+            (scratch / "fleet.json").write_text("new\n")
+            (scratch / "old.json").unlink()
+            (scratch / "new.json").write_text("new\n")
+            before = setup_inputs.Staging.require_unchanged
+            looks = []
 
-            def editing(path):
-                # After the publish's first look: an operator edits the file before its turn.
-                (live / "answers.json").write_text("edited\n")
-                return links(path)
-            with patch.object(setup_inputs, "links", side_effect=editing), \
-                    self.assertRaisesRegex(setup_inputs.Changed, "answers.json changed while setup published"):
+            def looking(staging):
+                looks.append(staging)
+                if len(looks) == 2:
+                    # Everything is prepared: an operator saves a file just before the last look.
+                    (live / "fleet.json").write_text("edited\n")
+                return before(staging)
+            with patch.object(setup_inputs.Staging, "require_unchanged", looking), \
+                    self.assertRaisesRegex(setup_inputs.Changed, "refuses rather than overwrites"):
                 staging.publish()
-            self.assertEqual((live / "answers.json").read_text(), "edited\n")
+            self.assertEqual({path.name: path.read_text() for path in live.iterdir()},
+                             {"answers.json": "old\n", "fleet.json": "edited\n", "old.json": "old\n"})
 
     def test_the_guard_follows_setups_own_writes_and_refuses_any_other_change(self):
         with tempfile.TemporaryDirectory() as root:
             live = Path(root)
             (live / "fleet.secrets").mkdir()
             (live / "fleet.json").write_text("{}\n")
-            guard = setup_inputs.Guard(live, fleet_setup.INSTALL_INPUTS, setup_inputs.tree(live)[0])
+            guard = setup_inputs.Guard(live, fleet_setup.INSTALL_INPUTS, setup_inputs.tree(live))
             # Through setup's reader and writer: its own writes are followed, unwatched files ignored.
             with patch.object(fleet_setup, "GUARD", guard):
                 self.assertEqual(fleet_setup.read_json(live / "fleet.json"), {})
@@ -346,24 +375,35 @@ class StagingTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE((live / "fleet.secrets" / "token").stat().st_mode), 0o600)
             self.assertEqual((live / "fleet.json").read_text(), "{}\n")
 
-    def test_one_setup_runs_at_a_time(self):
+    def test_one_setup_runs_at_a_time_under_a_lock_only_its_account_holds(self):
         said, held = [], threading.Event()
-        descriptor = os.open(fleet_setup.SETUP_LOCK, os.O_RDONLY | os.O_CREAT, 0o644)
+        path = fleet_setup.SETUP_LOCK
+        descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
         self.addCleanup(os.close, descriptor)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
 
         def other():
-            with fleet_setup.setup_lock():
+            with setup_inputs.lock(path, lambda: said.append("waiting")):
                 held.set()
-        with patch.object(fleet_setup, "say", side_effect=said.append):
-            thread = threading.Thread(target=other)
-            thread.start()
-            self.assertFalse(held.wait(0.5))
-            fcntl.flock(descriptor, fcntl.LOCK_UN)
-            thread.join(5)
+        thread = threading.Thread(target=other)
+        thread.start()
+        self.assertFalse(held.wait(0.5))
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        thread.join(5)
         self.assertTrue(held.is_set())
-        self.assertEqual(said, ["waiting for another subspace-setup run on this VM to finish"])
+        self.assertEqual(said, ["waiting"])
         self.assertFalse(setup_inputs.LOCKED)
+        # Created 0600 whatever the umask; one another account made is refused, naming it.
+        os.chmod(path, 0o644)
+        with setup_inputs.lock(path, None):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        with patch.object(setup_inputs.os, "getuid", return_value=os.getuid() + 1), \
+                self.assertRaisesRegex(setup_inputs.Refused, f"lock {path} belongs to another account"):
+            with setup_inputs.lock(path, None):
+                pass
+        # A dry run as another user changes nothing and takes no lock.
+        with patch.object(fleet_setup.os, "geteuid", return_value=1000):
+            self.assertIsInstance(fleet_setup.setup_lock(), contextlib.nullcontext)
 
 
 class UsageGuardAnswersTests(unittest.TestCase):
@@ -3874,6 +3914,33 @@ class HostedApiSetupTests(unittest.TestCase):
             error, order = self.hosted_rerun()
         self.assertIn("fleet.json changed after setup checked", error)
         self.assertNotIn("install", order)
+
+    def test_the_installer_gets_the_checked_inputs_whatever_changes_after_the_last_check(self):
+        self.hosted_rerun()
+        install_copy, seen = fleet_setup.install_copy, []
+
+        def copying(folder):
+            config = install_copy(folder)
+            # Just after the last check: a hand edit and a new secret in the live inputs.
+            (fleet_setup.INPUTS / "fleet.json").write_text('{"edited": "by hand"}\n')
+            (fleet_setup.INPUTS / "fleet.secrets" / "added-by-hand").write_text("token\n")
+            return config
+
+        def installing(config_path, **_):
+            seen.append((config_path, json.loads(Path(config_path).read_text()),
+                         sorted(path.name for path in (Path(config_path).parent / "fleet.secrets").iterdir()),
+                         (Path(config_path).parent / "fleet.secrets.json").is_file(),
+                         stat.S_IMODE(Path(config_path).parent.stat().st_mode)))
+        with patch.object(fleet_setup, "install_copy", copying):
+            error, _ = self.hosted_rerun(installer=installing)
+        self.assertEqual(error, "stop here")
+        [(config_path, config, secrets, credentials, mode)] = seen
+        self.assertFalse(Path(config_path).is_relative_to(fleet_setup.INPUTS))
+        self.assertNotIn("edited", config)
+        self.assertEqual(config["slug"], "example-fleet")
+        self.assertNotIn("added-by-hand", secrets)
+        self.assertTrue(credentials)
+        self.assertEqual(mode, 0o700)
 
     def test_a_hosted_run_checks_then_removes_ingress_isolates_and_installs(self):
         error, order = self.hosted_rerun()

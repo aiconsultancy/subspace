@@ -229,21 +229,28 @@ with a source that lacks it is refused before anything is planned. The
 installer's check (`preflight`) runs on every real run before private ingress
 is removed or quiesced, before the isolation is applied and before the API
 changes. Every guided run, dry runs included, holds a setup-wide lock
-(`/run/lock/subspace-setup.lock`) and works on a private copy of the inputs
+(root's `/run/subspace-setup.lock`, created 0600 and refused if another account owns it; a non-root dry run, which changes nothing, takes none) and works on a private copy of the inputs
 (`Staging`): a real run publishes the files it changed into the live inputs,
 each atomically, only once the check has passed, and refuses if the live
 inputs changed meanwhile; Key Vault gets a new value only then, and the
 officers' IRC certificate fingerprints are printed only then. A refused,
 failed or killed run leaves the live inputs as they were. Setup refuses
-symbolic links in the inputs, publishes a folder the run made whole (renamed
-into place), replaces each file only while it is as the run read it, writes
-new Key Vault values just before publishing, and after publishing reads and
+symbolic links in the inputs (their root included); a publish first prepares
+every file and every folder the run made in setup's own area beside the inputs
+(`/root/.fleet.setup`, marked as setup's, cleared only by real runs), then
+looks at the live inputs once more and replaces nothing if they changed, and
+only then replaces and renames; setup writes new Key Vault values just before
+publishing, and after publishing reads and
 writes the installer's inputs (`fleet.json`, `fleet.secrets.json`,
 `fleet.secrets/`) and the toolchain record only through a guard
 (`setup_inputs.Guard`, from setup's own reader and writer), which refuses any
 change setup did not make when setup uses that file and, for all of them, just
-before the install: the installer installs exactly what the check accepted or
-setup wrote since.
+before the install, folder modes included: the installer installs exactly what
+the check accepted or setup wrote since, from a root-only copy made right after
+that last check, which the run then reads too. Editors that ignore the lock
+can still save in the instant between setup's last look and its replace; the
+README gives `sudo flock /run/subspace-setup.lock …` as the way to edit the
+inputs safely.
 Accepted exception (owner's decision): a refused run can leave the local
 demo's overlay account, created before the check only for an explicitly
 requested local demo because the check needs it; it is idempotent and a

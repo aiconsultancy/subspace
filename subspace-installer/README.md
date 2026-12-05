@@ -44,16 +44,24 @@ VM, generate this installer's inputs with [`vm/setup.sh`](vm/setup.sh)
 connect the desktop. The rest of this page describes the installer itself.
 
 `subspace-setup` keeps the fleet's inputs in `/root/fleet`. One run at a time
-holds `/run/lock/subspace-setup.lock`, dry runs included, and works on a private
-copy: a real run publishes its changes there only once the installer has
-accepted them, and a refused or interrupted run leaves `/root/fleet` as it was.
-Do not edit `/root/fleet` while setup runs: a run refuses to publish over an
-edit, and stops before installing if `fleet.json`, `fleet.secrets/` or
-`toolchains.json` change after its check. Keep the inputs as plain files and
-folders; setup refuses a symbolic link there. The one change a refused run
-can leave is a local demo's overlay account (`subspace-local-network`, a system
-account with no home), which setup creates before the check because the check
-needs it; the next run uses it.
+holds root's lock `/run/subspace-setup.lock` and works on a private copy: a real
+run publishes its changes there only once the installer has accepted them,
+preparing everything in `/root/.fleet.setup` first and replacing nothing if
+`/root/fleet` changed meanwhile, and the installer then runs on a copy of what
+was checked. A refused or interrupted run leaves `/root/fleet` as it was. Setup
+refuses rather than overwrites when it notices a change it did not make, but it
+cannot see an edit saved in the instant before it replaces a file, so do not
+edit `/root/fleet` while setup runs; to edit it safely at any time, hold the
+same lock:
+
+```sh
+sudo flock /run/subspace-setup.lock sh -c '${EDITOR:-vi} /root/fleet/fleet.json'
+```
+
+Keep the inputs as plain files and folders; setup refuses a symbolic link
+there. The one change a refused run can leave is a local demo's overlay account
+(`subspace-local-network`, a system account with no home), which setup creates
+before the check because the check needs it; the next run uses it.
 
 Use a fresh Ubuntu 24.04 LTS or Debian 12 VM, on amd64 or arm64. Copy the
 `subspace-installer/` directory onto the VM. Store the fleet files outside

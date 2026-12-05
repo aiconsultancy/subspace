@@ -29,6 +29,7 @@ after a failure or to change a setting.
 
 import argparse
 import base64
+import contextlib
 import functools
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -67,7 +68,7 @@ import standard_channels  # noqa: E402
 import toolchains  # noqa: E402
 INPUTS = Path("/root/fleet")
 # One guided setup at a time (setup_lock).
-SETUP_LOCK = Path("/run/lock/subspace-setup.lock")
+SETUP_LOCK = Path("/run/subspace-setup.lock")
 # The published inputs' guard, while a real run that has published goes on.
 GUARD = None
 API_DIR = Path("/opt/subspace/api")
@@ -152,10 +153,11 @@ MIGRATIONS_PENDING = 3
 # fleet.json's toolchains and systemPackages are written from, the repositories detection has proposed from, what
 # was declined, and a proposal waiting for an answer.
 TOOLCHAIN_RECORD = "toolchains.json"
-# The fleet installer's inputs (installer(): its configuration, credentials and secrets directory) and the record
-# fleet.json is built from: once a run has published, setup reads and writes them only through GUARD.
+# The fleet installer's inputs (installer(): its configuration, credentials and secrets directory), the record
+# fleet.json is built from and the folders fleet.json names in the inputs (local IRC's TLS and the API's IRC hook
+# token): once a run has published, setup reads and writes them only through GUARD.
 FLEET_CONFIG, FLEET_SECRETS, SECRETS_DIR = "fleet.json", "fleet.secrets.json", "fleet.secrets"
-INSTALL_INPUTS = (FLEET_CONFIG, FLEET_SECRETS, SECRETS_DIR, TOOLCHAIN_RECORD)
+INSTALL_INPUTS = (FLEET_CONFIG, FLEET_SECRETS, SECRETS_DIR, TOOLCHAIN_RECORD, "irc-tls", "api-irc-auth")
 # Where detection reads the repositories: the rear admiral's reference checkouts, which hold every repository,
 # private ones included, as the mirror service refreshes them. Officers' homes hold their per-user tools.
 REFERENCES = Path("/var/lib/subspace-fleet/references")
@@ -200,18 +202,23 @@ def ident(name, label):
 
 def guarded(path, wrote=False):
     """After a real run publishes, every read and write of the inputs the install is built from goes through the
-    guard (setup_inputs.Guard): a change setup did not make is refused before setup uses it."""
-    if GUARD:
-        try:
-            GUARD.wrote(path) if wrote else GUARD.verify(path)
-        except setup_inputs.Changed as error:
-            raise SetupError(str(error)) from None
+    guard (setup_inputs.Guard): a change setup did not make is refused before setup uses it, and once the installer
+    has its copy, reads come from there. Returns the path to read."""
+    if not GUARD:
+        return Path(path)
+    if not wrote and (source := GUARD.source(path)) != Path(path):
+        return source
+    try:
+        GUARD.wrote(path) if wrote else GUARD.verify(path)
+    except setup_inputs.Changed as error:
+        raise SetupError(str(error)) from None
+    return Path(path)
 
 
 def read_json(path, default=None):
-    guarded(path)
+    path = guarded(path)
     try:
-        return json.loads(Path(path).read_text())
+        return json.loads(path.read_text())
     except FileNotFoundError:
         return default
 
@@ -224,6 +231,7 @@ def write_private(path, text):
         os.fchmod(handle.fileno(), 0o600)
         handle.write(text)
         temporary = handle.name
+    guarded(path)
     os.replace(temporary, path)
     guarded(path, wrote=True)
 
@@ -2081,6 +2089,25 @@ def local_irc_tls(leaf=False):
         source.rename(target)
 
 
+def install_copy(folder):
+    """Copy the installer's inputs (its configuration, credentials and secrets directory, which install.sh finds
+    beside the configuration) into folder, root's alone, from which the run then reads them (GUARD); returns the
+    configuration's path there.
+    The paths fleet.json names under the inputs (irc-tls/, api-irc-auth/) stay the live ones, which the installed
+    fleet keeps using; the guard watches them too."""
+    folder.mkdir(mode=0o700)
+    copied = (FLEET_CONFIG, FLEET_SECRETS, SECRETS_DIR)
+    for name in copied:
+        source = INPUTS / name
+        if source.is_dir():
+            shutil.copytree(source, folder / name)
+        elif source.is_file():
+            shutil.copy2(source, folder / name)
+    # From here the run reads these from the copy, as the installer does.
+    GUARD.copy, GUARD.copied = folder, copied
+    return folder / FLEET_CONFIG
+
+
 def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
     """Run the fleet installer. quiet keeps its plan to itself, as a check whose plan would mislead does; what it
     refuses still reaches the terminal."""
@@ -2247,7 +2274,7 @@ def monitoring_credentials(answers, watches):
         except ValueError:
             raise SetupError("The monitoring credentials file must contain a JSON object.") from None
     else:
-        installed = INPUTS / "fleet.secrets.json"
+        installed = guarded(INPUTS / FLEET_SECRETS)
         values = runtime.read_json(installed, private=True).get("incidentMonitoringEnv", {}) if installed.is_file() else {}
     return runtime.incident_monitoring_environment(watches, values)
 
@@ -2529,8 +2556,7 @@ def officer_records(answers, members):
 
 
 def stored_enrolment_token():
-    path = INPUTS / SECRETS_DIR / runtime.ENROLMENT_TOKEN
-    guarded(path)
+    path = guarded(INPUTS / SECRETS_DIR / runtime.ENROLMENT_TOKEN)
     try:
         return path.read_text().strip() or None
     except OSError:
@@ -3766,8 +3792,8 @@ def officer_certificates(members, generate):
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             os.chmod(path.parent.parent, 0o700)
             write_private(path, installed or runtime.new_irc_bundle(person["account"]))
-        guarded(path)
-        text = path.read_text() if path.exists() else installed
+        source = guarded(path)
+        text = source.read_text() if source.exists() else installed
         fingerprint = runtime.irc_fingerprint(text, str(path)) if text else None
         result[person["account"]] = (path, fingerprint)
     return result
@@ -3967,7 +3993,10 @@ def summary(answers, members, stargate_api, lockdown_id=""):
 # Main ------------------------------------------------------------------------
 
 def setup_lock():
-    """One guided setup at a time on this VM (setup_inputs.lock), from reading the fleet's inputs to the run's end."""
+    """One guided setup at a time on this VM (setup_inputs.lock, root's), from reading the fleet's inputs to the
+    run's end. A dry run as another user changes nothing, so it takes none."""
+    if os.geteuid() != 0:
+        return contextlib.nullcontext()
     return setup_inputs.lock(SETUP_LOCK, lambda: say("waiting for another subspace-setup run on this VM to finish"))
 
 
@@ -4285,11 +4314,13 @@ def configure(args, staging):
     write_inputs(irc_ref, api_block, stargate_api, token, history)
     # A previous isolation pass could not grant a newly created service account access to PostgreSQL.
     restart_view = managed_agentsview(answers) and set(agentsview_service_users()) != {runtime.VIEW, runtime.VIEW_READER}
-    # The installer installs exactly what the check accepted or setup wrote since.
+    # The installer installs exactly what the check accepted or setup wrote since: a copy of its inputs, made just
+    # after the last look, which the run reads from then on.
     try:
         GUARD.check()
     except setup_inputs.Changed as error:
         raise SetupError(str(error)) from None
+    config_path = install_copy(staging.scratch.parent / "install")
     installer(config_path)
     if not answers["api"]:
         api_down()
