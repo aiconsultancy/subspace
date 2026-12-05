@@ -1,16 +1,11 @@
-import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+
+import { expectNoViolations, signOut } from "./helpers.ts";
 
 import type { Page } from "@playwright/test";
 
 /** The mock's sample invite, which works once per tab. */
 const sampleInvite = `spair1.${"EXAMPLE".repeat(9)}x`;
-
-async function expectNoViolations(page: Page) {
-  const results = await new AxeBuilder({ page }).analyze();
-
-  expect(results.violations).toStrictEqual([]);
-}
 
 /**
  * Reads the paired record from IndexedDB in the page, as text because the
@@ -98,14 +93,6 @@ async function pairThisBrowser(page: Page, label = "Test browser") {
   await page.getByLabel("Name for this browser (optional)").fill(label);
   await page.getByRole("button", { name: "Pair this browser" }).click();
   await expect(page.getByRole("button", { name: /^Account:/u })).toBeVisible();
-}
-
-async function signOut(page: Page) {
-  await page.getByRole("button", { name: /^Account:/u }).click();
-  await page
-    .getByRole("group", { name: "Account" })
-    .getByRole("button", { name: "Sign out" })
-    .click();
 }
 
 test.describe("workstation pairing", () => {

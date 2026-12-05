@@ -1,7 +1,7 @@
 /** `GET /me` and `GET /me/initiatives` for the signed-in persona. */
 import { HttpResponse, http } from "msw";
 
-import { mockRoute, problem } from "@/mocks/http.ts";
+import { mockRoute } from "@/mocks/http.ts";
 import {
   accessMode,
   features,
@@ -9,7 +9,6 @@ import {
   signedInPerson,
   waitsForAccess,
 } from "@/mocks/scope.ts";
-import { mockState } from "@/mocks/state.ts";
 
 import type { Me } from "@/integrations/identity/types.ts";
 
@@ -32,7 +31,7 @@ function me(): Me {
     isAdmin: person.isAdmin,
     role: person.isAdmin ? "admin" : "member",
     roleSource: "token",
-    features: features(),
+    features,
     initiativeAccessMode: accessMode(),
     accessStatus:
       scoped && waitsForAccess() ? "waitingForInitiative" : "available",
@@ -47,12 +46,6 @@ export const handlers = [
 
   http.get(
     "*/api/v1/me/initiatives",
-    mockRoute(() => {
-      // Before scoped access, someone in no initiative is simply refused.
-      if (mockState().api !== "accessContract" && waitsForAccess())
-        return problem(403, "You are not a member of any initiative.");
-
-      return HttpResponse.json({ items: memberInitiatives() });
-    }),
+    mockRoute(() => HttpResponse.json({ items: memberInitiatives() })),
   ),
 ];

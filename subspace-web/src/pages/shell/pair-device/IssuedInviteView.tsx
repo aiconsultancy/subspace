@@ -1,3 +1,4 @@
+import { Input } from "@/components/ui/input.tsx";
 import { useId } from "react";
 import { toast } from "sonner";
 
@@ -36,7 +37,7 @@ export function IssuedInviteView({ invite, onAnother }: IssuedInviteViewProps) {
         Invite
       </label>
       <div className="flex gap-2">
-        <input
+        <Input
           id={fieldId}
           readOnly
           value={expired ? "" : invite.invite}
@@ -44,7 +45,7 @@ export function IssuedInviteView({ invite, onAnother }: IssuedInviteViewProps) {
           onFocus={(event) => {
             event.currentTarget.select();
           }}
-          className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-3 font-mono text-[12.5px] text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring"
+          className="h-9 flex-1 px-3 font-mono text-[12.5px]"
         />
         <Button
           variant="outline"

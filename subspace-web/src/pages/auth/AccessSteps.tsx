@@ -1,15 +1,21 @@
 import { cn } from "cn";
 
+import { signedInTitle } from "./sign-in-methods.ts";
+
+import type { ProviderKind } from "@/lib/runtime-config.ts";
+
 export interface AccessStepsProps {
   /** Who signed in: "Name (address)" or the name alone. */
   readonly who: string;
+  /** How they signed in, when known. */
+  readonly provider?: ProviderKind | null;
 }
 
 const marker =
   "flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold";
 
 /** The three steps on the waiting page: signed in, waiting, start. */
-export function AccessSteps({ who }: AccessStepsProps) {
+export function AccessSteps({ who, provider }: AccessStepsProps) {
   return (
     <ol className="flex flex-col gap-4">
       <li className="flex gap-3">
@@ -21,7 +27,8 @@ export function AccessSteps({ who }: AccessStepsProps) {
         </span>
         <span>
           <strong className="font-semibold text-strong">
-            Signed in<span className="sr-only"> (done)</span>
+            {signedInTitle(provider)}
+            <span className="sr-only"> (done)</span>
           </strong>
           <span className="block text-[13px] text-muted-foreground">{who}</span>
         </span>

@@ -1,0 +1,52 @@
+/** Steps the end-to-end tests share. */
+import { AxeBuilder } from "@axe-core/playwright";
+import { expect } from "@playwright/test";
+
+import type { Locator, Page } from "@playwright/test";
+
+/** The page has no accessibility violations axe can find. */
+export async function expectNoViolations(page: Page) {
+  const results = await new AxeBuilder({ page }).analyze();
+
+  expect(results.violations).toStrictEqual([]);
+}
+
+/** Signs out from the account menu. */
+export async function signOut(page: Page) {
+  await page.getByRole("button", { name: /^Account:/u }).click();
+  await page
+    .getByRole("group", { name: "Account" })
+    .getByRole("button", { name: "Sign out" })
+    .click();
+}
+
+/** Waits for a dialog's animations, which a measurement would catch half-done. */
+export async function settled(dialog: Locator) {
+  await dialog.evaluate(async (element) => {
+    await Promise.all(
+      element
+        .getAnimations({ subtree: true })
+        .map(
+          async (animation: { readonly finished: Promise<unknown> }) =>
+            animation.finished,
+        ),
+    );
+  });
+}
+
+/**
+ * A drawer asked before dropping a draft: it stays fully open where it was,
+ * with focus on "Keep editing".
+ */
+export async function expectHeldOpen(dialog: Locator) {
+  await settled(dialog);
+  await expect(dialog).toBeInViewport({ ratio: 1 });
+  await expect(
+    dialog.getByRole("button", { name: "Keep editing" }),
+  ).toBeFocused();
+}
+
+/** The page shows the theme the test stored, not the default. */
+export async function expectTheme(page: Page, theme: "dark" | "light") {
+  await expect(page.locator("html")).toHaveCSS("color-scheme", theme);
+}

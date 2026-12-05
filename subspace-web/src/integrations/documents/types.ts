@@ -1,0 +1,47 @@
+/** Document types, picked from the generated API schema. */
+import type { operations } from "@/lib/api/generated/schema.d.ts";
+
+type Json<Operation extends keyof operations> = operations[Operation] extends {
+  readonly responses: {
+    readonly 200: {
+      readonly content: { readonly "application/json": infer Body };
+    };
+  };
+}
+  ? Body
+  : never;
+
+/** `GET /projects/{project}/documents`. */
+export type ProjectDocumentPage = Json<"projectDocuments.list">;
+
+/** One project document in the list (no content). */
+export type ProjectDocumentSummary = ProjectDocumentPage["items"][number];
+
+/** `GET /projects/{project}/documents/{documentId}`, with its Markdown. */
+export type ProjectDocument = Json<"projectDocuments.read">;
+
+/** `GET /documents/{reference}`: an issue document at its latest revision. */
+export type IssueDocument = Json<"documents.document">;
+
+/** One entry of `GET /documents/{reference}/revisions`. */
+export type DocumentRevision = Json<"documents.revisions">["items"][number];
+
+/** `GET /documents/{reference}/revisions/{number}`, with its Markdown. */
+export type DocumentRevisionDetail = Json<"documents.revision">;
+
+/** `GET /documents/{reference}/review-status`. */
+export type DocumentReviewStatus = Json<"reviews.documentStatus">;
+
+/** One required review of a revision. */
+export type ReviewRequirement = DocumentReviewStatus["requirements"][number];
+
+/** `GET /issues/{reference}/human-approval-status`. */
+export type HumanApprovalStatus = Json<"issues.humanApprovalStatus">;
+
+export type HumanApprovalItem = HumanApprovalStatus["items"][number];
+
+/** `GET /issues/{reference}`: the parts of the document's issue the page shows. */
+export type DocumentIssue = Pick<
+  Json<"issues.issue">,
+  "id" | "identifier" | "projectKey" | "title" | "state"
+>;

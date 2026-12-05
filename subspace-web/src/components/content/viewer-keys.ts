@@ -1,0 +1,55 @@
+/** The sheet view, whose tabs and grid keep the arrow keys for themselves. */
+const SHEET_VIEW_SELECTOR = "[data-sheet-view]";
+
+/**
+ * Which keys the viewer acts on. Arrows move between items unless a
+ * modifier is held, the focus is in a field, in the sheet view (its tabs
+ * and grid use the arrows), or on a zoomed image (the arrows scroll it).
+ */
+
+export type ViewerKeyAction =
+  | "fit"
+  | "next"
+  | "previous"
+  | "zoom-in"
+  | "zoom-out";
+
+function isEditable(target: Element | null) {
+  if (target === null) return false;
+
+  return (
+    target.closest("input, textarea, select, [contenteditable]") !== null &&
+    target.closest('[contenteditable="false"]') === null
+  );
+}
+
+export function viewerKeyAction(
+  event: Pick<
+    KeyboardEvent,
+    "altKey" | "ctrlKey" | "key" | "metaKey" | "shiftKey"
+  >,
+  target: Element | null,
+  image: boolean,
+): ViewerKeyAction | null {
+  if (event.altKey || event.ctrlKey || event.metaKey || isEditable(target))
+    return null;
+
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    if (
+      event.shiftKey ||
+      (target?.closest(SHEET_VIEW_SELECTOR) ?? null) !== null ||
+      (target?.closest("[data-zoomed]") ?? null) !== null
+    )
+      return null;
+
+    return event.key === "ArrowLeft" ? "previous" : "next";
+  }
+
+  if (!image) return null;
+
+  if (event.key === "+" || event.key === "=") return "zoom-in";
+
+  if (event.key === "-") return "zoom-out";
+
+  return event.key === "0" ? "fit" : null;
+}

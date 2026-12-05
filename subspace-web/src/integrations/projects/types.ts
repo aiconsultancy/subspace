@@ -1,16 +1,20 @@
 /** Project types, picked from the generated API schema. */
-import type { components, operations } from "@/lib/api/generated/schema.d.ts";
+import type { components } from "@/lib/api/generated/schema.d.ts";
 
 export type Project = components["schemas"]["Project"];
 
-export type ProjectPage =
-  operations["projects.projects"]["responses"][200]["content"]["application/json"];
-
 export type ProjectStatus = Project["status"];
 
-export type ProjectHealth = NonNullable<Project["health"]>;
+/** The counts of `GET /issues/groups`. */
+export interface IssueCounts {
+  readonly groups: readonly Pick<
+    components["schemas"]["IssueGroups"]["groups"][number],
+    "stateType" | "count"
+  >[];
+}
 
-/** The query of `GET /projects`, writable for building. */
-export type ProjectQuery = NonNullable<
-  operations["projects.projects"]["parameters"]["query"]
->;
+/** Issues done out of everything that is not cancelled or a duplicate. */
+export interface ProjectProgress {
+  readonly done: number;
+  readonly total: number;
+}

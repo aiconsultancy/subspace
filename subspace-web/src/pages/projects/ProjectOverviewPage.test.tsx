@@ -1,0 +1,259 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { HttpResponse, delay, http } from "msw";
+import { describe, expect, it } from "vitest";
+
+import { server } from "@/test/msw-server.ts";
+import { renderApp } from "@/test/render.tsx";
+
+function failWith(status: number) {
+  return () => HttpResponse.json({ detail: "Failed." }, { status });
+}
+
+/** Fails the first `times` requests, then lets the mock answer. */
+function failingTimes(times: number, status: number) {
+  let left = times;
+
+  return () => {
+    left -= 1;
+
+    return left >= 0 ? failWith(status)() : undefined;
+  };
+}
+
+describe("a project's overview", () => {
+  it("stops showing a cached project once access to it is gone", async () => {
+    const { services } = await renderApp("/projects/plat");
+
+    await screen.findByRole("heading", { level: 2, name: "Platform API" });
+    server.use(http.get("*/api/v1/projects/:project", failWith(403)));
+    await services.queryClient.invalidateQueries();
+
+    await expect(
+      screen.findByRole("heading", { name: "Not allowed" }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.queryByRole("heading", { level: 2, name: "Platform API" }),
+    ).toBeNull();
+  });
+
+  it("shows the project, its status and the tab title", async () => {
+    const { container } = await renderApp("/projects/plat");
+
+    await expect(
+      screen.findByRole("heading", { level: 2, name: "Platform API" }),
+    ).resolves.toBeVisible();
+    expect(
+      within(screen.getByRole("list", { name: "Status" })).getByText("Started"),
+    ).toHaveAttribute("aria-current", "step");
+    expect(screen.getByRole("link", { name: "View issues" })).toHaveAttribute(
+      "href",
+      "/issues?project=PLAT",
+    );
+    await waitFor(() => {
+      expect(document.title).toBe("Platform API · Subspace");
+    });
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("shows the project's description with its references", async () => {
+    await renderApp("/projects/PLAT");
+
+    const description = await screen.findByRole("region", {
+      name: "Description",
+    });
+
+    expect(description).toHaveTextContent(/^The public API for issues/u);
+    await expect(
+      within(description).findByRole("link", { name: /PLAT-12/u }),
+    ).resolves.toHaveAttribute("href", "/issues/PLAT-12");
+  });
+
+  it("opens an archived project with what it has", async () => {
+    const { container } = await renderApp("/projects/LEG");
+
+    await expect(
+      screen.findByRole("heading", { level: 2, name: "Legacy importer" }),
+    ).resolves.toBeVisible();
+    expect(screen.getByRole("region", { name: "Description" })).toBeVisible();
+    await expect(
+      screen.findByText("No milestones yet."),
+    ).resolves.toBeVisible();
+    expect(screen.queryByRole("region", { name: "Trackers" })).toBeNull();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("shows an archived project's properties and its issues", async () => {
+    await renderApp("/projects/LEG");
+
+    const aside = await screen.findByRole("complementary", {
+      name: "Project properties",
+    });
+
+    expect(within(aside).getByText("No priority")).toBeVisible();
+    expect(within(aside).getByText("No update")).toBeVisible();
+    expect(screen.getByRole("link", { name: "View issues" })).toHaveAttribute(
+      "href",
+      "/issues?project=LEG",
+    );
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("lists the milestones in date order, then those without a date", async () => {
+    await renderApp("/projects/PLAT");
+
+    const timeline = await screen.findByRole("region", { name: /^Timeline/u });
+
+    await waitFor(() => {
+      expect(
+        within(timeline)
+          .getAllByRole("listitem")
+          .map((item) => item.textContent),
+      ).toHaveLength(6);
+    });
+    expect(within(timeline).getAllByRole("listitem")[2]).toHaveTextContent(
+      /^M2Sessions end to end\s*Next\s*10 Dec 2026$/u,
+    );
+    expect(within(timeline).getAllByRole("listitem")[5]).toHaveTextContent(
+      "HardeningNo date",
+    );
+  });
+
+  it("shows the project's trackers with their progress", async () => {
+    await renderApp("/projects/PLAT");
+
+    const trackers = await screen.findByRole("region", { name: "Trackers" });
+
+    expect(
+      within(trackers)
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href")),
+    ).toStrictEqual(["/issues/PLAT-20", "/issues/PLAT-1", "/issues/PLAT-7"]);
+    expect(
+      within(trackers).getAllByRole("progressbar", { name: "Sub-issues done" }),
+    ).toHaveLength(3);
+  });
+
+  it("shows the properties, issue progress and latest update", async () => {
+    await renderApp("/projects/PLAT");
+
+    const aside = await screen.findByRole("complementary", {
+      name: "Project properties",
+    });
+
+    await expect(
+      within(aside).findByText("3 of 21 done"),
+    ).resolves.toBeVisible();
+    await expect(
+      within(aside).findByText(/Sessions now survive a restart/u),
+    ).resolves.toBeVisible();
+    expect(within(aside).getByText("Platform launch")).toBeVisible();
+  });
+
+  it("tells a viewer what they can do", async () => {
+    await renderApp("/projects/PLAT", { persona: "viewer" });
+
+    await expect(
+      screen.findByText("You can view Platform API."),
+    ).resolves.toBeVisible();
+  });
+
+  it("says when a project is not found", async () => {
+    await renderApp("/projects/MOB", { persona: "viewer" });
+
+    await expect(
+      screen.findByRole("heading", { name: "Project not found" }),
+    ).resolves.toBeVisible();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "MOB" }),
+    ).toBeVisible();
+  });
+
+  it("says which sections did not load", async () => {
+    server.use(
+      http.get("*/api/v1/projects/:project/milestones", failWith(500)),
+      http.get("*/api/v1/projects/:project/updates", failWith(500)),
+      http.get("*/api/v1/issues", failWith(500)),
+    );
+    await renderApp("/projects/PLAT");
+
+    await expect(
+      screen.findByText(
+        "The milestones did not load. Reload the page to try again.",
+      ),
+    ).resolves.toBeVisible();
+    await expect(
+      screen.findByText("The latest update did not load."),
+    ).resolves.toBeVisible();
+    await expect(
+      screen.findByText(
+        "The trackers did not load. Reload the page to try again.",
+      ),
+    ).resolves.toBeVisible();
+  });
+
+  it("says when the documents did not load, and tries again", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get("*/api/v1/projects/:project/documents", failingTimes(3, 500)),
+    );
+    await renderApp("/projects/PLAT");
+
+    const panel = await screen.findByRole("region", { name: "Documents" });
+
+    expect(panel).toHaveTextContent("The documents did not load.");
+    await user.click(within(panel).getByRole("button", { name: "Try again" }));
+
+    await expect(
+      within(panel).findByRole("list", { name: "Documents" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("keeps the project on screen when a refresh fails, and says so", async () => {
+    const { services } = await renderApp("/projects/PLAT");
+
+    await screen.findByRole("heading", { level: 1 });
+    server.use(http.get("*/api/v1/projects/:project", failingTimes(3, 503)));
+    await services.queryClient.refetchQueries({ type: "active" });
+
+    await expect(
+      screen.findByText(
+        "Showing what was last read: the latest could not be read. It will try again.",
+      ),
+    ).resolves.toBeVisible();
+  });
+
+  it("says when the project did not load, and tries again", async () => {
+    const user = userEvent.setup();
+    server.use(http.get("*/api/v1/projects/:project", failingTimes(3, 503)));
+    await renderApp("/projects/PLAT");
+
+    await expect(
+      screen.findByText(
+        "Subspace is briefly unavailable. Try again in a moment.",
+      ),
+    ).resolves.toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+
+    await expect(
+      screen.findByRole("heading", { level: 2, name: "Platform API" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("shows a skeleton while the project loads", async () => {
+    server.use(
+      http.get("*/api/v1/projects/:project", async () => {
+        await delay("infinite");
+
+        return HttpResponse.json({});
+      }),
+    );
+    await renderApp("/projects/PLAT");
+
+    await expect(
+      screen.findByText("Loading the project"),
+    ).resolves.toBeInTheDocument();
+  });
+});

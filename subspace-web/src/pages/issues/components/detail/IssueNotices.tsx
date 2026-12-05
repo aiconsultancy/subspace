@@ -1,0 +1,60 @@
+import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
+import { Callout } from "@/components/patterns/Callout.tsx";
+import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
+
+import type { IssueDetail } from "@/integrations/issues/types.ts";
+import type { Project } from "@/integrations/projects/types.ts";
+
+export interface IssueNoticesProps {
+  readonly issue: IssueDetail;
+  readonly project: Project | undefined;
+  readonly viewer: boolean;
+  /** A failed follow or unfollow. */
+  readonly notice: string | null;
+}
+
+/** Breadcrumbs, then the read-only, archived and failure notices. */
+export function IssueNotices({
+  issue,
+  project,
+  viewer,
+  notice,
+}: IssueNoticesProps) {
+  const what = issue.type === "tracker" ? "tracker" : "issue";
+
+  return (
+    <div className="flex flex-col gap-3">
+      <Breadcrumbs
+        items={[
+          {
+            label: "Issues",
+            to: "/issues",
+            search: { project: issue.projectKey },
+          },
+          {
+            label: project
+              ? `${issue.projectKey} · ${project.name}`
+              : issue.projectKey,
+            to: `/projects/${issue.projectKey}`,
+          },
+          ...(issue.parent
+            ? [
+                {
+                  label: issue.parent.identifier,
+                  to: `/issues/${issue.parent.identifier}`,
+                },
+              ]
+            : []),
+          { label: issue.identifier },
+        ]}
+      />
+      {viewer ? <ReadOnlyNotice initiative={project?.name ?? null} /> : null}
+      {issue.archivedAt === null ? null : (
+        <Callout tone="info" role="note">
+          {`This ${what} is archived. It can be read but not changed.`}
+        </Callout>
+      )}
+      {notice === null ? null : <Callout tone="warning">{notice}</Callout>}
+    </div>
+  );
+}

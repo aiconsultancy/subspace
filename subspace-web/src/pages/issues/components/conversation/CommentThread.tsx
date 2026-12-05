@@ -1,0 +1,69 @@
+import { CommentArticle } from "./CommentArticle.tsx";
+import { CommentForm } from "./CommentForm.tsx";
+
+import type { Conversation } from "./use-conversation.ts";
+import type { Thread } from "@/integrations/issues/api.ts";
+
+export interface CommentThreadProps {
+  readonly thread: Thread;
+  readonly conversation: Conversation;
+  readonly canDiscuss: boolean;
+  readonly userId: string;
+}
+
+/** A root comment, whether it is resolved, its replies and the reply form. */
+export function CommentThread({
+  thread,
+  conversation,
+  canDiscuss,
+  userId,
+}: CommentThreadProps) {
+  const { root, replies } = thread;
+  const resolver = root.resolvedBy?.displayName ?? null;
+
+  return (
+    <li className="flex flex-col gap-2.5 border-b border-line py-3">
+      <CommentArticle
+        comment={root}
+        thread={thread}
+        conversation={conversation}
+        canDiscuss={canDiscuss}
+        userId={userId}
+      />
+      {root.resolved ? (
+        <p className="text-[13px] font-semibold text-success">
+          {resolver === null ? "Resolved" : `Resolved by ${resolver}`}
+        </p>
+      ) : null}
+      {replies.length === 0 ? null : (
+        <ol className="ml-3.5 flex flex-col gap-2.5 border-l-2 border-line pl-3.5">
+          {replies.map((reply) => (
+            <li key={reply.id}>
+              <CommentArticle
+                comment={reply}
+                thread={null}
+                conversation={conversation}
+                canDiscuss={canDiscuss}
+                userId={userId}
+              />
+            </li>
+          ))}
+        </ol>
+      )}
+      {conversation.replyTo === root.id ? (
+        <div className="ml-7">
+          <CommentForm
+            label="Reply"
+            initial=""
+            submitLabel="Reply"
+            busy={conversation.busy}
+            onCancel={() => {
+              conversation.startReply(null);
+            }}
+            onSubmit={async (body) => conversation.reply(root, body)}
+          />
+        </div>
+      ) : null}
+    </li>
+  );
+}

@@ -5,7 +5,13 @@ import { people } from "@/mocks/fixtures/people.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 import { server } from "@/test/msw-server.ts";
 
-import { fetchPendingAccess, pendingAccessPageSize } from "./api.ts";
+import {
+  fetchPendingAccess,
+  fetchUsers,
+  pendingAccessPageSize,
+} from "./api.ts";
+
+import type { Page } from "@/lib/api/pages.ts";
 
 describe("fetchPendingAccess", () => {
   it("counts the people in no initiative", async () => {
@@ -39,5 +45,33 @@ describe("fetchPendingAccess", () => {
     await expect(
       fetchPendingAccess(services.api, "self"),
     ).resolves.toStrictEqual({ count: pendingAccessPageSize - 1, more: true });
+  });
+});
+
+describe("fetchUsers", () => {
+  it("reads past the first page, so no one is cut off at 200", async () => {
+    const services = createTestServices();
+    const cursors: (string | null)[] = [];
+
+    const pages = new Map<string | null, Page<{ readonly id: string }>>([
+      [null, { items: [{ id: "first" }], nextCursor: "200" }],
+      ["200", { items: [{ id: "second" }], nextCursor: null }],
+    ]);
+
+    server.use(
+      http.get("*/api/v1/users", ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+
+        cursors.push(cursor);
+
+        return HttpResponse.json(pages.get(cursor));
+      }),
+    );
+    await signInAs(services, "admin");
+
+    const users = await fetchUsers(services.api, {});
+
+    expect(users.map((user) => user.id)).toStrictEqual(["first", "second"]);
+    expect(cursors).toStrictEqual([null, "200"]);
   });
 });

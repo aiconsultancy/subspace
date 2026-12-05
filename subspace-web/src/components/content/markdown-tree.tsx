@@ -1,0 +1,204 @@
+import { createElement } from "react";
+
+import {
+  FILE_IMAGE_SOURCE_ATTRIBUTE,
+  FILE_INDEX_ATTRIBUTE,
+  REF_KEY_ATTRIBUTE,
+  REF_REVISION_ATTRIBUTE,
+} from "@/lib/markdown/index.ts";
+import { REF_KIND_ATTRIBUTE } from "@/lib/refs/ref-dom.ts";
+
+import { MarkdownFileImage } from "./MarkdownFileImage.tsx";
+import { RefMark } from "./RefMark.tsx";
+
+import type { ReactNode } from "react";
+import type { RefKind } from "@/lib/refs/ref-pattern.ts";
+
+/**
+ * Turns the sanitised HTML `renderMarkdown` gives into React elements, so
+ * keys become tiles, issue-file links open the viewer and issue-file
+ * images load with the sign-in token, all inside React. The HTML is
+ * already sanitised; this only copies elements, attributes and text.
+ */
+
+export interface MarkdownTreeActions {
+  /** Opens the viewer on the text's file at `index`. */
+  readonly openFile: (index: number, opener: HTMLElement) => void;
+}
+
+/** Elements that never have children. */
+const VOID_ELEMENTS: ReadonlySet<string> = new Set([
+  "br",
+  "col",
+  "hr",
+  "img",
+  "wbr",
+]);
+
+/** HTML attribute names React spells differently. */
+const REACT_NAMES: Readonly<Record<string, string>> = {
+  class: "className",
+  colspan: "colSpan",
+  rowspan: "rowSpan",
+  tabindex: "tabIndex",
+};
+
+/** Boolean attributes the sanitiser may keep. */
+const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set([
+  "hidden",
+  "open",
+  "reversed",
+]);
+
+/** Table parts, where HTML allows no text: their whitespace between rows and cells is dropped. */
+const TABLE_PARTS: ReadonlySet<string> = new Set([
+  "colgroup",
+  "table",
+  "tbody",
+  "tfoot",
+  "thead",
+  "tr",
+]);
+
+const REF_KINDS: readonly RefKind[] = ["decision", "document", "issue"];
+
+function readRefKind(value: string | null): RefKind | undefined {
+  return REF_KINDS.find((kind) => kind === value);
+}
+
+function readIndex(value: string | null): number | null {
+  const index = Number(value);
+
+  return value !== null && Number.isInteger(index) && index >= 0 ? index : null;
+}
+
+function elementProps(element: Element, key: string) {
+  const props: Record<string, boolean | string> = { key };
+
+  for (const { name, value } of Array.from(element.attributes)) {
+    if (name === "style" || name.startsWith("on")) continue;
+
+    props[REACT_NAMES[name] ?? name] = BOOLEAN_ATTRIBUTES.has(name)
+      ? true
+      : value;
+  }
+
+  return props;
+}
+
+function convertChildren(
+  parent: ParentNode,
+  actions: MarkdownTreeActions,
+  path: string,
+): ReactNode[] {
+  const nodes: ReactNode[] = [];
+
+  const inTablePart =
+    parent instanceof Element && TABLE_PARTS.has(parent.localName);
+
+  for (const [position, child] of Array.from(parent.childNodes).entries()) {
+    if (
+      inTablePart &&
+      child.nodeType === Node.TEXT_NODE &&
+      (child.textContent ?? "").trim() === ""
+    )
+      continue;
+
+    nodes.push(convertNode(child, actions, `${path}.${position}`));
+  }
+
+  return nodes;
+}
+
+function refElement(element: Element, key: string): ReactNode {
+  const kind = readRefKind(element.getAttribute(REF_KIND_ATTRIBUTE));
+  const refKey = element.getAttribute(REF_KEY_ATTRIBUTE);
+
+  if (kind === undefined || refKey === null) return element.textContent;
+
+  return (
+    <RefMark
+      key={key}
+      kind={kind}
+      refKey={refKey}
+      label={element.textContent}
+      revision={readIndex(element.getAttribute(REF_REVISION_ATTRIBUTE))}
+    />
+  );
+}
+
+function convertElement(
+  element: Element,
+  actions: MarkdownTreeActions,
+  key: string,
+): ReactNode {
+  const tag = element.localName;
+  const fileIndex = readIndex(element.getAttribute(FILE_INDEX_ATTRIBUTE));
+
+  if (element.hasAttribute(REF_KIND_ATTRIBUTE)) return refElement(element, key);
+
+  if (tag === "img" && element.hasAttribute(FILE_IMAGE_SOURCE_ATTRIBUTE)) {
+    return (
+      <MarkdownFileImage
+        key={key}
+        url={element.getAttribute(FILE_IMAGE_SOURCE_ATTRIBUTE) ?? ""}
+        alt={element.getAttribute("alt") ?? ""}
+        title={element.getAttribute("title")}
+        onOpen={(opener) => {
+          if (fileIndex !== null) actions.openFile(fileIndex, opener);
+        }}
+      />
+    );
+  }
+
+  const props = elementProps(element, key);
+
+  if (tag === "a" && fileIndex !== null) {
+    return (
+      <a
+        key={key}
+        href={element.getAttribute("href") ?? undefined}
+        title={element.getAttribute("title") ?? undefined}
+        className={element.getAttribute("class") ?? undefined}
+        aria-haspopup="dialog"
+        onClick={(event) => {
+          event.preventDefault();
+          actions.openFile(fileIndex, event.currentTarget);
+        }}
+      >
+        {convertChildren(element, actions, key)}
+      </a>
+    );
+  }
+
+  if (VOID_ELEMENTS.has(tag)) return createElement(tag, props);
+
+  return createElement(tag, props, ...convertChildren(element, actions, key));
+}
+
+function convertNode(
+  node: Node,
+  actions: MarkdownTreeActions,
+  key: string,
+): ReactNode {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent;
+
+  if (node instanceof Element) return convertElement(node, actions, key);
+
+  return null;
+}
+
+/** React elements for sanitised Markdown HTML. */
+export function markdownTree(
+  html: string,
+  actions: MarkdownTreeActions,
+): ReactNode[] {
+  if (html === "") return [];
+
+  const template = document.createElement("template");
+
+  // Sanitised by renderMarkdown; a template's content is inert.
+  template.innerHTML = html;
+
+  return convertChildren(template.content, actions, "m");
+}

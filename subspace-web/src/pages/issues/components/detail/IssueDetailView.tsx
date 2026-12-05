@@ -1,0 +1,70 @@
+import { useState } from "react";
+
+import { PropertiesPanel } from "@/pages/issues/components/properties/PropertiesPanel.tsx";
+
+import { IssueMain } from "./IssueMain.tsx";
+import { IssueNotices } from "./IssueNotices.tsx";
+
+import type {
+  IssueDetail,
+  WorkflowState,
+} from "@/integrations/issues/types.ts";
+import type { Project } from "@/integrations/projects/types.ts";
+
+export interface IssueDetailViewProps {
+  readonly issue: IssueDetail;
+  readonly project: Project | undefined;
+  readonly canEdit: boolean;
+  readonly viewer: boolean;
+  readonly states: readonly WorkflowState[] | undefined;
+  readonly userId: string;
+  readonly onPropertyDirtyChange: (dirty: boolean) => void;
+}
+
+/** The loaded issue: breadcrumbs and notices, the main column and the Properties panel. */
+export function IssueDetailView({
+  issue,
+  project,
+  canEdit,
+  viewer,
+  states,
+  userId,
+  onPropertyDirtyChange,
+}: IssueDetailViewProps) {
+  const [notice, setNotice] = useState<string | null>(null);
+  const [version, setVersion] = useState(issue.version);
+
+  // A saved change (or someone else's) brings a new version: the notice about
+  // a failed follow no longer applies.
+  if (version !== issue.version) {
+    setVersion(issue.version);
+    setNotice(null);
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <IssueNotices
+        issue={issue}
+        project={project}
+        viewer={viewer}
+        notice={notice}
+      />
+      <div className="grid grid-cols-[minmax(0,1fr)_300px] items-start gap-6 max-[980px]:grid-cols-1">
+        <IssueMain
+          issue={issue}
+          states={states}
+          canEdit={canEdit}
+          userId={userId}
+        />
+        <PropertiesPanel
+          issue={issue}
+          project={project}
+          states={states}
+          canEdit={canEdit}
+          onDirtyChange={onPropertyDirtyChange}
+          onNotice={setNotice}
+        />
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,252 @@
+import { expect, test } from "@playwright/test";
+
+import { expectNoViolations } from "./helpers.ts";
+
+import type { Page } from "@playwright/test";
+
+const asAdmin = "?as=admin&latency=0";
+const title = "Stream issue changes to the web app over server-sent events";
+
+async function openIssue(page: Page, key = "PLAT-31", query = asAdmin) {
+  await page.goto(`/issues/${key}${query}`);
+  await expect(
+    page.getByRole("heading", { level: 1, name: key }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Activity" }).getByRole("list").first(),
+  ).toBeVisible();
+}
+
+function properties(page: Page) {
+  return page.getByRole("complementary", { name: "Properties" });
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test.describe(`the issue page in the ${theme} theme`, () => {
+    test.beforeEach(async ({ page }) => {
+      await page.addInitScript((stored) => {
+        globalThis.localStorage.setItem("subspace.theme", stored);
+      }, theme);
+    });
+
+    test("has no accessibility violations", async ({ page }) => {
+      await openIssue(page);
+      await expect(page.getByRole("heading", { name: title })).toBeVisible();
+
+      await expectNoViolations(page);
+    });
+
+    test("has no violations for a tracker and for a viewer", async ({
+      page,
+    }) => {
+      await openIssue(page, "PLAT-1");
+      await expectNoViolations(page);
+
+      await openIssue(page, "PLAT-31", "?as=viewer&latency=0");
+      await expect(page.getByText("You can view Platform API.")).toBeVisible();
+      await expectNoViolations(page);
+    });
+
+    test("has no violations while a property and the drawer are open", async ({
+      page,
+    }) => {
+      await openIssue(page);
+      await properties(page)
+        .getByRole("button", { name: "Edit labels" })
+        .click();
+      await expect(
+        properties(page).getByRole("button", { name: "Save labels" }),
+      ).toBeVisible();
+      await expectNoViolations(page);
+
+      await properties(page)
+        .getByRole("button", { name: "Discard labels change" })
+        .click();
+      await page
+        .getByRole("button", { name: "Edit", exact: true })
+        .first()
+        .click();
+      await expect(
+        page.getByRole("dialog", { name: "Edit issue" }),
+      ).toBeVisible();
+      await expectNoViolations(page);
+    });
+
+    test("has no violations when the issue isn't available", async ({
+      page,
+    }) => {
+      await page.goto(`/issues/PLAT-999${asAdmin}`);
+      await expect(
+        page.getByRole("heading", { name: "Issue not found" }),
+      ).toBeVisible();
+
+      await expectNoViolations(page);
+    });
+  });
+}
+
+test.describe("the issue page by keyboard", () => {
+  test("edits a property with F2, saves with Enter, discards with Escape", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const pencil = properties(page).getByRole("button", {
+      name: "Edit priority",
+    });
+
+    await pencil.focus();
+    await page.keyboard.press("F2");
+
+    const select = properties(page).getByRole("combobox", { name: "Priority" });
+
+    await expect(select).toBeFocused();
+    await select.selectOption("Low");
+    await page.keyboard.press("Enter");
+    await expect(pencil).toBeFocused();
+    await expect(properties(page)).toContainText("Low");
+
+    await page.keyboard.press("F2");
+    await expect(select).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(pencil).toBeFocused();
+  });
+
+  test("opens the Edit drawer on the title and closes it with Escape", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const edit = page
+      .getByRole("button", { name: "Edit", exact: true })
+      .first();
+
+    await edit.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("textbox", { name: "Title" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "Edit issue" })).toBeHidden();
+    await expect(edit).toBeFocused();
+  });
+
+  test("ticks a to-do and posts a comment", async ({ page }) => {
+    await openIssue(page);
+
+    const todo = page.getByRole("checkbox", { name: "Write the runbook" });
+
+    await todo.focus();
+    await page.keyboard.press("Space");
+    await expect(todo).toBeChecked();
+
+    await page.getByRole("textbox", { name: "Add a comment" }).fill("On it.");
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await expect(page.getByText("On it.", { exact: true })).toBeVisible();
+  });
+});
+
+test.describe("comments on the issue page by keyboard", () => {
+  test("edits an own comment in place, its actions out of the way", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const comment = page
+      .getByRole("article")
+      .filter({ hasText: "Proxies buffer responses" });
+
+    await comment.getByRole("button", { name: "Edit", exact: true }).focus();
+    await page.keyboard.press("Enter");
+
+    const box = page.getByRole("textbox", { name: "Edit comment" });
+
+    await expect(box).toBeFocused();
+    await expect(
+      comment.getByRole("button", { name: "Resolve thread" }),
+    ).toHaveCount(0);
+
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Nginx too.");
+    await comment.getByRole("button", { name: "Save" }).focus();
+    await page.keyboard.press("Enter");
+
+    await expect(box).toHaveCount(0);
+    await expect(comment).toContainText("Nginx too.");
+  });
+
+  test("a tracker without comments says so", async ({ page }) => {
+    await openIssue(page, "PLAT-1");
+
+    const activity = page.getByRole("region", { name: "Activity" });
+
+    await expect(activity.getByText("No comments yet.")).toBeVisible();
+    await expect(
+      activity.getByRole("heading", { name: "Comments" }),
+    ).toHaveCount(0);
+  });
+});
+
+test.describe("references and files on the issue page", () => {
+  test("keys in the description are tiles with a hover card", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const description = page.getByRole("region", { name: "Description" });
+
+    await expect(
+      description.getByRole("link", { name: "PLAT-12" }),
+    ).toHaveAttribute("href", "/issues/PLAT-12");
+    await expect(
+      description.getByRole("link", { name: "D-00042-PLAT" }),
+    ).toHaveAttribute("href", "/decisions/D-00042-PLAT");
+    await expect(
+      description.getByRole("link", { name: "PLAT-DOC-4" }),
+    ).toHaveAttribute("href", "/documents/PLAT-DOC-4");
+
+    await description.getByRole("link", { name: "PLAT-12" }).hover();
+    await expect(page.getByRole("tooltip")).toContainText(
+      "Issue short-lived API tokens to agents",
+    );
+  });
+
+  test("an attachment opens the file viewer and focus comes back", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const attachment = page
+      .getByRole("list", { name: "Attachments" })
+      .getByRole("button")
+      .first();
+
+    await attachment.click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(attachment).toBeFocused();
+  });
+});
+
+test.describe("references on the issue page by touch", () => {
+  test.use({ hasTouch: true });
+
+  test("a tap on a key opens the reference sheet", async ({ page }) => {
+    await openIssue(page);
+    await page
+      .getByRole("region", { name: "Description" })
+      .getByRole("link", { name: "PLAT-12" })
+      .tap();
+
+    const sheet = page.getByRole("dialog", {
+      name: "Issue short-lived API tokens to agents",
+    });
+
+    await expect(sheet).toBeVisible();
+    await expect(
+      sheet.getByRole("link", { name: "Open PLAT-12" }),
+    ).toBeVisible();
+    await sheet.getByRole("button", { name: "Close" }).tap();
+    await expect(sheet).toHaveCount(0);
+  });
+});

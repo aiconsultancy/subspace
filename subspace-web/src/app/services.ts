@@ -15,14 +15,16 @@ import { createQueryClient } from "@/lib/query-client.ts";
 import { loadRuntimeConfig } from "@/lib/runtime-config.ts";
 import { noteAccessRequired } from "@/integrations/identity/queries.ts";
 
+import { forgetRecordReads } from "./access-reads.ts";
 import { createAccessResets } from "./access-resets.ts";
-import { liveCacheOptions } from "./live-cache.ts";
+import { liveCacheOptions, watchStreamScope } from "./live-cache.ts";
 
-import type { QueryClient } from "@tanstack/react-query";
 import type { AccessResets } from "./access-resets.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { AuthSessionOptions } from "@/lib/auth/session.ts";
 import type { UpdateTransport } from "@/lib/live/transport.ts";
+
+type QueryClient = ReturnType<typeof createQueryClient>;
 
 export interface Services {
   readonly auth: AuthSession;
@@ -108,39 +110,13 @@ export function createServices(options: ServicesOptions = {}): Services {
     if (event.type === "accessChanged") accessResets.run();
   });
 
-  /* What the stream depends on: the access mode and the readable projects. */
-  const streamScope = () => {
-    const keys = cache.readableKeys();
+  // Records and their key tiles are forgotten with the access they were read under.
+  accessResets.register(() => {
+    forgetRecordReads(queryClient);
+  });
 
-    return JSON.stringify([
-      cache.accessOnlyAllowed(),
-      keys ? [...keys].toSorted() : null,
-    ]);
-  };
-
-  let scope = streamScope();
-
-  // A loaded identity or project directory that changes the access mode or
-  // the readable projects can change the stream. Other loads, such as the
-  // identity reload after every reconnection, leave it alone.
-  queryClient.getQueryCache().subscribe((event) => {
-    const { queryHash } = event.query;
-
-    if (
-      event.type !== "updated" ||
-      event.action.type !== "success" ||
-      !(
-        queryHash.startsWith('["identity"') ||
-        queryHash.startsWith('["projects"')
-      )
-    )
-      return;
-
-    const next = streamScope();
-
-    if (next === scope) return;
-
-    scope = next;
+  // The stream follows the access mode and the readable projects.
+  watchStreamScope(queryClient, cache, () => {
     live.refresh();
   });
 

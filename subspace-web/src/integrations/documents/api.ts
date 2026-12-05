@@ -1,0 +1,99 @@
+import { collectPages } from "@/lib/api/pages.ts";
+
+import type { ApiClient } from "@/lib/api/client.ts";
+import type { DocumentRevision, ProjectDocumentSummary } from "./types.ts";
+
+/** Every document of a project, archived ones included, every page up to the cap. */
+export async function fetchProjectDocuments(
+  api: ApiClient,
+  projectKey: string,
+): Promise<readonly ProjectDocumentSummary[]> {
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/projects/{project}/documents", {
+        params: {
+          path: { project: projectKey },
+          query: page,
+        },
+      }),
+    ),
+  );
+
+  return items;
+}
+
+/** One project document with its Markdown. */
+export async function fetchProjectDocument(
+  api: ApiClient,
+  projectKey: string,
+  documentId: string,
+) {
+  return api.unwrap(
+    api.client.GET("/api/v1/projects/{project}/documents/{documentId}", {
+      params: { path: { project: projectKey, documentId } },
+    }),
+  );
+}
+
+/** An issue document at its latest revision, with that revision's Markdown. */
+export async function fetchDocument(api: ApiClient, reference: string) {
+  return api.unwrap(
+    api.client.GET("/api/v1/documents/{reference}", {
+      params: { path: { reference } },
+    }),
+  );
+}
+
+/** Every revision's metadata, newest first, every page up to the cap. */
+export async function fetchRevisions(
+  api: ApiClient,
+  reference: string,
+): Promise<readonly DocumentRevision[]> {
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/documents/{reference}/revisions", {
+        params: {
+          path: { reference },
+          query: page,
+        },
+      }),
+    ),
+  );
+
+  return items;
+}
+
+/** One revision's snapshot; 404 when the revision does not exist. */
+export async function fetchRevision(
+  api: ApiClient,
+  reference: string,
+  number: number,
+) {
+  return api.unwrap(
+    api.client.GET("/api/v1/documents/{reference}/revisions/{number}", {
+      params: { path: { reference, number: String(number) } },
+    }),
+  );
+}
+
+/** The required model reviews of one revision. */
+export async function fetchReviewStatus(
+  api: ApiClient,
+  reference: string,
+  revision: number,
+) {
+  return api.unwrap(
+    api.client.GET("/api/v1/documents/{reference}/review-status", {
+      params: { path: { reference }, query: { revision: String(revision) } },
+    }),
+  );
+}
+
+/** The approval decisions for the current revisions of an issue's documents. */
+export async function fetchApprovals(api: ApiClient, issue: string) {
+  return api.unwrap(
+    api.client.GET("/api/v1/issues/{reference}/human-approval-status", {
+      params: { path: { reference: issue } },
+    }),
+  );
+}

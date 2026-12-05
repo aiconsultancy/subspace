@@ -1,0 +1,117 @@
+import { HttpResponse, http } from "msw";
+import { describe, expect, it } from "vitest";
+
+import { problem } from "@/mocks/http.ts";
+import { server } from "@/test/msw-server.ts";
+import { createTestServices, signInAs } from "@/test/services.ts";
+
+import { apiRefResolver } from "./api.ts";
+
+const issue = {
+  identifier: "PLAT-7",
+  title: "Rotate the signing keys",
+  archivedAt: null,
+  state: { type: "started", name: "In progress" },
+  summary: null,
+  parent: null,
+  type: "tracker",
+  progress: { done: 1, total: 4 },
+  assignee: { displayName: "Lyra", kind: "agent" },
+  owner: { displayName: "Ada Kim", kind: "human" },
+  lastActivityAt: "2026-12-01T10:00:00Z",
+};
+
+async function resolver() {
+  const services = createTestServices();
+
+  await signInAs(services);
+
+  return apiRefResolver(services.api, services.queryClient);
+}
+
+describe("apiRefResolver", () => {
+  it("reads an issue by its key", async () => {
+    server.use(
+      http.get("*/api/v1/issues/PLAT-7", () => HttpResponse.json(issue)),
+    );
+
+    const resolve = await resolver();
+
+    await expect(
+      resolve({ kind: "issue", key: "PLAT-7" }),
+    ).resolves.toMatchObject({
+      kind: "issue",
+      key: "PLAT-7",
+      stateName: "In progress",
+      tracker: { done: 1, total: 4 },
+      assignee: { name: "Lyra", agent: true },
+      owner: { name: "Ada Kim", agent: false },
+    });
+  });
+
+  it("leaves missing, forbidden and gone keys unresolved", async () => {
+    server.use(
+      http.get("*/api/v1/issues/PLAT-8", () => problem(403, "No.")),
+      http.get("*/api/v1/issues/PLAT-9", () => problem(404, "No.")),
+      http.get("*/api/v1/documents/:reference", () => problem(410, "Gone.")),
+    );
+
+    const resolve = await resolver();
+
+    await expect(resolve({ kind: "issue", key: "PLAT-8" })).resolves.toBeNull();
+    await expect(resolve({ kind: "issue", key: "PLAT-9" })).resolves.toBeNull();
+    await expect(
+      resolve({ kind: "document", key: "PLAT-DOC-9" }),
+    ).resolves.toBeNull();
+  });
+
+  it("fails on a server error, so the query can try again", async () => {
+    server.use(
+      http.get("*/api/v1/issues/:reference", () => problem(500, "Broken.")),
+    );
+
+    const resolve = await resolver();
+
+    await expect(resolve({ kind: "issue", key: "PLAT-7" })).rejects.toThrow(
+      "Broken.",
+    );
+  });
+
+  it("names an agent proposer and reads documents", async () => {
+    server.use(
+      http.get("*/api/v1/decisions/:id", () =>
+        HttpResponse.json({
+          identifier: "D-00042-PLAT",
+          title: "Use one queue",
+          status: "proposed",
+          madeBy: null,
+          madeByAgentName: "Orion",
+          decidedOn: "2026-11-30",
+        }),
+      ),
+      http.get("*/api/v1/documents/:reference", () =>
+        HttpResponse.json({
+          reference: "PLAT-DOC-4",
+          title: "Queue design",
+          type: "spec",
+          revision: 2,
+        }),
+      ),
+    );
+
+    const resolve = await resolver();
+
+    await expect(
+      resolve({ kind: "decision", key: "D-00042-PLAT" }),
+    ).resolves.toMatchObject({ proposer: { name: "Orion", agent: true } });
+    await expect(
+      resolve({ kind: "document", key: "PLAT-DOC-4" }),
+    ).resolves.toStrictEqual({
+      kind: "document",
+      key: "PLAT-DOC-4",
+      title: "Queue design",
+      type: "spec",
+      revision: 2,
+    });
+  });
+});

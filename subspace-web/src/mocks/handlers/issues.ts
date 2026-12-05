@@ -1,0 +1,405 @@
+/**
+ * Issues: lists, counts, detail, create and edit, relations, and the
+ * workflow states and labels issue forms choose from. Scope follows the
+ * persona's projects; writes check edit rights and the record's version.
+ */
+import { HttpResponse, http } from "msw";
+
+import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
+import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
+import { readableProjects, signedInPerson } from "@/mocks/scope.ts";
+
+import {
+  editProblem,
+  invalidEdit,
+  labelProblem,
+  liveChange,
+} from "./issues-rules.ts";
+import { detailOf, relationsOf, summaryOf } from "./issues-shapes.ts";
+import {
+  canEdit,
+  canRead,
+  findIssue,
+  issueById,
+  issueStore,
+  keyOf,
+  nextId,
+  recordActivity,
+  stateOf,
+} from "./issues-store.ts";
+
+import type { IssueRecord } from "./issues-store.ts";
+
+const priorityRank = [5, 1, 2, 3, 4];
+
+function hasAny(values: readonly string[], value: string) {
+  return values.length === 0 || values.includes(value);
+}
+
+/** The issues `GET /issues` and `GET /issues/groups` return for a query. */
+function matching(url: URL): IssueRecord[] | Response {
+  const params = url.searchParams;
+  const me = signedInPerson().id;
+  const project = params.get("project")?.toUpperCase() ?? null;
+
+  if (
+    project !== null &&
+    !readableProjects().some((item) => item.key === project)
+  )
+    return problem(404, "Project not found.");
+
+  const stateTypes = params.getAll("stateType");
+  const priorities = params.getAll("priority");
+  const labels = params.getAll("label");
+  const assignees = params.getAll("assignee");
+  const owners = params.getAll("owner");
+  const type = params.get("type");
+  const parent = params.get("parent")?.toUpperCase() ?? null;
+  const parentIssue = parent === null ? undefined : findIssue(parent);
+  const search = (params.get("q") ?? "").trim().toLocaleLowerCase("en-GB");
+  const archived = params.get("includeArchived") === "true";
+
+  const items = issueStore().issues.filter((issue) => {
+    const assignee = issue.assigneeId;
+
+    return (
+      canRead(issue) &&
+      (project === null || issue.projectKey === project) &&
+      (archived || issue.archivedAt === null) &&
+      hasAny(stateTypes, stateOf(issue).type) &&
+      hasAny(priorities, String(issue.priority)) &&
+      (labels.length === 0 ||
+        labels.some((label) => issue.labelIds.includes(label))) &&
+      (assignees.length === 0 ||
+        assignees.some(
+          (value) =>
+            (value === "me" && assignee === me) ||
+            (value === "none" && assignee === null) ||
+            value === assignee,
+        )) &&
+      (owners.length === 0 ||
+        owners.some(
+          (value) => (value === "me" ? me : value) === issue.ownerId,
+        )) &&
+      (params.get("subscribed") !== "true" || issue.followerIds.has(me)) &&
+      (type === null || issue.type === type) &&
+      (parent === null || issue.parentId === (parentIssue?.id ?? "")) &&
+      (search === "" ||
+        `${keyOf(issue)} ${issue.title} ${issue.summary ?? ""}`
+          .toLocaleLowerCase("en-GB")
+          .includes(search))
+    );
+  });
+
+  const order = params.get("order");
+
+  if (order === "priority")
+    return items.toSorted(
+      (a, b) =>
+        (priorityRank[a.priority] ?? 5) - (priorityRank[b.priority] ?? 5) ||
+        b.updatedAt.localeCompare(a.updatedAt),
+    );
+
+  if (order === "manual") return items.toSorted((a, b) => a.number - b.number);
+
+  return items.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function readIssue(reference: string | readonly string[] | undefined) {
+  return typeof reference === "string" ? findIssue(reference) : undefined;
+}
+
+const notFound = () =>
+  problem(
+    404,
+    "This issue isn't available. It doesn't exist, or you don't have access to it.",
+  );
+
+function stringOrNull(value: unknown) {
+  return typeof value === "string" && value.trim() !== "" ? value : null;
+}
+
+function createIssue(body: Record<string, unknown>) {
+  const projectId = body["projectId"];
+
+  const project = readableProjects().find((item) => item.id === projectId);
+
+  if (!project)
+    return problem(422, "Check the highlighted fields.", {
+      errors: { projectId: ["Choose a project."] },
+    });
+
+  if (!canEdit(project.key))
+    return problem(403, "You do not have permission to do that.");
+
+  const invalid = invalidEdit(body, null) ?? labelProblem(body["labelIds"]);
+
+  if (invalid) return invalid;
+
+  const states = workflows[project.key] ?? [];
+  const stateId = stringOrNull(body["stateId"]) ?? project.defaultStateId;
+  const now = new Date().toISOString();
+  const me = signedInPerson().id;
+  const type = body["type"] === "tracker" ? "tracker" : "issue";
+
+  const number =
+    Math.max(
+      0,
+      ...issueStore()
+        .issues.filter((issue) => issue.projectKey === project.key)
+        .map((issue) => issue.number),
+    ) + 1;
+
+  const parent = issueById(stringOrNull(body["parentId"]));
+
+  const issue: IssueRecord = {
+    id: nextId(),
+    number,
+    projectKey: project.key,
+    type,
+    title: String(body["title"]).trim(),
+    summary: stringOrNull(body["summary"]),
+    description: stringOrNull(body["description"]),
+    stateId: states.some((state) => state.id === stateId)
+      ? stateId
+      : project.defaultStateId,
+    priority: typeof body["priority"] === "number" ? body["priority"] : 0,
+    ownerId: signedInPerson().kind === "human" ? me : null,
+    assigneeId: stringOrNull(body["assigneeId"]),
+    createdById: me,
+    labelIds: Array.isArray(body["labelIds"])
+      ? body["labelIds"].filter((id): id is string => typeof id === "string")
+      : [],
+    parentId: type === "tracker" ? null : (parent?.id ?? null),
+    dueDate: null,
+    estimate: null,
+    milestoneId: null,
+    readyForAgents: false,
+    createdAt: now,
+    updatedAt: now,
+    startedAt: null,
+    completedAt: null,
+    canceledAt: null,
+    archivedAt: null,
+    archivedById: null,
+    version: 1,
+    followerIds: new Set([me]),
+    followChoiceIds: new Set(),
+  };
+
+  issueStore().issues.push(issue);
+  liveChange(issue, "issueCreated");
+
+  return HttpResponse.json(detailOf(issue), { status: 201 });
+}
+
+export const handlers = [
+  http.get(
+    "*/api/v1/issues/groups",
+    mockRoute(({ request }) => {
+      const found = matching(new URL(request.url));
+
+      if (found instanceof Response) return found;
+
+      const groups = new Map<string, number>();
+
+      for (const issue of found) {
+        const { type } = stateOf(issue);
+
+        groups.set(type, (groups.get(type) ?? 0) + 1);
+      }
+
+      return HttpResponse.json({
+        groupBy: "stateType",
+        groups: [...groups].map(([stateType, count]) => ({
+          stateId: null,
+          stateType,
+          count,
+          items: [],
+          nextCursor: null,
+        })),
+      });
+    }),
+  ),
+
+  http.get(
+    "*/api/v1/issues",
+    mockRoute(({ request }) => {
+      const url = new URL(request.url);
+      const found = matching(url);
+
+      if (found instanceof Response) return found;
+
+      return pageResponse(
+        found.map((issue) => summaryOf(issue)),
+        url,
+      );
+    }),
+  ),
+
+  http.post(
+    "*/api/v1/issues",
+    mockRoute(async ({ request }) => {
+      const body: unknown = await request.json();
+
+      if (typeof body !== "object" || body === null)
+        return problem(400, "Send a JSON object.");
+
+      return createIssue({ ...body });
+    }),
+  ),
+
+  http.get(
+    "*/api/v1/issues/:reference",
+    mockRoute(({ params }) => {
+      const issue = readIssue(params["reference"]);
+
+      return issue ? HttpResponse.json(detailOf(issue)) : notFound();
+    }),
+  ),
+
+  http.patch(
+    "*/api/v1/issues/:reference",
+    mockRoute(async ({ params, request }) => {
+      const issue = readIssue(params["reference"]);
+
+      if (!issue) return notFound();
+
+      const body: unknown = await request.json();
+
+      if (typeof body !== "object" || body === null)
+        return problem(400, "Send a JSON object.");
+
+      const change: Record<string, unknown> = { ...body };
+      const refused = editProblem(issue, change);
+
+      if (refused) return refused;
+
+      const fields = Object.keys(change).filter((field) => field !== "version");
+      const previousStateId = issue.stateId;
+
+      Object.assign(issue, applyChange(issue, change));
+      issue.version += 1;
+      issue.updatedAt = new Date().toISOString();
+
+      const data: Record<string, unknown> = { fields };
+
+      if (previousStateId !== issue.stateId) {
+        data["previousStateId"] = previousStateId;
+        data["stateId"] = issue.stateId;
+      }
+
+      recordActivity(issue, "issue.changed", signedInPerson().id, data);
+      liveChange(issue, "issueUpdated");
+
+      return HttpResponse.json(detailOf(issue));
+    }),
+  ),
+
+  http.get(
+    "*/api/v1/issues/:reference/relations",
+    mockRoute(({ params, request }) => {
+      const issue = readIssue(params["reference"]);
+
+      if (!issue) return notFound();
+
+      return pageResponse(relationsOf(issue), new URL(request.url));
+    }),
+  ),
+
+  http.get(
+    "*/api/v1/projects/:reference/workflow-states",
+    mockRoute(({ params, request }) => {
+      const key = String(params["reference"]).toUpperCase();
+
+      if (!readableProjects().some((project) => project.key === key))
+        return problem(404, "Project not found.");
+
+      return pageResponse(workflows[key] ?? [], new URL(request.url));
+    }),
+  ),
+
+  http.get(
+    "*/api/v1/labels",
+    mockRoute(({ request }) => {
+      const url = new URL(request.url);
+      const archived = url.searchParams.get("includeArchived") === "true";
+
+      return pageResponse(
+        Object.values(issueLabels).filter(
+          (label) => archived || label.state === "active",
+        ),
+        url,
+      );
+    }),
+  ),
+];
+
+function text(value: unknown) {
+  return typeof value === "string" ? value : null;
+}
+
+/** The record's fields after an edit the rules accepted. */
+function applyChange(
+  issue: IssueRecord,
+  change: Readonly<Record<string, unknown>>,
+): Partial<IssueRecord> {
+  const next: Partial<IssueRecord> = {};
+
+  if ("title" in change) next.title = String(change["title"]).trim();
+
+  if ("summary" in change) next.summary = text(change["summary"]);
+
+  if ("description" in change) next.description = text(change["description"]);
+
+  if ("priority" in change && typeof change["priority"] === "number")
+    next.priority = change["priority"];
+
+  if ("ownerId" in change && text(change["ownerId"]) !== null)
+    next.ownerId = text(change["ownerId"]);
+
+  if ("assigneeId" in change) {
+    next.assigneeId = text(change["assigneeId"]);
+
+    if (next.assigneeId !== null) next.readyForAgents = false;
+  }
+
+  if ("readyForAgents" in change)
+    next.readyForAgents = change["readyForAgents"] === true;
+
+  if ("labelIds" in change && Array.isArray(change["labelIds"]))
+    next.labelIds = change["labelIds"].filter(
+      (id): id is string => typeof id === "string",
+    );
+
+  if ("dueDate" in change) next.dueDate = text(change["dueDate"]);
+
+  if ("estimate" in change)
+    next.estimate =
+      typeof change["estimate"] === "number" ? change["estimate"] : null;
+
+  if ("milestoneId" in change) next.milestoneId = text(change["milestoneId"]);
+
+  if ("parentId" in change)
+    next.parentId = issueById(text(change["parentId"]))?.id ?? null;
+
+  if (change["type"] === "issue" || change["type"] === "tracker") {
+    next.type = change["type"];
+
+    if (next.type === "tracker") next.parentId = null;
+  }
+
+  if ("stateId" in change && typeof change["stateId"] === "string") {
+    next.stateId = change["stateId"];
+
+    const type = stateOf({ ...issue, stateId: change["stateId"] }).type;
+    const now = new Date().toISOString();
+
+    next.startedAt =
+      type === "started" ? (issue.startedAt ?? now) : issue.startedAt;
+    next.completedAt = type === "completed" ? now : null;
+    next.canceledAt = type === "canceled" || type === "duplicate" ? now : null;
+  }
+
+  return next;
+}

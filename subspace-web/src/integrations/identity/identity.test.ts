@@ -27,7 +27,6 @@ describe("fetchIdentity", () => {
     const identity = await identityOf("admin");
 
     expect(identity.waiting).toBe(false);
-    expect(identity.contractSupported).toBe(true);
     expect(identity.initiatives.map((item) => item.name)).toStrictEqual([
       "Mobile client",
       "Platform launch",
@@ -41,21 +40,28 @@ describe("fetchIdentity", () => {
     expect(identity.initiatives).toStrictEqual([]);
   });
 
-  it("makes someone wait when organisation mode refuses their initiatives", async () => {
+  it("never makes anyone wait in organisation mode, as the API sends an empty list", async () => {
     setApiMode("organisation");
 
     await expect(identityOf("waiting")).resolves.toMatchObject({
-      waiting: true,
+      waiting: false,
+      initiatives: [],
     });
   });
 
-  it("makes someone wait before the access contract too", async () => {
-    setApiMode("today");
+  it("lists only memberships in organisation mode, with organisation-wide access", async () => {
+    setApiMode("organisation");
 
-    const identity = await identityOf("waiting");
+    const identity = await identityOf("admin");
 
-    expect(identity.waiting).toBe(true);
-    expect(identity.contractSupported).toBe(false);
+    // The administrator owns Platform launch but is a member of Mobile client only.
+    expect(identity.initiatives.map((item) => item.name)).toStrictEqual([
+      "Mobile client",
+    ]);
+    expect(identity.initiatives[0]?.access).toMatchObject({
+      role: null,
+      source: "organisationAdmin",
+    });
   });
 
   it("passes on other failures", async () => {
@@ -80,10 +86,13 @@ describe("describeRole", () => {
     expect(describeRole(await identityOf(persona))).toBe(role);
   });
 
-  it("says Member where the API has no roles", async () => {
-    setApiMode("today");
+  it("says Member where the initiatives carry no role", async () => {
+    setApiMode("organisation");
 
-    expect(describeRole(await identityOf("viewer"))).toBe("Member");
+    expect(describeRole(await identityOf("viewer"))).toBe(
+      "Member · Platform launch",
+    );
+    expect(describeRole(await identityOf("waiting"))).toBe("Member");
   });
 });
 

@@ -48,7 +48,7 @@ describe("sign in", () => {
         }),
       ),
     );
-    await renderApp("/sign-in", { persona: null });
+    const { container } = await renderApp("/sign-in", { persona: null });
 
     await expect(
       screen.findByRole("button", { name: "Sign in with single sign-on" }),
@@ -56,6 +56,7 @@ describe("sign in", () => {
     expect(
       screen.getByRole("button", { name: "Sign in with Microsoft" }),
     ).toBeEnabled();
+    await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
   it("says when sign-in is not set up", async () => {
@@ -154,6 +155,9 @@ describe("problem pages", () => {
     await expect(
       screen.findByRole("heading", { level: 1, name: "Subspace did not open" }),
     ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(document.title).toBe("Problem · Subspace");
+    });
     await expect(axe(container)).resolves.toHaveNoViolations();
 
     server.resetHandlers();

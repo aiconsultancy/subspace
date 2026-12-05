@@ -1,6 +1,6 @@
 /**
- * Shared props for content components. The reference-tile and file-viewer work replaces the
- * placeholder components in this folder; the props here are the contract the pages build on.
+ * Shared props for content components: files shown as tiles and in the
+ * viewer, and project documents shown in the viewer.
  */
 import type { components } from "@/lib/api/generated/schema.d.ts";
 
@@ -24,4 +24,54 @@ export function attachmentFile(attachment: Attachment): FileItem {
     contentType: attachment.contentType,
     sizeBytes: attachment.sizeBytes,
   };
+}
+
+/** A project document shown as a tile and opened in the viewer. */
+export interface DocumentItem {
+  readonly projectKey: string;
+  /** The document's id; the viewer reads its Markdown by it. */
+  readonly id: string;
+  readonly title: string;
+  /** The document type's name, or null for none. */
+  readonly typeName: string | null;
+  /** The current revision number. */
+  readonly revision: number;
+}
+
+/** One entry of the viewer's list. */
+export type ViewerItem =
+  | {
+      readonly kind: "file";
+      readonly url: string;
+      readonly name: string;
+      /** Null for a file only a link names, until it is fetched. */
+      readonly contentType: string | null;
+      /** Null when unknown until it is fetched. */
+      readonly sizeBytes: number | null;
+    }
+  | ({ readonly kind: "document" } & DocumentItem);
+
+/** A tile's file as a viewer entry. */
+export function fileEntry(file: FileItem): ViewerItem {
+  return {
+    kind: "file",
+    url: file.url,
+    name: file.name,
+    contentType: file.contentType,
+    sizeBytes: file.sizeBytes,
+  };
+}
+
+/** A project document as a viewer entry. */
+export function documentEntry(document: DocumentItem): ViewerItem {
+  return { kind: "document", ...document };
+}
+
+/** A document's caption: "<type> · Revision <n>", or "Revision <n>". */
+export function documentCaption(
+  document: Pick<DocumentItem, "typeName" | "revision">,
+) {
+  return document.typeName === null || document.typeName === ""
+    ? `Revision ${document.revision}`
+    : `${document.typeName} · Revision ${document.revision}`;
 }

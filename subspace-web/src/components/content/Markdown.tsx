@@ -1,21 +1,33 @@
-import { cn } from "cn";
+import { useId } from "react";
+
+import { FileViewerHost } from "./FileViewerHost.tsx";
+import { MarkdownBody } from "./MarkdownBody.tsx";
 
 export interface MarkdownProps {
   /** Markdown as the API stores it. */
   readonly source: string;
   readonly className?: string;
+  /** Issue-file images inline (the default) or as links that open the viewer. */
+  readonly fileImages?: "inline" | "link";
 }
 
 /**
- * Renders Markdown with reference tiles, mentions and file links.
- *
- * Placeholder: shows the source as plain text until the content work lands. Pages may rely on
- * the props, not on the output.
+ * Renders the API's Markdown safely: headings start at `h3`, raw HTML
+ * shows as text, links are limited to safe targets, keys become reference
+ * tiles, mentions are marked, issue-file links open the viewer and
+ * issue-file images load with the sign-in token.
  */
-export function Markdown({ source, className }: MarkdownProps) {
+export function Markdown({ source, className, fileImages }: MarkdownProps) {
+  const owner = useId();
+
   return (
-    <div className={cn("whitespace-pre-wrap break-words", className)}>
-      {source}
-    </div>
+    <MarkdownBody
+      source={source}
+      className={className}
+      fileImages={fileImages}
+      owner={owner}
+    >
+      <FileViewerHost owner={owner} />
+    </MarkdownBody>
   );
 }

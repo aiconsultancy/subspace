@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import { createTestServices, signInAs } from "@/test/services.ts";
 
-import { fetchProjectDirectory } from "./api.ts";
-import { liveProjectKeys, projectByKey } from "./directory.ts";
+import {
+  fetchProjectDirectory,
+  liveProjectKeys,
+  projectByKey,
+} from "./directory.ts";
 
 describe("the project directory", () => {
   it("holds every readable project, archived ones included", async () => {

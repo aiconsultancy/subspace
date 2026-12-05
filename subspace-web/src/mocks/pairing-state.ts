@@ -3,6 +3,7 @@
  * browser tab (in `sessionStorage`) so a paired mock browser survives a
  * reload. Handlers in `handlers/pairing.ts` apply the API's rules to it.
  */
+import { readStored, writeStored } from "@/lib/storage.ts";
 import { toBase64Url } from "@/lib/pairing/encoding.ts";
 import { isRecord } from "@/lib/is-record.ts";
 
@@ -57,12 +58,9 @@ function emptyState(): PairingState {
 let state = emptyState();
 let restored = false;
 
+/** Storage can be blocked; the state then lasts for this page. */
 function save() {
-  try {
-    globalThis.sessionStorage.setItem(storageKey, JSON.stringify(state));
-  } catch {
-    // Storage can be blocked; the state then lasts for this page.
-  }
+  writeStored("session", storageKey, JSON.stringify(state));
 }
 
 function textOrNull(value: unknown) {
@@ -141,7 +139,7 @@ function restore() {
 
   try {
     const value: unknown = JSON.parse(
-      globalThis.sessionStorage.getItem(storageKey) ?? "null",
+      readStored("session", storageKey) ?? "null",
     );
 
     if (!isRecord(value)) return;

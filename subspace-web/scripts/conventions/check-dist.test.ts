@@ -52,6 +52,25 @@ describe("checkProductionDist", () => {
     ]);
   });
 
+  it("reports a font inlined as a data: URL, which the API's CSP refuses", () => {
+    const findings = checkProductionDist([
+      html,
+      file("assets/index-a1.js", "console.log(1)"),
+      file(
+        "assets/index-b2.css",
+        '@font-face{font-family:Mono;src:url(data:font/woff2;base64,d09GMg==) format("woff2")}a{background:url(data:image/svg+xml,%3Csvg%3E)}',
+      ),
+    ]);
+
+    expect(findings).toStrictEqual([
+      {
+        file: "assets/index-b2.css",
+        message:
+          "a font is inlined as a data: URL, which the API's font-src 'self' refuses",
+      },
+    ]);
+  });
+
   it("reports an entry bundle over budget", () => {
     const noise = Array.from({ length: entryBudgetBytes }, (_, index) =>
       ((index * 7919) % 65_536).toString(36),

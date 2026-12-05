@@ -42,7 +42,7 @@ address takes mock-only parameters:
 | Parameter               | Effect                                                                                     |
 | ----------------------- | ------------------------------------------------------------------------------------------ |
 | `?as=<persona>`         | Sign in at once as `admin`, `contributor`, `viewer` or `waiting` (in no initiative).       |
-| `?api=<mode>`           | Imitate the API: `accessContract` (scoped access), `organisation`, or `today` (no roles).  |
+| `?api=<mode>`           | Imitate the API: `accessContract` (scoped access, the default) or `organisation`.          |
 | `?auth=<mode>`          | Offer sign-in by `dev` (the default), `pairing` alone, or `both`.                          |
 | `?latency=<ms>`         | Delay every response (default 120).                                                        |
 | `?fail=<status>:<path>` | Fail the next request under `path` with 403, 409, 422, 500, 503, or `0` (network failure). |

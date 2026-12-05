@@ -5,26 +5,26 @@
  */
 import type { InitiativeAccess, Me, MemberInitiative } from "./types.ts";
 
-/** The feature flag of the initiative access contract. */
-export const accessContractFeature = "initiativeMembershipRoles";
-
 export interface Identity {
   readonly me: Me;
   /** The person's initiatives, sorted by name. */
   readonly initiatives: readonly MemberInitiative[];
   /** Waiting for an administrator to add them to an initiative. Never true for administrators. */
   readonly waiting: boolean;
-  /** The API has the access contract: initiative roles and the access view. */
-  readonly contractSupported: boolean;
 }
 
-const collator = new Intl.Collator("en-GB", { sensitivity: "base" });
+const nameCollator = new Intl.Collator("en-GB", { sensitivity: "base" });
 
-/** Sorts initiatives by name, as the rail lists them. */
+/** Compares two names the way every list in the app sorts them (British English, ignoring case and accents). */
+export function compareNames(a: string, b: string) {
+  return nameCollator.compare(a, b);
+}
+
+/** Sorts things by their `name` with `compareNames`, as the rail lists initiatives. */
 export function sortByName<T extends { readonly name: string }>(
   items: readonly T[],
 ) {
-  return items.toSorted((a, b) => collator.compare(a.name, b.name));
+  return items.toSorted((a, b) => compareNames(a.name, b.name));
 }
 
 /** Builds the identity from `/me` and the initiative list (null when refused). */
@@ -40,7 +40,6 @@ export function identityFrom(
     me,
     initiatives: waiting ? [] : sortByName(initiatives ?? []),
     waiting,
-    contractSupported: me.features.includes(accessContractFeature),
   };
 }
 
@@ -54,7 +53,8 @@ export function withAccessRequired(identity: Identity): Identity {
   return { ...identity, initiatives: [], waiting: true };
 }
 
-const roleNames = {
+/** The name of each initiative role, as every page shows it. */
+export const roleNames = {
   viewer: "Viewer",
   contributor: "Contributor",
   owner: "Owner",
@@ -117,7 +117,7 @@ const adminAccess: InitiativeAccess = {
 
 /**
  * What the person may do in an initiative. Administrators may do
- * everything; in organisation mode (or before the access contract) members
+ * everything; in organisation mode members
  * may edit work everywhere; in scoped mode it is the initiative's own
  * access, or null when they are not a member.
  */

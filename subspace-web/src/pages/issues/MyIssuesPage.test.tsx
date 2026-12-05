@@ -1,0 +1,226 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { describe, expect, it } from "vitest";
+
+import { server } from "@/test/msw-server.ts";
+import { loaded, rowKeys } from "@/test/issues.ts";
+import { renderApp } from "@/test/render.tsx";
+
+import type { Persona } from "@/mocks/state.ts";
+
+/** Fails every issue list read (the tab counts read `/issues/groups`) while `outage.on` is set. */
+function failLists(outage: { on: boolean }) {
+  server.use(
+    http.get("*/api/v1/issues", () => {
+      if (!outage.on) return;
+
+      return HttpResponse.json(
+        { title: "Server error", status: 500 },
+        {
+          status: 500,
+          headers: { "content-type": "application/problem+json" },
+        },
+      );
+    }),
+  );
+}
+
+async function myIssues(path = "/issues/mine", persona: Persona = "admin") {
+  const rendered = await renderApp(path, { persona });
+
+  await screen.findByRole("heading", { level: 1, name: "My issues" });
+
+  return rendered;
+}
+
+async function rowsShown() {
+  await loaded("Refresh open lists when a watched project changes");
+}
+
+describe("my issues", () => {
+  it("opens on the issues assigned to me, grouped by state, with counts", async () => {
+    const { container } = await myIssues();
+
+    await rowsShown();
+
+    const tabs = screen.getByRole("group", { name: "Which issues" });
+
+    expect(
+      within(tabs).getByRole("button", { name: /^Assigned to me/u }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => {
+      expect(
+        within(tabs).getByRole("button", { name: /^Assigned to me/u }),
+      ).toHaveTextContent(/\d/u);
+    });
+    expect(rowKeys()).toStrictEqual(
+      expect.arrayContaining(["PLAT-7", "PLAT-4", "MOB-3"]),
+    );
+    expect(
+      screen.getByText(/^In progress/u, { selector: "summary" }),
+    ).toBeInTheDocument();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("switches tab through the URL", async () => {
+    const user = userEvent.setup();
+    const { router } = await myIssues();
+
+    await rowsShown();
+    await user.click(screen.getByRole("button", { name: /^I own/u }));
+
+    await waitFor(() => {
+      expect(router.state.location.search).toHaveProperty("tab", "owned");
+    });
+    await loaded("Live updates for the web app");
+  });
+
+  it("searches as you type and says when nothing matches", async () => {
+    const user = userEvent.setup();
+
+    await myIssues();
+    await rowsShown();
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search issues" }),
+      "queue",
+    );
+
+    await waitFor(() => {
+      expect(rowKeys()).toStrictEqual(["MOB-3"]);
+    });
+
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search issues" }),
+      " nothing like this{Enter}",
+    );
+
+    await expect(
+      screen.findByRole("heading", { name: "No issues match" }),
+    ).resolves.toBeInTheDocument();
+  });
+
+  it("filters by priority, counts the filters and clears them", async () => {
+    const user = userEvent.setup();
+
+    await myIssues();
+    await rowsShown();
+
+    const toggle = screen.getByRole("button", { name: /^Filters/u });
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Priority" }),
+      "Urgent",
+    );
+
+    expect(toggle).toHaveTextContent("Filters1");
+
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+
+    expect(toggle).toHaveTextContent(/^Filters$/u);
+  });
+
+  it("hides sub-issues and remembers the choice", async () => {
+    const user = userEvent.setup();
+
+    await myIssues("/issues/mine?tab=owned");
+    await loaded("Show the live status in the rail");
+    expect(screen.getAllByText("Sub-issue of PLAT-1:")).not.toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "Hide sub-issues" }));
+
+    expect(
+      screen.queryByText("Show the live status in the rail"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/matching sub-issues are hidden$/u),
+    ).toBeInTheDocument();
+    expect(globalThis.localStorage.getItem("subspace.issues.subIssues")).toBe(
+      "hidden",
+    );
+  });
+
+  it("tells viewers they can only read, and offers no New issue", async () => {
+    await myIssues("/issues/mine", "viewer");
+
+    await expect(
+      screen.findByText(/You can view/u),
+    ).resolves.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "New issue" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("opens on the first tab with issues and shows who is missing", async () => {
+    const { router } = await myIssues("/issues/mine", "viewer");
+
+    const tabs = screen.getByRole("group", { name: "Which issues" });
+
+    await waitFor(() => {
+      expect(
+        within(tabs).getByRole("button", { name: /^Following/u }),
+      ).toHaveAttribute("aria-pressed", "true");
+    });
+    await loaded("Search across issues and decisions");
+    expect(router.state.location.search).not.toHaveProperty("tab");
+    expect(
+      within(tabs).getByRole("button", { name: /^Assigned to me/u }),
+    ).toHaveTextContent("Assigned to me0");
+    expect(
+      screen.getAllByRole("img", { name: "Assignee: Unassigned" }),
+    ).not.toHaveLength(0);
+  });
+
+  it("opens Assigned to me without numbers when the counts fail", async () => {
+    server.use(
+      http.get("*/api/v1/issues/groups", () =>
+        HttpResponse.json(
+          { title: "Server error", status: 500 },
+          {
+            status: 500,
+            headers: { "content-type": "application/problem+json" },
+          },
+        ),
+      ),
+    );
+    await myIssues();
+    await rowsShown();
+
+    const tabs = screen.getByRole("group", { name: "Which issues" });
+
+    expect(
+      within(tabs).getByRole("button", { name: "Assigned to me" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(tabs).getByRole("button", { name: "I own" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the problem when the list can't load, and tries again", async () => {
+    const user = userEvent.setup();
+
+    const outage = { on: true };
+
+    failLists(outage);
+    await renderApp("/issues/mine?tab=assigned");
+
+    const retry = await screen.findByRole("button", { name: "Try again" });
+
+    outage.on = false;
+    await user.click(retry);
+
+    await expect(
+      loaded("Refresh open lists when a watched project changes"),
+    ).resolves.toBeInTheDocument();
+  });
+
+  it("shows the skeleton while loading", async () => {
+    await renderApp("/issues/mine?tab=assigned");
+
+    await expect(
+      screen.findByText("Loading your issues"),
+    ).resolves.toBeInTheDocument();
+  });
+});

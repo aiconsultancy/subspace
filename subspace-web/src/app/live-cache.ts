@@ -7,11 +7,16 @@ import {
   noteAccessRequired,
   reloadIdentity,
 } from "@/integrations/identity/queries.ts";
-import { liveProjectKeys } from "@/integrations/projects/directory.ts";
 import {
   cachedProjectDirectory,
+  liveProjectKeys,
   reloadProjectDirectory,
-} from "@/integrations/projects/queries.ts";
+} from "@/integrations/projects/directory.ts";
+
+import { hashKey } from "@tanstack/react-query";
+
+import { identityKeys } from "@/integrations/identity/keys.ts";
+import { projectKeys } from "@/integrations/projects/keys.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
@@ -47,4 +52,48 @@ export function liveCacheOptions(
       noteAccessRequired(queryClient);
     },
   };
+}
+
+/**
+ * Calls `onChange` when a newly loaded identity or project directory
+ * changes what the stream depends on: the access mode or the readable
+ * projects. Other loads, such as the identity reload after every
+ * reconnection, and every other query, leave it alone.
+ */
+export function watchStreamScope(
+  queryClient: QueryClient,
+  cache: LiveCacheOptions,
+  onChange: () => void,
+) {
+  const inputs = new Set([
+    hashKey(identityKeys.all),
+    hashKey(projectKeys.directory),
+  ]);
+
+  const scopeNow = () => {
+    const keys = cache.readableKeys();
+
+    return JSON.stringify([
+      cache.accessOnlyAllowed(),
+      keys ? [...keys].toSorted() : null,
+    ]);
+  };
+
+  let scope = scopeNow();
+
+  return queryClient.getQueryCache().subscribe((event) => {
+    if (
+      event.type !== "updated" ||
+      event.action.type !== "success" ||
+      !inputs.has(event.query.queryHash)
+    )
+      return;
+
+    const next = scopeNow();
+
+    if (next === scope) return;
+
+    scope = next;
+    onChange();
+  });
 }

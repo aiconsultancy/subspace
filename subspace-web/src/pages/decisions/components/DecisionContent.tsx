@@ -1,0 +1,83 @@
+import { AnswerSection } from "./AnswerSection.tsx";
+import { DecisionBody } from "./DecisionBody.tsx";
+import { DecisionNotices } from "./DecisionNotices.tsx";
+import { DecisionTitle } from "./DecisionTitle.tsx";
+import { HistorySection } from "./HistorySection.tsx";
+import { OutcomeSection } from "./OutcomeSection.tsx";
+import { PropertiesAside } from "./PropertiesAside.tsx";
+
+import type { DecisionDetail } from "@/integrations/decisions/types.ts";
+import type { DecisionPage } from "@/pages/decisions/use-decision-page.ts";
+
+export interface DecisionContentProps {
+  readonly page: DecisionPage;
+  readonly decision: DecisionDetail;
+  readonly reference: string;
+  /** Just logged: say so. */
+  readonly logged: boolean;
+}
+
+/** The loaded decision: notices, the main column and the properties aside. */
+export function DecisionContent({
+  page,
+  decision,
+  reference,
+  logged,
+}: DecisionContentProps) {
+  const projectName = page.project?.name ?? decision.project.name;
+
+  return (
+    <>
+      <DecisionNotices
+        decision={decision}
+        viewOnly={page.viewOnly}
+        projectName={projectName}
+      />
+      <div className="grid grid-cols-1 items-start gap-6 min-[981px]:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="flex min-w-0 flex-col gap-4">
+          <DecisionTitle decision={decision} logged={logged} />
+          {decision.status === "proposed" ? (
+            <AnswerSection
+              decision={decision}
+              reference={reference}
+              meId={page.identity.me.userId}
+              project={page.project}
+              projectsLoaded={page.projectsLoaded}
+              viewOnly={page.viewOnly}
+              announce={page.announce}
+              outcome={{
+                onAnswered: page.finish,
+                reread: page.reread,
+                onAnsweredMeanwhile: page.answeredMeanwhile,
+                onGone: page.reload,
+              }}
+            />
+          ) : (
+            <OutcomeSection
+              decision={decision}
+              revisions={page.revisions.data}
+              ownHeading={page.ownHeading}
+              focus={page.focusOutcome}
+            />
+          )}
+          <DecisionBody decision={decision} />
+          <HistorySection
+            revisions={page.revisions.data}
+            failed={page.revisions.isError}
+          />
+        </div>
+        <PropertiesAside
+          decision={decision}
+          reference={reference}
+          projectName={projectName}
+          announce={page.announce}
+          reread={page.reread}
+          reload={page.reload}
+          onWithdrawn={(saved) => {
+            page.finish(saved);
+          }}
+        />
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,73 @@
+import { PageHeader } from "@/components/patterns/PageHeader.tsx";
+import { ProblemState } from "@/components/patterns/ProblemState.tsx";
+import { Skeleton } from "@/components/patterns/Skeleton.tsx";
+import { useIdentity } from "@/integrations/identity/queries.ts";
+import { apiErrorFor, toApiError } from "@/lib/api/errors.ts";
+
+import { InitiativeContent } from "./InitiativeContent.tsx";
+import { listDescription } from "./initiative-view.ts";
+import { useInitiativePage } from "./use-initiative-page.ts";
+
+interface InitiativeViewProps {
+  readonly initiativeId: string;
+  readonly tabTitle: string;
+}
+
+/**
+ * `/projects?initiative=<id>`: one initiative's projects, its
+ * sub-initiatives and its daily updates. An initiative the person cannot
+ * read looks the same as one that does not exist.
+ */
+export function InitiativeView({
+  initiativeId,
+  tabTitle,
+}: InitiativeViewProps) {
+  const identity = useIdentity();
+  const page = useInitiativePage(initiativeId, tabTitle);
+
+  const scoped = identity.me.initiativeAccessMode === "scoped";
+
+  const header = (
+    <PageHeader title="Projects" description={listDescription(scoped)} />
+  );
+
+  if (page.error)
+    return (
+      <>
+        {header}
+        <ProblemState
+          error={toApiError(page.error)}
+          what="initiative"
+          onRetry={page.handleRetry}
+        />
+      </>
+    );
+
+  if (!page.loaded)
+    return (
+      <>
+        {header}
+        <Skeleton variant="block" height={240} label="Loading projects" />
+      </>
+    );
+
+  if (!page.initiative)
+    return (
+      <>
+        {header}
+        <ProblemState error={apiErrorFor(404, null)} what="initiative" />
+      </>
+    );
+
+  return (
+    <InitiativeContent
+      initiative={page.initiative}
+      initiatives={page.initiatives}
+      allProjects={page.allProjects}
+      projects={page.projects}
+      rowProgress={page.rowProgress}
+      nameOf={page.nameOf}
+      admin={identity.me.isAdmin}
+    />
+  );
+}

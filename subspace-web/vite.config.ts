@@ -11,6 +11,7 @@ import type { Plugin, PluginOption } from "vite";
 
 const apiOrigin = "http://127.0.0.1:3000";
 const workerFile = "mockServiceWorker.js";
+const fontFile = /\.(?:woff2?|ttf|otf)$/u;
 
 /**
  * Serves MSW's service worker in mock mode only, so the production build
@@ -88,6 +89,10 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    // The API's Content Security Policy allows fonts from the app's own
+    // origin only (`font-src 'self'`), so a small font subset must stay a
+    // file rather than become a `data:` URL.
+    assetsInlineLimit: (file) => (fontFile.test(file) ? false : undefined),
   },
   test: {
     env: { TZ: "UTC" },

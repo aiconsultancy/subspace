@@ -1,17 +1,11 @@
 import { expect, test } from "@playwright/test";
 
+import { signOut } from "./helpers.ts";
+
 import type { Page } from "@playwright/test";
 
 function accountButton(page: Page) {
   return page.getByRole("button", { name: /^Account:/u });
-}
-
-async function signOut(page: Page) {
-  await accountButton(page).click();
-  await page
-    .getByRole("group", { name: "Account" })
-    .getByRole("button", { name: "Sign out" })
-    .click();
 }
 
 test("a tab signed out from another tab stays signed out after a reload", async ({

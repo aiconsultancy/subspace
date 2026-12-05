@@ -1,0 +1,57 @@
+import { Link } from "@tanstack/react-router";
+
+import { DateText } from "@/components/patterns/DateText.tsx";
+import { RefText } from "@/components/content";
+import { StatusLozenge } from "@/components/patterns/StatusLozenge.tsx";
+import { listShowsNoPrimaryIssue } from "@/pages/decisions/lifecycle.ts";
+import { linkedCount, proposerOf } from "@/pages/decisions/wording.ts";
+
+import type { Decision } from "@/integrations/decisions/types.ts";
+
+export interface DecisionRowProps {
+  readonly decision: Decision;
+  /** Show the project's name (no project filter, several projects). */
+  readonly showProject: boolean;
+}
+
+/**
+ * One row of the log: the ID (the row's link, stretched over the row), the
+ * title with reference tiles, a meta line and the status.
+ */
+export function DecisionRow({ decision, showProject }: DecisionRowProps) {
+  return (
+    <li className="relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 border-t border-line px-4 py-3 first:border-t-0 hover:bg-primary/5 has-[a[data-row-link]:focus-visible]:outline-2 has-[a[data-row-link]:focus-visible]:-outline-offset-2 has-[a[data-row-link]:focus-visible]:outline-solid has-[a[data-row-link]:focus-visible]:outline-ring sm:grid-cols-[110px_minmax(0,1fr)_auto]">
+      <Link
+        to="/decisions/$decisionId"
+        params={{ decisionId: decision.identifier }}
+        data-row-link=""
+        aria-label={`${decision.identifier}: ${decision.title}`}
+        className="self-start text-[13px] text-muted-foreground tabular-nums outline-none after:absolute after:inset-0 sm:row-span-2 sm:pt-px"
+      >
+        {decision.identifier}
+      </Link>
+      <span className="col-start-2 row-start-1 justify-self-end sm:col-start-3 sm:row-span-2">
+        <StatusLozenge kind="decision" value={decision.status} />
+      </span>
+      <p className="col-span-2 leading-[1.35] font-semibold text-strong sm:col-span-1 sm:col-start-2 sm:row-start-1 [&_a]:relative [&_a]:z-1">
+        <RefText text={decision.title} />
+      </p>
+      <p className="col-span-2 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-muted-foreground sm:col-span-1 sm:col-start-2">
+        <DateText value={decision.decidedOn} />
+        <span>{proposerOf(decision)}</span>
+        {decision.issues.count > 0 ? (
+          <span>{linkedCount(decision.issues.count)}</span>
+        ) : null}
+        {showProject ? <span>{decision.project.name}</span> : null}
+        {listShowsNoPrimaryIssue(decision) ? (
+          <StatusLozenge
+            kind="decision"
+            value="noPrimaryIssue"
+            label="No primary issue"
+            tone="warning"
+          />
+        ) : null}
+      </p>
+    </li>
+  );
+}

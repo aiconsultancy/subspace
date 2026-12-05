@@ -1,15 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import { get } from "@/test/mock-requests.ts";
+
 import { people } from "./fixtures/people.ts";
 import { applyMockParams, failNext, mockState, setPersona } from "./state.ts";
-
-async function get(path: string, token: string | null = "mock-admin") {
-  const headers = new Headers();
-
-  if (token !== null) headers.set("Authorization", `Bearer ${token}`);
-
-  return fetch(new URL(path, globalThis.location.origin), { headers });
-}
 
 describe("the mock API", () => {
   it("refuses a request without a token as the API does", async () => {
@@ -53,7 +47,7 @@ describe("the mock API", () => {
     });
   });
 
-  it("pages with an opaque cursor", async () => {
+  it("pages with an opaque cursor and refuses a limit over 200", async () => {
     const first = await get("/api/v1/projects?includeArchived=true&limit=2");
 
     const page = (await first.json()) as {
@@ -68,6 +62,7 @@ describe("the mock API", () => {
     );
 
     await expect(second.json()).resolves.toMatchObject({ nextCursor: null });
+    expect((await get("/api/v1/projects?limit=201")).status).toBe(400);
   });
 
   it.each([409, 422, 403, 500] as const)(
@@ -91,14 +86,26 @@ describe("the mock API", () => {
 
   it("reads the persona, API mode, latency and failure from the address", () => {
     const signInAs = applyMockParams(
-      new URLSearchParams("as=viewer&api=today&latency=0&fail=500:/api/v1/me"),
+      new URLSearchParams(
+        "as=viewer&api=organisation&latency=0&fail=500:/api/v1/me",
+      ),
     );
 
     expect(signInAs).toBe("viewer");
     expect(mockState()).toMatchObject({
       persona: "viewer",
-      api: "today",
+      api: "organisation",
       latencyMs: 0,
     });
+  });
+
+  it("queues one failure for each fail parameter", async () => {
+    applyMockParams(
+      new URLSearchParams("fail=503:/api/v1/me&fail=503:/api/v1/me"),
+    );
+
+    expect((await get("/api/v1/me")).status).toBe(503);
+    expect((await get("/api/v1/me")).status).toBe(503);
+    expect((await get("/api/v1/me")).status).toBe(200);
   });
 });

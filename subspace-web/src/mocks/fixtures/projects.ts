@@ -50,6 +50,8 @@ export const projects: readonly Project[] = [
     name: "Platform API",
     initiativeId: initiativeIds.platform,
     status: "started",
+    description:
+      "The public API for issues, decisions and documents: sessions, live updates and billing exports. Token rotation is on PLAT-12.",
   }),
   project(2, {
     key: "MOB",
@@ -65,6 +67,8 @@ export const projects: readonly Project[] = [
     name: "Legacy importer",
     initiativeId: initiativeIds.platform,
     status: "completed",
+    description: "Retired. Imports now run through the Platform API.",
+    priority: 0,
     archived: true,
     archivedAt: "2026-11-20T16:00:00Z",
     archivedByUserId: people.ada.id,

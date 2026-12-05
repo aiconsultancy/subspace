@@ -1,0 +1,52 @@
+import { useQueryClient } from "@tanstack/react-query";
+
+import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
+import { useInitiatives } from "@/integrations/initiatives/queries.ts";
+import { useProjectDirectory } from "@/integrations/projects/directory.ts";
+
+import { useProjectRows } from "./use-project-rows.ts";
+import { useTabTitle } from "./use-tab-title.ts";
+
+/**
+ * Everything the initiative page reads: the readable initiatives (for this
+ * one, its ancestors' and children's names), the project directory, this
+ * initiative's direct projects and their progress. A reconnection also
+ * refreshes the daily updates in place.
+ */
+export function useInitiativePage(initiativeId: string, tabTitle: string) {
+  const queryClient = useQueryClient();
+  const directory = useProjectDirectory();
+  const initiatives = useInitiatives();
+
+  const list = initiatives.data ?? [];
+  const initiative = list.find((item) => item.id === initiativeId);
+
+  const projects = (directory.data ?? []).filter(
+    (project) => project.initiativeId === initiativeId && !project.archived,
+  );
+
+  const rowProgress = useProjectRows(projects, () => {
+    void queryClient.invalidateQueries({
+      queryKey: initiativeKeys.dailyUpdates(initiativeId),
+    });
+  });
+
+  useTabTitle("/_shell/projects/", tabTitle, initiative?.name ?? "Projects");
+
+  const loaded = directory.data !== undefined && initiatives.data !== undefined;
+
+  return {
+    initiative,
+    initiatives: list,
+    allProjects: directory.data ?? [],
+    projects,
+    rowProgress,
+    loaded,
+    error: loaded ? null : (directory.error ?? initiatives.error),
+    handleRetry: () => {
+      void directory.refetch();
+      void initiatives.refetch();
+    },
+    nameOf: (id: string) => list.find((item) => item.id === id)?.name,
+  };
+}

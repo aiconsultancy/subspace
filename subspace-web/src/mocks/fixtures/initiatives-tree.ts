@@ -1,0 +1,67 @@
+/**
+ * Every initiative the mock knows: the shared top-level ones, Payments
+ * under Platform launch (no projects yet), and Research (no members). Who
+ * belongs to each comes from the people fixtures' roles; the owner is
+ * here.
+ */
+import { initiatives } from "./initiatives.ts";
+import { initiativeIds, people } from "./people.ts";
+
+export interface FixtureTreeInitiative {
+  readonly id: string;
+  readonly name: string;
+  readonly channels: string;
+  readonly parentId: string | null;
+  readonly status: "planned" | "active" | "completed" | "canceled";
+  readonly ownerId: string;
+  readonly targetDate: string | null;
+  /** The roster's version as the fixtures start it. */
+  readonly version: number;
+}
+
+function shared(id: string) {
+  const found = initiatives.find((initiative) => initiative.id === id);
+
+  return { name: found?.name ?? id, channels: found?.channels ?? "" };
+}
+
+export const initiativeTree: readonly FixtureTreeInitiative[] = [
+  {
+    id: initiativeIds.platform,
+    ...shared(initiativeIds.platform),
+    parentId: null,
+    status: "active",
+    ownerId: people.ada.id,
+    targetDate: "2027-03-31",
+    version: 4,
+  },
+  {
+    id: initiativeIds.payments,
+    name: "Payments",
+    channels: "#payments",
+    parentId: initiativeIds.platform,
+    status: "planned",
+    ownerId: people.jonas.id,
+    targetDate: null,
+    version: 2,
+  },
+  {
+    id: initiativeIds.mobile,
+    ...shared(initiativeIds.mobile),
+    parentId: null,
+    status: "active",
+    ownerId: people.jonas.id,
+    targetDate: "2027-03-31",
+    version: 3,
+  },
+  {
+    id: initiativeIds.research,
+    name: "Research",
+    channels: "",
+    parentId: null,
+    status: "planned",
+    ownerId: people.ada.id,
+    targetDate: null,
+    version: 1,
+  },
+];

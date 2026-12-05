@@ -24,12 +24,6 @@ export function RouteErrorPage({ error, reset }: ErrorComponentProps) {
           reset();
           void router.invalidate();
         }}
-        onSignIn={() => {
-          void router.navigate({
-            to: "/sign-in",
-            search: { returnUrl: router.state.location.href },
-          });
-        }}
       />
     </>
   );

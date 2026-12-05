@@ -1,27 +1,48 @@
 import type { ApiClient } from "@/lib/api/client.ts";
-import type { Project, ProjectQuery } from "./types.ts";
+import type { IssueCounts, ProjectProgress } from "./types.ts";
 
-const pageSize = "200";
-
-async function collect(
-  api: ApiClient,
-  cursor: string | undefined,
-  found: readonly Project[],
-): Promise<readonly Project[]> {
-  const query: ProjectQuery = { includeArchived: "true", limit: pageSize };
-
-  if (cursor !== undefined) query.cursor = cursor;
-
-  const page = await api.unwrap(
-    api.client.GET("/api/v1/projects", { params: { query } }),
+/** One project by key; 404 when it does not exist or is not readable. */
+export async function fetchProject(api: ApiClient, projectKey: string) {
+  return api.unwrap(
+    api.client.GET("/api/v1/projects/{reference}", {
+      params: { path: { reference: projectKey } },
+    }),
   );
-
-  const all = [...found, ...page.items];
-
-  return page.nextCursor === null ? all : collect(api, page.nextCursor, all);
 }
 
-/** Every project the person can read, archived ones included, every page. */
-export async function fetchProjectDirectory(api: ApiClient) {
-  return collect(api, undefined, []);
+/** Done and total from issue counts by state type. */
+function progressFrom(groups: IssueCounts): ProjectProgress {
+  let done = 0;
+  let total = 0;
+
+  for (const group of groups.groups) {
+    if (group.stateType === "canceled" || group.stateType === "duplicate")
+      continue;
+
+    total += group.count;
+
+    if (group.stateType === "completed") done += group.count;
+  }
+
+  return { done, total };
+}
+
+/** A project's issue progress, from counts only (no issues are read). */
+export async function fetchProgress(
+  api: ApiClient,
+  projectKey: string,
+): Promise<ProjectProgress> {
+  const groups = await api.unwrap(
+    api.client.GET("/api/v1/issues/groups", {
+      params: {
+        query: {
+          project: projectKey,
+          groupBy: "stateType",
+          limitPerGroup: "0",
+        },
+      },
+    }),
+  );
+
+  return progressFrom(groups);
 }

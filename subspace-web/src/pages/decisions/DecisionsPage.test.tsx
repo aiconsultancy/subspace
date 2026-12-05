@@ -1,0 +1,153 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { describe, expect, it } from "vitest";
+
+import { failNext } from "@/mocks/state.ts";
+import { renderApp } from "@/test/render.tsx";
+
+async function rows() {
+  const list = await screen.findByRole("list", { name: "Decisions" });
+
+  return within(list).getAllByRole("listitem");
+}
+
+describe("the decisions log", () => {
+  describe("the decisions log", () => {
+    it("opens on Proposed with counts and rows", async () => {
+      const { container } = await renderApp("/decisions");
+
+      await expect(rows()).resolves.toHaveLength(6);
+      await expect(
+        screen.findByRole("button", { name: "Proposed 6", pressed: true }),
+      ).resolves.toBeVisible();
+      expect(screen.getByRole("button", { name: /^All \d+$/u })).toBeVisible();
+      expect(
+        screen.getByRole("link", { name: /^D-00042-PLAT: / }),
+      ).toHaveAttribute("href", "/decisions/D-00042-PLAT");
+      await expect(axe(container)).resolves.toHaveNoViolations();
+    });
+
+    it("keeps the status and filters in the address", async () => {
+      const user = userEvent.setup();
+      const { router } = await renderApp("/decisions");
+
+      await user.click(
+        await screen.findByRole("button", { name: /^Accepted \d+$/u }),
+      );
+      await user.selectOptions(screen.getByLabelText("Project"), "MOB");
+      await user.selectOptions(screen.getByLabelText("Proposed by"), "human");
+
+      await waitFor(() => {
+        expect(router.state.location.href).toBe(
+          "/decisions?status=accepted&project=MOB&maker=human",
+        );
+      });
+    });
+
+    it("searches as the person types, replacing the history entry", async () => {
+      const user = userEvent.setup();
+      const { router } = await renderApp("/decisions?status=all");
+
+      await rows();
+      await user.type(
+        screen.getByRole("searchbox", { name: "Search decisions" }),
+        "rotate agent{Enter}",
+      );
+
+      await waitFor(() => {
+        expect(router.state.location.search).toMatchObject({
+          q: "rotate agent",
+        });
+      });
+      await expect(rows()).resolves.toHaveLength(1);
+    });
+
+    it("shows more decisions on request", async () => {
+      const user = userEvent.setup();
+
+      await renderApp("/decisions?status=all");
+
+      await expect(rows()).resolves.toHaveLength(50);
+      await user.click(screen.getByRole("button", { name: "Show more" }));
+
+      await waitFor(async () => {
+        await expect(rows()).resolves.not.toHaveLength(50);
+      });
+      expect(
+        screen.queryByRole("button", { name: "Show more" }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("marks proposals without a primary issue", async () => {
+      await renderApp("/decisions");
+
+      await rows();
+      expect(screen.getAllByText("No primary issue")).not.toHaveLength(0);
+    });
+
+    it("filters to proposals assigned to the person", async () => {
+      const user = userEvent.setup();
+
+      await renderApp("/decisions");
+
+      await rows();
+      await user.click(screen.getByRole("button", { name: "Assigned to me" }));
+
+      await waitFor(async () => {
+        await expect(rows()).resolves.toHaveLength(1);
+      });
+      expect(
+        screen.getByRole("button", { name: "Assigned to me", pressed: true }),
+      ).toBeVisible();
+    });
+
+    it("says when nothing matches, and clears the filters", async () => {
+      const user = userEvent.setup();
+
+      await renderApp("/decisions?q=nothing-like-this");
+
+      await expect(
+        screen.findByRole("heading", { name: "No decisions match" }),
+      ).resolves.toBeVisible();
+      await user.click(screen.getByRole("button", { name: "Clear filters" }));
+      await expect(rows()).resolves.toHaveLength(6);
+    });
+
+    it("says when a tab is empty", async () => {
+      await renderApp("/decisions?status=superseded&project=MOB");
+
+      await expect(
+        screen.findByRole("heading", { name: "No decisions match" }),
+      ).resolves.toBeVisible();
+    });
+
+    it("shows a failed read with Try again", async () => {
+      const user = userEvent.setup();
+
+      // The first read and both retries fail.
+      for (let attempt = 0; attempt < 3; attempt += 1)
+        failNext({ status: 503, path: "/decisions/counts", method: "GET" });
+
+      await renderApp("/decisions");
+
+      await user.click(
+        await screen.findByRole("button", { name: "Try again" }),
+      );
+      await expect(rows()).resolves.toHaveLength(6);
+    });
+
+    it("is read-only for a viewer", async () => {
+      const { container } = await renderApp("/decisions", {
+        persona: "viewer",
+      });
+
+      await expect(rows()).resolves.toHaveLength(4);
+      expect(
+        screen.queryByRole("button", { name: "Log a decision" }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByText(/You can view Platform/u)).toBeVisible();
+      await expect(axe(container)).resolves.toHaveNoViolations();
+    });
+  });
+});
