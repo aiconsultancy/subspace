@@ -2042,24 +2042,14 @@ def local_irc_tls(leaf=False):
 
 def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
     """Run the fleet installer. quiet keeps its plan to itself, as a check whose plan would mislead does; what it
-    refuses still reaches the terminal. A dry run accepts the overlay accounts setup creates before the real run."""
+    refuses still reaches the terminal."""
     args = [INSTALLER / "install.sh", "--config", config_path]
     if secrets_dir:
         args += ["--secrets-dir", secrets_dir]
-    env = None
     if dry_run:
         args.append("--dry-run")
-        planned = planned_accounts(read_json(config_path, {}) or {})
-        if planned:
-            env = {**os.environ, runtime.PLANNED_ACCOUNTS: " ".join(planned)}
     say("running the fleet installer" + (" (dry run)" if dry_run else ""))
-    run(*args, capture=quiet, env=env)
-
-
-def planned_accounts(config):
-    """The overlay accounts of the sites in config that setup itself creates: the local demo's."""
-    return sorted({site["overlayUser"] for site in config.get("sites", [])
-                   if isinstance(site, dict) and site.get("overlayUser") == LOCAL_DEMO_NETWORK_USER})
+    run(*args, capture=quiet)
 
 
 def preflight(config, private, before="the API changes", quiet=False):
@@ -2079,9 +2069,9 @@ def planned_secrets(config, scratch):
     """The secrets directory a dry run checks. A local API issues the real enrolment token only after its fleet
     is registered, and setup creates the local demo API's certificate only on the real run."""
     source = INPUTS / "fleet.secrets"
-    demo = any(isinstance(site, dict) and site.get("name") == LOCAL_DEMO_SITE["name"] for site in config.get("sites", []))
-    demo = demo and not all((source / runtime.web.SECRETS / name).is_file() for name in LOCAL_DEMO_API_TLS)
-    if not local_signed_api(config) and not demo:
+    demo_tls = (LOCAL_DEMO_SITE in config.get("sites", [])
+                and not all((source / runtime.web.SECRETS / name).is_file() for name in LOCAL_DEMO_API_TLS))
+    if not local_signed_api(config) and not demo_tls:
         return source if source.is_dir() else None
     planned = scratch / "planned-secrets"
     if source.is_dir():
@@ -2092,7 +2082,7 @@ def planned_secrets(config, scratch):
         token = planned / runtime.ENROLMENT_TOKEN
         if not token.exists() and not token.is_symlink():
             write_private(token, PLANNED_ENROLMENT_TOKEN + "\n")
-    if demo:
+    if demo_tls:
         local_demo_api_tls(planned / runtime.web.SECRETS)
     return planned
 
@@ -3966,9 +3956,10 @@ def configure(args):
                              "rename-officers' gives them plain names") + "): "
         + ", ".join(person["account"] for person in members))
     if answers.get("localDemo") and not args.dry_run:
-        # Before the preflight dry run, which checks the certificate and the free port; the dry run plans both.
+        # The demo API site's overlay account and certificate, before the preflight dry run checks them. A dry run
+        # on a fresh VM checks a planned certificate (planned_secrets) and reports the missing account.
+        local_demo_network_user()
         local_demo_api_tls(INPUTS / "fleet.secrets" / runtime.web.SECRETS)
-        retire_local_demo_gateway()
     if local_irc and answers.get("ircAuth") == "certificate":
         local_irc_tls(leaf=answers.get("localDemo", False))
     elif answers.get("ircAuth") == "certificate":
@@ -4036,12 +4027,6 @@ def configure(args):
     # same PostgreSQL (a second database), so the fleet installer runs once with both.
     # Keep the agents away from operator-only ports and cloud metadata before any service starts.
     # This never blocks the operator, so it applies at once and is never rolled back.
-    if answers.get("localDemo"):
-        try:
-            pwd.getpwnam(LOCAL_DEMO_NETWORK_USER)
-        except KeyError:
-            run("useradd", "--system", "--user-group", "--home-dir", f"/var/lib/{LOCAL_DEMO_NETWORK_USER}",
-                "--shell", "/usr/sbin/nologin", LOCAL_DEMO_NETWORK_USER)
     run(HERE / "lockdown.sh", "isolate", *isolation_args(answers, ingress))
     api_block, token, history = None, "", None
     if answers["api"]:
@@ -4217,11 +4202,20 @@ def remote_irc_next_step(answers, operator):
             "'sudo subspace-setup irc-server add <file>' (the host installer does this with --irc-server).")
 
 
-def api_site(answers):
-    """Whether a site of the fleet's web server serves the local API: the local demo's, or one by hand."""
-    sites = (read_json(INPUTS / "fleet.json", {}) or {}).get("sites", [])
-    return bool(answers.get("localDemo")) or any(isinstance(site, dict) and site.get("upstream") == "api"
-                                                 for site in sites if isinstance(sites, list))
+def local_demo_network_user():
+    """The local demo's overlay node account (vm/local-demo-network.sh), which its API site names."""
+    try:
+        pwd.getpwnam(LOCAL_DEMO_NETWORK_USER)
+    except KeyError:
+        run("useradd", "--system", "--user-group", "--home-dir", f"/var/lib/{LOCAL_DEMO_NETWORK_USER}",
+            "--shell", "/usr/sbin/nologin", LOCAL_DEMO_NETWORK_USER)
+
+
+def web_services():
+    """The fleet services the installed web server connects to (lib/web.py services), as the installer recorded
+    them from its checked configuration. None before the first install that serves a site."""
+    path = runtime.ETC / "web-services"
+    return set(path.read_text().split()) if path.is_file() else set()
 
 
 def local_demo_api_tls(folder):
@@ -4239,15 +4233,6 @@ def local_demo_api_tls(folder):
         path.chmod(0o600)
 
 
-def retire_local_demo_gateway():
-    """The local demo's own Caddy, which held the demo API's port before the fleet's web server served it."""
-    unit = Path("/etc/systemd/system/subspace-local-gateway.service")
-    if unit.exists():
-        run("systemctl", "disable", "--now", unit.name)
-        unit.unlink()
-        run("systemctl", "daemon-reload")
-
-
 def isolation_args(answers, ingress=None):
     """lockdown.sh options that keep the agents away from operator-only ports and cloud metadata."""
     args = ["--operator", answers["operator"], "--protect-metadata"]
@@ -4255,13 +4240,10 @@ def isolation_args(answers, ingress=None):
         # The API (development sign-in) and PostgreSQL, also through their container addresses,
         # and still after a switch to --no-api in case stopping them failed.
         args += ["--operator-only-port", str(API_PORT)]
-        if api_site(answers):
-            try:
-                pwd.getpwnam(runtime.web.USER)
-                # The fleet's web server serves the API to a site's clients.
-                args += ["--port-user", f"{API_PORT}:{runtime.web.USER}"]
-            except KeyError:
-                pass  # Not yet created: setup isolates again once the installer has run.
+        if runtime.web.UPSTREAMS["api"] in web_services():
+            # An api site: the web server serves the API to the site's clients. Recorded only once the installer
+            # has created the account; setup isolates again after it runs.
+            args += ["--port-user", f"{API_PORT}:{runtime.web.USER}"]
         if ingress:
             args += ingress.isolation_args
         if not answers.get("databaseUrlFile"):

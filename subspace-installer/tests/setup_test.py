@@ -458,30 +458,30 @@ class SetupInputsTests(unittest.TestCase):
         demo = fleet_setup.fleet_config({**answers, "localDemo": True}, members, "a" * 40)
         self.assertEqual(demo["sites"], [{"name": "kept"}, fleet_setup.LOCAL_DEMO_SITE])
         [site] = validate({**demo, "sites": [fleet_setup.LOCAL_DEMO_SITE]}, secrets, check_files=False)["sites"]
-        self.assertEqual((site["address"], site["port"], site["upstream"]), ("127.0.0.1", 18444, "api"))
+        self.assertEqual((site["address"], site["port"], site["upstream"], site["target"]),
+                         ("127.0.0.1", 18444, "api", 3000))
         self.assertEqual(fleet_setup.fleet_config(answers, members, "a" * 40)["sites"],
                          [{"name": "local-demo-api", "hosts": ["old.example.com"]}, {"name": "kept"}])
-        # The web server, once the installer has created it, may reach the API's port; no other account is added.
-        isolation = {"operator": "operator", "api": True, "agentDispatch": False, "metadataUsers": [],
-                     "localDemo": True}
-        with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "metadata_users", return_value=[]):
-            args = fleet_setup.isolation_args(isolation)
-        self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--port-user"],
-                         ["3000:ss-fleet-web", "3000:ss-fleet-gateway"])
-        with patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError), \
-                patch.object(fleet_setup, "metadata_users", return_value=[]):
-            self.assertNotIn("--port-user", fleet_setup.isolation_args(isolation))
-        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {"sites": [{"upstream": "stargate"}]})
-        with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "metadata_users", return_value=[]):
-            self.assertNotIn("3000:ss-fleet-web", fleet_setup.isolation_args({**isolation, "localDemo": False}))
-            fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {"sites": [{"upstream": "api"}]})
-            self.assertIn("3000:ss-fleet-web", fleet_setup.isolation_args({**isolation, "localDemo": False}))
-    def test_a_fresh_local_demo_dry_run_plans_its_overlay_account_and_certificate(self):
+        # The web server may reach the API's port once the installer has recorded that a site needs it, whichever
+        # site that is; before the first install there is no record, and setup isolates again after it.
+        isolation = {"operator": "operator", "api": True, "agentDispatch": False, "metadataUsers": []}
+        with tempfile.TemporaryDirectory() as etc, patch.object(runtime, "ETC", Path(etc)), \
+                patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "metadata_users", return_value=[]):
+
+            def port_users():
+                args = fleet_setup.isolation_args(isolation)
+                return [arg for previous, arg in zip(args, args[1:]) if previous == "--port-user"]
+
+            self.assertEqual(port_users(), ["3000:ss-fleet-gateway"])
+            (Path(etc) / "web-services").write_text("agentsview\n")
+            self.assertEqual(port_users(), ["3000:ss-fleet-gateway"])
+            (Path(etc) / "web-services").write_text("agentsview\nsubspace-api\n")
+            self.assertEqual(port_users(), ["3000:ss-fleet-web", "3000:ss-fleet-gateway"])
+
+    def test_a_fresh_local_demo_dry_run_plans_its_certificate_and_names_the_missing_account(self):
         base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion,Vega", "--no-demo"]
         answers, members, _, _, _ = self.generate(base)
         config = fleet_setup.fleet_config({**answers, "localDemo": True}, members, "a" * 40)
-        self.assertEqual(fleet_setup.planned_accounts(config), [fleet_setup.LOCAL_DEMO_NETWORK_USER])
-        self.assertEqual(fleet_setup.planned_accounts({"sites": [{"overlayUser": "subspace-headscale-router"}]}), [])
         # Nothing exists yet: the dry run checks a planned copy of the secrets directory with the certificate.
         source = fleet_setup.INPUTS / "fleet.secrets"
         shutil.rmtree(source, ignore_errors=True)
@@ -490,25 +490,20 @@ class SetupInputsTests(unittest.TestCase):
             sites = planned / runtime.web.SECRETS
             self.assertEqual(sorted(path.name for path in sites.iterdir()), sorted(fleet_setup.LOCAL_DEMO_API_TLS))
             self.assertEqual(stat.S_IMODE((sites / "local-demo-api.key").stat().st_mode), 0o600)
-            [site] = runtime.web.config([fleet_setup.LOCAL_DEMO_SITE], {"api": 3000}, {3000})
+            [site] = runtime.web.config([fleet_setup.LOCAL_DEMO_SITE], {"subspace-api": 3000}, {3000})
             files = runtime.web.site_files([site], planned, Path(scratch) / "installed")
             runtime.web.check_files([site], files)
         self.assertFalse(source.exists())
-        # The installer's dry run is told which account setup creates before the real run; the real run is not.
-        path = fleet_setup.INPUTS / "fleet.json"
-        fleet_setup.write_json(path, config)
-        with patch.object(fleet_setup, "run") as run:
-            fleet_setup.installer(path, dry_run=True)
-            self.assertEqual(run.call_args.kwargs["env"][runtime.PLANNED_ACCOUNTS], fleet_setup.LOCAL_DEMO_NETWORK_USER)
-            fleet_setup.installer(path)
-            self.assertIsNone(run.call_args.kwargs["env"])
-        # The installer's host check accepts the planned account, and only it, while it does not exist.
+        # The real run creates the overlay account before its preflight; a dry run on a fresh VM reports it.
         with patch.object(runtime.web, "owned", return_value=True), \
                 patch.object(runtime.web, "listening", return_value=[]), \
-                patch.object(runtime.web.pwd, "getpwnam", side_effect=KeyError):
-            runtime.web.check_host([site], [fleet_setup.LOCAL_DEMO_NETWORK_USER])
-            with self.assertRaisesRegex(runtime.Invalid, "overlayUser subspace-local-network is not a Linux account"):
-                runtime.web.check_host([site])
+                patch.object(runtime.web.pwd, "getpwnam", side_effect=KeyError), \
+                self.assertRaisesRegex(runtime.Invalid, "overlayUser subspace-local-network is not a Linux account"):
+            runtime.web.check_host([site])
+        with patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError), patch.object(fleet_setup, "run") as run:
+            fleet_setup.local_demo_network_user()
+        self.assertEqual(run.call_args.args[:2], ("useradd", "--system"))
+        self.assertEqual(run.call_args.args[-1], fleet_setup.LOCAL_DEMO_NETWORK_USER)
     def test_memory_options_reach_fleet_json_and_are_kept(self):
         base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion,Vega", "--no-demo"]
         answers, members, config, secrets, _ = self.generate(

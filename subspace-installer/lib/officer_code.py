@@ -19,11 +19,12 @@ TLS = {"tlsCertificate", "tlsPrivateKey"}
 def config(value, check_files):
     if value is None:
         return None
-    if isinstance(value, dict) and {"proxyUser", "proxyPort"} & value.keys():
-        raise Invalid("OfficerCode no longer takes proxyUser or proxyPort: the fleet's web server serves it on "
-                      "port 443 itself. Give tlsCertificate and tlsPrivateKey instead.")
     if not isinstance(value, dict) or set(value) != REQUIRED | TLS:
-        raise Invalid("OfficerCode needs address, domain, fleetId, apiOrigin, tlsCertificate and tlsPrivateKey.")
+        unknown = sorted(set(value) - REQUIRED - TLS) if isinstance(value, dict) else []
+        raise Invalid("OfficerCode needs address, domain, fleetId, apiOrigin, tlsCertificate and tlsPrivateKey"
+                      + (f", not {', '.join(unknown)}: the fleet's web server serves it on port 443 with those TLS "
+                         "files, and serves any other private name as a site in sites (installer README, 'Operator "
+                         "sites')." if unknown else "."))
     if not all(isinstance(item, str) for item in value.values()):
         raise Invalid("OfficerCode expects strings.")
     try:

@@ -144,7 +144,7 @@ class OfficerCodeTests(unittest.TestCase):
         with self.assertRaises(Invalid):
             officer_code.config(without_key, False)
         # The proxy mode put a second web server in front of Caddy; the web server now serves OfficerCode itself.
-        with self.assertRaisesRegex(Invalid, "no longer takes proxyUser or proxyPort"):
+        with self.assertRaisesRegex(Invalid, "not proxyPort, proxyUser: .* a site in sites"):
             officer_code.config({**without_key, "proxyUser": "example-ingress", "proxyPort": 8092}, False)
 
 
@@ -286,7 +286,8 @@ class FleetPolicyTests(unittest.TestCase):
             with self.assertRaisesRegex(Invalid, "preview port conflicts"):
                 validate(config, officer_secrets())
         config["mockupPreviews"] = {"port": 8090, "proxyUser": "www-data"}
-        with self.assertRaisesRegex(Invalid, "mockupPreviews.proxyUser is gone"):
+        with self.assertRaisesRegex(Invalid, "mockupPreviews contains an unknown field: proxyUser. .* declare a "
+                                    "previews site in sites"):
             validate(config, officer_secrets())
 
     def test_teams_attachment_file_hosts_render_only_on_a_configured_registration(self):

@@ -387,6 +387,10 @@ fi
 if ! command -v git >/dev/null; then
     ensure_packages git
 fi
+# prepare checks the sites' certificates with openssl.
+if ! command -v openssl >/dev/null; then
+    ensure_packages openssl
+fi
 python3 "$runtime" prepare "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
 install -d -m 0711 "$etc"

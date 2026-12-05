@@ -1,32 +1,42 @@
-"""The fleet's one web server: Caddy serving previews, the officer code view and the operator's sites."""
+"""The fleet's one web server: Caddy serving previews, the officer code view and the operator's sites.
 
-from contextlib import nullcontext
+config() checks fleet.json's sites; site_files(), check_files() and check_host() check what they need on this
+VM before anything changes; render() turns the checked configuration into the files Caddy reads, doing no I/O
+beyond asking Caddy to adapt its Caddyfile; migrate() is the upgrade from the separate servers this one replaced.
+"""
+
+from dataclasses import dataclass
 from datetime import datetime, timezone
-import json
 import errno
+import grp
 from ipaddress import IPv6Network, ip_address, ip_network
+import json
 import os
 from pathlib import Path
 import pwd
 import re
 import socket
 import ssl
+import stat
 import subprocess
-import tempfile
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from agent_files import private_directory, private_file
+import mockups
 import officer_code
 from toolchains import Invalid
 
 
 USER = "ss-fleet-web"
-# The accounts of the Caddy servers this one replaced, whose listeners an upgrade takes over.
-WEB_ACCOUNTS = (USER, "ss-fleet-preview", "ss-fleet-officer-code")
 # Site files live in this folder of the secrets directory and, installed, in /etc/subspace-fleet/sites/.
 SECRETS = "sites"
-UPSTREAMS = ("stargate", "dashboard", "agentsview", "cliproxy", "previews", "api")
+# Each named upstream: the fleet service, by the key validate() records its loopback port under, that the web
+# server connects to. The fleet firewall (network.rules) guards each of them except the Subspace API, which the
+# lockdown's agent isolation guards. Previews are served from the publisher's files, not through their listener.
+UPSTREAMS = {"stargate": "stargate-api", "dashboard": "dashboard", "agentsview": "agentsview", "cliproxy": "proxy",
+             "previews": "previews", "api": "subspace-api"}
+FILE_SERVED = "previews"
 ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 # The Subspace API's development sign-in, which no site serves. Its router ignores case, decodes escapes, merges
 # slashes, resolves dot segments and ends a path at ';'; Caddy's path matcher ignores case and matches the cleaned,
@@ -46,7 +56,40 @@ REQUIRED = {"name", "hosts", "address", "upstream", "certificate", "key", "allow
 # keep the panel's own text inert while the page inserts the script.
 MANAGED_SESSION = "subspace-managed-session"
 DELIMITERS = ("[[subspace-panel", "subspace-panel]]")
+PANEL_SCRIPT = Path(__file__).resolve().parent / "cliproxy-panel.js"
 TLS_PROTOCOLS = "tls1.2 tls1.3"
+OFFICER_TLS = ("tls/officer-code.crt", "tls/officer-code.key")
+
+
+@dataclass(frozen=True)
+class Layout:
+    """Where the web server's files live: its root-owned configuration, Caddy's own state and the previews."""
+    settings: Path
+    storage: Path
+    previews: Path
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What render() decided: files (paths relative to Layout.settings) for the web server's group, the Caddyfile,
+    the JSON Caddy runs, the TLS listeners ("address port") and whether one needs a privileged port."""
+    files: dict
+    caddyfile: str
+    config: dict
+    endpoints: list
+    privileged: bool
+
+
+@dataclass(frozen=True)
+class Context:
+    """What one site's block needs besides the site: its certificate and key paths, the read-gateway tokens, the
+    preview file handlers, the CLIProxyAPI management key and the folder of static files."""
+    certificate: Path
+    key: Path
+    tokens: dict
+    previews: str
+    management_key: str | None
+    static: Path
 
 
 def require(condition, message):
@@ -54,94 +97,131 @@ def require(condition, message):
         raise Invalid(message)
 
 
-def config(value, upstreams, reserved, officer_hosts=()):
-    """fleet.json's sites, checked. upstreams maps each named upstream to its loopback port, or None when that
-    service is off; reserved holds the fleet's service ports; officer_hosts the (address, port, host) the officer
-    code view serves."""
+def enabled(cfg):
+    """Whether this fleet has anything to serve."""
+    return bool(cfg["mockupPreviews"]["enabled"] or cfg["officerCode"] or cfg["sites"])
+
+
+def management(cfg):
+    """Whether a site serves the paired CLIProxyAPI panel."""
+    return any("management" in site for site in cfg["sites"])
+
+
+def services(sites):
+    """The fleet services, by UPSTREAMS key, that the web server connects to for these sites."""
+    return sorted({UPSTREAMS[site["upstream"]] for site in sites
+                   if site["upstream"] in UPSTREAMS and site["upstream"] != FILE_SERVED})
+
+
+# Configuration -------------------------------------------------------------------------------------------------
+
+def config(value, ports, reserved, officer_hosts=()):
+    """fleet.json's sites, checked, each with its loopback target port (None for previews). ports maps each fleet
+    service the fleet runs, by UPSTREAMS key, to its loopback port; reserved holds the fleet's service ports;
+    officer_hosts the (address, port, host) the officer code view serves."""
     if value is None:
         return []
     require(isinstance(value, list), "sites must be an array of site objects.")
-    seen_names, seen_hosts = set(), {entry: "the officer code view" for entry in officer_hosts}
-    overlays = {}
-    sites = []
+    names, hosts, overlays, sites = set(), {entry: "the officer code view" for entry in officer_hosts}, {}, []
     for entry in value:
         require(isinstance(entry, dict) and isinstance(entry.get("name"), str) and NAME.fullmatch(entry["name"]),
                 "Each site needs a name of up to 32 lowercase letters, digits and hyphens.")
-        name = entry["name"]
-        label = f"Site {name}"
-        require(name not in seen_names, f"{label} is declared twice.")
-        seen_names.add(name)
+        label = f"Site {entry['name']}"
+        require(entry["name"] not in names, f"{label} is declared twice.")
+        names.add(entry["name"])
         require(entry.keys() <= FIELDS, f"{label} has an unknown field: {', '.join(sorted(entry.keys() - FIELDS))}.")
         require(entry.keys() >= REQUIRED, f"{label} is missing {', '.join(sorted(REQUIRED - entry.keys()))}.")
-        overlay = entry.get("overlayUser")
-        if overlay is not None:
-            require(isinstance(overlay, str) and ACCOUNT.fullmatch(overlay) and overlay != "root"
-                    and not overlay.startswith("ss-"),
-                    f"{label} overlayUser must name the Linux account of the overlay node that forwards to it.")
-        site = {"name": name, "address": address(entry["address"], label, overlay is not None)}
-        if overlay is not None:
-            site["overlayUser"] = overlay
-        site["port"] = entry.get("port", 443)
-        require(type(site["port"]) is int and 1 <= site["port"] <= 65535, f"{label} needs a port from 1 to 65535.")
-        require(site["port"] not in reserved, f"{label} port {site['port']} is a fleet service's port.")
-        if overlay is not None:
-            # One listener has one overlay node: the firewall admits that account to the whole listener.
-            other = overlays.setdefault((site["address"], site["port"]), (overlay, name))
-            require(other[0] == overlay, f"{label} names overlayUser {overlay} on {endpoint(site)}, where site "
-                    f"{other[1]} names {other[0]}: one loopback listener serves one overlay node.")
-        hosts = entry["hosts"]
-        require(isinstance(hosts, list) and hosts and all(isinstance(host, str) and len(host) <= 253
-                                                          and officer_code.DNS_NAME.fullmatch(host) for host in hosts),
-                f"{label} needs one or more lowercase DNS names in hosts.")
-        for host in hosts:
-            key = (site["address"], site["port"], host)
-            require(key not in seen_hosts, f"{label} repeats {host} on {endpoint(site)}, which "
-                    f"{seen_hosts.get(key, 'it')} already serves.")
-            seen_hosts[key] = f"site {name}"
-        site["hosts"] = list(hosts)
-        upstream = entry["upstream"]
-        if type(upstream) is int:
-            require(1 <= upstream <= 65535, f"{label} upstream port must be from 1 to 65535.")
-            require(upstream not in reserved, f"{label} upstream {upstream} is a fleet service's port: name the "
-                    f"service ({', '.join(UPSTREAMS)}) instead.")
-        else:
-            require(upstream in UPSTREAMS, f"{label} has an unknown upstream {upstream!r}: use one of "
-                    f"{', '.join(UPSTREAMS)} or a loopback port number.")
-            require(upstreams.get(upstream) is not None, f"{label} names {upstream}, which is off on this fleet.")
-        site["upstream"] = upstream
+        site = {"name": entry["name"]}
+        site.update(listener(entry, label, reserved, overlays))
+        site["hosts"] = hostnames(entry["hosts"], site, label, hosts)
+        site.update(upstream(entry["upstream"], label, ports, reserved))
         for key in ("certificate", "key"):
-            require(isinstance(entry[key], str) and FILE.fullmatch(entry[key]),
-                    f"{label} {key} must be a file name in the secrets directory's {SECRETS}/ folder.")
-            site[key] = entry[key]
+            site[key] = secret_name(entry[key], f"{label} {key}")
         site["allow"] = networks(entry["allow"], f"{label} allow")
-        if "paths" in entry:
-            paths = entry["paths"]
-            require(isinstance(paths, list) and paths and all(isinstance(path, str) and PATH.fullmatch(path)
-                                                              for path in paths),
-                    f"{label} paths must be path prefixes such as /p/.")
-            site["paths"] = list(paths)
-        if "methods" in entry:
-            methods = entry["methods"]
-            require(isinstance(methods, list) and methods and set(methods) <= set(METHODS),
-                    f"{label} methods must name HTTP methods from {', '.join(METHODS)}.")
-            # A server that answers GET answers HEAD too.
-            site["methods"] = sorted(set(methods) | ({"HEAD"} if "GET" in methods else set()), key=METHODS.index)
+        site.update(restrictions(entry, label))
         if "management" in entry:
-            require(upstream == "cliproxy", f"{label} management needs the cliproxy upstream.")
-            site["management"] = management(entry["management"], label)
+            require(site["upstream"] == "cliproxy", f"{label} management needs the cliproxy upstream.")
+            site["management"] = management_options(entry["management"], label)
         if "readGateway" in entry:
-            require(upstream != "previews" and "management" not in site,
-                    f"{label} cannot combine readGateway with previews or management.")
-            gateway = entry["readGateway"]
-            require(isinstance(gateway, dict) and gateway.keys() == {"sources", "credential"},
-                    f"{label} readGateway needs sources and credential.")
-            sources = networks(gateway["sources"], f"{label} readGateway sources")
-            require(set(sources) <= set(site["allow"]), f"{label} lists a readGateway source that is not in allow.")
-            require(isinstance(gateway["credential"], str) and FILE.fullmatch(gateway["credential"]),
-                    f"{label} readGateway credential must be a file name in the secrets directory's {SECRETS}/ folder.")
-            site["readGateway"] = {"sources": sources, "credential": gateway["credential"]}
+            site["readGateway"] = read_gateway(entry["readGateway"], site, label)
         sites.append(site)
     return sites
+
+
+def listener(entry, label, reserved, overlays):
+    """The site's address, port and overlay account. One loopback listener has one overlay node, which the
+    firewall admits to it."""
+    overlay = entry.get("overlayUser")
+    require(overlay is None or (isinstance(overlay, str) and ACCOUNT.fullmatch(overlay) and overlay != "root"
+                                and not overlay.startswith("ss-")),
+            f"{label} overlayUser must name the Linux account of the overlay node that forwards to it.")
+    site = {"address": address(entry["address"], label, overlay is not None), "port": entry.get("port", 443)}
+    require(type(site["port"]) is int and 1 <= site["port"] <= 65535, f"{label} needs a port from 1 to 65535.")
+    require(site["port"] not in reserved, f"{label} port {site['port']} is a fleet service's port.")
+    if overlay is not None:
+        site["overlayUser"] = overlay
+        other, name = overlays.setdefault((site["address"], site["port"]), (overlay, entry["name"]))
+        require(other == overlay, f"{label} names overlayUser {overlay} on {endpoint(site)}, where site {name} "
+                f"names {other}: one loopback listener serves one overlay node.")
+    return site
+
+
+def hostnames(values, site, label, seen):
+    require(isinstance(values, list) and values and all(isinstance(host, str) and len(host) <= 253
+                                                        and officer_code.DNS_NAME.fullmatch(host) for host in values),
+            f"{label} needs one or more lowercase DNS names in hosts.")
+    for host in values:
+        key = (site["address"], site["port"], host)
+        require(key not in seen, f"{label} repeats {host} on {endpoint(site)}, which {seen.get(key, 'it')} already "
+                "serves.")
+        seen[key] = f"site {site['name']}"
+    return list(values)
+
+
+def upstream(value, label, ports, reserved):
+    """The upstream and its loopback target port: a named fleet service that is on, or another loopback port."""
+    if type(value) is int:
+        require(1 <= value <= 65535, f"{label} upstream port must be from 1 to 65535.")
+        require(value not in reserved, f"{label} upstream {value} is a fleet service's port: name the service "
+                f"({', '.join(UPSTREAMS)}) instead.")
+        return {"upstream": value, "target": value}
+    require(value in UPSTREAMS, f"{label} has an unknown upstream {value!r}: use one of {', '.join(UPSTREAMS)} or a "
+            "loopback port number.")
+    require(ports.get(UPSTREAMS[value]) is not None, f"{label} names {value}, which is off on this fleet.")
+    return {"upstream": value, "target": None if value == FILE_SERVED else ports[UPSTREAMS[value]]}
+
+
+def secret_name(value, label):
+    require(isinstance(value, str) and FILE.fullmatch(value),
+            f"{label} must be a file name in the secrets directory's {SECRETS}/ folder.")
+    return value
+
+
+def restrictions(entry, label):
+    site = {}
+    if "paths" in entry:
+        paths = entry["paths"]
+        require(isinstance(paths, list) and paths and all(isinstance(path, str) and PATH.fullmatch(path)
+                                                          for path in paths),
+                f"{label} paths must be path prefixes such as /p/.")
+        site["paths"] = list(paths)
+    if "methods" in entry:
+        methods = entry["methods"]
+        require(isinstance(methods, list) and methods and set(methods) <= set(METHODS),
+                f"{label} methods must name HTTP methods from {', '.join(METHODS)}.")
+        # A server that answers GET answers HEAD too.
+        site["methods"] = sorted(set(methods) | ({"HEAD"} if "GET" in methods else set()), key=METHODS.index)
+    return site
+
+
+def read_gateway(value, site, label):
+    require(site["upstream"] != FILE_SERVED and "management" not in site,
+            f"{label} cannot combine readGateway with previews or management.")
+    require(isinstance(value, dict) and value.keys() == {"sources", "credential"},
+            f"{label} readGateway needs sources and credential.")
+    sources = networks(value["sources"], f"{label} readGateway sources")
+    require(set(sources) <= set(site["allow"]), f"{label} lists a readGateway source that is not in allow.")
+    return {"sources": sources, "credential": secret_name(value["credential"], f"{label} readGateway credential")}
 
 
 def address(value, label, overlay=False):
@@ -172,7 +252,7 @@ def networks(values, label):
         raise Invalid(f"{label}: {error}.") from None
 
 
-def management(value, label):
+def management_options(value, label):
     require(isinstance(value, dict) and value.keys() == {"fleetId", "apiOrigin"},
             f"{label} management needs fleetId and apiOrigin.")
     try:
@@ -199,6 +279,20 @@ def origins(site):
     return [f"https://{host}" + ("" if site["port"] == 443 else f":{site['port']}") for host in site["hosts"]]
 
 
+def plan_lines(sites):
+    lines = []
+    for site in sites:
+        upstream = site["upstream"]
+        target = f"loopback port {upstream}" if type(upstream) is int else upstream
+        lines.append(f"Site {site['name']}: {', '.join('https://' + host for host in site['hosts'])} on "
+                     f"{endpoint(site)} to {target}, from {', '.join(site['allow'])}."
+                     + (" Read gateway for " + ", ".join(site["readGateway"]["sources"]) + "."
+                        if "readGateway" in site else "")
+                     + (" Paired CLIProxyAPI panel." if "management" in site else ""))
+    return lines
+
+# This VM's files and host ---------------------------------------------------------------------------------------
+
 def files_named(sites):
     """Each site file: name -> (site, kind)."""
     named = {}
@@ -210,16 +304,25 @@ def files_named(sites):
     return named
 
 
+def supplied(directory, names):
+    """name -> contents of each of names in the secrets directory's sites/ folder, or None where it has none."""
+    if not directory or not names:
+        return {}
+    with private_directory(directory) as root:
+        if root is None:
+            return {}
+        with private_directory(SECRETS, root) as folder:
+            if folder is None:
+                return {}
+            return {name: private_file(name, optional=True, dir_fd=folder) for name in names}
+
+
 def site_files(sites, directory, installed):
     """The contents of every file the sites name: from the secrets directory's sites/ folder, or else the copy
     an earlier run installed."""
     named = files_named(sites)
-    found = {}
     try:
-        with private_directory(directory) if directory and named else nullcontext() as root:
-            with private_directory(SECRETS, root) if root is not None else nullcontext() as folder:
-                for name in named if folder is not None else ():
-                    found[name] = private_file(name, optional=True, dir_fd=folder)
+        found = supplied(directory, named)
     except ValueError as error:
         raise Invalid(f"Cannot read the site files in the secrets directory: {error}") from None
     for name, (site, kind) in named.items():
@@ -237,53 +340,63 @@ def site_files(sites, directory, installed):
     return found
 
 
+def openssl(arguments, pem):
+    """openssl's output for a PEM given on its standard input, or None when openssl refuses it."""
+    try:
+        result = subprocess.run(["openssl", *arguments], input=pem, capture_output=True)
+    except OSError:
+        raise Invalid("Checking the sites' certificates needs openssl. Install it (apt-get install openssl).") from None
+    return result.stdout.decode("ascii", "replace") if result.returncode == 0 else None
+
+
+def certificate(pem, label):
+    """A PEM certificate's validity (seconds since the epoch) and DNS names."""
+    output = openssl(["x509", "-noout", "-startdate", "-enddate", "-ext", "subjectAltName"], pem)
+    require(output is not None, f"{label} is not a PEM certificate.")
+    dates = dict(line.split("=", 1) for line in output.splitlines() if line.startswith(("notBefore=", "notAfter=")))
+    names = [entry.strip()[4:].lower() for line in output.splitlines() for entry in line.split(",")
+             if entry.strip().startswith("DNS:")]
+    return dates["notBefore"], dates["notAfter"], names
+
+
 def check_files(sites, files, now=None):
     """Refuse a certificate that cannot be read, has expired or does not cover a host, a key that does not
     match it, and a credential that is not a bearer token."""
     now = now or datetime.now(timezone.utc).timestamp()
-    with tempfile.TemporaryDirectory() as scratch:
-        folder = Path(scratch)
-        for site in sites:
-            label = f"Site {site['name']}"
-            certificate, key = folder / "certificate.pem", folder / "key.pem"
-            certificate.write_bytes(files[site["certificate"]])
-            key.write_bytes(files[site["key"]])
-            key.chmod(0o600)
+    for site in sites:
+        label = f"Site {site['name']}"
+        name = f"{label}: certificate {site['certificate']}"
+        starts, ends, names = certificate(files[site["certificate"]], name)
+        require(ssl.cert_time_to_seconds(ends) > now, f"{name} expired on {ends}.")
+        require(ssl.cert_time_to_seconds(starts) <= now, f"{name} is not valid until {starts}.")
+        for host in site["hosts"]:
+            require(any(covers(entry, host) for entry in names), f"{name} does not cover {host}.")
+        public = openssl(["pkey", "-pubout", "-passin", "pass:"], files[site["key"]])
+        require(public is not None and public == openssl(["x509", "-noout", "-pubkey"], files[site["certificate"]]),
+                f"{label}: key {site['key']} is not an unencrypted key for certificate {site['certificate']}.")
+    tokens(sites, files)
+
+
+def tokens(sites, files):
+    """Each read-gateway credential's bearer token, by file name."""
+    found = {}
+    for site in sites:
+        if gateway := site.get("readGateway"):
+            name = gateway["credential"]
             try:
-                details = ssl._ssl._test_decode_cert(str(certificate))
-            except (ssl.SSLError, ValueError):
-                raise Invalid(f"{label}: certificate {site['certificate']} is not a PEM certificate.") from None
-            require(ssl.cert_time_to_seconds(details["notAfter"]) > now,
-                    f"{label}: certificate {site['certificate']} expired on {details['notAfter']}.")
-            require(ssl.cert_time_to_seconds(details["notBefore"]) <= now,
-                    f"{label}: certificate {site['certificate']} is not valid until {details['notBefore']}.")
-            names = [value.lower() for kind, value in details.get("subjectAltName", ()) if kind == "DNS"]
-            for host in site["hosts"]:
-                require(any(covers(name, host) for name in names),
-                        f"{label}: certificate {site['certificate']} does not cover {host}.")
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            try:
-                context.load_cert_chain(certificate, key, password=lambda: b"")
-            except (ssl.SSLError, ValueError):
-                raise Invalid(f"{label}: key {site['key']} is not an unencrypted key for certificate "
-                              f"{site['certificate']}.") from None
-            if gateway := site.get("readGateway"):
-                token(files[gateway["credential"]], f"{label} readGateway credential {gateway['credential']}")
+                value = files[name].decode("ascii").strip()
+            except UnicodeError:
+                value = ""
+            require(TOKEN.fullmatch(value), f"Site {site['name']} readGateway credential {name} must hold one bearer "
+                    "token (16 to 4096 URL-safe characters).")
+            found[name] = value
+    return found
 
 
 def covers(name, host):
     if name.startswith("*."):
         return "." in host and host.split(".", 1)[1] == name[2:]
     return name == host
-
-
-def token(contents, label):
-    try:
-        value = contents.decode("ascii").strip()
-    except UnicodeError:
-        value = ""
-    require(TOKEN.fullmatch(value), f"{label} must hold one bearer token (16 to 4096 URL-safe characters).")
-    return value
 
 
 def owned(address):
@@ -310,8 +423,7 @@ def listening():
         columns = line.split()
         if len(columns) < 4:
             continue
-        local = columns[3]
-        host, _, number = local.rpartition(":")
+        host, _, number = columns[3].rpartition(":")
         host = host.strip("[]").split("%", 1)[0]
         if not number.isdigit():
             continue
@@ -321,24 +433,27 @@ def listening():
     return found
 
 
-def web_server(name, uid):
-    """Whether a listener is the fleet's own Caddy: this web server, or the preview or OfficerCode server it
-    replaces on an upgrade. Without root, ss shows no process name; the account still identifies it."""
+def account_name(uid):
     try:
-        account = pwd.getpwuid(uid).pw_name if uid is not None else None
+        return pwd.getpwuid(uid).pw_name if uid is not None else None
     except KeyError:
-        return False
-    return account in WEB_ACCOUNTS and name in (None, "caddy")
+        return None
 
 
-def check_host(sites, planned=()):
-    """Refuse an address this VM does not have, a missing overlay account, and a port another process already
-    listens on there. planned names overlay accounts that the caller creates before it applies the sites."""
+def web_server(name, uid):
+    """Whether a listener is the fleet's own Caddy: this web server, or one it replaces on an upgrade. Without
+    root, ss shows no process name; the account still identifies it."""
+    return account_name(uid) in (USER, *REPLACED_ACCOUNTS) and name in (None, "caddy")
+
+
+def check_host(sites):
+    """Refuse an address this VM does not have, an overlay account it does not have, and a port another process
+    already listens on there."""
     if not sites:
         return
     for site in sites:
         require(owned(site["address"]), f"Site {site['name']}: this VM does not have the address {site['address']}.")
-        if (user := site.get("overlayUser")) and user not in planned:
+        if user := site.get("overlayUser"):
             try:
                 pwd.getpwnam(user)
             except KeyError:
@@ -346,30 +461,13 @@ def check_host(sites, planned=()):
     sockets = listening()
     for site in sites:
         for host, number, name, uid in sockets:
-            if number != site["port"] or host not in (site["address"], "*", "0.0.0.0", "::"):
+            if number != site["port"] or host not in (site["address"], "*", "0.0.0.0", "::") or web_server(name, uid):
                 continue
-            if web_server(name, uid):
-                continue
-            try:
-                owner = f" ({pwd.getpwuid(uid).pw_name})" if uid is not None else ""
-            except KeyError:
-                owner = f" (uid {uid})"
-            raise Invalid(f"Site {site['name']}: {name or 'another process'}{owner} already listens on "
-                          f"{host}:{number}. Stop it, or choose another address or port.")
+            owner = account_name(uid) or (f"uid {uid}" if uid is not None else None)
+            raise Invalid(f"Site {site['name']}: {name or 'another process'}{f' ({owner})' if owner else ''} already "
+                          f"listens on {host}:{number}. Stop it, or choose another address or port.")
 
-
-def plan_lines(sites):
-    lines = []
-    for site in sites:
-        upstream = site["upstream"]
-        target = f"loopback port {upstream}" if type(upstream) is int else upstream
-        lines.append(f"Site {site['name']}: {', '.join('https://' + host for host in site['hosts'])} on "
-                     f"{endpoint(site)} to {target}, from {', '.join(site['allow'])}."
-                     + (" Read gateway for " + ", ".join(site["readGateway"]["sources"]) + "."
-                        if "readGateway" in site else "")
-                     + (" Paired CLIProxyAPI panel." if "management" in site else ""))
-    return lines
-
+# Rendering --------------------------------------------------------------------------------------------------------
 
 def caddyfile(storage, blocks):
     """The one Caddyfile: global options, then every site block."""
@@ -388,12 +486,12 @@ def caddyfile(storage, blocks):
 """, *blocks])
 
 
-def adapt(caddy, caddyfile):
-    """The JSON configuration Caddy runs for the Caddyfile, without the catch-all TLS connection policy that
+def adapt(caddy, text):
+    """The JSON configuration Caddy runs for the Caddyfile text, without the catch-all TLS connection policy that
     Caddy's Caddyfile adapter always adds. With that policy a name no site declares, but which a loaded
     certificate covers (a wildcard or another SAN), completes the handshake; without it the handshake fails."""
-    result = subprocess.run([str(caddy), "adapt", "--adapter", "caddyfile", "--config", str(caddyfile)],
-                            capture_output=True, text=True)
+    result = subprocess.run([str(caddy), "adapt", "--adapter", "caddyfile", "--config", "/dev/stdin"],
+                            input=text, capture_output=True, text=True)
     require(result.returncode == 0, f"Caddy refused the web server configuration: {result.stderr.strip()}")
     config = json.loads(result.stdout)
     for server in config.get("apps", {}).get("http", {}).get("servers", {}).values():
@@ -431,10 +529,10 @@ def session_check(api, path, indent, denied):
 {pad}}}"""
 
 
-def panel_routes(site, port, key, static):
+def panel_routes(site, key, static):
     options = site["management"]
     check = f"/api/v1/fleets/{options['fleetId']}/management-session/check"
-    upstream = f"127.0.0.1:{port}"
+    upstream = f"127.0.0.1:{site['target']}"
     left, right = DELIMITERS
     sign_in = """            @denied status 401 403
             handle_response @denied {
@@ -505,9 +603,8 @@ def panel_routes(site, port, key, static):
         }}"""
 
 
-def site_block(site, ports, certificate, key, tokens, previews, management_key=None, static=None):
-    """One operator site. ports maps each named upstream to its loopback port; tokens maps read-gateway
-    credential files to their tokens; previews is the preview file handlers."""
+def site_block(site, context):
+    """One operator site's block."""
     hosts = ", ".join("https://" + host + ("" if site["port"] == 443 else f":{site['port']}")
                       for host in site["hosts"])
     sources = list(site["allow"])
@@ -521,7 +618,7 @@ def site_block(site, ports, certificate, key, tokens, previews, management_key=N
         matchers.append("@offMethod not method " + " ".join(methods))
         handlers.append("respond @offMethod 403")
     upstream = site["upstream"]
-    target = f"127.0.0.1:{upstream if type(upstream) is int else ports[upstream]}"
+    target = f"127.0.0.1:{site['target']}"
     if upstream == "api":
         matchers.append(f"@devSignIn path {DEV_SIGN_IN}*")
         handlers.append("respond @devSignIn 404")
@@ -532,7 +629,7 @@ def site_block(site, ports, certificate, key, tokens, previews, management_key=N
         handlers.append("respond @gatewayWrite 403")
         handlers.append(f"""reverse_proxy @gateway {target} {{
             header_up Host {{upstream_hostport}}
-            header_up Authorization "Bearer {tokens[gateway['credential']]}"
+            header_up Authorization "Bearer {context.tokens[gateway['credential']]}"
             header_up -Cookie
             header_up -X-API-Key
         }}""")
@@ -554,9 +651,9 @@ def site_block(site, ports, certificate, key, tokens, previews, management_key=N
             }}
         }}
 """
-        handlers.append(panel_routes(site, ports["cliproxy"], management_key, static).strip())
-    if upstream == "previews":
-        handlers.append(previews.strip())
+        handlers.append(panel_routes(site, context.management_key, context.static).strip())
+    if upstream == FILE_SERVED:
+        handlers.append(context.previews.strip())
     elif upstream == "api":
         # The API sees the name its clients used, as its own origin.
         handlers.append(f"reverse_proxy {target}")
@@ -567,7 +664,7 @@ def site_block(site, ports, certificate, key, tokens, previews, management_key=N
     body = "\n".join(f"        {handler}" for handler in handlers)
     return f"""{hosts} {{
     bind {site['address']}
-    {tls(certificate, key)}
+    {tls(context.certificate, context.key)}
 
     {(chr(10) + '    ').join(matchers)}
 
@@ -576,3 +673,60 @@ def site_block(site, ports, certificate, key, tokens, previews, management_key=N
     }}
 }}
 """
+
+
+def render(cfg, layout, officer, files, tokens, management_key, caddy):
+    """The web server's files for the checked configuration. officer is the officer code view's (blocks,
+    certificate, key), or None; files the sites' certificates and keys and tokens their read-gateway tokens."""
+    blocks, wanted, endpoints = [], {}, set()
+    previews = cfg["mockupPreviews"]
+    if previews["enabled"]:
+        blocks.append(mockups.block(layout.previews, previews["port"]))
+    if officer:
+        blocks.append(officer[0])
+        wanted.update(zip(OFFICER_TLS, officer[1:]))
+        endpoints.add(f"{cfg['officerCode']['address']} 443")
+    static = layout.settings / "static"
+    if management(cfg):
+        wanted["static/bootstrap.js"] = PANEL_SCRIPT.read_text()
+    handlers = mockups.files(layout.previews)
+    for site in cfg["sites"]:
+        copies = {kind: f"tls/site-{site[kind]}" for kind in ("certificate", "key")}
+        wanted.update((copy, files[site[kind]].decode("ascii")) for kind, copy in copies.items())
+        context = Context(layout.settings / copies["certificate"], layout.settings / copies["key"], tokens, handlers,
+                          management_key, static)
+        blocks.append(site_block(site, context))
+        endpoints.add(f"{site['address']} {site['port']}")
+    text = caddyfile(layout.storage, blocks)
+    return Plan(wanted, text, adapt(caddy, text), sorted(endpoints), bool(cfg["officerCode"] or cfg["sites"]))
+
+
+# Upgrade --------------------------------------------------------------------------------------------------------
+
+# The separate servers this one replaced: the preview and OfficerCode Caddy servers' accounts and files, and the
+# local demo's own Caddy, which vm/local-demo-network.sh used to install.
+REPLACED_ACCOUNTS = ("ss-fleet-preview", "ss-fleet-officer-code", "subspace-local-gateway")
+REPLACED_FILES = ("preview.Caddyfile", "officer-code/Caddyfile", "officer-code/tls.crt", "officer-code/tls.key")
+REPLACED_UNITS = ("subspace-local-gateway.service",)
+
+
+def migrate(etc, previews, systemd, shared):
+    """Remove the replaced servers' files and, when shared, give the web server's group read access to previews
+    published before it served them (new ones get it from the publisher's UMask and the setgid store). Returns the
+    replaced units still installed, for the installer to retire."""
+    for name in REPLACED_FILES:
+        (etc / name).unlink(missing_ok=True)
+    if shared:
+        gid = grp.getgrnam(USER).gr_gid
+        for root, folders, names in os.walk(previews):
+            for name in [*folders, *names]:
+                path = Path(root) / name
+                info = path.lstat()
+                if stat.S_ISLNK(info.st_mode):
+                    continue
+                if info.st_gid != gid:
+                    os.lchown(path, -1, gid)
+                mode = 0o2750 if stat.S_ISDIR(info.st_mode) else stat.S_IMODE(info.st_mode) & 0o700 | 0o040
+                if stat.S_IMODE(info.st_mode) != mode:
+                    path.chmod(mode)
+    return [unit for unit in REPLACED_UNITS if (systemd / unit).exists()]

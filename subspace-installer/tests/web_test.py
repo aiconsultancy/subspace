@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,9 @@ import web  # noqa: E402
 
 CADDY = os.environ.get("CADDY") or shutil.which("caddy")
 FLEET = "00000000-0000-4000-8000-000000000001"
-UPSTREAMS = {"stargate": 8484, "dashboard": 8070, "agentsview": 8080, "cliproxy": 8317, "previews": 8090, "api": 3000}
+# The fleet services' loopback ports, by web.UPSTREAMS service key.
+UPSTREAMS = {"stargate-api": 8484, "dashboard": 8070, "agentsview": 8080, "proxy": 8317, "previews": 8090,
+             "subspace-api": 3000}
 RESERVED = {3000, 8070, 8080, 8090, 8317, 8484}
 HOSTS = ("stargate.fleet.example.com", "sessions.fleet.example.com", "previews.fleet.example.com",
          "cpa.fleet.example.com", "cpa2.fleet.example.com", "unused.fleet.example.com")
@@ -96,7 +99,7 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "names agentsview, which is off"):
             web.config([site(upstream="agentsview")], {**UPSTREAMS, "agentsview": None}, RESERVED)
         with self.assertRaisesRegex(Invalid, "names api, which is off"):
-            web.config([site(upstream="api")], {**UPSTREAMS, "api": None}, RESERVED)
+            web.config([site(upstream="api")], {**UPSTREAMS, "subspace-api": None}, RESERVED)
 
     def test_an_overlay_site_listens_on_loopback_for_its_forwarding_account(self):
         [checked] = self.check(site(address="127.0.0.1", port=18444, overlayUser="subspace-headscale-router",
@@ -229,8 +232,9 @@ class RenderTests(unittest.TestCase):
     def render(self, entry, token="fixture-service-token-0001"):
         [checked] = web.config([entry], UPSTREAMS, RESERVED)
         tokens = {checked["readGateway"]["credential"]: token} if "readGateway" in checked else {}
-        return web.site_block(checked, UPSTREAMS, Path("/tls/site.crt"), Path("/tls/site.key"), tokens,
-                              mockups.files(Path("/previews")), "fixture-management-key", Path("/static"))
+        return web.site_block(checked, web.Context(Path("/tls/site.crt"), Path("/tls/site.key"), tokens,
+                                                   mockups.files(Path("/previews")), "fixture-management-key",
+                                                   Path("/static")))
 
     def test_a_site_block_restricts_sources_paths_and_methods(self):
         block = self.render(site(paths=["/api/"], methods=["GET"]))
@@ -277,11 +281,11 @@ class RenderTests(unittest.TestCase):
                           site(name="cpa", hosts=["cpa.fleet.example.com"], upstream="cliproxy",
                                management={"fleetId": FLEET, "apiOrigin": "https://api.example.com"})):
                 [checked] = web.config([entry], UPSTREAMS, RESERVED)
-                blocks.append(web.site_block(checked, UPSTREAMS, crt, key, {"token": "fixture-service-token-0001"},
-                                             mockups.files(folder), "fixture-management-key", folder))
-            config = folder / "Caddyfile"
-            config.write_text(web.caddyfile(folder / "caddy", blocks))
-            adapted = web.adapt(CADDY, config)
+                blocks.append(web.site_block(checked, web.Context(crt, key, {"token": "fixture-service-token-0001"},
+                                                                  mockups.files(folder), "fixture-management-key",
+                                                                  folder)))
+            text = web.caddyfile(folder / "caddy", blocks)
+            adapted = web.adapt(CADDY, text)
             text = json.dumps(adapted)
             self.assertNotIn('"h3"', text)
             self.assertNotIn("acme", text)
@@ -290,10 +294,63 @@ class RenderTests(unittest.TestCase):
                         for policy in server.get("tls_connection_policies", [])]
             self.assertTrue(policies)
             self.assertTrue(all(policy.get("match", {}).get("sni") for policy in policies))
-            config.write_text(config.read_text() + "\nbroken {\n")
             with self.assertRaisesRegex(Invalid, "Caddy refused the web server configuration"):
-                web.adapt(CADDY, config)
+                web.adapt(CADDY, text + "\nbroken {\n")
 
+
+class MigrationTests(unittest.TestCase):
+    def test_the_replaced_servers_files_go_and_earlier_previews_become_readable(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            etc, previews, systemd = root / "etc", root / "previews", root / "systemd"
+            for path in (etc / "officer-code", previews / "bundles" / "one", systemd):
+                path.mkdir(parents=True)
+            for name in web.REPLACED_FILES:
+                (etc / name).write_text("old")
+            published = previews / "bundles" / "one" / "index.html"
+            published.write_text("preview")
+            published.chmod(0o600)
+            (previews / "public").symlink_to("bundles")
+            (systemd / "subspace-local-gateway.service").write_text("[Unit]\\n")
+            group = SimpleNamespace(gr_gid=os.getgid())
+            with patch.object(web.grp, "getgrnam", return_value=group):
+                self.assertEqual(web.migrate(etc, previews, systemd, shared=True), ["subspace-local-gateway.service"])
+            self.assertFalse(any((etc / name).exists() for name in web.REPLACED_FILES))
+            self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o640)
+            self.assertEqual(stat.S_IMODE((previews / "bundles").stat().st_mode), 0o2750)
+            (systemd / "subspace-local-gateway.service").unlink()
+            published.chmod(0o600)
+            # Without previews the store is left alone.
+            self.assertEqual(web.migrate(etc, previews, systemd, shared=False), [])
+            self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o600)
+
+
+class PlanTests(unittest.TestCase):
+    def test_render_plans_every_file_and_listener_and_serves_nothing_else(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            sites = web.config([site(), site(name="cpa", hosts=["cpa.fleet.example.com"], upstream="cliproxy",
+                                             management={"fleetId": FLEET, "apiOrigin": "https://api.example.com"},
+                                             port=8443, key="cpa.key")], UPSTREAMS, RESERVED)
+            files = {"fleet.crt": b"certificate\\n", "fleet.key": b"key\\n", "cpa.key": b"other key\\n"}
+            cfg = {"mockupPreviews": {"enabled": True, "port": 8090}, "sites": sites,
+                   "officerCode": {"address": "10.20.0.6"}}
+            layout = web.Layout(folder / "web", folder / "caddy", folder / "previews")
+            with patch.object(web, "adapt", side_effect=lambda caddy, text: {"adapted": text}):
+                plan = web.render(cfg, layout, ("# officer block\\n", "officer cert", "officer key"), files, {},
+                                  "fixture-management-key", "caddy")
+            self.assertEqual(sorted(plan.files), ["static/bootstrap.js", "tls/officer-code.crt", "tls/officer-code.key",
+                                                  "tls/site-cpa.key", "tls/site-fleet.crt", "tls/site-fleet.key"])
+            self.assertEqual(plan.files["tls/site-fleet.key"], "key\\n")
+            self.assertEqual(plan.config, {"adapted": plan.caddyfile})
+            self.assertEqual(plan.caddyfile.count("admin off"), 1)
+            self.assertIn("# officer block", plan.caddyfile)
+            self.assertIn(f"tls {layout.settings}/tls/site-fleet.crt {layout.settings}/tls/site-fleet.key", plan.caddyfile)
+            self.assertEqual(plan.endpoints, ["10.20.0.6 443", "10.20.0.6 8443"])
+            self.assertTrue(plan.privileged)
+            self.assertEqual(web.services(sites), ["proxy", "stargate-api"])
+            self.assertTrue(web.enabled(cfg) and web.management(cfg))
+            self.assertFalse(web.enabled({"mockupPreviews": {"enabled": False}, "officerCode": None, "sites": []}))
 
 @contextmanager
 def fixture_server(reply):
@@ -396,11 +453,9 @@ class LiveSiteTests(unittest.TestCase):
             preview = folder / "previews"
             (preview / "public/p/orion/demo").mkdir(parents=True)
             (preview / "public/p/orion/demo/index.html").write_text("preview")
-            static = folder / "static"
-            static.mkdir()
-            (static / "bootstrap.js").write_text((Path(web.__file__).parent / "cliproxy-panel.js").read_text())
             port = free_port()
-            ports = {name: service for name in UPSTREAMS}
+            # Every site on one loopback listener, published as an overlay node would.
+            loopback = {"port": port, "address": "127.0.0.1", "overlayUser": "fixture-router"}
             entries = [
                 site(name="normal", port=port, address="127.0.0.1", allow=["127.0.0.1/32"], upstream="dashboard",
                      paths=["/api/"]),
@@ -417,22 +472,22 @@ class LiveSiteTests(unittest.TestCase):
                      address="127.0.0.1", allow=["127.0.0.1/32"], upstream="cliproxy",
                      management={"fleetId": FLEET, "apiOrigin": "https://api.example.com"}),
             ]
-            blocks = []
-            for entry in entries:
-                # Rendered without validate's address checks, on loopback for the test.
-                checked = dict(entry, methods=sorted(set(entry.get("methods", [])) | (
-                    {"HEAD"} if "GET" in entry.get("methods", []) else set())))
-                if not checked["methods"]:
-                    checked.pop("methods")
-                if "management" in checked:
-                    checked["management"] = {"fleetId": FLEET, "apiOrigin": f"http://127.0.0.1:{api_port}"}
-                blocks.append(web.site_block(checked, ports, crt, key, {"token": "fixture-service-token-0001"},
-                                             mockups.files(preview), "fixture-management-key", static))
-            source = folder / "Caddyfile"
-            source.write_text(web.caddyfile(folder / "caddy", blocks))
-            # The fleet runs the adapted JSON, as render_web writes it.
+            sites = web.config([{**entry, **loopback} for entry in entries], dict.fromkeys(UPSTREAMS, service), set())
+            # The session check goes to a local fixture rather than an HTTPS API.
+            [panel] = [checked for checked in sites if "management" in checked]
+            panel["management"]["apiOrigin"] = f"http://127.0.0.1:{api_port}"
+            files = {"fleet.crt": crt.read_bytes(), "fleet.key": key.read_bytes(),
+                     "token": b"fixture-service-token-0001\n"}
+            cfg = {"mockupPreviews": {"enabled": False}, "officerCode": None, "sites": sites}
+            layout = web.Layout(folder / "settings", folder / "caddy", preview)
+            # The files and JSON Caddy runs, as render_web writes them.
+            plan = web.render(cfg, layout, None, files, web.tokens(sites, files), "fixture-management-key", CADDY)
+            self.assertEqual(plan.endpoints, [f"127.0.0.1 {port}"])
+            for name, content in plan.files.items():
+                (layout.settings / name).parent.mkdir(parents=True, exist_ok=True)
+                (layout.settings / name).write_text(content)
             config = folder / "caddy.json"
-            config.write_text(json.dumps(web.adapt(CADDY, source)))
+            config.write_text(json.dumps(plan.config))
             context = ssl.create_default_context(cafile=str(crt))
 
             def request(host, path, method="GET", headers=None, body=None):

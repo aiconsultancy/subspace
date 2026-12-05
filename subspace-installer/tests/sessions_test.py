@@ -406,8 +406,9 @@ class InstalledFleet(unittest.TestCase):
             self.start(patch.object(runtime, name))
         self.start(patch.object(runtime.subprocess, "run"))
         self.start(patch.object(runtime, "account", side_effect=lambda user, home, mode=0o700, group=None: home))
-        self.start(patch.object(runtime, "share_previews"))
-        self.start(patch.object(runtime.web, "adapt", side_effect=lambda caddy, path: {"adapted": str(path)}))
+        # The migration needs the web server's group, which this host lacks: web_test.py covers it.
+        self.start(patch.object(runtime.web, "migrate", return_value=[]))
+        self.start(patch.object(runtime.web, "adapt", side_effect=lambda caddy, text: {"adapted": len(text)}))
         self.start(patch.object(runtime, "render_proxy", return_value="subspace-fleet-proxy.service"))
         self.start(patch.object(runtime, "render_view", return_value=["subspace-fleet-view.service"]))
         self.start(patch.object(runtime, "render_firewall", return_value=runtime.FIREWALL))
@@ -446,6 +447,7 @@ class InstalledFleet(unittest.TestCase):
         for name, text in (("fleet.crt", "site certificate\n"), ("fleet.key", "site key\n"),
                            ("view-token", "fixture-view-token-0001\n")):
             (sites / name).write_text(text)
+            (sites / name).chmod(0o600)
         view = {"name": "sessions", "hosts": ["sessions.fleet.example.com"], "address": "10.20.0.6",
                 "upstream": "agentsview", "certificate": "fleet.crt", "key": "fleet.key",
                 "allow": ["10.20.1.5/32", "10.20.0.6/32"],
@@ -454,7 +456,10 @@ class InstalledFleet(unittest.TestCase):
                  "upstream": "cliproxy", "certificate": "fleet.crt", "key": "fleet.key", "allow": ["10.20.1.5/32"],
                  "management": {"fleetId": FLEET_UUID, "apiOrigin": "https://api.example.com"}}
         config["sites"] = [view, panel]
-        self.render(config, secrets)
+        # An upgraded local demo VM still has its own gateway unit, which the installer retires.
+        with patch.object(runtime.web, "migrate", return_value=["subspace-local-gateway.service"]):
+            self.render(config, secrets)
+        self.assertIn("subspace-local-gateway.service", (self.etc / "retired-units").read_text().splitlines())
         units = (self.etc / "units").read_text().splitlines()
         self.assertEqual([unit for unit in units if unit.startswith("subspace-fleet-web")], ["subspace-fleet-web.service"])
         self.assertNotIn("subspace-fleet-officer-code.service", units)
@@ -471,7 +476,9 @@ class InstalledFleet(unittest.TestCase):
         unit = (self.systemd / "subspace-fleet-web.service").read_text()
         self.assertIn("User=ss-fleet-web", unit)
         self.assertIn(f"caddy run --config {self.etc}/web/caddy.json", unit)
-        self.assertEqual(json.loads((self.etc / "web/caddy.json").read_text()), {"adapted": f"{self.etc}/web/Caddyfile"})
+        self.assertEqual(json.loads((self.etc / "web/caddy.json").read_text()), {"adapted": len(caddyfile)})
+        # The fleet services the web server connects to, for subspace-setup's lockdown.
+        self.assertEqual((self.etc / "web-services").read_text(), "agentsview\nproxy\n")
         self.assertIn("AmbientCapabilities=CAP_NET_BIND_SERVICE", unit)
 
         # A replaced token is the only one sent; a removed site is no longer served.
@@ -483,6 +490,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertNotIn("fixture-view-token-0001", caddyfile)
         self.assertNotIn("cpa.fleet.example.com", caddyfile)
         self.assertEqual((self.etc / "web-listeners").read_text(), "10.20.0.6 443\n")
+        self.assertEqual((self.etc / "web-services").read_text(), "agentsview\n")
         self.assertNotIn("bootstrap.js", os.listdir(self.etc / "web/static"))
 
         config.pop("sites")
@@ -490,8 +498,10 @@ class InstalledFleet(unittest.TestCase):
         config["mockupPreviews"] = {"enabled": False}
         self.render(config, secrets)
         self.assertFalse((self.etc / "web/Caddyfile").exists())
+        self.assertFalse((self.etc / "web-services").exists())
         self.assertEqual(os.listdir(self.etc / "web/tls"), [])
         self.assertIn("subspace-fleet-web.service", (self.etc / "retired-units").read_text().splitlines())
+
     def test_default_mockups_and_impeccable_are_wired_and_retire_independently(self):
         config, secrets = crew_fleet("orion")
         config.pop("mockupPreviews")

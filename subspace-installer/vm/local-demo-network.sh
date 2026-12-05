@@ -44,13 +44,13 @@ esac
     { echo "The local demo requires an installed fleet with its own API and TLS IRC." >&2; exit 1; }
 # The fleet's web server serves the demo API's name on 127.0.0.1:18444 (subspace-setup's local-demo-api site).
 api_cert=/root/fleet/fleet.secrets/sites/local-demo-api.crt
-if [[ ! -f $api_cert ]] || ! systemctl is-enabled --quiet subspace-fleet-web.service; then
+# subspace-setup creates the overlay node's account, which that site names.
+if [[ ! -f $api_cert ]] || ! systemctl is-enabled --quiet subspace-fleet-web.service ||
+    ! getent passwd subspace-local-network >/dev/null; then
     echo "The local demo API site has not been configured by subspace-setup." >&2
     exit 1
 fi
 apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends curl jq openssl
-getent passwd subspace-local-network >/dev/null ||
-    useradd --system --user-group --home-dir "$state" --shell /usr/sbin/nologin subspace-local-network
 install -d -m 0755 -g subspace-local-network "$dir"
 install -d -m 0700 -o subspace-local-network -g subspace-local-network "$state"
 install -d -m 0755 "$binary"

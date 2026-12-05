@@ -58,17 +58,17 @@ def egress_rules(officers, dns, allowed):
     return ruleset
 
 
-def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allowed=(), preview_clients=(),
-          site_clients=None, loopback_sites=None, history_reader=None):
-    """Match local client socket owners, independently of the listener UID. site_clients maps a service to the
-    web server's UID when one of its sites names that service. loopback_sites maps a loopback site listener,
-    (address, port), to the overlay node UIDs that alone, with root and the operators, may connect to it."""
+def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allowed=(), clients={},
+          loopback_sites={}, history_reader=None):
+    """Match local client socket owners, independently of the listener UID. clients maps a service to further
+    UIDs that may connect to it, such as the captains to previews and the web server to the services its sites
+    name. loopback_sites maps a loopback site listener, (address, port), to the overlay node UIDs that alone, with
+    root and the operators, may connect to it."""
     admin_ids = {0, *admins}
     listeners = ", ".join(str(port) for port in sorted(ports.values()))
     output = []
-    service_clients = {"proxy": set(model_clients), "agentsview": {view_user}, "previews": set(preview_clients),
-                       "agentsview-history": set(officers)}
-    for service, uids in (site_clients or {}).items():
+    service_clients = {"proxy": set(model_clients), "agentsview": {view_user}, "agentsview-history": set(officers)}
+    for service, uids in clients.items():
         service_clients.setdefault(service, set()).update(uids)
     if history_reader is not None:
         # AgentsView opens a connection to its own listener to finish startup.
@@ -79,7 +79,7 @@ def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allow
         output.append(f'        oifname "lo" tcp dport {port} meta skuid != {{ {ids} }} reject with tcp reset')
     # Scoped to the listener's own address, so another site's port of the same number keeps its own rule.
     inbound = []
-    for (address, port), uids in sorted((loopback_sites or {}).items()):
+    for (address, port), uids in sorted(loopback_sites.items()):
         family = "ip6" if ":" in address else "ip"
         ids = ", ".join(str(uid) for uid in sorted(admin_ids | set(uids)))
         output.append(f'        oifname "lo" {family} daddr {address} tcp dport {port} meta skuid != {{ {ids} }} '

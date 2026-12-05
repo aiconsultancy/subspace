@@ -94,13 +94,12 @@ class OfficerCodeGatewayTests(unittest.TestCase):
                       for officer in ("atlas", "cygnus")}
             crt, key = certificate(home, ["atlas.code.example.com", "cygnus.code.example.com"])
             context = ssl.create_default_context(cafile=str(crt))
-            source = home / "Caddyfile"
-            source.write_text(web.caddyfile(home / "caddy", [officer_code.caddyfile(
+            text = web.caddyfile(home / "caddy", [officer_code.caddyfile(
                 {"fleetId": FLEET, "apiOrigin": f"http://127.0.0.1:{api}", "address": "127.0.0.1"},
                 routes, {"atlas": atlas, "cygnus": cygnus}, lambda officer: f"fixture-{officer}", web.tls(crt, key),
-            )]))
+            )])
             config = home / "caddy.json"
-            config.write_text(json.dumps(web.adapt(CADDY, source)))
+            config.write_text(json.dumps(web.adapt(CADDY, text)))
             with (home / "caddy.log").open("w") as log:
                 process = subprocess.Popen([CADDY, "run", "--config", config],
                                            stdout=log, stderr=log)

@@ -58,9 +58,9 @@ In scope: REQ-01 to REQ-08. Out of scope: REQ-09 (AICD migration) and REQ-10
   forwarding publishes the site (amended REQ-02). Only such a site listens on
   loopback; the fleet firewall lets only that account, root and the operators
   reach that listener (address and port), and one listener has one overlay
-  account. The account must exist when the installer checks the host, except
-  in a dry run that `subspace-setup` runs before creating it
-  (`SUBSPACE_PLANNED_ACCOUNTS`).
+  account. The account must exist when the installer checks the host; on a
+  fresh local demo VM, `subspace-setup --dry-run` reports it missing, and the
+  real run creates it before its preflight.
 - `upstream`: `stargate` (Stargate's Fleet API, needs `stargate.api`),
   `dashboard` (Stargate's read-only dashboard, amended REQ-02),
   `agentsview` (needs it on), `cliproxy`, `previews` (needs previews on),
@@ -80,7 +80,18 @@ In scope: REQ-01 to REQ-08. Out of scope: REQ-09 (AICD migration) and REQ-10
 - `management` (optional, `cliproxy` only): turns on the paired CLIProxyAPI
   panel (REQ-06).
 
-**One process, one config.** `lib/web.py` renders the Caddyfile: one global
+**One process, one config.** `lib/web.py` owns the web server: `config()`
+checks the sites and resolves each one's loopback target from one table,
+`web.UPSTREAMS` (upstream name to fleet service key); `site_files()`,
+`check_files()` (certificates through `openssl x509`/`pkey` on standard input)
+and `check_host()` (the one overlay-account check) run in prepare and the dry
+run; `render()` returns a `Plan` (files for the web server's group, the
+Caddyfile, the adapted JSON, the TLS listeners and whether a privileged port is
+needed) and does no I/O beyond `caddy adapt` on standard input; `migrate()` is
+the upgrade from the replaced servers (their files, earlier previews' group,
+and the local demo's old gateway unit, which it hands to the installer's
+retired units). `runtime.render_web()` only writes the plan and the unit. The
+Caddyfile is: one global
 block (`admin off`, `persist_config off`, `auto_https disable_redirects`,
 `servers { protocols h1 h2 }`), then the loopback preview block
 (`http://:<port>` bound to `127.0.0.1`), the officer code blocks and one block
@@ -151,7 +162,13 @@ accounts' own listeners are not conflicts). Both run before `install.sh`
 changes anything.
 
 **Firewall and audit (REQ-07).** `network.rules` admits `ss-fleet-web` only to
-the loopback ports of the fleet services its sites name. The render writes
+the loopback ports of the fleet services its sites name (`web.services()`).
+It also writes `/etc/subspace-fleet/web-services`, those services one per line,
+which `subspace-setup` reads to admit `ss-fleet-web` to the Subspace API's port
+3000 in the lockdown's agent isolation. The installer's own firewall cannot own
+that port: the isolation table rejects non-operators at priority -110, before
+Docker's DNAT and before the fleet table, and a reject in one base chain is
+final. The render writes
 `/etc/subspace-fleet/web-listeners` (one `address port` per TLS listener);
 `audit.sh` reports each Caddy listener found there as PASS when private and
 FAIL otherwise.
@@ -173,11 +190,13 @@ tests only the module root package's binary (`go build .`, `go test ./...`).
 (`api.subspace.test` on `127.0.0.1:18444`, `overlayUser`
 `subspace-local-network`, upstream `api`, `allow` `127.0.0.1/32`) and
 generates its certificate (EC P-256, CA:FALSE, as the demo script did) in
-`/root/fleet/fleet.secrets/sites/`. It creates the overlay account before the
-installer, lets `ss-fleet-web` reach the API's port 3000 through
-`lockdown.sh isolate --port-user` once the installer has created the account
-(the existing second isolation pass), and removes the old
-`subspace-local-gateway.service` before the dry run so the port is free.
+`/root/fleet/fleet.secrets/sites/` and creates the overlay account, both on
+the real run before its preflight (a dry run checks a planned certificate in a
+scratch copy of the secrets directory). `ss-fleet-web` reaches the API's port
+3000 through `lockdown.sh isolate --port-user` once the installer has recorded
+`subspace-api` in `web-services` (the existing second isolation pass). The
+old `subspace-local-gateway.service` is exempt from the port check as a
+replaced server and retired by the installer (`web.migrate()`).
 `vm/local-demo-network.sh` no longer installs Caddy or a gateway unit; it
 checks the site exists, keeps `tailscale serve --tcp=443 tcp://127.0.0.1:18444`
 and its `/health` check against the new certificate, and the host installer
@@ -209,7 +228,7 @@ and `audit.sh`'s comment drop nginx.
 
 - `shellcheck subspace-installer/*.sh subspace-installer/tests/*.sh subspace-installer/vm/*.sh`, `bash -n` on changed scripts.
 - Network helper: `bash subspace-desktop/scripts/build-network-helper.sh --test` (Go from `go.mod`), `go vet`, and a build for the host target.
-- Offline tests: `python3 -B subspace-installer/tests/<name>_test.py` for policy, headscale, private_network, sessions, setup, memory, medical, toolchains, officer_code_gateway, plus a new `web_test.py`.
+- Offline tests: `python3 -B subspace-installer/tests/<name>_test.py` for policy, headscale, private_network, sessions, setup, memory, medical, toolchains, officer_code_gateway, agentsview, crew_mapping, fleet_checkout, subspace_irc, subspace_token, deployment_repo, plus a new `web_test.py`, compared with origin/main in the same container.
 - `caddy validate` of rendered Caddyfiles with the pinned Caddy 2.11.9, and a live run of a rendered site (SNI, TLS 1.1, allow list, paths, methods, read gateway, panel injection) in `web_test.py` when Caddy is on `PATH`.
 - `subspace-installer/tests/smoke.sh` in Docker when available.
 
@@ -223,7 +242,10 @@ Results are recorded in each task's Evidence. `smoke.sh` passed every step up to
 - Release with the next installer release; operators must move nginx sites into `sites` before upgrading.
 - The development sign-in block relies on no other API route starting with `/api/v1/auth/dev`; a future route there would be refused by every `api` site.
 - The local demo was not run end to end (it needs a Lima VM and downloads Headscale); its parts are tested offline.
+- Follow-up (deferred from the code review, F4): render Caddy's JSON directly instead of a Caddyfile adapted by `caddy adapt` and patched to drop its catch-all TLS policy.
 - An existing local demo VM gets a new API certificate on its next setup run; the host installer refreshes the Desktop profile's `api_ca_pem` on the same run.
+
+- Follow-up (owner, 5 December 2026): `lib/runtime.py` (~5,000 lines) and `vm/fleet_setup.py` (~4,800) are too large. Split them by concern in a separate behaviour-preserving PR after this one merges, with byte-identical rendering as the check.
 
 ## Tasks
 
@@ -235,3 +257,4 @@ Results are recorded in each task's Evidence. `smoke.sh` passed every step up to
 - [task-06-docs.md](task-06-docs.md): documentation and nginx removal.
 - [task-07-overlay-sites-and-fleet-gateway.md](task-07-overlay-sites-and-fleet-gateway.md): loopback overlay sites and removal of `cmd/fleet-gateway`.
 - [task-08-local-demo-and-teams.md](task-08-local-demo-and-teams.md): the local demo's API on the one Caddy; Teams guidance.
+- [task-09-review-structure.md](task-09-review-structure.md): the code review's structural fixes (web rendering in `lib/web.py`, one upstream table, no cross-process planned accounts).
