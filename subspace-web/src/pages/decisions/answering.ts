@@ -32,6 +32,13 @@ export const notesLimit = 2000;
 export const notesRequired = "Add notes for this option.";
 export const notesNotTaken = "This answer doesn't take notes.";
 
+/**
+ * Said when a comment was typed before a reviewer rule came in: the form no
+ * longer shows it, and the API takes none with a sign-off under a rule.
+ */
+export const commentNotSent =
+  "Comments aren’t taken for sign-offs under this rule, so your comment wasn’t sent. Answer again to sign off without it.";
+
 /** The option the person chose is no longer on the proposal. */
 export function optionGone(label: string) {
   return `“${label}” is no longer offered. Choose another option.`;

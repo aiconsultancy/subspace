@@ -7,7 +7,9 @@ import {
   answerProblem,
   buildAnswer,
   changedWhileAnswering,
+  commentNotSent,
   defaultOptionId,
+  notesAskedFor,
   optionById,
   optionGone,
 } from "./answering.ts";
@@ -90,13 +92,22 @@ export function useAnswer(
 
   const draftKey = optionId ?? "";
   const notes = drafts[draftKey] ?? "";
+  // The form shows no notes box for this answer: nothing typed is sent.
+  const notesHidden = notesAskedFor(decision, optionId) === null;
 
   const refused = async (error: unknown) => {
     const apiError = toApiError(error);
 
     switch (apiError.kind) {
       case "invalid": {
-        setProblem(answerProblem(apiError));
+        const found = answerProblem(apiError);
+
+        // A problem with a box the form no longer shows is said under the form.
+        setProblem(
+          found.field === "notes" && notesHidden
+            ? { field: "action", message: found.message }
+            : found,
+        );
         break;
       }
 
@@ -145,8 +156,21 @@ export function useAnswer(
   const send = async (action: AnswerAction) => {
     if (saving !== null) return null;
 
+    // A comment typed before the box went is dropped, and the person told.
+    if (notesHidden && notes.trim() !== "") {
+      const dropped: AnswerProblem = {
+        field: "action",
+        message: commentNotSent,
+      };
+
+      setDrafts((current) => ({ ...current, [draftKey]: "" }));
+      setProblem(dropped);
+
+      return dropped;
+    }
+
     const from = started ?? startWith(optionId, undefined);
-    const draft = { action, optionId, notes };
+    const draft = { action, optionId, notes: notesHidden ? "" : notes };
 
     const built = buildAnswer(
       {

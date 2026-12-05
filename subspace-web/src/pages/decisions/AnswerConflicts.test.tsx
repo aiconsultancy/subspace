@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
@@ -49,6 +49,15 @@ function withNewRule(reference: string) {
   };
 }
 
+/** The mock's stored approval with no reviewer rule, as before one was set. */
+function withoutRule(reference: string) {
+  const record = findReadable(reference);
+
+  if (!record) throw new Error(`No decision ${reference}`);
+
+  return { ...record, approvalProgress: null };
+}
+
 function answerSection() {
   return screen.getByRole("region", { name: "Your answer" });
 }
@@ -72,6 +81,40 @@ describe("an answer while the proposal changes", () => {
         "This decision changed while you were answering. Check it, then answer again.",
       ),
     ).resolves.toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Answer" }));
+    await expect(
+      screen.findByRole("heading", {
+        name: "You signed off PLAT-DOC-4 revision 5",
+      }),
+    ).resolves.toBeVisible();
+  });
+
+  it("sends no comment typed before a reviewer rule came in, and says so", async () => {
+    const ruled = withNewRule("D-00041-PLAT");
+
+    saveRecord(withoutRule("D-00041-PLAT"));
+
+    const { user, services } = await opened("/decisions/D-00041-PLAT");
+
+    await user.type(screen.getByRole("textbox"), "Looks good to me.");
+
+    // A reviewer rule comes in and the page reads the decision again.
+    saveRecord(ruled);
+    await services.queryClient.refetchQueries({
+      queryKey: decisionKeys.detail("D-00041-PLAT"),
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("textbox")).toBeNull();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Answer" }));
+
+    await expect(
+      within(answerSection()).findByRole("alert"),
+    ).resolves.toHaveTextContent(
+      "Comments aren’t taken for sign-offs under this rule, so your comment wasn’t sent.",
+    );
 
     await user.click(screen.getByRole("button", { name: "Answer" }));
     await expect(
