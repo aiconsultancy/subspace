@@ -61,10 +61,7 @@ export function ProjectRepositories({
 
   const error = write.error && toApiError(write.error);
 
-  const stale =
-    error?.kind === "versionConflict" &&
-    draft !== null &&
-    project.data?.version !== draft.version;
+  const stale = draft !== null && project.data?.version !== draft.version;
 
   return (
     <Panel title="GitHub repositories" className="mt-4">
@@ -90,7 +87,10 @@ export function ProjectRepositories({
                       ? [...selected, name]
                       : selected.filter((item) => item !== name);
 
-                    setDraft({ version: project.data.version, names });
+                    setDraft({
+                      version: draft?.version ?? project.data.version,
+                      names,
+                    });
                   }}
                 />
                 {name}
@@ -121,17 +121,22 @@ export function ProjectRepositories({
         </p>
       ) : null}
       {stale && project.data ? (
+        <output className="text-sm">
+          This project changed while you were editing its repositories.
+        </output>
+      ) : null}
+      {stale && project.data ? (
         <Button
           type="button"
           size="sm"
           variant="outline"
           className="self-start"
           onClick={() => {
-            setDraft({ ...draft, version: project.data.version });
+            setDraft(null);
             write.reset();
           }}
         >
-          Review selection against latest version
+          Discard draft and load current selection
         </Button>
       ) : null}
     </Panel>

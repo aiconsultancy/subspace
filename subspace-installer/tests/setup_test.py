@@ -1498,6 +1498,16 @@ class SetupInputsTests(unittest.TestCase):
             self.assertNotIn(fleet_setup.fleet_initiative("t", "Example Fleet", "example-fleet", gone),
                              (gone, adopted))
 
+    def test_dispatch_selects_a_compatible_source_before_the_next_release(self):
+        older = ("v0.54.0", "a" * 40)
+        current = ("v0.54.1", "b" * 40)
+        with patch.object(fleet_setup, "latest_stargate", return_value=older):
+            self.assertEqual(fleet_setup.stargate_release({"agentDispatch": True}),
+                             ("pinned", runtime.SHARED_FLEET_DISPATCH_REF))
+            self.assertEqual(fleet_setup.stargate_release({"agentDispatch": False}), older)
+        with patch.object(fleet_setup, "latest_stargate", return_value=current):
+            self.assertEqual(fleet_setup.stargate_release({"agentDispatch": True}), current)
+
     def test_adopting_an_initiative_preserves_other_fleets(self):
         initiative = "00000000-0000-4000-8000-0000000000a1"
         row = {"id": initiative, "name": "Shared work", "fleetId": None, "fleetIds": [],

@@ -3522,7 +3522,12 @@ can add a `fleetCheckout` block to its fleet definition:
 
 Set `defaultRepository` to the first repository in the operator's
 `repositories` list. Choose a maintenance time when the fleet is normally
-idle. An organisation administrator can assign fleets and enable repository
+idle. Upgrade the Stargate gateway on each fleet before sharing an initiative that
+uses automatic offers. The installer uses a compatible commit for fleets with
+dispatch enabled while the newest Stargate release lacks shared-initiative
+dispatch. On fleets with an explicit old pin, run setup with
+`--stargate-ref latest` to select the compatible source.
+An organisation administrator can assign fleets and enable repository
 checkout in Subspace Web under **Admin → Initiatives and access**. The fleet
 reads the distinct enabled repositories from its assigned initiatives through
 the rear admiral's signing proxy, and uses the installed GitHub Apps for

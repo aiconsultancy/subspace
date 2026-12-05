@@ -2091,10 +2091,15 @@ def planned_secrets(config, scratch):
 
 
 def stargate_release(answers):
-    """The Stargate a run installs, as (tag, commit): the pinned --stargate-ref, else the newest release."""
+    """Select the explicit pin or the latest source compatible with this fleet."""
     if answers.get("stargateRef"):
         return "pinned", answers["stargateRef"]
-    return latest_stargate()
+    tag, ref = latest_stargate()
+    if answers.get("agentDispatch"):
+        compatible = runtime.shared_fleet_dispatch_ref(tag, ref)
+        if compatible != ref:
+            return "pinned", compatible
+    return tag, ref
 
 
 def dispatch_uses_api(answers):

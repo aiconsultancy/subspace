@@ -1965,7 +1965,7 @@ class AgentDispatchTests(unittest.TestCase):
                                                      documents, "ses_captain", fleet_tools=True)
             crew_plugin, fleet_plugin = saved["opencode-orion"]["plugins"]
             self.assertEqual(fleet_plugin, {
-                "package": f"/opt/subspace-fleet/src/stargate-{runtime.STARGATE_REF}/src/fleet",
+                "package": f"/opt/subspace-fleet/src/stargate-{cfg['stargate']['ref']}/src/fleet",
                 "options": {"socketPath": control["socketPath"]},
             })
             self.assertIn(runtime.DISPATCH_GRANT, backend["permissions"])

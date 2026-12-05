@@ -94,6 +94,9 @@ STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
 # against GitHub and moves them together: see "Stargate pin" in subspace-installer/README.md.
 STARGATE_RELEASE = "v0.54.0"
 STARGATE_REF = "b37280620e225da5a4aa9b1552f1e714ec2275e8"
+# The first merged Stargate change to coordinate automatic offers across shared initiatives.
+SHARED_FLEET_DISPATCH_REF = "84708e478cf5d079fa60f305b1511ee68d86678f"
+LAST_LEGACY_DISPATCH_RELEASE = (0, 54, 0)
 # A hosted Subspace API (api.enrolment): Stargate's subspaceAgents section, its signing proxy and its MCP bridge,
 # first in this commit; a checkout has them when it has SUBSPACE_AGENTS_FILE. Releases up to v0.43 lack them.
 SUBSPACE_AGENTS_COMMIT = "5630a5ce9ca1e7cd533bc7a5ab951bb4681757be"
@@ -293,6 +296,11 @@ def url(value, label, loopback_http=False, paths=None, websocket=False):
     if parts.port is not None:
         port(parts.port)
     return value
+
+
+def shared_fleet_dispatch_ref(release, ref):
+    version = tuple(int(part) for part in release.removeprefix("v").split("."))
+    return SHARED_FLEET_DISPATCH_REF if version <= LAST_LEGACY_DISPATCH_RELEASE else ref
 
 
 def source(value, label, repo, ref=None):
@@ -1737,6 +1745,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             raise Invalid(str(error)) from None
     integrations = integrations_config(cfg)
     check_officer_slack(agents, integrations["slack"])
+    compatible_ref = (shared_fleet_dispatch_ref(STARGATE_RELEASE, STARGATE_REF)
+                      if dispatch and dispatch["enabled"] and dispatch["readyOffers"] else STARGATE_REF)
     return {
         "slug": slug, "name": string(cfg["name"], "fleet name"), "officerNames": naming, "members": agents, "irc": irc,
         "medical": medical,
@@ -1756,7 +1766,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "officerCode": officer_web, "sites": sites,
         "maintenance": maintenance_config(cfg.get("maintenance", {})),
         "stargate": {**source({key: stargate[key] for key in ("repo", "ref") if key in stargate},
-                              "Stargate source", STARGATE_REPO, STARGATE_REF), "api": stargate_api},
+                              "Stargate source", STARGATE_REPO, compatible_ref), "api": stargate_api},
         "dashboard": dashboard, "agentsview": view, "api": api,
         "agentDispatch": dispatch and {**dispatch, "token": dispatch_token},
         "incidentMonitoring": monitoring, "incidentMonitoringEnv": monitoring_env,
@@ -3780,14 +3790,21 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     def report(outcome, summary, repository=None):
         fleet_checkout.report_activity(request, outcome, summary, repository)
 
-    def desired():
-        response = subprocess.run(
-            [*request, "/api/v1/fleet-checkouts"], capture_output=True, text=True, timeout=30, check=False,
-        )
-        if response.returncode != 0:
-            report("failed", "The fleet could not read its checkout list from Subspace.")
-            raise Invalid("The Subspace API fleet checkout list could not be read.")
-        return json.loads(response.stdout)["repositories"]
+    events = []
+
+    def desired(*, defer_failure=False):
+        try:
+            response = subprocess.run(
+                [*request, "/api/v1/fleet-checkouts"], capture_output=True, text=True, timeout=30, check=True,
+            )
+            return json.loads(response.stdout)["repositories"]
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            event = ("failed", "The fleet could not read its checkout list from Subspace.", None)
+            if defer_failure:
+                events.append(event)
+            else:
+                report(*event)
+            raise Invalid("The Subspace API fleet checkout list could not be read.") from error
 
     def private(repo):
         from workspaces import private_credentials
@@ -3955,11 +3972,10 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
                 report("waiting", "The repository is staged. Activation is waiting for the fleet to be idle.", name)
         return
 
-    events = []
     try:
         with fleet_checkout.hold_admission(str(APP / "bin/bun"), drain, users):
             require(fleet_checkout.wait_for(idle, 90), "Fleet checkout waits for idle officers and crew.")
-            authorized = set(desired())
+            authorized = set(desired(defer_failure=True))
             ready = [row for row in saved if row in previous or fleet_checkout.canonical(row["url"]) in authorized]
             if ready == previous:
                 dirty.unlink(missing_ok=True)
