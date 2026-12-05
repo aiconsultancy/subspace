@@ -381,15 +381,19 @@ start_services() {
     # After every fallible step before the units start: the old preview publisher stops while earlier previews become
     # the web server's group's, then starts again with the units below, or here if starting them fails. A failure to
     # share only warns: the next install tries again.
-    trap 'systemctl start subspace-fleet-preview-publisher.service 2>/dev/null || true' ERR
+    local publisher
+    publisher=$(python3 "$app/lib/runtime.py" preview-publisher)
     python3 "$app/lib/runtime.py" share-previews ||
         printf 'subspace-fleet: warning: earlier previews could not be shared with the web server; the next install tries again.\n' >&2
     if [[ -e $state/pending ]]; then
-        systemctl restart "${units[@]}"
-    else
-        systemctl start "${units[@]}"
+        if ! systemctl restart "${units[@]}"; then
+            systemctl start "$publisher" || true
+            return 1
+        fi
+    elif ! systemctl start "${units[@]}"; then
+        systemctl start "$publisher" || true
+        return 1
     fi
-    trap - ERR
     rm -f -- "$etc/retired-units"
 }
 

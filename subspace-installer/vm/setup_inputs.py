@@ -34,7 +34,11 @@ def lock(path, waiting):
         yield
         return
     # Read-only and readable by all, so a dry run as another user can take it too; it holds nothing.
-    descriptor = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    except OSError as error:
+        raise Refused(f"Could not take subspace-setup's lock {path} ({error.strerror}): run it as root (sudo).") \
+            from None
     try:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -76,14 +80,25 @@ def links(root):
     return found
 
 
-def unchanged(path, expected):
-    """Whether path is still the file expected, (SHA-256, mode), or still absent with None."""
+def inside(relative, folder):
+    """Whether relative (to the inputs) is inside folder, the inputs' root being "."."""
+    return relative != folder and (folder == "." or relative.startswith(f"{folder}/"))
+
+
+def state(path):
+    """A file's (SHA-256, mode) as tree() gives it; None when absent, False when not a regular file."""
     try:
         info = path.lstat()
     except FileNotFoundError:
-        return expected is None
-    return stat.S_ISREG(info.st_mode) and (hashlib.sha256(path.read_bytes()).hexdigest(),
-                                           stat.S_IMODE(info.st_mode)) == expected
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    return hashlib.sha256(path.read_bytes()).hexdigest(), stat.S_IMODE(info.st_mode)
+
+
+def unchanged(path, expected):
+    """Whether path is still the file expected, (SHA-256, mode), or still absent with None."""
+    return state(path) == expected
 
 
 class Staging:
@@ -91,12 +106,14 @@ class Staging:
     installer's check has passed and then publishes. A run refused, failed or killed before that leaves the live
     inputs as they were."""
 
-    def __init__(self, live, scratch):
+    def __init__(self, live, scratch, publishing):
+        """publishing: a real run's, which may publish (and so clears what an interrupted publish left)."""
         self.live, self.scratch = live, scratch
         if live.is_dir():
             if found := links(live):
                 raise Refused(f"{found[0]} is a symbolic link: setup keeps the fleet's inputs in {live} as plain "
                               "files and folders. Replace it with what it points to, then run setup again.")
+        if publishing and live.is_dir():
             # A folder an interrupted publish left beside its place.
             for top, names, _ in os.walk(live):
                 for name in [name for name in names if name.startswith(PUBLISHING)]:
@@ -118,22 +135,21 @@ class Staging:
         files, folders = tree(self.scratch)
         # What the installer checked: the inputs the install must still be built from (Guard).
         self.published = files
+        # Each new folder that is not inside another (a first run's whole inputs, ".", included) is published whole.
         made = {folder for folder in folders if folder not in self.before[1]}
-        # A first run's inputs are one new folder; otherwise each new folder whose parent is not new.
-        whole = ["."] if "." in made else sorted(folder for folder in made if str(Path(folder).parent) not in made)
+        whole = sorted(folder for folder in made if not any(inside(folder, other) for other in made))
         for folder in whole:
-            target = self.live if folder == "." else self.live / folder
+            target = self.live / folder
             staged = Path(tempfile.mkdtemp(prefix=PUBLISHING, dir=target.parent))
             shutil.copytree(self.scratch / folder, staged, dirs_exist_ok=True)
             os.chmod(staged, folders[folder])
             os.rename(staged, target)
         for folder, mode in sorted(folders.items()):
-            if folder not in made and "." not in whole and stat.S_IMODE((self.live / folder).stat().st_mode) != mode:
+            if folder not in made and stat.S_IMODE((self.live / folder).stat().st_mode) != mode:
                 os.chmod(self.live / folder, mode)
-        inside = tuple(f"{folder}/" for folder in whole)
         for relative, (digest, mode) in sorted(files.items()):
             before = self.before[0].get(relative)
-            if before == (digest, mode) or "." in whole or relative.startswith(inside):
+            if before == (digest, mode) or any(inside(relative, folder) for folder in whole):
                 continue
             target = self.live / relative
             self.require_unchanged(target, before)
@@ -152,26 +168,42 @@ class Staging:
 
 
 class Guard:
-    """The inputs under root that the install is built from (names: files or folders), as setup checked or last
-    wrote them. check() refuses any other change, such as a hand edit made while setup runs."""
+    """The inputs under root that the install is built from (names: files or folders), as the installer checked them
+    or setup last wrote them. Setup's reader and writer call verify() and wrote() for each path, and check() before
+    the install: a change setup did not make (a hand edit while it runs) is refused before anything uses it."""
 
     def __init__(self, root, names, checked):
         """checked: the files, as tree() gives them, that the installer accepted (Staging.published)."""
         self.root, self.names = root, tuple(names)
-        self.expected = self.watched(checked)
+        self.expected = {relative: value for relative, value in checked.items() if self.watched(relative)}
 
-    def watched(self, files):
-        return {relative: value for relative, value in files.items()
-                if relative in self.names or relative.startswith(tuple(f"{name}/" for name in self.names))}
+    def watched(self, relative):
+        return relative is not None and any(relative == name or inside(relative, name) for name in self.names)
 
-    def read(self):
-        return self.watched(tree(self.root)[0])
+    def relative(self, path):
+        try:
+            return str(Path(path).relative_to(self.root))
+        except ValueError:
+            return None
 
-    def accept(self):
-        """After setup's own write."""
-        self.expected = self.read()
+    def verify(self, path):
+        """Before setup reads or replaces path: it is still as checked or as setup wrote it."""
+        relative = self.relative(path)
+        if self.watched(relative) and not unchanged(self.root / relative, self.expected.get(relative)):
+            raise Changed(self.changed(relative))
+
+    def wrote(self, path):
+        """After setup wrote path."""
+        relative = self.relative(path)
+        if self.watched(relative):
+            self.expected[relative] = state(self.root / relative)
 
     def check(self):
-        if self.read() != self.expected:
-            raise Changed(f"The fleet's inputs in {self.root} changed after setup checked them (it installs only "
-                          "what the fleet installer accepted): run setup again, and leave them alone while it runs.")
+        files = {relative: value for relative, value in tree(self.root)[0].items() if self.watched(relative)}
+        if files != self.expected:
+            changed = sorted(set(files.items()) ^ set(self.expected.items()))[0][0]
+            raise Changed(self.changed(changed))
+
+    def changed(self, relative):
+        return (f"{self.root / relative} changed after setup checked the fleet's inputs (it installs only what the "
+                "fleet installer accepted): run setup again, and leave them alone while it runs.")

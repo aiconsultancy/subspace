@@ -4,6 +4,7 @@ Run with Python 3.10 or later: python3 -B subspace-installer/tests/sessions_test
 """
 
 import base64
+import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -461,6 +462,10 @@ class InstalledFleet(unittest.TestCase):
             self.render(config, secrets)
         # In install.sh's activation, the old preview publisher is stopped through systemctl before the earlier
         # previews are shared, and started again if the sharing fails.
+        # install.sh asks for the publisher's unit by name: the one rendered.
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            runtime.main(["preview-publisher"])
+        self.assertTrue((self.systemd / printed.getvalue().strip()).is_file())
         with patch.object(runtime.web, "share_previews") as share:
             runtime.main(["share-previews"])
         stop, start = share.call_args.args[2:]

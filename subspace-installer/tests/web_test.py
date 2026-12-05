@@ -435,7 +435,10 @@ class ActivationTests(unittest.TestCase):
             program = f"""set -euo pipefail
 no_systemd=false etc={root}/etc state={root} app={root}/app
 systemctl() {{ echo "systemctl $*"; if [[ $1 == "{failing}" ]]; then return 1; fi; }}
-python3() {{ echo "python3 ${{2##*/}}"; return {share}; }}
+python3() {{
+    if [[ $2 == preview-publisher ]]; then echo subspace-fleet-preview-publisher.service; return 0; fi
+    echo "python3 $2"; return {share}
+}}
 grep() {{ return 0; }}
 disable_units() {{ :; }}
 {function}

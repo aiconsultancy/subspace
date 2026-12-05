@@ -237,9 +237,13 @@ officers' IRC certificate fingerprints are printed only then. A refused,
 failed or killed run leaves the live inputs as they were. Setup refuses
 symbolic links in the inputs, publishes a folder the run made whole (renamed
 into place), replaces each file only while it is as the run read it, writes
-new Key Vault values just before publishing, and after publishing stops before
-anything acts on the inputs if `fleet.json`, `fleet.secrets/` or the
-toolchain record differ from what the check accepted (`setup_inputs.Guard`).
+new Key Vault values just before publishing, and after publishing reads and
+writes the installer's inputs (`fleet.json`, `fleet.secrets.json`,
+`fleet.secrets/`) and the toolchain record only through a guard
+(`setup_inputs.Guard`, from setup's own reader and writer), which refuses any
+change setup did not make when setup uses that file and, for all of them, just
+before the install: the installer installs exactly what the check accepted or
+setup wrote since.
 Accepted exception (owner's decision): a refused run can leave the local
 demo's overlay account, created before the check only for an explicitly
 requested local demo because the check needs it; it is idempotent and a

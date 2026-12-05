@@ -120,6 +120,8 @@ SUBSPACE_API_PORT = 3000
 SUBSPACE_AGENT_API_PORT = 3001
 SUBSPACE_DATABASE_PORT = 5432
 STARGATE_API_PORT = 8484
+# The mockup publisher's service (subspace-fleet-preview-publisher.service).
+PREVIEW_PUBLISHER = "preview-publisher"
 # The gateway runs this file of the checkout (gateway.json entrypoint).
 STARGATE_MAIN = "src/main.ts"
 # The OpenCode engines' allocated loopback ports, under STATE.
@@ -3334,7 +3336,7 @@ def render_mockups(cfg):
 
     broker = [*stargate_tool(cfg, mockups.SCRIPT), "broker", str(home), str(sockets),
               mockups.address(options) + "/", *captains]
-    return [serve_unit("preview-publisher", "Stargate mockup publisher", " ".join(broker), mockups.USER,
+    return [serve_unit(PREVIEW_PUBLISHER, "Stargate mockup publisher", " ".join(broker), mockups.USER,
                        user_paths=[home, *private_sockets], toolchain=False, umask="0027")]
 
 
@@ -5146,10 +5148,13 @@ def main(args):
                        check_files=False)
         for line in memory.apply_swap(cfg["memory"]["swap"], memory.swap_state(), memory.total_memory()):
             print(line)
+    elif verb == "preview-publisher":
+        # The publisher's unit, for install.sh to start it again if activation fails after share-previews.
+        print(f"{PREFIX}{PREVIEW_PUBLISHER}.service")
     elif verb == "share-previews":
         # In install.sh's activation, just before the units start: previews published before the web server served
         # them become its group's (lib/web.py share_previews).
-        unit = f"{PREFIX}preview-publisher.service"
+        unit = f"{PREFIX}{PREVIEW_PUBLISHER}.service"
         if (SYSTEMD / unit).is_file():
             web.share_previews(ETC, STATE / mockups.STORE, lambda: stop_units([unit]),
                                lambda: subprocess.run(["systemctl", "start", unit], check=False))
