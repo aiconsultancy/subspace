@@ -1963,13 +1963,21 @@ gets a turn. The issue stays Ready until someone takes it or a person clears
 the flag.
 
 The rear admiral claims or passes a turn with
-`POST /api/v1/issues/{reference}/fleet-offer`, using the issue version, an
-offer UUID and a timeout in seconds. A held turn returns the time remaining.
+`POST /api/v1/issues/{reference}/fleet-offer`, using an offer UUID and a
+timeout in seconds. A held turn returns the time remaining. For an issue
+served by one fleet the endpoint returns `legacy`, so the gateway uses its
+local offer flow.
+
 An automatic assignment submits that UUID as `offerId` with the issue
 version and captain's user ID to
-`POST /api/v1/issues/{reference}/fleet-offer/accept`. The API checks the live turn and the accepting captain's fleet
-in the assignment transaction. This endpoint returns `legacy` for issues
-assigned to one fleet so the gateway can use its existing local offer flow.
+`POST /api/v1/issues/{reference}/fleet-offer/accept`. The API checks the live
+turn and the accepting captain's fleet in the assignment transaction.
+
+Upgrade all Stargate gateways before deploying this API revision. Replace
+the API instances without running the old and new revisions at the same
+time. For deployments that normally overlap replicas, stop the old replicas
+and let their in-flight writes finish before starting the new revision. An
+old API instance can still accept an automatic offer made before rotation.
 
 ## Fleet ownership
 

@@ -190,10 +190,9 @@ export type FleetOfferTurn = {
 };
 
 export const FleetOfferRequest = Schema.Struct({
-  version: Version,
   offerId: Uuid,
   timeoutSeconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3_600 })),
-  release: Schema.optional(Schema.Literal(true)),
+  release: Schema.optionalKey(Schema.Boolean),
 });
 
 export const FleetOfferResult = Schema.Union([

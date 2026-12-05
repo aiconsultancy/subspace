@@ -177,7 +177,6 @@ async function checkFleetRotation(
     release?: true,
   ) => {
     const response = await api.call(`${path}/fleet-offer`, await token(), "POST", {
-      version,
       offerId: id,
       timeoutSeconds,
       release,

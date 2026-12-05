@@ -20,7 +20,8 @@ contract.
 
 The PostgreSQL and SQLite migrations add a nullable offer state to issues.
 Existing issue data requires no backfill. Upgrade the Stargate gateways to
-the compatible release before switching the API to this revision.
+the compatible release before switching the API to this revision. Drain
+and stop the old API replicas before serving requests with the new release.
 
 ## Tasks
 

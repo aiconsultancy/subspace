@@ -55,8 +55,8 @@ export function fleetOfferWith(
     const issue = yield* store.issue(reference);
     if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
     const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
-    if (project.archivedAt || (!request.release && request.version !== issue.version))
-      return yield* Effect.fail(problem(409, "The issue or project changed.", issue.version));
+    if (project.archivedAt)
+      return yield* Effect.fail(problem(409, "The project is archived.", issue.version));
     yield* requireReady(store, issue);
     const { fleetId, fleets } = yield* fleetForOffer(store, member, issue);
     if (fleets.length === 1) return { kind: "legacy" } as const;

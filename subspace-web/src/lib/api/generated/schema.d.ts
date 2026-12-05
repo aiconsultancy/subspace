@@ -13457,11 +13457,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    version: number;
                     /** Format: uuid */
                     offerId: string;
                     timeoutSeconds: number;
-                    release?: true | null;
+                    release?: boolean;
                 };
             };
         };
