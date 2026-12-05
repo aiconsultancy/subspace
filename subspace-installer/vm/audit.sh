@@ -34,8 +34,8 @@ loopback_address() {
     return 1
 }
 
-# Previously supported private listeners (for example shared Ergo or site nginx) must have an
-# explicit --allow-port rule in the live prerouting chain, not merely a private-looking address.
+# Other private listeners (for example a shared Ergo) must have an explicit --allow-port rule in
+# the live prerouting chain, not merely a private-looking address.
 allowed_ports=$(nft -n list chain inet subspace_lockdown prerouting 2>/dev/null | awk '
     $1 == "tcp" && $2 == "dport" && / ip saddr != .* drop$/ {
         sub(/^.*dport /, ""); sub(/ ip saddr.*/, ""); gsub(/[{},]/, " ");
@@ -89,6 +89,12 @@ ssh_ports=$(awk '$1 == "port" { print $2 } $1 == "listenaddress" { n = split($2,
 if systemctl is-active --quiet ssh.socket 2>/dev/null; then
     ssh_ports+=$'\n'$(systemctl show -p Listen --value ssh.socket 2>/dev/null | grep -oE '[0-9]+ \(Stream\)' | cut -d' ' -f1)
 fi
+# The web server's TLS listeners for fleet.json's sites and OfficerCode, as the installer recorded them
+# (web.LISTENERS_FILE in lib/web.py).
+web_listeners=
+if [[ -f /etc/subspace-fleet/web-listeners ]]; then
+    web_listeners=$(cat /etc/subspace-fleet/web-listeners)
+fi
 listeners_ok=true
 if ! listeners=$(ss -H -tulpn 2>/dev/null); then
     fail 'Could not inspect listening sockets.'
@@ -99,8 +105,20 @@ while read -r proto _state _recv _send local _peer process; do
     address=${local%:*}
     port=${local##*:}
     address=${address%\%*}; address=${address#[}; address=${address%]}
-    loopback_address "$address" && continue
     name=$(sed -n 's/.*(("\([^"]*\)".*/\1/p' <<<"$process")
+    # Every recorded site listener is reported, an overlay site's loopback one included.
+    if [[ $proto == tcp && $name == caddy ]] && grep -Fxq "$address $port" <<<"$web_listeners"; then
+        if loopback_address "$address"; then
+            pass "The web server listens for an overlay site on loopback address $local."
+        elif private_address "$address"; then
+            pass "The web server listens for its sites on private address $local."
+        else
+            fail "The web server listens for its sites on non-private address $local."
+            listeners_ok=false
+        fi
+        continue
+    fi
+    loopback_address "$address" && continue
     case "$proto:$port:$name" in
         tcp:*:sshd|tcp:*:systemd)
             grep -Fxq "$port" <<<"${ssh_ports:-22}" && continue ;;  # Includes socket-activated SSH.

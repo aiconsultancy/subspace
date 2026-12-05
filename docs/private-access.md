@@ -16,8 +16,8 @@ SSH or reach the API and IRC directly on an existing private network.
 | [Dedicated Headscale coordinator](headscale.md) | Self-hosted Subspace Desktop access through a separate public coordinator | HTTPS control and an authenticated encrypted relay to private API and IRC |
 | [An existing private network](#an-existing-private-network) | Workstations already on the organisation's ZTNA, VPN or routed network | HTTPS and TLS IRC to a private name; no SSH tunnel for either |
 
-Optionally, add [nginx with internal host names](#nginx-with-internal-host-names)
-on top of Tailscale for browser-friendly addresses.
+Optionally, add [private HTTPS names](#private-https-names) on top of
+Tailscale for browser-friendly addresses.
 
 Coding agents: explain these options to the user and let them choose. Help
 them set up the one they pick, step by step. Keep fleet services off the
@@ -308,38 +308,45 @@ checks each person's identity before letting them through.
    The first connection opens your browser for the Access login.
 5. Remove every inbound rule from the cloud firewall and run `./install.sh audit`.
 
-## nginx with internal host names
+## Private HTTPS names
 
 Some teams prefer addresses like `https://dashboard.fleet.example.ts.net` to
-port numbers. nginx on the fleet VM can map host names to the loopback
-services, if it listens only on a private interface.
+port numbers. The fleet's own web server can serve such names in front of the
+loopback services as [operator sites](../subspace-installer/README.md#operator-sites),
+declared in `/root/fleet/fleet.json`. Do not install a second web server on
+the VM.
 
-- Listen on the VM's tailnet address only, never on `0.0.0.0`, and allow the
-  port in the lockdown by running the install command again with
-  `--allow-port 443`. The lockdown then accepts that port from private address
-  ranges only, and keeps doing so when setup runs again.
+- Listen on the VM's tailnet or other private address only, never on
+  `0.0.0.0`; the installer refuses anything else. Allow the port in the
+  lockdown by running the install command again with `--allow-port 443`. The
+  lockdown then accepts that port from private address ranges only, and keeps
+  doing so when setup runs again.
 - Use real TLS: `sudo tailscale cert fleet.example.ts.net` gives a certificate
-  for the MagicDNS name.
-- The fleet's per-user firewall lets only root and listed operators reach the
-  dashboard and AgentsView. Add nginx's user (`www-data`) to `operatorUsers` in
-  `/root/fleet/fleet.json` and run `sudo subspace-setup`.
-- Proxy the read-only views (dashboard, AgentsView). **Do not proxy the
+  for the MagicDNS name. Put the certificate and key in the secrets
+  directory's `sites/` folder (`/root/fleet/fleet.secrets/sites/`) as
+  owner-only files.
+- List the client addresses that may use the name in `allow`. The web server
+  answers anyone else with 403.
+- Serve the read-only views (dashboard, AgentsView). **Do not serve the
   Subspace API while development sign-in is on**: anyone who reached it could
   act as its administrator. Switch the API to WorkOS or Entra first.
 
-```nginx
-server {
-    listen 100.64.0.10:443 ssl;            # the VM's tailnet address
-    server_name dashboard.fleet.example.ts.net;
-    ssl_certificate     /etc/nginx/tls/fleet.crt;
-    ssl_certificate_key /etc/nginx/tls/fleet.key;
-    location / {
-        proxy_pass http://127.0.0.1:8070;
-        proxy_set_header Host 127.0.0.1;  # the dashboard expects a loopback Host
-    }
-}
+```json
+"sites": [
+  {
+    "name": "dashboard",
+    "hosts": ["dashboard.fleet.example.ts.net"],
+    "address": "100.64.0.10",
+    "upstream": "dashboard",
+    "certificate": "fleet.crt",
+    "key": "fleet.key",
+    "allow": ["100.64.0.0/10"]
+  }
+]
 ```
 
+Then run `sudo subspace-setup` with the same answers. The web server's account
+gets access to the dashboard only because the site names it.
 ## Check it
 
 Whatever you choose, run the audit after every change:

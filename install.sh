@@ -18,7 +18,6 @@
 #   headscale     configure a dedicated Ubuntu VM as a Headscale coordinator
 #   headscale-router  connect a private host as a Headscale fleet router
 #   headscale-qr  show a QR code for the Headscale coordinator URL
-#   cliproxy-management  prepare the paired-administrator CLIProxyAPI gateway
 #   tunnel        forward the fleet's ports to 127.0.0.1 here (--background to detach)
 #   providers     show the model provider accounts; `providers login P` signs
 #                 one in (codex-device, codex, claude, ...). Agents need one.
@@ -89,7 +88,6 @@
 #   --ready-for-agents-offers | --no-ready-for-agents-offers (default on with agent dispatch)
 #   --mockup-previews | --no-mockup-previews (default on)
 #   --impeccable | --no-impeccable (default on); --preview-url HTTP_OR_HTTPS_ORIGIN|tunnel
-#   --preview-proxy-user ACCOUNT (for a local private gateway)
 #   --usage-guard | --no-usage-guard (default on)
 #   --usage-guard-warning | --usage-guard-cutoff [PROVIDER=]PERCENT
 #   --toolchains derive|none|node@24,pnpm@9.12.3 --system-packages zsh,clang
@@ -166,9 +164,6 @@ case ${1:-} in
     headscale-qr)
         shift
         exec bash "$root/subspace-installer/lib/headscale-qr.sh" "$@" ;;
-    cliproxy-management)
-        shift
-        exec python3 "$root/subspace-installer/lib/cliproxy-management/install.py" "$@" ;;
     install|irc-server|tunnel|providers|skills|desktop|ssh|status|audit|stop|start|destroy) command=$1; shift ;;
 esac
 while [ $# -gt 0 ]; do
@@ -1251,7 +1246,7 @@ PY
     say "Setting up loopback Headscale and seeding the paired demo workspace."
     vm sudo -n bash "$setup" install "$port"
     fetch_private "$state/control.crt" sudo -n cat /etc/subspace-local-network/control.crt
-    fetch_private "$state/api.crt" sudo -n cat /etc/subspace-local-network/api.crt
+    fetch_private "$state/api.crt" sudo -n cat /root/fleet/fleet.secrets/sites/local-demo-api.crt
     fetch_private "$state/irc.crt" sudo -n cat /root/fleet/irc-tls/cert.pem
     address=$(vm sudo -n bash "$setup" address "$port")
     local_demo_forward

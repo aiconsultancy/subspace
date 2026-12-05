@@ -14,6 +14,7 @@ import re
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 from pathlib import Path
 import sys
@@ -21,7 +22,7 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 
@@ -221,6 +222,30 @@ class UsageGuardAnswersTests(unittest.TestCase):
             run.assert_not_called()
             self.assertEqual(list(Path(root).iterdir()), [])
 
+    def test_a_refused_preflight_leaves_private_ingress_running(self):
+        with tempfile.TemporaryDirectory() as root:
+            args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",
+                                           "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+                                           *CREW, "--stargate-ref", "a" * 40,
+                                           "--private-network", "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"])
+            ingress = MagicMock()
+            refused = fleet_setup.SetupError("Site sessions: this VM does not have the address 10.20.0.6.")
+            with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
+                    patch.object(fleet_setup, "check_officer_tool_source"), \
+                    patch.object(fleet_setup, "check_usage_guard_source"), \
+                    patch.object(fleet_setup, "configure_decision_outcome_dms"), \
+                    patch.object(fleet_setup, "stargate_release", return_value=("pinned", "a" * 40)), \
+                    patch.object(fleet_setup, "planned_private_ingress", return_value=ingress), \
+                    patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
+                    patch.object(fleet_setup, "local_irc_tls"), \
+                    patch.object(fleet_setup, "preflight", side_effect=refused) as preflight, \
+                    patch.object(fleet_setup, "run") as run, patch.object(fleet_setup, "api_up") as api, \
+                    self.assertRaisesRegex(fleet_setup.SetupError, "Site sessions"):
+                fleet_setup.setup(args)
+            preflight.assert_called_once()
+            ingress.quiesce.assert_not_called()
+            api.assert_not_called()
+            self.assertNotIn("isolate", [str(arg) for call in run.call_args_list for arg in call.args])
     def test_stale_officer_pin_is_refused_before_local_registration(self):
         with tempfile.TemporaryDirectory() as root:
             args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",
@@ -449,6 +474,60 @@ class SetupInputsTests(unittest.TestCase):
         _, _, config, _, _ = self.generate([*base, "--no-api"])
         self.assertEqual(config["memory"], {"swap": "4G"})
 
+    def test_the_local_demo_api_is_a_site_of_the_fleets_web_server(self):
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion,Vega", "--no-demo"]
+        answers, members, config, secrets, _ = self.generate(base)
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {
+            **config, "sites": [{"name": "local-demo-api", "hosts": ["old.example.com"]}, {"name": "kept"}]})
+        demo = fleet_setup.fleet_config({**answers, "localDemo": True}, members, "a" * 40)
+        self.assertEqual(demo["sites"], [{"name": "kept"}, fleet_setup.LOCAL_DEMO_SITE])
+        [site] = validate({**demo, "sites": [fleet_setup.LOCAL_DEMO_SITE]}, secrets, check_files=False)["sites"]
+        self.assertEqual((site["address"], site["port"], site["upstream"], site["target"]),
+                         ("127.0.0.1", 18444, "api", 3000))
+        self.assertEqual(fleet_setup.fleet_config(answers, members, "a" * 40)["sites"],
+                         [{"name": "local-demo-api", "hosts": ["old.example.com"]}, {"name": "kept"}])
+        # The web server may reach the API's port once the installer has recorded that a site needs it, whichever
+        # site that is; before the first install there is no record, and setup isolates again after it.
+        isolation = {"operator": "operator", "api": True, "agentDispatch": False, "metadataUsers": []}
+        with tempfile.TemporaryDirectory() as etc, patch.object(runtime, "ETC", Path(etc)), \
+                patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "metadata_users", return_value=[]):
+
+            def port_users():
+                args = fleet_setup.isolation_args(isolation)
+                return [arg for previous, arg in zip(args, args[1:]) if previous == "--port-user"]
+
+            self.assertEqual(port_users(), ["3000:ss-fleet-gateway"])
+            (Path(etc) / "web-services").write_text("agentsview\n")
+            self.assertEqual(port_users(), ["3000:ss-fleet-gateway"])
+            (Path(etc) / "web-services").write_text("agentsview\nsubspace-api\n")
+            self.assertEqual(port_users(), ["3000:ss-fleet-web", "3000:ss-fleet-gateway"])
+
+    def test_a_fresh_local_demo_dry_run_plans_its_certificate_and_names_the_missing_account(self):
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion,Vega", "--no-demo"]
+        answers, members, _, _, _ = self.generate(base)
+        config = fleet_setup.fleet_config({**answers, "localDemo": True}, members, "a" * 40)
+        # Nothing exists yet: the dry run checks a planned copy of the secrets directory with the certificate.
+        source = fleet_setup.INPUTS / "fleet.secrets"
+        shutil.rmtree(source, ignore_errors=True)
+        with tempfile.TemporaryDirectory() as scratch:
+            planned = fleet_setup.planned_secrets(config, Path(scratch))
+            sites = planned / runtime.web.SECRETS
+            self.assertEqual(sorted(path.name for path in sites.iterdir()), sorted(fleet_setup.LOCAL_DEMO_API_TLS))
+            self.assertEqual(stat.S_IMODE((sites / "local-demo-api.key").stat().st_mode), 0o600)
+            [site] = runtime.web.config([fleet_setup.LOCAL_DEMO_SITE], {"subspace-api": 3000}, {3000})
+            files = runtime.web.site_files([site], planned, Path(scratch) / "installed")
+            runtime.web.check_files([site], files)
+        self.assertFalse(source.exists())
+        # The real run creates the overlay account before its preflight; a dry run on a fresh VM reports it.
+        with patch.object(runtime.web, "owned", return_value=True), \
+                patch.object(runtime.web, "listening", return_value=[]), \
+                patch.object(runtime.web.pwd, "getpwnam", side_effect=KeyError), \
+                self.assertRaisesRegex(runtime.Invalid, "overlayUser subspace-local-network is not a Linux account"):
+            runtime.web.check_host([site])
+        with patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError), patch.object(fleet_setup, "run") as run:
+            fleet_setup.local_demo_network_user()
+        self.assertEqual(run.call_args.args[:2], ("useradd", "--system"))
+        self.assertEqual(run.call_args.args[-1], fleet_setup.LOCAL_DEMO_NETWORK_USER)
     def test_memory_options_reach_fleet_json_and_are_kept(self):
         base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion,Vega", "--no-demo"]
         answers, members, config, secrets, _ = self.generate(

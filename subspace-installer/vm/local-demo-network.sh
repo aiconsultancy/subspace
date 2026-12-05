@@ -42,22 +42,15 @@ esac
 
 [[ -f /root/fleet/summary.env && -f /root/fleet/irc-tls/cert.pem ]] ||
     { echo "The local demo requires an installed fleet with its own API and TLS IRC." >&2; exit 1; }
-caddy=/opt/subspace-fleet/bin/caddy
-packages=(curl jq openssl)
-if [[ ! -x $caddy ]]; then
-    caddy=/usr/bin/caddy
-    # If previews were left out, install Caddy without starting its distro
-    # welcome page on all interfaces.
-    if [[ ! -x $caddy ]]; then
-        systemctl mask caddy.service
-        packages+=(caddy)
-    fi
+# The fleet's web server serves the demo API's name on 127.0.0.1:18444 (subspace-setup's local-demo-api site).
+api_cert=/root/fleet/fleet.secrets/sites/local-demo-api.crt
+# subspace-setup creates the overlay node's account, which that site names.
+if [[ ! -f $api_cert ]] || ! systemctl is-enabled --quiet subspace-fleet-web.service ||
+    ! getent passwd subspace-local-network >/dev/null; then
+    echo "The local demo API site has not been configured by subspace-setup." >&2
+    exit 1
 fi
-apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends "${packages[@]}"
-getent passwd subspace-local-network >/dev/null ||
-    useradd --system --user-group --home-dir "$state" --shell /usr/sbin/nologin subspace-local-network
-getent passwd subspace-local-gateway >/dev/null ||
-    { echo "The local demo gateway account has not been configured by the fleet installer." >&2; exit 1; }
+apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends curl jq openssl
 install -d -m 0755 -g subspace-local-network "$dir"
 install -d -m 0700 -o subspace-local-network -g subspace-local-network "$state"
 install -d -m 0755 "$binary"
@@ -107,7 +100,6 @@ certificate() {
 }
 
 certificate control IP:127.0.0.1 subspace-local-network
-certificate api DNS:api.subspace.test subspace-local-gateway
 fingerprint=$(openssl x509 -in "$dir/control.crt" -outform der | sha256sum)
 fingerprint=${fingerprint%% *}
 install -m 0640 -g subspace-local-network /dev/stdin "$dir/derp.yaml" <<MAP
@@ -223,44 +215,8 @@ ProtectSystem=strict
 WantedBy=multi-user.target
 UNIT
 
-# This VM has no public inbound listener. The API's development endpoint is
-# needed by the local fleet installer, and only the guest may call it.
-install -m 0644 /dev/stdin "$dir/Caddyfile" <<CONFIG
-{
-    auto_https off
-    admin off
-}
-https://api.subspace.test:18444 {
-    bind 127.0.0.1
-    tls $dir/api.crt $dir/api.key
-    @dev path /api/v1/auth/dev /api/v1/auth/dev/*
-    respond @dev 404
-    reverse_proxy http://127.0.0.1:3000
-}
-CONFIG
-install -m 0644 /dev/stdin /etc/systemd/system/subspace-local-gateway.service <<UNIT
-[Unit]
-Description=Subspace local demo HTTPS gateway
-After=network-online.target
-
-[Service]
-User=subspace-local-gateway
-Group=subspace-local-gateway
-StateDirectory=subspace-local-gateway
-StateDirectoryMode=0700
-Environment=XDG_DATA_HOME=/var/lib/subspace-local-gateway XDG_CONFIG_HOME=/var/lib/subspace-local-gateway
-ExecStart=$caddy run --config $dir/Caddyfile --adapter caddyfile
-Restart=on-failure
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectHome=true
-ProtectSystem=strict
-
-[Install]
-WantedBy=multi-user.target
-UNIT
 systemctl daemon-reload
-services=(subspace-local-headscale.service subspace-local-overlay.service subspace-local-gateway.service)
+services=(subspace-local-headscale.service subspace-local-overlay.service)
 systemctl enable "${services[@]}"
 systemctl restart "${services[@]}"
 for (( attempt=1; attempt<=30; attempt++ )); do
@@ -268,7 +224,7 @@ for (( attempt=1; attempt<=30; attempt++ )); do
     sleep 1
 done
 curl --noproxy '*' --fail --silent --show-error --cacert "$dir/control.crt" "$control_url/health" >/dev/null
-curl --noproxy '*' --fail --silent --show-error --cacert "$dir/api.crt" \
+curl --noproxy '*' --fail --silent --show-error --cacert "$api_cert" \
     --resolve api.subspace.test:18444:127.0.0.1 https://api.subspace.test:18444/health >/dev/null
 
 headscale users list --output json | jq -e 'any((. // [])[]; .name == "workstation")' >/dev/null ||

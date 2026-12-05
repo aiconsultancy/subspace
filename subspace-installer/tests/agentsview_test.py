@@ -46,7 +46,7 @@ class AgentsViewTests(unittest.TestCase):
             "dashboard": {"port": 8070}, "proxy": {"port": 8317}, "stargate": {"api": None},
             "operators": ["operator"], "members": [{"id": "example", "harness": {"type": "opencode"}}],
             "irc": {"mode": "remote"}, "agentEgress": [], "mockupPreviews": {"enabled": False},
-            "officerCode": None,
+            "officerCode": None, "sites": [],
         }
         uids = {"operator": 1000, runtime.VIEW: 701, runtime.VIEW_READER: 702,
                 "ss-example": 703, runtime.GATEWAY: 704}

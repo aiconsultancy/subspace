@@ -751,42 +751,37 @@ The captain uses its `fleet-mockup` skill and the `stargate_serve` MCP server
 to publish a copy and reply with the browser link. The same name updates
 the same URL. Each publication lasts seven days and can be withdrawn early.
 
-The installer runs Caddy on `127.0.0.1:8090` by default. It adds the port to
+The fleet's web server serves them on `127.0.0.1:8090` by default. It adds the port to
 `./install.sh tunnel --target example-fleet --background`. Open loopback links
 on the workstation running that tunnel. Restart an existing tunnel after an
 upgrade to pick up the new forward. On a fleet installed directly on the VM,
 forward its preview port over your authorised SSH connection.
 
 For links that work across an authorised team, ask the operator which private
-hostname and viewer access policy to use. Set up a dedicated web origin on the
-team's private access gateway and proxy it to the loopback Caddy listener.
-Pass `--preview-url https://previews.example.com` for HTTPS, or
-`--preview-url http://previews.example.com:8088` when the private network
-protects the HTTP connection and controls who can reach it. Use
-`--preview-url tunnel` to switch back to the SSH default. When the proxy runs
-on the fleet VM, pass
-`--preview-proxy-user www-data` (or the actual service account) to permit access
-to Caddy's port.
+hostname and which client addresses may open previews. Declare a `previews`
+[operator site](#operator-sites) for that hostname: the fleet's web server then
+serves the published previews on the VM's private address itself. Pass
+`--preview-url https://previews.example.com` so captains' links use it. Use
+`--preview-url http://previews.example.com:8088` only for a TCP forward to the
+loopback port that the private network itself protects, such as an SSH or
+overlay forward, and `--preview-url tunnel` to switch back to the SSH default.
 
 On an existing Headscale network, point the chosen hostname at the fleet VM's
 tailnet address using [Headscale DNS](https://headscale.net/stable/ref/dns/)
-or the team's private DNS resolver. Bind a reverse proxy to that tailnet
-address using a port that the fleet services do not use, and forward `/p/`
-to Caddy. Check the effective
-[Headscale policy](https://headscale.net/stable/ref/policy/) for the proxy
-port, including existing rules. Allow all users on the tailnet for
+or the team's private DNS resolver, and use that address in the site. Check
+the effective [Headscale policy](https://headscale.net/stable/ref/policy/) for
+the site's port, including existing rules. Allow all users on the tailnet for
 fleet-wide sharing or only the chosen group. If the installer manages the VM
-firewall, add the proxy port to the `--allow-port` list in your setup
+firewall, add the site's port to the `--allow-port` list in your setup
 command, keeping any existing entries. This opens the port to private source
-ranges, so keep the proxy bound to the tailnet address.
-Use the dedicated origin in `--preview-url` and confirm that a second
-authorised tailnet device can resolve the hostname and open a published link.
-For a restricted group, also check that a tailnet device outside the group
-cannot open it. The operator or installing agent sets up DNS, the proxy and
-the network policy as part of the agreed plan.
+ranges; the site's `allow` list then limits who it answers.
+Confirm that a second authorised tailnet device can resolve the hostname and
+open a published link. For a restricted group, also check that a tailnet
+device outside the group cannot open it. The operator or installing agent sets
+up DNS, the site and the network policy as part of the agreed plan.
 
-Both features are on by default. `--no-mockup-previews` skips Caddy and withdraws
-the service, tool and fleet skill on reruns. It keeps staged and published
+Both features are on by default. `--no-mockup-previews` withdraws the preview
+service, tool and fleet skill on reruns. It keeps staged and published
 files on disk. `--no-impeccable` removes the installer-managed Impeccable skill
 from captains while allowing mockup previews. Re-enable with
 `--mockup-previews` or `--impeccable`. The installer pins the Caddy binary and the
@@ -795,8 +790,7 @@ skill without automatic hooks. OpenCode keeps an existing operator-provided skil
 
 For hand-written `fleet.json`, use `"mockupPreviews": {"enabled": false}` and
 `"impeccable": false`. `mockupPreviews.port` overrides the default loopback
-port, `mockupPreviews.url` sets a private HTTP or HTTPS origin, and
-`mockupPreviews.proxyUser` grants a local proxy account access. The preview
+port and `mockupPreviews.url` sets a private HTTP or HTTPS origin. The preview
 service requires a Stargate revision with the mockup publishing contract.
 An explicit HTTP origin requires the additional `mockupPreviewsHttp` capability.
 If the default release lacks it, pass `--stargate-ref` with a compatible
@@ -2966,6 +2960,98 @@ the journal cannot be read, it says the kills are unknown. An engine's own
 count of processes killed for memory since it started is every such kill,
 whether at its cap or with the whole VM out of memory.
 
+## Operator sites
+
+A fleet VM runs one web server: the installer's Caddy, as the
+`subspace-fleet-web` service and the `ss-fleet-web` account. It serves the
+[mockup previews](#live-mockup-previews) on loopback, the
+[OfficerCode](../docs/headscale.md#officercode) routes and every operator site:
+a private HTTPS name in front of a fleet service. Do not install another web
+server on the VM; declare each name in `fleet.json`'s `sites` instead. Every
+run renders them all into one Caddyfile, `/etc/subspace-fleet/web/Caddyfile`,
+which Caddy runs as `caddy.json` beside it; a rerun keeps them, and a site
+taken out of `sites` stops being served.
+
+```json
+"sites": [
+  {
+    "name": "fleet-api",
+    "hosts": ["fleet.example.com"],
+    "address": "10.20.0.6",
+    "upstream": "stargate",
+    "certificate": "fleet.crt",
+    "key": "fleet.key",
+    "allow": ["10.20.1.5/32", "10.20.1.6/32", "10.20.0.6/32"],
+    "readGateway": { "sources": ["10.20.0.6/32"], "credential": "stargate-token" }
+  },
+  {
+    "name": "previews",
+    "hosts": ["previews.example.com"],
+    "address": "10.20.0.6",
+    "upstream": "previews",
+    "certificate": "fleet.crt",
+    "key": "fleet.key",
+    "allow": ["10.20.1.5/32", "10.20.1.6/32"],
+    "paths": ["/p/"],
+    "methods": ["GET"]
+  }
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Unique label, up to 32 lowercase letters, digits and hyphens. Refusals name it. |
+| `hosts` | One or more DNS names. The certificate must cover each one. |
+| `address`, `port` | Where the site listens: one private address the VM has (10/8, 172.16/12, 192.168/16, 100.64/10 or fc00::/7, never `0.0.0.0` or `::`), or a loopback address for a site with `overlayUser`, and a port, 443 by default, that no fleet service uses. Sites and OfficerCode on the same address and port share one listener; each hostname may appear once on it. |
+| `overlayUser` | Only for a site that an overlay node publishes with its TCP forwarding, such as a [Headscale router](../docs/headscale.md#fleet-service-access): the node's Linux account. The site then listens on loopback, and only that account, root and the operators can reach its port. |
+| `upstream` | `stargate` (Stargate's Fleet API; needs `stargate.api`), `dashboard` (Stargate's read-only dashboard), `agentsview`, `cliproxy`, `previews` (the published preview files, served directly), `api` (the Subspace API on this VM; its development sign-in, `/api/v1/auth/dev`, always gets 404, and it sees the name its clients used as `Host`) or the number of another loopback port. A fleet service is named, not given by port. |
+| `certificate`, `key` | File names in the secrets directory's `sites/` folder. Certificates come from the operator, for example through DNS-01 elsewhere; the VM runs no ACME. |
+| `allow` | Client CIDRs, at least one. Any other source gets 403 and nothing reaches the service. |
+| `paths` | Optional path prefixes, such as `/p/`. Other paths get 404. |
+| `methods` | Optional methods. Others get 403. `GET` allows `HEAD` too. |
+| `readGateway` | Optional `sources` (each also in `allow`) and `credential`, a bearer token file in `sites/`. A request from those sources may only read (GET, HEAD, OPTIONS; anything else gets 403) and reaches the service with `Authorization: Bearer <token>`, its own cookies and `X-API-Key` removed. Other allowed sources keep their own credentials. Use it for a private-network router that forwards several people's requests, such as the VM's own Headscale router. Not for `previews` or `management`. |
+| `management` | `cliproxy` only: `fleetId` and `apiOrigin` turn on the [paired CLIProxyAPI panel](../docs/headscale.md#cliproxyapi-management). |
+
+Sites accept TLS 1.2 and 1.3 over HTTP/1.1 or HTTP/2; HTTP/3 is not offered.
+A TLS handshake for a name no site declares is refused, even when a loaded
+certificate covers it. A proxied service other than `api` sees its own
+loopback address as `Host`.
+
+On a [local demo VM](../INSTALL.md#install-on-a-local-vm), `subspace-setup` adds a `local-demo-api`
+site: `api.subspace.test` on `127.0.0.1:18444` for the demo's overlay node,
+with a certificate it generates in the secrets directory.
+
+The dry run and the install refuse a site, naming it and the reason, before
+they change anything: an address that is not private or that the VM does not
+have, a missing or not owner-only file, a certificate that has expired or does
+not cover a host, a key that does not match it, a repeated hostname, an
+unknown or switched-off upstream, an empty `allow` list, or a port another
+process already listens on (the refusal names that process). Run the dry run
+as root so it can name the process.
+
+The installed copies of the site files live in `/etc/subspace-fleet/sites/`,
+root's alone, and later runs keep them, with or without a secrets directory.
+Replace a certificate or token by putting the new file in the secrets
+directory and running setup again; the web server reads each token from its
+own file on every request, so it sends only the new token from then on. Run
+setup again before a certificate expires. A site's port cannot be 80, Caddy's
+HTTP port, and a loopback port that any fleet service has or may have, the
+Subspace API's and its agent listener's included, is reached only by naming
+the service.
+
+Each site needs its port open: add it to `--allow-port` when the installer
+manages the VM firewall, and allow it in the network's own policy from the
+same sources as `allow`. The web server's account can reach only the fleet
+services its sites name. `./install.sh audit` lists each site listener with
+its address and fails one that is not private.
+
+The lockdown's agent isolation, which `subspace-setup` manages, keeps the
+Subspace API's port from every account but root, the operators and named
+services. Only `subspace-setup` changes it: after adding or removing an `api`
+site, run `sudo subspace-setup`, not `install.sh` alone, so the lockdown
+admits the web server to the API's port, or stops admitting it. A VM without
+`subspace-setup`'s lockdown has no such exception to change.
+
 ## Configuration reference
 
 | Field | Meaning and default |
@@ -2989,7 +3075,8 @@ whether at its cap or with the whole VM out of memory.
 | `proxy` | Loopback only. `port` defaults to 8317 and `requestRetries` to 2. |
 | `agentsview` | Loopback only. `enabled` defaults to `true` and `port` to 8080. See [AgentsView session history](#agentsview-session-history) for PostgreSQL, officer access and the embedding option. With `enabled: false`, the installer skips the download and removes the services from an existing install. Existing session history is kept. Use `subspace-setup --agentsview` or `--no-agentsview` to set the same option in guided setup. |
 | `operatorUsers` | Existing Linux usernames that may access the local operator interfaces and model proxy. Root always has access. Defaults to an empty array. |
-| `officerCode` | Optional [private OpenCode Web routes](../docs/headscale.md#officercode) for paired fleet administrators. When configured, the installer runs a dedicated Caddy service with one route per OpenCode officer. |
+| `officerCode` | Optional [private OpenCode Web routes](../docs/headscale.md#officercode) for paired fleet administrators. When configured, the fleet's web server serves one route per OpenCode officer on the given address and port 443. |
+| `sites` | Optional [operator sites](#operator-sites): private HTTPS names that the fleet's web server serves in front of fleet services. |
 | `toolchains` | mise tool specifications (`node`, `dotnet`, `cargo:cargo-nextest`, `github:example/tool`, ...), each with a version, a list of versions, `false`, or `{"version", "install", "options"}`. `install` is `shared` (root, into `/opt/subspace-fleet/toolchains`; the default) or `user` (each officer's own mise data directory; the default for `rust`, `dotnet` and `yarn` and for the `cargo:`, `npm:`, `gem:`, `pipx:`, `asdf:`, `vfox:` and `conda:` backends, which run third-party code while installing). Node 24 unless `node` is `false`. See [Toolchains](#toolchains). |
 | `systemPackages` | Debian package names that apt installs system-wide, such as `["zsh", "libssl-dev"]`. Default none; one taken off the list stays installed. |
 | `screenshots` | `true` (the default) installs the [screenshot tools](#screenshots), including Xvfb with keyboard maps and fonts, Playwright with its Chromium, Mermaid and Flint. `false` disables the managed Flint MCP registration and skills and skips visual tool installation. |
@@ -3031,6 +3118,7 @@ row is on.
 | `<member-id>/irc-client.pem` | An officer's existing IRC certificate and key, with `irc.auth` `certificate` ([IRC sign-in](#irc-sign-in)); without it the VM generates one | `/etc/subspace-fleet/irc-certs/<member-id>.pem`, owned by the gateway user that serves the officer |
 | `medical/sentry-auth-token`, `medical/irc-password` | The [medical ship](#medical-ship) | Root-only files that systemd gives its service |
 | `proxy-management-key` | [Crew quota](#crew-quota) notices | Root-only `/etc/subspace-fleet/extra-secrets.json`, and the gateway's quota watcher |
+| `sites/<file>` | The certificates, keys and read-gateway tokens that [operator sites](#operator-sites) name | Root-only `/etc/subspace-fleet/sites/<file>`; the web server gets copies of the certificates and keys, and each token as a file it reads per request |
 | `subspace-enrolment-token` | [A hosted Subspace API](#a-hosted-subspace-api) (`api.enrolment`): the fleet's `senr1.` enrolment token | Root-only `/etc/subspace-fleet/extra-secrets.json`, and the gateway user's `/var/lib/subspace-fleet/gateway/subspace-enrolment-token` (mode `0600`) |
 
 Upgrades without a secrets directory keep the installed copies, and
@@ -3103,10 +3191,8 @@ them from the session list. Do not type into a session while Stargate or a
 crew task is using it. Use the dashboard on
 `http://127.0.0.1:8070` and AgentsView on `http://127.0.0.1:8080` through
 the tunnel. These pages can show prompts, tool output and private code.
-Add the SSH account to `operatorUsers` before opening a tunnel. A trusted
-authenticating reverse proxy can also use an allowlisted local service
-account. If it forwards to the dashboard, set its upstream Host header to
-`127.0.0.1`.
+Add the SSH account to `operatorUsers` before opening a tunnel. To reach
+them by a private HTTPS name instead, declare an [operator site](#operator-sites).
 
 The installer loads its own `inet subspace_fleet` nftables table before
 starting fleet services. Its socket UID rules allow only root and the
@@ -3204,6 +3290,19 @@ Run the upgrade with `--dry-run` first. The installer checks every
 setting together before it changes the fleet, in the dry run and the real
 run alike, so when an upgrade introduces several new settings at once and
 one is refused, none of them is applied.
+
+- **One web server.** Previews and OfficerCode move into one Caddy service,
+  `subspace-fleet-web`, which also serves [operator sites](#operator-sites).
+  The `preview` and `officer-code` services are retired. `officerCode`'s
+  `proxyPort` and `proxyUser`, `mockupPreviews.proxyUser` and
+  `--preview-proxy-user` are gone and refused: they let a second web server
+  in front of Caddy. Move each name that server serves into `sites`, give
+  `officerCode` its `tlsCertificate` and `tlsPrivateKey`, stop and remove the
+  other server, and then upgrade. The `./install.sh cliproxy-management`
+  command is gone too; a `cliproxy` site with `management` replaces it.
+  After adding or removing an `api` site, upgrade with `sudo subspace-setup`
+  so the lockdown's exception for the API's port follows (see
+  [Operator sites](#operator-sites)).
 
 - **Screenshot tools on every fleet VM.** The next run of an existing fleet
   installs the [screenshot tools](#screenshots): Xvfb, `x11-xkb-utils`,
@@ -3470,12 +3569,15 @@ run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/fleet_checkout_test.py`,
 `python3 -B subspace-installer/tests/setup_test.py`,
 `python3 -B subspace-installer/tests/memory_test.py`,
-`python3 -B subspace-installer/tests/medical_test.py` and
+`python3 -B subspace-installer/tests/medical_test.py`,
+`python3 -B subspace-installer/tests/web_test.py` and
 `python3 -B subspace-installer/tests/toolchains_test.py` (Python 3.11 or
 later: detection reads TOML). The last builds small fixture repositories of
 the kinds the toolchain detection must read, and checks the proposal,
 including that a workflow step's `with: version:` belongs to that step's
-`uses:`.
+`uses:`. `web_test.py` and `officer_code_gateway_test.py` also run the
+rendered Caddy configuration against local fixtures when `caddy` is on
+`PATH` or `CADDY` names it, preferably the pinned release.
 
 ## Licence
 

@@ -114,7 +114,7 @@ class OfficerCodeTests(unittest.TestCase):
     options = {
         "address": "10.20.0.6", "domain": "code.fleet.example.com",
         "fleetId": "00000000-0000-4000-8000-000000000001", "apiOrigin": "https://api.example.com",
-        "proxyUser": "example-ingress", "proxyPort": 8092,
+        "tlsCertificate": "/etc/private-tls/officer-code.crt", "tlsPrivateKey": "/etc/private-tls/officer-code.key",
     }
 
     def test_only_opencode_officers_get_distinct_routes(self):
@@ -129,19 +129,162 @@ class OfficerCodeTests(unittest.TestCase):
         self.assertEqual(list(routes), [rear, captain])
         self.assertEqual(routes[captain]["url"], f"https://{captain}.code.fleet.example.com")
         rendered = officer_code.caddyfile(fleet["officerCode"], routes, {rear: 4096, captain: 4097},
-                                        lambda _: "fixture-password", Path("/fixture"), None, None)
-        self.assertIn(f"http://{captain}.code.fleet.example.com:8092", rendered)
+                                        lambda _: "fixture-password", "tls /fixture.crt /fixture.key")
+        self.assertIn(f"https://{captain}.code.fleet.example.com {{", rendered)
         self.assertIn("reverse_proxy @authorised 127.0.0.1:4097", rendered)
         self.assertIn("/officer-code-session/check", rendered)
-        self.assertIn("bind 127.0.0.1", rendered)
+        self.assertIn("bind 10.20.0.6\n    tls /fixture.crt /fixture.key", rendered)
 
     def test_private_address_and_listener_options_are_checked(self):
         for field, value in (("address", "203.0.113.42"), ("domain", "foo.example.com {"),
-                             ("apiOrigin", "https://api.example.com/path"), ("proxyPort", True)):
+                             ("apiOrigin", "https://api.example.com/path"), ("tlsPrivateKey", "key.pem")):
             with self.subTest(field), self.assertRaises(Invalid):
                 officer_code.config({**self.options, field: value}, False)
+        without_key = {key: value for key, value in self.options.items() if key != "tlsPrivateKey"}
         with self.assertRaises(Invalid):
-            officer_code.config({**self.options, "tlsPrivateKey": "/tmp/key.pem"}, False)
+            officer_code.config(without_key, False)
+        # The proxy mode put a second web server in front of Caddy; the web server now serves OfficerCode itself.
+        with self.assertRaisesRegex(Invalid, "not proxyPort, proxyUser: .* a site in sites"):
+            officer_code.config({**without_key, "proxyUser": "example-ingress", "proxyPort": 8092}, False)
+
+
+class SiteTests(unittest.TestCase):
+    site = {"name": "sessions", "hosts": ["sessions.fleet.example.com"], "address": "10.20.0.6",
+            "upstream": "agentsview", "certificate": "fleet.crt", "key": "fleet.key", "allow": ["10.20.1.5/32"]}
+
+    def test_sites_are_checked_against_the_fleet(self):
+        config = example_config()
+        config["sites"] = [self.site]
+        fleet = validate(config, officer_secrets())
+        self.assertEqual(fleet["sites"][0]["port"], 443)
+        self.assertIn(443, fleet["listeners"])
+        config["sites"] = [{**self.site, "upstream": "stargate"}]
+        with self.assertRaisesRegex(Invalid, "names stargate, which is off"):
+            validate(config, officer_secrets())
+        config["sites"] = [{**self.site, "port": 8080}]
+        with self.assertRaisesRegex(Invalid, "port 8080 is a fleet service's port"):
+            validate(config, officer_secrets())
+        config["sites"] = [{**self.site, "address": "0.0.0.0"}]
+        with self.assertRaisesRegex(Invalid, "Site sessions listens on 0.0.0.0"):
+            validate(config, officer_secrets())
+        # A raw loopback port that is any fleet service's, on or off, is refused: the service is reached only by
+        # its name, with that upstream's guards (the API's development sign-in block, say).
+        self.assertNotIn("api", config.get("stargate", {}))  # Stargate's Fleet API is off here, so 8484 is unused.
+        for target in (3000, 3001, 5432, 8070, 8080, 8086, 8090, 8317, 8484):
+            config["sites"] = [{**self.site, "upstream": target}]
+            with self.subTest(target=target), self.assertRaisesRegex(Invalid, f"upstream {target} is a fleet service"):
+                validate(config, officer_secrets())
+        config["api"] = {"url": "http://127.0.0.1:3100", "agentUrl": "http://127.0.0.1:3101"}
+        for target in (3100, 3101):
+            config["sites"] = [{**self.site, "upstream": target}]
+            with self.subTest(target=target), self.assertRaisesRegex(Invalid, f"upstream {target} is a fleet service"):
+                validate(config, api_secrets())
+        config.pop("api")
+        config["sites"] = [{**self.site, "upstream": 9000}]
+        fleet = validate(config, officer_secrets())
+        self.assertEqual(fleet["sites"][0]["target"], 9000)
+        self.assertIn(9000, fleet["listeners"])
+        config["sites"] = [{**self.site, "port": 80}]
+        with self.assertRaisesRegex(Invalid, "port 80 is Caddy's HTTP port"):
+            validate(config, officer_secrets())
+        captain = config["captains"][0]["id"]
+        config["officerCode"] = {**OfficerCodeTests.options}
+        config["sites"] = [{**self.site, "hosts": [f"{captain}.code.fleet.example.com"]}]
+        with self.assertRaisesRegex(Invalid, "which the officer code view already serves"):
+            validate(config, officer_secrets(), check_files=False)
+
+    def test_loopback_api_endpoints_are_read_the_same_way_everywhere(self):
+        api = {"url": "http://[::1]:3000", "agentUrl": "http://localhost:3101", "agentMcpUrl": "http://127.0.0.1:3101/mcp"}
+        self.assertTrue(runtime.loopback_api(api))
+        self.assertEqual(runtime.loopback_api_ports(api), {3000, 3101})
+        self.assertEqual(runtime.loopback_api_ports({"url": "https://api.example.com"}), set())
+        self.assertEqual(runtime.loopback_api_ports(None), set())
+        self.assertFalse(runtime.loopback_api({"url": "http://127.0.0.1:3100"}))
+    def test_the_web_server_reaches_only_the_services_its_sites_name(self):
+        cfg = {
+            "agentsview": {"enabled": True, "port": 8080}, "dashboard": {"port": 8070}, "proxy": {"port": 8317},
+            "stargate": {"api": {"port": 8484}}, "operators": [], "agentEgress": [], "irc": {"mode": "remote"},
+            "members": [{"id": "example", "harness": {"type": "opencode"}}], "mockupPreviews": {"enabled": False},
+            "officerCode": None, "sites": [
+                *({**self.site, "upstream": upstream} for upstream in ("agentsview", "cliproxy")),
+                *({**self.site, "name": name, "address": "127.0.0.1", "port": 18444, "overlayUser": "example-router"}
+                  for name in ("overlay-one", "overlay-two")),
+                {**self.site, "name": "overlay-other", "address": "127.0.0.2", "port": 18444,
+                 "overlayUser": "other-router"},
+                {**self.site, "name": "overlay-v6", "address": "::1", "port": 18444, "overlayUser": "other-router"},
+                # A private HTTPS site on the same port number as the loopback listeners.
+                {**self.site, "name": "private", "address": "10.20.0.6", "port": 18444},
+            ],
+        }
+        uids = {runtime.VIEW: 701, "ss-example": 703, runtime.GATEWAY: 704, runtime.web.USER: 705,
+                "example-router": 706, "other-router": 707}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "identity").mkdir()
+            with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
+                    patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
+                    patch.object(runtime.network, "resolvers", return_value=[]):
+                runtime.render_firewall(cfg)
+        rules = write.call_args_list[0].args[1]
+        self.assertIn("dport 8080 meta skuid != { 0, 701, 705 }", rules)
+        self.assertIn("dport 8317 meta skuid != { 0, 703, 704, 705 }", rules)
+        self.assertIn("dport 8070 meta skuid != { 0 }", rules)
+        self.assertIn("dport 8484 meta skuid != { 0 }", rules)
+        # Each loopback listener is for its own overlay node alone, by address and port: two sites on one listener
+        # share its rule, and another address with the same port number keeps its own account.
+        overlay = [line.strip() for line in rules.splitlines() if "18444" in line]
+        self.assertEqual(overlay, [
+            'oifname "lo" ip daddr 127.0.0.1 tcp dport 18444 meta skuid != { 0, 706 } reject with tcp reset',
+            'oifname "lo" ip daddr 127.0.0.2 tcp dport 18444 meta skuid != { 0, 707 } reject with tcp reset',
+            'oifname "lo" ip6 daddr ::1 tcp dport 18444 meta skuid != { 0, 707 } reject with tcp reset',
+            'iifname != "lo" ip daddr 127.0.0.1 tcp dport 18444 reject with tcp reset',
+            'iifname != "lo" ip daddr 127.0.0.2 tcp dport 18444 reject with tcp reset',
+            'iifname != "lo" ip6 daddr ::1 tcp dport 18444 reject with tcp reset',
+        ])
+        # The private site's port stays open to the network; only the fleet services' ports are closed to it.
+        self.assertIn('iifname != "lo" tcp dport { 8070, 8080, 8317, 8484 } reject', rules)
+
+    def test_a_management_site_turns_on_the_cliproxy_panel_with_only_the_keys_hash_and_a_writable_panel(self):
+        cfg = {"proxy": {"port": 8317, "key": "fixture", "requestRetries": 2},
+               "sites": [{**self.site, "upstream": "cliproxy", "management": {}}]}
+        with patch.object(runtime, "account", return_value=Path("/fixture")), \
+                patch.object(runtime.web, "management_hash", return_value="$2a$10$fixture") as hashed, \
+                tempfile.TemporaryDirectory() as etc, patch.object(runtime, "ETC", Path(etc)), \
+                patch.object(runtime, "save_settings") as save, patch.object(runtime, "serve_unit") as unit:
+            runtime.render_proxy(cfg, {"proxy-management-key": "fixture-management-key"})
+            options = save.call_args.args[1]["management"]
+            self.assertFalse(options["disable-control-panel"])
+            # The panel can read proxy.json back: it holds only the bcrypt form CLIProxyAPI accepts.
+            self.assertEqual(options["secret-key"], "$2a$10$fixture")
+            cache = Path(etc) / runtime.web.MANAGEMENT_HASH
+            hashed.assert_called_once_with(runtime.APP / "bin/caddy", cache, "fixture-management-key")
+            cache.write_text("digest hash\n")
+            self.assertNotIn("fixture-management-key", json.dumps(save.call_args.args[1]))
+            # CLIProxyAPI downloads its panel into its own writable home, not beside the read-only config.
+            self.assertEqual(unit.call_args.kwargs["env"], {"MANAGEMENT_STATIC_PATH": "/fixture/static"})
+            self.assertEqual(unit.call_args.kwargs["user_paths"], [Path("/fixture")])
+            cfg["sites"] = []
+            runtime.render_proxy(cfg, {"proxy-management-key": "fixture-management-key"})
+            self.assertTrue(save.call_args.args[1]["management"]["disable-control-panel"])
+            self.assertEqual(save.call_args.args[1]["management"]["secret-key"], "fixture-management-key")
+            self.assertIsNone(unit.call_args.kwargs["env"])
+            # Without the panel, the hash's cache goes.
+            self.assertFalse(cache.exists())
+
+    @unittest.skipUnless(os.environ.get("CADDY"), "Hashing the management key needs the pinned Caddy (CADDY).")
+    def test_the_management_keys_hash_is_caddys_bcrypt_at_cliproxyapis_cost_and_kept_while_the_key_is(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / runtime.web.MANAGEMENT_HASH
+            first = runtime.web.management_hash(os.environ["CADDY"], cache, "fixture-management-key")
+            self.assertRegex(first, r"^\$2a\$10\$[./A-Za-z0-9]{53}$")
+            self.assertNotIn("fixture-management-key", cache.read_text())
+            self.assertEqual(stat.S_IMODE(cache.stat().st_mode), 0o600)
+            with patch.object(runtime.web.subprocess, "run") as run:
+                self.assertEqual(runtime.web.management_hash(os.environ["CADDY"], cache, "fixture-management-key"),
+                                 first)
+            run.assert_not_called()
+            self.assertNotEqual(runtime.web.management_hash(os.environ["CADDY"], cache, "another-management-key"),
+                                first)
 
 
 class IncidentMonitoringTests(unittest.TestCase):
@@ -202,7 +345,9 @@ class FleetPolicyTests(unittest.TestCase):
             with self.assertRaisesRegex(Invalid, "preview port conflicts"):
                 validate(config, officer_secrets())
         config["mockupPreviews"] = {"port": 8090, "proxyUser": "www-data"}
-        self.assertEqual(validate(config, officer_secrets())["mockupPreviews"]["proxyUser"], "www-data")
+        with self.assertRaisesRegex(Invalid, "mockupPreviews contains an unknown field: proxyUser. .* declare a "
+                                    "previews site in sites"):
+            validate(config, officer_secrets())
 
     def test_teams_attachment_file_hosts_render_only_on_a_configured_registration(self):
         config = example_config()

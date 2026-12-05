@@ -19,7 +19,7 @@ trap cleanup EXIT
 printf 'Preparing Ubuntu smoke fixtures.\n'
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends python3 ca-certificates openssl systemd git >"$work/apt.log"
+apt-get install -y -qq --no-install-recommends python3 ca-certificates openssl systemd git iproute2 >"$work/apt.log"
 useradd --create-home fixture-operator
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/irc.key" -out "$work/irc.pem" -days 1 \
     -subj '/CN=localhost' -addext 'subjectAltName=IP:127.0.0.1' 2>/dev/null
@@ -65,9 +65,47 @@ python3 -B /installer/tests/crew_mapping_test.py
 python3 -B /installer/tests/fleet_checkout_test.py
 python3 -B /installer/tests/private_network_test.py
 test -x "$app/bin/caddy"
-test "$(stat -c '%U %G %a' "$etc/officer-code/Caddyfile")" = 'root ss-fleet-officer-code 640'
+# One web server: previews, OfficerCode and the operator site in one Caddyfile and one unit.
+test "$(stat -c '%U %G %a' "$etc/web/Caddyfile")" = 'root ss-fleet-web 640'
+test "$(grep -c '^subspace-fleet-web' "$etc/units")" = 1
+if grep -Eq '^subspace-fleet-(preview|officer-code)[.]service$' "$etc/units"; then exit 1; fi
+grep -Fq 'https://sessions.fleet.example.com {' "$etc/web/Caddyfile"
+# The read-gateway token and the management key are files Caddy reads per request, not part of its configuration.
+test "$(cat "$etc/web/tokens/sessions-token")" = fixture-sessions-token-0001
+test "$(stat -c '%U %G %a' "$etc/web/keys/management-key")" = 'root ss-fleet-web 640'
+if grep -Fq fixture-sessions-token-0001 "$etc/web/Caddyfile" "$etc/web/caddy.json"; then exit 1; fi
+test "$(stat -c '%U %a' "$etc/sites/fleet.key")" = 'root 600'
 test "$(jq -r '.[] | .officer_code.atlas.url' "$etc/officer-code-sites.json")" = 'https://atlas.code.fleet.example.com'
+grep -Fq "ExecStart=$app/bin/caddy run --config $etc/web/caddy.json" /etc/systemd/system/subspace-fleet-web.service
+"$app/bin/caddy" validate --config "$etc/web/caddy.json" >"$work/caddy-validate.log" 2>&1 ||
+    { cat "$work/caddy-validate.log" >&2; exit 1; }
 PATH="$app/bin:$PATH" python3 -B /installer/tests/officer_code_gateway_test.py
+PATH="$app/bin:$PATH" python3 -B /installer/tests/web_test.py
+# A site on every address, or on a port another process holds, is refused before anything changes.
+python3 - "$config" "$work/unsafe.json" <<'PY'
+import json
+import sys
+
+config = json.load(open(sys.argv[1]))
+config["sites"][0]["address"] = "0.0.0.0"
+json.dump(config, open(sys.argv[2], "w"))
+PY
+if "$installer" --config "$work/unsafe.json" --secrets "$secrets" --secrets-dir "$work/fleet.secrets" --dry-run \
+        --no-systemd >"$work/unsafe.log" 2>&1; then
+    exit 1
+fi
+grep -Fq 'Site sessions listens on 0.0.0.0, every address' "$work/unsafe.log"
+site_address=$(jq -r '.sites[0].address' "$config")
+python3 -m http.server --bind "$site_address" 443 >/dev/null 2>&1 &
+holder=$!
+sleep 1
+if "$installer" --config "$config" --dry-run --no-systemd >"$work/taken.log" 2>&1; then
+    kill "$holder"
+    exit 1
+fi
+kill "$holder"
+wait "$holder" 2>/dev/null || true
+grep -Fq "Site sessions: python3 already listens on $site_address:443" "$work/taken.log"
 python3 -B /installer/tests/medical_test.py
 (
     cd -- /
@@ -106,7 +144,26 @@ run_as() {
 
 python3 /installer/tests/fixture.py serve "$work" >"$work/services.log" 2>&1 &
 pids+=("$!")
-run_as proxy ss-fleet-proxy "$app/bin/cli-proxy-api" --local-model --config "$etc/proxy.json"
+# With the paired panel, CLIProxyAPI keeps its panel in its own home (the unit's MANAGEMENT_STATIC_PATH), as /etc
+# is read-only to it, and proxy.json holds only the management key's bcrypt form.
+panel_static=$(sed -n 's/^Environment="MANAGEMENT_STATIC_PATH=\(.*\)"$/\1/p' /etc/systemd/system/subspace-fleet-proxy.service)
+test "$panel_static" = "$state/proxy/static"
+management_key=$(jq -er '.tokens["proxy-management-key"]' "$etc/extra-secrets.json")
+if grep -Fq "$management_key" "$etc/proxy.json"; then exit 1; fi
+jq -er '.management["secret-key"] | test("^\\$2a\\$10\\$")' "$etc/proxy.json" >/dev/null
+run_as proxy ss-fleet-proxy env "MANAGEMENT_STATIC_PATH=$panel_static" "$app/bin/cli-proxy-api" --local-model \
+    --config "$etc/proxy.json"
+for _ in $(seq 30); do
+    [[ -d $panel_static ]] && break
+    sleep 1
+done
+test -d "$panel_static"
+# The plaintext key, which the web server and the quota watcher send, still opens the management API.
+for _ in $(seq 30); do
+    curl -fsS -o /dev/null -H "Authorization: Bearer $management_key" http://127.0.0.1:8317/v0/management/debug && break
+    sleep 1
+done
+curl -fsS -o /dev/null -H "Authorization: Bearer $management_key" http://127.0.0.1:8317/v0/management/debug
 members=(atlas orion)
 for member in "${members[@]}"; do
     run_as "$member" "ss-$member" "$app/lib/runtime.py" engine "$etc/engine-$member.json"
