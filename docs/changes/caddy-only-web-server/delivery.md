@@ -89,6 +89,9 @@ run; `render()` returns a `Plan` (files for the web server's group, the
 Caddyfile, the adapted JSON, the TLS listeners and whether a privileged port is
 needed) and does no I/O beyond `caddy adapt` on standard input; `migrate()` is
 the upgrade from the replaced servers (their files, earlier previews' group,
+shared once behind the `web-previews-shared` marker after the old publisher is
+stopped, walking with `os.fwalk` and changing each entry through a descriptor
+opened with `O_NOFOLLOW`,
 and the local demo's old gateway unit, which it hands to the installer's
 retired units). `runtime.render_web()` only writes the plan and the unit. The
 Caddyfile is: one global
@@ -181,7 +184,11 @@ accounts' own listeners are not conflicts). Both run before `install.sh`
 changes anything.
 
 **Firewall and audit (REQ-07).** `network.rules` admits `ss-fleet-web` only to
-the loopback ports of the fleet services its sites name (`web.services()`).
+the loopback ports of the fleet services its sites name (`web.services()`), and
+a rule of its own refuses it every other TCP port on this host
+(`web.local_ports()`: its sites' targets, the officer code view's engines, 443
+for the `apiOrigin` checks, and 53 for a local resolver), so it cannot reach an
+engine, local Ergo or any unnamed service.
 It also writes `/etc/subspace-fleet/web-services`, those services one per line,
 which `subspace-setup` reads to admit `ss-fleet-web` to the Subspace API's port
 3000 in the lockdown's agent isolation. The installer's own firewall cannot own
@@ -190,7 +197,17 @@ Docker's DNAT and before the fleet table, and a reject in one base chain is
 final. The render writes
 `/etc/subspace-fleet/web-listeners` (one `address port` per TLS listener);
 `audit.sh` reports each Caddy listener found there as PASS when private and
-FAIL otherwise.
+FAIL otherwise, and FAILs a recorded listener that Caddy does not hold.
+
+**Guided setup order.** `subspace-setup` decides once whether Stargate gets its
+Fleet API (`fleet_api_choice()`: `--stargate-api`, a release from v0.40.0, or
+a pinned commit's tree), and the plan, its check and the install all use that
+decision, so a `stargate` site is checked as installed. The installer's check
+(`preflight`) runs on every real run before private ingress is removed or
+quiesced, before the isolation is applied and before the API changes; until
+ingress is off, the saved answers keep the old `privateNetwork`. Site ports and
+raw upstreams are also checked against the engines' allocated ports
+(`engine-ports.json`), naming the officer, even while an engine is stopped.
 
 **Overlay sites replace `cmd/fleet-gateway` (REQ-01, REQ-02).** The Go gateway
 served per-hostname services on a loopback TLS listener that an overlay node

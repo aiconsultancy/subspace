@@ -69,12 +69,16 @@ MANAGEMENT_KEY = f"{KEYS_FOLDER}/management-key"
 # The management key's bcrypt form for CLIProxyAPI's own config, with the key's SHA-256, root's alone in
 # /etc/subspace-fleet while the paired panel is on.
 MANAGEMENT_HASH = "proxy-management-key.bcrypt"
+# bcrypt reads at most this many bytes of a key; Caddy's hash-password refuses more.
+BCRYPT_BYTES = 72
 # Files in /etc/subspace-fleet the render writes for others: the TLS listeners, which vm/audit.sh reads, and the
 # fleet services the web server connects to, which subspace-setup admits it to in the lockdown.
 LISTENERS_FILE = "web-listeners"
 SERVICES_FILE = "web-services"
 # Caddy's http_port: a site there cannot serve HTTPS.
 HTTP_PORT = 80
+HTTPS_PORT = 443
+DNS_PORT = 53
 # The folders of Layout.settings that render() owns: each holds exactly the plan's files.
 FOLDERS = ("tls", "static", TOKENS_FOLDER, KEYS_FOLDER)
 # Below this a listener needs CAP_NET_BIND_SERVICE.
@@ -166,14 +170,27 @@ def services(sites):
                    if site["upstream"] in UPSTREAMS and site["upstream"] != FILE_SERVED})
 
 
+def local_ports(cfg, engines):
+    """Every TCP port the web server may connect to on this host, where the fleet firewall refuses it any other:
+    its sites' targets, the officer code view's OpenCode engines (engines maps officers to ports), HTTPS, as
+    the management session and officer code checks reach their apiOrigin there, a name this host may serve, and
+    a local resolver's DNS over TCP."""
+    ports = {DNS_PORT, HTTPS_PORT, *(site["target"] for site in cfg["sites"] if site["target"] is not None)}
+    if options := cfg["officerCode"]:
+        ports.update(engines[officer] for officer in officer_code.roster(options, cfg["members"]))
+    return ports
+
+
 # Configuration -------------------------------------------------------------------------------------------------
 
-def config(value, ports, reserved, officer_hosts=(), protected=()):
+def config(value, ports, reserved, officer_hosts=(), protected=(), engines=None):
     """fleet.json's sites, checked, each with its loopback target port (None for previews). ports maps each fleet
     service the fleet runs, by UPSTREAMS key, to its loopback port; reserved holds the fleet's listener ports, which
     no site listens on; protected every port a fleet service has or may have, on or off, which a site reaches only
     by naming the service (with its guards), never as a loopback port; officer_hosts the (address, port, host)
-    the officer code view serves."""
+    the officer code view serves; engines the OpenCode engines' allocated ports by officer, which a site neither
+    listens on nor names."""
+    engines = engines or {}
     if value is None:
         return []
     require(isinstance(value, list), "sites must be an array of site objects.")
@@ -188,8 +205,11 @@ def config(value, ports, reserved, officer_hosts=(), protected=()):
         require(entry.keys() >= REQUIRED, f"{label} is missing {', '.join(sorted(REQUIRED - entry.keys()))}.")
         site = {"name": entry["name"]}
         site.update(listener(entry, label, reserved, overlays))
+        engine(engines, site["port"], f"{label} port")
         site["hosts"] = hostnames(entry["hosts"], site, label, hosts)
         site.update(upstream(entry["upstream"], label, ports, set(reserved) | set(protected)))
+        if type(site["upstream"]) is int:
+            engine(engines, site["target"], f"{label} upstream")
         for key in ("certificate", "key"):
             site[key] = secret_name(entry[key], f"{label} {key}")
         site["allow"] = networks(entry["allow"], f"{label} allow")
@@ -220,6 +240,12 @@ def listener(entry, label, reserved, overlays):
         require(other == overlay, f"{label} names overlayUser {overlay} on {endpoint(site)}, where site {name} "
                 f"names {other}: one loopback listener serves one overlay node.")
     return site
+
+
+def engine(engines, number, label):
+    """Refuse an OpenCode engine's port, allocated even while the engine is stopped."""
+    officer = next((officer for officer, port in engines.items() if port == number), None)
+    require(officer is None, f"{label} {number} is officer {officer}'s OpenCode engine port.")
 
 
 def hostnames(values, site, label, seen):
@@ -681,6 +707,8 @@ def site_block(site, context):
         handlers.append("respond @offMethod 403")
     upstream = site["upstream"]
     target = f"127.0.0.1:{site['target']}"
+    # The API sees the name its clients used, as its own origin; other upstreams their own loopback name.
+    host = "" if upstream == "api" else "\n            header_up Host {upstream_hostport}"
     if upstream == "api":
         matchers.append(f"@devSignIn path {DEV_SIGN_IN}*")
         handlers.append("respond @devSignIn 404")
@@ -692,8 +720,7 @@ def site_block(site, context):
         matchers.append(f"@gateway remote_ip {cidrs}")
         handlers.append("respond @gatewayWrite 403")
         handlers.append("respond @gatewayUpgrade 403")
-        handlers.append(f"""reverse_proxy @gateway {target} {{
-            header_up Host {{upstream_hostport}}
+        handlers.append(f"""reverse_proxy @gateway {target} {{{host}
             header_up Authorization "Bearer {{file.{context.tokens / gateway['credential']}}}"
             header_up -Cookie
             header_up -X-API-Key
@@ -722,11 +749,9 @@ def site_block(site, context):
     if upstream == FILE_SERVED:
         handlers.append(context.previews.strip())
     elif upstream == "api":
-        # The API sees the name its clients used, as its own origin.
         handlers.append(f"reverse_proxy {target}")
     else:
-        handlers.append(f"""reverse_proxy {target} {{
-            header_up Host {{upstream_hostport}}
+        handlers.append(f"""reverse_proxy {target} {{{host}
         }}""")
     body = "\n".join(f"        {handler}" for handler in handlers)
     return f"""{hosts} {{
@@ -786,32 +811,47 @@ LOCAL_DEMO_NETWORK = Path("/etc/subspace-local-network")
 REPLACED_DEMO_FILES = ("Caddyfile", "api.crt", "api.key")
 
 
-def migrate(etc, previews, systemd, shared):
-    """Remove the replaced servers' files and, when shared, give the web server's group read access to previews
-    published before it served them (new ones get it from the publisher's UMask and the setgid store). The
-    publisher may remove a preview meanwhile. Returns the replaced units still installed, for the installer to
-    retire."""
+# In /etc/subspace-fleet once the previews published before the web server served them are shared with it.
+PREVIEWS_SHARED = "web-previews-shared"
+
+
+def migrate(etc, previews, systemd, shared, stop_publisher):
+    """Remove the replaced servers' files and, when shared and not yet done, give the web server's group read
+    access to previews published before it served them (new ones get it from the publisher's UMask and the setgid
+    store). The publisher still running wrote with its old UMask, so stop_publisher() stops it first; the install
+    starts it again. Returns the replaced units still installed, for the installer to retire."""
     replaced = [*(etc / name for name in REPLACED_FILES), *(LOCAL_DEMO_NETWORK / name for name in REPLACED_DEMO_FILES)]
     for path in replaced:
         path.unlink(missing_ok=True)
-    if shared:
+    marker = etc / PREVIEWS_SHARED
+    if shared and not marker.exists():
+        stop_publisher()
         gid = grp.getgrnam(USER).gr_gid
-        for root, folders, names in os.walk(previews):
-            for name in [*folders, *names]:
-                try:
-                    share(Path(root) / name, gid)
-                except FileNotFoundError:
-                    continue
+        for _, folders, names, folder in os.fwalk(previews):
+            for name in (*folders, *names):
+                share(folder, name, gid)
+        marker.write_text("")
     return [unit for unit in REPLACED_UNITS if (systemd / unit).exists()]
 
 
-def share(path, gid):
-    """Give gid read access to a published preview's entry, as the publisher's UMask and setgid store would."""
-    info = path.lstat()
-    if stat.S_ISLNK(info.st_mode):
-        return
-    if info.st_gid != gid:
-        os.lchown(path, -1, gid)
-    mode = 0o2750 if stat.S_ISDIR(info.st_mode) else stat.S_IMODE(info.st_mode) & 0o700 | 0o040
-    if stat.S_IMODE(info.st_mode) != mode:
-        path.chmod(mode)
+def share(folder, name, gid):
+    """Give gid read access to a published preview's file or folder, as the publisher's UMask and setgid store
+    would. Opened without following a link, as the publisher's account may swap one in: its own links, a socket
+    and an entry it removed meanwhile are left."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOENT, errno.ENXIO):
+            return
+        raise
+    try:
+        info = os.fstat(fd)
+        if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+            return
+        if info.st_gid != gid:
+            os.fchown(fd, -1, gid)
+        mode = 0o2750 if stat.S_ISDIR(info.st_mode) else stat.S_IMODE(info.st_mode) & 0o700 | 0o040
+        if stat.S_IMODE(info.st_mode) != mode:
+            os.fchmod(fd, mode)
+    finally:
+        os.close(fd)

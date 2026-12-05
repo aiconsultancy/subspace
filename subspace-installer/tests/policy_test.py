@@ -180,6 +180,14 @@ class SiteTests(unittest.TestCase):
             with self.subTest(target=target), self.assertRaisesRegex(Invalid, f"upstream {target} is a fleet service"):
                 validate(config, api_secrets())
         config.pop("api")
+        # An OpenCode engine's allocated port, even while the engine is stopped: neither listened on nor named.
+        with patch.object(runtime, "engine_ports", return_value={"orion": 4096}):
+            for entry, refused in (({**self.site, "port": 4096}, "port 4096"),
+                                   ({**self.site, "upstream": 4096}, "upstream 4096")):
+                config["sites"] = [entry]
+                with self.subTest(refused), self.assertRaisesRegex(
+                        Invalid, f"Site sessions {refused} is officer orion's OpenCode engine port"):
+                    validate(config, officer_secrets())
         config["sites"] = [{**self.site, "upstream": 9000}]
         fleet = validate(config, officer_secrets())
         self.assertEqual(fleet["sites"][0]["target"], 9000)
@@ -192,6 +200,18 @@ class SiteTests(unittest.TestCase):
         config["sites"] = [{**self.site, "hosts": [f"{captain}.code.fleet.example.com"]}]
         with self.assertRaisesRegex(Invalid, "which the officer code view already serves"):
             validate(config, officer_secrets(), check_files=False)
+
+    def test_a_management_site_refuses_a_key_longer_than_bcrypt_reads(self):
+        config = example_config()
+        config["sites"] = [{**self.site, "upstream": "cliproxy", "management": {
+            "fleetId": "00000000-0000-4000-8000-000000000001", "apiOrigin": "https://api.example.com"}}]
+        cfg = validate(config, officer_secrets())
+        longest, longer = ({"tokens": {"proxy-management-key": "k" * size}} for size in (72, 73))
+        runtime.extra_snapshot(cfg, None, longest, False)
+        with self.assertRaisesRegex(Invalid, "supply a proxy-management-key of 20 to 72"):
+            runtime.extra_snapshot(cfg, None, longer, False)
+        # Without the paired panel the key is not hashed.
+        runtime.extra_snapshot({**cfg, "sites": []}, None, longer, False)
 
     def test_loopback_api_endpoints_are_read_the_same_way_everywhere(self):
         api = {"url": "http://[::1]:3000", "agentUrl": "http://localhost:3101", "agentMcpUrl": "http://127.0.0.1:3101/mcp"}
@@ -206,7 +226,8 @@ class SiteTests(unittest.TestCase):
             "stargate": {"api": {"port": 8484}}, "operators": [], "agentEgress": [], "irc": {"mode": "remote"},
             "members": [{"id": "example", "harness": {"type": "opencode"}}], "mockupPreviews": {"enabled": False},
             "officerCode": None, "sites": [
-                *({**self.site, "upstream": upstream} for upstream in ("agentsview", "cliproxy")),
+                *({**self.site, "upstream": upstream, "target": port}
+                  for upstream, port in (("agentsview", 8080), ("cliproxy", 8317))),
                 *({**self.site, "name": name, "address": "127.0.0.1", "port": 18444, "overlayUser": "example-router"}
                   for name in ("overlay-one", "overlay-two")),
                 {**self.site, "name": "overlay-other", "address": "127.0.0.2", "port": 18444,
@@ -216,6 +237,8 @@ class SiteTests(unittest.TestCase):
                 {**self.site, "name": "private", "address": "10.20.0.6", "port": 18444},
             ],
         }
+        for entry in cfg["sites"]:
+            entry.setdefault("target", 8080)
         uids = {runtime.VIEW: 701, "ss-example": 703, runtime.GATEWAY: 704, runtime.web.USER: 705,
                 "example-router": 706, "other-router": 707}
         with tempfile.TemporaryDirectory() as tmp:
@@ -224,8 +247,11 @@ class SiteTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
                     patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
                     patch.object(runtime.network, "resolvers", return_value=[]):
-                runtime.render_firewall(cfg)
+                runtime.render_firewall(cfg, {"example": 4096})
         rules = write.call_args_list[0].args[1]
+        # On this host the web server reaches its sites' upstreams and HTTPS, never another fleet port: not an
+        # engine (4096), the dashboard or Stargate's Fleet API, which no site names.
+        self.assertIn('oifname "lo" meta skuid 705 tcp dport != { 53, 443, 8080, 8317 } reject with tcp reset', rules)
         self.assertIn("dport 8080 meta skuid != { 0, 701, 705 }", rules)
         self.assertIn("dport 8317 meta skuid != { 0, 703, 704, 705 }", rules)
         self.assertIn("dport 8070 meta skuid != { 0 }", rules)

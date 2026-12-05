@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import pwd
 import re
+import socket
 import socketserver
 import ssl
 import stat
@@ -728,11 +729,20 @@ def check_shape(phase):
 
 def check_firewall():
     command = "import socket, sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=3).close()"
-    for user, allowed in (("fixture-operator", {8070, 8080, 8317}), ("ss-orion", {8317}), ("nobody", set())):
-        for port in (8070, 8080, 8317):
-            result = subprocess.run(["runuser", "-u", user, "--", "python3", "-c", command, str(port)], capture_output=True)
-            assert (result.returncode == 0) == (port in allowed), (user, port, result.stderr)
-    print("Kernel nftables rules restrict operator services and admit only registered model clients.")
+    # Another local port, which no service rule guards: anyone but the web server reaches it.
+    other = socket.create_server(("127.0.0.1", 0))
+    free = other.getsockname()[1]
+    try:
+        for user, allowed in (("fixture-operator", {8070, 8080, 8317, free}), ("ss-orion", {8317, free}),
+                              ("nobody", {free}), ("ss-fleet-web", {8080, 8317})):
+            for port in (8070, 8080, 8317, free):
+                result = subprocess.run(["runuser", "-u", user, "--", "python3", "-c", command, str(port)],
+                                        capture_output=True)
+                assert (result.returncode == 0) == (port in allowed), (user, port, result.stderr)
+    finally:
+        other.close()
+    print("Kernel nftables rules restrict operator services, admit only registered model clients and keep the web "
+          "server to its sites' upstreams.")
 
 
 def officer_file_tools():
