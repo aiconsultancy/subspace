@@ -134,6 +134,12 @@ origin to `--preview-url`. Ask a captain to publish a mockup and open the
 returned link from a second authorised device on the private network. All
 captains on that fleet publish beneath the same origin.
 
+For previews that colleagues can open without the fleet VPN, select
+`--preview-backend cloudflare`. The fleet publishes static bundles to a
+Cloudflare Worker that serves them after Access sign-in.
+Provision that origin on the workstation with `./install.sh preview-cloudflare`
+before enabling the backend on the VM.
+
 See [live mockup previews](subspace-installer/README.md#live-mockup-previews)
 for an existing Headscale network, port settings and reruns.
 

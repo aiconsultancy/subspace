@@ -391,6 +391,21 @@ class IncidentMonitoringTests(unittest.TestCase):
 
 
 class FleetPolicyTests(unittest.TestCase):
+    def test_cloudflare_previews_need_https_and_a_credential_path_without_a_local_port(self):
+        config = example_config()
+        config["api"] = {"url": "http://127.0.0.1:3000", "agentUrl": "http://127.0.0.1:3001"}
+        preview = {"backend": "cloudflare", "port": 3000}
+        config["mockupPreviews"] = preview
+        with self.assertRaisesRegex(Invalid, "dedicated HTTPS"):
+            validate(config, api_secrets(), check_files=False)
+        preview["url"] = "https://previews.example.com"
+        with self.assertRaisesRegex(Invalid, "absolute --preview-cloudflare-credentials-file"):
+            validate(config, api_secrets(), check_files=False)
+        preview["cloudflareCredentialsFile"] = "/etc/example-fleet/preview.json"
+        configured = validate(config, api_secrets(), check_files=False)
+        self.assertEqual(configured["mockupPreviews"]["backend"], "cloudflare")
+        self.assertFalse(runtime.web.enabled(configured))
+
     def test_preview_port_cannot_displace_local_api_listeners(self):
         config = example_config()
         config["api"] = {"url": "http://127.0.0.1:3000", "agentUrl": "http://127.0.0.1:3001"}

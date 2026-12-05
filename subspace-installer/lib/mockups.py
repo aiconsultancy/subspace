@@ -1,6 +1,8 @@
 """Installer settings and files for the fleet's static mockup previews."""
 
+import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fleet_records import normalize_web_address, require
 
@@ -26,6 +28,30 @@ def origin(value):
     address = normalize_web_address(value, problem, allow_non_loopback_http=True)
     require("/" not in address.split("://", 1)[1], problem)
     return address
+
+
+def cloudflare(options):
+    return options.get("backend") == "cloudflare"
+
+
+def local(options):
+    return options["enabled"] and not cloudflare(options)
+
+
+def backend(options):
+    """Check the selected preview origin and the path systemd passes to the publisher."""
+    selected = options.get("backend", "caddy")
+    require(selected in ("caddy", "cloudflare"), "mockupPreviews.backend must be caddy or cloudflare.")
+    if selected == "cloudflare" and options.get("enabled"):
+        address = urlsplit(options.get("url", ""))
+        require(address.scheme == "https" and address.port in (None, 443) and address.hostname
+                and re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", address.hostname),
+                "Cloudflare previews require --preview-url with a dedicated HTTPS hostname.")
+        credential = options.get("cloudflareCredentialsFile")
+        require(isinstance(credential, str) and re.fullmatch(r"/[A-Za-z0-9._/-]+", credential)
+                and ".." not in Path(credential).parts,
+                "Cloudflare previews require an absolute --preview-cloudflare-credentials-file path.")
+    return selected
 
 
 def address(options):

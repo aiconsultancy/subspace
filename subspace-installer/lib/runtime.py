@@ -1234,6 +1234,9 @@ def require_officer_tool_sources(cfg, installed_only=False):
         if isinstance(origin, str) and origin.lower().startswith("http://"):
             capabilities["mockupPreviewsHttp"] = 1
         paths.extend(mockups.SCRIPTS)
+        if mockups.cloudflare(previews):
+            capabilities["mockupPreviewsCloudflare"] = 1
+            paths.extend(("scripts/preview-cloudflare.ts", "scripts/preview-cloudflare-worker.ts"))
     if teams.get("attachmentFileHosts"):
         capabilities["teamsAttachmentFiles"] = 1
     if reply_dispatch_enabled(cfg.get("agentDispatch")):
@@ -1575,7 +1578,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         listeners += [6667 if irc["tls"] else irc["port"], irc["compose"]["tlsPort"], 8097]
     api = api_config(cfg["api"]) if "api" in cfg else None
     memory_options = memory_config(memory.config, cfg.get("memory", {}))
-    previews = fields(cfg.get("mockupPreviews", {}), "mockupPreviews", "enabled port url",
+    previews = fields(cfg.get("mockupPreviews", {}), "mockupPreviews", "enabled port url backend cloudflareCredentialsFile",
                       hint="The fleet's web server serves previews on a private name itself: declare a previews "
                       "site in sites (installer README, 'Operator sites').")
     previews = {**previews, "enabled": boolean(previews.get("enabled", True)) and bool(cfg["captains"]),
@@ -1585,6 +1588,20 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             previews["url"] = mockups.origin(previews["url"])
         except fleet_records.Refused as error:
             raise Invalid(str(error)) from None
+    try:
+        previews["backend"] = mockups.backend(previews)
+    except fleet_records.Refused as error:
+        raise Invalid(str(error)) from None
+    if check_files and previews["enabled"] and mockups.cloudflare(previews):
+        path = Path(previews["cloudflareCredentialsFile"])
+        private = read_json(path, private=True)
+        require(path.stat().st_uid == 0 and isinstance(private, dict)
+                and set(private) == {"accountId", "worker", "apiToken", "accessAudience", "accessTeam"}
+                and all(isinstance(value, str) and value for value in private.values())
+                and re.fullmatch(r"[a-f0-9]{32}", private["accountId"])
+                and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", private["worker"])
+                and re.fullmatch(r"https://[a-z0-9-]+\.cloudflareaccess\.com", private["accessTeam"]),
+                "Expected a root-owned Cloudflare publisher JSON credentials file.")
     officer_web = officer_code.config(cfg.get("officerCode"), check_files)
     # Every fleet service's loopback port, on or off, by the service keys web.UPSTREAMS and the firewall use.
     history_port = port(view_options.get("historyPort", agentsview.READER_PORT))
@@ -1595,9 +1612,9 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
              "postgres": SUBSPACE_DATABASE_PORT}
     occupied = ({ports[key] for key in ("subspace-api", "subspace-agent-api", "postgres")}
                 if memory_options["localApi"] else set())
-    if previews["enabled"] or officer_web:
+    if mockups.local(previews) or officer_web:
         occupied |= loopback_api_ports(api)
-    if previews["enabled"]:
+    if mockups.local(previews):
         require(previews["port"] >= 1024, "The unprivileged preview port must be at least 1024.")
         require(previews["port"] not in occupied, "The preview port conflicts with a local Subspace API service.")
         listeners.append(previews["port"])
@@ -1609,7 +1626,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(len(set(listeners)) == len(listeners), "Fleet listeners need distinct ports.")
     # The services a site may name, when on; and every port a service has or may have, which a site reaches only
     # by naming the service, with that upstream's guards (the API's development sign-in block, say).
-    on = {"agentsview": view["enabled"], "stargate-api": bool(stargate_api), "previews": previews["enabled"],
+    on = {"agentsview": view["enabled"], "stargate-api": bool(stargate_api), "previews": mockups.local(previews),
           "subspace-api": memory_options["localApi"] or loopback_api(api)}
     services = {key: value if on.get(key, True) else None for key, value in ports.items()}
     # Each port's owner, as a refused site names it.
@@ -2780,7 +2797,8 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
         }
     if mockups.enabled(cfg, person):
         engine.setdefault("mcp", {"servers": {}})["servers"][mockups.MCP] = {
-            "type": "local", "command": mockup_command(cfg, person), "timeout": 35_000,
+            "type": "local", "command": mockup_command(cfg, person),
+            "timeout": 95_000 if mockups.cloudflare(cfg["mockupPreviews"]) else 35_000,
         }
     if has_repository_refresh(cfg, person):
         servers = engine.setdefault("mcp", {"servers": {}})["servers"]
@@ -3319,7 +3337,8 @@ def render_mockups(cfg):
         mockups.TMPFILES.unlink(missing_ok=True)
         return []
     # The web server, whose account render() creates first, reads the published previews through the group.
-    home = account(mockups.USER, STATE / mockups.STORE, 0o2750, web.USER)
+    local = mockups.local(options)
+    home = account(mockups.USER, STATE / mockups.STORE, 0o2750 if local else 0o700, web.USER if local else None)
     sockets = mockups.SOCKETS
     directory(sockets.parent, 0o711)
     directory(sockets, 0o711)
@@ -3334,10 +3353,14 @@ def render_mockups(cfg):
         private_sockets.append(path)
     write(mockups.TMPFILES, "\n".join(tmpfiles) + "\n", 0o644)
 
-    broker = [*stargate_tool(cfg, mockups.SCRIPT), "broker", str(home), str(sockets),
-              mockups.address(options) + "/", *captains]
-    return [serve_unit(PREVIEW_PUBLISHER, "Stargate mockup publisher", " ".join(broker), mockups.USER,
-                       user_paths=[home, *private_sockets], toolchain=False, umask="0027")]
+    broker = [*stargate_tool(cfg, mockups.SCRIPT), "broker" if local else "broker-cloudflare",
+              str(home), str(sockets), mockups.address(options) + "/"]
+    credential = None
+    if not local:
+        credential = Path(options["cloudflareCredentialsFile"])
+        broker.append(f"%d/{credential.name}")
+    return [serve_unit(PREVIEW_PUBLISHER, "Stargate mockup publisher", " ".join([*broker, *captains]), mockups.USER,
+                       user_paths=[home, *private_sockets], toolchain=False, umask="0027", credential=credential)]
 
 
 def render_web(cfg, ports, seed, tokens, after):
@@ -3442,7 +3465,7 @@ def render_firewall(cfg, engines):
         ports["stargate-api"] = cfg["stargate"]["api"]["port"]
     preview_clients = set()
     previews = cfg["mockupPreviews"]
-    if previews["enabled"]:
+    if mockups.local(previews):
         ports["previews"] = previews["port"]
         preview_clients = {officers[person["id"]] for person in cfg["members"] if mockups.enabled(cfg, person)}
         for uid in preview_clients:
@@ -5119,8 +5142,12 @@ def main(args):
             for line in screenshots.plan_lines(cfg["screenshots"], screenshots.pins(), screenshots.release()):
                 print(line)
             preview = cfg["mockupPreviews"]
-            print(f"Captain previews: Caddy on loopback port {preview['port']}; links use {mockups.address(preview)}."
-                  if preview["enabled"] else "Captain previews are off.")
+            if mockups.local(preview):
+                print(f"Captain previews: Caddy on loopback port {preview['port']}; links use {mockups.address(preview)}.")
+            elif preview["enabled"]:
+                print(f"Captain previews: Cloudflare Access at {mockups.address(preview)}.")
+            else:
+                print("Captain previews are off.")
             if options := cfg["officerCode"]:
                 names = ", ".join(route["url"] for route in officer_code.roster(options, cfg["members"]).values())
                 print(f"OfficerCode serves {names} on {options['address']}:443.")
@@ -5155,7 +5182,8 @@ def main(args):
         # In install.sh's activation, just before the units start: previews published before the web server served
         # them become its group's (lib/web.py share_previews).
         unit = f"{PREFIX}{PREVIEW_PUBLISHER}.service"
-        if (SYSTEMD / unit).is_file():
+        config = read_json(ETC / "fleet.json", private=True)
+        if (SYSTEMD / unit).is_file() and not mockups.cloudflare(config.get("mockupPreviews", {})):
             web.share_previews(ETC, STATE / mockups.STORE, lambda: stop_units([unit]),
                                lambda: subprocess.run(["systemctl", "start", unit], check=False))
     elif verb == "memory-summary":

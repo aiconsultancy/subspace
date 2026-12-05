@@ -87,6 +87,8 @@
 #   --assignment-requests | --no-assignment-requests (default on with agent dispatch)
 #   --ready-for-agents-offers | --no-ready-for-agents-offers (default on with agent dispatch)
 #   --mockup-previews | --no-mockup-previews (default on)
+#   --preview-backend caddy|cloudflare (default caddy)
+#   --preview-cloudflare-credentials-file FILE   private Cloudflare publisher credentials
 #   --impeccable | --no-impeccable (default on); --preview-url HTTP_OR_HTTPS_ORIGIN|tunnel
 #   --usage-guard | --no-usage-guard (default on)
 #   --usage-guard-warning | --usage-guard-cutoff [PROVIDER=]PERCENT
@@ -158,6 +160,9 @@ usage() {
 # Arguments ------------------------------------------------------------------
 
 case ${1:-} in
+    preview-cloudflare)
+        shift
+        exec python3 -B "$root/subspace-installer/lib/cloudflare_previews.py" "$@" ;;
     headscale|headscale-router)
         command=$1; shift
         exec bash "$root/subspace-installer/vm/$command.sh" "$@" ;;
@@ -186,6 +191,7 @@ while [ $# -gt 0 ]; do
         --install-deps) install_deps=true; shift ;;
         --irc-server) irc_target=${2:?}; shift 2 ;;
         --api-target) api_target=${2:?}; shift 2 ;;
+        --preview-cloudflare-credentials-file) preview_cloudflare_credentials_file=${2:?}; shift 2 ;;
         --database-url-file) database_url_file=${2:?}; shift 2 ;;
         --database-ca-file) database_ca_file=${2:?}; shift 2 ;;
         --irc-operator-password-file) irc_operator_password_file=${2:?}; shift 2 ;;
@@ -1030,6 +1036,20 @@ do_install() {
         vm sudo -n sh -c "'umask 077; mkdir -p $inputs; cat > $inputs/database-url.new && mv -f $inputs/database-url.new $inputs/database-url'" < "$database_url_file" ||
             die "Could not copy the database URL to the VM."
         passthrough+=(--database-url-file "$inputs/database-url")
+    fi
+    if [ -n "${preview_cloudflare_credentials_file:-}" ]; then
+        local preview_perms preview_remote
+        [ -f "$preview_cloudflare_credentials_file" ] && [ -r "$preview_cloudflare_credentials_file" ] ||
+            die "Cannot read --preview-cloudflare-credentials-file."
+        if [ "$os" = Darwin ]; then
+            preview_perms=$(stat -f %Lp "$preview_cloudflare_credentials_file")
+        else
+            preview_perms=$(stat -c %a "$preview_cloudflare_credentials_file")
+        fi
+        case $preview_perms in [0-7]00) ;; *) die "Set the Cloudflare publisher credentials file to mode 0600." ;; esac
+        preview_remote=$(vm sudo -n sh -c "'umask 077; mkdir -p $inputs; f=\$(mktemp $inputs/preview-cloudflare.XXXXXXXX) && if cat > \"\$f\"; then printf \"%s\\n\" \"\$f\"; else rm -f \"\$f\"; exit 1; fi'" < "$preview_cloudflare_credentials_file") ||
+            die "Could not copy the Cloudflare publisher credentials to the VM."
+        passthrough+=(--preview-cloudflare-credentials-file "$preview_remote")
     fi
     local view_option view_file view_name view_perms view_remote
     for view_option in database reader; do
