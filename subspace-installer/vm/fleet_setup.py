@@ -2095,11 +2095,18 @@ def stargate_release(answers):
     if answers.get("stargateRef"):
         return "pinned", answers["stargateRef"]
     tag, ref = latest_stargate()
-    if answers.get("agentDispatch"):
-        compatible = runtime.shared_fleet_dispatch_ref(tag, ref)
-        if compatible != ref:
-            return "pinned", compatible
-    return tag, ref
+    return tag, runtime.shared_fleet_dispatch_ref(tag, ref) if answers.get("agentDispatch") else ref
+
+
+def requested_fleet_api(answers, tag, *, checkout):
+    setting = answers["stargateApi"]
+    if setting != "auto":
+        return setting == "on"
+    if checkout:
+        return True
+    if tag != "pinned":
+        return tuple(int(part) for part in tag[1:].split(".")) >= (0, 40, 0)
+    return None
 
 
 def dispatch_uses_api(answers):
@@ -2238,14 +2245,14 @@ def run_inputs(answers, members, secret_store, stargate_ref, irc_ref, api_block=
     return config, private
 
 
-def planned_run_inputs(answers, members, secret_store, stargate_ref):
+def planned_run_inputs(answers, members, secret_store, stargate_ref, *, stargate_api=False):
     """The inputs a real run writes, as far as is known before the API runs, for the installer's check: the
     API settings it will have (planned_api_block), with stand-ins for the tokens it will get."""
     block = planned_api_block(answers)
     legacy_dispatch = block and answers.get("agentDispatch") and not answers.get("decisionOutcomeDms")
     dispatch = PLANNED_TOKENS["rearAdmiralApiToken"] if legacy_dispatch else ""
     return run_inputs(answers, members, secret_store, stargate_ref, hashlib.sha1(b"dry-run").hexdigest(), block,
-                      False, PLANNED_TOKENS["apiToken"] if block else "", dispatch_token=dispatch)
+                      stargate_api, PLANNED_TOKENS["apiToken"] if block else "", dispatch_token=dispatch)
 
 
 def installed_stargate_source():
@@ -3963,7 +3970,10 @@ def configure(args):
             "existing PostgreSQL, restore a dump of that database there and set up a fresh VM with "
             "--database-url-file (installer README, 'An existing PostgreSQL').")
     stargate_tag, stargate_ref = stargate_release(answers)
-    say(f"installing Stargate {stargate_tag} ({stargate_ref[:12]})")
+    checkout = bool(read_json(INPUTS / "fleet.json", {}).get("fleetCheckout"))
+    stargate_api = requested_fleet_api(answers, stargate_tag, checkout=checkout)
+    title = "compatible commit" if stargate_ref == runtime.SHARED_FLEET_DISPATCH_REF else stargate_tag
+    say(f"installing Stargate {title} ({stargate_ref[:12]})")
     check_usage_guard_source(answers, rear, stargate_ref)
     members = roster(answers, rear, captains)
     check_officer_tool_source(answers, members, stargate_ref)
@@ -4011,7 +4021,8 @@ def configure(args):
                           history, dispatch_token if dispatch is None else dispatch)
 
     def planned_inputs():
-        return planned_run_inputs(answers, members, secret_store, stargate_ref)
+        return planned_run_inputs(answers, members, secret_store, stargate_ref,
+                                  stargate_api=bool(stargate_api) if checkout else False)
 
     def write_inputs(*args):
         config, private = inputs(*args)
@@ -4089,11 +4100,6 @@ def configure(args):
                 raise SetupError(str(error)) from None
 
     irc_ref = irc_source() if local_irc else None
-    # Releases from v0.40.0 have the Fleet API; a pinned commit is checked after it is installed.
-    stargate_api = {"on": True, "off": False}.get(answers["stargateApi"])
-    if stargate_api is None and stargate_tag != "pinned":
-        stargate_api = tuple(int(part) for part in stargate_tag[1:].split(".")) >= (0, 40, 0)
-
     # The API and PostgreSQL come first. On a single host, Ergo keeps its history in the
     # same PostgreSQL (a second database), so the fleet installer runs once with both.
     # Keep the agents away from operator-only ports and cloud metadata before any service starts.

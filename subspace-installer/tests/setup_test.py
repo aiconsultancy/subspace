@@ -1503,7 +1503,7 @@ class SetupInputsTests(unittest.TestCase):
         current = ("v0.54.1", "b" * 40)
         with patch.object(fleet_setup, "latest_stargate", return_value=older):
             self.assertEqual(fleet_setup.stargate_release({"agentDispatch": True}),
-                             ("pinned", runtime.SHARED_FLEET_DISPATCH_REF))
+                             ("v0.54.0", runtime.SHARED_FLEET_DISPATCH_REF))
             self.assertEqual(fleet_setup.stargate_release({"agentDispatch": False}), older)
         with patch.object(fleet_setup, "latest_stargate", return_value=current):
             self.assertEqual(fleet_setup.stargate_release({"agentDispatch": True}), current)
@@ -2052,6 +2052,22 @@ class AgentDispatchSetupTests(unittest.TestCase):
             require_decision_dm_source(checkout, current)
             (cache.parent / f"stargate-{current}").symlink_to(checkout, target_is_directory=True)
             require_decision_dm_source(checkout, current, installed_only=True)
+
+    def test_planned_checkout_keeps_the_fleet_api_for_a_hosted_pinned_dispatcher(self):
+        answers, rear, captains = answers_for([*self.argv, "--agent-dispatch", "--no-assignment-requests"])
+        answers.update(api=False, apiUrl="https://api.example.com", stargateApi="auto")
+        members = fleet_setup.roster(answers, rear, captains)
+        store = fleet_setup.Secrets(fleet_setup.INPUTS, answers["slug"], None)
+        checkout = {"defaultRepository": "project", "calendar": "*-*-* 03:00:00"}
+        fleet_setup.write_fleet(fleet_setup.INPUTS / "fleet.json", {
+            "repositories": [{"id": "project", "url": "https://github.com/example/project.git"}],
+            "fleetCheckout": checkout,
+        })
+        stargate_api = fleet_setup.requested_fleet_api(answers, "pinned", checkout=True)
+        config, secrets = fleet_setup.planned_run_inputs(
+            answers, members, store, runtime.SHARED_FLEET_DISPATCH_REF, stargate_api=stargate_api,
+        )
+        self.assertEqual(validate(config, secrets, check_files=False)["fleetCheckout"], checkout)
 
     def test_decision_dms_and_issue_dispatch_share_enrolled_identity(self):
         answers, rear, captains = answers_for([*self.argv, "--agent-dispatch", "--no-assignment-requests"])
