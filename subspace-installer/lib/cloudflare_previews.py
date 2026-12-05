@@ -43,7 +43,7 @@ class Cloudflare:
         except HTTPError as error:
             try:
                 codes = ", ".join(str(item["code"]) for item in json.load(error).get("errors", []))
-            except (ValueError, AttributeError, KeyError, TypeError):
+            except (OSError, HTTPException, ValueError, AttributeError, KeyError, TypeError):
                 codes = ""
             raise Refused(f"{method} {path} returned HTTP {error.code} ({codes or 'no API error code'}).") from None
         except (OSError, HTTPException, ValueError):
