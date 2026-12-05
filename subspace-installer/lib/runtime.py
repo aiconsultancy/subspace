@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agent_files import collect_cloud, private_directory, private_file, provision_cloud, write_private
 import agentsview
@@ -638,7 +639,7 @@ def agent_dispatch_config(value, api, agents):
     Timings default to Stargate's own and use its ranges, so the generated block always passes its check.
     """
     value = fields(value, "agentDispatch", "enabled decisionOutcomeDms pollIntervalSeconds answerTimeoutSeconds retryLadderSeconds "
-                   "assignmentRequests assignmentReminderSeconds readyOffers commentReplyWake")
+                   "assignmentRequests assignmentReminderSeconds readyOffers commentReplyWake morningSummary")
     settings = {
         "enabled": boolean(value.get("enabled", False)),
         "decisionOutcomeDms": boolean(value.get("decisionOutcomeDms", False)),
@@ -657,9 +658,24 @@ def agent_dispatch_config(value, api, agents):
                                                              "agentDispatch.assignmentReminderSeconds", 3600, 604800)
     settings["retryLadderSeconds"] = [dispatch_seconds(wait, "Each agentDispatch.retryLadderSeconds entry", 60, 604800)
                                       for wait in ladder]
-    if not (settings["enabled"] or settings["decisionOutcomeDms"]):
+    summary = value.get("morningSummary", False)
+    if summary is not False:
+        summary = fields(summary, "agentDispatch.morningSummary", "scope timezone", ["scope", "timezone"])
+        require(summary["scope"] == "initiative", "The fleet installer supports initiative morning summaries.")
+        require(api and api.get("enrolment"), "Initiative morning summaries require signed officer access (api.enrolment).")
+        timezone = string(summary["timezone"], "initiative morning summary time zone")
+        try:
+            ZoneInfo(timezone)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise Invalid("Choose an IANA time zone for the initiative morning summary.") from None
+        settings["morningSummary"] = {"scope": "initiative", "timezone": timezone}
+    if not (settings["enabled"] or settings["decisionOutcomeDms"] or "morningSummary" in settings):
         return None
-    option = "agentDispatch.decisionOutcomeDms" if settings["decisionOutcomeDms"] else "agentDispatch.enabled"
+    if summary is False and "morningSummary" in value:
+        settings["morningSummary"] = False
+    option = "agentDispatch.enabled"
+    if not settings["enabled"]:
+        option = "agentDispatch.decisionOutcomeDms" if settings["decisionOutcomeDms"] else "agentDispatch.morningSummary"
     require(api is not None, f"Dispatch is on but the fleet has no Subspace API registration. Set api.url or switch {option} off.")
     if settings["decisionOutcomeDms"]:
         require(api.get("enrolment"), "Decision outcome DMs require signed officer access (api.enrolment). "
@@ -1209,6 +1225,20 @@ def require_peer_message_source(cfg, installed_only=False):
 
 
 def require_officer_tool_sources(cfg, installed_only=False):
+    dispatch = cfg.get("agentDispatch") or {}
+    if "morningSummary" in dispatch:
+        ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
+        if dispatch["morningSummary"] is False:
+            path, marker = "src/config/composition.ts", "morningSummary: Schema.optional"
+        else:
+            path = "src/app/morning-summary.ts"
+            active = dispatch.get("enabled") or dispatch.get("decisionOutcomeDms")
+            marker = 'options.scope === "initiative"' if active else '"socketPath" in dispatch.api'
+        check_stargate_source(
+            stargate_checkout(ref), repo, ref, path,
+            "The morning summary setting needs a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
+            installed_only, marker=marker, pinned=True,
+        )
     paths = []
     capabilities = {}
     manifest = "scripts/officer-tools-contract.json"
@@ -4326,6 +4356,11 @@ def agent_dispatch_settings(cfg):
         **({"decisionOutcomeDms": True} if dispatch["decisionOutcomeDms"] else {}),
         **{key: dispatch[key] for key in DISPATCH_DEFAULTS},
     }
+    if "morningSummary" in dispatch:
+        summary = dispatch["morningSummary"]
+        block["morningSummary"] = summary
+        if summary and not signed:
+            block["morningSummary"] = {**summary, "socketPath": str(agent_socket(rear["id"]))}
     if supports_assignment_requests and dispatch["enabled"]:
         block["readyOffers"] = dispatch["readyOffers"]
         block["assignmentRequests"] = {
