@@ -37,6 +37,7 @@ pub enum HeadscaleState {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Invite {
+    pub invite_id: Option<Uuid>,
     invite: Secret,
     member_id: Option<Uuid>,
     expires_at: DateTime<Utc>,
@@ -95,6 +96,14 @@ pub struct InviteOptions {
     pub headscale_coordinator: Option<String>,
     #[serde(default)]
     pub member_invite_requests: bool,
+    pub browser_pairing_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteRecord {
+    pub redeemed_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +130,12 @@ impl Client {
             None => self.get(&["me", "devices"], &[]),
         }?;
         Ok(list.items)
+    }
+
+    /// Reads the record of an invite for another of the caller's devices.
+    pub fn own_pairing_invite(&self, id: Uuid) -> Result<InviteRecord, Error> {
+        self.pairing_available()?;
+        self.get(&["me", "pairing", "invites", &id.to_string()], &[])
     }
 
     /// Issues a sign-in invite once. Only the issuing response contains its code.

@@ -806,6 +806,7 @@ function routes(
       inviteHandlers({
         audience: options.deviceTokenAudience,
         reservedUsernames: options.reservedUsernames,
+        browserPairingUrl: options.web.pairingUrl,
         workosSignInDisabled,
         entraAdminRole: options.entra?.adminRole ?? null,
         headscale: options.headscale,
@@ -857,7 +858,9 @@ function routes(
     managementCheck(options.fleetManagement).pipe(HttpRouter.provideRequest(resources)),
     // The web app, behind every route above, and its sign-in settings, on this listener only.
     clientConfigRoute(options),
-    options.web.directory ? webAppRoutes(options.web.directory, appHeaders(options)) : Layer.empty,
+    options.web.directory
+      ? webAppRoutes(options.web.directory, appHeaders(options), options.web.pairingUrl !== null)
+      : Layer.empty,
     jobs,
     sharedProblems("A valid Subspace access token is required."),
   );

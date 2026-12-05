@@ -18,6 +18,7 @@ import { inviteRouteStoreSqlite } from "./stores/invite-routes/sqlite";
 import {
   issueOwnPairingInviteWith,
   issuePairingInviteWith,
+  ownPairingInviteWith,
   listPendingInvitesWith,
   type OwnPairingInviteRequest,
   type PairingInviteRequest,
@@ -38,6 +39,7 @@ export interface InvitePolicy {
   readonly audience: string | null;
   /** The operator's reserved usernames, in lower case, for a member created with an invite. */
   readonly reservedUsernames: ReadonlySet<string>;
+  readonly browserPairingUrl?: string | null;
   readonly workosSignInDisabled: boolean;
   /** The Entra app role that makes a person an administrator, or null (ENTRA_ADMIN_ROLE). */
   readonly entraAdminRole: string | null;
@@ -103,6 +105,7 @@ export const inviteGroup = HttpApiGroup.make("invites")
       success: Schema.Struct({
         headscaleCoordinator: Schema.optional(Schema.String),
         memberInviteRequests: Schema.optional(Schema.Literal(true)),
+        browserPairingUrl: Schema.optional(Schema.String),
       }),
       error: endpointErrors,
     }).annotate(
@@ -124,6 +127,14 @@ export const inviteGroup = HttpApiGroup.make("invites")
     }).annotate(
       OpenApi.Description,
       `A person who signs in, with a provider account or a paired device, issues a single-use invite that pairs another of their own devices (201). ${lifetimes} 403 for an agent; 404 when this API does not pair devices, with type ${problemTypes.pairingUnavailable}. The other problems, including 400 for a malformed body, are about:blank.`,
+    ),
+    HttpApiEndpoint.get("getOwnPairingInvite", "/me/pairing/invites/:inviteId", {
+      params: { inviteId: Uuid },
+      success: PairingInvite,
+      error: endpointErrors,
+    }).annotate(
+      OpenApi.Description,
+      "Read the status of an invite for your own device, including when it was used or revoked. The invite text is only shown when it is issued.",
     ),
     HttpApiEndpoint.get("listPairingInvites", "/pairing/invites", {
       success: Schema.Struct({ items: Schema.Array(PairingInvite) }),
@@ -179,6 +190,9 @@ export const inviteHandlers =
           ...(policy.audience && caller.role === "admin" && !caller.agentRank
             ? { memberInviteRequests: true as const }
             : {}),
+          ...(policy.browserPairingUrl && !caller.agentRank
+            ? { browserPairingUrl: policy.browserPairingUrl }
+            : {}),
         })),
       )
       .handle("issuePairingInvite", ({ payload }) =>
@@ -189,6 +203,13 @@ export const inviteHandlers =
       .handle("issueOwnPairingInvite", ({ payload }) =>
         handleDb(
           Effect.flatMap(CurrentMember, (caller) => issueOwnPairingInvite(caller, payload, policy)),
+        ),
+      )
+      .handle("getOwnPairingInvite", ({ params }) =>
+        handleDb(
+          Effect.flatMap(CurrentMember, (caller) =>
+            withStore((store) => ownPairingInviteWith(store, caller, params.inviteId)),
+          ),
         ),
       )
       .handle("listPairingInvites", () =>

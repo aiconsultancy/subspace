@@ -2239,6 +2239,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/pairing/invites/{inviteId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the status of an invite for your own device, including when it was used or revoked. The invite text is only shown when it is issued. */
+        get: operations["invites.getOwnPairingInvite"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/pairing/invites/{inviteId}": {
         parameters: {
             query?: never;
@@ -3412,7 +3429,14 @@ export interface components {
                 items: components["schemas"]["IssueFields"][];
                 nextCursor: string | null;
             } | null;
-            relations: null;
+            relations: {
+                items: components["schemas"]["IssueRelation"][];
+                nextCursor: string | null;
+            };
+            subscription: {
+                subscribed: boolean;
+                explicitChoice: boolean;
+            };
             humanApproval?: {
                 items: {
                     /** Format: uuid */
@@ -3428,108 +3452,6 @@ export interface components {
                 allMet: boolean;
                 frontendDesignRequired: boolean;
             } | null;
-        };
-        IssueFields: {
-            /** Format: uuid */
-            id: string;
-            identifier: string;
-            /** Format: uuid */
-            projectId: string;
-            projectKey: string;
-            /** @enum {string} */
-            type: "issue" | "tracker";
-            title: string;
-            summary: string | null;
-            state: components["schemas"]["StateSummary"];
-            assignee: components["schemas"]["Person"] | null;
-            readyForAgents: boolean;
-            owner: components["schemas"]["Person"] | null;
-            priority: number;
-            estimate: number | null;
-            dueDate: string | null;
-            labels: components["schemas"]["Label"][];
-            milestoneId: string | null;
-            parentId: string | null;
-            blocked: boolean;
-            archivedAt: string | null;
-            createdAt: string;
-            updatedAt: string;
-            version: number;
-            progress: {
-                total: number;
-                done: number;
-                canceled: number;
-                duplicate: number;
-                sample: {
-                    /** Format: uuid */
-                    id: string;
-                    /** @enum {string} */
-                    stateType: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled" | "duplicate";
-                }[];
-                hasMore: boolean;
-            } | null;
-            commentCount: number;
-            todoCounts: {
-                total: number;
-                done: number;
-            };
-            lastActivityAt: string;
-            lastActivity: components["schemas"]["ActivityHead"] | null;
-            relayedCrew: {
-                name: string;
-                model: string;
-            } | null;
-            provenance: null;
-            cycle: components["schemas"]["CycleSummary"] | null;
-            cycleId: string | null;
-            pullRequestSummary: {
-                total: number;
-                open: number;
-                closed: number;
-                merged: number;
-                closingPending: number;
-                checksState: null;
-                lastObservedAt: string;
-            } | null;
-        };
-        CycleSummary: {
-            /** Format: uuid */
-            id: string;
-            number: number;
-            /** @enum {string} */
-            state: "current" | "upcoming" | "closed";
-        };
-        ActivityHead: {
-            kind: string;
-            occurredAt: string;
-            actor: components["schemas"]["ActivityActor"];
-            data: Record<string, never>;
-        };
-        Label: {
-            /** Format: uuid */
-            id: string;
-            name: string;
-            color: string;
-            /** @enum {string} */
-            state: "active" | "archived";
-        };
-        StateSummary: {
-            /** Format: uuid */
-            id: string;
-            /** @enum {string} */
-            type: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled" | "duplicate";
-            name: string;
-        };
-        IssueReference: {
-            /** Format: uuid */
-            id: string;
-            identifier: string;
-            title: string;
-            summary: string | null;
-            /** @enum {string} */
-            type: "issue" | "tracker";
-            state: components["schemas"]["StateSummary"];
-            archived: boolean;
         };
         IssueRelation: {
             /** Format: uuid */
@@ -3595,6 +3517,108 @@ export interface components {
             } | null;
             /** @enum {string} */
             kind: "blocks" | "blockedBy" | "relatedTo" | "duplicateOf" | "duplicatedBy";
+        };
+        CycleSummary: {
+            /** Format: uuid */
+            id: string;
+            number: number;
+            /** @enum {string} */
+            state: "current" | "upcoming" | "closed";
+        };
+        ActivityHead: {
+            kind: string;
+            occurredAt: string;
+            actor: components["schemas"]["ActivityActor"];
+            data: Record<string, never>;
+        };
+        Label: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            color: string;
+            /** @enum {string} */
+            state: "active" | "archived";
+        };
+        StateSummary: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            type: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled" | "duplicate";
+            name: string;
+        };
+        IssueFields: {
+            /** Format: uuid */
+            id: string;
+            identifier: string;
+            /** Format: uuid */
+            projectId: string;
+            projectKey: string;
+            /** @enum {string} */
+            type: "issue" | "tracker";
+            title: string;
+            summary: string | null;
+            state: components["schemas"]["StateSummary"];
+            assignee: components["schemas"]["Person"] | null;
+            readyForAgents: boolean;
+            owner: components["schemas"]["Person"] | null;
+            priority: number;
+            estimate: number | null;
+            dueDate: string | null;
+            labels: components["schemas"]["Label"][];
+            milestoneId: string | null;
+            parentId: string | null;
+            blocked: boolean;
+            archivedAt: string | null;
+            createdAt: string;
+            updatedAt: string;
+            version: number;
+            progress: {
+                total: number;
+                done: number;
+                canceled: number;
+                duplicate: number;
+                sample: {
+                    /** Format: uuid */
+                    id: string;
+                    /** @enum {string} */
+                    stateType: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled" | "duplicate";
+                }[];
+                hasMore: boolean;
+            } | null;
+            commentCount: number;
+            todoCounts: {
+                total: number;
+                done: number;
+            };
+            lastActivityAt: string;
+            lastActivity: components["schemas"]["ActivityHead"] | null;
+            relayedCrew: {
+                name: string;
+                model: string;
+            } | null;
+            provenance: null;
+            cycle: components["schemas"]["CycleSummary"] | null;
+            cycleId: string | null;
+            pullRequestSummary: {
+                total: number;
+                open: number;
+                closed: number;
+                merged: number;
+                closingPending: number;
+                checksState: null;
+                lastObservedAt: string;
+            } | null;
+        };
+        IssueReference: {
+            /** Format: uuid */
+            id: string;
+            identifier: string;
+            title: string;
+            summary: string | null;
+            /** @enum {string} */
+            type: "issue" | "tracker";
+            state: components["schemas"]["StateSummary"];
+            archived: boolean;
         };
         IdempotentIssue: {
             relations?: {
@@ -23678,6 +23702,7 @@ export interface operations {
                     "application/json": {
                         headscaleCoordinator?: string | null;
                         memberInviteRequests?: true | null;
+                        browserPairingUrl?: string | null;
                     };
                 };
             };
@@ -23965,6 +23990,100 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PairingInviteIssued"];
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description Problem401 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem401"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
+    "invites.getOwnPairingInvite": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                inviteId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description PairingInvite */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingInvite"];
                 };
             };
             /** @description Problem400 */

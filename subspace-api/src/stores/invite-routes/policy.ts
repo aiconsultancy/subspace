@@ -449,6 +449,17 @@ export const issueOwnPairingInviteWith = (
     );
   });
 
+/** Read the caller's own device invite, including after it has been spent. */
+export const ownPairingInviteWith = (store: InviteRouteStore, caller: Caller, inviteId: string) =>
+  store.snapshot((edits) =>
+    Effect.gen(function* () {
+      const row = yield* edits.inviteRow(caller.organisationId, inviteId);
+      if (caller.agentRank || row?.userId !== caller.id || row.createdById !== caller.id)
+        return yield* Effect.fail(problem(404, "Pairing invite was not found."));
+      return inviteDto(row);
+    }),
+  );
+
 /**
  * An administrator lists the organisation's pending invites, newest first: those that would pair
  * a device now. Stored invites whose issuer no longer vouches for them, which redemption refuses,

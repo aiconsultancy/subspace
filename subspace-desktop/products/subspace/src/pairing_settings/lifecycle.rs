@@ -1,9 +1,9 @@
 //! Keep invite work and feedback available across Settings windows.
-use super::Page;
+use super::{InviteNetwork, Member, Page, error_message};
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext, Context, Entity, Global, WeakEntity, Window,
 };
-use subspace_api_client::signed_in_generation;
+use subspace_api_client::{Error, issue_writes::IssueSaveError, signed_in_generation};
 use uuid::Uuid;
 
 /// Preserve an outstanding invite or its result for the current sign-in.
@@ -20,7 +20,7 @@ pub(super) fn retained_page(window: &mut Window, cx: &mut App) -> AnyView {
         .filter(|page| page.account == account)
         .map(|page| page.view.clone());
     if let Some(page) = &previous
-        && page.read(cx).has_pending_member_invite()
+        && (page.read(cx).has_pending_member_invite() || page.read(cx).keep_browser_invite())
     {
         if page.read(cx).window != window.window_handle() {
             page.update(cx, |page, cx| {
@@ -44,6 +44,7 @@ pub(super) fn retained_page(window: &mut Window, cx: &mut App) -> AnyView {
 #[derive(Clone)]
 pub(super) enum Message {
     Device(String),
+    Browser(String),
     MemberInvite {
         text: String,
         recovery: Option<Uuid>,
@@ -53,19 +54,59 @@ pub(super) enum Message {
 impl Message {
     pub(super) fn text(&self) -> &str {
         match self {
-            Self::Device(text) | Self::MemberInvite { text, .. } => text,
+            Self::Device(text) | Self::Browser(text) | Self::MemberInvite { text, .. } => text,
         }
     }
 
     pub(super) fn recovery_member(&self) -> Option<Uuid> {
         match self {
             Self::MemberInvite { recovery, .. } => *recovery,
-            Self::Device(_) => None,
+            Self::Device(_) | Self::Browser(_) => None,
         }
     }
 }
 
+pub(super) struct InviteOptions {
+    pub(super) people: Option<Result<Vec<Member>, IssueSaveError>>,
+    pub(super) network: InviteNetwork,
+    pub(super) member_invites: bool,
+    pub(super) browser_url: Option<url::Url>,
+}
+
 impl Page {
+    pub(super) fn apply_invite_options(
+        &mut self,
+        result: Result<InviteOptions, Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.admin = false;
+        self.member_invites = false;
+        match result {
+            Ok(options) => {
+                self.invite_network = options.network;
+                self.browser_url = options.browser_url;
+                match options.people {
+                    Some(Ok(choices)) => {
+                        self.admin = true;
+                        self.member_invites = options.member_invites;
+                        self.set_member_choices(choices, window, cx);
+                    }
+                    Some(Err(_)) => {
+                        self.message.get_or_insert_with(|| {
+                            Message::Device("Could not load fleet members.".into())
+                        });
+                    }
+                    None => {}
+                }
+            }
+            Err(error) => {
+                self.message
+                    .get_or_insert_with(|| Message::Device(error_message(error)));
+            }
+        }
+    }
+
     fn has_pending_member_invite(&self) -> bool {
         self.new_member
             .as_ref()

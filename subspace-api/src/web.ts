@@ -1,5 +1,7 @@
-import { Effect, Layer } from "effect";
+import { join } from "node:path";
+import { ByteSize, Effect, FileSystem, Layer } from "effect";
 import {
+  HttpIncomingMessage,
   HttpRouter,
   HttpServerError,
   HttpServerRequest,
@@ -7,6 +9,7 @@ import {
   HttpStaticServer,
 } from "effect/http";
 import type { Config } from "./config";
+import { readPairingInvite } from "./pairing-invites";
 
 /**
  * The API's own paths. The web app never answers for them, so an unknown API path keeps the
@@ -116,6 +119,40 @@ export function clientConfigRoute(options: Config) {
 const isRouteNotFound = (error: HttpServerError.HttpServerError) =>
   error.reason._tag === "RouteNotFound";
 
+const inviteFormSize = 78; // "invite=" followed by a 71-character invite.
+
+const desktopPairingPage = (index: Effect.Effect<string>, appHeaders: Record<string, string>) =>
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const headers = { ...appHeaders, "Cache-Control": "no-store" };
+    const refusal = HttpServerResponse.text(
+      '<!doctype html><title>Pair this browser</title><p>Open Subspace Desktop to pair this browser, or <a href="/pair">paste a browser invite</a>.</p>',
+      { status: 400, headers, contentType: "text/html; charset=utf-8" },
+    );
+    // A cross-site form may navigate here, but only a top-level form from the
+    // desktop's local listener may start a sign-in without a click in this page.
+    if (
+      !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/u.test(request.headers.origin ?? "") ||
+      request.headers["sec-fetch-mode"] !== "navigate" ||
+      request.headers["sec-fetch-dest"] !== "document" ||
+      request.headers["content-type"]?.split(";", 1)[0]?.trim() !==
+        "application/x-www-form-urlencoded"
+    )
+      return refusal;
+    const body = yield* Effect.suspend(() => request.text).pipe(
+      Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(inviteFormSize)),
+      Effect.orElseSucceed(() => ""),
+    );
+    const prefix = "invite=";
+    const invite = body.startsWith(prefix) ? body.slice(prefix.length) : "";
+    if (!readPairingInvite(invite)) return refusal;
+    const html = yield* index;
+    return HttpServerResponse.text(
+      html.replace("</head>", `<meta name="subspace-desktop-invite" content="${invite}"></head>`),
+      { headers, contentType: "text/html; charset=utf-8" },
+    );
+  });
+
 /**
  * Serves the built web app from `directory` at `/` for GET and HEAD, behind every API route:
  *
@@ -130,7 +167,11 @@ const isRouteNotFound = (error: HttpServerError.HttpServerError) =>
  * revalidated on every use, so a new build is picked up at the next load. Every answer carries
  * `headers`, the app's security headers.
  */
-export function webAppRoutes(directory: string, headers: Record<string, string>) {
+export function webAppRoutes(
+  directory: string,
+  headers: Record<string, string>,
+  desktopPairing: boolean,
+) {
   return Layer.effectDiscard(
     Effect.gen(function* () {
       const router = yield* HttpRouter.HttpRouter;
@@ -162,6 +203,11 @@ export function webAppRoutes(directory: string, headers: Record<string, string>)
         });
       });
       yield* router.add("GET", "/*", handler);
+      if (desktopPairing) {
+        const fs = yield* FileSystem.FileSystem;
+        const index = fs.readFileString(join(directory, "index.html")).pipe(Effect.orDie);
+        yield* router.add("POST", "/pair", desktopPairingPage(index, headers));
+      }
     }),
   );
 }

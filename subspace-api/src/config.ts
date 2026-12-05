@@ -497,6 +497,11 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     );
   }
   const deviceAudience = pairingAudience(env, providers);
+  const browserOrigin = publicOrigin(env, "WEB_PUBLIC_ORIGIN") ?? deviceAudience;
+  if (browserOrigin && !browserOrigin.startsWith("https://") && !isLoopbackOrigin(browserOrigin)) {
+    throw new Error("WEB_PUBLIC_ORIGIN must use https unless its host is loopback");
+  }
+  const directory = webDirectory(env);
   const agent = agentListener(env, providers, hostname, port);
   const adminRole = entraAdminRole(env, providers);
   const managementSecret = secretSetting(env, "FLEET_MANAGEMENT_SESSION_SECRET", 32);
@@ -537,7 +542,11 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     port,
     agent,
     /** The web app: its built files, served at `/` when set, and its own sign-in settings. */
-    web: { directory: webDirectory(env), ...webSignIn(env, providers) },
+    web: {
+      directory,
+      pairingUrl: directory && deviceAudience && browserOrigin ? `${browserOrigin}/pair` : null,
+      ...webSignIn(env, providers),
+    },
     /** The providers in AUTH_PROVIDERS: the organisations this deployment serves sign in with them. */
     providers,
     agentTokenAudience: officerAudience,

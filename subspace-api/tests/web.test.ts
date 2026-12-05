@@ -24,7 +24,7 @@ const failing = new Proxy(
   { get: () => () => Effect.fail(new Error("The stub database has no rows.")) },
 ) as unknown as (typeof Database)["Service"];
 
-const index = "<!doctype html><title>Subspace</title>";
+const index = "<!doctype html><html><head><title>Subspace</title></head><body></body></html>";
 const script = "console.log('app');";
 const root = mkdtempSync(join(tmpdir(), "subspace-web-"));
 const directory = join(root, "dist");
@@ -46,6 +46,7 @@ const base = {
 };
 const withApp = freePort();
 const withoutApp = freePort();
+const withPairing = freePort();
 let scope: Scope.Closeable;
 
 beforeAll(async () => {
@@ -55,6 +56,16 @@ beforeAll(async () => {
   for (const [port, env] of [
     [withApp, { ...base, WEB_DIR: directory }],
     [withoutApp, base],
+    [
+      withPairing,
+      {
+        ...base,
+        AUTH_PROVIDERS: "dev,pairing",
+        DEVICE_TOKEN_AUDIENCE: "https://api.example.test",
+        WEB_PUBLIC_ORIGIN: "https://web.example.test",
+        WEB_DIR: directory,
+      },
+    ],
   ] as const) {
     await Effect.runPromise(
       Layer.buildWithScope(server(config({ ...env, PORT: String(port) }), key, { shared }), scope),
@@ -186,6 +197,52 @@ describe("the web app", () => {
     const problem = await call(withApp, "/api/v1/fleets");
     expect(problem.status).toBe(401);
     expect(problem.headers.get("content-type")).toContain("application/problem+json");
+  });
+
+  test("a desktop form POST transfers the invite in an uncached page only", async () => {
+    const invite = `spair1.${"a".repeat(64)}`;
+    const headers = {
+      Origin: "http://127.0.0.1:5555",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Dest": "document",
+      "Content-Type": "application/x-www-form-urlencoded",
+    };
+    const request = {
+      method: "POST",
+      body: `invite=${invite}`,
+      headers,
+    };
+    const response = await call(withPairing, "/pair", request);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.text()).toContain(
+      `<meta name="subspace-desktop-invite" content="${invite}">`,
+    );
+    expect(await (await call(withPairing, "/pair")).text()).toBe(index);
+    expect((await call(withApp, "/pair", request)).status).toBe(404);
+
+    const indexPath = join(directory, "index.html");
+    writeFileSync(indexPath, index.replace("Subspace", "Updated build"));
+    try {
+      expect(await (await call(withPairing, "/pair", request)).text()).toContain(
+        "<title>Updated build</title>",
+      );
+    } finally {
+      writeFileSync(indexPath, index);
+    }
+
+    for (const header of [
+      { Origin: "https://example.test" },
+      { "Sec-Fetch-Mode": "cors" },
+      { "Sec-Fetch-Dest": "iframe" },
+    ]) {
+      const refused = await call(withPairing, "/pair", {
+        ...request,
+        headers: { ...headers, ...header },
+      });
+      expect(refused.status).toBe(400);
+      expect(await refused.text()).not.toContain(invite);
+    }
   });
 
   test("without WEB_DIR the API serves no app", async () => {
