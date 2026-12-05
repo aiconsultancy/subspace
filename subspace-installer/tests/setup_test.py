@@ -1896,7 +1896,7 @@ class AgentDispatchSetupTests(unittest.TestCase):
                     "--comment-reply-wake", flag]
             with self.subTest(flag=flag), patch.object(fleet_setup.pwd, "getpwnam"), \
                     patch.object(fleet_setup, "check_outbound"), \
-                    patch.object(fleet_setup, "stargate_release", return_value=("fixture", "b" * 40)), \
+                    patch.object(fleet_setup, "stargate_release", return_value=("v0.54.0", "b" * 40)), \
                     patch.object(fleet_setup, "check_usage_guard_source"), patch.object(fleet_setup, "say"), \
                     patch.object(fleet_setup, "check_officer_tool_source", check_officer_tool_source), \
                     patch.object(fleet_setup, "save_answers") as save, \
