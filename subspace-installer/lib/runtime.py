@@ -120,6 +120,8 @@ SUBSPACE_API_PORT = 3000
 SUBSPACE_AGENT_API_PORT = 3001
 SUBSPACE_DATABASE_PORT = 5432
 STARGATE_API_PORT = 8484
+# The gateway runs this file of the checkout (gateway.json entrypoint).
+STARGATE_MAIN = "src/main.ts"
 # The OpenCode engines' allocated loopback ports, under STATE.
 ENGINE_PORTS = "engine-ports.json"
 # Matches the Ergo container's service group in subspace-irc/Dockerfile.
@@ -724,7 +726,7 @@ def incident_monitoring_environment(watches, values):
 
 def require_incident_monitoring_source(repo, ref, installed_only=False):
     check_stargate_source(
-        APP / "src" / f"stargate-{ref}", repo, ref, "src/config/settings-schema.ts",
+        stargate_checkout(ref), repo, ref, "src/config/settings-schema.ts",
         "Incident monitoring requires a compatible Stargate revision. Choose --stargate-ref or disable monitoring.",
         installed_only, marker="incidentMonitoringFields",
     )
@@ -948,7 +950,7 @@ def stargate_crew_names_free(cfg):
     """Whether the installed Stargate's crew plugin takes a crew member's name that differs from its ID. Stargate
     releases to date refuse it ('Agent IDs must match assigned names'); a checkout that is not installed yet is
     taken as refusing."""
-    team = APP / "src" / f"stargate-{cfg['stargate']['ref']}" / "src/coordination/crew/team.ts"
+    team = stargate_checkout(cfg["stargate"]["ref"]) / "src/coordination/crew/team.ts"
     try:
         return "Agent IDs must match assigned names" not in team.read_text()
     except OSError:
@@ -1183,7 +1185,7 @@ def require_usage_guard_source(cfg, installed_only=False):
 
     ref = cfg["stargate"]["ref"]
     repo = cfg["stargate"]["repo"]
-    source = APP / "src" / f"stargate-{ref}"
+    source = stargate_checkout(ref)
     message = ("Usage guard requires a newer Stargate. For a guided fleet, re-run subspace-setup "
                "--stargate-ref latest or --no-usage-guard. For a hand-written fleet.json, update "
                "stargate.ref or turn off usageGuard.")
@@ -1197,7 +1199,7 @@ def require_usage_guard_source(cfg, installed_only=False):
 def require_peer_message_source(cfg, installed_only=False):
     if cfg.get("captainPeerMessages"):
         ref = cfg["stargate"]["ref"]
-        check_stargate_source(APP / "src" / f"stargate-{ref}", cfg["stargate"]["repo"], ref,
+        check_stargate_source(stargate_checkout(ref), cfg["stargate"]["repo"], ref,
                               "plugins/opencode/fleet/plugin.ts",
                               "Captain peer messages require a Stargate revision with peerMessages support. "
                               "Select a compatible --stargate-ref or use --no-captain-peer-messages.",
@@ -1295,7 +1297,7 @@ class StargateSourceUnavailable(Invalid):
 
 def require_decision_dm_source(repo, ref, installed_only=False):
     check_stargate_source(
-        APP / "src" / f"stargate-{ref}", repo, ref, "src/config/composition.ts",
+        stargate_checkout(ref), repo, ref, "src/config/composition.ts",
         "Decision outcome DMs require a Stargate revision with signed dispatch and IRC decision DMs. "
         "Choose a compatible --stargate-ref.", installed_only,
         marker="decisionOutcomeDms: Schema.optional", pinned=True,
@@ -1305,6 +1307,11 @@ def require_decision_dm_source(repo, ref, installed_only=False):
             (ASSIGNMENT_REQUESTS_SOURCE, ASSIGNMENT_REQUESTS_MARKER),
         ),
     )
+
+
+def stargate_checkout(ref):
+    """Where the installer keeps Stargate's checkout of commit ref."""
+    return APP / "src" / f"stargate-{ref}"
 
 
 def check_stargate_source(source, repo, ref, path, message, installed_only, marker=None, pinned=False, also=(),
@@ -2201,7 +2208,7 @@ def agent_socket(agent_id):
 
 
 def stargate_entry(cfg):
-    return APP / "src" / f"stargate-{cfg['stargate']['ref']}" / "src/main.ts"
+    return stargate_checkout(cfg["stargate"]["ref"]) / STARGATE_MAIN
 
 
 def stargate_tool(cfg, script):
@@ -2280,12 +2287,12 @@ def subspace_request_script(cfg):
 
 def stargate_has_subspace_agents(cfg):
     """Whether the installed Stargate checkout has the subspaceAgents section (SUBSPACE_AGENTS_FILE)."""
-    return (APP / "src" / f"stargate-{cfg['stargate']['ref']}" / SUBSPACE_AGENTS_FILE).is_file()
+    return (stargate_checkout(cfg["stargate"]["ref"]) / SUBSPACE_AGENTS_FILE).is_file()
 
 
 def stargate_has_officer_model(cfg):
     """Whether the installed gateway accepts display-only officer model metadata."""
-    schema = APP / "src" / f"stargate-{cfg['stargate']['ref']}" / "src/transports/irc/config.ts"
+    schema = stargate_checkout(cfg["stargate"]["ref"]) / "src/transports/irc/config.ts"
     try:
         return "officerModel: Schema.optional" in schema.read_text()
     except (OSError, UnicodeDecodeError):
@@ -2296,7 +2303,7 @@ def stargate_has_pull_request_repositories(cfg):
     """Whether the installed Stargate checkout's Fleet API takes api.pullRequestRepositories. Releases from v0.42.0
     do; v0.40 and v0.41 refuse the key in their config check, so their gateway would not start. The Fleet API's
     configuration sits beside its server, which moved between releases (FLEET_API_SERVERS in subspace-setup)."""
-    for schema in (APP / "src" / f"stargate-{cfg['stargate']['ref']}").glob("src/**/api/v1/config.ts"):
+    for schema in stargate_checkout(cfg["stargate"]["ref"]).glob("src/**/api/v1/config.ts"):
         try:
             if "pullRequestRepositories" in schema.read_text():
                 return True
@@ -2310,12 +2317,12 @@ ASSIGNMENT_REQUESTS_MARKER = "assignmentRequests: Schema.optional"
 
 
 def stargate_has_assignment_requests(cfg):
-    schema = APP / "src" / f"stargate-{cfg['stargate']['ref']}" / ASSIGNMENT_REQUESTS_SOURCE
+    schema = stargate_checkout(cfg["stargate"]["ref"]) / ASSIGNMENT_REQUESTS_SOURCE
     return schema.is_file() and ASSIGNMENT_REQUESTS_MARKER in schema.read_text()
 
 
 def require_assignment_requests_source(ref, repo):
-    check_stargate_source(APP / "src" / f"stargate-{ref}", repo, ref, ASSIGNMENT_REQUESTS_SOURCE,
+    check_stargate_source(stargate_checkout(ref), repo, ref, ASSIGNMENT_REQUESTS_SOURCE,
                           "Agent dispatch needs a Stargate revision with assignment requests. "
                           "Select a compatible --stargate-ref or use --no-agent-dispatch.",
                           False, marker=ASSIGNMENT_REQUESTS_MARKER)
@@ -2803,7 +2810,7 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
             }
         if session_id:
             engine["plugins"] = [{
-                "package": str(APP / "src" / f"stargate-{cfg['stargate']['ref']}"),
+                "package": str(stargate_checkout(cfg["stargate"]["ref"])),
                 "options": crew_options(cfg, person, home, engine_port, session_id, workspace),
             }]
             if fleet_tools:
@@ -2811,7 +2818,7 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
                 if cfg.get("captainPeerMessages"):
                     options["peerMessages"] = True
                 engine["plugins"].append({
-                    "package": str(APP / "src" / f"stargate-{cfg['stargate']['ref']}" / "src/fleet"),
+                    "package": str(stargate_checkout(cfg["stargate"]["ref"]) / "src/fleet"),
                     "options": options,
                 })
             backend["sessionID"] = session_id
@@ -3868,7 +3875,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         except (HTTPError, URLError) as error:
             raise Invalid("GitHub repository visibility is unavailable.") from error
 
-    stargate = APP / "src" / f"stargate-{cfg['stargate']['ref']}"
+    stargate = stargate_checkout(cfg["stargate"]["ref"])
     drain = fleet_checkout.drain_source(stargate)
     port = cfg["stargate"]["api"]["port"]
     # The installer uses the same maintenance lock. Capture the applied registration
@@ -4658,7 +4665,7 @@ def render(cfg, extra, prune=False):
         config_path = save_settings(name, settings, user)
         runtime_path = save_settings(group, {
             "environment": environment, "config": str(config_path),
-            "entrypoint": str(APP / "src" / f"stargate-{cfg['stargate']['ref']}" / "src/main.ts"),
+            "entrypoint": str(stargate_checkout(cfg["stargate"]["ref"]) / STARGATE_MAIN),
         }, user)
         checks.append([user, str(runtime_path)])
         units.append(serve_unit(
@@ -5043,7 +5050,7 @@ def main(args):
             print(usage_guard_line(cfg["usageGuard"], cfg["members"][0]))
             for line in names_plan(cfg):
                 print(line)
-            if (APP / "src" / f"stargate-{cfg['stargate']['ref']}").is_dir():
+            if stargate_checkout(cfg["stargate"]["ref"]).is_dir():
                 check_crew_ids(cfg)
             elif any(crew_id(worker["name"]) != worker["id"] for person in cfg["members"] for worker in person["crew"]):
                 print(f"Stargate {cfg['stargate']['ref'][:12]} is not checked out here yet: the install checks, once "
@@ -5076,7 +5083,7 @@ def main(args):
             if enrolled(cfg):
                 print(f"Subspace API at {cfg['api']['origin']}: each officer enrols its own key through "
                       "Stargate and uses its signing proxy. No administrator token is kept in the fleet configuration.")
-                if (APP / "src" / f"stargate-{cfg['stargate']['ref']}").is_dir():
+                if stargate_checkout(cfg["stargate"]["ref"]).is_dir():
                     require_subspace_agents(cfg)
                 else:
                     print(f"The install stops unless Stargate {cfg['stargate']['ref'][:12]} has its subspaceAgents "

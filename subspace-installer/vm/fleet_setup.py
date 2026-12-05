@@ -2261,9 +2261,10 @@ def planned_run_inputs(answers, members, secret_store, stargate_ref, *, stargate
 
 
 def installed_stargate_source():
+    """The Stargate checkout (runtime.stargate_checkout) the installed gateway runs, from its entrypoint."""
     settings = read_json(FLEET_ETC / "gateway.json", {}) if os.access(FLEET_ETC / "gateway.json", os.R_OK) else {}
     entry = settings.get("entrypoint", "")
-    return Path(entry).parents[1] if entry else None
+    return Path(entry).parents[len(Path(runtime.STARGATE_MAIN).parts) - 1] if entry else None
 
 
 # Stargate's Fleet API server moved between the releases the installer supports: src/api/v1 in v0.40 to v0.43,
@@ -2656,7 +2657,7 @@ def stargate_agents(ref):
 def stargate_files(ref):
     """The file names in Stargate's commit ref, once per run for each commit: from the installed checkout of it
     when it has the commit, else fetch that one commit, without history, and list its tree."""
-    installed = runtime.APP / "src" / f"stargate-{ref}"
+    installed = runtime.stargate_checkout(ref)
     if (installed / ".git").exists():
         listed = subprocess.run(["git", "-C", installed, "ls-tree", "-r", "--name-only", f"{ref}^{{commit}}"],
                                 capture_output=True, text=True, timeout=30)
@@ -4006,7 +4007,7 @@ def setup(args):
     return staged_configure(args)
 
 
-def configure(args, staging=None):
+def configure(args, staging):
     global INPUTS
     INPUTS.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(INPUTS, 0o700)
@@ -4148,32 +4149,31 @@ def configure(args, staging=None):
     # Before ingress is removed or quiesced, the isolation is applied or the API changes, check that the installer
     # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
     # private ingress down, changed the firewall or the API or, with --migrate, migrated it.
-    config, private = planned_inputs()
-    preflight(config, private)
+    planned_config, planned_private = planned_inputs()
+    preflight(planned_config, planned_private)
+    local_signing = local_signed_api(planned_config)
     # The run's inputs become the fleet's: its saved answers, any enrolment token, generated secrets (and Key Vault's
-    # copies) and certificates.
-    if staging:
-        try:
-            staging.publish()
-        except setup_inputs.Changed as error:
-            raise SetupError(str(error)) from None
-        INPUTS = staging.live
+    # copies) and certificates. From here every path is the live inputs' (the planned inputs name the copy's).
+    try:
+        staging.publish()
+    except setup_inputs.Changed as error:
+        raise SetupError(str(error)) from None
+    INPUTS = staging.live
     secret_store.publish(INPUTS)
     config_path, secrets_path = INPUTS / "fleet.json", INPUTS / "fleet.secrets.json"
-    if certificates and not answers.get("managedSharedIrc"):
-        # Printed only now that the certificates they bind are the fleet's.
+    if certificates:
         certificates = officer_certificates(members, generate=False)
-        for line in certificate_lines(answers, certificates):
-            say(line)
+        if not answers.get("managedSharedIrc"):
+            # Printed only now that the certificates they bind are the fleet's.
+            for line in certificate_lines(answers, certificates):
+                say(line)
     if not ingress:
         remove_ingress(answers)
     else:
         # Never proxy the API while changing its sign-in settings, even if setup is interrupted.
         ingress.quiesce(write_private=write_private, run=run)
-    local_signing = False
     if answers["api"]:
         # The API comes first: its token and registration go into the fleet's inputs.
-        local_signing = local_signed_api(config)
         if local_signing:
             try:
                 runtime.directory(runtime.STATE, 0o755)

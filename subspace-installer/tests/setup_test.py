@@ -172,6 +172,16 @@ class UniverseAnswersTests(unittest.TestCase):
                                                "vale": {"claude-2": "Claude-Runner-4"}})
 
 
+def publish_and_drop_the_copy():
+    """Publish as setup does, then remove the run's copy: from then on, a path into it fails."""
+    publish = fleet_setup.setup_inputs.Staging.publish
+
+    def publishing(staging):
+        publish(staging)
+        shutil.rmtree(staging.scratch)
+    return patch.object(fleet_setup.setup_inputs.Staging, "publish", publishing)
+
+
 def inputs_snapshot(root):
     """Every file under root, with its bytes and mode."""
     return {str(path.relative_to(root)): (path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
@@ -338,6 +348,37 @@ class UsageGuardAnswersTests(unittest.TestCase):
                 kept = Path(root) / "fleet.secrets" / person / runtime.IRC_CLIENT_PEM
                 fingerprint = runtime.irc_fingerprint(kept.read_text(), str(kept))
                 self.assertIn(f"  {person}: SHA-256 {fingerprint}", said)
+
+    def test_after_publishing_a_managed_shared_irc_run_binds_the_live_certificates(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as files:
+            password = Path(files) / "operator-password"
+            password.write_text("fixture-operator-password\n")
+            password.chmod(0o600)
+            args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",
+                                           "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+                                           *CREW, "--stargate-ref", "a" * 40, "--no-api", "--irc", "remote",
+                                           "--irc-host", "irc.example.com", "--managed-shared-irc",
+                                           "--irc-operator", "ircop", "--irc-operator-password-file", str(password)])
+            said = []
+            with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
+                    patch.object(fleet_setup, "SECRET_OWNER", os.getuid()), \
+                    patch.object(fleet_setup, "say", side_effect=said.append), \
+                    patch.object(fleet_setup, "configure_decision_outcome_dms"), \
+                    patch.object(fleet_setup, "stargate_release", return_value=("pinned", "a" * 40)), \
+                    patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
+                    patch.object(fleet_setup, "preflight"), patch.object(fleet_setup, "run"), \
+                    patch.object(fleet_setup, "check_certificates") as check, publish_and_drop_the_copy(), \
+                    patch.object(fleet_setup, "installer", side_effect=fleet_setup.SetupError("installed")), \
+                    self.assertRaisesRegex(fleet_setup.SetupError, "installed"):
+                fleet_setup.setup(args)
+            bound = check.call_args.args[2]
+            self.assertTrue(check.call_args.kwargs["register"])
+            for person in ("atlas", "orion"):
+                path, fingerprint = bound[person]
+                self.assertEqual(path, Path(root) / "fleet.secrets" / person / runtime.IRC_CLIENT_PEM)
+                self.assertEqual(fingerprint, runtime.irc_fingerprint(path.read_text(), str(path)))
+            # The server is managed: setup binds the certificates itself and prints no operator lines.
+            self.assertFalse(any("CERT ADD" in line for line in said), said)
 
     def test_a_refused_preflight_leaves_private_ingress_running(self):
         ingress, remove, _ = self.refused_preflight(
@@ -2130,7 +2171,7 @@ class AgentDispatchSetupTests(unittest.TestCase):
                     patch.object(fleet_setup.private_network, "remove") as remove, \
                     patch.object(fleet_setup, "installer") as installer:
                 with self.assertRaisesRegex(fleet_setup.SetupError, problem):
-                    fleet_setup.configure(fleet_setup.parse_args(argv))
+                    fleet_setup.staged_configure(fleet_setup.parse_args(argv))
             save.assert_not_called()
             remove.assert_not_called()
             installer.assert_not_called()
@@ -3634,7 +3675,7 @@ class HostedApiSetupTests(unittest.TestCase):
                 patch.object(fleet_setup, "check_officer_tool_source", check_officer_tool_source), \
                 patch.object(runtime, "require_assignment_requests_source", side_effect=unsupported):
             with self.assertRaisesRegex(fleet_setup.SetupError, "assignment requests"):
-                fleet_setup.configure(args)
+                fleet_setup.staged_configure(args)
         self.assertEqual((fleet_setup.INPUTS / "answers.json").read_bytes(), before)
         self.assertFalse((fleet_setup.INPUTS / "fleet.json").exists())
 
@@ -3669,7 +3710,7 @@ class HostedApiSetupTests(unittest.TestCase):
                 patch.object(fleet_setup, "installer", side_effect=installer or (lambda *_, **__: order.append(
                     "install"))), \
                 patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
-                self.assertRaises(fleet_setup.SetupError) as stopped:
+                publish_and_drop_the_copy(), self.assertRaises(fleet_setup.SetupError) as stopped:
             fleet_setup.setup(fleet_setup.parse_args(["--non-interactive", "--operator", "operator", *extra]))
         return str(stopped.exception), order
 
@@ -4401,6 +4442,16 @@ class FirstFleetTests(unittest.TestCase):
         (source / relative).parent.mkdir(parents=True, exist_ok=True)
         (source / relative).write_text("export {};\n")
         return source
+
+    def test_the_installed_stargate_is_the_checkout_whose_main_the_gateway_runs(self):
+        etc = self.root / "etc"
+        etc.mkdir(exist_ok=True)
+        checkout = runtime.stargate_checkout("a" * 40)
+        (etc / "gateway.json").write_text(json.dumps({"entrypoint": str(checkout / runtime.STARGATE_MAIN)}))
+        with patch.object(fleet_setup, "FLEET_ETC", etc):
+            self.assertEqual(fleet_setup.installed_stargate_source(), checkout)
+            (etc / "gateway.json").unlink()
+            self.assertIsNone(fleet_setup.installed_stargate_source())
 
     def test_the_fleet_api_is_found_where_each_supported_stargate_keeps_it(self):
         # v0.40 to v0.43 keep it in src/api/v1; v0.44, v0.45 and commit 5630a5c in src/observability/dashboard/api/v1.

@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import ssl
@@ -417,6 +418,33 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(kept.stat().st_mode), 0o640)
             # The link's target, outside the store, is untouched.
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+
+class ActivationTests(unittest.TestCase):
+    def test_a_failed_preview_sharing_warns_and_the_units_still_start(self):
+        # install.sh's own start_services, with systemctl and python3 stubbed: share-previews fails.
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        function = re.search(r"^start_services\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "etc").mkdir()
+            (root / "etc" / "units").write_text("subspace-fleet-web.service\n")
+            program = f"""set -euo pipefail
+no_systemd=false etc={root}/etc state={root} app={root}/app
+systemctl() {{ echo "systemctl $*"; }}
+python3() {{ echo "python3 $*"; return 1; }}
+grep() {{ return 0; }}
+disable_units() {{ :; }}
+{function}
+start_services
+echo activated
+"""
+            result = subprocess.run(["bash", "-c", program], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("python3 " + str(root / "app/lib/runtime.py") + " share-previews", result.stdout)
+        self.assertIn("systemctl start subspace-fleet-web.service", result.stdout)
+        self.assertTrue(result.stdout.rstrip().endswith("activated"))
+        self.assertIn("warning: earlier previews could not be shared", result.stderr)
 
 
 class PlanTests(unittest.TestCase):

@@ -369,8 +369,10 @@ start_services() {
         rm -f -- "/etc/systemd/system/$unit"
     done
     # After every fallible step before activation: the old preview publisher stops while earlier previews become
-    # the web server's group's, then starts again with the units below.
-    python3 "$app/lib/runtime.py" share-previews
+    # the web server's group's, then starts again with the units below. A failure only warns: the units still start,
+    # and the next install shares them.
+    python3 "$app/lib/runtime.py" share-previews ||
+        printf 'subspace-fleet: warning: earlier previews could not be shared with the web server; the next install tries again.\n' >&2
     if [[ -e $state/pending ]]; then
         systemctl daemon-reload
         systemctl enable "${units[@]}"
