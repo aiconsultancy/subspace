@@ -59,7 +59,7 @@ class Cloudflare:
         while True:
             result = self.request("GET", f"/accounts/{self.account}{path}?per_page=50&page={page}")
             yield from result["result"]
-            if page >= result.get("result_info", {}).get("total_pages", page):
+            if page >= (result.get("result_info") or {}).get("total_pages", page):
                 return
             page += 1
 
@@ -82,9 +82,13 @@ def preview_policy(api, options):
 
 def protected_app(api, options, policy_id):
     hostname = options.hostname
-    existing = [app for app in api.paged("/access/apps")
-                if app.get("domain") == hostname or any(
-                    host.get("uri") == hostname for host in (app.get("destinations") or []))]
+    existing = []
+    for app in api.paged("/access/apps"):
+        destinations = [app.get("domain"), *(item.get("uri") for item in (app.get("destinations") or []))]
+        if any(uri and re.match(rf"^{re.escape(hostname)}/p(?:[/\*]|$)", uri) for uri in destinations):
+            raise Refused("An Access application for /p/ would override the preview application's audience.")
+        if hostname in destinations:
+            existing.append(app)
     if len(existing) > 1:
         raise Refused("More than one Access application matches the preview hostname.")
     provider = api.resource("GET", f"/access/identity_providers/{options.identity_provider_id}")
@@ -123,9 +127,9 @@ def seed_worker(api, path, hostname):
 
 def attach_domain(api, workers, options, records_path, prior):
     """Replace only the operator-selected DNS-only A record, restoring it if attachment fails."""
-    if prior:
-        api.request("DELETE", f"{records_path}/{prior['id']}")
     try:
+        if prior:
+            api.request("DELETE", f"{records_path}/{prior['id']}")
         workers.resource("PUT", "/workers/domains", {
             "hostname": options.hostname, "service": options.worker, "zone_id": options.zone_id,
             "enabled": True, "previews_enabled": False,
