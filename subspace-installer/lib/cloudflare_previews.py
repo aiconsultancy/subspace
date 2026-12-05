@@ -1,13 +1,14 @@
 """Provision a dedicated Cloudflare Worker and its Access application."""
 
 import argparse
+from http.client import HTTPException
 import json
 from pathlib import Path
 import re
 import stat
 import ipaddress
 import sys
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
@@ -42,10 +43,10 @@ class Cloudflare:
         except HTTPError as error:
             try:
                 codes = ", ".join(str(item["code"]) for item in json.load(error).get("errors", []))
-            except (ValueError, KeyError):
+            except (ValueError, AttributeError, KeyError, TypeError):
                 codes = ""
             raise Refused(f"{method} {path} returned HTTP {error.code} ({codes or 'no API error code'}).") from None
-        except (URLError, TimeoutError, ValueError):
+        except (OSError, HTTPException, ValueError):
             raise Refused(f"{method} {path} did not return a Cloudflare API response.") from None
         if not result.get("success"):
             raise Refused(f"Cloudflare refused {method} {path}.")
