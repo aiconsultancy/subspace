@@ -178,6 +178,14 @@ class UniverseAnswersTests(unittest.TestCase):
                                                "vale": {"claude-2": "Claude-Runner-4"}})
 
 
+def offline_stargate(test):
+    """Answer setup's look into a pinned Stargate commit (fleet_api_choice) without fetching it: no Fleet API."""
+    patcher = patch.object(fleet_setup, "stargate_files", return_value=set())
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    return patcher
+
+
 class UsageGuardAnswersTests(unittest.TestCase):
     def test_mockup_choices_persist_and_tunnel_restores_the_default_origin(self):
         selected = fleet_setup.parse_args([
@@ -222,30 +230,100 @@ class UsageGuardAnswersTests(unittest.TestCase):
             run.assert_not_called()
             self.assertEqual(list(Path(root).iterdir()), [])
 
+    def refused_preflight(self, *extra, saved=None):
+        """Run setup to a refused preflight; returns what it did (ingress, run, api_up, remove) and the inputs."""
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        if saved is not None:
+            (Path(root.name) / "answers.json").write_text(json.dumps(saved))
+        args = fleet_setup.parse_args(["--non-interactive", "--inputs", root.name, "--operator", "operator",
+                                       "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+                                       *CREW, "--stargate-ref", "a" * 40, *extra])
+        ingress = MagicMock()
+        refused = fleet_setup.SetupError("Site sessions: this VM does not have the address 10.20.0.6.")
+        with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
+                patch.object(fleet_setup, "check_officer_tool_source"), \
+                patch.object(fleet_setup, "check_usage_guard_source"), \
+                patch.object(fleet_setup, "configure_decision_outcome_dms"), \
+                patch.object(fleet_setup, "stargate_release", return_value=("pinned", "a" * 40)), \
+                patch.object(fleet_setup, "stargate_files", return_value=set()), \
+                patch.object(fleet_setup, "planned_private_ingress", return_value=ingress), \
+                patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
+                patch.object(fleet_setup, "local_irc_tls"), \
+                patch.object(fleet_setup.private_network, "remove") as remove, \
+                patch.object(fleet_setup, "preflight", side_effect=refused) as preflight, \
+                patch.object(fleet_setup, "run") as run, patch.object(fleet_setup, "api_up") as api, \
+                self.assertRaisesRegex(fleet_setup.SetupError, "Site sessions"):
+            fleet_setup.setup(args)
+        preflight.assert_called_once()
+        self.assertNotIn("isolate", [str(arg) for call in run.call_args_list for arg in call.args])
+        api.assert_not_called()
+        return ingress, remove, Path(root.name)
+
     def test_a_refused_preflight_leaves_private_ingress_running(self):
+        ingress, remove, _ = self.refused_preflight(
+            "--private-network", "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24")
+        ingress.quiesce.assert_not_called()
+        remove.assert_not_called()
+
+    def test_a_refused_preflight_leaves_private_ingress_it_was_asked_to_remove(self):
+        choice = "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"
+        _, remove, inputs = self.refused_preflight("--private-network", "off", saved={"privateNetwork": choice})
+        remove.assert_not_called()
+        # Until ingress is off, the saved answers say it is on, as it still is.
+        self.assertEqual(json.loads((inputs / "answers.json").read_text())["privateNetwork"], choice)
+
+    def test_without_ingress_or_an_api_the_sites_are_checked_before_the_isolation(self):
+        self.refused_preflight("--no-api")
+
+    def test_private_ingress_without_an_api_is_refused_before_anything_changes(self):
         with tempfile.TemporaryDirectory() as root:
             args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",
                                            "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
-                                           *CREW, "--stargate-ref", "a" * 40,
+                                           *CREW, "--stargate-ref", "a" * 40, "--no-api",
                                            "--private-network", "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"])
-            ingress = MagicMock()
-            refused = fleet_setup.SetupError("Site sessions: this VM does not have the address 10.20.0.6.")
             with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
-                    patch.object(fleet_setup, "check_officer_tool_source"), \
-                    patch.object(fleet_setup, "check_usage_guard_source"), \
-                    patch.object(fleet_setup, "configure_decision_outcome_dms"), \
-                    patch.object(fleet_setup, "stargate_release", return_value=("pinned", "a" * 40)), \
-                    patch.object(fleet_setup, "planned_private_ingress", return_value=ingress), \
-                    patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
-                    patch.object(fleet_setup, "local_irc_tls"), \
-                    patch.object(fleet_setup, "preflight", side_effect=refused) as preflight, \
-                    patch.object(fleet_setup, "run") as run, patch.object(fleet_setup, "api_up") as api, \
-                    self.assertRaisesRegex(fleet_setup.SetupError, "Site sessions"):
+                    patch.object(fleet_setup, "run") as run, \
+                    self.assertRaisesRegex(fleet_setup.SetupError, "--private-network requires an API"):
                 fleet_setup.setup(args)
-            preflight.assert_called_once()
-            ingress.quiesce.assert_not_called()
-            api.assert_not_called()
-            self.assertNotIn("isolate", [str(arg) for call in run.call_args_list for arg in call.args])
+            run.assert_not_called()
+            self.assertEqual(list(Path(root).iterdir()), [])
+
+    def test_the_plan_and_the_install_give_a_stargate_site_the_same_fleet_api(self):
+        stargate_site = {"name": "fleet-api", "hosts": ["fleet.example.com"], "address": "10.20.0.6",
+                         "upstream": "stargate", "certificate": "fleet.crt", "key": "fleet.key",
+                         "allow": ["10.20.1.5/32"]}
+        for choice, files, expected in ((["--stargate-api", "on"], set(), True),
+                                        ([], {"src/observability/dashboard/api/v1/server.ts"}, True),
+                                        ([], {"src/main.ts"}, False)):
+            with self.subTest(choice=choice, files=files), tempfile.TemporaryDirectory() as root:
+                (Path(root) / "fleet.json").write_text(json.dumps({"sites": [stargate_site]}))
+                args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",
+                                               "--name", "Example Fleet", "--rear-admiral", "Atlas",
+                                               "--captains", "Orion", *CREW, "--stargate-ref", "a" * 40, "--no-api",
+                                               *choice])
+                planned = []
+                with patch.object(fleet_setup.pwd, "getpwnam"), \
+                        patch.object(fleet_setup.os, "geteuid", return_value=0), \
+                        patch.object(fleet_setup, "say"), \
+                        patch.object(fleet_setup, "check_officer_tool_source"), \
+                        patch.object(fleet_setup, "check_usage_guard_source"), \
+                        patch.object(fleet_setup, "configure_decision_outcome_dms"), \
+                        patch.object(fleet_setup, "stargate_release", return_value=("pinned", "a" * 40)), \
+                        patch.object(fleet_setup, "stargate_files", return_value=files), \
+                        patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
+                        patch.object(fleet_setup, "local_irc_tls"), \
+                        patch.object(fleet_setup, "irc_source", return_value="b" * 40), \
+                        patch.object(fleet_setup, "preflight",
+                                     side_effect=lambda config, private: planned.append(config)), \
+                        patch.object(fleet_setup, "installer", side_effect=fleet_setup.SetupError("installed")), \
+                        patch.object(fleet_setup, "run"), \
+                        self.assertRaisesRegex(fleet_setup.SetupError, "installed"):
+                    fleet_setup.setup(args)
+                installed = json.loads((Path(root) / "fleet.json").read_text())
+                self.assertEqual(planned[0]["sites"], [stargate_site])
+                for config in (planned[0], installed):
+                    self.assertEqual(bool(config.get("stargate", {}).get("api")), expected)
     def test_stale_officer_pin_is_refused_before_local_registration(self):
         with tempfile.TemporaryDirectory() as root:
             args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",
@@ -331,6 +409,7 @@ class SetupInputsTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         fleet_setup.INPUTS = Path(self.directory.name)
+        offline_stargate(self)
 
     def tearDown(self):
         self.directory.cleanup()
@@ -2063,7 +2142,13 @@ class AgentDispatchSetupTests(unittest.TestCase):
             "repositories": [{"id": "project", "url": "https://github.com/example/project.git"}],
             "fleetCheckout": checkout,
         })
-        stargate_api = fleet_setup.requested_fleet_api(answers, "pinned", checkout=True)
+        # The compatible commit has the Fleet API server, so auto turns it on in the plan.
+        with patch.object(fleet_setup, "stargate_files",
+                          return_value={"src/observability/dashboard/api/v1/server.ts"}) as files, \
+                patch.object(fleet_setup, "say"):
+            stargate_api = fleet_setup.fleet_api_choice(answers, "pinned", runtime.SHARED_FLEET_DISPATCH_REF)
+        files.assert_called_once_with(runtime.SHARED_FLEET_DISPATCH_REF)
+        self.assertIs(stargate_api, True)
         config, secrets = fleet_setup.planned_run_inputs(
             answers, members, store, runtime.SHARED_FLEET_DISPATCH_REF, stargate_api=stargate_api,
         )
@@ -2075,7 +2160,8 @@ class AgentDispatchSetupTests(unittest.TestCase):
         members = fleet_setup.roster(answers, rear, captains)
         store = fleet_setup.Secrets(fleet_setup.INPUTS, answers["slug"], None)
         with patch.object(fleet_setup, "planned_api_block", return_value={**self.api, "enrolment": True}):
-            config, secrets = fleet_setup.planned_run_inputs(answers, members, store, "b" * 40)
+            config, secrets = fleet_setup.planned_run_inputs(answers, members, store, "b" * 40,
+                                                             stargate_api=False)
         self.assertNotIn("rearAdmiralApiToken", secrets)
         cfg = validate(config, secrets, check_files=False)
         with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
@@ -2240,6 +2326,7 @@ class ExternalDatabaseTests(unittest.TestCase):
         self.root = Path(self.directory.name)
         fleet_setup.INPUTS = self.root / "inputs"
         fleet_setup.INPUTS.mkdir(mode=0o700)
+        offline_stargate(self)
         self.owner = patch.object(fleet_setup, "SECRET_OWNER", fleet_setup.os.getuid())
         self.owner.start()
         self.url_file = self.private("database-url", self.URL + "\n")
@@ -2857,6 +2944,7 @@ class IrcCertificateSetupTests(unittest.TestCase):
         self.root = Path(self.directory.name)
         fleet_setup.INPUTS = self.root / "inputs"
         fleet_setup.INPUTS.mkdir(mode=0o700)
+        offline_stargate(self)
         owner = patch.object(fleet_setup, "SECRET_OWNER", os.getuid())
         owner.start()
         self.addCleanup(owner.stop)
@@ -3365,6 +3453,7 @@ class HostedApiSetupTests(unittest.TestCase):
         self.root = Path(self.directory.name)
         fleet_setup.INPUTS = self.root / "inputs"
         fleet_setup.INPUTS.mkdir(mode=0o700)
+        self.offline = offline_stargate(self)
         for name, value in (("SECRET_OWNER", os.getuid()), ("FLEET_ETC", self.root / "etc")):
             patcher = patch.object(fleet_setup, name, value)
             patcher.start()
@@ -3403,6 +3492,66 @@ class HostedApiSetupTests(unittest.TestCase):
                 fleet_setup.configure(args)
         self.assertEqual((fleet_setup.INPUTS / "answers.json").read_bytes(), before)
         self.assertFalse((fleet_setup.INPUTS / "fleet.json").exists())
+
+    def test_a_rerun_of_an_installed_fleet_with_fleet_checkout_keeps_its_fleet_api(self):
+        # An installed hosted fleet whose fleet.json has fleetCheckout, which needs api.enrolment and stargate.api.
+        # A rerun gives no enrolment token (the stored one may be revoked: its officers are enrolled), and both
+        # its dry run and its real run plan, check and install the Fleet API, with or without --stargate-api on.
+        ref = "a" * 40
+        saved, _ = self.answers("--api-url", "https://subspace.example.com", "--stargate-ref", ref, "--no-demo",
+                                *CREW)
+        fleet_setup.save_answers(saved)
+        secrets = fleet_setup.INPUTS / "fleet.secrets"
+        secrets.mkdir(mode=0o700)
+        (secrets / runtime.ENROLMENT_TOKEN).write_text(HostedApi.token + "\n")
+        installed = fleet_setup.INPUTS / "fleet.json"
+        installed.write_text(json.dumps({
+            "repositories": [{"id": "aicd-io", "url": "https://github.com/example/aicd-io.git"}],
+            "fleetCheckout": {"defaultRepository": "aicd-io", "calendar": "*-*-* 03:00:00 UTC"},
+            "api": {"url": "https://subspace.example.com", "enrolment": True},
+            "stargate": {"ref": ref, "api": {"port": 8484}}}))
+        before = installed.read_text()
+        self.offline.stop()
+        for extra in ([], ["--stargate-api", "on"]):
+            for dry in (["--dry-run"], []):
+                with self.subTest(extra=extra, dry=dry):
+                    installed.write_text(before)
+                    checked = []
+
+                    def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
+                        config = json.loads(Path(config_path).read_text())
+                        private = json.loads((Path(config_path).parent / "fleet.secrets.json").read_text())
+                        cfg = validate(config, private, check_files=False)
+                        checked.append((dry_run, cfg["fleetCheckout"]["defaultRepository"],
+                                        cfg["stargate"]["api"]["port"], cfg["api"]["enrolment"]))
+                        if not dry_run:
+                            raise fleet_setup.SetupError("installed")
+                    args = fleet_setup.parse_args(["--non-interactive", "--operator", "operator", *extra, *dry])
+                    with patch.object(fleet_setup.pwd, "getpwnam"), \
+                            patch.object(fleet_setup.os, "geteuid", return_value=0), \
+                            patch.object(fleet_setup, "say"), patch.object(fleet_setup, "check_outbound"), \
+                            patch.object(fleet_setup, "check_usage_guard_source"), \
+                            patch.object(fleet_setup, "check_officer_tool_source"), \
+                            patch.object(fleet_setup, "configure_decision_outcome_dms"), \
+                            patch.object(fleet_setup, "stargate_files", return_value={
+                                runtime.SUBSPACE_AGENTS_FILE, "src/observability/dashboard/api/v1/server.ts"}), \
+                            patch.object(fleet_setup, "hosted_checks") as hosted, \
+                            patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
+                            patch.object(fleet_setup, "hosted_name_problems", return_value=[]), \
+                            patch.object(fleet_setup, "local_irc_tls"), \
+                            patch.object(fleet_setup, "irc_source", return_value="b" * 40), \
+                            patch.object(fleet_setup, "ownership_check"), \
+                            patch.object(fleet_setup, "run"), patch.object(fleet_setup, "installer", installer):
+                        if dry:
+                            fleet_setup.setup(args)
+                        else:
+                            with self.assertRaisesRegex(fleet_setup.SetupError, "installed"):
+                                fleet_setup.setup(args)
+                    # No enrolment token was given, so none was checked.
+                    self.assertIsNone(hosted.call_args.args[1])
+                    expected = [(True, "aicd-io", 8484, True)] if dry else [(True, "aicd-io", 8484, True),
+                                                                            (False, "aicd-io", 8484, True)]
+                    self.assertEqual(checked, expected)
 
     def test_dispatch_switches_in_installed_config_survive_guided_upgrades(self):
         installed = fleet_setup.INPUTS / "fleet.json"
@@ -3733,7 +3882,8 @@ class HostedApiSetupTests(unittest.TestCase):
         # takes every ship's claude-1 under its own name, its pinned session keeping its roster of IDs.
         plans.clear()
         fleet_setup.rename_officers([*self.rename, "--crew-names", self.CREW_NAMES])
-        self.assertEqual([run[:2] for run in plans], [(True, True), (False, False)])
+        # The switch's check, setup's own check before it changes anything, then the install.
+        self.assertEqual([run[:2] for run in plans], [(True, True), (True, False), (False, False)])
         saved = fleet_setup.read_json(fleet_setup.INPUTS / "answers.json")
         self.assertEqual((saved["officerNames"], saved["officerRename"]["switched"]), ("plain", True))
         self.assertEqual(saved["crewIds"], {captain: {slot: slot for slot in self.SLOTS} for captain in self.CAPTAINS})
@@ -3784,7 +3934,7 @@ class HostedApiSetupTests(unittest.TestCase):
         output.clear()
         fleet_setup.rename_officers(["--inputs", str(fleet_setup.INPUTS)])
         self.assertIn("have their plain names on IRC and in the API, but setup has not yet finished", "\n".join(output))
-        self.assertEqual([run[0] for run in plans], [True, True, False])
+        self.assertEqual([run[0] for run in plans], [True, True, True, False])
         self.assertEqual(api.writes, writes)
         saved = fleet_setup.read_json(fleet_setup.INPUTS / "answers.json")
         self.assertTrue(saved["officerRename"]["switched"])
@@ -3829,7 +3979,8 @@ class HostedApiSetupTests(unittest.TestCase):
         self.assertIn("/api/v1/me", guidance)
         self.assertIn("/api/v1/issues", guidance)
 
-    def test_stargate_is_checked_for_subspace_agents_at_the_chosen_commit(self):
+    def test_stargate_is_checked_for_subspace_agents_and_the_fleet_api_at_the_chosen_commit(self):
+        self.offline.stop()
         source = self.root / "stargate"
         git = ["git", "-C", str(source), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"]
         subprocess.run(["git", "init", "--quiet", str(source)], check=True)
@@ -3843,9 +3994,21 @@ class HostedApiSetupTests(unittest.TestCase):
         subprocess.run([*git, "add", "."], check=True)
         subprocess.run([*git, "commit", "--quiet", "-m", "subspaceAgents"], check=True)
         after = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
-        with patch.object(fleet_setup, "STARGATE_REPO", f"file://{source}"):
+        (source / "src/observability/dashboard/api/v1").mkdir(parents=True)
+        (source / "src/observability/dashboard/api/v1/server.ts").write_text("export {};\n")
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "--quiet", "-m", "Fleet API"], check=True)
+        api = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        auto = {"stargateApi": "auto"}
+        with patch.object(fleet_setup, "STARGATE_REPO", f"file://{source}"), patch.object(fleet_setup, "say"):
             self.assertFalse(fleet_setup.stargate_agents(before))
             self.assertTrue(fleet_setup.stargate_agents(after))
+            # A pinned commit with auto has the Fleet API exactly when the commit has its server.
+            self.assertFalse(fleet_setup.fleet_api_choice(auto, "pinned", after))
+            self.assertTrue(fleet_setup.fleet_api_choice(auto, "pinned", api))
+            self.assertFalse(fleet_setup.fleet_api_choice({"stargateApi": "off"}, "pinned", api))
+            self.assertTrue(fleet_setup.fleet_api_choice(auto, "v0.40.0", "0" * 40))
+            self.assertFalse(fleet_setup.fleet_api_choice(auto, "v0.39.2", "0" * 40))
             with self.assertRaisesRegex(fleet_setup.SetupError, "Could not fetch Stargate"):
                 fleet_setup.stargate_agents("0" * 40)
 
@@ -4025,7 +4188,7 @@ class FirstFleetTests(unittest.TestCase):
                          "src/somewhere/else/api/v1/server.ts"):
             with self.subTest(relative):
                 source = self.checkout(relative)
-                self.assertEqual(fleet_setup.fleet_api_server(source), relative)
+                self.assertEqual(fleet_setup.fleet_api_server(fleet_setup.checkout_files(source)), relative)
                 output = []
                 with patch.object(fleet_setup, "say", side_effect=output.append):
                     self.assertTrue(fleet_setup.confirm_fleet_api(None, source))
@@ -4033,8 +4196,8 @@ class FirstFleetTests(unittest.TestCase):
                 self.assertIn(f"Stargate's Fleet API is in {relative}; it is on", output)
                 shutil.rmtree(source)
         source = self.checkout("src/main.ts")
-        self.assertIsNone(fleet_setup.fleet_api_server(source))
-        self.assertIsNone(fleet_setup.fleet_api_server(None))
+        self.assertIsNone(fleet_setup.fleet_api_server(fleet_setup.checkout_files(source)))
+        self.assertIsNone(fleet_setup.fleet_api_server(fleet_setup.checkout_files(None)))
         # Asked for but missing stops setup, naming what it looked for; auto but missing says so.
         with self.assertRaisesRegex(fleet_setup.SetupError, "--stargate-api on, but the installed Stargate has no "
                                     "Fleet API in .*src/observability/dashboard/api/v1/server.ts"):

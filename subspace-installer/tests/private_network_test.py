@@ -189,6 +189,7 @@ class SetupTests(unittest.TestCase):
                         (fleet_setup, "run", {"side_effect": run}), (fleet_setup, "check_outbound", {}),
                         (fleet_setup, "irc_source", {"return_value": "a" * 40}),
                         (fleet_setup, "confirm_fleet_api", {"return_value": False}),
+                        (fleet_setup, "stargate_files", {"return_value": set()}),
                         (fleet_setup, "installed_stargate_source", {}),
                         (fleet_setup, "summary", {"side_effect": summary})):
                     stack.enter_context(patch.object(target, attribute, **value))
@@ -207,7 +208,7 @@ class SetupTests(unittest.TestCase):
                     self.assertFalse(receipt.exists())
                 else:
                     self.assertEqual(receipt.read_text(), "901:902\n")
-                # Off disables the proxy before it records off or replaces isolation.
+                # Off disables the proxy, once its check has passed, before it records off or replaces isolation.
                 self.assertEqual(order[0], "remove")
                 self.assertIn("lockdown.sh isolate", order)
                 if warning is None:
@@ -837,6 +838,13 @@ esac
                             choice="", web_listeners="203.0.113.4 443\n")
         self.assertEqual(public.returncode, 1)
         self.assertIn("FAIL  The web server listens for its sites on non-private address 203.0.113.4:443.", public.stdout)
+        # A recorded listener nothing holds fails, even with every other listener as expected.
+        missing = self.audit(sockets, choice="", web_listeners="10.20.2.4 443\nfd00:20::4 8443\n127.0.0.1 18444\n"
+                             "10.20.2.4 9443\n")
+        self.assertEqual(missing.returncode, 1, missing.stdout)
+        self.assertIn("FAIL  The web server does not listen on its recorded site address 10.20.2.4 port 9443.",
+                      missing.stdout)
+        self.assertNotIn("listens on its recorded site address 10.20.2.4 port 443", missing.stdout)
 
     def test_ipv6_interface_suffix_is_not_part_of_the_listener_address(self):
         sockets = '\n'.join(f'tcp LISTEN 0 20 [fd00:20::4]%example0:{port} [::]:* users:(("haproxy",pid=1,fd=6))'

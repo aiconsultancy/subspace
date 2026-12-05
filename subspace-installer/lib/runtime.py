@@ -1603,8 +1603,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     on = {"agentsview": view["enabled"], "stargate-api": bool(stargate_api), "previews": previews["enabled"],
           "subspace-api": memory_options["localApi"] or loopback_api(api)}
     services = {key: value if on.get(key, True) else None for key, value in ports.items()}
-    protected = {*ports.values(), *loopback_api_ports(api), *engine_ports()}
-    sites = web.config(cfg.get("sites"), services, set(listeners) | occupied, officer_hosts, protected)
+    protected = {*ports.values(), *loopback_api_ports(api)}
+    sites = web.config(cfg.get("sites"), services, set(listeners) | occupied, officer_hosts, protected, engine_ports())
     # The web server's private listeners, and the other loopback services its sites name: no engine may take
     # their ports.
     web_ports = {site["port"] for site in sites} | {site["target"] for site in sites if type(site["upstream"]) is int}
@@ -1939,6 +1939,9 @@ def extra_snapshot(cfg, directory, previous, prune):
         tokens["proxy-management-key"] = secrets.token_hex(32)
     if "proxy-management-key" in tokens:
         require(tokens["proxy-management-key"] != cfg["proxy"]["key"], "Use distinct proxy management and model client keys.")
+        require(len(tokens["proxy-management-key"]) <= web.BCRYPT_BYTES or not web.management(cfg),
+                f"A management site keeps the proxy management key as a bcrypt hash, which takes at most "
+                f"{web.BCRYPT_BYTES} characters: supply a proxy-management-key of 20 to {web.BCRYPT_BYTES}.")
     medical = {} if prune else previous.get("medical", {}).copy()
     if cfg["medical"]:
         for path in (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD):
@@ -3199,10 +3202,16 @@ def loopback_api_ports(api):
     return ports
 
 
+def stop_units(units):
+    """Stop units now, where systemd runs this host (not in install.sh --no-systemd's containers)."""
+    if Path("/run/systemd/system").is_dir():
+        subprocess.run(["systemctl", "stop", *units], check=False, capture_output=True)
+
+
 def engine_ports():
-    """The OpenCode engines' allocated loopback ports, when this run can read them."""
+    """The OpenCode engines' allocated loopback ports by officer, when this run can read them."""
     path = STATE / ENGINE_PORTS
-    return set(read_json(path).values()) if os.access(path, os.R_OK) else set()
+    return read_json(path) if os.access(path, os.R_OK) else {}
 
 
 def management_key_wanted(cfg):
@@ -3364,7 +3373,7 @@ def agent_egress(values):
         raise Invalid("Invalid agent egress destination. Use HOST:PORT or [IPv6]:PORT.") from None
 
 
-def render_firewall(cfg):
+def render_firewall(cfg, engines):
     try:
         admins = {pwd.getpwnam(user).pw_uid for user in cfg["operators"]}
     except KeyError:
@@ -3410,10 +3419,12 @@ def render_firewall(cfg):
     # A loopback site's listener is for its overlay node's forwarding alone (web.check_host found the account).
     loopback_sites = {(site["address"], site["port"]): {pwd.getpwnam(site["overlayUser"]).pw_uid}
                       for site in cfg["sites"] if "overlayUser" in site}
+    # And no other port on this host: not an engine, Ergo or any service its sites do not name.
+    server = (pwd.getpwnam(web.USER).pw_uid, web.local_ports(cfg, engines)) if web.enabled(cfg) else None
     config = ETC / "firewall.nft"
     write(config, network.rules(ports, admins, clients, pwd.getpwnam(VIEW).pw_uid,
                                 officers=officers.values(), dns=dns, allowed=allowed, clients=service_clients,
-                                loopback_sites=loopback_sites, history_reader=history_reader), 0o600)
+                                loopback_sites=loopback_sites, history_reader=history_reader, web=server), 0o600)
     write(SYSTEMD / FIREWALL, "\n".join([
         "[Unit]", "Description=Subspace fleet local service firewall",
         "After=nftables.service",
@@ -4651,10 +4662,10 @@ def render(cfg, extra, prune=False):
         # Before the previews, whose store the web server's group reads.
         account(web.USER, STATE / "web")
     previews = render_mockups(cfg)
-    replaced = web.migrate(ETC, STATE / mockups.STORE, SYSTEMD, shared=bool(previews))
+    replaced = web.migrate(ETC, STATE / mockups.STORE, SYSTEMD, bool(previews), lambda: stop_units(previews))
     units.extend(previews)
     units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
-    units.insert(0, render_firewall(cfg))
+    units.insert(0, render_firewall(cfg, ports))
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))

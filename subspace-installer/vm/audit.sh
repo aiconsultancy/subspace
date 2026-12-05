@@ -96,10 +96,13 @@ if [[ -f /etc/subspace-fleet/web-listeners ]]; then
     web_listeners=$(cat /etc/subspace-fleet/web-listeners)
 fi
 listeners_ok=true
+inspected=true
 if ! listeners=$(ss -H -tulpn 2>/dev/null); then
     fail 'Could not inspect listening sockets.'
     listeners_ok=false
+    inspected=false
 fi
+web_seen=
 while read -r proto _state _recv _send local _peer process; do
     [[ -n $proto ]] || continue
     address=${local%:*}
@@ -108,6 +111,7 @@ while read -r proto _state _recv _send local _peer process; do
     name=$(sed -n 's/.*(("\([^"]*\)".*/\1/p' <<<"$process")
     # Every recorded site listener is reported, an overlay site's loopback one included.
     if [[ $proto == tcp && $name == caddy ]] && grep -Fxq "$address $port" <<<"$web_listeners"; then
+        web_seen+="$address $port"$'\n'
         if loopback_address "$address"; then
             pass "The web server listens for an overlay site on loopback address $local."
         elif private_address "$address"; then
@@ -141,6 +145,14 @@ while read -r proto _state _recv _send local _peer process; do
         listeners_ok=false
     fi
 done <<<"$listeners"
+# A recorded listener the web server does not hold: its site is down, or another process may take its port.
+while read -r recorded; do
+    [[ -n $recorded && $inspected == true ]] || continue
+    if ! grep -Fxq "$recorded" <<<"$web_seen"; then
+        fail "The web server does not listen on its recorded site address ${recorded% *} port ${recorded##* }."
+        listeners_ok=false
+    fi
+done <<<"$web_listeners"
 if [[ -n $private_bind ]] && { ! "$private_api" || ! "$private_irc"; }; then
     fail 'Expected both the HTTPS and TLS IRC proxy listeners on the recorded private address.'
     listeners_ok=false

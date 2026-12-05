@@ -328,35 +328,69 @@ class MigrationTests(unittest.TestCase):
             (systemd / "subspace-local-gateway.service").write_text("[Unit]\\n")
             group = SimpleNamespace(gr_gid=os.getgid())
             self.start(patch.object(web, "LOCAL_DEMO_NETWORK", demo))
-            with patch.object(web.grp, "getgrnam", return_value=group):
-                self.assertEqual(web.migrate(etc, previews, systemd, shared=True), ["subspace-local-gateway.service"])
+            self.start(patch.object(web.grp, "getgrnam", return_value=group))
+            stopped = []
+            self.assertEqual(web.migrate(etc, previews, systemd, False, lambda: stopped.append("publisher")),
+                             ["subspace-local-gateway.service"])
             self.assertFalse(any((etc / name).exists() for name in web.REPLACED_FILES))
+            # Without previews the store is left alone.
+            self.assertEqual((stopped, stat.S_IMODE(published.stat().st_mode)), ([], 0o600))
+            # With them, the old publisher stops before the walk, once.
+            self.assertEqual(web.migrate(etc, previews, systemd, True, lambda: stopped.append("publisher")),
+                             ["subspace-local-gateway.service"])
+            self.assertEqual(stopped, ["publisher"])
             self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o640)
             self.assertEqual(stat.S_IMODE((previews / "bundles").stat().st_mode), 0o2750)
+            self.assertTrue((etc / web.PREVIEWS_SHARED).exists())
             (systemd / "subspace-local-gateway.service").unlink()
             published.chmod(0o600)
-            # Without previews the store is left alone.
-            self.assertEqual(web.migrate(etc, previews, systemd, shared=False), [])
-            self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o600)
+            self.assertEqual(web.migrate(etc, previews, systemd, True, lambda: stopped.append("publisher")), [])
+            self.assertEqual((stopped, stat.S_IMODE(published.stat().st_mode)), (["publisher"], 0o600))
             # The demo's Headscale files stay.
             self.assertEqual(sorted(path.name for path in demo.iterdir()), ["headscale.yaml"])
 
-    def test_a_preview_the_publisher_removes_meanwhile_is_skipped(self):
+    def test_a_preview_the_publisher_removes_or_swaps_for_a_link_meanwhile_is_left(self):
         with tempfile.TemporaryDirectory() as work:
-            previews = Path(work)
-            kept = previews / "kept.html"
-            kept.write_text("kept")
-            kept.chmod(0o600)
-            # The walk lists an entry the publisher has removed by the time it is changed.
-            listing = [(str(previews), [], ["gone.html", "kept.html"])]
+            root = Path(work)
+            previews, outside = root / "previews", root / "outside"
+            previews.mkdir()
+            (root / "etc").mkdir()
+            kept, swapped, target = previews / "kept.html", previews / "swapped.html", outside / "secret"
+            outside.mkdir()
+            for path in (kept, swapped, target):
+                path.write_text("text")
+                path.chmod(0o600)
+            fwalk = os.fwalk
+
+            def racing(*args, **kwargs):
+                # After the walk lists the folder, the publisher removes one entry and swaps another for a link.
+                for entry in fwalk(*args, **kwargs):
+                    if entry[0] == str(previews):
+                        (previews / "gone.html").unlink(missing_ok=True)
+                        swapped.unlink()
+                        swapped.symlink_to(target)
+                    yield entry
+            (previews / "gone.html").write_text("gone")
             with patch.object(web.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid())), \
-                    patch.object(web, "LOCAL_DEMO_NETWORK", previews / "demo"), \
-                    patch.object(web.os, "walk", return_value=listing):
-                self.assertEqual(web.migrate(previews / "etc", previews, previews / "systemd", shared=True), [])
+                    patch.object(web, "LOCAL_DEMO_NETWORK", root / "demo"), \
+                    patch.object(web.os, "fwalk", side_effect=racing):
+                self.assertEqual(web.migrate(root / "etc", previews, root / "systemd", True, lambda: None), [])
             self.assertEqual(stat.S_IMODE(kept.stat().st_mode), 0o640)
+            # The link's target, outside the store, is untouched.
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
 
 
 class PlanTests(unittest.TestCase):
+    def test_the_web_server_reaches_its_targets_https_and_the_officer_code_engines(self):
+        sites = [{"target": 8080}, {"target": None}, {"target": 9000}]
+        cfg = {"sites": sites, "officerCode": None, "members": []}
+        self.assertEqual(web.local_ports(cfg, {"orion": 4096}), {53, 443, 8080, 9000})
+        cfg.update(officerCode={"domain": "code.fleet.example.com"}, members=[
+            {"id": "orion", "name": "Orion", "harness": {"type": "opencode"}},
+            {"id": "atlas", "name": "Atlas", "harness": {"type": "claude-sdk"}}])
+        self.assertEqual(web.local_ports(cfg, {"orion": 4096, "vega": 4097}), {53, 443, 4096, 8080, 9000})
+
+
     def test_render_plans_every_file_and_listener_and_serves_nothing_else(self):
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work)
@@ -507,6 +541,9 @@ class LiveSiteTests(unittest.TestCase):
                      allow=["127.0.0.1/32"], upstream="previews", paths=["/p/"], methods=["GET"]),
                 site(name="api", hosts=["api.fleet.example.com"], port=port, address="127.0.0.1",
                      allow=["127.0.0.1/32"], upstream="api"),
+                site(name="api-gateway", hosts=["api-read.fleet.example.com"], port=port, address="127.0.0.1",
+                     allow=["127.0.0.1/32"], upstream="api",
+                     readGateway={"sources": ["127.0.0.1/32"], "credential": "token"}),
                 site(name="elsewhere", hosts=["unused.fleet.example.com"], port=port, address="127.0.0.1",
                      allow=["127.0.0.2/32"], upstream="dashboard"),
                 site(name="cpa", hosts=["cpa.fleet.example.com", "cpa2.fleet.example.com"], port=port,
@@ -604,6 +641,12 @@ class LiveSiteTests(unittest.TestCase):
                     })
                     self.assertEqual(request("api.fleet.example.com", "/health")[:3:2], (200, b"GET /health"))
                     self.assertEqual(seen[-1][2]["Host"], "api.fleet.example.com")
+                    # Through a read gateway too, the API sees its client's name; other upstreams their own.
+                    self.assertEqual(request("api-read.fleet.example.com", "/api/v1/me")[0], 200)
+                    self.assertEqual((seen[-1][2]["Host"], seen[-1][2]["Authorization"]),
+                                     ("api-read.fleet.example.com", "Bearer fixture-service-token-0001"))
+                    request("sessions.fleet.example.com", "/api/v1/sessions")
+                    self.assertEqual(seen[-1][2]["Host"], f"127.0.0.1:{service}")
                     # A11: previews are files under /p/, GET only.
                     self.assertEqual(request("previews.fleet.example.com", "/p/orion/demo/")[2], b"preview")
                     self.assertEqual(request("previews.fleet.example.com", "/p/orion/demo/", "POST", body=b"")[0], 403)
