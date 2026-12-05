@@ -1,7 +1,9 @@
 pub(super) mod milestone;
 mod recheck;
+mod relation_pages;
 
 pub(super) use recheck::recheck;
+pub(super) use relation_pages::load as relations;
 
 use super::{Job, Shared, lock};
 use crate::{Error, IssueQuery, PageRequest, hub::IssueStatus};
@@ -51,10 +53,16 @@ fn publish(
     if !job.current(&state) {
         return;
     }
+    let mut needs_relations = false;
     if let Some(issue) = state.snapshot.issue.as_mut() {
         issue.retained = None;
         match result {
-            Ok(detail) => loaded(issue, detail),
+            Ok(mut detail) => {
+                needs_relations =
+                    crate::hub::issue::retain_legacy_relations(shared, issue, &mut detail);
+                loaded(issue, detail);
+            }
+
             Err(error) => {
                 if error != Error::Network {
                     issue.detail = None;
@@ -74,6 +82,9 @@ fn publish(
                 };
             }
         }
+    }
+    if needs_relations {
+        crate::hub::issue::queue_first_relations(shared, &mut state);
     }
     follow_loaded(shared, &mut state, identifier);
     if state.live_reads.issue_after_load.take() == Some((job.generation, job.issue_revision)) {
@@ -137,7 +148,7 @@ pub(super) fn replaced_pages(issue: &mut crate::hub::IssueSnapshot) {
     issue.children_loading = false;
     issue.children_failed = false;
     issue.relations_loading = false;
-    issue.relations_failed = false;
+    issue.relations_failure = None;
 }
 
 /// Sub-issues past the first page, for the page installation `epoch`. A
@@ -158,7 +169,9 @@ pub(super) fn children(shared: &Shared, job: &Job, query: &IssueQuery, epoch: u6
         match result {
             Ok(page) => {
                 if let Some(detail) = issue.detail.as_mut() {
-                    merge_page(&mut detail.children, page, |row| &row.fields.id);
+                    merge_page(&mut detail.children, page, |a, b| {
+                        a.fields.id == b.fields.id
+                    });
                 }
             }
             Err(_) => {
@@ -169,43 +182,13 @@ pub(super) fn children(shared: &Shared, job: &Job, query: &IssueQuery, epoch: u6
     state.changed();
 }
 
-/// Relations past the first page, for the page installation `epoch`. A
-/// reply or error for a replaced page touches nothing.
-pub(super) fn relations(shared: &Shared, job: &Job, request: (&str, &PageRequest, u64)) {
-    let (identifier, page_request, epoch) = request;
-    let result = shared.client.relations(identifier, page_request);
-    let mut state = lock(&shared.state);
-    if !job.current(&state) {
-        return;
-    }
-    if let Some(issue) = state
-        .snapshot
-        .issue
-        .as_mut()
-        .filter(|issue| issue.epochs.relations == epoch)
-    {
-        issue.relations_loading = false;
-        match result {
-            Ok(page) => {
-                if let Some(detail) = issue.detail.as_mut() {
-                    merge_page(&mut detail.relations, page, |row| &row.issue.fields.id);
-                }
-            }
-            Err(_) => {
-                issue.relations_failed = true;
-            }
-        }
-    }
-    state.changed();
-}
-
 pub(in crate::hub) fn merge_page<T>(
     target: &mut Option<crate::model::Page<T>>,
     incoming: crate::model::Page<T>,
-    id: impl Fn(&T) -> &str,
+    same: impl Fn(&T, &T) -> bool,
 ) {
     if let Some(target) = target {
-        super::pages::extend_unique(&mut target.items, incoming.items, id);
+        super::pages::extend_unique(&mut target.items, incoming.items, same);
         target.next_cursor = incoming.next_cursor;
     } else {
         *target = Some(incoming);

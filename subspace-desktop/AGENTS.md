@@ -404,6 +404,10 @@ compare them yourself before asking for review.
     light and dark variants.
 - Store the images as PNG under `docs/changes/<slug>/evidence/`. Make each one
   at most 1600 px wide.
+- For subtle changes, use [Capn](docs/capture.md#annotate-pr-evidence) to point
+  reviewers to the changed pixels. Put the annotated card first and keep
+  links to its unmodified captures under **Screenshots**. Inspect both before
+  pushing. Use unannotated captures when they already make the change clear.
 - Embed each image in the pull request description with a commit-pinned URL
   and a one-line caption that says what it shows:
   `![caption](https://github.com/aiconsultancy/subspace/blob/<commit-sha>/subspace-desktop/docs/changes/<slug>/evidence/<file>.png?raw=true)`.

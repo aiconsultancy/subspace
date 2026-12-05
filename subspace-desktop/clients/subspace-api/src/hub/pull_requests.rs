@@ -91,7 +91,7 @@ impl PullRequests {
             Ok(page) => {
                 self.unavailable = false;
                 if more {
-                    super::worker::detail::merge_page(&mut self.page, page, |pr| &pr.id);
+                    super::worker::detail::merge_page(&mut self.page, page, |a, b| a.id == b.id);
                 } else {
                     self.page = Some(page);
                     self.epoch = self.epoch.wrapping_add(1);

@@ -1,5 +1,5 @@
 //! A live hint's re-read of the open issue.
-use super::{Job, Shared, lock, milestone};
+use super::{Job, Shared, lock, milestone, relation_pages::fill_relation_page};
 use crate::{
     IssueQuery, PageRequest,
     hub::{
@@ -87,7 +87,7 @@ fn retire(job: &Job, state: &mut State, identifier: &str, error: crate::Error) {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(in crate::hub::worker) struct Held {
     children: usize,
-    relations: usize,
+    pub(super) relations: usize,
 }
 
 impl Held {
@@ -127,21 +127,10 @@ fn repage(
             rows: held.children,
             size,
         };
-        fill_page(children, extent, next, |row| &row.fields.id)?;
+        fill_page(children, extent, next, |a, b| a.fields.id == b.fields.id)?;
     }
     if let Some(relations) = detail.relations.as_mut() {
-        let next = |cursor: &str| {
-            let page = PageRequest {
-                cursor: Some(cursor.into()),
-                ..PageRequest::default()
-            };
-            shared.client.relations(identifier, &page)
-        };
-        let extent = Extent {
-            rows: held.relations,
-            size,
-        };
-        fill_page(relations, extent, next, |row| &row.issue.fields.id)?;
+        fill_relation_page(shared, identifier, relations, held.relations)?;
     }
     Ok(detail)
 }
@@ -150,9 +139,9 @@ fn fill_page<T>(
     page: &mut Page<T>,
     extent: Extent,
     next: impl FnMut(&str) -> Result<Page<T>, crate::Error>,
-    id: impl Fn(&T) -> &str,
+    same: impl Fn(&T, &T) -> bool,
 ) -> Result<(), crate::Error> {
-    fill(&mut page.items, &mut page.next_cursor, extent, next, id)
+    fill(&mut page.items, &mut page.next_cursor, extent, next, same)
 }
 
 fn take_recheck(
@@ -160,7 +149,7 @@ fn take_recheck(
     job: &Job,
     state: &mut State,
     read: (&str, Held),
-    detail: crate::model::IssueDetail,
+    mut detail: crate::model::IssueDetail,
 ) {
     let (identifier, held) = read;
     if !job.current(state) {
@@ -194,9 +183,13 @@ fn take_recheck(
     {
         issue.milestone_name = None;
     }
+    let needs_relations = crate::hub::issue::retain_legacy_relations(shared, issue, &mut detail);
     issue.detail = Some(detail);
     super::replaced_pages(issue);
     issue.updated_at = Some(Instant::now());
+    if needs_relations {
+        crate::hub::issue::queue_first_relations(shared, state);
+    }
     milestone::queue(shared, state);
     crate::hub::todos::queue(shared, state);
     state.refresh_media(identifier);

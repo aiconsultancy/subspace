@@ -52,11 +52,17 @@ pub(super) fn load(shared: &Shared, job: &Job, read: &Read) {
     if !wanted() {
         return;
     }
-    let Ok(detail) = shared.client.issue(&read.identifier) else {
+    let Ok(mut detail) = shared.client.issue(&read.identifier) else {
         return;
     };
     if !wanted() {
         return;
+    }
+    if detail.relations.is_none() && shared.client.service() == crate::Backend::Subspace {
+        detail.relations = shared
+            .client
+            .relations(&read.identifier, &super::issue::initial_relations_page())
+            .ok();
     }
     let milestone = detail.fields.milestone_id.as_deref().and_then(|id| {
         shared

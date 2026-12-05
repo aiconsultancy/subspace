@@ -289,7 +289,7 @@ impl IssueDecisions {
             return;
         }
         self.consumed_cursors.extend(shown.next_cursor.take());
-        merge_page(&mut self.page, page, |row| &row.id);
+        merge_page(&mut self.page, page, |a, b| a.id == b.id);
     }
 }
 
@@ -318,7 +318,7 @@ fn fetch(shared: &Shared, job: &Job, request: &DecisionsRequest) -> Result<Decis
     let query = DecisionQuery::for_issue(&request.identifier);
     let mut page = shared.client.decisions(&query, &request.page)?;
     let items = std::mem::take(&mut page.items);
-    extend_unique(&mut page.items, items, |row| &row.id);
+    extend_unique(&mut page.items, items, |a, b| a.id == b.id);
     let mut consumed_cursors = HashSet::new();
     while let Some(cursor) = page.next_cursor.as_ref() {
         if consumed_cursors.contains(cursor) {
@@ -333,7 +333,7 @@ fn fetch(shared: &Shared, job: &Job, request: &DecisionsRequest) -> Result<Decis
             cursor: Some(cursor.clone()),
         };
         let incoming = shared.client.decisions(&query, &next)?;
-        extend_unique(&mut page.items, incoming.items, |row| &row.id);
+        extend_unique(&mut page.items, incoming.items, |a, b| a.id == b.id);
         page.next_cursor = incoming.next_cursor;
     }
     Ok(DecisionPages::Loaded {
