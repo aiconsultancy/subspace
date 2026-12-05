@@ -1,7 +1,7 @@
 /**
  * Checks the production build in `dist/`: no mock code (the mock marker,
- * the fixture e-mail domain or MSW's worker) and an entry bundle within its
- * Brotli budget. With `--expect-mock`, checks the reverse on a mock build,
+ * the fixture e-mail domain or MSW's worker), no font inlined as a `data:`
+ * URL, and an entry bundle within its Brotli budget. With `--expect-mock`, checks the reverse on a mock build,
  * which proves the scan finds what it looks for.
  *
  * Usage: node scripts/conventions/check-dist.ts [--expect-mock] [dir]
@@ -110,11 +110,35 @@ export function entrySize(files: readonly DistFile[]) {
   return total;
 }
 
+/**
+ * Stylesheets that embed a font as a `data:` URL. The API serves the app
+ * with `font-src 'self'`, so the browser refuses such a font.
+ */
+export function inlineFonts(files: readonly DistFile[]): Finding[] {
+  return files.flatMap((file) =>
+    file.path.endsWith(".css") &&
+    /url\(\s*["']?data:(?:font\/|application\/(?:x-)?font)/iu.test(
+      file.content.toString("utf8"),
+    )
+      ? [
+          {
+            file: file.path,
+            message:
+              "a font is inlined as a data: URL, which the API's font-src 'self' refuses",
+          },
+        ]
+      : [],
+  );
+}
+
 export function checkProductionDist(files: readonly DistFile[]): Finding[] {
-  const findings = mockTraces(files).map((trace) => ({
-    ...trace,
-    message: `mock code in the production build: ${trace.message}`,
-  }));
+  const findings = [
+    ...mockTraces(files).map((trace) => ({
+      ...trace,
+      message: `mock code in the production build: ${trace.message}`,
+    })),
+    ...inlineFonts(files),
+  ];
 
   const size = entrySize(files);
 
