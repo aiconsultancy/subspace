@@ -593,7 +593,8 @@ class SetupInputsTests(unittest.TestCase):
             sites = planned / runtime.web.SECRETS
             self.assertEqual(sorted(path.name for path in sites.iterdir()), sorted(fleet_setup.LOCAL_DEMO_API_TLS))
             self.assertEqual(stat.S_IMODE((sites / "local-demo-api.key").stat().st_mode), 0o600)
-            [site] = runtime.web.config([fleet_setup.LOCAL_DEMO_SITE], {"subspace-api": 3000}, {3000})
+            [site] = runtime.web.config([fleet_setup.LOCAL_DEMO_SITE], {"subspace-api": 3000},
+                                                 {3000: "the subspace-api service's"})
             files = runtime.web.site_files([site], planned, Path(scratch) / "installed")
             runtime.web.check_files([site], files)
         self.assertFalse(source.exists())
@@ -4191,22 +4192,17 @@ class FirstFleetTests(unittest.TestCase):
                 self.assertEqual(fleet_setup.fleet_api_server(fleet_setup.checkout_files(source)), relative)
                 output = []
                 with patch.object(fleet_setup, "say", side_effect=output.append):
-                    self.assertTrue(fleet_setup.confirm_fleet_api(None, source))
-                    self.assertTrue(fleet_setup.confirm_fleet_api(True, source))
-                self.assertIn(f"Stargate's Fleet API is in {relative}; it is on", output)
+                    fleet_setup.require_installed_fleet_api(source)
+                self.assertEqual(output, [f"Stargate's Fleet API is in {relative}; it is on"])
                 shutil.rmtree(source)
         source = self.checkout("src/main.ts")
         self.assertIsNone(fleet_setup.fleet_api_server(fleet_setup.checkout_files(source)))
         self.assertIsNone(fleet_setup.fleet_api_server(fleet_setup.checkout_files(None)))
-        # Asked for but missing stops setup, naming what it looked for; auto but missing says so.
-        with self.assertRaisesRegex(fleet_setup.SetupError, "--stargate-api on, but the installed Stargate has no "
-                                    "Fleet API in .*src/observability/dashboard/api/v1/server.ts"):
-            fleet_setup.confirm_fleet_api(True, source)
-        output = []
-        with patch.object(fleet_setup, "say", side_effect=output.append):
-            self.assertFalse(fleet_setup.confirm_fleet_api(None, source))
-        self.assertTrue(output[0].startswith("NOTE: the installed Stargate has no Fleet API"))
-        self.assertIn("records no Fleet API address", output[0])
+        # Given the Fleet API but installed without it stops setup, naming what it looked for.
+        for missing in (source, None):
+            with self.assertRaisesRegex(fleet_setup.SetupError, "This run gives Stargate its Fleet API, but the "
+                                        "installed Stargate has none .*src/observability/dashboard/api/v1/server.ts"):
+                fleet_setup.require_installed_fleet_api(missing)
 
     def test_the_fleet_record_names_the_vm_and_its_fleet_api(self):
         args = fleet_setup.parse_args(["--non-interactive", "--operator", "operator", "--name", "Example Fleet",

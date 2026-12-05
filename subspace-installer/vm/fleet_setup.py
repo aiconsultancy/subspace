@@ -29,6 +29,7 @@ after a failure or to change a setting.
 
 import argparse
 import base64
+import functools
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from ipaddress import ip_address
@@ -2257,8 +2258,12 @@ def installed_stargate_source():
 FLEET_API_SERVERS = ("src/api/v1/server.ts", "src/observability/dashboard/api/v1/server.ts")
 
 
+# Any other place: src/**/api/v1/server.ts, as the checkout glob and the commit's file names are both matched.
+FLEET_API_GLOB = "src/**/api/v1/server.ts"
 FLEET_API_ANYWHERE = re.compile(r"src/(?:.+/)?api/v1/server\.ts")
-FLEET_API_LOOKED = " or ".join(FLEET_API_SERVERS) + ", or any src/**/api/v1/server.ts"
+FLEET_API_LOOKED = " or ".join(FLEET_API_SERVERS) + f", or any {FLEET_API_GLOB}"
+FLEET_API_OFF = ("the Subspace API records no Fleet API address for this fleet and Fleet Console has nothing to "
+                 "reach. Pass a --stargate-ref that has it, or --stargate-api off to say so.")
 
 
 def fleet_api_server(files):
@@ -2271,7 +2276,7 @@ def fleet_api_server(files):
 
 def checkout_files(source):
     """The file names a Stargate checkout's Fleet API could have, relative to it."""
-    return {str(path.relative_to(source)) for path in source.glob("src/**/server.ts")} if source else set()
+    return {str(path.relative_to(source)) for path in source.glob(FLEET_API_GLOB)} if source else set()
 
 
 def fleet_api_choice(answers, tag, ref):
@@ -2290,24 +2295,15 @@ def fleet_api_choice(answers, tag, ref):
     return False
 
 
-FLEET_API_OFF = ("the Subspace API records no Fleet API address for this fleet and Fleet Console has nothing to "
-                 "reach. Pass a --stargate-ref that has it, or --stargate-api off to say so.")
-
-
-def confirm_fleet_api(requested, source):
-    """Whether the installed Stargate has the Fleet API this run gave it (requested, --stargate-api on or found
-    in the pinned commit), or, with requested None, whether it has one. Asked for but missing stops setup."""
+def require_installed_fleet_api(source):
+    """Stop setup when the installed Stargate lacks the Fleet API this run gave it (--stargate-api on, a release
+    that has it, or found in the pinned commit)."""
     found = fleet_api_server(checkout_files(source))
-    if found:
-        say(f"Stargate's Fleet API is in {found}; it is on")
-        return True
     where = f"in {source}" if source else "(no installed Stargate checkout was found)"
-    require(not requested, f"--stargate-api on, but the installed Stargate has no Fleet API {where}: looked for "
+    require(found, f"This run gives Stargate its Fleet API, but the installed Stargate has none {where}: looked for "
             f"{FLEET_API_LOOKED}. Pass --stargate-api off, or a --stargate-ref that has the Fleet API (v0.40.0 or "
             "later).")
-    say(f"NOTE: the installed Stargate has no Fleet API {where} (looked for {FLEET_API_LOOKED}), so it stays off: "
-        + FLEET_API_OFF)
-    return False
+    say(f"Stargate's Fleet API is in {found}; it is on")
 
 
 # Subspace API ----------------------------------------------------------------
@@ -2638,14 +2634,16 @@ def stargate_agents(ref):
     return runtime.SUBSPACE_AGENTS_FILE in stargate_files(ref)
 
 
+@functools.cache
 def stargate_files(ref):
-    """The file names in Stargate's commit ref: fetch that one commit, without history, and list its tree."""
+    """The file names in Stargate's commit ref: fetch that one commit, without history, and list its tree, once
+    per run for each commit."""
     with tempfile.TemporaryDirectory(prefix="subspace-setup-stargate-") as work:
         try:
             run("git", "init", "--quiet", "--bare", work, capture=True, timeout=30)
             run("git", "-C", work, "fetch", "--quiet", "--depth", "1", STARGATE_REPO, ref, capture=True, timeout=120)
-            return set(run("git", "-C", work, "ls-tree", "-r", "--name-only", "FETCH_HEAD", capture=True,
-                           timeout=30).splitlines())
+            return frozenset(run("git", "-C", work, "ls-tree", "-r", "--name-only", "FETCH_HEAD", capture=True,
+                                 timeout=30).splitlines())
         except SetupError:
             raise SetupError(f"Could not fetch Stargate {ref[:12]} from {STARGATE_REPO} to check it. "
                              + OUTBOUND_HELP) from None
@@ -3917,6 +3915,18 @@ def summary(answers, members, stargate_api, lockdown_id=""):
 
 # Main ------------------------------------------------------------------------
 
+def save_answers_keeping_ingress(answers, saved):
+    """Save this run's answers with the saved private ingress setting, until remove_ingress() has turned ingress
+    off: an interrupted run must not record off while ingress may still come back on boot."""
+    save_answers({**answers, "privateNetwork": saved["privateNetwork"]} if saved.get("privateNetwork") else answers)
+
+
+def remove_ingress(answers):
+    """Turn private ingress off (if any), then record this run's answers, off included."""
+    private_network.remove()
+    save_answers(answers)
+
+
 def planned_private_ingress(network, answers, *, accept_officer_tracker_access_loss=False):
     require(answers["api"] and answers["irc"] == "local" and answers["lockdown"],
             "--private-network requires an API and Ergo on this VM and lockdown enabled.")
@@ -4018,12 +4028,10 @@ def configure(args):
     # The plan, its check and the install all give Stargate its Fleet API or none, so a site naming it is checked
     # as it is installed.
     stargate_api = fleet_api_choice(answers, stargate_tag, stargate_ref)
-    # Until the check below has passed and ingress is off, the saved answers keep it on: an interrupted run must
-    # not record off while ingress may still come back on boot.
-    recorded = dict(answers)
-    if not ingress and not args.dry_run and saved.get("privateNetwork"):
-        recorded["privateNetwork"] = saved["privateNetwork"]
-    save_answers(recorded)
+    if ingress:
+        save_answers(answers)
+    else:
+        save_answers_keeping_ingress(answers, saved)
     if enrolment:
         store_enrolment_token(enrolment)
     # A dry run neither reads nor writes Key Vault: a value the copied store lacks is made up for validation.
@@ -4106,10 +4114,8 @@ def configure(args):
     config, private = planned_inputs()
     preflight(config, private)
     if not ingress:
-        # Disable ingress before recording off. An interrupted run must not bring it back on boot.
-        private_network.remove()
-        save_answers(answers)
-    if ingress:
+        remove_ingress(answers)
+    else:
         # Never proxy the API while changing its sign-in settings, even if setup is interrupted.
         ingress.quiesce(write_private=write_private, run=run)
     local_signing = False
@@ -4204,7 +4210,7 @@ def configure(args):
     if restart_view:
         run("systemctl", "restart", runtime.PREFIX + "view.service", runtime.PREFIX + "view-reader.service")
     if stargate_api:
-        confirm_fleet_api(True, installed_stargate_source())
+        require_installed_fleet_api(installed_stargate_source())
     ownership_check(answers, members, read_json(config_path, {}), adopt=bool(args.initiative))
     if answers["toolchains"] == "derive":
         # The repositories are cloned now. Nothing proposed is installed until the person confirms it, and nothing

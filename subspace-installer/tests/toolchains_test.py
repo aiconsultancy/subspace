@@ -1516,7 +1516,6 @@ class SetupRecordTests(unittest.TestCase):
                 patch.object(fleet_setup, "run", side_effect=run), patch.object(fleet_setup, "api_down"), \
                 patch.object(fleet_setup, "check_outbound"), patch.object(fleet_setup, "ownership_check"), \
                 patch.object(fleet_setup, "irc_source", return_value="a" * 40), \
-                patch.object(fleet_setup, "confirm_fleet_api", return_value=False), \
                 patch.object(fleet_setup, "installed_stargate_source"), \
                 patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
                 patch.object(toolchains, "detect", side_effect=RuntimeError("a repository's file")), \

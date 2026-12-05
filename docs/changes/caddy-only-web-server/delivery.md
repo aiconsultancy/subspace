@@ -289,7 +289,7 @@ Results are recorded in each task's Evidence. `smoke.sh` passed every step up to
 - The whole Caddy configuration is first adapted at render, after prepare. Port 80, the one site setting Caddy refuses that validate() did not, is now refused up front; adapting in prepare would need the pinned Caddy before install.sh has installed it.
 - The previews file server follows symlinks. Stargate's publisher (`scripts/preview-store.ts`, `preview-bundle.ts`) writes regular files only (staged symlinks and hard links are refused) and its only symlinks point at its own bundles, so serving another file needs the publisher's account; Caddy has no option to refuse symlinks there.
 - The local demo was not run end to end (it needs a Lima VM and downloads Headscale); its parts are tested offline.
-- Follow-up (deferred from the code review, F4): render Caddy's JSON directly instead of a Caddyfile adapted by `caddy adapt` and patched to drop its catch-all TLS policy.
+- Follow-up (deferred from the code review, F4): render Caddy's JSON directly instead of a Caddyfile adapted by `caddy adapt` and patched to drop its catch-all TLS policy. That also replaces the site blocks' string splicing, such as the `header_up Host` line the `api` and other upstreams share (`web.site_block`).
 - An existing local demo VM gets a new API certificate on its next setup run; the host installer refreshes the Desktop profile's `api_ca_pem` on the same run.
 
 - Follow-up (owner, 5 December 2026): `lib/runtime.py` (~5,000 lines) and `vm/fleet_setup.py` (~4,800) are too large. Split them by concern in a separate behaviour-preserving PR after this one merges, with byte-identical rendering as the check.

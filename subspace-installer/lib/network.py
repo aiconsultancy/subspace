@@ -59,19 +59,18 @@ def egress_rules(officers, dns, allowed):
 
 
 def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allowed=(), clients={},
-          loopback_sites={}, history_reader=None, web=None):
+          loopback_sites={}, history_reader=None, web_uid=None, web_ports=()):
     """Match local client socket owners, independently of the listener UID. clients maps a service to further
     UIDs that may connect to it, such as the captains to previews and the web server to the services its sites
     name. loopback_sites maps a loopback site listener, (address, port), to the overlay node UIDs that alone, with
-    root and the operators, may connect to it. web is the web server's (UID, ports): on this host it may connect
-    to those TCP ports alone."""
+    root and the operators, may connect to it. web_uid is the web server's UID, which on this host may connect
+    to the TCP ports in web_ports alone."""
     admin_ids = {0, *admins}
     listeners = ", ".join(str(port) for port in sorted(ports.values()))
     output = []
-    if web:
-        uid, reachable = web
-        output.append(f'        oifname "lo" meta skuid {uid} tcp dport != {{ {", ".join(map(str, sorted(reachable)))} }} '
-                      "reject with tcp reset")
+    if web_uid is not None:
+        reachable = ", ".join(map(str, sorted(web_ports)))
+        output.append(f'        oifname "lo" meta skuid {web_uid} tcp dport != {{ {reachable} }} reject with tcp reset')
     service_clients = {"proxy": set(model_clients), "agentsview": {view_user}, "agentsview-history": set(officers)}
     for service, uids in clients.items():
         service_clients.setdefault(service, set()).update(uids)

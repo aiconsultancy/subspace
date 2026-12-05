@@ -32,7 +32,7 @@ FLEET = "00000000-0000-4000-8000-000000000001"
 # The fleet services' loopback ports, by web.UPSTREAMS service key.
 UPSTREAMS = {"stargate-api": 8484, "dashboard": 8070, "agentsview": 8080, "proxy": 8317, "previews": 8090,
              "subspace-api": 3000}
-RESERVED = {3000, 8070, 8080, 8090, 8317, 8484}
+RESERVED = dict.fromkeys((3000, 8070, 8080, 8090, 8317, 8484), "a fleet service's")
 HOSTS = ("stargate.fleet.example.com", "sessions.fleet.example.com", "previews.fleet.example.com",
          "cpa.fleet.example.com", "cpa2.fleet.example.com", "unused.fleet.example.com")
 
@@ -261,9 +261,15 @@ class RenderTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "port 80 is Caddy's HTTP port"):
             web.config([site(port=80)], UPSTREAMS, RESERVED)
         # A fleet service's port, on or off, is reached only by naming the service.
-        with self.assertRaisesRegex(Invalid, "upstream 3001 is a fleet service's port: name the service"):
-            web.config([site(upstream=3001)], {**UPSTREAMS, "subspace-api": None}, set(), protected={3000, 3001})
-        self.assertEqual(web.config([site(upstream=9000)], UPSTREAMS, set(), protected={3000})[0]["target"], 9000)
+        with self.assertRaisesRegex(Invalid, "upstream 3001 is the agent listener's port: a site reaches a fleet "
+                                    "service only by its name"):
+            web.config([site(upstream=3001)], {**UPSTREAMS, "subspace-api": None}, {},
+                       protected={3000: "the API's", 3001: "the agent listener's"})
+        # A port the fleet's listeners or engines hold is refused as a site's port too, naming its owner.
+        with self.assertRaisesRegex(Invalid, "port 4096 is officer orion's OpenCode engine port"):
+            web.config([site(port=4096)], UPSTREAMS, {4096: "officer orion's OpenCode engine"})
+        self.assertEqual(web.config([site(upstream=9000)], UPSTREAMS, {}, protected={3000: "the API's"})[0]["target"],
+                         9000)
 
     def test_an_api_site_never_serves_development_sign_in(self):
         block = self.render(site(name="demo-api", hosts=["api.subspace.test"], upstream="api"))
@@ -330,13 +336,13 @@ class MigrationTests(unittest.TestCase):
             self.start(patch.object(web, "LOCAL_DEMO_NETWORK", demo))
             self.start(patch.object(web.grp, "getgrnam", return_value=group))
             stopped = []
-            self.assertEqual(web.migrate(etc, previews, systemd, False, lambda: stopped.append("publisher")),
+            self.assertEqual(web.migrate(etc, previews, systemd, None),
                              ["subspace-local-gateway.service"])
             self.assertFalse(any((etc / name).exists() for name in web.REPLACED_FILES))
             # Without previews the store is left alone.
             self.assertEqual((stopped, stat.S_IMODE(published.stat().st_mode)), ([], 0o600))
             # With them, the old publisher stops before the walk, once.
-            self.assertEqual(web.migrate(etc, previews, systemd, True, lambda: stopped.append("publisher")),
+            self.assertEqual(web.migrate(etc, previews, systemd, lambda: stopped.append("publisher")),
                              ["subspace-local-gateway.service"])
             self.assertEqual(stopped, ["publisher"])
             self.assertEqual(stat.S_IMODE(published.stat().st_mode), 0o640)
@@ -344,7 +350,7 @@ class MigrationTests(unittest.TestCase):
             self.assertTrue((etc / web.PREVIEWS_SHARED).exists())
             (systemd / "subspace-local-gateway.service").unlink()
             published.chmod(0o600)
-            self.assertEqual(web.migrate(etc, previews, systemd, True, lambda: stopped.append("publisher")), [])
+            self.assertEqual(web.migrate(etc, previews, systemd, lambda: stopped.append("publisher")), [])
             self.assertEqual((stopped, stat.S_IMODE(published.stat().st_mode)), (["publisher"], 0o600))
             # The demo's Headscale files stay.
             self.assertEqual(sorted(path.name for path in demo.iterdir()), ["headscale.yaml"])
@@ -374,7 +380,7 @@ class MigrationTests(unittest.TestCase):
             with patch.object(web.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=os.getgid())), \
                     patch.object(web, "LOCAL_DEMO_NETWORK", root / "demo"), \
                     patch.object(web.os, "fwalk", side_effect=racing):
-                self.assertEqual(web.migrate(root / "etc", previews, root / "systemd", True, lambda: None), [])
+                self.assertEqual(web.migrate(root / "etc", previews, root / "systemd", lambda: None), [])
             self.assertEqual(stat.S_IMODE(kept.stat().st_mode), 0o640)
             # The link's target, outside the store, is untouched.
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
@@ -550,7 +556,7 @@ class LiveSiteTests(unittest.TestCase):
                      address="127.0.0.1", allow=["127.0.0.1/32"], upstream="cliproxy",
                      management={"fleetId": FLEET, "apiOrigin": "https://api.example.com"}),
             ]
-            sites = web.config([{**entry, **loopback} for entry in entries], dict.fromkeys(UPSTREAMS, service), set())
+            sites = web.config([{**entry, **loopback} for entry in entries], dict.fromkeys(UPSTREAMS, service), {})
             # The session check goes to a local fixture rather than an HTTPS API.
             [panel] = [checked for checked in sites if "management" in checked]
             panel["management"]["apiOrigin"] = f"http://127.0.0.1:{api_port}"

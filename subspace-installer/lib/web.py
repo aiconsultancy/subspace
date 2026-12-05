@@ -183,14 +183,14 @@ def local_ports(cfg, engines):
 
 # Configuration -------------------------------------------------------------------------------------------------
 
-def config(value, ports, reserved, officer_hosts=(), protected=(), engines=None):
+def config(value, ports, reserved, officer_hosts=(), protected={}):
     """fleet.json's sites, checked, each with its loopback target port (None for previews). ports maps each fleet
-    service the fleet runs, by UPSTREAMS key, to its loopback port; reserved holds the fleet's listener ports, which
-    no site listens on; protected every port a fleet service has or may have, on or off, which a site reaches only
-    by naming the service (with its guards), never as a loopback port; officer_hosts the (address, port, host)
-    the officer code view serves; engines the OpenCode engines' allocated ports by officer, which a site neither
-    listens on nor names."""
-    engines = engines or {}
+    service the fleet runs, by UPSTREAMS key, to its loopback port. reserved maps the ports no site listens on (the
+    fleet's listeners and the engines' allocated ports) to their owners, as refusals name them; protected likewise
+    every other port a fleet service has or may have, on or off, which a site reaches only by naming the service
+    (with its guards), never as a loopback port. officer_hosts holds the (address, port, host) the officer code
+    view serves."""
+    refused = {**protected, **reserved}
     if value is None:
         return []
     require(isinstance(value, list), "sites must be an array of site objects.")
@@ -205,11 +205,8 @@ def config(value, ports, reserved, officer_hosts=(), protected=(), engines=None)
         require(entry.keys() >= REQUIRED, f"{label} is missing {', '.join(sorted(REQUIRED - entry.keys()))}.")
         site = {"name": entry["name"]}
         site.update(listener(entry, label, reserved, overlays))
-        engine(engines, site["port"], f"{label} port")
         site["hosts"] = hostnames(entry["hosts"], site, label, hosts)
-        site.update(upstream(entry["upstream"], label, ports, set(reserved) | set(protected)))
-        if type(site["upstream"]) is int:
-            engine(engines, site["target"], f"{label} upstream")
+        site.update(upstream(entry["upstream"], label, ports, refused))
         for key in ("certificate", "key"):
             site[key] = secret_name(entry[key], f"{label} {key}")
         site["allow"] = networks(entry["allow"], f"{label} allow")
@@ -233,19 +230,13 @@ def listener(entry, label, reserved, overlays):
     site = {"address": address(entry["address"], label, overlay is not None), "port": entry.get("port", 443)}
     require(type(site["port"]) is int and 1 <= site["port"] <= 65535, f"{label} needs a port from 1 to 65535.")
     require(site["port"] != HTTP_PORT, f"{label} port {HTTP_PORT} is Caddy's HTTP port, where it cannot serve HTTPS.")
-    require(site["port"] not in reserved, f"{label} port {site['port']} is a fleet service's port.")
+    require(site["port"] not in reserved, f"{label} port {site['port']} is {reserved.get(site['port'])} port.")
     if overlay is not None:
         site["overlayUser"] = overlay
         other, name = overlays.setdefault((site["address"], site["port"]), (overlay, entry["name"]))
         require(other == overlay, f"{label} names overlayUser {overlay} on {endpoint(site)}, where site {name} "
                 f"names {other}: one loopback listener serves one overlay node.")
     return site
-
-
-def engine(engines, number, label):
-    """Refuse an OpenCode engine's port, allocated even while the engine is stopped."""
-    officer = next((officer for officer, port in engines.items() if port == number), None)
-    require(officer is None, f"{label} {number} is officer {officer}'s OpenCode engine port.")
 
 
 def hostnames(values, site, label, seen):
@@ -260,12 +251,13 @@ def hostnames(values, site, label, seen):
     return list(values)
 
 
-def upstream(value, label, ports, reserved):
-    """The upstream and its loopback target port: a named fleet service that is on, or another loopback port."""
+def upstream(value, label, ports, refused):
+    """The upstream and its loopback target port: a named fleet service that is on, or another loopback port that
+    refused (port to owner) does not hold."""
     if type(value) is int:
         require(1 <= value <= 65535, f"{label} upstream port must be from 1 to 65535.")
-        require(value not in reserved, f"{label} upstream {value} is a fleet service's port: name the service "
-                f"({', '.join(UPSTREAMS)}) instead.")
+        require(value not in refused, f"{label} upstream {value} is {refused.get(value)} port: a site reaches a "
+                f"fleet service only by its name ({', '.join(UPSTREAMS)}).")
         return {"upstream": value, "target": value}
     require(value in UPSTREAMS, f"{label} has an unknown upstream {value!r}: use one of {', '.join(UPSTREAMS)} or a "
             "loopback port number.")
@@ -815,16 +807,17 @@ REPLACED_DEMO_FILES = ("Caddyfile", "api.crt", "api.key")
 PREVIEWS_SHARED = "web-previews-shared"
 
 
-def migrate(etc, previews, systemd, shared, stop_publisher):
-    """Remove the replaced servers' files and, when shared and not yet done, give the web server's group read
-    access to previews published before it served them (new ones get it from the publisher's UMask and the setgid
-    store). The publisher still running wrote with its old UMask, so stop_publisher() stops it first; the install
-    starts it again. Returns the replaced units still installed, for the installer to retire."""
+def migrate(etc, previews, systemd, stop_publisher):
+    """Remove the replaced servers' files and, with previews (stop_publisher, else None) and not yet done, give
+    the web server's group read access to previews published before it served them (new ones get it from the
+    publisher's UMask and the setgid store). The publisher still running wrote with its old UMask, so
+    stop_publisher() stops it first; the install starts it again. Returns the replaced units still installed, for
+    the installer to retire."""
     replaced = [*(etc / name for name in REPLACED_FILES), *(LOCAL_DEMO_NETWORK / name for name in REPLACED_DEMO_FILES)]
     for path in replaced:
         path.unlink(missing_ok=True)
     marker = etc / PREVIEWS_SHARED
-    if shared and not marker.exists():
+    if stop_publisher and not marker.exists():
         stop_publisher()
         gid = grp.getgrnam(USER).gr_gid
         for _, folders, names, folder in os.fwalk(previews):

@@ -146,13 +146,15 @@ while read -r proto _state _recv _send local _peer process; do
     fi
 done <<<"$listeners"
 # A recorded listener the web server does not hold: its site is down, or another process may take its port.
-while read -r recorded; do
-    [[ -n $recorded && $inspected == true ]] || continue
-    if ! grep -Fxq "$recorded" <<<"$web_seen"; then
-        fail "The web server does not listen on its recorded site address ${recorded% *} port ${recorded##* }."
-        listeners_ok=false
-    fi
-done <<<"$web_listeners"
+if "$inspected"; then
+    while read -r recorded; do
+        [[ -n $recorded ]] || continue
+        if ! grep -Fxq "$recorded" <<<"$web_seen"; then
+            fail "The web server does not listen on its recorded site address ${recorded% *} port ${recorded##* }."
+            listeners_ok=false
+        fi
+    done <<<"$web_listeners"
+fi
 if [[ -n $private_bind ]] && { ! "$private_api" || ! "$private_irc"; }; then
     fail 'Expected both the HTTPS and TLS IRC proxy listeners on the recorded private address.'
     listeners_ok=false

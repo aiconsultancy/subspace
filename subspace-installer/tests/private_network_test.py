@@ -188,7 +188,6 @@ class SetupTests(unittest.TestCase):
                         (fleet_setup, "installer", {}),
                         (fleet_setup, "run", {"side_effect": run}), (fleet_setup, "check_outbound", {}),
                         (fleet_setup, "irc_source", {"return_value": "a" * 40}),
-                        (fleet_setup, "confirm_fleet_api", {"return_value": False}),
                         (fleet_setup, "stargate_files", {"return_value": set()}),
                         (fleet_setup, "installed_stargate_source", {}),
                         (fleet_setup, "summary", {"side_effect": summary})):

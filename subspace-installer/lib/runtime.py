@@ -1603,8 +1603,12 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     on = {"agentsview": view["enabled"], "stargate-api": bool(stargate_api), "previews": previews["enabled"],
           "subspace-api": memory_options["localApi"] or loopback_api(api)}
     services = {key: value if on.get(key, True) else None for key, value in ports.items()}
-    protected = {*ports.values(), *loopback_api_ports(api)}
-    sites = web.config(cfg.get("sites"), services, set(listeners) | occupied, officer_hosts, protected, engine_ports())
+    # Each port's owner, as a refused site names it.
+    owners = {number: f"the {key} service's" for key, number in reversed(ports.items())}
+    owners.update((number, "the api block's Subspace API") for number in loopback_api_ports(api))
+    engines = {number: engine_owner(officer) for officer, number in engine_ports().items()}
+    reserved = {**{number: owners.get(number, "a fleet listener's") for number in {*listeners, *occupied}}, **engines}
+    sites = web.config(cfg.get("sites"), services, reserved, officer_hosts, owners)
     # The web server's private listeners, and the other loopback services its sites name: no engine may take
     # their ports.
     web_ports = {site["port"] for site in sites} | {site["target"] for site in sites if type(site["upstream"]) is int}
@@ -3208,6 +3212,11 @@ def stop_units(units):
         subprocess.run(["systemctl", "stop", *units], check=False, capture_output=True)
 
 
+def engine_owner(officer):
+    """An OpenCode engine's port owner, as refusals name it."""
+    return f"officer {officer}'s OpenCode engine"
+
+
 def engine_ports():
     """The OpenCode engines' allocated loopback ports by officer, when this run can read them."""
     path = STATE / ENGINE_PORTS
@@ -3420,11 +3429,13 @@ def render_firewall(cfg, engines):
     loopback_sites = {(site["address"], site["port"]): {pwd.getpwnam(site["overlayUser"]).pw_uid}
                       for site in cfg["sites"] if "overlayUser" in site}
     # And no other port on this host: not an engine, Ergo or any service its sites do not name.
-    server = (pwd.getpwnam(web.USER).pw_uid, web.local_ports(cfg, engines)) if web.enabled(cfg) else None
+    served = web.enabled(cfg)
     config = ETC / "firewall.nft"
     write(config, network.rules(ports, admins, clients, pwd.getpwnam(VIEW).pw_uid,
                                 officers=officers.values(), dns=dns, allowed=allowed, clients=service_clients,
-                                loopback_sites=loopback_sites, history_reader=history_reader, web=server), 0o600)
+                                loopback_sites=loopback_sites, history_reader=history_reader,
+                                web_uid=pwd.getpwnam(web.USER).pw_uid if served else None,
+                                web_ports=web.local_ports(cfg, engines) if served else ()), 0o600)
     write(SYSTEMD / FIREWALL, "\n".join([
         "[Unit]", "Description=Subspace fleet local service firewall",
         "After=nftables.service",
@@ -4196,7 +4207,8 @@ def allocate_ports(cfg):
             require(number is not None, "No port remains for an OpenCode engine.")
             ports[person["id"]] = number
             unavailable.add(number)
-        require(ports[person["id"]] not in cfg["listeners"], "A service listener conflicts with an allocated OpenCode port.")
+        require(ports[person["id"]] not in cfg["listeners"],
+                f"Fleet listener {ports[person['id']]} is {engine_owner(person['id'])} port.")
     write(path, json_text(ports))
     return ports
 
@@ -4662,7 +4674,7 @@ def render(cfg, extra, prune=False):
         # Before the previews, whose store the web server's group reads.
         account(web.USER, STATE / "web")
     previews = render_mockups(cfg)
-    replaced = web.migrate(ETC, STATE / mockups.STORE, SYSTEMD, bool(previews), lambda: stop_units(previews))
+    replaced = web.migrate(ETC, STATE / mockups.STORE, SYSTEMD, (lambda: stop_units(previews)) if previews else None)
     units.extend(previews)
     units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
     units.insert(0, render_firewall(cfg, ports))

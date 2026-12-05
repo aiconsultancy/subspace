@@ -162,7 +162,7 @@ class SiteTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "names stargate, which is off"):
             validate(config, officer_secrets())
         config["sites"] = [{**self.site, "port": 8080}]
-        with self.assertRaisesRegex(Invalid, "port 8080 is a fleet service's port"):
+        with self.assertRaisesRegex(Invalid, "port 8080 is the agentsview service's port"):
             validate(config, officer_secrets())
         config["sites"] = [{**self.site, "address": "0.0.0.0"}]
         with self.assertRaisesRegex(Invalid, "Site sessions listens on 0.0.0.0"):
@@ -172,12 +172,12 @@ class SiteTests(unittest.TestCase):
         self.assertNotIn("api", config.get("stargate", {}))  # Stargate's Fleet API is off here, so 8484 is unused.
         for target in (3000, 3001, 5432, 8070, 8080, 8086, 8090, 8317, 8484):
             config["sites"] = [{**self.site, "upstream": target}]
-            with self.subTest(target=target), self.assertRaisesRegex(Invalid, f"upstream {target} is a fleet service"):
+            with self.subTest(target=target), self.assertRaisesRegex(Invalid, f"upstream {target} is the .* port: a site reaches a fleet service only by its name"):
                 validate(config, officer_secrets())
         config["api"] = {"url": "http://127.0.0.1:3100", "agentUrl": "http://127.0.0.1:3101"}
         for target in (3100, 3101):
             config["sites"] = [{**self.site, "upstream": target}]
-            with self.subTest(target=target), self.assertRaisesRegex(Invalid, f"upstream {target} is a fleet service"):
+            with self.subTest(target=target), self.assertRaisesRegex(Invalid, f"upstream {target} is the .* port: a site reaches a fleet service only by its name"):
                 validate(config, api_secrets())
         config.pop("api")
         # An OpenCode engine's allocated port, even while the engine is stopped: neither listened on nor named.
