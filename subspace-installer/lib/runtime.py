@@ -1226,13 +1226,17 @@ def require_peer_message_source(cfg, installed_only=False):
 
 def require_officer_tool_sources(cfg, installed_only=False):
     dispatch = cfg.get("agentDispatch") or {}
-    if dispatch.get("morningSummary"):
+    if "morningSummary" in dispatch:
         ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
-        marker = ('options.scope === "initiative"' if dispatch.get("enabled") or dispatch.get("decisionOutcomeDms")
-                  else '"socketPath" in dispatch.api')
+        if dispatch["morningSummary"] is False:
+            path, marker = "src/config/composition.ts", "morningSummary: Schema.optional"
+        else:
+            path = "src/app/morning-summary.ts"
+            active = dispatch.get("enabled") or dispatch.get("decisionOutcomeDms")
+            marker = 'options.scope === "initiative"' if active else '"socketPath" in dispatch.api'
         check_stargate_source(
-            stargate_checkout(ref), repo, ref, "src/app/morning-summary.ts",
-            "Initiative morning summaries require a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
+            stargate_checkout(ref), repo, ref, path,
+            "The morning summary setting needs a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
             installed_only, marker=marker, pinned=True,
         )
     paths = []
