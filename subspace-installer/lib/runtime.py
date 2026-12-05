@@ -671,6 +671,8 @@ def agent_dispatch_config(value, api, agents):
         settings["morningSummary"] = {"scope": "initiative", "timezone": timezone}
     if not (settings["enabled"] or settings["decisionOutcomeDms"] or "morningSummary" in settings):
         return None
+    if summary is False and "morningSummary" in value:
+        settings["morningSummary"] = False
     option = "agentDispatch.enabled"
     if not settings["enabled"]:
         option = "agentDispatch.decisionOutcomeDms" if settings["decisionOutcomeDms"] else "agentDispatch.morningSummary"
@@ -1745,8 +1747,6 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     dispatch_token = private.get("rearAdmiralApiToken") or None
     if (dispatch or {}).get("decisionOutcomeDms"):
         require(dispatch_token is None, "Decision outcome DMs use signed officer access. Remove rearAdmiralApiToken.")
-    if (dispatch or {}).get("morningSummary"):
-        require(dispatch_token is None, "Initiative morning summaries use signed officer access. Remove rearAdmiralApiToken.")
     if dispatch and (dispatch_token is not None or not api.get("enrolment")):
         require(dispatch_token is not None, "Agent dispatch is on: supply rearAdmiralApiToken in the secrets file, a "
                 "bearer token for the rear admiral's own Subspace API agent identity (rank rearAdmiral, in this fleet).")
@@ -4343,7 +4343,10 @@ def agent_dispatch_settings(cfg):
         **{key: dispatch[key] for key in DISPATCH_DEFAULTS},
     }
     if "morningSummary" in dispatch:
-        block["morningSummary"] = dispatch["morningSummary"]
+        summary = dispatch["morningSummary"]
+        block["morningSummary"] = summary
+        if summary and not signed:
+            block["morningSummary"] = {**summary, "socketPath": str(agent_socket(rear["id"]))}
     if supports_assignment_requests and dispatch["enabled"]:
         block["readyOffers"] = dispatch["readyOffers"]
         block["assignmentRequests"] = {
