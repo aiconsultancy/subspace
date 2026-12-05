@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { editIssue, fetchIssue } from "@/integrations/issues/api.ts";
 import { failNext } from "@/mocks/state.ts";
-import { headerEdit, loaded } from "@/test/issues.ts";
+import { addArchivedLabel, headerEdit, loaded } from "@/test/issues.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -85,6 +85,51 @@ describe("the Edit drawer", () => {
       within(drawer).getByRole("button", { name: "Save changes" }),
     );
 
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
+
+  it("makes an estimated issue a tracker, dropping its estimate", async () => {
+    const { user, drawer, services } = await openEdit("PLAT-9");
+
+    await user.click(within(drawer).getByRole("radio", { name: /^Tracker/u }));
+    await user.click(
+      within(drawer).getByRole("button", { name: "Save changes" }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    await expect(fetchIssue(services.api, "PLAT-9")).resolves.toMatchObject({
+      type: "tracker",
+      estimate: null,
+    });
+  });
+
+  it("shows an archived label, and the API's refusal to keep it", async () => {
+    addArchivedLabel("PLAT-31");
+
+    const { user, drawer } = await openEdit();
+
+    const legacy = await within(drawer).findByRole("checkbox", {
+      name: /legacy\s*archived/u,
+    });
+
+    expect(legacy).toBeChecked();
+    await user.click(within(drawer).getByRole("checkbox", { name: "bug" }));
+    await user.click(
+      within(drawer).getByRole("button", { name: "Save changes" }),
+    );
+
+    await expect(within(drawer).findByRole("alert")).resolves.toHaveTextContent(
+      "Labels must be active and belong to the organisation.",
+    );
+
+    await user.click(legacy);
+    await user.click(
+      within(drawer).getByRole("button", { name: "Save changes" }),
+    );
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });

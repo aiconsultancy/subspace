@@ -15,7 +15,23 @@ import { defaultState } from "@/pages/issues/workflow.ts";
 import type { EditorValues } from "./editor-model.ts";
 import type { EditorMode } from "./editor-mode.ts";
 import type { Choice } from "@/pages/issues/choices.ts";
-import type { WorkflowState } from "@/integrations/issues/types.ts";
+import type { Label, WorkflowState } from "@/integrations/issues/types.ts";
+
+/**
+ * The catalogue's active labels, then any the issue carries that the
+ * catalogue no longer offers (archived ones), so they show and can be
+ * removed: the API refuses them in a new label list.
+ */
+function labelChoices(
+  catalogue: readonly Label[] | undefined,
+  attached: readonly Label[],
+): readonly Label[] | undefined {
+  if (catalogue === undefined) return;
+
+  const ids = new Set(catalogue.map((label) => label.id));
+
+  return [...catalogue, ...attached.filter((label) => !ids.has(label.id))];
+}
 
 function statesByPosition(
   states: readonly WorkflowState[],
@@ -79,6 +95,6 @@ export function useEditorChoices(mode: EditorMode, values: EditorValues) {
     people: assigneeChoices(people.data ?? [], issue?.assignee ?? null),
     assigneeId: assigneeKnown ? values.assigneeId : "",
     priorities: priorityChoices,
-    labels: labels.data,
+    labels: labelChoices(labels.data, issue?.labels ?? []),
   };
 }

@@ -3,7 +3,7 @@
  * sends after one. Field limits follow the API: a title of at most 200
  * characters and a summary of at most 300, both on one line.
  */
-import { workflows } from "@/mocks/fixtures/issues.ts";
+import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
 import { problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 import { emitLive } from "@/mocks/state.ts";
@@ -63,6 +63,24 @@ export function invalidEdit(
   return problem(422, "Check the highlighted fields.", { errors });
 }
 
+/**
+ * The API's 400 for a label list naming a label that is archived or not
+ * in the catalogue, or null.
+ */
+export function labelProblem(labelIds: unknown) {
+  if (!Array.isArray(labelIds)) return null;
+
+  const active = new Set<string>(
+    Object.values(issueLabels)
+      .filter((label) => label.state === "active")
+      .map((label) => label.id),
+  );
+
+  return labelIds.every((id) => typeof id === "string" && active.has(id))
+    ? null
+    : problem(400, "Labels must be active and belong to the organisation.");
+}
+
 /** Why the persona may not make this edit, or null when it may. */
 export function editProblem(
   issue: IssueRecord,
@@ -78,6 +96,15 @@ export function editProblem(
 
   if (issue.archivedAt !== null)
     return problem(409, "Unarchive this issue before changing it.");
+
+  // Like the API: a tracker has no estimate, so a change to one drops it.
+  const tracker = (change["type"] ?? issue.type) === "tracker";
+
+  const estimate =
+    "estimate" in change ? change["estimate"] : (issue.estimate ?? null);
+
+  if (tracker && estimate !== null)
+    return problem(400, "Trackers cannot have an estimate.");
 
   const stateId = change["stateId"];
 
@@ -100,7 +127,7 @@ export function editProblem(
       });
   }
 
-  return invalidEdit(change, issue);
+  return invalidEdit(change, issue) ?? labelProblem(change["labelIds"]);
 }
 
 /** Tells open live streams that the issue changed. */

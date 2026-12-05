@@ -157,7 +157,12 @@ export function editBody(
   if (values.description !== initial.description)
     body.description = orNull(values.description.trim());
 
-  if (values.type !== initial.type) body.type = values.type;
+  if (values.type !== initial.type) {
+    body.type = values.type;
+
+    // A tracker can't have an estimate; the drawer has no estimate field.
+    if (tracker) body.estimate = null;
+  }
 
   const parentId = tracker ? "" : values.parentId;
 

@@ -102,6 +102,30 @@ describe("the Properties panel", () => {
     ).toBeInTheDocument();
   });
 
+  it("makes an estimated issue a tracker, dropping its estimate", async () => {
+    const user = userEvent.setup();
+
+    await renderApp("/issues/PLAT-9");
+    await loaded("Answer version conflicts with the current version");
+
+    const panel = screen.getByRole("complementary", { name: "Properties" });
+
+    await user.click(within(panel).getByRole("button", { name: "Edit type" }));
+    await user.selectOptions(
+      within(panel).getByRole("combobox", { name: "Type" }),
+      "Tracker",
+    );
+    await user.click(within(panel).getByRole("button", { name: "Save type" }));
+
+    await waitFor(() => {
+      expect(
+        within(panel).queryByRole("combobox", { name: "Type" }),
+      ).toBeNull();
+    });
+    expect(within(panel).getByText("Tracker")).toBeVisible();
+    expect(within(panel).queryByRole("alert")).toBeNull();
+  });
+
   it("keeps the draft on top of their change after a conflict", async () => {
     const { user, panel, services } = await properties();
 

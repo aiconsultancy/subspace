@@ -9,7 +9,12 @@ import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProjects, signedInPerson } from "@/mocks/scope.ts";
 
-import { editProblem, invalidEdit, liveChange } from "./issues-rules.ts";
+import {
+  editProblem,
+  invalidEdit,
+  labelProblem,
+  liveChange,
+} from "./issues-rules.ts";
 import { detailOf, relationsOf, summaryOf } from "./issues-shapes.ts";
 import {
   canEdit,
@@ -127,7 +132,7 @@ function createIssue(body: Record<string, unknown>) {
   if (!canEdit(project.key))
     return problem(403, "You do not have permission to do that.");
 
-  const invalid = invalidEdit(body, null);
+  const invalid = invalidEdit(body, null) ?? labelProblem(body["labelIds"]);
 
   if (invalid) return invalid;
 

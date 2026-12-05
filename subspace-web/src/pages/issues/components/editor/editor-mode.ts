@@ -66,7 +66,8 @@ export function initialStart(mode: EditorMode): EditorStart {
 }
 
 export function problemFor(error: ApiError, edit: boolean): EditorProblem {
-  if (error.kind === "invalid")
+  // A refusal without field errors is the API's own sentence.
+  if (error.kind === "invalid" && Object.keys(error.fieldErrors).length > 0)
     return {
       message: "Check the highlighted fields.",
       others: splitFieldErrors(error, apiFields).others,

@@ -4,6 +4,7 @@ import { call, request } from "@/test/mock-requests.ts";
 
 import { relateToWholeProject } from "@/test/issues.ts";
 
+import { issueLabels } from "@/mocks/fixtures/issues.ts";
 import { setPersona } from "@/mocks/state.ts";
 
 interface Row {
@@ -114,6 +115,40 @@ describe("the issue mock", () => {
     });
 
     expect(refused.status).toBe(403);
+  });
+
+  it("keeps an estimate off a tracker, as the API does", async () => {
+    const kept = await call<{ detail: string }>("/issues/PLAT-9", {
+      method: "PATCH",
+      body: { version: 1, type: "tracker", parentId: null },
+    });
+
+    expect(kept).toMatchObject({
+      status: 400,
+      body: { detail: "Trackers cannot have an estimate." },
+    });
+
+    const dropped = await call<Row>("/issues/PLAT-9", {
+      method: "PATCH",
+      body: { version: 1, type: "tracker", parentId: null, estimate: null },
+    });
+
+    expect(dropped.status).toBe(200);
+  });
+
+  it("refuses an archived label in a new label list", async () => {
+    const refused = await call<{ detail: string; errors?: unknown }>(
+      "/issues/PLAT-31",
+      {
+        method: "PATCH",
+        body: { version: 1, labelIds: [issueLabels.legacy.id] },
+      },
+    );
+
+    expect(refused).toMatchObject({
+      status: 400,
+      body: { detail: "Labels must be active and belong to the organisation." },
+    });
   });
 
   it("creates an issue in the project's default state", async () => {

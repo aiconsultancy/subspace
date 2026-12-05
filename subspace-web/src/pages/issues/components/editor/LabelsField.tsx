@@ -15,7 +15,10 @@ export interface LabelsFieldProps {
   readonly onChange: (labelIds: readonly string[]) => void;
 }
 
-/** A checkbox per catalogue label, in a scrolling wrap list. */
+/**
+ * A checkbox per catalogue label, in a scrolling wrap list. An archived
+ * label the issue still carries is marked, and can only be removed.
+ */
 export function LabelsField({
   labels,
   value,
@@ -46,10 +49,19 @@ export function LabelsField({
                 className={checkboxClass}
               />
               <LabelTag name={label.name} colour={label.color} />
+              {label.state === "archived" ? (
+                <span className="text-xs text-muted-foreground">archived</span>
+              ) : null}
             </label>
           </li>
         ))}
       </ul>
+      {labels.some((label) => label.state === "archived") ? (
+        <p className="text-xs text-muted-foreground">
+          Archived labels can’t stay when the labels change: untick them to save
+          a change to the labels.
+        </p>
+      ) : null}
       <FieldError id="issue-editor-labels-error">{errors.labelIds}</FieldError>
     </fieldset>
   );

@@ -112,13 +112,18 @@ export const properties: Readonly<Record<PropertyField, Property>> = {
     label: "Type",
     control: "select",
     read: (issue) => issue.type,
-    // A tracker can't be a sub-issue, so it leaves its parent.
+    // A tracker can't be a sub-issue or have an estimate, so it leaves
+    // its parent and drops its estimate.
     write: (draft, issue) => {
       if (draft !== "tracker") return { type: "issue" };
 
-      return issue.parentId === null
-        ? { type: "tracker" }
-        : { type: "tracker", parentId: null };
+      const change: IssueChange = { type: "tracker" };
+
+      if (issue.parentId !== null) change.parentId = null;
+
+      if (issue.estimate !== null) change.estimate = null;
+
+      return change;
     },
   },
   estimate: {

@@ -1,6 +1,7 @@
 /** Queries and set-ups the issue pages' tests share. */
 import { screen } from "@testing-library/react";
 
+import { issueLabels } from "@/mocks/fixtures/issues.ts";
 import { issueStore, keyOf } from "@/mocks/handlers/issues-store.ts";
 
 /** How long a first page load may take when the whole suite runs at once. */
@@ -60,4 +61,13 @@ export function relateToWholeProject(key: string) {
     if (other.startsWith(project) && other !== key && !linked.has(other))
       store.relations.push({ from: key, kind: "relatedTo", to: other });
   }
+}
+
+/** Puts the archived label on an issue in the mock's store, as if added before it was archived. */
+export function addArchivedLabel(key: string) {
+  const found = issueStore().issues.find((issue) => keyOf(issue) === key);
+
+  if (!found) throw new Error(`No issue ${key}`);
+
+  found.labelIds.push(issueLabels.legacy.id);
 }
