@@ -866,9 +866,13 @@ The Cloudflare management token stays on the operator workstation.
 
 Captains keep using `stargate_serve`. The publisher uploads static files to
 Workers Static Assets. A preview is served for seven days. The Worker
-requires Cloudflare Access authentication for every file. A switch of backend
-does not copy existing Caddy previews. To return to workstation-only Caddy
-previews, use `--preview-backend caddy --preview-url tunnel`.
+requires Cloudflare Access authentication for every file. Remove any
+operator site with `"upstream": "previews"` from the fleet configuration
+before switching to Cloudflare. The new backend starts with an empty
+snapshot. To return to workstation-only Caddy previews, use
+`--preview-backend caddy --preview-url tunnel`. Withdraw any Cloudflare
+previews you want removed immediately while the Cloudflare publisher is still
+active. Other Cloudflare previews continue to expire on their original schedule.
 
 ### Screenshots
 
