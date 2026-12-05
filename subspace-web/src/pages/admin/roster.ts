@@ -432,6 +432,24 @@ export function describeRoleReplacement(
   return `${person} is already a ${lower(previous)} in ${initiative}. Choose Change role to make them a ${lower(next)}.`;
 }
 
+/**
+ * The membership changed after the person was asked to confirm a role
+ * change, so they are asked again with what it is now.
+ */
+export function describeChangedMembership(
+  person: string,
+  initiative: string,
+  previous: MembershipRole | null,
+  next: MembershipRole,
+) {
+  const now =
+    previous === null
+      ? `${person} no longer has access to ${initiative}.`
+      : `${person} is now a ${lower(previous)} in ${initiative}.`;
+
+  return `Someone else changed this access meanwhile. ${now} Choose Change role to make them a ${lower(next)}.`;
+}
+
 /** A write met a newer roster. */
 export const staleRoster =
   "Someone else changed this initiative’s access while you were working. The latest members are shown: check them and try again.";

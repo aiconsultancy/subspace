@@ -4,9 +4,10 @@ import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
-import { initiativeIds } from "@/mocks/fixtures/people.ts";
+import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
 import { failNext } from "@/mocks/state.ts";
 import { server } from "@/test/msw-server.ts";
+import { get, json, request } from "@/test/mock-requests.ts";
 import { renderApp } from "@/test/render.tsx";
 
 const payments = `/admin/access?initiative=${initiativeIds.payments}`;
@@ -38,6 +39,15 @@ function failing(path: string, status: number, times: number) {
 
     return problem(status, { detail: "The mock API failed on purpose." });
   });
+}
+
+/** The Payments roster's version now. */
+async function paymentsVersion() {
+  const roster = await json<{ version: number }>(
+    await get(`/initiatives/${initiativeIds.payments}/members`),
+  );
+
+  return roster.version;
 }
 
 describe("the Initiatives and access page", () => {
@@ -267,6 +277,86 @@ describe("the Initiatives and access page", () => {
       "Choose someone who has signed in.",
     );
     expect(person).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("asks again when the membership changed after the confirmation", async () => {
+    const user = userEvent.setup();
+    const { services } = await renderApp(payments);
+    const table = await members("Payments");
+    const rui = `/initiatives/${initiativeIds.payments}/members/${people.rui.id}`;
+
+    await user.click(
+      table.getByRole("button", { name: "Set a role here for Rui Barros" }),
+    );
+
+    const drawer = await screen.findByRole("dialog", {
+      name: "Give Rui Barros access",
+    });
+
+    // Another administrator makes Rui a viewer; the page reads it. The
+    // table sits behind the open drawer, hidden from assistive tools.
+    await request(rui, {
+      method: "PUT",
+      body: { role: "viewer", version: await paymentsVersion() },
+    });
+    await services.queryClient.invalidateQueries();
+    await waitFor(() => {
+      expect(
+        table.getByRole("combobox", {
+          name: "Role for Rui Barros",
+          hidden: true,
+        }),
+      ).toHaveDisplayValue("Viewer");
+    });
+    await user.click(
+      within(drawer).getByRole("button", { name: "Give access" }),
+    );
+    await expect(
+      within(drawer).findByText(
+        "Rui Barros is already a viewer in Payments. Choose Change role to make them a contributor.",
+      ),
+    ).resolves.toBeVisible();
+
+    // Then removes Rui's role here.
+    await request(`${rui}?version=${String(await paymentsVersion())}`, {
+      method: "DELETE",
+    });
+    await services.queryClient.invalidateQueries();
+    await waitFor(() => {
+      expect(
+        table.queryByRole("combobox", {
+          name: "Role for Rui Barros",
+          hidden: true,
+        }),
+      ).toBeNull();
+    });
+    await user.click(
+      within(drawer).getByRole("button", { name: "Change role" }),
+    );
+
+    await expect(
+      within(drawer).findByText(
+        "Someone else changed this access meanwhile. Rui Barros no longer has access to Payments. Choose Change role to make them a contributor.",
+      ),
+    ).resolves.toBeVisible();
+    expect(
+      table.queryByRole("combobox", {
+        name: "Role for Rui Barros",
+        hidden: true,
+      }),
+    ).toBeNull();
+
+    await user.click(
+      within(drawer).getByRole("button", { name: "Change role" }),
+    );
+    await waitFor(() => {
+      expect(
+        table.getByRole("combobox", {
+          name: "Role for Rui Barros",
+          hidden: true,
+        }),
+      ).toHaveDisplayValue("Contributor");
+    });
   });
 
   it("shows a conflict and the latest roster", async () => {

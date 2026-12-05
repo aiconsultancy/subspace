@@ -5,6 +5,7 @@ import { useServices } from "@/app/services-context.ts";
 import { useMemberChange } from "@/integrations/admin/mutations.ts";
 import { rosterQuery } from "@/integrations/admin/queries.ts";
 import {
+  describeChangedMembership,
   describeRoleReplacement,
   describeRosterChange,
   describeRosterReadProblem,
@@ -57,7 +58,8 @@ export interface GrantFormOptions {
 /**
  * The Give access form: its choices, its messages and the submit. The
  * roster is read before writing (unless the page shows it), and a role the
- * person already has is replaced only after a second press.
+ * person already has is replaced only after a second press, and only if
+ * the membership is still the one the confirmation described.
  */
 export function useGrantForm(options: GrantFormOptions) {
   const { api } = useServices();
@@ -71,7 +73,9 @@ export function useGrantForm(options: GrantFormOptions) {
 
   const [role, setRole] = useState<MembershipRole>("contributor");
   const [busy, setBusy] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+  // The role the person had when they were asked to confirm replacing it
+  // (null once it was removed meanwhile); undefined when not asking.
+  const [confirmed, setConfirmed] = useState<MembershipRole | null>();
   const [field, setField] = useState<GrantField>(null);
   const [roleError, setRoleError] = useState<string | null>(null);
   const [message, setMessage] = useState<GrantMessage | null>(null);
@@ -87,7 +91,7 @@ export function useGrantForm(options: GrantFormOptions) {
     null;
 
   function clear() {
-    setConfirming(false);
+    setConfirmed(undefined);
     setField(null);
     setRoleError(null);
     setMessage(null);
@@ -98,7 +102,7 @@ export function useGrantForm(options: GrantFormOptions) {
 
     const conflict = error.kind === "versionConflict";
 
-    setConfirming(false);
+    setConfirmed(undefined);
     setField(fields.person === undefined ? null : "person");
     setRoleError(fields.person === undefined ? (fields.role ?? null) : null);
 
@@ -146,13 +150,39 @@ export function useGrantForm(options: GrantFormOptions) {
     );
 
     if (plan.kind === "owner") {
+      setConfirmed(undefined);
       setMessage({ tone: "warning", text: sentence });
 
       return;
     }
 
-    if (plan.kind === "set" && plan.previous !== null && !confirming) {
-      setConfirming(true);
+    // Asked to confirm, but the membership is not what they confirmed: show
+    // what it is now and ask again, rather than act on what they did not see.
+    if (
+      plan.kind === "set" &&
+      confirmed !== undefined &&
+      plan.previous !== confirmed
+    ) {
+      setConfirmed(plan.previous);
+      setMessage({
+        tone: "warning",
+        text: describeChangedMembership(
+          chosen.displayName,
+          target.name,
+          plan.previous,
+          plan.role,
+        ),
+      });
+
+      return;
+    }
+
+    if (
+      plan.kind === "set" &&
+      plan.previous !== null &&
+      confirmed === undefined
+    ) {
+      setConfirmed(plan.previous);
       setMessage({
         tone: "warning",
         text: describeRoleReplacement(
@@ -222,7 +252,7 @@ export function useGrantForm(options: GrantFormOptions) {
     initiativeId,
     role,
     busy,
-    confirming,
+    confirming: confirmed !== undefined,
     field,
     roleError,
     message,
