@@ -94,6 +94,23 @@ describe("the decisions mock", () => {
       });
     });
 
+    it("records the answer's fields as the API names them", async () => {
+      await send("PUT", "/decisions/D-00042-PLAT/status", {
+        status: "accepted",
+        version: 1,
+        selectedOptionId: "thirty-days",
+        answerNotes: "Fine for now.",
+      });
+
+      const { items } = await json<{
+        items: { number: number; changedFields: string[] }[];
+      }>(await get("/decisions/D-00042-PLAT/revisions"));
+
+      expect(
+        items.find((item) => item.number === 2)?.changedFields,
+      ).toStrictEqual(["status", "selectedOptionId", "answerNotes", "madeBy"]);
+    });
+
     it("refuses a stale version with the current one", async () => {
       const response = await send("PUT", "/decisions/D-00042-PLAT/status", {
         status: "rejected",

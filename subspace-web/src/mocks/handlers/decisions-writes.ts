@@ -127,7 +127,7 @@ function answerApproval(
         answeredAt: new Date().toISOString(),
         answeredById: signedInPerson().id,
       },
-      ["status", "selectedOptionId"],
+      ["status", "selectedOptionId", "madeBy"],
     );
 
   const notes = body.revisionNotes?.trim() ?? "";
@@ -146,7 +146,7 @@ function answerApproval(
       answeredAt: new Date().toISOString(),
       answeredById: signedInPerson().id,
     },
-    ["status", "selectedOptionId", "choices"],
+    ["status", "selectedOptionId", "revisionNotes", "madeBy"],
   );
 }
 
@@ -211,6 +211,9 @@ export function changeStatus(
   if (body.selectedOptionId) changed.push("selectedOptionId");
 
   if (notes !== "") changed.push("answerNotes");
+
+  // The API records who answered when an option is chosen.
+  if (body.selectedOptionId) changed.push("madeBy");
 
   return revise(
     record,

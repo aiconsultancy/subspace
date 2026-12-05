@@ -292,6 +292,15 @@ describe("History", () => {
     [["supersededById"], "Superseded"],
     [[], "Saved"],
     [["status", "answerNotes"], "Changed status and notes"],
+    [
+      ["status", "selectedOptionId", "answerNotes", "madeBy"],
+      "Changed status, answer, notes and maker",
+    ],
+    [
+      ["status", "selectedOptionId", "revisionNotes", "madeBy"],
+      "Changed status, answer, requested changes and maker",
+    ],
+    [["approvalProgress"], "Changed approvals"],
     [["title", "decidedOn", "custom"], "Changed title, date and custom"],
   ])("names the revision %j", (fields, label) => {
     expect(describeRevision(fields)).toBe(label);
