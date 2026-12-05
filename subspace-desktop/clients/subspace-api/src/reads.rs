@@ -9,7 +9,7 @@ use crate::search_cache::{self, Cache, Restored, Source};
 use crate::{
     Backend, Client, DecisionQuery, Error, IssueQuery, ListQuery, PageRequest, backend, nett, query,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 // qual:allow(coupling, oi) reason: "The tracker's reads are one concern of the client, kept apart from its construction and transport in lib.rs."
 impl Client {
@@ -20,11 +20,9 @@ impl Client {
         self.get(&["me"], &[])
     }
 
-    /// Initiative memberships of the current Subspace API caller. An item
-    /// that names only its fleet's ID gets the fleet read separately. If that
-    /// read fails, the item keeps its `fleet_id` with no `fleet`: callers must
-    /// treat it as unresolved, never as the default server, and the shared
-    /// initiative catalogue reads it again with backoff.
+    /// Initiative memberships of the current caller. Read each assigned fleet
+    /// whose details were not included. The shared initiative catalogue
+    /// retries missing details with backoff.
     pub fn member_initiatives(&self) -> Result<Vec<model::MemberInitiative>, Error> {
         if self.backend == Backend::Nett
             && !self.nett_serves(backend::Feature::InitiativeChannels)?
@@ -45,11 +43,7 @@ impl Client {
             let page: Page<model::MemberInitiative> = self.get(&["me", "initiatives"], &[])?;
             page.items
         };
-        for item in items.iter_mut().filter(|item| item.fleet.is_none()) {
-            if let Some(id) = item.fleet_id.clone() {
-                item.fleet = self.fleet(&id).ok();
-            }
-        }
+        resolve_membership_fleets(&mut items, |id| self.fleet(id).ok());
         Ok(items)
     }
 
@@ -298,6 +292,36 @@ impl crate::reference::IssueResolver for Client {
     type Error = Error;
     fn resolve(&self, reference: &str) -> Result<IssueDetail, Error> {
         self.issue(reference)
+    }
+}
+
+fn resolve_membership_fleets(
+    items: &mut [model::MemberInitiative],
+    mut read_fleet: impl FnMut(&str) -> Option<model::Fleet>,
+) {
+    let mut fleets = HashMap::new();
+    for fleet in items.iter().filter_map(|item| item.fleet.as_ref()) {
+        fleets
+            .entry(fleet.id.clone())
+            .or_insert_with(|| Some(fleet.clone()));
+    }
+    let mut resolve = |id: &String| {
+        fleets
+            .entry(id.clone())
+            .or_insert_with(|| read_fleet(id))
+            .clone()
+    };
+    for item in items {
+        if item.fleet.is_none() {
+            item.fleet = item.fleet_id.as_ref().and_then(&mut resolve);
+        }
+        let primary = item.fleet.as_ref().map(|fleet| &fleet.id);
+        item.additional_fleets = item
+            .assigned_fleet_ids()
+            .iter()
+            .filter(|id| Some(*id) != primary)
+            .filter_map(&mut resolve)
+            .collect();
     }
 }
 

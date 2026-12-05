@@ -10,11 +10,42 @@ pub struct MemberInitiative {
     pub id: String,
     pub name: String,
     pub channels: String,
-    /// The fleet the initiative is assigned to, when any.
+    /// The initiative's primary fleet, when any.
     #[serde(default, rename = "fleetId")]
     pub fleet_id: Option<String>,
     #[serde(default)]
     pub fleet: Option<Fleet>,
+    #[serde(rename = "fleetIds")]
+    fleet_ids: Option<Vec<String>>,
+    #[serde(rename = "effectiveFleetIds")]
+    effective_fleet_ids: Option<Vec<String>>,
+    #[serde(skip)]
+    pub(crate) additional_fleets: Vec<Fleet>,
+}
+
+impl MemberInitiative {
+    pub(crate) fn assigned_fleet_ids(&self) -> &[String] {
+        if let Some(ids) = self
+            .effective_fleet_ids
+            .as_deref()
+            .or(self.fleet_ids.as_deref())
+        {
+            return ids;
+        }
+        self.fleet
+            .as_ref()
+            .map(|fleet| &fleet.id)
+            .or(self.fleet_id.as_ref())
+            .map_or(&[], std::slice::from_ref)
+    }
+
+    /// The known fleets assigned to the initiative, including inherited fleets.
+    pub fn assigned_fleets(&self) -> impl Iterator<Item = &Fleet> {
+        self.fleet
+            .iter()
+            .chain(&self.additional_fleets)
+            .filter(|fleet| self.assigned_fleet_ids().contains(&fleet.id))
+    }
 }
 
 /// A fleet: one rear admiral and its captains, the IRC server they use and

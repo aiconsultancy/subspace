@@ -25,7 +25,7 @@ fn saved_for(address: &str) -> TokenLoad {
 #[test]
 fn the_fleets_of_initiatives_are_distinct_and_keep_the_api_address() {
     let initiatives: Vec<MemberInitiative> = serde_json::from_value(serde_json::json!([
-        {"id": "1", "name": "One", "channels": "", "fleetId": "aurora",
+        {"id": "1", "name": "One", "channels": "", "fleetId": "aurora-legacy",
          "fleet": {"id": "aurora", "name": "Aurora", "fleetApiUrl": "https://fleet.example.com"}},
         {"id": "2", "name": "Two", "channels": "", "fleetId": "aurora",
          "fleet": {"id": "aurora", "name": "Aurora"}},
@@ -41,6 +41,17 @@ fn the_fleets_of_initiatives_are_distinct_and_keep_the_api_address() {
             FleetRecord::new("borealis", "borealis", None),
         ]
     );
+}
+
+#[test]
+fn an_empty_effective_assignment_does_not_list_the_legacy_fleet() {
+    let initiative: MemberInitiative = serde_json::from_value(serde_json::json!({
+        "id": "shared", "name": "Shared", "channels": "",
+        "effectiveFleetIds": [],
+        "fleetId": "aurora", "fleet": {"id": "aurora", "name": "Aurora"},
+    }))
+    .unwrap();
+    assert!(fleets_of(&[initiative]).is_empty());
 }
 
 #[test]

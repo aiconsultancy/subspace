@@ -35,7 +35,10 @@ impl FleetRecord {
 /// The distinct fleets of `initiatives`, in their order.
 pub fn fleets_of(initiatives: &[MemberInitiative]) -> Vec<FleetRecord> {
     let mut fleets: Vec<FleetRecord> = Vec::new();
-    for fleet in initiatives.iter().filter_map(|item| item.fleet.as_ref()) {
+    for fleet in initiatives
+        .iter()
+        .flat_map(MemberInitiative::assigned_fleets)
+    {
         if fleets.iter().any(|known| known.id == fleet.id) {
             continue;
         }
