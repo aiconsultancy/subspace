@@ -68,17 +68,19 @@ async function postgresHistory(connectionString: string, organisation: string) {
 // separate lock file stands in for PostgreSQL's advisory lock: the API never
 // waits on it, and SQLite releases it if the seed process dies.
 async function sqliteHistory(path: string): Promise<SeedHistory> {
-  const lock = new Database(`${path}.demo-seed-lock`, { create: true });
   const db = new Database(path, { create: false, strict: true });
+  let lock: Database | undefined;
   try {
+    db.run("pragma busy_timeout = 120000");
+    lock = new Database(`${path}.demo-seed-lock`, { create: true });
     lock.run("pragma busy_timeout = 120000");
     lock.run("begin exclusive");
-    db.run("pragma busy_timeout = 120000");
   } catch (error) {
+    lock?.close();
     db.close();
-    lock.close();
     throw error;
   }
+  const held = lock;
   const at = (created: string) => {
     const milliseconds = Date.parse(created);
     if (!Number.isFinite(milliseconds)) throw new Error(`Invalid demo timestamp: ${created}`);
@@ -107,14 +109,13 @@ async function sqliteHistory(path: string): Promise<SeedHistory> {
       `update issue_comments set created_at = $created
        where issue_id = $issue and id = $comment and version = 1`,
     ).run({ issue, comment, created });
+    // Unlike PostgreSQL's snapshot, this reads the activity just stamped, which
+    // holds $created and so cannot change the latest time.
     db.query(
       `update issues set last_activity_at = max($created, coalesce((
-         select max(entry.created_at) from issue_activity entry
-         where entry.issue_id = $issue and not (
-           entry.kind = 'comment.created' and json_extract(entry.data, '$.commentId') = $comment
-         )
+         select max(created_at) from issue_activity where issue_id = $issue
        ), $created)) where id = $issue`,
-    ).run({ issue, comment, created });
+    ).run({ issue, created });
   });
   return {
     async issue(id, created) {
@@ -125,7 +126,7 @@ async function sqliteHistory(path: string): Promise<SeedHistory> {
     },
     async close() {
       db.close();
-      lock.close();
+      held.close();
     },
   };
 }

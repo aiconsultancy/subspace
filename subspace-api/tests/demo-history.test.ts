@@ -145,24 +145,37 @@ test("the root seed backdates new issues and comments in SQLite", async () => {
 test("a second SQLite seed waits until the first closes", async () => {
   await withIssue(async (path) => {
     const first = await seedHistory(env(path), "local");
+    const module = new URL("../scripts/demo/history.ts", import.meta.url).pathname;
     const child = Bun.spawn(
       [
         process.execPath,
         "-e",
-        `const { seedHistory } = await import(${JSON.stringify(
-          new URL("../scripts/demo/history.ts", import.meta.url).pathname,
-        )});
+        `const { seedHistory } = await import(${JSON.stringify(module)});
+         console.log("started");
          const history = await seedHistory(${JSON.stringify(env(path))}, "local");
          console.log("locked");
          await history.close();`,
       ],
       { stdout: "pipe", stderr: "inherit" },
     );
-    const output = new Response(child.stdout).text();
-    await Bun.sleep(500);
-    expect(child.exitCode).toBeNull();
-    await first.close();
-    expect(await child.exited).toBe(0);
-    expect((await output).trim()).toBe("locked");
+    const lines = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
+    let output = "";
+    let released = false;
+    try {
+      while (!output.includes("started\n")) {
+        const { done, value } = await lines.read();
+        if (done) break;
+        output += value;
+      }
+      expect(output).toBe("started\n");
+      const early = await Promise.race([lines.read(), Bun.sleep(500).then(() => null)]);
+      expect(early).toBeNull();
+      await first.close();
+      released = true;
+      expect(await child.exited).toBe(0);
+    } finally {
+      if (!released) await first.close();
+      child.kill();
+    }
   });
 });
