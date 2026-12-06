@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# The whole system on this machine: PostgreSQL, the API and Ergo IRC from the
-# root compose.yaml, with optional demo data. Run through the root Makefile.
+# The whole system on this machine: the API on SQLite, or on PostgreSQL with
+# SUBSPACE_STACK_DATABASE=postgres, and Ergo IRC from the root compose.yaml,
+# with optional demo data. Run through the root Makefile.
 #
 # Usage: scripts/local-stack.sh <command>
 #   up                    generate credentials, start, seed, configure Channels
+#   down                  stop the stack and keep its data
+#   logs                  follow the stack's logs
 #   demo                  add or top up demo data and IRC history
 #   token                 print a development bearer token for the API
 #   desktop-irc-config    print a desktop irc/config.json for the local IRC
@@ -26,6 +29,12 @@ organisation=local
 accounts=(developer aurora-admiral aurora-lyra aurora-orion aurora-vega aurora-castor borealis-admiral borealis-rigel)
 
 die() { echo "local-stack: $*" >&2; exit 1; }
+
+# compose.yaml includes compose.<database>.yaml.
+database="${SUBSPACE_STACK_DATABASE:-sqlite}"
+[[ "$database" == sqlite || "$database" == postgres ]] ||
+    die "SUBSPACE_STACK_DATABASE must be sqlite or postgres"
+export SUBSPACE_STACK_DATABASE="$database"
 
 require_python() {
     python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null ||
@@ -97,7 +106,8 @@ case "${1:-}" in
         [[ "$demo" == 0 || "$demo" == 1 ]] || die "SUBSPACE_STACK_DEMO_DATA must be 0 or 1"
         if [ "${SUBSPACE_STACK_DESKTOP_CONFIG:-1}" != 0 ]; then require_python; fi
         secrets
-        docker compose up --build --detach --wait
+        # Removing orphans stops the other database's service after a switch.
+        docker compose up --build --detach --wait --remove-orphans
         if [ "${SUBSPACE_STACK_DESKTOP_CONFIG:-1}" = 0 ]; then
             printf 'api\n' >"$irc/connection-mode"
         else
@@ -108,8 +118,10 @@ case "${1:-}" in
         chmod 600 "$irc/"*.password
         if [ "$demo" = 0 ]; then seed_api --workspace-only; else seed_demo; fi
         install_desktop_irc_config
-        echo "API and web app: http://127.0.0.1:${API_PORT:-3000}  IRC: 127.0.0.1:${IRC_PLAIN_PORT:-6667} (TLS ${IRC_TLS_PORT:-6697})"
+        echo "API and web app ($database): http://127.0.0.1:${API_PORT:-3000}  IRC: 127.0.0.1:${IRC_PLAIN_PORT:-6667} (TLS ${IRC_TLS_PORT:-6697})"
         ;;
+    down) docker compose down --remove-orphans ;;
+    logs) docker compose logs --follow ;;
     demo|seed) seed_demo ;;
     token) docker compose exec -T api bun run --silent auth:dev "$email" "$organisation" ;;
     desktop-irc-config) require_python; desktop_irc_config ;;
@@ -118,8 +130,11 @@ case "${1:-}" in
         install_desktop_irc_config
         ;;
     reset)
-        docker compose down --volumes --remove-orphans
+        # Each database keeps its own volumes: remove both.
+        for backend in sqlite postgres; do
+            SUBSPACE_STACK_DATABASE="$backend" docker compose down --volumes --remove-orphans
+        done
         rm -rf "$stack"
         ;;
-    *) sed -n '5,11p' "$0" >&2; exit 2 ;;
+    *) sed -n '6,14p' "$0" >&2; exit 2 ;;
 esac

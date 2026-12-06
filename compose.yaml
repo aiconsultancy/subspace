@@ -1,14 +1,17 @@
-# The whole system on one machine: PostgreSQL, the API with development
-# sign-in and the web app at http://127.0.0.1:3000/, and Ergo IRC, all
-# published on 127.0.0.1 only. Use the root
-# Makefile (`make stack-up`), which generates the local IRC credentials in
-# .stack/ before the first start and then seeds demo data.
+# The whole system on one machine: the API with development sign-in and the
+# web app at http://127.0.0.1:3000/, its database, and Ergo IRC, all
+# published on 127.0.0.1 only. The API uses SQLite (compose.sqlite.yaml)
+# unless SUBSPACE_STACK_DATABASE=postgres selects PostgreSQL
+# (compose.postgres.yaml). Use the root Makefile (`make stack-up`), which
+# generates the local IRC credentials in .stack/ before the first start and
+# then seeds demo data.
 name: subspace
 
 include:
   - path:
       - subspace-api/compose.yaml
       - scripts/local-stack/api.compose.yaml
+      - compose.${SUBSPACE_STACK_DATABASE:-sqlite}.yaml
   - path:
       - subspace-irc/compose.yaml
       - scripts/local-stack/irc.compose.yaml

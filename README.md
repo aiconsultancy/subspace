@@ -383,9 +383,10 @@ make stack-up
 ```
 
 This generates random IRC passwords in `.stack/` (an owner-only folder that Git
-ignores), then starts PostgreSQL, the API and Ergo from the root
+ignores), then starts the API and Ergo from the root
 [`compose.yaml`](compose.yaml), with the API's development sign-in enabled.
-The API image includes the web app, at `http://127.0.0.1:3000/`.
+The API keeps its data in a SQLite file. The API image includes the web
+app, at `http://127.0.0.1:3000/`.
 It configures the desktop's Channels Space to sign in to both local IRC
 listeners as `developer`. The default seed creates fictional demo records
 through the API and sets historical timestamps on new issues and comments
@@ -394,8 +395,23 @@ in the local database. Use `DEMO=0` to skip the rehearsal.
 | Service | Address on this machine | Override |
 | --- | --- | --- |
 | API and web app | `http://127.0.0.1:3000` | `API_PORT` |
-| PostgreSQL | `127.0.0.1:5432` | `POSTGRES_PORT` |
+| PostgreSQL, with `DATABASE=postgres` only | `127.0.0.1:5432` | `POSTGRES_PORT` |
 | IRC | `127.0.0.1:6667` (plain), `6697` (TLS, self-signed), `8097` (WebSocket) | `IRC_PLAIN_PORT`, `IRC_TLS_PORT`, `IRC_WS_PORT` |
+
+To run the API on PostgreSQL instead, add `DATABASE=postgres` to each
+`make stack-*` command, or set `SUBSPACE_STACK_DATABASE=postgres` in your
+shell or in a `.env` file at the repository root, where plain
+`docker compose` also reads it:
+
+```sh
+make stack-up DATABASE=postgres
+```
+
+[`compose.sqlite.yaml`](compose.sqlite.yaml) and
+[`compose.postgres.yaml`](compose.postgres.yaml) hold each database's
+settings, and `compose.yaml` includes the selected one. Each database keeps
+its own volumes, so switching keeps both databases' data and stops the other
+database's service. `make stack-reset` removes the data of both.
 
 Everything binds to `127.0.0.1` only. The `local` organisation has the
 `developer@example.com` account, the bootstrap Local workspace, and IRC

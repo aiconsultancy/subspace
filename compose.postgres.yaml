@@ -1,0 +1,4 @@
+# The root stack's API on PostgreSQL. compose.yaml selects this file with
+# SUBSPACE_STACK_DATABASE=postgres. subspace-api/compose.yaml already defines
+# the PostgreSQL service and the API's connection to it, so nothing changes.
+services: {}

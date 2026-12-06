@@ -32,17 +32,23 @@ release-check: ## Release Please's config, the lockfile sync, the Stargate pin t
 	mise -C $(DESKTOP) exec -- python3 "$(CURDIR)/scripts/sync-lockfiles.py" --check
 	@if command -v actionlint >/dev/null; then actionlint .github/workflows/*.yml; else echo "actionlint is not installed; workflows not linted"; fi
 
+# The local stack's database, sqlite by default: DATABASE=postgres on any stack
+# target, or SUBSPACE_STACK_DATABASE in the environment.
+ifeq ($(origin DATABASE),command line)
+export SUBSPACE_STACK_DATABASE = $(DATABASE)
+endif
+
 ifneq ($(origin DEMO),undefined)
 stack-up: export SUBSPACE_STACK_DEMO_DATA = $(DEMO)
 endif
-stack-up: ## Start the local stack and configure Channels (DEMO=0 for an empty workspace)
+stack-up: ## Start the local stack and configure Channels (DATABASE=postgres, DEMO=0 for an empty workspace)
 	$(STACK) up
 
 stack-down: ## Stop the local stack and keep its data
-	docker compose down
+	$(STACK) down
 
 stack-logs: ## Follow the local stack's logs
-	docker compose logs --follow
+	$(STACK) logs
 
 stack-reset: ## Remove the local stack's containers, data and generated passwords
 	$(STACK) reset
