@@ -4,6 +4,30 @@ Release Please adds an entry for each release of the Subspace App, from the
 conventional commits that touch `subspace-desktop/`. See
 [Releases](docs/ways-of-working.md#releases).
 
+## [0.16.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.15.0...subspace-desktop-v0.16.0) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* **installer:** officerCode.proxyPort, officerCode.proxyUser, mockupPreviews.proxyUser, --preview-proxy-user and `./install.sh cliproxy-management` are removed. A fleet that serves the installer's services through nginx or another proxy must declare them as `sites` in fleet.json and stop that proxy before upgrading; setup refuses the old settings.
+
+### Features
+
+* **fleet:** share initiatives and surface checkout activity ([#194](https://github.com/aiconsultancy/subspace/issues/194)) ([94247f9](https://github.com/aiconsultancy/subspace/commit/94247f93740ff16bda9fc37e9fefd219a30a804e))
+* **installer:** serve every fleet site from one Caddy process ([#190](https://github.com/aiconsultancy/subspace/issues/190)) ([9f650e0](https://github.com/aiconsultancy/subspace/commit/9f650e089e3928436b89294174d5f0fd2efe7fd2))
+* **subspace:** pair browsers from Desktop ([937a529](https://github.com/aiconsultancy/subspace/commit/937a529075ebb9e432828a4762bcac14610686e1))
+* **subspace:** pair browsers from Desktop ([865b2b7](https://github.com/aiconsultancy/subspace/commit/865b2b7616c6c2a4cc3a6e958ce78db5f6494d41))
+* **tools:** add Capn screenshot annotations ([e7357ba](https://github.com/aiconsultancy/subspace/commit/e7357ba515cfa57a6300ba2845ae164b9e83daef))
+
+
+### Bug Fixes
+
+* **desktop:** list all assigned fleets ([211dc66](https://github.com/aiconsultancy/subspace/commit/211dc6684a1f1a932718fc4f31a071a1d4012ebe))
+* **desktop:** list all assigned fleets ([91dca9a](https://github.com/aiconsultancy/subspace/commit/91dca9a092de59ee55c644c0e0ec5ef605a1bb58))
+* **issues:** return relation pages and follow state ([#185](https://github.com/aiconsultancy/subspace/issues/185)) ([6a89879](https://github.com/aiconsultancy/subspace/commit/6a89879e0f053b89d8e6e95c361cc416930359c0))
+* **issues:** standardize saved media references ([#197](https://github.com/aiconsultancy/subspace/issues/197)) ([7954fbd](https://github.com/aiconsultancy/subspace/commit/7954fbdfc4cdf4c4c921140d4e51926e60b059d7))
+* **tools:** separate Capn markers from their key ([e0011f7](https://github.com/aiconsultancy/subspace/commit/e0011f72eac08585d2c572a38f77c24b1f69f081))
+
 ## [0.15.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.14.0...subspace-desktop-v0.15.0) (2026-12-04)
 
 
