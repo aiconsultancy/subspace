@@ -2330,9 +2330,16 @@ class OfficerSlackTests(unittest.TestCase):
         self.assertNotIn("fixture-relay-token", json.dumps(bot))
         with self.assertRaisesRegex(Invalid, "separate OpenCode engine"):
             runtime.officer_slack_bot(captain, {"backend": {"url": "http://127.0.0.1:4120/"}}, installed["slack"]["orion"])
+        slack["decisionRelay"]["url"] = "https://relay.example.com:443/"
+        self.assertEqual(runtime.extra_snapshot(validate(self.config, self.secrets), None, installed, False), installed)
         slack["participants"]["backend"]["url"] = "http://127.0.0.1:4130"
         with self.assertRaisesRegex(Invalid, "Supply slack-participant-authorization"):
             runtime.extra_snapshot(validate(self.config, self.secrets), None, installed, False)
+        with self.assertRaisesRegex(Invalid, "Replace slack-participant-authorization"):
+            runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, installed, False)
+        self.token("orion", "slack-participant-authorization", "Bearer fixture-rotated-authorization")
+        self.assertEqual(runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, installed, False)
+                         ["slack"]["orion"]["slack-participant-authorization"]["value"], "Bearer fixture-rotated-authorization")
         slack["participants"]["users"] = ["UFIXTURE1"]
         with self.assertRaisesRegex(Invalid, "operator users must be disjoint"):
             validate(self.config, self.secrets)

@@ -500,7 +500,7 @@ def officer_slack_bot(person, registration, tokens):
     environment = {app_env: tokens["slack-app-token"], bot_env: tokens["slack-bot-token"]}
     if participants := slack.get("participants"):
         backend = participants["backend"]
-        require(backend["url"].rstrip("/") != registration["backend"].get("url", "").rstrip("/"),
+        require(slack_origin(backend["url"]) != slack_origin(registration["backend"].get("url", "")),
                 "Slack participants need a separate OpenCode engine.")
         env = f"SLACK_PARTICIPANT_AUTH_{person['id'].upper().replace('-', '_')}"
         environment[env] = participant_secret(tokens, "slack-participant-authorization", backend["url"])
@@ -514,9 +514,14 @@ def officer_slack_bot(person, registration, tokens):
     return bot, environment
 
 
-def participant_secret(tokens, name, url):
+def slack_origin(value):
+    parts = urlsplit(value)
+    return f"{parts.scheme}://{parts.hostname}:{parts.port or (443 if parts.scheme == 'https' else 80)}"
+
+
+def participant_secret(tokens, name, endpoint):
     credential = tokens.get(name)
-    require(isinstance(credential, dict) and credential.get("url") == url and credential.get("value"),
+    require(isinstance(credential, dict) and credential.get("origin") == slack_origin(endpoint) and credential.get("value"),
             f"Supply {name} in the officer's secrets directory for the configured endpoint.")
     return credential["value"]
 
@@ -1286,6 +1291,19 @@ def require_peer_message_source(cfg, installed_only=False):
                               installed_only, marker="options.peerMessages")
 
 
+def require_slack_participant_source(cfg, installed_only=False):
+    ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
+    source = stargate_checkout(ref)
+    if any("participants" in person.get("slack", {}) for person in cfg["members"]):
+        check_stargate_source(source, repo, ref, "src/transports/slack/participants.ts",
+                              "Slack participants need a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
+                              installed_only, marker="isDecisionParticipant")
+    if any("decisionRelay" in person.get("slack", {}) for person in cfg["members"]):
+        check_stargate_source(source, repo, ref, "src/chat/questions/slack-decision-questions.ts",
+                              "The Slack decision relay needs a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
+                              installed_only, marker="STARGATE_SLACK_DECISION_RELAY_TOKEN")
+
+
 def require_officer_tool_sources(cfg, installed_only=False):
     dispatch = cfg.get("agentDispatch") or {}
     if "morningSummary" in dispatch:
@@ -2045,7 +2063,11 @@ def extra_snapshot(cfg, directory, previous, prune):
                     credential = files[agent, name].decode("ascii").strip()
                 except UnicodeDecodeError:
                     raise Invalid(f"Invalid {name}.") from None
-                slack[name] = {"url": endpoint, "value": pattern(credential, expression, name)}
+                origin = slack_origin(endpoint)
+                previous_secret = previous.get("slack", {}).get(agent, {}).get(name)
+                require(not previous_secret or previous_secret["origin"] == origin or previous_secret["value"] != credential,
+                        f"Replace {name} when the endpoint changes.")
+                slack[name] = {"origin": origin, "value": pattern(credential, expression, name)}
             participant_secret(slack, name, endpoint)
         # Installed copies from before this record are taken to be the configured app's.
         slack["appId"] = app
@@ -4346,10 +4368,19 @@ def medical_units(cfg, credentials, after):
     return [service, timer]
 
 
+def slack_participant_ports(cfg):
+    endpoints = [urlsplit(person["slack"]["participants"]["backend"]["url"]) for person in cfg["members"]
+                 if "participants" in person.get("slack", {})]
+    return {entry.port or (443 if entry.scheme == "https" else 80) for entry in endpoints
+            if entry.hostname in LOOPBACK_HOSTS}
+
+
 def allocate_ports(cfg):
     path = STATE / ENGINE_PORTS
     ports = read_json(path) if path.exists() else {}
-    unavailable = set(ports.values()) | set(cfg["listeners"])
+    participant_ports = slack_participant_ports(cfg)
+    require(not participant_ports & set(cfg["listeners"]), "A listener conflicts with a Slack participant engine port.")
+    unavailable = set(ports.values()) | set(cfg["listeners"]) | participant_ports
     for person in cfg["members"]:
         if person["harness"]["type"] != "opencode":
             continue
@@ -4358,7 +4389,7 @@ def allocate_ports(cfg):
             require(number is not None, "No port remains for an OpenCode engine.")
             ports[person["id"]] = number
             unavailable.add(number)
-        require(ports[person["id"]] not in cfg["listeners"],
+        require(ports[person["id"]] not in set(cfg["listeners"]) | participant_ports,
                 f"Fleet listener {ports[person['id']]} is {engine_owner(person['id'])} port.")
     write(path, json_text(ports))
     return ports
@@ -5093,6 +5124,7 @@ def main(args):
         if cfg["incidentMonitoring"] and verb != "render":
             require_incident_monitoring_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"])
         require_peer_message_source(cfg, installed_only=verb == "render")
+        require_slack_participant_source(cfg, installed_only=verb == "render")
         require_officer_tool_sources(cfg, installed_only=verb == "render")
         if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
             require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"],
