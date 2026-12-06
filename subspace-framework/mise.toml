@@ -3,7 +3,7 @@ rust = { version = "1.99.0", mr_boxington = true, components = "rustfmt,clippy" 
 mr-boxington = "2.0.0"
 "cargo:rustqual" = "1.8.3"
 "github:Boshen/cargo-shear" = "1.14.0"
-"github:j178/prek" = "0.3.13"
+"github:j178/prek" = "0.6.0"
 
 [tasks.build]
 description = "Build every crate"
