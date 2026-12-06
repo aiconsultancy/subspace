@@ -3573,9 +3573,11 @@ def slack_model_proxy_uids(agents, operators):
                 "A Slack participant's modelProxyUser must be its dedicated service account.")
         try:
             uid = pwd.getpwnam(user).pw_uid
+            primary_name = pwd.getpwuid(uid).pw_name
         except KeyError:
             raise Invalid(f"Create the Slack participant service account {user} before the installer upgrade.") from None
-        require(uid != 0, "A Slack participant's modelProxyUser must be unprivileged.")
+        require(uid != 0 and primary_name == user,
+                "A Slack participant's modelProxyUser needs its own unprivileged UID.")
         uids.add(uid)
     return uids
 

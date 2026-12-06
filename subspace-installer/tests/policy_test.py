@@ -2350,7 +2350,8 @@ class OfficerSlackTests(unittest.TestCase):
         slack["participants"] = {"users": ["UFIXTURE2"], "channels": ["CFIXTURE1"],
                                  "backend": {"url": "http://localhost:4120", "directory": "/srv/participants"},
                                  "modelProxyUser": "fixture-participant"}
-        with patch.object(runtime.pwd, "getpwnam", return_value=type("User", (), {"pw_uid": 901})()):
+        account = type("User", (), {"pw_uid": 901, "pw_name": "fixture-participant"})()
+        with patch.object(runtime.pwd, "getpwnam", return_value=account), patch.object(runtime.pwd, "getpwuid", return_value=account):
             cfg = validate(self.config, self.secrets)
             uids = runtime.slack_model_proxy_uids(cfg["members"], cfg["operators"])
             self.assertEqual(uids, {901})
