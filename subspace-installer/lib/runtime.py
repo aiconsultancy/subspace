@@ -1307,11 +1307,11 @@ def require_slack_participant_source(cfg, installed_only=False):
     if any("participants" in person.get("slack", {}) for person in cfg["members"]):
         check_stargate_source(source, repo, ref, "src/transports/slack/participants.ts",
                               "Slack participants need a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
-                              installed_only, marker="isDecisionParticipant")
+                              installed_only, marker="isDecisionParticipant", pinned=True)
     if any("decisionRelay" in person.get("slack", {}) for person in cfg["members"]):
         check_stargate_source(source, repo, ref, "src/chat/questions/slack-decision-questions.ts",
                               "The Slack decision relay needs a compatible Stargate revision. Set stargate.ref or --stargate-ref.",
-                              installed_only, marker="STARGATE_SLACK_DECISION_RELAY_TOKEN")
+                              installed_only, marker="STARGATE_SLACK_DECISION_RELAY_TOKEN", pinned=True)
 
 
 def require_officer_tool_sources(cfg, installed_only=False):
@@ -1797,6 +1797,10 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             listeners.append(view["historyPort"])
     require(not (view["enabled"] and view.get("embed") and not view.get("databaseUrl")),
             "agentsview.embed requires a PostgreSQL database URL.")
+    for number in slack_participant_ports(agents):
+        require(number not in engines, f"Slack participant engine port {number} is {engines.get(number)} port.")
+        require(number not in listeners and number not in occupied,
+                f"Slack participant engine port {number} conflicts with a fleet listener.")
     monitoring_env = incident_monitoring_environment(monitoring, private.get("incidentMonitoringEnv", {}))
     proxy_key = pattern(private["proxyKey"], r"[a-zA-Z0-9_=-]{20,256}", "proxy client key")
     passwords = private.get("ircPasswords", {})
@@ -4378,15 +4382,15 @@ def medical_units(cfg, credentials, after):
     return [service, timer]
 
 
-def slack_participant_ports(cfg):
-    return {number for person in cfg["members"] if "participants" in person.get("slack", {})
+def slack_participant_ports(agents):
+    return {number for person in agents if "participants" in person.get("slack", {})
             if (number := slack_loopback_port(person["slack"]["participants"]["backend"]["url"])) is not None}
 
 
 def allocate_ports(cfg):
     path = STATE / ENGINE_PORTS
     ports = read_json(path) if path.exists() else {}
-    participant_ports = slack_participant_ports(cfg)
+    participant_ports = slack_participant_ports(cfg["members"])
     require(not participant_ports & set(cfg["listeners"]), "A listener conflicts with a Slack participant engine port.")
     unavailable = set(ports.values()) | set(cfg["listeners"]) | participant_ports
     for person in cfg["members"]:

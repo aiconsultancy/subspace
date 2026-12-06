@@ -2345,6 +2345,19 @@ class OfficerSlackTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "operator users must be disjoint"):
             validate(self.config, self.secrets)
 
+    def test_participant_port_conflicts_are_refused_during_configuration_validation(self):
+        slack = self.config["captains"][0]["slack"]
+        slack["participants"] = {"users": ["UFIXTURE2"], "channels": ["CFIXTURE1"],
+                                 "backend": {"url": "http://localhost:4120", "directory": "/srv/participants"}}
+        with patch.object(runtime, "engine_ports", return_value={"orion": 4120}):
+            with self.assertRaisesRegex(Invalid, "Slack participant engine port 4120"):
+                validate(self.config, self.secrets)
+        num = runtime.SUBSPACE_DATABASE_PORT
+        slack["participants"]["backend"]["url"] = f"http://127.0.0.1:{num}"
+        self.config["memory"] = {"localApi": True}
+        with self.assertRaisesRegex(Invalid, f"Slack participant engine port {num}"):
+            validate(self.config, self.secrets)
+
     def test_the_rear_admirals_own_bot_pins_its_root_and_reports_quota(self):
         cfg = validate(self.config, self.secrets)
         self.assertFalse(runtime.rear_root(cfg))
