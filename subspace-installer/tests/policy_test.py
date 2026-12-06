@@ -2345,6 +2345,21 @@ class OfficerSlackTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "operator users must be disjoint"):
             validate(self.config, self.secrets)
 
+    def test_participant_proxy_uid_can_reach_only_the_model_proxy(self):
+        slack = self.config["captains"][0]["slack"]
+        slack["participants"] = {"users": ["UFIXTURE2"], "channels": ["CFIXTURE1"],
+                                 "backend": {"url": "http://localhost:4120", "directory": "/srv/participants"},
+                                 "modelProxyUser": "fixture-participant"}
+        with patch.object(runtime.pwd, "getpwnam", return_value=type("User", (), {"pw_uid": 901})()):
+            cfg = validate(self.config, self.secrets)
+            uids = runtime.slack_model_proxy_uids(cfg["members"], cfg["operators"])
+            self.assertEqual(uids, {901})
+            rules = runtime.network.rules({"proxy": 8317, "agentsview": 8080}, [], {800}, 850, clients={"proxy": uids})
+            self.assertIn('tcp dport 8317 meta skuid != { 0, 800, 901 }', rules)
+            self.assertIn('tcp dport 8080 meta skuid != { 0, 850 }', rules)
+            with self.assertRaisesRegex(Invalid, "dedicated service account"):
+                runtime.slack_model_proxy_uids(cfg["members"], ["fixture-participant"])
+
     def test_participant_port_conflicts_are_refused_during_configuration_validation(self):
         slack = self.config["captains"][0]["slack"]
         slack["participants"] = {"users": ["UFIXTURE2"], "channels": ["CFIXTURE1"],
