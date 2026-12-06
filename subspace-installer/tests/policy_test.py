@@ -3269,6 +3269,13 @@ class OfficerModelTests(unittest.TestCase):
         self.assertEqual(catalogue["gpt-5.4"]["capabilities"]["input"], ["text", "image"])
         self.assertNotIn("capabilities", catalogue["custom-model"])
 
+    def test_default_claude_officer_profiles_accept_native_pdfs(self):
+        cfg = validate(self.config(), officer_secrets("example-vega"))
+        for member in cfg["members"]:
+            harness = member["harness"]
+            catalogue = runtime.model_provider(cfg, harness["family"], [harness["model"]])["models"]
+            self.assertEqual(catalogue[harness["model"]]["capabilities"]["input"], ["text", "image", "pdf"])
+
     def test_known_model_limits_set_the_expected_compaction_trigger(self):
         cfg = validate(self.config(), officer_secrets("example-vega"))
         for family, models in (
