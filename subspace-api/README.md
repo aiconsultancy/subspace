@@ -68,8 +68,9 @@ container network. The default server provider outside Compose is WorkOS.
 Use SQLite for one API process on one host. Put the database on a persistent
 local filesystem, not a network share. Use PostgreSQL if multiple API
 processes share a database. This option starts a new database; it does not
-transfer existing records from PostgreSQL. The default Compose stack and
-fleet installer still use PostgreSQL.
+transfer existing records from PostgreSQL. This folder's Compose stack and
+the fleet installer use PostgreSQL. The repository's root local stack uses
+SQLite unless you choose PostgreSQL.
 
 SQLite delivers live updates only for writes made by the running API
 process. Host administration commands and separate database clients do
@@ -79,7 +80,7 @@ commits.
 Set `DATABASE_BACKEND=sqlite` and `SQLITE_DATABASE_PATH` to an absolute file
 path. Unset `DATABASE_URL` and `DATABASE_POOL_SIZE`; SQLite refuses either
 setting. Use the same backend and path when starting the API, migrating it
-and running host administration commands. `seed:demo` is PostgreSQL-only.
+and running host administration commands.
 
 For a host-run API, create the parent directory owned by the account that
 runs the API, with mode `0700`. With local storage, keep the blob directory
