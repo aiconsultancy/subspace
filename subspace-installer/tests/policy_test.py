@@ -2328,8 +2328,9 @@ class OfficerSlackTests(unittest.TestCase):
         self.assertEqual(environment["STARGATE_SLACK_DECISION_LINK_BASE"], "https://example.com/decisions/")
         self.assertNotIn("fixture-authorization", json.dumps(bot))
         self.assertNotIn("fixture-relay-token", json.dumps(bot))
-        with self.assertRaisesRegex(Invalid, "separate OpenCode engine"):
-            runtime.officer_slack_bot(captain, {"backend": {"url": "http://127.0.0.1:4120/"}}, installed["slack"]["orion"])
+        for alias in ("http://127.0.0.1:4120/", "http://localhost:4120", "http://[::1]:4120"):
+            with self.subTest(alias=alias), self.assertRaisesRegex(Invalid, "separate OpenCode engine"):
+                runtime.officer_slack_bot(captain, {"backend": {"url": alias}}, installed["slack"]["orion"])
         slack["decisionRelay"]["url"] = "https://relay.example.com:443/"
         self.assertEqual(runtime.extra_snapshot(validate(self.config, self.secrets), None, installed, False), installed)
         slack["participants"]["backend"]["url"] = "http://127.0.0.1:4130"

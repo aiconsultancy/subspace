@@ -500,7 +500,10 @@ def officer_slack_bot(person, registration, tokens):
     environment = {app_env: tokens["slack-app-token"], bot_env: tokens["slack-bot-token"]}
     if participants := slack.get("participants"):
         backend = participants["backend"]
-        require(slack_origin(backend["url"]) != slack_origin(registration["backend"].get("url", "")),
+        operator_url = registration["backend"].get("url", "")
+        participant_port = slack_loopback_port(backend["url"])
+        require(slack_origin(backend["url"]) != slack_origin(operator_url)
+                and (participant_port is None or participant_port != slack_loopback_port(operator_url)),
                 "Slack participants need a separate OpenCode engine.")
         env = f"SLACK_PARTICIPANT_AUTH_{person['id'].upper().replace('-', '_')}"
         environment[env] = participant_secret(tokens, "slack-participant-authorization", backend["url"])
@@ -517,6 +520,13 @@ def officer_slack_bot(person, registration, tokens):
 def slack_origin(value):
     parts = urlsplit(value)
     return f"{parts.scheme}://{parts.hostname}:{parts.port or (443 if parts.scheme == 'https' else 80)}"
+
+
+def slack_loopback_port(value):
+    parts = urlsplit(value)
+    if parts.hostname in LOOPBACK_HOSTS:
+        return parts.port or (443 if parts.scheme == "https" else 80)
+    return None
 
 
 def participant_secret(tokens, name, endpoint):
@@ -4369,10 +4379,8 @@ def medical_units(cfg, credentials, after):
 
 
 def slack_participant_ports(cfg):
-    endpoints = [urlsplit(person["slack"]["participants"]["backend"]["url"]) for person in cfg["members"]
-                 if "participants" in person.get("slack", {})]
-    return {entry.port or (443 if entry.scheme == "https" else 80) for entry in endpoints
-            if entry.hostname in LOOPBACK_HOSTS}
+    return {number for person in cfg["members"] if "participants" in person.get("slack", {})
+            if (number := slack_loopback_port(person["slack"]["participants"]["backend"]["url"])) is not None}
 
 
 def allocate_ports(cfg):
@@ -4389,8 +4397,10 @@ def allocate_ports(cfg):
             require(number is not None, "No port remains for an OpenCode engine.")
             ports[person["id"]] = number
             unavailable.add(number)
-        require(ports[person["id"]] not in set(cfg["listeners"]) | participant_ports,
-                f"Fleet listener {ports[person['id']]} is {engine_owner(person['id'])} port.")
+        number = ports[person["id"]]
+        require(number not in cfg["listeners"], f"Fleet listener {number} is {engine_owner(person['id'])} port.")
+        require(number not in participant_ports,
+                f"Slack participant engine port {number} is {engine_owner(person['id'])} port.")
     write(path, json_text(ports))
     return ports
 
