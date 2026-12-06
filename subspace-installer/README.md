@@ -2658,6 +2658,27 @@ Step-by-step guides: [Slack](../docs/slack.md) and [Teams](../docs/teams.md).
 
 ## Slack for officers
 
+### Restricted participants and decision cards
+
+An officer's `slack.participants` can admit people for questions and feedback
+in listed channels. Set `users` to exact Slack member IDs outside the officer's
+operator `users` list. Set `channels` to exact public or private channel IDs.
+Supply `backend.url` and `backend.directory` for a dedicated OpenCode service
+that runs under its own account with its own session state. The installer uses
+the service you supply. Provide its HTTP Authorization header value in
+`<secrets-dir>/<member-id>/slack-participant-authorization`. The installer's
+private gateway environment supplies the header to the configured endpoint.
+Set `issueIntake: true` only once the dedicated service has a tracker tool that
+submits an unassigned issue and enforces review before assignment or work.
+
+One officer can set `slack.decisionRelay.url` to the HTTPS origin of a tracker
+relay and optionally set `slack.decisionRelay.linkBase` to the decisions page
+base URL. Put the relay token in `<secrets-dir>/<member-id>/slack-decision-relay-token`.
+The relay must identify the actual Slack respondent and verify their authority
+for the decision. Replacing either endpoint requires supplying its credential
+again. Use a Stargate release that supports the participant settings before
+enabling this configuration.
+
 The rear admiral and any OpenCode captain can have a Slack bot of their own,
 so people reach that officer in Slack as well as on IRC, in the same session.
 
