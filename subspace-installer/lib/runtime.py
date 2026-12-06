@@ -2340,7 +2340,10 @@ def model_provider(cfg, family, models):
     # An unrecognised custom model keeps its provider defaults.
     for model, entry in catalogue.items():
         if model in {"claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "gpt-5.4", "gpt-6.2-sol"}:
-            entry["capabilities"] = {"input": ["text", "image"]}
+            inputs = ["text", "image"]
+            if family == "codex" and model == "gpt-6.2-sol":
+                inputs.append("pdf")
+            entry["capabilities"] = {"input": inputs}
         if model in LONG_CONTEXT_MODELS:
             context, input_limit = LONG_CONTEXT_MODELS[model]
             entry["limit"] = {"context": context, "input": input_limit}

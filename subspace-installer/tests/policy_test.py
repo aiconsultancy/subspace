@@ -3262,6 +3262,13 @@ class OfficerModelTests(unittest.TestCase):
                                   for effort in ("low", "medium", "high", "xhigh")])
                 self.assertNotIn("variants", catalogue["custom-review-model"])
 
+    def test_codex_sol_accepts_native_pdfs(self):
+        cfg = validate(self.config(), officer_secrets("example-vega"))
+        catalogue = runtime.model_provider(cfg, "codex", ["gpt-6.2-sol", "gpt-5.4", "custom-model"])["models"]
+        self.assertEqual(catalogue["gpt-6.2-sol"]["capabilities"]["input"], ["text", "image", "pdf"])
+        self.assertEqual(catalogue["gpt-5.4"]["capabilities"]["input"], ["text", "image"])
+        self.assertNotIn("capabilities", catalogue["custom-model"])
+
     def test_known_model_limits_set_the_expected_compaction_trigger(self):
         cfg = validate(self.config(), officer_secrets("example-vega"))
         for family, models in (
