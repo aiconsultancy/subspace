@@ -376,7 +376,7 @@ SLACK_TOKEN_FILES = {"slack-app-token": "xapp", "slack-bot-token": "xoxb"}
 
 
 def slack_participants(value, label, operators):
-    settings = fields(value, label, "users channels backend issueIntake", ["users", "channels", "backend"])
+    settings = fields(value, label, "users channels backend issueIntake modelProxyUser", ["users", "channels", "backend"])
     for key, expression in (("users", r"[UW][A-Z0-9]+"), ("channels", r"[CG][A-Z0-9]+")):
         entries = settings[key]
         require(isinstance(entries, list) and entries, f"{label}.{key} must list explicit Slack IDs.")
@@ -395,6 +395,9 @@ def slack_participants(value, label, operators):
         string(model["id"], f"{label}.backend.model.id")
     if "issueIntake" in settings:
         boolean(settings["issueIntake"])
+    if "modelProxyUser" in settings:
+        pattern(settings["modelProxyUser"], r"[a-z_][a-z0-9_-]{0,31}", f"{label}.modelProxyUser")
+        require(slack_loopback_port(backend["url"]) is not None, f"{label}.modelProxyUser needs a loopback engine.")
 
 
 def officer_slack(value, agent_id):
@@ -507,7 +510,8 @@ def officer_slack_bot(person, registration, tokens):
                 "Slack participants need a separate OpenCode engine.")
         env = f"SLACK_PARTICIPANT_AUTH_{person['id'].upper().replace('-', '_')}"
         environment[env] = participant_secret(tokens, "slack-participant-authorization", backend["url"])
-        bot["participants"] = {**participants, "backend": {**backend, "headersEnv": {"authorization": env}}}
+        settings = {key: value for key, value in participants.items() if key != "modelProxyUser"}
+        bot["participants"] = {**settings, "backend": {**backend, "headersEnv": {"authorization": env}}}
     if relay := slack.get("decisionRelay"):
         environment["STARGATE_SLACK_DECISION_API"] = relay["url"]
         environment["STARGATE_SLACK_DECISION_RELAY_TOKEN"] = participant_secret(
@@ -1774,6 +1778,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(isinstance(operators, list), "operatorUsers must be an array.")
     operators = [pattern(user, r"[a-z_][a-z0-9_-]{0,31}", "Linux operator username") for user in operators]
     require(all(not user.startswith("ss-") for user in operators), "Fleet service users cannot be operators.")
+    if check_files:
+        slack_model_proxy_uids(agents, operators)
     github_policy = fields(cfg.get("githubPolicy", {}), "githubPolicy",
                            "protectedBranches captainMergeRepositories workflowRepositories")
     protected = github_policy.get("protectedBranches", ["main", "master", "release/*"])
@@ -3558,6 +3564,24 @@ def agent_egress(values):
         raise Invalid("Invalid agent egress destination. Use HOST:PORT or [IPv6]:PORT.") from None
 
 
+def slack_model_proxy_uids(agents, operators):
+    settings = [person.get("slack", {}).get("participants", {}) for person in agents]
+    users = {entry["modelProxyUser"] for entry in settings if "modelProxyUser" in entry}
+    uids = set()
+    for user in users:
+        require(user not in operators and not user.startswith("ss-"),
+                "A Slack participant's modelProxyUser must be its dedicated service account.")
+        try:
+            uid = pwd.getpwnam(user).pw_uid
+            primary_name = pwd.getpwuid(uid).pw_name
+        except KeyError:
+            raise Invalid(f"Create the Slack participant service account {user} before the installer upgrade.") from None
+        require(uid != 0 and primary_name == user,
+                "A Slack participant's modelProxyUser needs its own unprivileged UID.")
+        uids.add(uid)
+    return uids
+
+
 def render_firewall(cfg, engines):
     try:
         admins = {pwd.getpwnam(user).pw_uid for user in cfg["operators"]}
@@ -3610,6 +3634,8 @@ def render_firewall(cfg, engines):
         for uid in preview_clients:
             allowed.update(network.destinations(LOOPBACK, ports["previews"], uid))
     service_clients = {"previews": preview_clients} if preview_clients else {}
+    if participant_uids := slack_model_proxy_uids(cfg["members"], cfg["operators"]):
+        service_clients["proxy"] = participant_uids
     # The web server reaches only the fleet services its sites name that this firewall guards.
     for service in web.services(cfg["sites"]):
         if service in ports:

@@ -2671,6 +2671,13 @@ private gateway environment supplies the header to the configured endpoint.
 Set `issueIntake: true` only once the dedicated service has a tracker tool that
 submits an unassigned issue and enforces review before assignment or work.
 
+For a loopback participant engine that uses the fleet's model proxy, set
+`slack.participants.modelProxyUser` to the engine's dedicated Linux account.
+Create the account before upgrading. The installer admits that UID to the
+model proxy's port. The engine needs its own authentication, policy and private
+state. To retire the account, remove `modelProxyUser` and apply the installer
+before deleting the account so its UID no longer has the proxy grant.
+
 One officer can set `slack.decisionRelay.url` to the HTTPS origin of a tracker
 relay and optionally set `slack.decisionRelay.linkBase` to the decisions page
 base URL. Put the relay token in `<secrets-dir>/<member-id>/slack-decision-relay-token`.
