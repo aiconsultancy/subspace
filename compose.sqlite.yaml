@@ -1,0 +1,22 @@
+# The root stack's API on a SQLite file, the default. compose.yaml selects
+# this file unless SUBSPACE_STACK_DATABASE=postgres. The database, uploaded
+# files and the development signing key share their own volume, apart from
+# the PostgreSQL stack's.
+services:
+  postgres:
+    profiles: [postgres]
+  api:
+    depends_on:
+      postgres:
+        required: false
+    environment:
+      # Null drops these unless the shell sets them. SQLite refuses both.
+      DATABASE_URL: null
+      DATABASE_POOL_SIZE: null
+      DATABASE_BACKEND: sqlite
+      SQLITE_DATABASE_PATH: /app/.data/subspace.sqlite
+    volumes:
+      - subspace_api_sqlite_data:/app/.data
+
+volumes:
+  subspace_api_sqlite_data:

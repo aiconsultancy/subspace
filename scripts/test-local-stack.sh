@@ -44,7 +44,8 @@ cd "$checkout"
 
 export PATH="$fixture/bin:$PATH" HOME="$fixture/home" DOCKER_LOG="$fixture/docker.log"
 export SUBSPACE_STACK_DESKTOP_CONFIG_FILE="$fixture/settings/irc/config.json"
-unset SUBSPACE_STACK_DESKTOP_CONFIG SUBSPACE_STACK_DEMO_DATA XDG_CONFIG_HOME
+unset SUBSPACE_STACK_DESKTOP_CONFIG SUBSPACE_STACK_DEMO_DATA SUBSPACE_STACK_DATABASE XDG_CONFIG_HOME
+unset MAKEFLAGS MAKEOVERRIDES
 export IRC_PLAIN_PORT=16667 IRC_TLS_PORT=16697
 config="$SUBSPACE_STACK_DESKTOP_CONFIG_FILE"
 cat >"$fixture/bin/docker" <<'SH'
@@ -54,6 +55,7 @@ if [ "${EXPECT_MISSING_CONFIG:-0}" = 1 ]; then
     test ! -e "$SUBSPACE_STACK_DESKTOP_CONFIG_FILE"
 fi
 printf '%s\n' "$*" >>"$DOCKER_LOG"
+printf '%s %s\n' "${SUBSPACE_STACK_DATABASE:-unset}" "$*" >>"$DOCKER_LOG.database"
 SH
 chmod 755 "$fixture/bin/docker"
 
@@ -74,6 +76,8 @@ rm "$fixture/bin/python3"
 EXPECT_MISSING_CONFIG=1 make -s stack-up >"$fixture/up"
 grep -Fxq "Created IRC config at $config" "$fixture/up"
 grep -Eq '^compose up .*--wait$' "$DOCKER_LOG"
+# Unset unless chosen, so Compose picks SQLite or the .env choice itself.
+test "$(cut -d' ' -f1 "$DOCKER_LOG.database" | sort -u)" = unset
 grep -Eq '^compose exec .* seed:demo --with-irc$' "$DOCKER_LOG"
 grep -Fxq 'compose exec -T irc python3 /run/subspace-stack/seed-irc.py' "$DOCKER_LOG"
 test "$(wc -l <"$DOCKER_LOG" | tr -d ' ')" = 3
@@ -311,6 +315,30 @@ if make -s stack-up DEMO=invalid >"$fixture/invalid-demo" 2>&1; then
     exit 1
 fi
 grep -Fq 'SUBSPACE_STACK_DEMO_DATA must be 0 or 1' "$fixture/invalid-demo"
+test ! -s "$DOCKER_LOG"
+
+# DATABASE=postgres selects compose.postgres.yaml for every stack target, and
+# the reset removes both databases' volumes.
+: >"$DOCKER_LOG.database"
+SUBSPACE_STACK_DESKTOP_CONFIG=0 make -s stack-up DATABASE=postgres DEMO=0 >"$fixture/postgres"
+make -s stack-down DATABASE=postgres
+make -s dev-token DATABASE=postgres
+SUBSPACE_STACK_DATABASE=postgres make -s stack-demo
+test "$(cut -d' ' -f1 "$DOCKER_LOG.database" | sort -u)" = postgres
+grep -Fxq 'postgres compose --profile postgres down --remove-orphans' "$DOCKER_LOG.database"
+: >"$DOCKER_LOG.database"
+DATABASE=postgres make -s stack-down
+grep -Fxq 'unset compose --profile postgres down --remove-orphans' "$DOCKER_LOG.database"
+make -s stack-reset
+grep -Fxq 'sqlite compose down --volumes --remove-orphans' "$DOCKER_LOG.database"
+grep -Fxq 'postgres compose down --volumes --remove-orphans' "$DOCKER_LOG.database"
+
+: >"$DOCKER_LOG"
+if make -s stack-up DATABASE=mysql >"$fixture/invalid-database" 2>&1; then
+    echo "expected an unknown database to fail" >&2
+    exit 1
+fi
+grep -Fq 'SUBSPACE_STACK_DATABASE must be sqlite or postgres' "$fixture/invalid-database"
 test ! -s "$DOCKER_LOG"
 
 echo "local-stack fixtures passed"

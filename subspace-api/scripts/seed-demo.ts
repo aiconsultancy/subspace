@@ -467,9 +467,7 @@ async function seedDecisions(admin: Client, projectsByKey: Map<string, SeededPro
 
 async function main() {
   const paired = pairedWorkspace ? await pairedDemo() : null;
-  const history = rootStack
-    ? await seedHistory(process.env.DATABASE_URL, identity.organisation)
-    : null;
+  const history = rootStack ? await seedHistory(process.env, identity.organisation) : null;
   try {
     const developer = paired?.owner ?? (await signIn(identity.email, identity.name));
     const { api } = developer;
@@ -537,12 +535,4 @@ async function main() {
   }
 }
 
-// The root demo writes history directly to PostgreSQL; the standalone demo only calls the API.
-if (
-  (process.env.DATABASE_BACKEND ?? "postgres") !== "postgres" ||
-  process.env.SQLITE_DATABASE_PATH !== undefined
-)
-  throw new Error(
-    "seed:demo runs on PostgreSQL only: leave DATABASE_BACKEND unset or set it to postgres.",
-  );
 await main();

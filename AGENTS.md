@@ -285,9 +285,9 @@ Plain `make` or `make help` lists the root targets. From the repository root:
   then the desktop.
 - `make release-check` checks release tooling and is also part of root
   `make check`. `make hooks` installs the prek hooks on a fresh checkout.
-- `make stack-up` runs PostgreSQL, the API with the web app and IRC from the
+- `make stack-up` runs the API with the web app on SQLite, and IRC, from the
   root `compose.yaml` on loopback with demo data, and `make stack-reset`
-  removes them. See [Run the whole system locally](README.md#run-the-whole-system-locally).
+  removes them. `make stack-up DATABASE=postgres` runs the API on PostgreSQL. See [Run the whole system locally](README.md#run-the-whole-system-locally).
 - Other targets are forwarded to the desktop Makefile, so `make run` also
   works from the root.
 

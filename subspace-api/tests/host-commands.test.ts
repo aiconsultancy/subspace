@@ -204,15 +204,6 @@ describe("host command refusals that need no database", () => {
     );
   });
 
-  test("seed:demo refuses SQLite and creates no file", async () => {
-    await withTarget("sqlite", async (target) => {
-      const result = await run("seed-demo.ts", [], target.env);
-      expect(result.exitCode).not.toBe(0);
-      expect(result.stderr).toContain("seed:demo runs on PostgreSQL only");
-      expect(existsSync(join(target.scratch, "subspace.sqlite"))).toBe(false);
-    });
-  });
-
   test.skipIf(process.getuid?.() === 0)(
     "the root-only commands refuse a user who is not root before they touch the database",
     async () => {
