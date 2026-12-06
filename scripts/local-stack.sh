@@ -30,11 +30,12 @@ accounts=(developer aurora-admiral aurora-lyra aurora-orion aurora-vega aurora-c
 
 die() { echo "local-stack: $*" >&2; exit 1; }
 
-# compose.yaml includes compose.<database>.yaml.
-database="${SUBSPACE_STACK_DATABASE:-sqlite}"
-[[ "$database" == sqlite || "$database" == postgres ]] ||
-    die "SUBSPACE_STACK_DATABASE must be sqlite or postgres"
-export SUBSPACE_STACK_DATABASE="$database"
+# compose.yaml includes compose.<database>.yaml, sqlite unless the shell or
+# .env chooses postgres. Compose reads .env itself, so only check the shell.
+case "${SUBSPACE_STACK_DATABASE:-sqlite}" in
+    sqlite|postgres) ;;
+    *) die "SUBSPACE_STACK_DATABASE must be sqlite or postgres" ;;
+esac
 
 require_python() {
     python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null ||
@@ -106,8 +107,7 @@ case "${1:-}" in
         [[ "$demo" == 0 || "$demo" == 1 ]] || die "SUBSPACE_STACK_DEMO_DATA must be 0 or 1"
         if [ "${SUBSPACE_STACK_DESKTOP_CONFIG:-1}" != 0 ]; then require_python; fi
         secrets
-        # Removing orphans stops the other database's service after a switch.
-        docker compose up --build --detach --wait --remove-orphans
+        docker compose up --build --detach --wait
         if [ "${SUBSPACE_STACK_DESKTOP_CONFIG:-1}" = 0 ]; then
             printf 'api\n' >"$irc/connection-mode"
         else
@@ -118,9 +118,10 @@ case "${1:-}" in
         chmod 600 "$irc/"*.password
         if [ "$demo" = 0 ]; then seed_api --workspace-only; else seed_demo; fi
         install_desktop_irc_config
-        echo "API and web app ($database): http://127.0.0.1:${API_PORT:-3000}  IRC: 127.0.0.1:${IRC_PLAIN_PORT:-6667} (TLS ${IRC_TLS_PORT:-6697})"
+        echo "API and web app: http://127.0.0.1:${API_PORT:-3000}  IRC: 127.0.0.1:${IRC_PLAIN_PORT:-6667} (TLS ${IRC_TLS_PORT:-6697})"
         ;;
-    down) docker compose down --remove-orphans ;;
+    # The profile includes PostgreSQL on SQLite too, so it stops after a switch.
+    down) docker compose --profile postgres down --remove-orphans ;;
     logs) docker compose logs --follow ;;
     demo|seed) seed_demo ;;
     token) docker compose exec -T api bun run --silent auth:dev "$email" "$organisation" ;;

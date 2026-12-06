@@ -410,8 +410,9 @@ make stack-up DATABASE=postgres
 [`compose.sqlite.yaml`](compose.sqlite.yaml) and
 [`compose.postgres.yaml`](compose.postgres.yaml) hold each database's
 settings, and `compose.yaml` includes the selected one. Each database keeps
-its own volumes, so switching keeps both databases' data and stops the other
-database's service. `make stack-reset` removes the data of both.
+its own volumes, so switching keeps both databases' data. Run
+`make stack-down` before switching, as it stops both databases' services.
+`make stack-reset` removes the data of both.
 
 Everything binds to `127.0.0.1` only. The `local` organisation has the
 `developer@example.com` account, the bootstrap Local workspace, and IRC
