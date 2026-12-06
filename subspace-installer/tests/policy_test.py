@@ -2308,6 +2308,56 @@ class OfficerSlackTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "Supply slack-app-token and slack-bot-token"):
             runtime.officer_slack_bot(captain, registration, None)
 
+    def test_participant_and_decision_credentials_are_private_and_bound_to_endpoints(self):
+        slack = self.config["captains"][0]["slack"]
+        slack["participants"] = {"users": ["UFIXTURE2"], "channels": ["CFIXTURE1"],
+                                 "backend": {"url": "http://127.0.0.1:4120", "directory": "/srv/participants"}}
+        slack["decisionRelay"] = {"url": "https://relay.example.com", "linkBase": "https://example.com/decisions/"}
+        self.tokens()
+        self.token("orion", "slack-participant-authorization", "Bearer fixture-authorization")
+        self.token("orion", "slack-decision-relay-token", "fixture-relay-token-123456789012345")
+        cfg = validate(self.config, self.secrets)
+        installed = runtime.extra_snapshot(cfg, self.directory, {}, False)
+        self.assertEqual(runtime.extra_snapshot(cfg, None, installed, False), installed)
+        captain = cfg["members"][1]
+        bot, environment = runtime.officer_slack_bot(captain, {"backend": {"url": "http://127.0.0.1:4097"}},
+                                                     installed["slack"]["orion"])
+        self.assertEqual(bot["participants"]["backend"]["headersEnv"], {"authorization": "SLACK_PARTICIPANT_AUTH_ORION"})
+        self.assertEqual(environment["SLACK_PARTICIPANT_AUTH_ORION"], "Bearer fixture-authorization")
+        self.assertEqual(environment["STARGATE_SLACK_DECISION_API"], "https://relay.example.com")
+        self.assertEqual(environment["STARGATE_SLACK_DECISION_LINK_BASE"], "https://example.com/decisions/")
+        self.assertNotIn("fixture-authorization", json.dumps(bot))
+        self.assertNotIn("fixture-relay-token", json.dumps(bot))
+        for alias in ("http://127.0.0.1:4120/", "http://localhost:4120", "http://[::1]:4120"):
+            with self.subTest(alias=alias), self.assertRaisesRegex(Invalid, "separate OpenCode engine"):
+                runtime.officer_slack_bot(captain, {"backend": {"url": alias}}, installed["slack"]["orion"])
+        slack["decisionRelay"]["url"] = "https://relay.example.com:443/"
+        self.assertEqual(runtime.extra_snapshot(validate(self.config, self.secrets), None, installed, False), installed)
+        slack["participants"]["backend"]["url"] = "http://127.0.0.1:4130"
+        with self.assertRaisesRegex(Invalid, "Supply slack-participant-authorization"):
+            runtime.extra_snapshot(validate(self.config, self.secrets), None, installed, False)
+        with self.assertRaisesRegex(Invalid, "Replace slack-participant-authorization"):
+            runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, installed, False)
+        self.token("orion", "slack-participant-authorization", "Bearer fixture-rotated-authorization")
+        self.assertEqual(runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, installed, False)
+                         ["slack"]["orion"]["slack-participant-authorization"]["value"], "Bearer fixture-rotated-authorization")
+        slack["participants"]["users"] = ["UFIXTURE1"]
+        with self.assertRaisesRegex(Invalid, "operator users must be disjoint"):
+            validate(self.config, self.secrets)
+
+    def test_participant_port_conflicts_are_refused_during_configuration_validation(self):
+        slack = self.config["captains"][0]["slack"]
+        slack["participants"] = {"users": ["UFIXTURE2"], "channels": ["CFIXTURE1"],
+                                 "backend": {"url": "http://localhost:4120", "directory": "/srv/participants"}}
+        with patch.object(runtime, "engine_ports", return_value={"orion": 4120}):
+            with self.assertRaisesRegex(Invalid, "Slack participant engine port 4120"):
+                validate(self.config, self.secrets)
+        num = runtime.SUBSPACE_DATABASE_PORT
+        slack["participants"]["backend"]["url"] = f"http://127.0.0.1:{num}"
+        self.config["memory"] = {"localApi": True}
+        with self.assertRaisesRegex(Invalid, f"Slack participant engine port {num}"):
+            validate(self.config, self.secrets)
+
     def test_the_rear_admirals_own_bot_pins_its_root_and_reports_quota(self):
         cfg = validate(self.config, self.secrets)
         self.assertFalse(runtime.rear_root(cfg))
