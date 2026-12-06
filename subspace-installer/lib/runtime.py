@@ -148,6 +148,12 @@ LONG_CONTEXT_MODELS = {
     "claude-opus-5-5": (1_000_000, OPUS_SOL_COMPACTION_INPUT_LIMIT),
     "gpt-6.2-sol": (1_050_000, OPUS_SOL_COMPACTION_INPUT_LIMIT),
 }
+OPENCODE_PDF_MODELS = {
+    ("claude", "claude-fable-5-2"),
+    ("claude", "claude-opus-5-5"),
+    ("claude", "claude-sonnet-5-5"),
+    ("codex", "gpt-6.2-sol"),
+}
 # The harness block for each role, under fleet.json's harness.
 ROLE_HARNESS = {"rear_admiral": "rearAdmiral", "captain": "captain"}
 # Reasoning efforts per harness and family. OpenCode spells each as a variant of the model, which it derives
@@ -2341,7 +2347,7 @@ def model_provider(cfg, family, models):
     for model, entry in catalogue.items():
         if model in {"claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "gpt-5.4", "gpt-6.2-sol"}:
             inputs = ["text", "image"]
-            if family == "codex" and model == "gpt-6.2-sol":
+            if (family, model) in OPENCODE_PDF_MODELS:
                 inputs.append("pdf")
             entry["capabilities"] = {"input": inputs}
         if model in LONG_CONTEXT_MODELS:
