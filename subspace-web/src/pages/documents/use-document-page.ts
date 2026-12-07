@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 
 import { documentKeys } from "@/integrations/documents/keys.ts";
-import { accessFor } from "@/integrations/identity/identity.ts";
+import { accessForProject } from "@/integrations/issues/access.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import {
@@ -62,7 +62,7 @@ export function useDocumentPage(
     project,
     readOnly:
       project !== undefined &&
-      accessFor(identity, project.initiativeId)?.canEditWork === false,
+      accessForProject(identity, project)?.canEditWork === false,
     handleRetry: () => {
       for (const queryKey of queryKeys)
         void queryClient.refetchQueries({ queryKey });

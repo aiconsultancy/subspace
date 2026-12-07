@@ -1,3 +1,4 @@
+import { changeProjectMember, listProjectMembers } from "./project-members";
 import {
   CreateFleet,
   UpdateFleet,
@@ -778,6 +779,30 @@ export const mcpTools = {
     }),
     (member, { initiativeId, userId, version }) =>
       changeInitiativeMember(member, initiativeId, userId, version, null),
+  ),
+  subspace_list_project_members: tool(
+    "List direct memberships of a project. Requires a human organisation administrator.",
+    true,
+    Schema.Struct({ projectId: Uuid, ...PageQuery }),
+    (member, { projectId, ...query }) => listProjectMembers(member, projectId, query),
+  ),
+  subspace_set_project_member: tool(
+    "Add or change a project membership at its current version. Requires a human organisation administrator.",
+    false,
+    Schema.Struct({ projectId: Uuid, userId: Uuid, ...SetInitiativeMember.fields }),
+    (member, { projectId, userId, version, role }) =>
+      changeProjectMember(member, projectId, userId, version, role),
+  ),
+  subspace_remove_project_member: tool(
+    "Remove a direct project membership at its current version. Requires a human organisation administrator.",
+    false,
+    Schema.Struct({
+      projectId: Uuid,
+      userId: Uuid,
+      version: SetInitiativeMember.fields.version,
+    }),
+    (member, { projectId, userId, version }) =>
+      changeProjectMember(member, projectId, userId, version, null),
   ),
   subspace_list_users: tool("List active people and agents.", true, Pagination, listUsers),
   subspace_list_projects: tool(

@@ -50,8 +50,8 @@ export function projectWritesPostgres(db: EffectPgDatabase): ProjectWriteStore {
     requireScopedAdmin: (member) => requireScopedAdmin(db, member),
     validateHumanApprovalTypes: (member, input, previous) =>
       validateHumanApprovalTypes(db, member, input, previous),
-    validateApprovalApprovers: (member, initiativeId, input, enabled) =>
-      validateApprovalApprovers(db, member, initiativeId, input, enabled),
+    validateApprovalApprovers: (member, initiativeId, input, enabled, projectId) =>
+      validateApprovalApprovers(db, member, initiativeId, input, enabled, projectId),
     insertProject: (fields) =>
       db
         .insert(projects)

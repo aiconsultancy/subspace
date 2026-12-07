@@ -28,6 +28,7 @@ type OwnedProposal = Proposal & {
 };
 type Project = Pick<
   typeof projects.$inferSelect,
+  | "id"
   | "initiativeId"
   | "archivedAt"
   | "humanApprovalApprovers"
@@ -53,6 +54,7 @@ export type ApprovalReads = {
   readonly isCandidate: (
     initiativeId: string | null,
     userId: string,
+    projectId: string,
   ) => Query<boolean, ReturnType<typeof problem<404>>>;
   readonly documentType: (
     target: Target["target"],
@@ -239,7 +241,7 @@ export function requireDecisionAnswerWith(
         );
       const eligible = progress.mode === "all" ? progress.approvers : [member.id];
       for (const id of eligible) {
-        if (!(yield* reads.isCandidate(project.initiativeId, id)))
+        if (!(yield* reads.isCandidate(project.initiativeId, id, project.id)))
           return yield* Effect.fail(problem(403, "The selected reviewer is unavailable."));
       }
     } else {
@@ -247,7 +249,7 @@ export function requireDecisionAnswerWith(
       if (
         requiredUser &&
         (member.id !== requiredUser ||
-          !(yield* reads.isCandidate(project.initiativeId, requiredUser)))
+          !(yield* reads.isCandidate(project.initiativeId, requiredUser, project.id)))
       )
         return yield* Effect.fail(
           problem(403, "The project’s selected approver must resolve this decision."),

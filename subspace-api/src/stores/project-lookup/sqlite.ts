@@ -42,7 +42,7 @@ export function lookupProjectSqlite(
       .where(
         and(
           projectScope(sqlite.projects, organisationId, reference),
-          visibleProjectFilter(policy, sqlite.projects.initiativeId),
+          visibleProjectFilter(policy, sqlite.projects.id, sqlite.projects.initiativeId),
         ),
       );
     if (!row) return null;

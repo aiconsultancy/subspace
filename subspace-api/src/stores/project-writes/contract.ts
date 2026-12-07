@@ -1,3 +1,4 @@
+import type { InitiativePolicy } from "../initiative-access/policy";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { SchemaError } from "effect/Schema";
@@ -27,11 +28,14 @@ type Query<A, E = never> = Effect.Effect<A, EffectDrizzleQueryError | E>;
  * lock for the whole change: PostgreSQL's row locks, or SQLite's BEGIN IMMEDIATE.
  */
 export type ProjectWriteStore = {
-  readonly readProject: (member: Member, reference: string) => Query<ProjectLookup, ProjectProblem>;
+  readonly readProject: (
+    member: Member,
+    reference: string,
+  ) => Query<ProjectLookup & { policy?: InitiativePolicy | null }, ProjectProblem>;
   readonly requireProjectWrite: (
     member: Member,
     reference: string,
-  ) => Query<ProjectLookup & { actor: Member }, ProjectProblem>;
+  ) => Query<ProjectLookup & { actor: Member; policy?: InitiativePolicy | null }, ProjectProblem>;
   /** An active human member of the organisation, who may lead a project. */
   readonly activeLead: (organisationId: string, leadId: string) => Query<LeadRow | undefined>;
   readonly isActiveLead: (organisationId: string, leadId: string) => Query<boolean>;
@@ -49,6 +53,7 @@ export type ProjectWriteStore = {
     initiativeId: string | null,
     input: Readonly<Record<string, string>>,
     enabled: ReadonlySet<string>,
+    projectId: string,
   ) => Query<Record<string, string>, ProjectProblem>;
   readonly insertProject: (fields: ProjectInsert) => Query<ProjectRow | undefined>;
   readonly insertStates: (rows: readonly ProjectStateInsert[]) => Query<void>;

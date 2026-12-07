@@ -22,7 +22,9 @@ export function AccessCell({ person, initiatives, admin }: AccessCellProps) {
 
   const lines = accessLines(person, initiatives);
 
-  if (lines.length === 0)
+  const projectCount = person.projectMemberships?.length ?? 0;
+
+  if (lines.length === 0 && projectCount === 0)
     return <span className="text-muted-foreground">No access yet</span>;
 
   return (
@@ -30,6 +32,11 @@ export function AccessCell({ person, initiatives, admin }: AccessCellProps) {
       aria-label={`Access for ${person.displayName}`}
       className="flex flex-col gap-1"
     >
+      {projectCount > 0 ? (
+        <li className={noteClass}>
+          {projectCount} direct project {projectCount === 1 ? "role" : "roles"}
+        </li>
+      ) : null}
       {lines.map((line) => (
         <li
           key={line.initiativeId}

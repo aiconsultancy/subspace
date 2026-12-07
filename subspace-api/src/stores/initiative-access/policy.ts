@@ -1,12 +1,29 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
 import { isAdministrator, publicProfile, requestRole, type Member } from "../../identity";
-import { initiativeAccess, type InitiativeScopeNode } from "../../initiative-access";
+import {
+  initiativeAccess,
+  initiativeLineage,
+  type InitiativeScopeNode,
+} from "../../initiative-access";
 import type { InitiativeMemberRole } from "../../initiative-contract";
 import { problem, problemTypes, typedProblem } from "../../problems";
 
 export type InitiativeAccessMode = "organisation" | "scoped";
 type Role = typeof InitiativeMemberRole.Type;
+export type ProjectScopeTarget = { id: string; initiativeId: string | null };
+type DirectProjectMembership = {
+  userId: string;
+  projectId: string;
+  initiativeId: string | null;
+  role: Role;
+};
+type ProjectGrant = {
+  role: Role | "owner" | null;
+  source: string;
+  fromInitiativeId: string | null;
+  archived: boolean;
+};
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
 export type InitiativeCaller = Pick<
@@ -27,6 +44,10 @@ export interface InitiativePolicyReads {
     organisationId: string,
     userIds: readonly string[],
   ) => Query<readonly { userId: string; initiativeId: string; role: Role }[]>;
+  readonly projectMemberships: (
+    organisationId: string,
+    userIds: readonly string[],
+  ) => Query<readonly DirectProjectMembership[]>;
   readonly actor: (member: InitiativeCaller) => Query<Member | undefined>;
 }
 
@@ -34,11 +55,37 @@ export interface InitiativePolicy {
   readonly mode: InitiativeAccessMode;
   readonly rows: ReadonlyMap<string, InitiativeScopeNode>;
   readonly grants: ReturnType<typeof initiativeAccess>;
+  readonly projectGrants: ReadonlyMap<string, ProjectGrant>;
   readonly waiting: boolean;
 }
 
-export function visibleProject(policy: InitiativePolicy | null, initiativeId: string | null) {
-  return !policy || (initiativeId !== null && policy.grants.has(initiativeId));
+export function projectGrant(policy: InitiativePolicy, project: ProjectScopeTarget) {
+  return project.initiativeId === null
+    ? undefined
+    : (policy.projectGrants.get(project.id) ?? policy.grants.get(project.initiativeId));
+}
+
+export function visibleProject(policy: InitiativePolicy | null, project: ProjectScopeTarget) {
+  return !policy || projectGrant(policy, project) !== undefined;
+}
+
+function resolveProjectGrants(
+  rows: ReadonlyMap<string, InitiativeScopeNode>,
+  memberships: readonly DirectProjectMembership[],
+) {
+  const result = new Map<string, ProjectGrant>();
+  for (const { projectId, initiativeId, role } of memberships) {
+    if (!initiativeId) continue;
+    const lineage = initiativeLineage(initiativeId, rows);
+    if (!lineage.length) continue;
+    result.set(projectId, {
+      role,
+      archived: lineage.some((row) => row.archived),
+      source: "direct",
+      fromInitiativeId: null,
+    });
+  }
+  return result;
 }
 
 export const waitingForInitiative = () =>
@@ -74,11 +121,11 @@ export function initiativeAccessDto(
 
 export function requireProjectContributor(
   policy: InitiativePolicy | null,
-  project: { initiativeId: string | null },
+  project: ProjectScopeTarget,
 ) {
   return Effect.gen(function* () {
     if (!policy) return;
-    const access = project.initiativeId ? policy.grants.get(project.initiativeId) : undefined;
+    const access = projectGrant(policy, project);
     if (!access) return yield* Effect.fail(problem(404, "Project not found."));
     if (access.role === "viewer")
       return yield* Effect.fail(
@@ -107,11 +154,18 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     const rows = knownRows ?? new Map(joined.map(({ role: _role, ...row }) => [row.id, row]));
     const roles = new Map(joined.flatMap(({ id, role }) => (role ? [[id, role] as const] : [])));
     const grants = initiativeAccess(rows, member, roles, accessMode);
+    const projectGrants = resolveProjectGrants(
+      rows,
+      narrow && !member.agentRank
+        ? yield* reads.projectMemberships(member.organisationId, [member.id])
+        : [],
+    );
     return {
       mode: accessMode,
       rows,
       grants,
-      waiting: narrow && grants.size === 0,
+      projectGrants,
+      waiting: narrow && grants.size === 0 && projectGrants.size === 0,
     } satisfies InitiativePolicy;
   });
 
@@ -142,6 +196,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     initiativeIds: ReadonlySet<string>,
     unplacedProject = false,
     contributor = false,
+    projects: readonly ProjectScopeTarget[] = [],
   ) {
     if (!people.length) return new Set<string>();
     const memberships = yield* reads.memberships(
@@ -149,25 +204,42 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
       people.map(({ id }) => id),
     );
     const byUser = Map.groupBy(memberships, ({ userId }) => userId);
+    const projectRows = projects.length
+      ? yield* reads.projectMemberships(
+          organisationId,
+          people.map(({ id }) => id),
+        )
+      : [];
+    const byProjectUser = Map.groupBy(projectRows, ({ userId }) => userId);
     const allowed = people.filter((person) => {
       // An administrator by token still has to present that token to read work.
       const caller = person.tokenRole ? { ...person, role: person.tokenRole } : person;
-      if (isAdministrator(caller)) return unplacedProject || initiativeIds.size > 0;
+      if (isAdministrator(caller))
+        return unplacedProject || initiativeIds.size > 0 || projects.length > 0;
       const direct = new Map(
         (byUser.get(person.id) ?? []).map(({ initiativeId, role }) => [initiativeId, role]),
       );
       const grants = initiativeAccess(rows, caller, direct, "scoped");
-      return [...initiativeIds].some((id) => {
-        const grant = grants.get(id);
-        return grant && (!contributor || (!grant.archived && grant.role !== "viewer"));
-      });
+      const usable = (grant: ProjectGrant | undefined) =>
+        grant !== undefined && (!contributor || (!grant.archived && grant.role !== "viewer"));
+      const projectGrants = resolveProjectGrants(
+        rows,
+        person.agentRank ? [] : (byProjectUser.get(person.id) ?? []),
+      );
+      return (
+        [...initiativeIds].some((id) => usable(grants.get(id))) ||
+        projects.some(
+          ({ id, initiativeId }) =>
+            initiativeId !== null && usable(projectGrants.get(id) ?? grants.get(initiativeId)),
+        )
+      );
     });
     return new Set(allowed.map(({ id }) => id));
   });
 
   const requirePeople = Effect.fnUntraced(function* (
     member: Member,
-    initiativeId: string | null,
+    project: ProjectScopeTarget,
     people: readonly Member[],
   ) {
     if (!people.length || (yield* mode(member)) !== "scoped") return;
@@ -176,8 +248,10 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
       member.organisationId,
       rows,
       people,
-      new Set(initiativeId ? [initiativeId] : []),
-      !initiativeId,
+      new Set(),
+      !project.initiativeId,
+      false,
+      [project],
     );
     if (allowed.size !== people.length)
       return yield* Effect.fail(
@@ -198,7 +272,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
 
   const requireProjectWrite = Effect.fnUntraced(function* (
     member: Member,
-    project: { initiativeId: string | null },
+    project: ProjectScopeTarget,
   ) {
     if ((yield* mode(member)) !== "scoped") return member;
     const actor = yield* currentActor(member);
@@ -215,7 +289,12 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
       (yield* load(member, undefined, accessMode)).waiting;
     return {
       ...publicProfile(member),
-      features: ["initiativeMembershipRoles", "decisionLifecycle", "fleetOfferRotation"],
+      features: [
+        "initiativeMembershipRoles",
+        "projectMembershipRoles",
+        "decisionLifecycle",
+        "fleetOfferRotation",
+      ],
       initiativeAccessMode: accessMode,
       accessStatus: waiting ? ("waitingForInitiative" as const) : ("available" as const),
     };

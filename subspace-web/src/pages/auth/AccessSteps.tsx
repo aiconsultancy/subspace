@@ -48,7 +48,7 @@ export function AccessSteps({ who, provider }: AccessStepsProps) {
             Waiting for an administrator
           </strong>
           <span className="block text-[13px] text-muted-foreground">
-            They choose your initiative and whether you can view or contribute.
+            They choose where you can view or contribute.
           </span>
         </span>
       </li>
@@ -64,8 +64,7 @@ export function AccessSteps({ who, provider }: AccessStepsProps) {
             Start using Subspace
           </strong>
           <span className="block text-[13px] text-muted-foreground">
-            You’ll see your initiative’s issues, trackers, projects and
-            decisions.
+            You’ll see the work they share with you.
           </span>
         </span>
       </li>

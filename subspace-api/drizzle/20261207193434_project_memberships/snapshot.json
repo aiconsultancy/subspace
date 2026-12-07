@@ -1,0 +1,319 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "cc5dbe52-9a26-464a-ae15-ccde0ac6f23b",
+  "prevIds": [
+    "562b6c57-9fae-42c7-a74c-ce1647622991"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_memberships"
+      ],
+      "writes": [
+        "s|tbl|public.project_memberships",
+        "n|tbl|public.project_memberships",
+        "e|tbl|public.project_memberships",
+        "n|rel|public.project_memberships",
+        "n|type|public.project_memberships",
+        "n|rel|public.project_memberships_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "project_memberships",
+        "project_memberships_organisation_id_user_id_index"
+      ],
+      "writes": [
+        "s|idx|public.project_memberships_organisation_id_user_id_index",
+        "n|idx|public.project_memberships_organisation_id_user_id_index",
+        "e|idx|public.project_memberships_organisation_id_user_id_index",
+        "n|rel|public.project_memberships_organisation_id_user_id_index"
+      ],
+      "reads": [
+        "n|tbl|public.project_memberships",
+        "n|sch|public",
+        "n|col|public.project_memberships.organisation_id",
+        "n|col|public.project_memberships.user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_memberships"
+      ],
+      "writes": [
+        "s|fk|public.project_memberships.project_memberships_organisation_id_organisations_id_fkey",
+        "n|fk|public.project_memberships.project_memberships_organisation_id_organisations_id_fkey",
+        "e|fk|public.project_memberships.project_memberships_organisation_id_organisations_id_fkey",
+        "n|con|public.project_memberships.project_memberships_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_memberships",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.project_memberships.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_memberships"
+      ],
+      "writes": [
+        "s|fk|public.project_memberships.project_memberships_fWEXrqC1A9zm_fkey",
+        "n|fk|public.project_memberships.project_memberships_fWEXrqC1A9zm_fkey",
+        "e|fk|public.project_memberships.project_memberships_fWEXrqC1A9zm_fkey",
+        "n|con|public.project_memberships.project_memberships_fWEXrqC1A9zm_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_memberships",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.project_memberships.organisation_id",
+        "n|col|public.project_memberships.project_id",
+        "n|col|public.projects.organisation_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_memberships"
+      ],
+      "writes": [
+        "s|fk|public.project_memberships.project_memberships_VKtLqIJ212BS_fkey",
+        "n|fk|public.project_memberships.project_memberships_VKtLqIJ212BS_fkey",
+        "e|fk|public.project_memberships.project_memberships_VKtLqIJ212BS_fkey",
+        "n|con|public.project_memberships.project_memberships_VKtLqIJ212BS_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_memberships",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.project_memberships.organisation_id",
+        "n|col|public.project_memberships.user_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "project_memberships",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_memberships",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_memberships",
+        "name": "project_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_memberships",
+        "name": "user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_memberships",
+        "name": "role",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'contributor'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_memberships",
+        "name": "project_memberships_organisation_id_user_id_index",
+        "nameExplicit": false,
+        "columns": [
+          {
+            "value": "organisation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_memberships",
+        "name": "project_memberships_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_memberships",
+        "name": "project_memberships_fWEXrqC1A9zm_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_memberships",
+        "name": "project_memberships_VKtLqIJ212BS_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_memberships",
+        "name": "project_memberships_pkey",
+        "columns": [
+          "organisation_id",
+          "project_id",
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_memberships",
+        "name": "project_memberships_role",
+        "value": "\"role\" in ('viewer', 'contributor')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

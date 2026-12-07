@@ -31,11 +31,12 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
     return (await reply.json()).id as string;
   }
 
-  async function createProject(key: string, initiativeId?: string) {
+  async function createProject(key: string, initiativeId?: string, leadId?: string) {
     const reply = await api.call("/api/v1/projects", admin.token, "POST", {
       key,
       name: `Example ${key}`,
       initiativeId,
+      leadId,
     });
     expect(reply.status).toBe(201);
     return (await reply.json()).id as string;
@@ -130,7 +131,11 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
     expect(identity.status).toBe(200);
     expect(await identity.json()).toMatchObject({
       initiativeAccessMode: "scoped",
-      features: ["initiativeMembershipRoles", "decisionLifecycle"],
+      features: expect.arrayContaining([
+        "initiativeMembershipRoles",
+        "projectMembershipRoles",
+        "decisionLifecycle",
+      ]),
       accessStatus: "waitingForInitiative",
     });
     const discovery = await api.call("/api/v1/me/initiatives", waiting.token);
@@ -491,5 +496,145 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
       await accessStream.close();
       await workStream.close();
     }
+  });
+  test("a direct project role hides initiative details and can override inherited access", async () => {
+    const person = await signIn("Project member");
+    const added = await createProject("ACL", child);
+    const item = await createIssue(added, "Project work");
+    const path = `/api/v1/projects/${added}/members`;
+    const roster = await api.call(path, admin.token);
+    const { version } = await roster.json();
+    const grant = await api.call(`${path}/${person.id}`, admin.token, "PUT", {
+      version,
+      role: "viewer",
+    });
+    expect(grant.status).toBe(200);
+    expect(await grant.json()).toMatchObject({ version: version + 1, member: { role: "viewer" } });
+    expect(await (await api.call("/api/v1/me", person.token)).json()).toMatchObject({
+      accessStatus: "available",
+    });
+    expect(await (await api.call("/api/v1/me/initiatives", person.token)).json()).toMatchObject({
+      items: [],
+    });
+    const visible = await api.call("/api/v1/projects", person.token);
+    expect((await visible.json()).items).toMatchObject([
+      {
+        id: added,
+        initiativeId: null,
+        access: { role: "viewer", source: "direct", canEditWork: false },
+      },
+    ]);
+    expect((await api.call(`/api/v1/projects/${visibleProject}`, person.token)).status).toBe(404);
+    expect((await api.call(`/api/v1/initiatives/${child}`, person.token)).status).toBe(404);
+    expect((await api.call(`/api/v1/issues/${item}`, person.token)).status).toBe(200);
+    expect((await api.call(path, person.token)).status).toBe(403);
+
+    const saved = await api.call("/api/v1/issue-views", person.token, "POST", {
+      name: "Project work",
+      visibility: "personal",
+      definition: {
+        version: 2,
+        tab: "all",
+        q: "Project work",
+        projectId: added,
+        filters: { creators: [admin.id] },
+      },
+    });
+    expect(saved.status).toBe(201);
+    const views = await api.call("/api/v1/issue-views", person.token);
+    expect((await views.json()).items).toContainEqual(
+      expect.objectContaining({ name: "Project work", issueCount: { value: 1, atLeast: false } }),
+    );
+
+    const override = await api.call(`${path}/${contributor.id}`, admin.token, "PUT", {
+      version: version + 1,
+      role: "viewer",
+    });
+    expect(override.status).toBe(200);
+    const initiatives = await api.call(`/api/v1/initiatives/${child}/projects`, contributor.token);
+    expect((await initiatives.json()).items).toContainEqual(
+      expect.objectContaining({
+        id: added,
+        access: expect.objectContaining({ role: "viewer", source: "direct" }),
+      }),
+    );
+
+    expect(
+      (
+        await api.call(`/api/v1/issues/${item}`, contributor.token, "PATCH", {
+          version: 1,
+          title: "Viewer change",
+        })
+      ).status,
+    ).toBe(403);
+    const revocation = await api.call(
+      `${path}/${contributor.id}?version=${version + 2}`,
+      admin.token,
+      "DELETE",
+    );
+    expect(revocation.status).toBe(200);
+    expect(
+      (
+        await api.call(`/api/v1/issues/${item}`, contributor.token, "PATCH", {
+          version: 1,
+          title: "Contributor change",
+        })
+      ).status,
+    ).toBe(200);
+    const watching = await stream(person.token, "?project=ACL");
+    try {
+      const removed = await api.call(
+        `${path}/${person.id}?version=${version + 3}`,
+        admin.token,
+        "DELETE",
+      );
+      expect(removed.status).toBe(200);
+      await watching.through("event: accessChanged\ndata: null\n\n");
+      expect((await api.call(`/api/v1/projects/${added}`, person.token)).status).toBe(404);
+    } finally {
+      await watching.close();
+    }
+  });
+
+  test("a project-only lead can edit settings but cannot query or change named approvers", async () => {
+    const lead = await signIn("Project-only lead");
+    const id = await createProject("PLO", child, lead.id);
+    const path = `/api/v1/projects/${id}`;
+    const initial = await api.call(`${path}/members`, admin.token);
+    const { version } = await initial.json();
+    const grant = await api.call(`${path}/members/${lead.id}`, admin.token, "PUT", {
+      version,
+      role: "contributor",
+    });
+    expect(grant.status).toBe(200);
+    expect((await api.call(`${path}/human-approval-candidates`, lead.token)).status).toBe(403);
+    const deny = await api.call(path, lead.token, "PUT", {
+      version: version + 1,
+      name: "Example PLO",
+      requireFrontendDesignApproval: true,
+      humanApprovalApprovers: { design: contributor.id },
+    });
+    expect(deny.status).toBe(403);
+    const approvers = { design: contributor.id };
+    const configured = await api.call(path, admin.token, "PUT", {
+      version: version + 1,
+      name: "Example PLO",
+      requireFrontendDesignApproval: true,
+      humanApprovalApprovers: approvers,
+    });
+    expect(configured.status).toBe(200);
+    const current = await configured.json();
+    const removeRule = await api.call(path, lead.token, "PUT", {
+      version: current.version,
+      name: current.name,
+      requireFrontendDesignApproval: false,
+    });
+    expect(removeRule.status).toBe(403);
+    const ordinaryEdit = await api.call(path, lead.token, "PUT", {
+      version: current.version,
+      name: "Renamed by the project lead",
+      humanApprovalApprovers: approvers,
+    });
+    expect(ordinaryEdit.status).toBe(200);
   });
 });

@@ -4,6 +4,7 @@ import { Drawer } from "@/components/patterns/Drawer.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
 import { PersonAccessLines } from "./PersonAccessLines.tsx";
+import { ProjectAccessEditor } from "./ProjectAccessEditor.tsx";
 import { StatusNotice } from "./StatusNotice.tsx";
 
 import type { AccessPerson } from "./PersonAccessLines.tsx";
@@ -42,7 +43,7 @@ export function PersonAccessDrawer({
       open={open}
       onOpenChange={onOpenChange}
       onCloseAutoFocus={onCloseAutoFocus}
-      caption="Initiative access"
+      caption="Access"
       title={person.displayName}
       footer={
         <Button
@@ -72,6 +73,13 @@ export function PersonAccessDrawer({
           onSaving={() => {
             setStatus(null);
           }}
+          onSaved={(message) => {
+            setStatus(message);
+            onChanged(person.id, message);
+          }}
+        />
+        <ProjectAccessEditor
+          personId={person.id}
           onSaved={(message) => {
             setStatus(message);
             onChanged(person.id, message);

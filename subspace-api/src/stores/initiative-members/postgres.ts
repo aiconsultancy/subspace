@@ -2,15 +2,30 @@ import { and, asc, gt, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { lockInitiativeWrites } from "../../organisation-lock";
-import { initiativeMemberships, initiatives, memberActivity, users } from "../../schema";
+import {
+  initiativeMemberships,
+  initiatives,
+  memberActivity,
+  projects,
+  projectMemberships,
+  users,
+} from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
-import { initiativeGrantQueries } from "../initiative-access/query";
+import { initiativeGrantQueries, projectGrantQueries } from "../initiative-access/query";
 import type { RosterEdits, RosterStore } from "./contract";
 import { rosterQueries } from "./query";
 
 const repeatableRead = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
 const grants = initiativeGrantQueries({ initiatives, initiativeMemberships });
-const query = rosterQueries({ users, initiatives, initiativeMemberships, memberActivity });
+const projectGrants = projectGrantQueries({ projects, projectMemberships });
+const query = rosterQueries({
+  users,
+  initiatives,
+  initiativeMemberships,
+  memberActivity,
+  projects,
+  projectMemberships,
+});
 const peopleKey = sql<string>`(lower(${users.displayName}) || ':' || ${users.id}::text) collate "C"`;
 
 export function rosterEditsPostgres(tx: EffectPgDatabase): RosterEdits {
@@ -81,6 +96,13 @@ export function rosterEditsPostgres(tx: EffectPgDatabase): RosterEdits {
         .from(initiativeMemberships)
         .where(grants.membershipScope(organisationId, userIds))
         .orderBy(asc(initiativeMemberships.initiativeId)),
+    personProjectMemberships: (organisationId, userIds) =>
+      tx
+        .select(projectGrants.selection)
+        .from(projectMemberships)
+        .innerJoin(projects, projectGrants.join)
+        .where(projectGrants.scope(organisationId, userIds))
+        .orderBy(asc(projectMemberships.projectId)),
     personOwnerships: (organisationId, userIds) =>
       tx
         .select(query.ownershipFields)

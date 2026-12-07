@@ -104,8 +104,8 @@ export function projectWritesSqlite(
     requireScopedAdmin: (member) => sqliteInitiativeAuthorisation(tx).requireAdmin(member),
     validateHumanApprovalTypes: (member, input, previous) =>
       validateHumanApprovalTypesSqlite(tx, member, input, previous),
-    validateApprovalApprovers: (member, initiativeId, input, enabled) =>
-      validateApprovalApproversSqlite(tx, member, initiativeId, input, enabled),
+    validateApprovalApprovers: (member, initiativeId, input, enabled, projectId) =>
+      validateApprovalApproversSqlite(tx, member, initiativeId, input, enabled, projectId),
     insertProject: (fields) =>
       tx
         .insert(sqlite.projects)

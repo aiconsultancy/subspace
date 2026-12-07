@@ -1,3 +1,4 @@
+import type { InitiativePolicy } from "../initiative-access/policy";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { Member } from "../../identity";
@@ -41,7 +42,10 @@ export type CycleReads = {
   /** The project a reference names, if the member may change it, with the actor making the change. */
   readonly requireProjectWrite: (
     reference: string,
-  ) => Query<ProjectLookup & { readonly actor: Member }, CycleProblem>;
+  ) => Query<
+    ProjectLookup & { readonly actor: Member; readonly policy?: InitiativePolicy | null },
+    CycleProblem
+  >;
   readonly cycle: (id: string) => Query<CycleRow | undefined>;
   readonly projectCycles: (projectId: string) => Query<readonly CycleRow[]>;
   /** The open issues in a cycle, excluding archived ones. */

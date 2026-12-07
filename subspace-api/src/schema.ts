@@ -707,6 +707,31 @@ export const projects = pgTable(
   ],
 );
 
+export const projectMemberships = pgTable(
+  "project_memberships",
+  {
+    organisationId: organisationId(),
+    projectId: uuid("project_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    role: text({ enum: ["viewer", "contributor"] })
+      .notNull()
+      .default("contributor"),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organisationId, table.projectId, table.userId] }),
+    check("project_memberships_role", sql`${table.role} in ('viewer', 'contributor')`),
+    foreignKey({
+      columns: [table.organisationId, table.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.organisationId, table.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+    index().on(table.organisationId, table.userId),
+  ],
+);
+
 export const states = pgTable(
   "workflow_states",
   {

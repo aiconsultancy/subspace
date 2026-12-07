@@ -280,7 +280,7 @@ function chatExpiry(member: Member, minutes: number | undefined, hasChoices: boo
 function validateAssignee(
   store: DecisionWriteStore,
   actor: Member,
-  project: Pick<ProjectRow, "initiativeId">,
+  project: Pick<ProjectRow, "id" | "initiativeId">,
   assigneeId: string | null | undefined,
 ) {
   return Effect.gen(function* () {

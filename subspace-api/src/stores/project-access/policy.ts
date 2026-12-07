@@ -8,7 +8,7 @@ export function readProjectWith(store: ProjectReads, member: Member, reference: 
     const policy = yield* store.scopedPolicy(member);
     const found = yield* store.projectLookup(member.organisationId, reference, policy);
     if (!found) return yield* Effect.fail(problem(404, "Project not found."));
-    return found;
+    return { ...found, policy };
   });
 }
 

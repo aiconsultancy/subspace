@@ -85,6 +85,40 @@ including the decision state and review target. Chat acceptance also checks
 the current decision version, trusted chat identity and live answer window.
 Every entry point applies the check, including the chat relay.
 
+## Project memberships
+
+The `projectMembershipRoles` feature adds Viewer and Contributor assignments for humans on placed
+projects. A direct project membership overrides the initiative-derived work role, including the
+Contributor access an initiative owner normally has on a project.
+Deleting the membership restores inherited access. A user with project-only access can
+find the project and its work with independent visibility checks for the initiative,
+its channels, and sibling projects. Unplaced projects require an administrator. Project grants
+stay with the project when it moves. Admins can read and remove saved grants on archived or
+unplaced projects. Placing an unplaced project makes its remaining direct roles effective again.
+
+Project list and detail responses include `access`. Use `canEditWork`,
+`canManageSettings`, and `canManageMembers` to offer actions. The API checks every action.
+`source` is `direct`, `inherited`, `fleet`, `organisationAdmin`, or `organisation`.
+The initiative ID and source are returned only when the caller can read the referenced
+initiative.
+
+Human organisation administrators can prepare project grants in organisation mode.
+In scoped mode the API enforces the project grants and sends `accessChanged` on effective
+scope changes, including role changes. The administration people view includes
+`projectMemberships`, and accounts with a valid direct project grant are excluded from
+`membership=none`.
+
+| Method | Path                                                | Purpose                                                                   |
+| ------ | --------------------------------------------------- | ------------------------------------------------------------------------- |
+| GET    | `/projects/{id}/members`                            | Read the direct roster with `version`, `items` and `nextCursor`.          |
+| PUT    | `/projects/{id}/members/{userId}`                   | Set `role` to `viewer` or `contributor` and supply the current `version`. |
+| DELETE | `/projects/{id}/members/{userId}?version=<version>` | Remove the direct role.                                                   |
+
+The paths are relative to `/api/v1`. MCP exposes `subspace_list_project_members`,
+`subspace_set_project_member` and `subspace_remove_project_member` with the same checks.
+A stale write returns 409. Each change advances the project version once and makes an
+audit entry in the membership transaction.
+
 ## Read and write shapes
 
 All paths below start with `/api/v1`. Existing identifiers, paging and

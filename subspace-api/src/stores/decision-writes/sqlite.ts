@@ -126,6 +126,7 @@ export function decisionWritesSqlite(
 
               project: {
                 archivedAt: row.project.archivedAt,
+                id: row.project.id,
                 initiativeId: row.project.initiativeId,
                 leadId: row.project.leadId,
                 humanApprovalApprovers: row.project.humanApprovalApprovers,

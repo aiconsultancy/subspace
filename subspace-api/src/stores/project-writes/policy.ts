@@ -50,8 +50,8 @@ function defaultStates(
 }
 
 function projectView(store: Pick<ProjectWriteStore, "readProject">, member: Member, id: string) {
-  return Effect.map(store.readProject(member, id), ({ project, lead }) =>
-    projectDto(project, lead),
+  return Effect.map(store.readProject(member, id), ({ project, lead, policy }) =>
+    projectDto(project, lead, policy, member),
   );
 }
 
@@ -135,7 +135,7 @@ export function createProjectWith(
     yield* store.recordActivity(
       issueActivityInput(member, tracker.id, "issue.created", { mentionUserIds: [] }),
     );
-    return projectDto(project, lead);
+    return projectDto(project, lead, null, member);
   });
 }
 
@@ -174,7 +174,7 @@ export function assignProjectWith(
       payload.initiativeId,
     );
     if (!saved) return yield* Effect.fail(problem(409, "The project version is stale."));
-    return projectDto(saved, lead);
+    return projectDto(saved, lead, null, actor);
   });
 }
 
@@ -186,7 +186,7 @@ export function editProjectWith(
 ) {
   return Effect.gen(function* () {
     yield* store.lockIssues(member.organisationId);
-    const { project, actor } = yield* store.requireProjectWrite(member, reference);
+    const { project, actor, policy } = yield* store.requireProjectWrite(member, reference);
     if (data.archived !== undefined || data.fields?.initiativeId !== undefined)
       yield* store.requireScopedAdmin(member);
     if (actor.role !== "admin" && actor.id !== project.leadId) {
@@ -262,8 +262,39 @@ export function editProjectWith(
         fields.initiativeId === undefined
           ? project.initiativeId
           : (fields.initiativeId?.toLowerCase() ?? null);
+      const seesInitiative =
+        !policy || actor.role === "admin" || (initiativeId && policy.grants.has(initiativeId));
+      const namedApproversChanged =
+        humanApprovalApprovers !== undefined &&
+        (Object.keys(humanApprovalApprovers).length !==
+          Object.keys(project.humanApprovalApprovers).length ||
+          Object.entries(humanApprovalApprovers).some(
+            ([type, id]) => project.humanApprovalApprovers[type.toLowerCase()] !== id.toLowerCase(),
+          ));
+      const namedRulesChanged =
+        humanApprovalRules !== undefined &&
+        (Object.keys(humanApprovalRules).length !==
+          Object.keys(project.humanApprovalRules).length ||
+          Object.entries(humanApprovalRules).some(([type, rule]) => {
+            const previous = project.humanApprovalRules[type.toLowerCase()];
+            return (
+              previous?.mode !== rule.mode ||
+              previous.approvers.join(",") !==
+                rule.approvers
+                  .map((id) => id.toLowerCase())
+                  .sort()
+                  .join(",")
+            );
+          }));
+      const removesNamedApprovers = Object.keys(project.humanApprovalApprovers).some(
+        (type) => !enabled.has(type),
+      );
+      if (!seesInitiative && (namedApproversChanged || namedRulesChanged || removesNamedApprovers))
+        return yield* Effect.fail(
+          problem(403, "Editing named approvers requires access to the project initiative."),
+        );
       const approvers =
-        humanApprovalApprovers === undefined
+        humanApprovalApprovers === undefined || !seesInitiative
           ? Object.fromEntries(
               Object.entries(project.humanApprovalApprovers).filter(([type]) => enabled.has(type)),
             )
@@ -272,6 +303,7 @@ export function editProjectWith(
               initiativeId,
               humanApprovalApprovers,
               enabled,
+              project.id,
             );
       if (
         initiativeId !== project.initiativeId &&
@@ -296,9 +328,15 @@ export function editProjectWith(
             problem(409, "Clear or reassign named approvers before moving the project."),
           );
         const ids = rule.approvers.map((id) => id.toLowerCase()).sort();
-        if (humanApprovalRules !== undefined) {
+        if (humanApprovalRules !== undefined && seesInitiative) {
           for (const id of ids)
-            yield* store.validateApprovalApprovers(member, initiativeId, { [type]: id }, enabled);
+            yield* store.validateApprovalApprovers(
+              member,
+              initiativeId,
+              { [type]: id },
+              enabled,
+              project.id,
+            );
         }
         const old = project.humanApprovalRules[type];
         const same =

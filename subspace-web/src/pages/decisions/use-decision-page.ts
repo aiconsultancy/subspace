@@ -9,7 +9,7 @@ import {
   projectByKey,
   useProjectDirectory,
 } from "@/integrations/projects/directory.ts";
-import { accessFor } from "@/integrations/identity/identity.ts";
+import { accessForProject } from "@/integrations/issues/access.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { unlessGone } from "@/lib/api/errors.ts";
 import { useDecisionRefresh } from "./use-decision-refresh.ts";
@@ -56,7 +56,7 @@ export function useDecisionPage(reference: string) {
     projectsLoaded: directory.data !== undefined,
     viewOnly:
       project !== undefined &&
-      accessFor(identity, project.initiativeId)?.canEditWork !== true,
+      accessForProject(identity, project)?.canEditWork !== true,
     announcement,
     announce: setAnnouncement,
     /** The person's own outcome, just after answering or withdrawing here. */

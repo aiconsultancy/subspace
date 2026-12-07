@@ -1,7 +1,7 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
 import { directFleetIds } from "../../initiative-access";
-import type { Member } from "../../identity";
+import { isAdministrator, type Member } from "../../identity";
 import { type InitiativeQuery, maxInitiativeAncestorDepth } from "../../initiative-contract";
 import {
   initiativeAccessDto,
@@ -401,7 +401,14 @@ export function listInitiativeProjectsWith(
       result.items.flatMap(({ project }) => (project.initiativeId ? [project.initiativeId] : [])),
     );
     return {
-      items: result.items.map(({ project, lead }) => projectDto(project, lead)),
+      items: result.items.map(({ project, lead }) =>
+        projectDto(
+          project,
+          lead,
+          policy.mode === "scoped" && !isAdministrator(member) ? policy : null,
+          member,
+        ),
+      ),
       nextCursor: result.nextCursor,
       groups: [...visible.values()].filter((item) => groupIds.has(item.id)),
       totalCount: projects.length,

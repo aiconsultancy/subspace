@@ -57,7 +57,7 @@ function initiativeOf(edits: Pick<RosterEdits, "initiative">, organisationId: st
 }
 
 /** An initiative and its ancestors must all be unarchived before the roster may change. */
-function requireActiveBranch(
+export function requireActiveBranch(
   edits: Pick<RosterEdits, "initiative">,
   organisationId: string,
   initiative: InitiativeRow,

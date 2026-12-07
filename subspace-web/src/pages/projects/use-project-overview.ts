@@ -1,5 +1,5 @@
 import { useProjectDocuments } from "@/integrations/documents/queries.ts";
-import { accessFor } from "@/integrations/identity/identity.ts";
+import { accessForProject } from "@/integrations/issues/access.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useInitiatives } from "@/integrations/initiatives/queries.ts";
 import { useTrackers } from "@/integrations/issues/queries.ts";
@@ -49,7 +49,9 @@ export function useProjectOverview(projectKey: string) {
     initiativeName: initiative?.name,
     hasInitiativeRepositories: initiative?.fleetIds !== undefined,
     canManageRepositories: identity.me.isAdmin && record?.archived === false,
-    readOnly: accessFor(identity, initiativeId)?.canEditWork === false,
+    readOnly:
+      record !== undefined &&
+      accessForProject(identity, record)?.canEditWork === false,
     handleRetry,
   };
 }

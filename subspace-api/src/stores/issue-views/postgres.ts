@@ -45,13 +45,32 @@ function references(
           .select()
           .from(users)
           .where(and(eq(users.organisationId, organisationId), inArray(users.id, ids)));
+        const directProjects = [...(policy?.projectGrants.keys() ?? [])];
+        const targets =
+          projectId || directProjects.length > 0
+            ? yield* db
+                .select({ id: projects.id, initiativeId: projects.initiativeId })
+                .from(projects)
+                .where(
+                  and(
+                    eq(projects.organisationId, organisationId),
+                    projectId ? eq(projects.id, projectId) : inArray(projects.id, directProjects),
+                    referenceWindow.visible
+                      ? inArray(projects.id, referenceWindow.visible)
+                      : undefined,
+                  ),
+                )
+            : [];
         const allowed = policy
           ? yield* usersInInitiativeScope(
               db,
               organisationId,
               policy.rows,
               people,
-              new Set(policy.grants.keys()),
+              new Set(projectId ? [] : policy.grants.keys()),
+              false,
+              false,
+              targets,
             )
           : null;
         return people

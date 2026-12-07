@@ -22,7 +22,7 @@ export function lookupProjectPostgres(
       .where(
         and(
           projectScope(projects, organisationId, reference),
-          visibleProjectFilter(policy, projects.initiativeId),
+          visibleProjectFilter(policy, projects.id, projects.initiativeId),
         ),
       );
     return (row ?? null) satisfies ProjectLookup | null;

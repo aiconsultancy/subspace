@@ -31,8 +31,7 @@ export function AwaitingAccessPage() {
           : `You’re signed in, ${firstName}`}
       </h1>
       <p className="mt-2 mb-6 text-[15px] text-muted-foreground">
-        An administrator needs to add you to an initiative before you can see
-        its projects.
+        An administrator needs to grant you access to an initiative or project.
       </p>
       <section
         aria-labelledby="next-steps"

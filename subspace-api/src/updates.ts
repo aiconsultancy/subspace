@@ -196,7 +196,7 @@ function organisationAccess(
 
 function scopedAccess<E, R>(
   actor: Member,
-  policy: Pick<InitiativePolicy, "grants">,
+  policy: Pick<InitiativePolicy, "grants" | "projectGrants">,
   readable: readonly string[],
   requested: ReadonlySet<string>,
   update: Update | undefined,
@@ -210,6 +210,9 @@ function scopedAccess<E, R>(
     const grants = [...policy.grants.entries()].sort(([left], [right]) =>
       left.localeCompare(right),
     );
+    const direct = [...policy.projectGrants.entries()].sort(([left], [right]) =>
+      left.localeCompare(right),
+    );
     const allowed = new Set(ids.filter((id) => requested.has(id)));
     const data =
       update && update !== "accessChanged" && allowed.has(update.projectId)
@@ -217,7 +220,7 @@ function scopedAccess<E, R>(
         : null;
     const access: Access = {
       mode: "scoped",
-      fingerprint: JSON.stringify(["scoped", actor.role, grants, ids]),
+      fingerprint: JSON.stringify(["scoped", actor.role, grants, direct, ids]),
       projects: allowed,
       data,
     };

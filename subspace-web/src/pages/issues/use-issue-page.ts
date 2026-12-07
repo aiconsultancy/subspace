@@ -1,6 +1,8 @@
 import { useServices } from "@/app/services-context.ts";
-import { accessFor } from "@/integrations/identity/identity.ts";
-import { canEditWorkIn } from "@/integrations/issues/access.ts";
+import {
+  accessForProject,
+  canEditWorkIn,
+} from "@/integrations/issues/access.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { useIssue, useWorkflow } from "@/integrations/issues/queries.ts";
@@ -34,7 +36,7 @@ export function useIssuePage(key: string, onAccessChange: () => void) {
   useIssueLive(key, issue, onAccessChange);
 
   const rights = project
-    ? accessFor(identity, project.initiativeId)?.canEditWork === true
+    ? accessForProject(identity, project)?.canEditWork === true
     : true;
 
   return {

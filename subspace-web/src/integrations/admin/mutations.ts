@@ -5,10 +5,10 @@ import { useServices } from "@/app/services-context.ts";
 import { reloadIdentity } from "@/integrations/identity/queries.ts";
 import { peopleKeys } from "@/integrations/people/keys.ts";
 
-import { changeMember } from "./api.ts";
+import { changeMember, changeProjectMember } from "./api.ts";
 import { adminKeys } from "./keys.ts";
 
-import type { MemberChange } from "./api.ts";
+import type { MemberChange, ProjectMemberChange } from "./api.ts";
 import type { MemberWrite, Roster } from "./types.ts";
 
 /** The roster after a write: the new version, and the member set or gone. */
@@ -91,4 +91,19 @@ export function useRosterRefresh() {
     },
     [queryClient],
   );
+}
+
+export function useProjectMemberChange() {
+  const { api, queryClient } = useServices();
+
+  return useMutation({
+    mutationFn: async (change: ProjectMemberChange) =>
+      changeProjectMember(api, change),
+    onSettled: async (_result, _error, change) => {
+      await queryClient.invalidateQueries({
+        queryKey: adminKeys.projectRoster(change.projectId),
+      });
+      await queryClient.invalidateQueries({ queryKey: peopleKeys.all });
+    },
+  });
 }

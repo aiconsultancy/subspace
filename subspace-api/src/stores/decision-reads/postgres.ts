@@ -76,7 +76,7 @@ export function rowData(
     queries(member).reference(
       reference,
       project,
-      visibleProjectFilter(policy, projects.initiativeId),
+      visibleProjectFilter(policy, projects.id, projects.initiativeId),
     ),
   );
 }
@@ -151,7 +151,7 @@ function decisionConditions(
   return and(
     queries(member).filter(
       plan,
-      visibleProjectFilter(policy, projects.initiativeId),
+      visibleProjectFilter(policy, projects.id, projects.initiativeId),
       policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
     ),
     tag !== undefined ? sql`${decisions.tags} @> ${JSON.stringify([tag])}::jsonb` : undefined,

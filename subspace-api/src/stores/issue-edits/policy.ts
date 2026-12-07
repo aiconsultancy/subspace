@@ -81,7 +81,7 @@ function applyTrackerChildren(
           assigneeId: assign,
         });
         const { project } = yield* readProjectForWriteWith(store, actor, issue.projectId);
-        yield* activePeopleWith(store, { assigneeId: assign }, project.initiativeId);
+        yield* activePeopleWith(store, { assigneeId: assign }, project);
         if (project.archivedAt)
           return yield* Effect.fail(
             validationProblem("trackerChildren", "A child belongs to an archived project."),
@@ -217,7 +217,7 @@ export function editIssueWith(
       tracker,
       terminal: yield* terminalAfterEdit(store, issue, state, relations?.duplicateOf),
     });
-    const assignsAgent = yield* activePeopleWith(store, editable, project.initiativeId);
+    const assignsAgent = yield* activePeopleWith(store, editable, project);
     const changesAgent = assignsAgent && editable.assigneeId?.toLowerCase() !== issue.assigneeId;
     let addsFrontend = false;
     if (

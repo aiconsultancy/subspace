@@ -12,13 +12,20 @@ import type { Project } from "@/integrations/projects/types.ts";
 export function canEditWorkIn(
   identity: Identity,
   project:
-    | { readonly archived: boolean; readonly initiativeId: string | null }
+    | Pick<Project, "archived" | "initiativeId" | "access">
     | null
     | undefined,
 ) {
   if (!project || project.archived) return false;
 
-  return accessFor(identity, project.initiativeId)?.canEditWork === true;
+  return accessForProject(identity, project)?.canEditWork === true;
+}
+
+export function accessForProject(
+  identity: Identity,
+  project: Pick<Project, "initiativeId" | "access">,
+) {
+  return project.access ?? accessFor(identity, project.initiativeId);
 }
 
 /** The projects the person can create issues in. */

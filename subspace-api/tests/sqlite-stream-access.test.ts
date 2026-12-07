@@ -7,6 +7,7 @@ import type { SqliteDatabase } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import { type Member } from "../src/identity";
+import { changeProjectMember } from "../src/project-members";
 import { streamAccess, type Update } from "../src/updates";
 import { withSqlite } from "./local-sqlite";
 
@@ -154,6 +155,41 @@ const readAccess = (
   );
 
 describe("the SQLite stream access", () => {
+  test("a project grant exposes only that project and its revocation changes the stream scope", async () => {
+    await withSqlite((db) =>
+      Effect.gen(function* () {
+        const fixture = yield* seed(db);
+        const admin = memberOf(fixture.org, fixture.admin, "admin");
+        const viewer = memberOf(fixture.org, fixture.viewer, "member");
+        const requested = new Set([fixture.home.id, fixture.other.id]);
+        const selected = {
+          backend: "sqlite" as const,
+          ...sqliteIssueActivity(db, () => Effect.void),
+        };
+        yield* db
+          .delete(sqlite.initiativeMemberships)
+          .where(eq(sqlite.initiativeMemberships.userId, fixture.viewer));
+        const grant = yield* changeProjectMember(
+          admin,
+          fixture.home.id,
+          viewer.id,
+          1,
+          "viewer",
+        ).pipe(Effect.provideService(SelectedDatabase, selected));
+        expect(grant.member?.role).toBe("viewer");
+        const before = yield* readAccess(db, viewer, requested);
+        expect([...before.projects]).toEqual([fixture.home.id]);
+
+        yield* changeProjectMember(admin, fixture.home.id, viewer.id, grant.version, null).pipe(
+          Effect.provideService(SelectedDatabase, selected),
+        );
+        const after = yield* readAccess(db, viewer, requested);
+        expect(after.projects.size).toBe(0);
+        expect(after.fingerprint).not.toBe(before.fingerprint);
+      }),
+    );
+  });
+
   test("a scoped reader sees its initiatives' projects and loses them when its membership is revoked", async () => {
     await withSqlite((db) =>
       Effect.gen(function* () {

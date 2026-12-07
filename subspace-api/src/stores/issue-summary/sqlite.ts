@@ -27,7 +27,7 @@ export function issueRowsByIdSqlite(
       snapshotPolicy === undefined
         ? yield* sqliteInitiativeAuthorisation(db).scoped(member)
         : snapshotPolicy;
-    const visible = visibleProjectFilter(policy, projects.initiativeId);
+    const visible = visibleProjectFilter(policy, projects.id, projects.initiativeId);
     const rows: Effect.Success<ReturnType<typeof joinedIssuesSqlite>> = [];
     const batchSize = 400;
     for (let start = 0; start < keys.length; start += batchSize) {

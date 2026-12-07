@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { documentKeys } from "@/integrations/documents/keys.ts";
 import { useProjectDocument } from "@/integrations/documents/queries.ts";
-import { accessFor } from "@/integrations/identity/identity.ts";
+import { accessForProject } from "@/integrations/issues/access.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useOnAccessChange } from "@/integrations/live/hooks.ts";
 import { unlessGone } from "@/lib/api/errors.ts";
@@ -30,7 +30,7 @@ export function useProjectDocumentPage(projectKey: string, documentId: string) {
 
   const readOnly =
     project !== undefined &&
-    accessFor(identity, project.initiativeId)?.canEditWork === false;
+    accessForProject(identity, project)?.canEditWork === false;
 
   const queryKey = documentKeys.projectDocument(projectKey, documentId);
 

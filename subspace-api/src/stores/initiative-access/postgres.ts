@@ -8,11 +8,12 @@ import {
   issues,
   organisations,
   projects,
+  projectMemberships,
   users,
 } from "../../schema";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { initiativeAuthorisation, type InitiativePolicy } from "./policy";
-import { initiativeGrantQueries, readableIds } from "./query";
+import { initiativeGrantQueries, projectGrantQueries, readableIds } from "./query";
 
 type Reader = Pick<(typeof Database)["Service"], "select">;
 const decodeFleetIds = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -22,6 +23,7 @@ const linkedFleetIds =
     decodeFleetIds,
   );
 const grants = initiativeGrantQueries({ initiatives, initiativeMemberships });
+const projectGrants = projectGrantQueries({ projects, projectMemberships });
 
 export function postgresInitiativeAuthorisation(db: Reader) {
   return initiativeAuthorisation({
@@ -42,6 +44,12 @@ export function postgresInitiativeAuthorisation(db: Reader) {
         .select(grants.memberships)
         .from(initiativeMemberships)
         .where(grants.membershipScope(organisationId, userIds)),
+    projectMemberships: (organisationId, userIds) =>
+      db
+        .select(projectGrants.selection)
+        .from(projectMemberships)
+        .innerJoin(projects, projectGrants.join)
+        .where(projectGrants.scope(organisationId, userIds)),
     actor: (member) =>
       db
         .select()

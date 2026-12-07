@@ -148,7 +148,7 @@ export function issueWhere(
   const q = filters.q?.trim().toLowerCase();
   return and(
     eq(issues.organisationId, org),
-    visibleProjectFilter(policy, projects.initiativeId),
+    visibleProjectFilter(policy, projects.id, projects.initiativeId),
     filters.includeArchived
       ? undefined
       : and(isNull(issues.archivedAt), isNull(projects.archivedAt)),

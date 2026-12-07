@@ -41,6 +41,7 @@ export const usersInInitiativeScope = (
   initiativeIds: ReadonlySet<string>,
   unplacedProject = false,
   contributor = false,
+  projects: readonly { id: string; initiativeId: string | null }[] = [],
 ) =>
   postgresInitiativeAuthorisation(db).usersInScope(
     organisationId,
@@ -49,14 +50,15 @@ export const usersInInitiativeScope = (
     initiativeIds,
     unplacedProject,
     contributor,
+    projects,
   );
 
 export const requireProjectPeople = (
   db: Db,
   member: Member,
-  initiativeId: string | null,
+  project: { id: string; initiativeId: string | null },
   people: readonly Member[],
-) => postgresInitiativeAuthorisation(db).requirePeople(member, initiativeId, people);
+) => postgresInitiativeAuthorisation(db).requirePeople(member, project, people);
 
 export const requireScopedAdmin = (db: Db, member: Member) =>
   postgresInitiativeAuthorisation(db).requireAdmin(member);
@@ -70,7 +72,7 @@ export const currentScopedActor = <M extends InitiativeCaller>(db: Db, member: M
 export const requireProjectWrite = (
   db: Db,
   member: Member,
-  project: { initiativeId: string | null },
+  project: { id: string; initiativeId: string | null },
 ) => postgresInitiativeAuthorisation(db).requireProjectWrite(member, project);
 
 export const initiativeProfile = (member: Member) =>

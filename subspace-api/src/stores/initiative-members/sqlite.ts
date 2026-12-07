@@ -6,11 +6,13 @@ import {
   initiativeMemberships,
   initiatives,
   memberActivity,
+  projects,
+  projectMemberships,
   users,
 } from "../../db/sqlite-schema";
 import { sqliteComparisonKey } from "../../db/sqlite-lowercase";
 import { recordAuditSqlite } from "../audit/sqlite";
-import { initiativeGrantQueries } from "../initiative-access/query";
+import { initiativeGrantQueries, projectGrantQueries } from "../initiative-access/query";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import type { RosterEdits, RosterStore } from "./contract";
 import { rosterQueries } from "./query";
@@ -18,7 +20,15 @@ import { rosterQueries } from "./query";
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
 const grants = initiativeGrantQueries({ initiatives, initiativeMemberships });
-const query = rosterQueries({ users, initiatives, initiativeMemberships, memberActivity });
+const projectGrants = projectGrantQueries({ projects, projectMemberships });
+const query = rosterQueries({
+  users,
+  initiatives,
+  initiativeMemberships,
+  memberActivity,
+  projects,
+  projectMemberships,
+});
 
 /**
  * The roster reads and writes inside the caller's transaction. `accessChanged` is the after-commit
@@ -103,6 +113,13 @@ export function rosterEditsSqlite(
         .from(initiativeMemberships)
         .where(grants.membershipScope(organisationId, userIds))
         .orderBy(asc(initiativeMemberships.initiativeId)),
+    personProjectMemberships: (organisationId, userIds) =>
+      tx
+        .select(projectGrants.selection)
+        .from(projectMemberships)
+        .innerJoin(projects, projectGrants.join)
+        .where(projectGrants.scope(organisationId, userIds))
+        .orderBy(asc(projectMemberships.projectId)),
     personOwnerships: (organisationId, userIds) =>
       tx
         .select(query.ownershipFields)

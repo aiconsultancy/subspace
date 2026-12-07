@@ -69,7 +69,7 @@ export function githubProjectQueries({
       and(
         eq(projectRepositories.organisationId, organisationId),
         eq(projectRepositories.repository, repository),
-        visibleProjectFilter(policy, projects.initiativeId),
+        visibleProjectFilter(policy, projects.id, projects.initiativeId),
         includeArchived ? undefined : isNull(projects.archivedAt),
       ),
     referencesForRepositories: (organisationId: string, repositories: readonly string[]) =>

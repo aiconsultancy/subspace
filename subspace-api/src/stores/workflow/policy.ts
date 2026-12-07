@@ -82,7 +82,12 @@ export function replaceWorkflowWith(
   input: ReplaceWorkflowInput,
 ) {
   return Effect.gen(function* () {
-    const { project, lead } = yield* writableProject(store, member, reference, input.version);
+    const { project, lead, actor, policy } = yield* writableProject(
+      store,
+      member,
+      reference,
+      input.version,
+    );
     const organisationId = member.organisationId;
     const old = yield* store.stateRows(organisationId, project.id);
     const known = new Map(old.map((state) => [state.id, state]));
@@ -122,7 +127,7 @@ export function replaceWorkflowWith(
         );
       })
     )
-      return projectDto(project, lead);
+      return projectDto(project, lead, policy, actor);
     yield* store.vacateStatePositions(organisationId, project.id);
     for (const { id, name, type, isDefault, position } of nextStates) {
       if (known.has(id))
@@ -149,7 +154,7 @@ export function replaceWorkflowWith(
     yield* workflowAudit(store, member, project.id, "issueWorkflowReplaced", {
       states: nextStates.length,
     });
-    return projectDto(saved!, lead);
+    return projectDto(saved!, lead, policy, actor);
   });
 }
 
@@ -166,7 +171,12 @@ export function deleteStateWith(
   input: DeleteStateInput,
 ) {
   return Effect.gen(function* () {
-    const { project, lead } = yield* writableProject(store, member, reference, input.version);
+    const { project, lead, actor, policy } = yield* writableProject(
+      store,
+      member,
+      reference,
+      input.version,
+    );
     const organisationId = member.organisationId;
     const rows = yield* store.stateRows(organisationId, project.id, "position");
     const state = rows.find(({ id }) => id === stateId);
@@ -217,7 +227,7 @@ export function deleteStateWith(
       stateId,
       replacementStateId: replacement?.id,
     });
-    return projectDto(saved!, lead);
+    return projectDto(saved!, lead, policy, actor);
   });
 }
 
@@ -253,11 +263,16 @@ export function changeEstimateScaleWith(
   input: EstimateScaleInput,
 ) {
   return Effect.gen(function* () {
-    const { project, lead } = yield* writableProject(store, member, reference, input.version);
+    const { project, lead, actor, policy } = yield* writableProject(
+      store,
+      member,
+      reference,
+      input.version,
+    );
     const organisationId = member.organisationId;
     let issuesMapped = 0;
     if (project.estimateScale === input.scale)
-      return { project: projectDto(project, lead), changes: { issuesMapped } };
+      return { project: projectDto(project, lead, policy, actor), changes: { issuesMapped } };
     if (input.scale !== "notUsed") {
       const rows = yield* store.estimatedIssues(organisationId, project.id);
       for (const issue of rows) {
@@ -282,6 +297,6 @@ export function changeEstimateScaleWith(
       scale: input.scale,
       issuesMapped,
     });
-    return { project: projectDto(saved!, lead), changes: { issuesMapped } };
+    return { project: projectDto(saved!, lead, policy, actor), changes: { issuesMapped } };
   });
 }

@@ -68,7 +68,7 @@ export function useMyIssues(
 
   const projects = directory.data ?? [];
   const editable = editableProjects(identity, projects);
-  const canEdit = canEditAnywhere(identity);
+  const canEdit = editable.length > 0 || canEditAnywhere(identity);
 
   const refresh = useListLive([...liveProjectKeys(projects)], () => {
     controls.handleCreatingChange(false);
