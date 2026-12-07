@@ -423,7 +423,7 @@ fn dispatch(name: &str, cx: &mut App) -> Result<(), String> {
                 .ok_or("no capture window root")?
                 .focus
                 .clone();
-            if !window.is_action_available_in(action.as_ref(), &focus) {
+            if !window.is_action_available_in(action.as_ref(), &focus, cx) {
                 return Err(format!("action {name}: no handler at the window root"));
             }
             // Synchronous dispatch on the shell's root bypasses focused inputs

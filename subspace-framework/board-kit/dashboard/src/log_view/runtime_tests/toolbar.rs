@@ -30,12 +30,12 @@ fn follow_button_reports_pressed_state_and_keeps_the_existing_poller_lifecycle(
     cx: &mut TestAppContext,
 ) {
     cx.update(gpui_kit::init);
-    let (handle, view) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(Default::default(), cx, |window, cx| {
             cx.new(|cx| LogView::new(window, cx))
         })
-        .unwrap()
     });
+    let (handle, view) = cx.foreground_executor().block_test(opening).unwrap();
     let cx = &mut VisualTestContext::from_window(handle, cx);
     cx.update(|window, cx| {
         window.render_frame(cx);

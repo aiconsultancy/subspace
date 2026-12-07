@@ -97,12 +97,14 @@ fn main() -> std::io::Result<()> {
                 )),
                 ..Default::default()
             };
-            if let Err(error) =
-                gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Gallery { file }))
-            {
-                eprintln!("rich_text could not open its window: {error}");
-                cx.quit();
-            }
+            let opening = gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Gallery { file }));
+            cx.spawn(async move |cx| {
+                if let Err(error) = opening.await {
+                    eprintln!("rich_text could not open its window: {error}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
     Ok(())
 }

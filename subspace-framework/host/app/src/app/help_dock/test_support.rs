@@ -53,7 +53,7 @@ pub(crate) fn check_help_image_cache(
 }
 
 fn open_help(board: BoardDoc, cx: &mut TestAppContext) -> Result<AnyWindowHandle, String> {
-    cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -63,7 +63,7 @@ fn open_help(board: BoardDoc, cx: &mut TestAppContext) -> Result<AnyWindowHandle
                 ..Default::default()
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 cx.new(|cx| {
                     let mut panel = HelpPanel::new(Side::Right, false, window, cx);
                     panel.set_content(
@@ -82,7 +82,9 @@ fn open_help(board: BoardDoc, cx: &mut TestAppContext) -> Result<AnyWindowHandle
                 })
             },
         )
+    });
+    cx.foreground_executor()
+        .block_test(opening)
         .map(|(window, _)| window)
         .map_err(|error| error.to_string())
-    })
 }

@@ -15,7 +15,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
-tree-sitter = "=0.26.13"
+tree-sitter = "=0.27.2"
 subspace-tsx-system = { path = "crates/system" }
 # nsh draws a package's content with GPUI Fast, the GPUI the workspace uses.
 # Only the JS runtime, charts and shaders (WGSL fragment functions the core

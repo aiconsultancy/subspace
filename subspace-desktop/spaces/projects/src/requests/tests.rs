@@ -34,12 +34,12 @@ fn record(initiative: &str) -> Record {
 #[gpui_kit::test]
 fn directory_reload_and_an_initiative_move_disable_milestone_writes(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (_, board) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(Default::default(), cx, |window, cx| {
             cx.new(|cx| Projects::new(window, cx))
         })
-        .unwrap()
     });
+    let (_, board) = cx.foreground_executor().block_test(opening).unwrap();
     board.update(cx, |this, cx| {
         this.initiative_id = Some("initiative-1".into());
         this.initiative_hidden = false;

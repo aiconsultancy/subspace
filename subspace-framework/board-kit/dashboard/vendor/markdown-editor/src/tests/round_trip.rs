@@ -241,6 +241,11 @@ fn references_and_footnotes_retain_targets_and_source() {
     for source in [
         "text [^note]\n\n[^note]: footnote *body*",
         "text [^note]\n\n[^note]: first\n\n    second paragraph",
+        "[^note]: first\n\ntext [^note]\n\nlast",
+        "> text [^note]\n>\n> [^note]: first\n>\n>     second paragraph",
+        "- text [^note]\n\n  [^note]: first\n\n  last",
+        "text [^a] [^b]\n\n[^a]: first\n\n[^b]: second",
+        "```md\n[^note]: code\n```\n\ntext [^other]\n\n[^other]: body",
     ] {
         let exported = round_trip(source);
         assert_eq!(
@@ -248,6 +253,15 @@ fn references_and_footnotes_retain_targets_and_source() {
             "footnote/reference source must not become styled prose"
         );
     }
+}
+
+#[test]
+fn pasting_markdown_preserves_footnote_definitions() {
+    let source = "text [^note]\n\n[^note]: footnote *body*";
+    let mut editor = model("");
+    editor.select_end().unwrap();
+    assert!(editor.paste_blocks(source).unwrap());
+    assert_eq!(editor.source(), source);
 }
 
 #[test]
@@ -282,11 +296,53 @@ fn unsupported_html_is_source_not_silently_discarded_content() {
         "<div data-custom=\"literal\">keep this</div>",
         "<script>never execute this</script>",
         "a <kbd>key</kbd> b",
+        r#"See <a id="bookmark" href="/guide">guide</a>."#,
+        "a <kbd data-key=\"x\">key</kbd> b\n\n[^unused]: <kbd>note</kbd>",
+        "a <ins>added</ins> and <sup>up</sup> b",
+        "a `<kbd>key</kbd>` b",
     ] {
         let exported = round_trip(source);
         assert_eq!(exported, source);
         assert_eq!(round_trip(&exported), source);
     }
+}
+
+#[test]
+fn footnote_import_follows_the_configured_markdown_syntax() {
+    let source = "<div>\n[^note]: body\n\ntext [^note]";
+    let editor =
+        BlockEditorModel::from_markdown(source, MarkdownExtensions::default().raw_html(false))
+            .unwrap();
+    assert!(editor.source().contains("[^note]: body"));
+
+    let source = "---\n[^note]: metadata\n---\n\ntext";
+    let extensions = MarkdownExtensions::default()
+        .frontmatter()
+        .block_parser(|node, cx| {
+            if let Node::Yaml(_) = node {
+                let value = cx.node_source(node)?;
+                return Some(
+                    MarkdownNode::new("yaml", ())
+                        .text(value.to_owned())
+                        .markdown(value.to_owned()),
+                );
+            }
+            None
+        });
+    let editor = BlockEditorModel::from_markdown(source, extensions).unwrap();
+    assert_eq!(editor.source(), source);
+}
+
+#[test]
+fn source_tags_stay_literal_when_raw_html_is_disabled() {
+    let source = "a <kbd>key</kbd> b";
+    let editor =
+        BlockEditorModel::from_markdown(source, MarkdownExtensions::default().raw_html(false))
+            .unwrap();
+    assert_eq!(
+        editor.document().leaves().next().unwrap().text(),
+        Some(source)
+    );
 }
 
 #[test]

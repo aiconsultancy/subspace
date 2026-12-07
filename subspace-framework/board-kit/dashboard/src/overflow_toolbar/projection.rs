@@ -19,7 +19,7 @@ struct Current {
 
 #[derive(PartialEq)]
 enum Appearance {
-    Item(SharedString, bool, bool, bool, bool, bool),
+    Item(SharedString, bool, bool, bool, bool, bool, bool),
     Element(bool, bool, bool, bool),
     Submenu(SharedString, bool, bool, EntityId),
     Label(SharedString),
@@ -149,6 +149,7 @@ fn appearance(item: &PopupMenuItem) -> (Appearance, Option<Box<dyn Action>>) {
             disabled,
             checked,
             is_link,
+            danger,
             action,
             handler: callback,
         } => (
@@ -157,6 +158,7 @@ fn appearance(item: &PopupMenuItem) -> (Appearance, Option<Box<dyn Action>>) {
                 *disabled,
                 *checked,
                 *is_link,
+                *danger,
                 icon.is_some(),
                 callback.is_some(),
             ),

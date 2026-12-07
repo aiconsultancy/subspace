@@ -47,7 +47,7 @@ impl Render for Options {
 
 fn mount(cx: &mut TestAppContext, disabled: bool) -> (VisualTestContext, Entity<Options>) {
     cx.update(gpui_kit::init);
-    let (window, options) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -57,7 +57,7 @@ fn mount(cx: &mut TestAppContext, disabled: bool) -> (VisualTestContext, Entity<
                 ..Default::default()
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 cx.new(|cx| {
                     let focus = cx.focus_handle();
                     focus.focus(window, cx);
@@ -70,8 +70,11 @@ fn mount(cx: &mut TestAppContext, disabled: bool) -> (VisualTestContext, Entity<
                 })
             },
         )
-        .expect("open toggle test window")
     });
+    let (window, options) = cx
+        .foreground_executor()
+        .block_test(opening)
+        .expect("open toggle test window");
     let mut cx = VisualTestContext::from_window(window, cx);
     cx.run_until_parked();
     cx.update(|window, cx| window.render_frame(cx));

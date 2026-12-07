@@ -17,14 +17,11 @@ use super::{menu, native_state};
 
 pub(super) type Claim = Arc<dyn Fn(&str, &mut Window, &mut App) -> bool + Send + Sync>;
 type Configure = Box<dyn FnOnce(TextView, RichTextContext) -> TextView>;
-type MenuHost = Box<
-    dyn FnOnce(AnyElement, &menu::RichMenu, RichTextContext, menu::Options, bool) -> AnyElement,
->;
+type MenuHost = Box<dyn FnOnce(AnyElement, RichTextContext, menu::Options, bool) -> AnyElement>;
 
 struct Owner {
     state: Entity<TextViewState>,
     target: Arc<Mutex<Option<String>>>,
-    menu: menu::RichMenu,
     _subscription: Subscription,
 }
 impl Owner {
@@ -34,7 +31,6 @@ impl Owner {
         Self {
             state,
             target: Arc::default(),
-            menu: menu::RichMenu::default(),
             _subscription: subscription,
         }
     }
@@ -219,8 +215,8 @@ impl RichText {
     where
         E: InteractiveElement + IntoElement + ParentElement + Styled + 'static,
     {
-        self.menu_host = Some(Box::new(move |text, owner, context, options, menu| {
-            owner.wrap(wrap(text), context, options, menu)
+        self.menu_host = Some(Box::new(move |text, context, options, menu| {
+            menu::wrap(wrap(text), context, options, menu)
         }));
         self
     }
@@ -281,21 +277,19 @@ impl RenderOnce for RichText {
             .test_support()
             .refine_style(&self.style)
             .child(view);
-        let menu = &owner.read(cx).menu;
         match self.menu_host {
             Some(host) => {
                 let text =
                     crate::find_in_page::scope::measured(scope, self.id, root.into_any_element());
                 host(
                     text.into_any_element(),
-                    menu,
                     context,
                     self.menu_options,
                     self.menu,
                 )
             }
             None => {
-                let root = menu.wrap(root, context, self.menu_options, self.menu);
+                let root = menu::wrap(root, context, self.menu_options, self.menu);
                 crate::find_in_page::scope::measured(scope, self.id, root).into_any_element()
             }
         }
@@ -329,12 +323,12 @@ fn configure_view(
     for configure in configure {
         view = configure(view, context.clone());
     }
-    let pointer = context.clone();
+    #[cfg(feature = "gpui-kit-text-patch")]
+    {
+        let context = context.clone();
+        view = view.on_context_link(move |url| context.mark_link(url.to_string()));
+    }
     view.on_link_click(move |url, event, window, cx| {
-        if cfg!(feature = "gpui-kit-text-patch") && event.is_right_click() {
-            pointer.set_link(Some(url.to_string()));
-            return;
-        }
         if super::activates_link(event) && !claim(url, window, cx) {
             super::follow_link(url, window, cx);
         }

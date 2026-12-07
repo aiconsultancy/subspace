@@ -144,7 +144,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .run(move |cx| {
             gpui_kit::init(cx);
             Theme::change(appearance.mode, None, cx);
-            let opened = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
+            let opened = gpui_kit::open_window(window_options(cx), cx, move |window, cx| {
                 let directory_path = directory.path().into();
                 let report = cx.new(|cx| {
                     ReportIssue::new(destination, diagnostics, directory_path, window, cx)
@@ -155,20 +155,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     seed: Some(seed),
                 })
             });
-            let (handle, fixture) = match opened {
-                Ok(value) => value,
-                Err(error) => {
-                    eprintln!("Cannot open fixture window: {error}");
-                    cx.quit();
-                    return;
-                }
-            };
-            if let Err(error) = cx.update_window(handle, |_, window, cx| {
-                show_fixture(&fixture, window, cx);
-            }) {
-                eprintln!("Cannot show report fixture: {error}");
-                cx.quit();
-            }
+            cx.spawn(async move |cx| {
+                let (handle, fixture) = match opened.await {
+                    Ok(value) => value,
+                    Err(error) => {
+                        eprintln!("Cannot open fixture window: {error}");
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+                };
+                cx.update(|cx| {
+                    if let Err(error) = cx.update_window(handle, |_, window, cx| {
+                        show_fixture(&fixture, window, cx);
+                    }) {
+                        eprintln!("Cannot show report fixture: {error}");
+                        cx.quit();
+                    }
+                });
+            })
+            .detach();
         });
     Ok(())
 }

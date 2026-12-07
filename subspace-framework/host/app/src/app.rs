@@ -68,7 +68,8 @@ use crate::settings::Settings;
 pub use keys::{bind_keys, palette_key};
 pub(crate) use menu_bar::install_menus;
 pub use subspace_dashboard::log_view::OpenLogView;
-pub use window::{WINDOW_KEY, window_bounds};
+pub use window::WINDOW_KEY;
+pub(crate) use window::open_product_window;
 
 pub(crate) use about_dialog::update_panel::available_update_version;
 #[cfg(test)]

@@ -134,7 +134,7 @@ fixture_board!(
 
 fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<SubspaceApp>, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
-    let (window, app) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
         crate::theme::initialize(cx);
         crate::theme::preview_tests::nominal_controls(cx);
@@ -156,8 +156,8 @@ fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<SubspaceApp>, tempf
             cx,
             |window, cx| cx.new(|cx| SubspaceApp::new(Vec::new(), window, cx)),
         )
-        .unwrap()
     });
+    let (window, app) = cx.foreground_executor().block_test(opening).unwrap();
     cx.run_until_parked();
     (window, app, root)
 }

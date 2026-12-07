@@ -71,7 +71,7 @@ impl Dashboard for OtherBoard {
 fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<SubspaceApp>, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("config.json"), "{}").unwrap();
-    let (window, app) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
         crate::theme::initialize(cx);
         prefs::set(cx, crate::settings::CHECK_UPDATES_KEY, "0");
@@ -84,8 +84,8 @@ fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<SubspaceApp>, tempf
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| SubspaceApp::new(Vec::new(), window, cx))
         })
-        .unwrap()
     });
+    let (window, app) = cx.foreground_executor().block_test(opening).unwrap();
     cx.run_until_parked();
     (window, app, root)
 }

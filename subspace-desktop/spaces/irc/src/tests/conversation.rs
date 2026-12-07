@@ -97,14 +97,14 @@ fn a_conversation_stands_alone_without_the_board(cx: &mut TestAppContext) {
     let hub = cx.update(|cx| hub::install_for_test(&settings(), cx));
     hub.update(cx, |hub, cx| hub.ingest(channel_events(), at(30), cx));
     let room = channel("#subspace");
-    let (window, conversation) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         let room = room.clone();
         let hub = hub.clone();
         gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| Conversation::new(room, hub, window, cx))
         })
-        .unwrap()
     });
+    let (window, conversation) = cx.foreground_executor().block_test(opening).unwrap();
     let cx = VisualTestContext::from_window(window, cx).into_mut();
     cx.update(|window, cx| window.render_frame(cx));
     cx.update(|window, _| {

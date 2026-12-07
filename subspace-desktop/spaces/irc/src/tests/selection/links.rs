@@ -196,7 +196,24 @@ fn a_click_on_a_link_follows_it_after_copying_a_selection(cx: &mut TestAppContex
     let (points, cx) = rows(cx);
     let copied = drag(points[0], points[1], cx);
     assert_eq!(copied.trim_end_matches('\n'), "alpha bravo charlie");
-    choose(points[0], 0, "Copy", cx);
+    let selected_line = cx.update(|window, cx| {
+        window.render_frame(cx);
+        gpui_kit::base::test_support::texts(window)
+            .into_iter()
+            .find(|text| text.visible() && text.text() == "alpha bravo charlie")
+            .expect("the selected line is visible")
+            .bounds()
+    });
+    let centre = selected_line.center();
+    let first_character = gpui_kit::point(selected_line.origin.x + gpui_kit::px(1.), centre.y);
+    for position in [first_character, centre] {
+        choose(position, 0, "Copy", cx);
+        let clipboard = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap();
+        assert_eq!(clipboard.trim_end_matches('\n'), "alpha bravo charlie");
+    }
     click(points[2], cx);
     assert_eq!(cx.opened_url().as_deref(), Some(URL));
 }

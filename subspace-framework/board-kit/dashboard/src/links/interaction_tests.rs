@@ -2,7 +2,7 @@ use super::{external, external_marked, external_marked_with_label};
 use crate::Tokens;
 use gpui_kit::test::{TestSupportExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AppContext as _, Bounds, ClipboardItem, Context, Element as _, ElementId, FocusHandle,
+    AppContext as _, Bounds, ClipboardItem, Context, Element as _, ElementId, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, RenderOnce as _,
     Role, Styled as _, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions,
     accesskit, canvas, div, px, size,
@@ -64,27 +64,35 @@ fn mount(cx: &mut TestAppContext, url: &'static str) -> VisualTestContext {
 }
 
 fn mount_link(cx: &mut TestAppContext, url: &'static str, marked: bool) -> VisualTestContext {
+    mount_fixture(cx, move |window, cx| {
+        cx.new(|cx| {
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            ExternalLinkFixture { url, focus, marked }
+        })
+    })
+}
+
+fn mount_fixture<T: Render + 'static>(
+    cx: &mut TestAppContext,
+    build: impl FnOnce(&mut Window, &mut gpui_kit::App) -> Entity<T> + 'static,
+) -> VisualTestContext {
     cx.update(gpui_kit::init);
-    let (window, _) = cx.update(|cx| {
+    let bounds = Bounds::new(Default::default(), size(px(640.), px(480.)));
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    Default::default(),
-                    size(px(640.), px(480.)),
-                ))),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
             cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    let focus = cx.focus_handle();
-                    focus.focus(window, cx);
-                    ExternalLinkFixture { url, focus, marked }
-                })
-            },
+            build,
         )
-        .expect("open external link test window")
     });
+    let (window, _) = cx
+        .foreground_executor()
+        .block_test(opening)
+        .expect("open link fixture window");
     let mut cx = VisualTestContext::from_window(window, cx);
     settle(&mut cx);
     cx
@@ -286,24 +294,7 @@ fn long_link() -> gpui_kit::AnyElement {
 }
 
 fn mount_panels(cx: &mut TestAppContext) -> VisualTestContext {
-    cx.update(gpui_kit::init);
-    let (window, _) = cx.update(|cx| {
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    Default::default(),
-                    size(px(640.), px(480.)),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |_, cx| cx.new(|_| NarrowPanelFixture),
-        )
-        .expect("open narrow panel test window")
-    });
-    let mut cx = VisualTestContext::from_window(window, cx);
-    settle(&mut cx);
-    cx
+    mount_fixture(cx, |_, cx| cx.new(|_| NarrowPanelFixture))
 }
 
 /// Where the address's text element was laid out and painted inside the

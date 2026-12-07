@@ -35,6 +35,8 @@ PATCHES = {
     name: (FRAMEWORK_ROOT / "vendor" / name, ROOT / "vendor" / name)
     for name in ("gpui-base", "markdown")
 }
+# TSX windows need this adapter until nsh supports the renderer API.
+PATCHES["nsh-platform-gpui"] = (ROOT / "vendor" / "nsh-platform-gpui",)
 
 
 def group(directory: Path) -> tuple[str, str | None]:
@@ -127,7 +129,7 @@ def dependency_violation(directory: Path, package: dict, dependency: dict,
 
 
 def patch_violations(manifest: str) -> list[str]:
-    """Only the documented Framework patches may be applied."""
+    """Only documented vendor paths may be applied."""
     path = ROOT / manifest
     table = tomllib.loads(path.read_text()).get("patch", {}).get("crates-io", {})
     failures = []

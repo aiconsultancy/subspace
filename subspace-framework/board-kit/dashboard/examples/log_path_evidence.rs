@@ -4,16 +4,14 @@
 //! With `--features test-support`, `seeded-overflow` opens the real menu after layout.
 //! The same source works on origin/main: it does not call the new path API.
 
-use gpui_kit::{AppContext as _, WindowBounds, WindowOptions, px, size};
 use subspace_core::log::{self, Config, Level, Logger};
-use subspace_dashboard::log_view::LogView;
 
 // Native window dimensions are physical geometry, not component spacing.
 const WIDE: f32 = 1440.;
 const NARROW: f32 = 380.;
 const HEIGHT: f32 = 420.;
-#[cfg(feature = "test-support")]
-const SEED_FRAME_LIMIT: usize = 4;
+#[path = "log_path_evidence/window.rs"]
+mod window;
 
 fn validate_seed_support(requested: bool) -> Result<(), String> {
     if requested && !cfg!(feature = "test-support") {
@@ -21,84 +19,6 @@ fn validate_seed_support(requested: bool) -> Result<(), String> {
     } else {
         Ok(())
     }
-}
-
-#[cfg(feature = "test-support")]
-fn prime_overflow_seed(
-    window: &mut gpui_kit::Window,
-    cx: &mut gpui_kit::App,
-) -> Result<(), &'static str> {
-    let position = measured_more_position(window, cx)?;
-    dispatch_seed_click(position, window, cx);
-    verify_overflow_seed(window, cx)
-}
-
-#[cfg(feature = "test-support")]
-fn measured_more_position(
-    window: &mut gpui_kit::Window,
-    cx: &mut gpui_kit::App,
-) -> Result<gpui_kit::Point<gpui_kit::Pixels>, &'static str> {
-    use gpui_kit::test::TestWindowExt as _;
-    for _ in 0..SEED_FRAME_LIMIT {
-        window.render_frame(cx);
-        if let Some(trigger) = window
-            .try_find("overflow-toolbar-button")
-            .filter(|trigger| trigger.visible())
-        {
-            return Ok(trigger.bounds().center());
-        }
-    }
-    Err("no measured More toolbar actions button")
-}
-
-#[cfg(feature = "test-support")]
-fn dispatch_seed_click(
-    position: gpui_kit::Point<gpui_kit::Pixels>,
-    window: &mut gpui_kit::Window,
-    cx: &mut gpui_kit::App,
-) {
-    use gpui_kit::{InputEvent as _, MouseButton, MouseDownEvent, MouseUpEvent};
-    // Match GPUI's AX Click fallback inside this window only. No OS input.
-    window.dispatch_event(
-        MouseDownEvent {
-            button: MouseButton::Left,
-            position,
-            modifiers: Default::default(),
-            click_count: 1,
-            first_mouse: false,
-        }
-        .to_platform_input(),
-        cx,
-    );
-    window.dispatch_event(
-        MouseUpEvent {
-            button: MouseButton::Left,
-            position,
-            modifiers: Default::default(),
-            click_count: 1,
-        }
-        .to_platform_input(),
-        cx,
-    );
-    window.refresh();
-}
-
-#[cfg(feature = "test-support")]
-fn verify_overflow_seed(
-    window: &mut gpui_kit::Window,
-    cx: &mut gpui_kit::App,
-) -> Result<(), &'static str> {
-    use gpui_kit::test::TestWindowExt as _;
-    for _ in 0..SEED_FRAME_LIMIT {
-        window.render_frame(cx);
-        if window
-            .try_find("popup-menu")
-            .is_some_and(|menu| menu.visible())
-        {
-            return Ok(());
-        }
-    }
-    Err("production menu did not open")
 }
 
 fn seed(directory: &std::path::Path, writer: bool) -> Result<(), String> {
@@ -135,40 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
-            gpui_kit::init(cx);
-            subspace_dashboard::bind_keys(cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(
-                    None,
-                    size(px(width), px(HEIGHT)),
-                    cx,
-                )),
-                focus: false,
-                show: true,
-                ..Default::default()
-            };
-            let opened = gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| LogView::new(window, cx))
-            });
-            match opened {
-                #[cfg(feature = "test-support")]
-                Ok((handle, _)) if seeded => {
-                    // Root is installed and initially drawn. Prime the real scene
-                    // before yielding setup; native presentation remains unchanged.
-                    match handle.update(cx, |_, window, cx| prime_overflow_seed(window, cx)) {
-                        Ok(Ok(())) => eprintln!("seeded-overflow: production menu scene is ready"),
-                        failure => {
-                            eprintln!("seeded-overflow failed: {failure:?}");
-                            cx.quit();
-                        }
-                    }
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    eprintln!("log_path_evidence could not open its window: {error}");
-                    cx.quit();
-                }
-            }
+            window::open(width, HEIGHT, seeded, cx);
         });
     // Keep the isolated writer directory alive for the entire native app run.
     drop(fixture);
@@ -195,13 +82,13 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[gpui_kit::test]
     fn synchronous_seed_opens_the_real_production_overflow(cx: &mut gpui_kit::TestAppContext) {
-        use super::{HEIGHT, NARROW, prime_overflow_seed};
+        use super::{HEIGHT, NARROW, window::prime_overflow_seed};
         use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, VisualTestContext, WindowBounds, WindowOptions, px, size};
         use subspace_dashboard::log_view::LogView;
 
         cx.update(gpui_kit::init);
-        let (handle, _) = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::new(
@@ -213,8 +100,8 @@ mod tests {
                 cx,
                 |window, cx| cx.new(|cx| LogView::new(window, cx)),
             )
-            .unwrap()
         });
+        let (handle, _) = cx.foreground_executor().block_test(opening).unwrap();
         let cx = &mut VisualTestContext::from_window(handle, cx);
         cx.update(|window, cx| {
             assert_eq!(prime_overflow_seed(window, cx), Ok(()));

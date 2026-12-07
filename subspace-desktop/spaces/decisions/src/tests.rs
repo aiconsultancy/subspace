@@ -36,12 +36,12 @@ pub(crate) fn mount_with(
     cx: &mut TestAppContext,
 ) -> (Entity<Decisions>, &mut VisualTestContext) {
     bind(cx);
-    let (window, board) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Decisions::new(window, cx))
         })
-        .unwrap()
     });
+    let (window, board) = cx.foreground_executor().block_test(opening).unwrap();
     let cx = VisualTestContext::from_window(window, cx).into_mut();
     board.update(cx, move |board, _| board.reader = reader);
     cx.update(|window, cx| {

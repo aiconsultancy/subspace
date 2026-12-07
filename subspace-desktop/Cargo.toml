@@ -8,19 +8,21 @@ members = ["clients/*", "spaces/*", "spaces/*/crates/*", "products/*", "terminal
 # they stay outside the workspace: `cargo build --workspace`, `make check` and
 # CI install no Zig. Both declare their own version, edition, licence, lints
 # and dependencies, and the product reaches them by relative path.
-exclude = ["terminal/runtime", "terminal/panel"]
+exclude = ["terminal/runtime", "terminal/panel", "vendor/nsh-platform-gpui"]
 resolver = "2"
 
-# The Framework's patched text components and Markdown parser.
+# The Framework's patched text components and Markdown parser, and the TSX
+# window adapter for GPUI Fast.
 [patch.crates-io]
 gpui-base = { path = "../subspace-framework/vendor/gpui-base" }
 markdown = { path = "../subspace-framework/vendor/markdown" }
+nsh-platform-gpui = { path = "vendor/nsh-platform-gpui" }
 
 [workspace.package]
 version = "0.15.0"
 publish = false
 edition = "2024"
-rust-version = "1.99.0"
+rust-version = "1.100.0"
 license = "Apache-2.0"
 
 [workspace.dependencies]
@@ -40,7 +42,7 @@ subspace-descriptor = { path = "products/descriptor" }
 # code view. Not `tree-sitter-languages`: its SQL grammar pins a `cc` that
 # conflicts with the workspace lock.
 # `gpui-fast` selects GPUI Fast, as the Framework does.
-gpui-kit = { version = "0.11.0", features = [
+gpui-kit = { version = "0.13.0", features = [
     "gpui-fast",
     "tree-sitter-bash",
     "tree-sitter-csharp",
@@ -56,8 +58,8 @@ gpui-kit = { version = "0.11.0", features = [
     "tree-sitter-typescript",
     "tree-sitter-yaml",
 ] }
-gpui-webview = { version = "=0.11.0", features = ["gpui-fast"] }
-wry = { package = "lb-wry", version = "=0.53.3" }
+gpui-webview = { version = "=0.13.0", features = ["gpui-fast"] }
+wry = "=0.57.3"
 # Debug capture builds snapshot a web Space's WKWebView, which GPUI's own
 # scene does not contain, and a web Space with a native session installs its
 # cookie through the view's cookie store. The versions are Wry's own.
@@ -119,7 +121,6 @@ strip = false
 [profile.dev.package]
 markdown = { opt-level = 3 }
 resvg = { opt-level = 3 }
-rustybuzz = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 gpui-fast = { opt-level = 3 }

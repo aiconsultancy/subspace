@@ -60,7 +60,8 @@ fn recovered_module_keyword(text: &str, node: Node<'_>) -> Option<&'static str> 
     let mut cursor = node.walk();
     node.children(&mut cursor)
         .find_map(|child| match child.kind() {
-            keyword @ ("import" | "from") => Some(keyword),
+            "import" => Some("import"),
+            "from" => Some("from"),
             "identifier"
                 if text.get(child.byte_range()) == Some("require")
                     && child.next_sibling().is_some_and(|next| next.kind() == "(") =>

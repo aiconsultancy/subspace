@@ -285,9 +285,10 @@ mod tests {
                 ))),
                 ..Default::default()
             };
-            let (window, _) = cx
-                .update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Column(upload))))
-                .unwrap();
+            let opening = cx.update(|cx| {
+                gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Column(upload)))
+            });
+            let (window, _) = cx.foreground_executor().block_test(opening).unwrap();
             let shown = VisualTestContext::from_window(window, cx).into_mut();
             shown.update(|window, cx| {
                 use gpui_kit::test::TestWindowExt as _;

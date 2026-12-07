@@ -80,7 +80,7 @@ impl Render for LinkSpace {
 
 fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Space>, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
-    let (window, _) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
         crate::theme::initialize(cx);
         prefs::set(cx, crate::settings::CHECK_UPDATES_KEY, "0");
@@ -94,8 +94,8 @@ fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Space>, tempfile::T
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| SubspaceApp::new(Vec::new(), window, cx))
         })
-        .unwrap()
     });
+    let (window, _) = cx.foreground_executor().block_test(opening).unwrap();
     cx.run_until_parked();
     let space = cx.update(|cx| cx.global::<Fixture>().0.clone());
     cx.update_window(window, |_, window, cx| {

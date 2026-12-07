@@ -51,15 +51,19 @@ fn main() -> Result<(), String> {
                 )),
                 ..Default::default()
             };
-            if let Err(error) = gpui_kit::open_window(options, cx, move |window, cx| {
+            let opening = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| Evidence {
                     gallery: cx.new(|cx| ComponentGallery::new(window, cx)),
                     item,
                 })
-            }) {
-                eprintln!("Cannot open the offline gallery fixture: {error}");
-                cx.quit();
-            }
+            });
+            cx.spawn(async move |cx| {
+                if let Err(error) = opening.await {
+                    eprintln!("Cannot open the offline gallery fixture: {error}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
     Ok(())
 }

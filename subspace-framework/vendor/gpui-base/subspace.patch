@@ -1,4 +1,139 @@
+diff --git a/src/text/editor_host.rs b/src/text/editor_host.rs
+index d65dc5f7..b115e438 100644
+--- a/src/text/editor_host.rs
++++ b/src/text/editor_host.rs
+@@ -47,14 +47,15 @@ pub use super::node::{
+     LinkMark, Paragraph, Span, Table, TextMark, TextScript,
+ };
+
+-/// Parses Markdown with the parser [`TextView`](super::TextView) uses,
+-/// including the given extensions, into the block tree.
++/// Parses Markdown into an editable block tree with the given extensions.
++/// Footnotes and renderer-only HTML remain available as source syntax.
+ pub fn parse_markdown(
+     source: &str,
+     extensions: Arc<MarkdownExtensions>,
+ ) -> Result<Vec<BlockNode>, SharedString> {
+     let mut cx = NodeContext {
+         markdown_extensions: extensions,
++        source_editing: true,
+         ..Default::default()
+     };
+     let parsed = markdown::parse(source, &mut cx)?;
+diff --git a/src/text/format/markdown.rs b/src/text/format/markdown.rs
+index f0e28a89..03bb25d8 100644
+--- a/src/text/format/markdown.rs
++++ b/src/text/format/markdown.rs
+@@ -201,12 +201,12 @@ enum InlineGroup<'a> {
+ /// text. Pair the formatting tags this renderer knows with their closing tag
+ /// among the siblings and treat what lies between as a marked run, the same
+ /// way `**x**` is handled.
+-fn inline_groups(children: &[Node]) -> Vec<InlineGroup<'_>> {
++fn inline_groups(children: &[Node], source_editing: bool) -> Vec<InlineGroup<'_>> {
+     let mut groups = Vec::with_capacity(children.len());
+     let mut ix = 0;
+     while ix < children.len() {
+         if let Some((false, name, attrs)) = inline_html_tag(&children[ix])
+-            && let Some(mark) = inline_html_mark(&name, attrs)
++            && let Some(mark) = inline_html_mark(&name, attrs, source_editing)
+             && let Some(close) = matching_close_tag(children, ix, &name)
+         {
+             groups.push(InlineGroup::Marked(mark, &children[ix + 1..close]));
+@@ -278,14 +278,16 @@ fn inline_html_attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
+     None
+ }
+
+-fn inline_html_mark(name: &str, attrs: &str) -> Option<TextMark> {
++fn inline_html_mark(name: &str, attrs: &str, source_editing: bool) -> Option<TextMark> {
+     Some(match name {
+         "strong" | "b" => TextMark::default().bold(),
+         "em" | "i" => TextMark::default().italic(),
+-        "u" | "ins" => TextMark::default().underline(),
+-        "var" => TextMark::default().italic(),
+-        "code" | "kbd" | "samp" | "tt" => TextMark::default().code(),
+-        "a" => {
++        "u" => TextMark::default().underline(),
++        // Keep the new display conversions out of the editor's source model.
++        "ins" if !source_editing => TextMark::default().underline(),
++        "var" if !source_editing => TextMark::default().italic(),
++        "code" | "kbd" | "samp" | "tt" if !source_editing => TextMark::default().code(),
++        "a" if !source_editing => {
+             let href = inline_html_attr(attrs, "href").filter(|href| !href.is_empty())?;
+             TextMark::default().link(LinkMark {
+                 url: href.to_string().into(),
+@@ -294,8 +296,8 @@ fn inline_html_mark(name: &str, attrs: &str) -> Option<TextMark> {
+             })
+         }
+         "s" | "del" | "strike" => TextMark::default().strikethrough(),
+-        "sup" => TextMark::default().superscript(),
+-        "sub" => TextMark::default().subscript(),
++        "sup" if !source_editing => TextMark::default().superscript(),
++        "sub" if !source_editing => TextMark::default().subscript(),
+         "mark" => {
+             let color = super::html::mark_color_from_values(
+                 inline_html_attr(attrs, "color"),
+@@ -331,7 +333,7 @@ fn parse_inline_children(
+     children: &[Node],
+     cx: &mut NodeContext,
+ ) -> String {
+-    for group in inline_groups(children) {
++    for group in inline_groups(children, cx.source_editing) {
+         match group {
+             InlineGroup::Node(child) => {
+                 parse_paragraph(source, paragraph, child, cx);
+@@ -602,7 +604,7 @@ fn merge_children_with_mark(
+     let mut merged_marks = Vec::new();
+     let mut merged_source_segments = Vec::new();
+
+-    for group in inline_groups(children) {
++    for group in inline_groups(children, cx.source_editing) {
+         let mut child_paragraph = Paragraph::default();
+         let child_text = match group {
+             InlineGroup::Node(child) => parse_paragraph(source, &mut child_paragraph, child, cx),
+@@ -1533,7 +1535,9 @@ fn ast_to_document(source: &str, mut root: mdast::Node, cx: &mut NodeContext) ->
+         cx.add_ref(identifier.into(), definition);
+     }
+     let mut footnote_definitions = Vec::new();
+-    take_footnote_definitions(&mut root, &mut footnote_definitions);
++    if !cx.source_editing {
++        take_footnote_definitions(&mut root, &mut footnote_definitions);
++    }
+     let defines_footnotes = !footnote_definitions.is_empty();
+     cx.footnotes = Footnotes::new(footnote_definitions);
+
+@@ -1551,7 +1555,11 @@ fn ast_to_document(source: &str, mut root: mdast::Node, cx: &mut NodeContext) ->
+         .children
+         .into_iter()
+         .map(|node| {
+-            let div = html_block_div(&node);
++            let div = if cx.source_editing {
++                None
++            } else {
++                html_block_div(&node)
++            };
+             let align = open_divs.iter().rev().find_map(|align| *align);
+             let block = match node {
+                 Node::Blockquote(quote) if has_surfaces => blockquote_to_node(source, quote, cx),
+@@ -1875,6 +1883,17 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
+
+             BlockNode::Table(table)
+         }
++        Node::FootnoteDefinition(def) => {
++            let mut paragraph = Paragraph::default();
++            let prefix = format!("[{}]: ", def.identifier);
++            paragraph.push(
++                InlineNode::new(&prefix)
++                    .marks(vec![(0..prefix.len(), TextMark::default().italic())]),
++            );
++            parse_inline_children(source, &mut paragraph, &def.children, cx);
++            paragraph.span = new_span(def.position, cx);
++            BlockNode::Paragraph(paragraph)
++        }
+         Node::Definition(def) => BlockNode::Definition {
+             identifier: def.identifier.clone().into(),
+             url: def.url.clone().into(),
 diff --git a/src/text/inline.rs b/src/text/inline.rs
+index 7f242f32..acdba617 100644
 --- a/src/text/inline.rs
 +++ b/src/text/inline.rs
 @@ -1,3 +1,5 @@
@@ -7,19 +142,43 @@ diff --git a/src/text/inline.rs b/src/text/inline.rs
  mod selection_paint;
 
  use super::state::ParagraphRows;
-@@ -1510,8 +1512,9 @@
+@@ -1724,22 +1726,44 @@ impl Element for Inline {
              });
          }
 
 -        if !is_selection {
 -            // click to open link
 +        if !self.links.is_empty() {
++            let text_view_state = GlobalState::global(cx).text_view_state();
++            if let Some(handler) = text_view_state
++                .as_ref()
++                .and_then(|state| state.read(cx).context_link_handler.clone())
++            {
++                let links = self.links.clone();
++                let text_layout = text_layout.clone();
++                let hitbox = hitbox.clone();
++                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
++                    if phase.bubble()
++                        && event.button == MouseButton::Right
++                        && hitbox.is_hovered(window)
++                        && let Some(link) =
++                            Self::link_for_position(&text_layout, &links, event.position)
++                    {
++                        handler(&link.url);
++                    }
++                });
++            }
++
 +            // Auxiliary clicks for the text menu must reach the handler even
 +            // when a link is part of the current selection.
              window.on_mouse_event({
                  let links = self.links.clone();
                  let text_layout = text_layout.clone();
-@@ -1523,9 +1526,11 @@
+                 let hitbox = hitbox.clone();
+-                let text_view_state = GlobalState::global(cx).text_view_state();
+                 let link_click_handler = self.link_click_handler.clone();
+
+                 move |event: &MouseUpEvent, phase, window, cx| {
                      if !phase.bubble() || !hitbox.is_hovered(window) {
                          return;
                      }
@@ -34,7 +193,48 @@ diff --git a/src/text/inline.rs b/src/text/inline.rs
                      {
                          return;
                      }
+diff --git a/src/text/inline_flow.rs b/src/text/inline_flow.rs
+index b35c1fa1..d7fd2efe 100644
+--- a/src/text/inline_flow.rs
++++ b/src/text/inline_flow.rs
+@@ -16,7 +16,7 @@ use gpui::{
+ };
+
+ use super::state::ParagraphRows;
+-use crate::text::text_view::{LinkClickHandlerFn, linked_image};
++use crate::text::text_view::{ContextLinkHandlerFn, LinkClickHandlerFn, linked_image};
+
+ use super::{
+     inline::{
+@@ -369,6 +369,7 @@ impl InlineFlow {
+         rem_size: Pixels,
+         size: Size<Pixels>,
+         link_click_handler: Option<Arc<LinkClickHandlerFn>>,
++        context_link_handler: Option<Arc<ContextLinkHandlerFn>>,
+     ) -> AnyElement {
+         let alt = alt.clone();
+         let text_style = text_style.clone();
+@@ -380,7 +381,7 @@ impl InlineFlow {
+             .h(size.height)
+             .with_fallback(move || broken_image(alt.clone(), &text_style, rem_size))
+             .when_some(link.clone(), |this, link| {
+-                linked_image(this, link.url, link_click_handler)
++                linked_image(this, link.url, link_click_handler, context_link_handler)
+             })
+             .into_any_element()
+     }
+@@ -818,6 +819,9 @@ impl Element for InlineFlow {
+                         window.rem_size(),
+                         fragment_size,
+                         self.link_click_handler.clone(),
++                        crate::GlobalState::global(cx)
++                            .text_view_state()
++                            .and_then(|state| state.read(cx).context_link_handler.clone()),
+                     );
+                     element.prepaint_as_root(
+                         flow_origin + origin,
 diff --git a/src/text/inline_object.rs b/src/text/inline_object.rs
+index 56b37b54..ebd0595c 100644
 --- a/src/text/inline_object.rs
 +++ b/src/text/inline_object.rs
 @@ -1,3 +1,5 @@
@@ -43,7 +243,28 @@ diff --git a/src/text/inline_object.rs b/src/text/inline_object.rs
  use std::{
      cell::RefCell,
      rc::Rc,
-@@ -364,9 +366,10 @@
+@@ -370,15 +372,31 @@ impl Element for InlineObject {
+         }
+         if let Some(link) = self.link.clone() {
+             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
++            if let Some(handler) = view
++                .as_ref()
++                .and_then(|view| view.read(cx).context_link_handler.clone())
++            {
++                let hitbox = hitbox.clone();
++                let url = link.url.clone();
++                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
++                    if phase.bubble()
++                        && event.button == gpui::MouseButton::Right
++                        && hitbox.is_hovered(window)
++                    {
++                        handler(&url);
++                    }
++                });
++            }
+             let link_hitbox = hitbox.clone();
+             let link_view = view.clone();
+             let handler = self.link_click_handler.clone();
              window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
                  if !phase.bubble()
                      || !link_hitbox.is_hovered(window)
@@ -59,6 +280,7 @@ diff --git a/src/text/inline_object.rs b/src/text/inline_object.rs
                  }
 diff --git a/src/text/link_click_tests.rs b/src/text/link_click_tests.rs
 new file mode 100644
+index 00000000..c2198940
 --- /dev/null
 +++ b/src/text/link_click_tests.rs
 @@ -0,0 +1,124 @@
@@ -186,16 +408,51 @@ new file mode 100644
 +        cx,
 +    );
 +}
+diff --git a/src/text/node.rs b/src/text/node.rs
+index 17ff5a56..3561d431 100644
+--- a/src/text/node.rs
++++ b/src/text/node.rs
+@@ -2913,12 +2913,15 @@ pub(crate) struct NodeContext {
+     pub(crate) link_refs: HashMap<SharedString, LinkMark>,
+     /// The footnotes of the Markdown document being parsed; empty otherwise.
+     pub(crate) footnotes: super::format::markdown::Footnotes,
++    /// Keep source syntax available to extensions that build an editable document.
++    pub(crate) source_editing: bool,
+     pub(crate) style: Arc<TextViewStyle>,
+     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
+     pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
+     pub(crate) table_actions: Option<Arc<TableActionsFn>>,
+     pub(crate) image_source: Option<Arc<super::text_view::ImageSourceFn>>,
+     pub(crate) link_click_handler: Option<Arc<LinkClickHandlerFn>>,
++    pub(crate) context_link_handler: Option<Arc<super::text_view::ContextLinkHandlerFn>>,
+     /// Replaces each link before it is drawn; links are kept as written when
+     /// `None`.
+     pub(crate) link_hook: Option<Arc<LinkFn>>,
+@@ -3253,7 +3256,12 @@ impl Paragraph {
+                     .when_some(image.width, |this, width| this.w(width))
+                     .with_fallback(move || BrokenImage::new(alt.clone()).into_any_element())
+                     .when_some(image_link, |this, link| {
+-                        linked_image(this, link.url, link_click_handler.clone())
++                        linked_image(
++                            this,
++                            link.url,
++                            link_click_handler.clone(),
++                            node_cx.context_link_handler.clone(),
++                        )
+                     })
+                     .into_any_element();
+                 child_nodes.push(match image.span {
 diff --git a/src/text/selection_adapter.rs b/src/text/selection_adapter.rs
+index 6c534e72..f6cf0cd4 100644
 --- a/src/text/selection_adapter.rs
 +++ b/src/text/selection_adapter.rs
 @@ -1,3 +1,5 @@
 +// Modified by the Subspace contributors. See SUBSPACE-PATCH.md and subspace.patch.
 +
- use std::{cell::RefCell, ops::RangeInclusive, rc::Rc};
-
- use crate::{
-@@ -347,6 +349,7 @@
+ use std::{
+     cell::RefCell,
+     ops::{Range, RangeInclusive},
+@@ -415,6 +417,7 @@ impl TextViewSelectionAdapter {
          bounds: Bounds<Pixels>,
          scroll_offset: Point<Pixels>,
          self_scroll: bool,
@@ -203,7 +460,7 @@ diff --git a/src/text/selection_adapter.rs b/src/text/selection_adapter.rs
          window: &mut Window,
          cx: &mut App,
      ) {
-@@ -354,10 +357,13 @@
+@@ -422,10 +425,13 @@ impl TextViewSelectionAdapter {
          self.selection.set_hit_test_runs(&frame.text_runs, cx);
          let registration = TextSelectionRegistration::new(hitbox, bounds)
              .with_scroll_offset(scroll_offset)
@@ -219,6 +476,7 @@ diff --git a/src/text/selection_adapter.rs b/src/text/selection_adapter.rs
              Some((start, end)) => registration.with_selection_edges(start, end),
              None => registration,
 diff --git a/src/text/state.rs b/src/text/state.rs
+index 38d4587b..e5fd1f40 100644
 --- a/src/text/state.rs
 +++ b/src/text/state.rs
 @@ -1,3 +1,5 @@
@@ -227,7 +485,15 @@ diff --git a/src/text/state.rs b/src/text/state.rs
  use futures::Stream as _;
  #[cfg(not(target_family = "wasm"))]
  use std::time::Instant;
-@@ -193,6 +195,13 @@
+@@ -139,6 +141,7 @@ pub struct TextViewState {
+     pub(super) table_actions: Option<std::sync::Arc<TableActionsFn>>,
+     pub(super) image_source: Option<std::sync::Arc<super::text_view::ImageSourceFn>>,
+     pub(super) link_click_handler: Option<std::sync::Arc<LinkClickHandlerFn>>,
++    pub(super) context_link_handler: Option<Arc<super::text_view::ContextLinkHandlerFn>>,
+     pub(super) link_hook: Option<std::sync::Arc<LinkFn>>,
+     pub(super) link_tooltip: Option<std::sync::Arc<super::text_view::LinkTooltipFn>>,
+     pub(super) hovered_link_tooltip: Option<(SharedString, gpui::AnyView)>,
+@@ -196,6 +199,13 @@ impl TextViewState {
          Self::new(TextViewFormat::Markdown, text, cx)
      }
 
@@ -241,7 +507,30 @@ diff --git a/src/text/state.rs b/src/text/state.rs
      /// Create a HTML TextViewState.
      pub fn html(text: &str, cx: &mut Context<Self>) -> Self {
          Self::new(TextViewFormat::Html, text, cx)
+@@ -258,6 +268,7 @@ impl TextViewState {
+             code_block_highlighter: None,
+             table_actions: None,
+             link_click_handler: None,
++            context_link_handler: None,
+             link_hook: None,
+             link_tooltip: None,
+             hovered_link_tooltip: None,
+@@ -1323,11 +1334,13 @@ impl Render for TextViewState {
+             offset: self.parsed_content.node_cx.offset,
+             link_refs: self.parsed_content.node_cx.link_refs.clone(),
+             footnotes: Default::default(),
++            source_editing: false,
+             style: self.text_view_style.clone(),
+             code_block_actions: self.code_block_actions.clone(),
+             code_block_highlighter: self.code_block_highlighter.clone(),
+             table_actions: self.table_actions.clone(),
+             link_click_handler: self.link_click_handler.clone(),
++            context_link_handler: self.context_link_handler.clone(),
+             link_hook: self.link_hook.clone(),
+             task_toggle_handler: self.task_toggle_handler.clone(),
+             image_source: self.image_source.clone(),
 diff --git a/src/text/text_view.rs b/src/text/text_view.rs
+index af5b07d8..7eeda778 100644
 --- a/src/text/text_view.rs
 +++ b/src/text/text_view.rs
 @@ -1,3 +1,5 @@
@@ -250,7 +539,33 @@ diff --git a/src/text/text_view.rs b/src/text/text_view.rs
  use std::{ops::Range, rc::Rc, sync::Arc};
 
  use gpui::prelude::FluentBuilder as _;
-@@ -265,6 +267,7 @@
+@@ -151,6 +153,8 @@ impl Link {
+ pub(crate) type LinkClickHandlerFn =
+     dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync;
+
++pub(crate) type ContextLinkHandlerFn = dyn Fn(&SharedString) + Send + Sync;
++
+ pub(crate) type LinkTooltipFn =
+     dyn Fn(&SharedString, &mut Window, &mut App) -> AnyView + Send + Sync;
+ pub(crate) type TaskToggleHandlerFn = dyn Fn(&TaskToggleEvent, &mut Window, &mut App) + Send + Sync;
+@@ -202,11 +206,16 @@ pub(super) fn linked_image(
+     image: Stateful<Img>,
+     url: SharedString,
+     click_handler: Option<Arc<LinkClickHandlerFn>>,
++    context_handler: Option<Arc<ContextLinkHandlerFn>>,
+ ) -> Stateful<Img> {
+     let aux_url = url.clone();
+     let aux_handler = click_handler.clone();
++    let context_url = url.clone();
+     image
+         .cursor_pointer()
++        .when_some(context_handler, |image, handler| {
++            image.on_mouse_down(MouseButton::Right, move |_, _, _| handler(&context_url))
++        })
+         .on_click(move |event, window, cx| {
+             TextSelection::end(window, cx);
+             cx.stop_propagation();
+@@ -267,6 +276,7 @@ pub struct TextView {
      blockquote_style: Option<StyleRefinement>,
      style: StyleRefinement,
      selectable: bool,
@@ -258,7 +573,15 @@ diff --git a/src/text/text_view.rs b/src/text/text_view.rs
      selection_format: SelectionFormat,
      scrollable: bool,
      max_lines: Option<usize>,
-@@ -318,6 +321,7 @@
+@@ -274,6 +284,7 @@ pub struct TextView {
+     code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
+     table_actions: Option<Arc<TableActionsFn>>,
+     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
++    context_link_handler: Option<Arc<ContextLinkHandlerFn>>,
+     link_hook: Option<Arc<LinkFn>>,
+     link_tooltip: Option<Arc<LinkTooltipFn>>,
+     task_toggle_handler: Option<Arc<TaskToggleHandlerFn>>,
+@@ -320,6 +331,7 @@ impl TextView {
              blockquote_style: None,
              style: StyleRefinement::default(),
              selectable: true,
@@ -266,7 +589,15 @@ diff --git a/src/text/text_view.rs b/src/text/text_view.rs
              selection_format: SelectionFormat::default(),
              scrollable: false,
              max_lines: None,
-@@ -348,6 +352,7 @@
+@@ -327,6 +339,7 @@ impl TextView {
+             code_block_highlighter: None,
+             table_actions: None,
+             link_click_handler: None,
++            context_link_handler: None,
+             link_hook: None,
+             link_tooltip: None,
+             task_toggle_handler: None,
+@@ -350,6 +363,7 @@ impl TextView {
              style: StyleRefinement::default(),
              state: None,
              selectable: true,
@@ -274,7 +605,15 @@ diff --git a/src/text/text_view.rs b/src/text/text_view.rs
              selection_format: SelectionFormat::default(),
              scrollable: false,
              max_lines: None,
-@@ -378,6 +383,7 @@
+@@ -357,6 +371,7 @@ impl TextView {
+             code_block_highlighter: None,
+             table_actions: None,
+             link_click_handler: None,
++            context_link_handler: None,
+             link_hook: None,
+             link_tooltip: None,
+             task_toggle_handler: None,
+@@ -380,6 +395,7 @@ impl TextView {
              style: StyleRefinement::default(),
              state: None,
              selectable: true,
@@ -282,7 +621,15 @@ diff --git a/src/text/text_view.rs b/src/text/text_view.rs
              selection_format: SelectionFormat::default(),
              scrollable: false,
              max_lines: None,
-@@ -449,6 +455,12 @@
+@@ -387,6 +403,7 @@ impl TextView {
+             code_block_highlighter: None,
+             table_actions: None,
+             link_click_handler: None,
++            context_link_handler: None,
+             link_hook: None,
+             link_tooltip: None,
+             task_toggle_handler: None,
+@@ -451,6 +468,12 @@ impl TextView {
          self
      }
 
@@ -295,7 +642,32 @@ diff --git a/src/text/text_view.rs b/src/text/text_view.rs
      /// Set the [`SelectionFormat`], default is [`SelectionFormat::Plain`].
      ///
      /// With [`SelectionFormat::Source`], selecting inside `**bold**` yields
-@@ -1175,6 +1187,8 @@
+@@ -575,6 +598,16 @@ impl TextView {
+         self
+     }
+
++    /// Observe the resolved link under a context-menu press.
++    /// This runs before the menu opens and does not consume the event.
++    pub fn on_context_link<F>(mut self, handler: F) -> Self
++    where
++        F: Fn(&SharedString) + Send + Sync + 'static,
++    {
++        self.context_link_handler = Some(Arc::new(handler));
++        self
++    }
++
+     /// Replace each link before it is drawn.
+     ///
+     /// `f` receives every link, inline links, reference links (resolved to
+@@ -954,6 +987,7 @@ impl Element for TextView {
+             state.code_block_highlighter = code_block_highlighter;
+             state.table_actions = self.table_actions.clone();
+             state.link_click_handler = self.link_click_handler.clone();
++            state.context_link_handler = self.context_link_handler.clone();
+             state.link_hook = self.link_hook.clone();
+             state.link_tooltip = self.link_tooltip.clone();
+             state.task_toggle_handler = self.task_toggle_handler.clone();
+@@ -1201,6 +1235,8 @@ impl Element for TextView {
                  content_bounds,
                  scroll_offset,
                  self_scroll,
@@ -304,7 +676,7 @@ diff --git a/src/text/text_view.rs b/src/text/text_view.rs
                  window,
                  cx,
              );
-@@ -1845,7 +1859,7 @@
+@@ -1871,7 +1907,7 @@ mod tests {
          fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
              self.renders.fetch_add(1, Ordering::Relaxed);
              div().child(
@@ -313,7 +685,7 @@ diff --git a/src/text/text_view.rs b/src/text/text_view.rs
                      .markdown_block_parser(|_, _| None),
              )
          }
-@@ -5539,3 +5553,7 @@
+@@ -5759,3 +5795,7 @@ mod tests {
          );
      }
  }
@@ -322,6 +694,7 @@ diff --git a/src/text/text_view.rs b/src/text/text_view.rs
 +#[path = "link_click_tests.rs"]
 +mod link_click_tests;
 diff --git a/src/text_selection.rs b/src/text_selection.rs
+index 116a2a36..9941712b 100644
 --- a/src/text_selection.rs
 +++ b/src/text_selection.rs
 @@ -1,14 +1,16 @@
@@ -344,7 +717,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
      InspectorElementId, IntoElement, LayoutId, LongPressEvent, MouseButton, MouseDownEvent,
      MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent,
      SharedString, Style, Subscription, TextLayout, TouchDragEvent, TouchPhase, WeakEntity, Window,
-@@ -23,7 +25,7 @@
+@@ -23,7 +25,7 @@ use crate::{AutoScroll, GlobalState};
 
  /// An opaque selection layer identifier.
  #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -353,7 +726,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
 
  impl TextSelectionScopeId {
      /// Allocates a process-unique scope identifier.
-@@ -37,12 +39,17 @@
+@@ -37,12 +39,17 @@ impl TextSelectionScopeId {
                  value.checked_add(1)
              })
              .expect("text selection scope identifiers exhausted");
@@ -373,7 +746,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
      }
  }
 
-@@ -226,6 +233,7 @@
+@@ -226,6 +233,7 @@ pub struct TextSelectionRegistration {
      self_scroll: bool,
      selection_edges: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
      rendered: Option<WeakEntity<RenderedMarker>>,
@@ -381,7 +754,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
  }
 
  impl TextSelectionRegistration {
-@@ -242,6 +250,7 @@
+@@ -242,6 +250,7 @@ impl TextSelectionRegistration {
              self_scroll: false,
              selection_edges: None,
              rendered: None,
@@ -389,7 +762,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
          }
      }
 
-@@ -314,6 +323,16 @@
+@@ -314,6 +323,16 @@ impl TextSelectionRegistration {
          self
      }
 
@@ -406,7 +779,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
      /// Sets the glyph-bearing bounds used to reject blank-only gestures.
      pub fn with_text_bounds(mut self, text_bounds: Vec<Bounds<Pixels>>) -> Self {
          self.text_bounds = text_bounds;
-@@ -654,6 +673,7 @@
+@@ -654,6 +673,7 @@ fn point_in_selection_band(
  type FocusCallback = Rc<dyn Fn(&mut Window, &mut App)>;
  type ClearHandler = Rc<dyn Fn(&mut App)>;
  type CopyCallback = Rc<dyn Fn(&mut App) -> String>;
@@ -414,7 +787,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
  type ContentKeyResolver = Rc<dyn Fn(Point<Pixels>, &App) -> Option<TextSelectionContentKey>>;
 
  /// Notifications emitted by a text-selection participant.
-@@ -678,7 +698,28 @@
+@@ -678,7 +698,28 @@ struct CopyItem {
      fallback: String,
  }
 
@@ -444,7 +817,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
      items.sort_by_key(|item| item.document_order);
      items
          .into_iter()
-@@ -1216,6 +1257,7 @@
+@@ -1216,6 +1257,7 @@ struct SelectionEndpoint {
      inside_text: bool,
      content_key: Option<TextSelectionContentKey>,
      content_key_resolver: Option<(ContentKeyResolver, Point<Pixels>)>,
@@ -452,7 +825,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
  }
 
  impl SelectionEndpoint {
-@@ -1348,6 +1390,21 @@
+@@ -1348,6 +1390,21 @@ struct ParticipantPaintOrder {
      refresh_requested: bool,
  }
 
@@ -474,7 +847,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
  /// Window-local generic text-selection state.
  #[derive(Default)]
  struct WindowSelectionState {
-@@ -1355,7 +1412,11 @@
+@@ -1355,7 +1412,11 @@ struct WindowSelectionState {
      /// reports it without changing the selection: see
      /// [`WindowSelectionState::register_quietly`].
      participants: RefCell<HashMap<EntityId, ParticipantRegistration>>,
@@ -486,7 +859,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
      /// A prepaint projection owned by this window and reset with its selection.
      table_cell_anchor: Cell<Option<(TextSelectionEndpoint, Bounds<Pixels>)>>,
      touch_select_all: bool,
-@@ -1379,11 +1440,12 @@
+@@ -1379,11 +1440,12 @@ struct WindowSelectionState {
      mouse_down_prepared: bool,
      mouse_lifecycle: Vec<Subscription>,
      auto_scroll: AutoScroll,
@@ -502,7 +875,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
      touch: TouchSelection,
      /// The hitboxes where a press keeps the selection, by element (see
      /// [`crate::ElementExt::keep_text_selection`]). One drawn from an earlier
-@@ -1470,6 +1532,7 @@
+@@ -1470,6 +1532,7 @@ impl WindowSelectionState {
              })
              .detach();
              Self {
@@ -510,7 +883,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
                  active_scope,
                  entity_id: Some(entity_id),
                  ..Self::default()
-@@ -1547,19 +1610,47 @@
+@@ -1547,19 +1610,47 @@ impl WindowSelectionState {
          handlers
      }
 
@@ -562,7 +935,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
                  (missed_frame || participant.participant.upgrade().is_none())
                      .then(|| (*id, participant.participant.clone()))
              })
-@@ -1598,6 +1689,12 @@
+@@ -1598,6 +1689,12 @@ impl WindowSelectionState {
      /// would invalidate every retained view that registered a participant.
      /// Returns whether one complete frame is needed to recover paint order.
      fn finish_registrations(&self) -> bool {
@@ -575,7 +948,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
          let generation = self.frame_generation.get();
          let mut participants = self.participants.borrow_mut();
          let mut order = self.paint_order.borrow_mut();
-@@ -1762,6 +1859,22 @@
+@@ -1762,6 +1859,22 @@ impl WindowSelectionState {
          self.publish_snapshots(cx);
      }
 
@@ -598,7 +971,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
      /// Clears both window selection and every participant's local selection.
      pub fn clear(&mut self, cx: &mut App) {
          let handlers = self.clear_state(cx);
-@@ -1824,15 +1937,29 @@
+@@ -1824,15 +1937,29 @@ impl WindowSelectionState {
          });
      }
 
@@ -634,7 +1007,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
      }
 
      #[cfg(test)]
-@@ -1879,7 +2006,10 @@
+@@ -1879,7 +2006,10 @@ impl WindowSelectionState {
          let cursor_endpoint = self.cursor.as_ref()?;
          let anchor = anchor_endpoint.resolve(&self.participants.borrow())?;
          let cursor = cursor_endpoint.resolve(&self.participants.borrow())?;
@@ -646,7 +1019,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
              TextSelectionSnapshot::new(anchor_endpoint.snapshot(), cursor_endpoint.snapshot())
                  .with_selecting(self.is_selecting)
                  .with_window_points(Some(TextSelectionWindowPoints { anchor, cursor }))
-@@ -2125,6 +2255,10 @@
+@@ -2125,6 +2255,10 @@ impl WindowSelectionState {
                  inside: true,
                  inside_text: true,
                  content_key: None,
@@ -657,7 +1030,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
                  content_key_resolver: content_key_resolver
                      .clone()
                      .map(|resolver| (resolver, content_point)),
-@@ -2238,6 +2372,8 @@
+@@ -2238,6 +2372,8 @@ impl WindowSelectionState {
          cx: &mut Context<Self>,
      ) {
          if !cx.has_active_drag() {
@@ -666,7 +1039,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
              self.update_impl(position, Some(window), cx);
              self.update_auto_scroll(position, window, cx);
          }
-@@ -2297,6 +2433,10 @@
+@@ -2297,6 +2433,10 @@ impl WindowSelectionState {
                  inside: true,
                  inside_text: true,
                  content_key: None,
@@ -677,7 +1050,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
                  content_key_resolver: content_key_resolver
                      .clone()
                      .map(|resolver| (resolver, content_point)),
-@@ -2410,6 +2550,44 @@
+@@ -2410,6 +2550,44 @@ impl WindowSelectionState {
          }
      }
 
@@ -722,7 +1095,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
      fn begin_impl(
          &mut self,
          position: Point<Pixels>,
-@@ -2423,6 +2601,7 @@
+@@ -2423,6 +2601,7 @@ impl WindowSelectionState {
              self.pending_extension_anchor = None;
              return;
          }
@@ -730,7 +1103,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
          let previous_anchor = extend
              .then(|| {
                  self.pending_extension_anchor
-@@ -2464,7 +2643,12 @@
+@@ -2464,7 +2643,12 @@ impl WindowSelectionState {
          match self.unit.clone() {
              Some(unit) => self.extend_unit(&unit, position, endpoint, cx),
              None => {
@@ -744,7 +1117,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
                  self.cursor = Some(endpoint);
              }
          }
-@@ -2481,6 +2665,11 @@
+@@ -2481,6 +2665,11 @@ impl WindowSelectionState {
          cx: &App,
      ) -> SelectionEndpoint {
          self.prune_dead_participants();
@@ -756,7 +1129,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
          let mut hit: Option<(ParticipantRegistration, f32)> = None;
          let mut predecessor: Option<ParticipantRegistration> = None;
          let mut first: Option<ParticipantRegistration> = None;
-@@ -2492,11 +2681,21 @@
+@@ -2492,11 +2681,21 @@ impl WindowSelectionState {
                  continue;
              }
              let participant_geometry = &registration.registration;
@@ -779,7 +1152,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
                  let area = f32::from(participant_geometry.bounds.size.width)
                      * f32::from(participant_geometry.bounds.size.height);
                  if hit.as_ref().is_none_or(|(best, best_area)| {
-@@ -2533,6 +2732,18 @@
+@@ -2533,6 +2732,18 @@ impl WindowSelectionState {
              Some((participant, inside)) => {
                  let registration = participant.registration;
                  let participant = participant.participant;
@@ -798,7 +1171,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
                  let point = position - registration.bounds.origin - registration.scroll_offset;
                  let content_key_resolver = participant.upgrade().and_then(|participant| {
                      participant
-@@ -2552,6 +2763,10 @@
+@@ -2552,6 +2763,10 @@ impl WindowSelectionState {
                              .any(|bounds| bounds.contains(&position)),
                      content_key: None,
                      content_key_resolver,
@@ -809,7 +1182,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
                  }
              }
              None => SelectionEndpoint {
-@@ -2561,6 +2776,7 @@
+@@ -2561,6 +2776,7 @@ impl WindowSelectionState {
                  inside_text: false,
                  content_key: None,
                  content_key_resolver: None,
@@ -817,7 +1190,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
              },
          }
      }
-@@ -2586,6 +2802,26 @@
+@@ -2586,6 +2802,26 @@ impl WindowSelectionState {
          .flatten()
          .map(|mut snapshot| {
              snapshot.coverage = self.coverage_for(id);
@@ -844,7 +1217,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
              snapshot
          })
      }
-@@ -2605,6 +2841,16 @@
+@@ -2605,6 +2841,16 @@ impl WindowSelectionState {
              .collect()
      }
 
@@ -861,7 +1234,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
      fn coverage_for(&self, id: EntityId) -> TextSelectionCoverage {
          let Some(anchor) = self.anchor.as_ref().and_then(SelectionEndpoint::entity_id) else {
              return TextSelectionCoverage::Bounded;
-@@ -2679,17 +2925,27 @@
+@@ -2679,17 +2925,27 @@ impl WindowSelectionState {
          const HIT_TEST_INSET: Pixels = px(1.);
          // No text is hidden in either direction, or the viewport leaves an
          // empty clamp range below — stop.
@@ -895,7 +1268,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
              ),
              position.y.clamp(
                  visible_bounds.top() + HIT_TEST_INSET,
-@@ -2707,9 +2963,23 @@
+@@ -2707,9 +2963,23 @@ impl WindowSelectionState {
              // it has nowhere left to go; the next move of the finger asks
              // again.
              const STALLED_TICKS: u8 = 3;
@@ -922,7 +1295,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
              let (last, stalled) = &mut state.auto_scroll_stall;
              if *last == geometry {
                  *stalled = stalled.saturating_add(1);
-@@ -3033,6 +3303,79 @@
+@@ -3033,6 +3303,79 @@ impl TextSelection {
          }
      }
 
@@ -1002,7 +1375,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
      /// Activates the opaque selection scope for this window.
      pub fn activate_scope(scope: TextSelectionScopeId, window: &mut Window, cx: &mut App) {
          let Some(state) = WindowSelectionState::existing(window, cx) else {
-@@ -3044,10 +3387,15 @@
+@@ -3044,10 +3387,15 @@ impl TextSelection {
                  .insert(window.window_handle().window_id(), scope);
              return;
          };
@@ -1020,7 +1393,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
          dispatch_clear_handlers(handlers, cx);
      }
  }
-@@ -3193,6 +3541,9 @@
+@@ -3193,6 +3541,9 @@ impl<E: Element> Element for TextSelectionScopeMarker<E> {
          window: &mut Window,
          cx: &mut App,
      ) {
@@ -1030,7 +1403,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
          let window_id = window.window_handle().window_id();
          with_text_selection_scope(window_id, self.scope, cx, |cx| {
              self.element.paint(
-@@ -3376,7 +3727,12 @@
+@@ -3376,7 +3727,12 @@ fn schedule_selection_frame(
                          .touch
                          .drag
                          .map_or(position, |drag| drag.text_position(position));
@@ -1044,7 +1417,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
                  });
                  WindowSelectionState::resolve_content_keys(&state, cx);
              }
-@@ -3418,7 +3774,11 @@
+@@ -3418,7 +3774,11 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
                      return Vec::new();
                  }
                  state.mouse_down_prepared = true;
@@ -1057,7 +1430,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
              });
              dispatch_clear_handlers(handlers, cx);
 
-@@ -3604,11 +3964,12 @@
+@@ -3604,11 +3964,12 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
      });
 
      let mouse_up_state = state.downgrade();
@@ -1074,7 +1447,7 @@ diff --git a/src/text_selection.rs b/src/text_selection.rs
          }
      });
 
-@@ -3620,6 +3981,10 @@
+@@ -3620,6 +3981,10 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
          // On capture, before a scroll container can stop the event: one
          // stretched past its end swallows the whole stream, the lift
          // included, and the menu would never come back.

@@ -245,7 +245,7 @@ gpui-pre-platform = { opt-level = 3 }
   link** to the Markdown text menu using `TextView::on_link_click` on
   secondary clicks. The patch also fixes stale selection after a missed
   mouse release.
-- **Rust** 1.99 or newer (edition 2024).
+- **Rust** 1.100 or newer (edition 2024).
 - **Build-time downloads.** With `copilot`, `github-copilot-sdk`
   downloads the Copilot CLI it bundles; set `COPILOT_SKIP_CLI_DOWNLOAD=1` to
   build without it (chat then needs a `copilot` on `PATH`). With

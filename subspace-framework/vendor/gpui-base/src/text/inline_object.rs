@@ -156,6 +156,18 @@ pub(super) struct InlineObjectSelectionProjection {
 }
 
 impl InlineObjectSelectionProjection {
+    /// The address of the selection the object shares with its node, while
+    /// that node lives.
+    pub(super) fn key(&self) -> Option<usize> {
+        self.selected
+            .upgrade()
+            .map(|selected| Arc::as_ptr(&selected) as *const () as usize)
+    }
+
+    pub(super) fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
     pub(super) fn project(&self, start: gpui::Point<Pixels>, end: gpui::Point<Pixels>) {
         if let Some(selected) = self.selected.upgrade()
             && let Ok(mut selected) = selected.lock()
@@ -360,6 +372,21 @@ impl Element for InlineObject {
         }
         if let Some(link) = self.link.clone() {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+            if let Some(handler) = view
+                .as_ref()
+                .and_then(|view| view.read(cx).context_link_handler.clone())
+            {
+                let hitbox = hitbox.clone();
+                let url = link.url.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+                    if phase.bubble()
+                        && event.button == gpui::MouseButton::Right
+                        && hitbox.is_hovered(window)
+                    {
+                        handler(&url);
+                    }
+                });
+            }
             let link_hitbox = hitbox.clone();
             let link_view = view.clone();
             let handler = self.link_click_handler.clone();
@@ -388,20 +415,22 @@ impl Element for InlineObject {
                 super::text_view::handle_link_click(&handler, link.url.clone(), click, window, cx);
             });
         }
+        // A view that is not selectable records its objects only for hit
+        // testing.
+        if let Some(view) = &view
+            && (selectable || view.read(cx).selection_adapter.records_hit_test())
+        {
+            view.read(cx).selection_adapter.register_copy_projection(
+                super::selection_adapter::CopyProjection::InlineObject(
+                    InlineObjectSelectionProjection {
+                        selected: Arc::downgrade(&self.selected),
+                        bounds: self.selection_bounds,
+                    },
+                ),
+                cx,
+            );
+        }
         if selectable {
-            view.as_ref()
-                .unwrap()
-                .read(cx)
-                .selection_adapter
-                .register_copy_projection(
-                    super::selection_adapter::CopyProjection::InlineObject(
-                        InlineObjectSelectionProjection {
-                            selected: Arc::downgrade(&self.selected),
-                            bounds: self.selection_bounds,
-                        },
-                    ),
-                    cx,
-                );
             if self.link.is_none()
                 && view
                     .as_ref()

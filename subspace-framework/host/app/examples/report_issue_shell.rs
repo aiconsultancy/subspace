@@ -26,12 +26,16 @@ fn main() -> Result<(), String> {
                 )),
                 ..Default::default()
             };
-            if let Err(error) = gpui_kit::open_window(options, cx, |window, cx| {
+            let opening = gpui_kit::open_window(options, cx, move |window, cx| {
                 offline_shell_fixture(context, &root, window, cx)
-            }) {
-                eprintln!("Cannot open the offline fixture window: {error}");
-                cx.quit();
-            }
+            });
+            cx.spawn(async move |cx| {
+                if let Err(error) = opening.await {
+                    eprintln!("Cannot open the offline fixture window: {error}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
     Ok(())
 }

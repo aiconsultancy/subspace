@@ -26,7 +26,7 @@ fn open_fixture(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<Fixture>, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
-    let (window, fixture) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         crate::theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
         crate::theme::initialize(cx);
         cx.set_global(crate::registry::BoardFactories(Vec::new()));
@@ -64,8 +64,8 @@ fn open_fixture(
                 })
             },
         )
-        .unwrap()
     });
+    let (window, fixture) = cx.foreground_executor().block_test(opening).unwrap();
     cx.run_until_parked();
     (window, fixture, root)
 }

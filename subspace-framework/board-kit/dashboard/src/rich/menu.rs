@@ -31,46 +31,28 @@ impl Options {
     }
 }
 
-#[cfg(feature = "gpui-kit-text-patch")]
-#[path = "menu_link.rs"]
-mod link;
-#[cfg(feature = "gpui-kit-text-patch")]
-use link::LinkMenuPress;
-
-#[derive(Default)]
-pub(super) struct RichMenu {
-    #[cfg(feature = "gpui-kit-text-patch")]
-    press: LinkMenuPress,
-}
-
-impl RichMenu {
-    pub(super) fn wrap<E>(
-        &self,
-        root: E,
-        context: RichTextContext,
-        options: Options,
-        show_menu: bool,
-    ) -> AnyElement
-    where
-        E: InteractiveElement + IntoElement + ParentElement + Styled + 'static,
-    {
-        let clear = context.clone();
-        let root = root.capture_any_mouse_down(move |event, _, _| {
-            if event.button == MouseButton::Right {
-                clear.clear_link();
-            }
-        });
-        if !show_menu {
-            return root.into_any_element();
+pub(super) fn wrap<E>(
+    root: E,
+    context: RichTextContext,
+    options: Options,
+    show_menu: bool,
+) -> AnyElement
+where
+    E: InteractiveElement + IntoElement + ParentElement + Styled + 'static,
+{
+    let clear = context.clone();
+    let root = root.capture_any_mouse_down(move |event, _, _| {
+        if event.button == MouseButton::Right {
+            clear.clear_link();
         }
-        #[cfg(feature = "gpui-kit-text-patch")]
-        let menu = self.press.wrap(root, context, options);
-        #[cfg(not(feature = "gpui-kit-text-patch"))]
-        let menu = root.anchored_context_menu(move |menu, window, cx| {
-            build(menu, &Source::Rich(context.clone()), &options, window, cx)
-        });
-        menu.into_any_element()
+    });
+    if !show_menu {
+        return root.into_any_element();
     }
+    root.anchored_context_menu(move |menu, window, cx| {
+        build(menu, &Source::Rich(context.clone()), &options, window, cx)
+    })
+    .into_any_element()
 }
 
 #[derive(Clone)]

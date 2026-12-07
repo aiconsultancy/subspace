@@ -9,6 +9,7 @@ use subspace_dashboard::{Dashboard, DashboardEvent, prefs};
 #[derive(Default)]
 struct Observed {
     activated: usize,
+    route_during_open: Option<u64>,
     targets: Vec<u64>,
 }
 impl Global for Observed {}
@@ -45,7 +46,12 @@ impl Dashboard for Fixture {
         }
     }
     fn activate(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        cx.global_mut::<Observed>().activated += 1;
+        let observed = cx.global_mut::<Observed>();
+        observed.activated += 1;
+        if let Some(target) = observed.route_during_open.take() {
+            cx.global_mut::<crate::notifications::Runtime>().pending =
+                Some(crate::notifications::Route::Board("fixture", target));
+        }
     }
     fn open_notification(&mut self, target: u64, _: &mut Window, cx: &mut Context<Self>) {
         cx.global_mut::<Observed>().targets.push(target);
@@ -142,5 +148,36 @@ fn pending_native_route_precedes_restore_and_unknown_route_covers_old_details(
                 .get("notifications.fixture.mode"),
             Some("system")
         );
+    });
+}
+
+#[gpui_kit::test]
+fn notification_queued_after_view_construction_routes_when_the_window_opens(
+    cx: &mut TestAppContext,
+) {
+    let root = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        crate::theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
+        crate::theme::initialize(cx);
+        prefs::set(cx, crate::settings::CHECK_UPDATES_KEY, "0");
+        cx.set_global(Observed {
+            route_during_open: Some(23),
+            ..Observed::default()
+        });
+        cx.set_global(crate::registry::BoardFactories(vec![
+            crate::registry::BoardRegistration::new::<Fixture>(),
+        ]));
+        crate::notifications::init(cx);
+        super::open_product_window(Vec::new(), "Fixture", cx);
+        super::open_product_window(Vec::new(), "Fixture", cx);
+        assert!(cx.global::<crate::notifications::Runtime>().opening_window);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let runtime = cx.global::<crate::notifications::Runtime>();
+        assert!(!runtime.opening_window);
+        assert!(runtime.pending.is_none());
+        assert_eq!(cx.global::<Observed>().targets, [23]);
+        assert_eq!(cx.windows().len(), 1);
     });
 }

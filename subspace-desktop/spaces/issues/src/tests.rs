@@ -76,12 +76,12 @@ pub(crate) fn mount_with_tab(
         ))),
         ..Default::default()
     };
-    let (window, board) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| Issues::new(window, cx))
         })
-        .unwrap()
     });
+    let (window, board) = cx.foreground_executor().block_test(opening).unwrap();
     let cx = VisualTestContext::from_window(window, cx).into_mut();
     cx.update(|window, cx| {
         window.activate_window();
