@@ -297,6 +297,7 @@ fn unsupported_html_is_source_not_silently_discarded_content() {
         "<script>never execute this</script>",
         "a <kbd>key</kbd> b",
         r#"See <a id="bookmark" href="/guide">guide</a>."#,
+        "a <kbd data-key=\"x\">key</kbd> b\n\n[^unused]: <kbd>note</kbd>",
         "a <ins>added</ins> and <sup>up</sup> b",
         "a `<kbd>key</kbd>` b",
     ] {
@@ -304,6 +305,32 @@ fn unsupported_html_is_source_not_silently_discarded_content() {
         assert_eq!(exported, source);
         assert_eq!(round_trip(&exported), source);
     }
+}
+
+#[test]
+fn footnote_import_follows_the_configured_markdown_syntax() {
+    let source = "<div>\n[^note]: body\n\ntext [^note]";
+    let editor =
+        BlockEditorModel::from_markdown(source, MarkdownExtensions::default().raw_html(false))
+            .unwrap();
+    assert!(editor.source().contains("[^note]: body"));
+
+    let source = "---\n[^note]: metadata\n---\n\ntext";
+    let extensions = MarkdownExtensions::default()
+        .frontmatter()
+        .block_parser(|node, cx| {
+            if let Node::Yaml(_) = node {
+                let value = cx.node_source(node)?;
+                return Some(
+                    MarkdownNode::new("yaml", ())
+                        .text(value.to_owned())
+                        .markdown(value.to_owned()),
+                );
+            }
+            None
+        });
+    let editor = BlockEditorModel::from_markdown(source, extensions).unwrap();
+    assert_eq!(editor.source(), source);
 }
 
 #[test]

@@ -110,7 +110,7 @@ pub(crate) fn parse_editor_blocks(
     source: &str,
     extensions: Arc<MarkdownExtensions>,
 ) -> Result<(Vec<BlockNode>, usize), SharedString> {
-    let ast = source_ast(source);
+    let ast = source_ast(source, &extensions);
     let mut blocks = parse_source_blocks(source, extensions.as_ref(), ast.as_ref())?;
     let mut end = blocks
         .last()
@@ -132,11 +132,26 @@ pub(crate) fn parse_editor_blocks(
     Ok((blocks, end))
 }
 
-fn source_ast(source: &str) -> Option<Node> {
+fn source_ast(source: &str, extensions: &Arc<MarkdownExtensions>) -> Option<Node> {
     if !source.contains("[^") && !source.contains('<') {
         return None;
     }
+    // Published GPUI Base keeps these extension flags private. Determine
+    // them from syntax whose top-level shape depends on each flag, before
+    // using the source AST to recover definitions removed by GPUI's renderer.
     let mut options = ParseOptions::gfm();
+    let mdx = parse_markdown("{", extensions.clone()).is_err();
+    let html = !mdx
+        && parse_markdown("<!-- probe\n\nbody -->", extensions.clone())
+            .is_ok_and(|blocks| blocks.len() == 1);
+    options.constructs.frontmatter = parse_markdown("---\nprobe: true\n---", extensions.clone())
+        .is_ok_and(|blocks| blocks.len() == 1);
+    options.constructs.html_flow = html;
+    options.constructs.html_text = html;
+    options.constructs.mdx_expression_flow = mdx;
+    options.constructs.mdx_expression_text = mdx;
+    options.constructs.mdx_jsx_flow = mdx;
+    options.constructs.mdx_jsx_text = mdx;
     options.constructs.math_flow = true;
     options.constructs.math_text = true;
     markdown::to_mdast(source, &options).ok()
@@ -185,6 +200,10 @@ fn parse_source_blocks(
 // plugins. An unrecognised tag name reaches the source plugin, which restores
 // its original bytes. Changing one ASCII byte keeps every AST offset valid.
 fn collect_html_tags(node: &Node, tags: &mut Vec<HtmlTag>) {
+    // Footnote definitions are restored from their own original source span.
+    if matches!(node, Node::FootnoteDefinition(_)) {
+        return;
+    }
     if let Node::Html(html) = node
         && let Some(opening) = html.value.strip_prefix('<')
         && let Some(pos) = &html.position
