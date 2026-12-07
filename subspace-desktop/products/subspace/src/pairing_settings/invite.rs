@@ -56,7 +56,24 @@ impl Page {
         self.save_invite(Recipient::Device(self.selected), cx);
     }
 
+    pub(super) fn create_sign_in_invite(&mut self, cx: &mut Context<Self>) {
+        self.save_invite_for(
+            Recipient::Device(self.selected),
+            InviteNetwork::Separate,
+            cx,
+        );
+    }
+
     pub(super) fn save_invite(&mut self, target: Recipient, cx: &mut Context<Self>) {
+        self.save_invite_for(target, self.invite_network.clone(), cx);
+    }
+
+    fn save_invite_for(
+        &mut self,
+        target: Recipient,
+        network: InviteNetwork,
+        cx: &mut Context<Self>,
+    ) {
         if self.working
             || self.loading
             || (matches!(target, Recipient::NewMember { .. }) && !self.member_invites)
@@ -64,10 +81,10 @@ impl Page {
             return;
         }
         let new_member = matches!(target, Recipient::NewMember { .. });
-        let coordinator = match &self.invite_network {
+        let coordinator = match network {
             InviteNetwork::Unavailable => return,
             InviteNetwork::Separate => None,
-            InviteNetwork::Managed(origin) => Some(origin.clone()),
+            InviteNetwork::Managed(origin) => Some(origin),
         };
         self.message = None;
         self.working = true;

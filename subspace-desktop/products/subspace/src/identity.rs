@@ -71,6 +71,11 @@ pub(crate) fn configure_backend(
     Ok(())
 }
 
+/// The build's own identity provider and API URL, before any file or variable.
+pub(crate) fn stamped_connection() -> (&'static str, &'static str) {
+    (STAMPED.provider, STAMPED.api_url)
+}
+
 pub(crate) fn uses_pairing() -> bool {
     LAUNCH
         .get()

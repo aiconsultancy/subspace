@@ -3,6 +3,8 @@
 #[cfg(target_os = "macos")]
 mod cli_proxy;
 mod connection;
+mod connection_recovery;
+mod connection_setup;
 mod embedded_network;
 mod enrolment;
 mod fonts;
@@ -81,8 +83,8 @@ fn main() -> ExitCode {
             match configure(&descriptor) {
                 Ok(network) => network,
                 Err(failure) => {
-                    let window = desktop && !capturing();
-                    return connection::report(&descriptor.display_name, &failure, window);
+                    let window = desktop && !headless_capture();
+                    return connection_setup::report(&descriptor, &failure, window);
                 }
             }
         } else {
@@ -155,38 +157,27 @@ fn configure(
     descriptor: &subspace_framework::product::ProductDescriptor,
 ) -> Result<Option<embedded_network::EmbeddedNetwork>, launch::Failure> {
     let located = connection::locate(descriptor, env!("CARGO_PKG_VERSION"));
+    connection_recovery::guard_startup(located.as_deref())?;
     let file = located.as_deref().map_or(Ok(None), |path| {
         connection::read(path).map_err(|message| launch::Failure::File(path.to_owned(), message))
     })?;
     identity::configure_backend(file.as_ref(), identity::variables())?;
-    let network = embedded_network::start(located.as_deref())?;
     if identity::uses_pairing() {
-        let file = located.as_deref().ok_or_else(|| {
-            launch::Failure::Environment("Device pairing requires a private fleet profile.".into())
-        })?;
-        let profile = file.parent().ok_or_else(|| {
-            launch::Failure::File(
-                file.to_owned(),
-                "Device pairing needs a profile directory.".into(),
-            )
-        })?;
-        let network = network.as_ref().ok_or_else(|| {
-            launch::Failure::File(
-                file.to_owned(),
-                "Device pairing requires embedded Headscale.".into(),
-            )
-        })?;
-        pairing::start(profile, network.owner_invite_file.as_deref())
-            .map_err(|message| launch::Failure::File(file.to_owned(), message))?;
-        enrolment::use_profile(profile);
+        return pairing::configure(located.as_deref(), file.as_ref());
     }
-    Ok(network)
+    embedded_network::start(located.as_deref())
 }
 
 /// Whether this is a capture run, which must fail on standard error with a
 /// non-zero exit rather than wait in a window no one will close.
 fn capturing() -> bool {
     cfg!(debug_assertions) && std::env::var_os("SUBSPACE_CAPTURE_DIR").is_some()
+}
+
+fn headless_capture() -> bool {
+    let capture_failure =
+        cfg!(feature = "capture") && std::env::var_os("SUBSPACE_CAPTURE_STARTUP_FAILURE").is_some();
+    capturing() && !capture_failure
 }
 
 /// The Settings extensions this build's backend offers.

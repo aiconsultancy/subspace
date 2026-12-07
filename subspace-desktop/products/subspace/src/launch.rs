@@ -81,6 +81,50 @@ pub(crate) enum Failure {
     File(std::path::PathBuf, String),
     /// A run-time variable, or the build itself.
     Environment(String),
+    MissingPairingNetwork(std::path::PathBuf),
+    HeadscaleStartup(std::path::PathBuf, String),
+    Pairing(std::path::PathBuf, PairingError),
+    ConnectionSetup(std::path::PathBuf, String),
+}
+
+/// Why pairing at startup stopped, by kind, so recovery never reads prose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PairingError {
+    pub kind: PairingProblem,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PairingProblem {
+    /// The API address is not an HTTPS Subspace API address.
+    Address,
+    /// No sign-in invite where the profile expects one.
+    MissingInvite,
+    /// The invite file is not a private, well-formed sign-in invite.
+    InvalidInvite,
+    /// The saved invite names a different API origin.
+    InviteDestination,
+    /// The API refused or expired the invite.
+    InviteRefused,
+    /// The API could not confirm pairing over the chosen route.
+    Unreachable,
+    /// The saved device identity cannot be read; it is left unchanged.
+    UnreadableIdentity,
+    /// Anything setup cannot fix, such as a profile lock or key failure.
+    Other,
+}
+
+impl PairingError {
+    pub(crate) fn new(kind: PairingProblem, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn other(message: impl Into<String>) -> Self {
+        Self::new(PairingProblem::Other, message)
+    }
 }
 
 /// Resolves the launch from the stamped settings, the connection file, when
@@ -540,10 +584,11 @@ mod tests {
     }
 
     fn file(json: &str) -> Connection {
-        Connection {
-            path: "/fixture/subspace/connection.json".into(),
-            values: parse(json).unwrap(),
-        }
+        parse(
+            std::path::Path::new("/fixture/subspace/connection.json"),
+            json,
+        )
+        .unwrap()
     }
 
     #[test]

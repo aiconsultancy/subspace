@@ -38,7 +38,8 @@ app's built-in value.
 | Setting | Meaning |
 | --- | --- |
 | `api_url` | The Subspace API: HTTPS, or HTTP to this computer only (`127.0.0.1`, `[::1]` or `localhost`), optionally ending in `/api` |
-| `identity_provider` | `workos`, `entra`, `dev`, or empty for no sign-in |
+| `identity_provider` | `workos`, `entra`, `dev`, `pairing`, or empty for no sign-in |
+| `pairing_transport` | `embedded` (the default) for app-managed Headscale, or `system` to use a private network already connected in the operating system. This setting is only read from the file. |
 | `workos_client_id` | The WorkOS AuthKit client ID, such as `client_00000000000000000000000000` |
 | `workos_api_url` | The WorkOS API; the default is `https://api.workos.com` |
 | `workos_redirect_port` | A fixed loopback port for WorkOS's redirect, as text or a number |
@@ -87,13 +88,67 @@ start. The file's values are checked after the variables, so a variable can
 correct one. A problem is the file's when the setting at fault took its
 value from the file, and the variable's otherwise. That includes a sign-in setting
 sign-in could not use, such as `"WorkOS"` for `workos` (names are lower
-case) or a malformed `workos_api_url`. It shows a window naming the file,
-the setting and the problem, with **Quit**; closing the window quits too.
-Correct or remove the file and open the app again. Started from a terminal,
-it also prints the problem there. `subspace upgrade`, `subspace about` and
+case) or a malformed `workos_api_url`. If the window offers **Set up this
+device**, use it to correct the pairing settings. For other file errors,
+Subspace names the file and the problem. Select the text or use **Copy
+details**, then quit before correcting the file. A headless command prints
+the problem instead. `subspace upgrade`, `subspace about` and
 `subspace --version` read no settings and work whatever the file holds.
 
+If Subspace cannot restore an interrupted setup, keep `connection-setup.json`
+and any backups beside it in place. Share the startup diagnostic with your
+administrator, not the backup files: they may contain credentials.
+
 ## Embedded private access
+
+On a paired computer, ask the operator to create a **device invite** in
+**Settings → Headscale**. Open Subspace on the new device, choose **Import a
+device invite**, and select the saved file. Check the server address before
+choosing **Save and continue**. Keep the invite private and use it once.
+
+For a headless installation, import the file from a terminal instead:
+
+```sh
+subspace --import-enrolment /path/to/subspace-enrolment.json
+```
+
+On macOS, use the executable at `Subspace.app/Contents/MacOS/subspace` if
+`subspace` is not on your path.
+
+### Use an existing private network
+
+If Tailscale, Cloudflare WARP or another private network already routes your
+device to the deployment, connect it before opening Subspace. In the setup
+window, choose **Use an existing private network** and check the Subspace
+API address. If the window asks for an invite, have a paired user choose
+**Create sign-in invite…** in **Settings → Headscale**. Use **Choose sign-in
+invite…** to select that file, then **Save and continue**. A device already
+paired with the same API does not need a new invite.
+
+For a headless installation, use:
+
+```json
+{
+  "api_url": "https://api.example.com",
+  "identity_provider": "pairing",
+  "pairing_transport": "system"
+}
+```
+
+Use the deployment's actual HTTPS API origin. If you need a sign-in invite,
+put the file beside `connection.json` as `device-invite` with owner-only
+permissions (`chmod 600 device-invite` on macOS and Linux). Open Subspace
+to redeem it.
+
+The operating system must also provide DNS and reachability for the IRC
+and fleet services you use. The app does not start its Headscale helper or
+apply routes from `embedded-network.json` in `system` mode. If an embedded
+Headscale connection fails, Subspace does not switch to `system` mode.
+For manually configured fleet Space addresses, use `fleet-sites.json` in
+the profile directory, with the same object as the `fleet_sites` field
+below.
+
+### Configure embedded Headscale
 
 Builds with the embedded network helper can join a Headscale network from
 Subspace. Put `embedded-network.json` beside `connection.json`, which

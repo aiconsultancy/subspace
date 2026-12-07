@@ -1,0 +1,9 @@
+{
+  "title": "Configure the connection without leaving Subspace",
+  "description": "Startup offers a native invite picker and a form for an existing private network.",
+  "background": "#f3f5f8",
+  "panels": [
+    { "image": "setup-before.png" },
+    { "image": "setup-device-selected.png" }
+  ]
+}

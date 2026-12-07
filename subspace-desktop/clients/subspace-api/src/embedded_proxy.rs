@@ -108,12 +108,21 @@ pub(crate) fn tls() -> ureq::tls::TlsConfig {
 /// Connects the device-enrolment exchange only via the configured private API proxy.
 pub fn pairing_agent() -> Result<ureq::Agent, Error> {
     let proxy = blocking().ok_or(Error::InvalidRequest)?;
-    Ok(ureq::Agent::config_builder()
-        .proxy(Some(proxy))
+    Ok(pairing_agent_with(Some(proxy)))
+}
+
+/// Connects over a private network configured in the operating system.
+pub fn system_pairing_agent() -> ureq::Agent {
+    pairing_agent_with(None)
+}
+
+fn pairing_agent_with(proxy: Option<ureq::Proxy>) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .proxy(proxy)
         .tls_config(tls())
         .https_only(true)
         .max_redirects(0)
         .timeout_global(Some(PAIRING_TIMEOUT))
         .build()
-        .into())
+        .into()
 }

@@ -1,0 +1,9 @@
+{
+  "title": "Startup explains how to pair this device",
+  "description": "The dialog names the missing profile, offers both network routes and lets you select or copy the details.",
+  "background": "#f3f5f8",
+  "panels": [
+    { "image": "startup-before.png" },
+    { "image": "startup-after.png" }
+  ]
+}

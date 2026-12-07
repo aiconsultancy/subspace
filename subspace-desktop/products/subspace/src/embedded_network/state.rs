@@ -10,15 +10,13 @@ const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 #[cfg(unix)]
 const GROUP_OR_OTHER_MODE: u32 = 0o077;
 
-pub(super) fn state_directory(profile: &Path, control: &Url) -> Result<PathBuf, String> {
+pub(super) fn state_path(profile: &Path, control: &Url) -> Result<PathBuf, String> {
     let host = control_host(control)?;
-    let path = profile.join(format!(
+    Ok(profile.join(format!(
         "embedded-{}-{}",
         host,
         control.port_or_known_default().unwrap_or(HTTPS_PORT)
-    ));
-    create_private_directory(&path)?;
-    Ok(path)
+    )))
 }
 
 fn control_host(control: &Url) -> Result<&str, String> {
@@ -41,7 +39,7 @@ fn control_host(control: &Url) -> Result<&str, String> {
     Ok(host)
 }
 
-fn create_private_directory(path: &Path) -> Result<(), String> {
+pub(super) fn create_private_directory(path: &Path) -> Result<(), String> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
