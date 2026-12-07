@@ -3,6 +3,8 @@
 #[cfg(target_os = "macos")]
 mod cli_proxy;
 mod connection;
+mod connection_recovery;
+mod connection_setup;
 mod embedded_network;
 mod enrolment;
 mod fonts;
@@ -82,7 +84,7 @@ fn main() -> ExitCode {
                 Ok(network) => network,
                 Err(failure) => {
                     let window = desktop && !headless_capture();
-                    return connection::report(&descriptor.display_name, &failure, window);
+                    return connection_setup::report(&descriptor, &failure, window);
                 }
             }
         } else {
@@ -155,6 +157,7 @@ fn configure(
     descriptor: &subspace_framework::product::ProductDescriptor,
 ) -> Result<Option<embedded_network::EmbeddedNetwork>, launch::Failure> {
     let located = connection::locate(descriptor, env!("CARGO_PKG_VERSION"));
+    connection_recovery::guard_startup(located.as_deref())?;
     let file = located.as_deref().map_or(Ok(None), |path| {
         connection::read(path).map_err(|message| launch::Failure::File(path.to_owned(), message))
     })?;

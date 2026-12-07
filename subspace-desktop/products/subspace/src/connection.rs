@@ -198,10 +198,17 @@ pub(crate) fn describe(failure: &Failure) -> String {
              Missing file: {}",
             profile.join("embedded-network.json").display(),
         ),
-        Failure::Pairing(profile, message) => format!(
-            "Could not pair this device using the profile at {}.\n\n{message}",
-            profile.display()
+        Failure::HeadscaleStartup(path, message) => {
+            format!("{message}\n\nHeadscale profile: {}", path.display())
+        }
+        Failure::Pairing(profile, error) => format!(
+            "Could not pair this device using the profile at {}.\n\n{}",
+            profile.display(),
+            error.message
         ),
+        Failure::ConnectionSetup(profile, message) => {
+            format!("{message}\n\nProfile: {}", profile.display())
+        }
     }
 }
 

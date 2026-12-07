@@ -1,38 +1,28 @@
 //! A one-use operator export and first-run import for an embedded network and pairing invite.
+mod bundle;
+
 use std::fs;
 use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use subspace_api_client::pairing::Invite;
 use subspace_framework::product::ProductDescriptor;
 use url::Url;
 
+use self::bundle::{Bundle, read_bundle};
+pub(crate) use self::bundle::{DeviceInvite, read_device_invite};
+
 static TEMPLATE: OnceLock<Value> = OnceLock::new();
 
-const MAX_BYTES: usize = 256 * 1024;
-const MIN_HEADSCALE_KEY_LENGTH: usize = 12;
-const MAX_HEADSCALE_KEY_LENGTH: usize = 512;
-const PAIRING_CODE_LENGTH: usize = 64;
 #[cfg(unix)]
 const OTHER_PERMISSION_BITS: u32 = 0o077;
-const PAIRING_FILE: &str = "device-invite";
-const NETWORK_FILE: &str = "embedded-network.json";
-const NETWORK_KEY: &str = "embedded-network.key";
+pub(crate) const PAIRING_FILE: &str = "device-invite";
+pub(crate) const NETWORK_FILE: &str = "embedded-network.json";
+pub(crate) const NETWORK_KEY: &str = "embedded-network.key";
 const CONNECTION: &str = "connection.json";
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Bundle {
-    version: u32,
-    api_url: String,
-    network: Value,
-    headscale_key: String,
-    device_invite: String,
-}
 
 pub(crate) fn use_profile(profile: &Path) {
     if let Ok(contents) = fs::read(profile.join(NETWORK_FILE))
@@ -105,52 +95,11 @@ fn import(path: &Path, descriptor: &ProductDescriptor, version: &str) -> Result<
     install(bundle, profile)
 }
 
-fn read_bundle(path: &Path) -> Result<Bundle, String> {
-    let invalid = || "This file is not a valid Subspace enrolment invite.".to_owned();
-    let file = fs::File::open(path).map_err(|_| "The enrolment invite could not be opened.")?;
-    let mut data = Vec::new();
-    file.take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut data)
-        .map_err(|_| invalid())?;
-    if data.len() > MAX_BYTES {
-        return Err(invalid());
-    }
-    let mut bundle: Bundle = serde_json::from_slice(&data).map_err(|_| invalid())?;
-    if bundle.version != 1
-        || subspace_api_client::api_base(&bundle.api_url).is_err()
-        || origin(&bundle.api_url).is_none()
-        || bundle
-            .network
-            .get("control_url")
-            .and_then(Value::as_str)
-            .and_then(origin)
-            .is_none()
-        || !credential(
-            &bundle.headscale_key,
-            MIN_HEADSCALE_KEY_LENGTH,
-            MAX_HEADSCALE_KEY_LENGTH,
-        )
-        || !bundle
-            .device_invite
-            .strip_prefix("spair1.")
-            .is_some_and(|secret| credential(secret, PAIRING_CODE_LENGTH, PAIRING_CODE_LENGTH))
-    {
-        return Err(invalid());
-    }
-    bundle.network["owner_invite_file"] = json!(PAIRING_FILE);
-    Ok(bundle)
-}
-
-fn credential(value: &str, min: usize, max: usize) -> bool {
-    (min..=max).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-}
-
 fn install(bundle: Bundle, profile: &Path) -> Result<(), String> {
     fs::create_dir_all(profile).map_err(|_| "Could not create the profile directory.")?;
     let lock = crate::pairing::lock_enrolment(profile)?;
+    crate::connection_recovery::settle_locked(profile)
+        .map_err(|failure| crate::connection::describe(&failure))?;
     if !matches!(profile.join("paired-device.json").symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
     {
         return Err("This profile already has a device identity. Use a fresh profile.".into());

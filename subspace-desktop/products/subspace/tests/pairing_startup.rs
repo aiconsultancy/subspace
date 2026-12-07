@@ -2,6 +2,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use serde_json::json;
+
 fn startup_failure(profile: &Path) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_subspace"))
         .arg("--check-local-demo")
@@ -49,4 +51,64 @@ fn an_invalid_headscale_profile_does_not_fall_back_to_system_routing() {
         message.contains("Invalid embedded network settings"),
         "{message}"
     );
+}
+
+#[test]
+fn a_missing_sign_in_invite_creates_no_device_identity() {
+    let profile = tempfile::tempdir().unwrap();
+    fs::write(
+        profile.path().join("connection.json"),
+        r#"{"pairing_transport":"system"}"#,
+    )
+    .unwrap();
+    let message = startup_failure(profile.path());
+    assert!(message.contains("No sign-in invite was found"), "{message}");
+    assert!(!profile.path().join("paired-device.json").exists());
+}
+
+#[test]
+fn an_unreadable_device_identity_is_left_unchanged() {
+    let profile = tempfile::tempdir().unwrap();
+    fs::write(
+        profile.path().join("connection.json"),
+        r#"{"pairing_transport":"system"}"#,
+    )
+    .unwrap();
+    let identity = profile.path().join("paired-device.json");
+    fs::write(&identity, "{").unwrap();
+    let message = startup_failure(profile.path());
+    assert!(message.contains("cannot be read"), "{message}");
+    assert_eq!(fs::read_to_string(&identity).unwrap(), "{");
+}
+
+#[test]
+fn startup_uses_the_previous_route_after_an_interrupted_save() {
+    let profile = tempfile::tempdir().unwrap();
+    let path = profile.path();
+    let connection = path.join("connection.json");
+    let original = r#"{"pairing_transport":"embedded"}"#;
+    fs::write(path.join("connection.json.backup-1"), original).unwrap();
+    fs::write(&connection, r#"{"pairing_transport":"system"}"#).unwrap();
+    let journal = path.join("connection-setup.json");
+    fs::write(
+        &journal,
+        json!({
+            "version": 1,
+            "committed": false,
+            "files": [{
+                "name": "connection.json",
+                "backup": "connection.json.backup-1",
+                "keep": false,
+                "sha256": "151e52600b21baea789988d7cdedc79c26bddeb2027ec2dab016ff8e0f34c721"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let message = startup_failure(path);
+    assert!(message.contains("Missing Headscale profile"), "{message}");
+    assert_eq!(fs::read_to_string(&connection).unwrap(), original);
+    assert!(!journal.exists());
+    assert!(!path.join("paired-device.json").exists());
 }

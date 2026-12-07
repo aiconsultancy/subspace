@@ -88,29 +88,40 @@ start. The file's values are checked after the variables, so a variable can
 correct one. A problem is the file's when the setting at fault took its
 value from the file, and the variable's otherwise. That includes a sign-in setting
 sign-in could not use, such as `"WorkOS"` for `workos` (names are lower
-case) or a malformed `workos_api_url`. It shows a window naming the file,
-the setting and the problem. Select the text or use **Copy details**.
-Choose **Quit** or close the window to exit.
-Correct or remove the file and open the app again. Started from a terminal,
-it also prints the problem there. `subspace upgrade`, `subspace about` and
+case) or a malformed `workos_api_url`. If the window offers **Set up this
+device**, use it to correct the pairing settings. For other file errors,
+Subspace names the file and the problem. Select the text or use **Copy
+details**, then quit before correcting the file. A headless command prints
+the problem instead. `subspace upgrade`, `subspace about` and
 `subspace --version` read no settings and work whatever the file holds.
 
 ## Embedded private access
 
-For pairing with embedded Headscale, have an enrolled user create a **device
-invite** in **Settings → Headscale**. Import the saved file on the new device:
+On a paired computer, ask the operator to create a **device invite** in
+**Settings → Headscale**. Open Subspace on the new device, choose **Import a
+device invite**, and select the saved file. Check the server address before
+choosing **Save and continue**. Keep the invite private and use it once.
+
+For a headless installation, import the file from a terminal instead:
 
 ```sh
 subspace --import-enrolment /path/to/subspace-enrolment.json
 ```
 
 On macOS, use the executable at `Subspace.app/Contents/MacOS/subspace` if
-`subspace` is not on your path. Keep the invite private and use it once.
+`subspace` is not on your path.
 
 ### Use an existing private network
 
 If Tailscale, Cloudflare WARP or another private network already routes your
-device to the deployment, connect it before opening Subspace and use:
+device to the deployment, connect it before opening Subspace. In the setup
+window, choose **Use an existing private network** and check the Subspace
+API address. If the window asks for an invite, have a paired user choose
+**Create sign-in invite…** in **Settings → Headscale**. Use **Choose sign-in
+invite…** to select that file, then **Save and continue**. A device already
+paired with the same API does not need a new invite.
+
+For a headless installation, use:
 
 ```json
 {
@@ -120,12 +131,10 @@ device to the deployment, connect it before opening Subspace and use:
 }
 ```
 
-Use the deployment's actual HTTPS API origin. Have an enrolled user choose
-**Create sign-in invite…** in **Settings → Headscale**. Put the resulting
-`device-invite` beside `connection.json` with owner-only permissions
-(`chmod 600 device-invite` on macOS and Linux). Open Subspace to redeem it.
-If this device is already paired with the same API, its existing device
-identity works without another invite.
+Use the deployment's actual HTTPS API origin. If you need a sign-in invite,
+put the file beside `connection.json` as `device-invite` with owner-only
+permissions (`chmod 600 device-invite` on macOS and Linux). Open Subspace
+to redeem it.
 
 The operating system must also provide DNS and reachability for the IRC
 and fleet services you use. The app does not start its Headscale helper or

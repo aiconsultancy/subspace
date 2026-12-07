@@ -14,6 +14,14 @@ use profile::{Destinations, Settings, operator_url};
 
 const SETTINGS_FILE: &str = "embedded-network.json";
 
+/// Checks the routes without creating network state or reading keys.
+pub(crate) fn valid_settings(contents: &[u8], api: &Url) -> bool {
+    let Ok(settings) = serde_json::from_slice::<Settings>(contents) else {
+        return false;
+    };
+    FleetConnection::from(&settings).is_ok() && settings.validate(api).is_ok()
+}
+
 pub(crate) struct EmbeddedNetwork {
     _running: helper::Running,
     pub(crate) owner_invite_file: Option<String>,
@@ -99,7 +107,7 @@ pub(crate) fn start(connection_file: Option<&Path>) -> Result<Option<EmbeddedNet
             return Ok(None);
         }
         Err(_) => {
-            return Err(Failure::File(
+            return Err(Failure::HeadscaleStartup(
                 path,
                 "The network settings cannot be read.".into(),
             ));
@@ -107,7 +115,7 @@ pub(crate) fn start(connection_file: Option<&Path>) -> Result<Option<EmbeddedNet
     };
     start_with(profile, &contents)
         .map(Some)
-        .map_err(|message| Failure::File(path, message))
+        .map_err(|message| Failure::HeadscaleStartup(path, message))
 }
 
 fn start_with(profile: &Path, contents: &[u8]) -> Result<EmbeddedNetwork, String> {

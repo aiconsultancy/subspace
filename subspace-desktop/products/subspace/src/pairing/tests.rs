@@ -14,10 +14,11 @@ use subspace_framework::core::vault;
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 use url::Url;
 
-use super::Enrollment;
+use super::{Enrollment, check_identity_store};
+use crate::launch::PairingProblem;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
-const INVITE: &str = "spair1.fixture";
+const INVITE: &str = "spair1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 #[test]
 fn https_pairing_saves_the_device_only_after_api_confirmation() {
@@ -44,6 +45,44 @@ fn https_pairing_saves_the_device_only_after_api_confirmation() {
         }
         server.recv_timeout(TIMEOUT).unwrap();
     }
+}
+
+#[test]
+fn a_fresh_pairing_keeps_no_key_without_a_usable_invite() {
+    let profile = tempfile::tempdir().unwrap();
+    let store = profile.path().join("paired-device.json");
+    let enrollment = Enrollment {
+        store: vault::file(store.clone()),
+        active: "active".into(),
+        pending: "pending".into(),
+        base: Url::parse("https://api.example.com").unwrap(),
+        http: ureq::Agent::new_with_defaults(),
+    };
+    let missing = enrollment.enroll(profile.path(), Some("device-invite"));
+    assert_eq!(missing.err().unwrap().kind, PairingProblem::MissingInvite);
+    let invite = profile.path().join("device-invite");
+    for (text, mode) in [("spair1.short", 0o600), (INVITE, 0o644)] {
+        fs::write(&invite, text).unwrap();
+        fs::set_permissions(&invite, fs::Permissions::from_mode(mode)).unwrap();
+        let invalid = enrollment.enroll(profile.path(), Some("device-invite"));
+        assert_eq!(invalid.err().unwrap().kind, PairingProblem::InvalidInvite);
+    }
+    assert!(!store.exists());
+}
+
+#[test]
+fn an_unreadable_identity_store_is_never_read_as_empty() {
+    let profile = tempfile::tempdir().unwrap();
+    let store = profile.path().join("paired-device.json");
+    assert!(check_identity_store(&store).is_ok());
+    for text in ["{", "[]", r#"{"origin:device": 1}"#] {
+        fs::write(&store, text).unwrap();
+        let error = check_identity_store(&store).unwrap_err();
+        assert_eq!(error.kind, PairingProblem::UnreadableIdentity);
+        assert_eq!(fs::read_to_string(&store).unwrap(), text);
+    }
+    fs::write(&store, r#"{"origin:device": "{}"}"#).unwrap();
+    assert!(check_identity_store(&store).is_ok());
 }
 
 fn pairing_server(status: &'static str) -> (Url, ureq::Agent, Receiver<()>) {

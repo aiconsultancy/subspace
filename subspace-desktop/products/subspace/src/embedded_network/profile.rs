@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::state::{enrolment_key, state_directory};
+use super::state::{create_private_directory, enrolment_key, state_path};
 
 const KEY_FILE: &str = "embedded-network.key";
 const MAX_NETWORKS: usize = 16;
@@ -57,6 +57,13 @@ pub(super) struct Network {
     pub(super) targets: BTreeMap<String, SocketAddr>,
 }
 
+struct NetworkPlan {
+    control: Url,
+    state_dir: PathBuf,
+    key_path: PathBuf,
+    targets: BTreeMap<String, SocketAddr>,
+}
+
 #[derive(Default)]
 pub(super) struct Destinations {
     used: BTreeSet<String>,
@@ -71,6 +78,24 @@ impl Settings {
         profile: &Path,
         api: &Url,
     ) -> Result<(Network, Vec<Network>, Destinations), String> {
+        let (primary, additional, destinations) = self.routes(profile, api)?;
+        let primary = primary.open()?;
+        let additional = additional
+            .into_iter()
+            .map(NetworkPlan::open)
+            .collect::<Result<_, _>>()?;
+        Ok((primary, additional, destinations))
+    }
+
+    pub(super) fn validate(self, api: &Url) -> Result<(), String> {
+        self.routes(Path::new(""), api).map(drop)
+    }
+
+    fn routes(
+        self,
+        profile: &Path,
+        api: &Url,
+    ) -> Result<(NetworkPlan, Vec<NetworkPlan>, Destinations), String> {
         let mut destinations = Destinations::default();
         let api_host = api.host().ok_or("The API address needs a hostname.")?;
         let api_port = api
@@ -94,7 +119,7 @@ impl Settings {
         if self.additional_networks.len() >= MAX_NETWORKS {
             return Err("Configure no more than sixteen Headscale networks.".into());
         }
-        let primary = Network::prepare(
+        let primary = plan_network(
             profile,
             &self.control_url,
             targets,
@@ -108,7 +133,7 @@ impl Settings {
             if targets.is_empty() {
                 return Err("Each Headscale network needs a private service.".into());
             }
-            let network = Network::prepare(profile, &settings.control_url, targets, None)?;
+            let network = plan_network(profile, &settings.control_url, targets, None)?;
             if !configured.insert(network.state_dir.clone()) {
                 return Err("Put each coordinator's service origins in one network.".into());
             }
@@ -121,18 +146,34 @@ impl Settings {
     }
 }
 
-impl Network {
-    fn prepare(
-        profile: &Path,
-        control_url: &str,
-        targets: BTreeMap<String, SocketAddr>,
-        primary_key: Option<PathBuf>,
-    ) -> Result<Self, String> {
-        let control = Url::parse(control_url).map_err(|_| "Invalid Headscale address.")?;
-        let state_dir = state_directory(profile, &control)?;
-        let key_path = primary_key.unwrap_or_else(|| state_dir.join(KEY_FILE));
+fn plan_network(
+    profile: &Path,
+    control_url: &str,
+    targets: BTreeMap<String, SocketAddr>,
+    primary_key: Option<PathBuf>,
+) -> Result<NetworkPlan, String> {
+    let control = Url::parse(control_url).map_err(|_| "Invalid Headscale address.")?;
+    let state_dir = state_path(profile, &control)?;
+    let key_path = primary_key.unwrap_or_else(|| state_dir.join(KEY_FILE));
+    Ok(NetworkPlan {
+        control,
+        state_dir,
+        key_path,
+        targets,
+    })
+}
+
+impl NetworkPlan {
+    fn open(self) -> Result<Network, String> {
+        let Self {
+            control,
+            state_dir,
+            key_path,
+            targets,
+        } = self;
+        create_private_directory(&state_dir)?;
         let key = enrolment_key(&key_path)?;
-        Ok(Self {
+        Ok(Network {
             control_url: control.to_string(),
             state_dir,
             auth_key_file: key.as_ref().map(|_| key_path),

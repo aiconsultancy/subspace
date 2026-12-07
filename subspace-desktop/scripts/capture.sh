@@ -22,7 +22,8 @@
 #   CAPTURE_STATE='{...}'      keys merged into state.json
 #   CAPTURE_CONFIG='{...}'     keys merged into config.json, such as boards
 #                              (Linux rejects a webBoards.fleet-console entry)
-#   CAPTURE_STARTUP_FAILURE=1 capture the missing Headscale profile for device pairing
+#   CAPTURE_STARTUP_FAILURE=1 capture the missing Headscale profile for device pairing;
+#                              use system for a system route without a sign-in invite
 #   CAPTURE_RUNS_DELAY=<secs>  hold each Actions run list
 #   CAPTURE_ITEM_DELAY=<secs>  hold each GitHub issue or pull request detail read
 #   CAPTURE_IRC_CONFIG=<file>  IRC board config; use scripts/irc-test-server.sh
@@ -334,11 +335,16 @@ if [ -n "${CAPTURE_API_UNREACHABLE:-}" ]; then
     # Port 9 (discard) on loopback, where no capture server listens.
     subspace_api="http://127.0.0.1:9"
 fi
-if [ -z "${CAPTURE_NO_API:-}" ]; then
+if [ -z "${CAPTURE_NO_API:-}" ] && [ -z "${CAPTURE_STARTUP_FAILURE:-}" ]; then
     app_env+=("SUBSPACE_API_URL=$subspace_api/api" "SUBSPACE_API_ACCESS_JWT_FILE=$fixture/access-jwt")
 fi
 if [ -n "${CAPTURE_STARTUP_FAILURE:-}" ]; then
-    app_env+=("SUBSPACE_CAPTURE_STARTUP_FAILURE=1" "SUBSPACE_API_URL=https://api.example.test" "SUBSPACE_IDENTITY_PROVIDER=pairing")
+    app_env+=("SUBSPACE_CAPTURE_STARTUP_FAILURE=1" "SUBSPACE_DESKTOP_DIR=$config_dir" "SUBSPACE_IDENTITY_PROVIDER=pairing")
+    transport=embedded
+    if [ "$CAPTURE_STARTUP_FAILURE" = system ]; then transport=system; fi
+    (umask 077; jq -n --arg transport "$transport" \
+        '{api_url:"https://api.example.test", pairing_transport:$transport}' \
+        >"$config_dir/connection.json")
 fi
 if [ -n "${CAPTURE_MOVE_UNCONFIRMED:-}" ]; then app_env+=(SUBSPACE_CAPTURE_MOVE_UNCONFIRMED=1); fi
 if [ -n "${CAPTURE_HEADSCALE_SETTINGS:-}" ]; then

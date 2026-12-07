@@ -1,5 +1,21 @@
 # Pairing startup and private network access
 
+[Intent for in-app startup recovery](intent.md) ·
+[Behaviour specification](spec.md) · [Delivery](delivery.md) ·
+[External references](ext-refs.md)
+
+## In-app setup
+
+The startup window offers a device invite picker and an existing private
+network form. Both let users save and continue without editing a file.
+
+![Startup connection setup before and after](evidence/setup-review.png)
+
+[Before capture](evidence/setup-before.png) ·
+[Device invite form](evidence/setup-device-invite.png) ·
+[Selected device invite](evidence/setup-device-selected.png) ·
+[Existing private network form](evidence/setup-private-network.png)
+
 ## Intent
 
 Help a new device connect without guessing which file is missing. A
@@ -9,8 +25,8 @@ that route.
 ## Behaviour
 
 - Embedded Headscale stays the default. If its profile is missing, the
-  startup window names the profile and explains how to import an enrolment
-  file. Startup failures can be selected or copied with **Copy details**.
+  startup window lets the user import a device invite or select an existing
+  private network. **Copy details** copies the startup diagnostic.
 - `pairing_transport: "system"` in `connection.json` selects the
   operating system's network explicitly. The device still pairs with the
   HTTPS API. It uses its existing device identity or a sign-in invite.
