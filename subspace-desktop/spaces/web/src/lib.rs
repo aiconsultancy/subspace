@@ -12,6 +12,8 @@ mod bridge;
 #[cfg(target_os = "macos")]
 mod browser_session;
 pub mod builtin;
+#[cfg(any(target_os = "macos", all(windows, feature = "agentsview")))]
+mod fleet_picker;
 pub mod fleet_sites;
 pub mod install;
 pub mod manager;
@@ -64,7 +66,7 @@ pub fn create(board: &WebBoardConfig, _window: &mut Window, cx: &mut App) -> Das
     DashboardHandle::from_entity(cx.new(|cx| WebBoard::with_config(config, cx)))
 }
 
-/// A fleet service follows the selected initiative and owns a fresh view for each origin.
+/// A fleet service owns a fresh view for each origin.
 #[cfg(target_os = "macos")]
 pub fn create_fleet_site(
     service: fleet_sites::Service,
@@ -74,6 +76,9 @@ pub fn create_fleet_site(
 ) -> DashboardHandle {
     let catalogue = Catalog::shared(cx);
     catalogue.update(cx, |catalogue, cx| catalogue.refresh(cx));
+    if service == fleet_sites::Service::CliProxyApi {
+        fleet_picker::Picks::install(cx);
+    }
     DashboardHandle::from_entity(cx.new(|cx| {
         let config = WebBoardConfig {
             id: service.id().to_owned(),
@@ -86,13 +91,20 @@ pub fn create_fleet_site(
         let mut board = WebBoard::with_config(config, cx);
         board.fleet_site = Some(service);
         board.managed_session = managed_session;
-        let selected = board.fleet_site_selection(service, catalogue.read(cx));
+        let selected = board.fleet_site_selection(service, catalogue.read(cx), cx);
         board.select_fleet_site(service, selected, window, cx);
         cx.observe_in(&catalogue, window, move |board, catalogue, window, cx| {
-            let selected = board.fleet_site_selection(service, catalogue.read(cx));
+            let selected = board.fleet_site_selection(service, catalogue.read(cx), cx);
             board.select_fleet_site(service, selected, window, cx);
         })
         .detach();
+        if service == fleet_sites::Service::CliProxyApi {
+            cx.observe_global_in::<fleet_picker::Picks>(window, move |board, window, cx| {
+                let selected = board.fleet_site_selection(service, catalogue.read(cx), cx);
+                board.select_fleet_site(service, selected, window, cx);
+            })
+            .detach();
+        }
         board
     }))
 }
@@ -134,7 +146,7 @@ pub struct WebBoard {
     #[cfg(target_os = "macos")]
     officers: officer_code::Officers,
     #[cfg(target_os = "macos")]
-    officer_menu: Option<officer_code::OpenMenu>,
+    native_menu: Option<fleet_picker::OpenMenu>,
     #[cfg(target_os = "macos")]
     managed_session: officer_code::ManagedSession,
 }
@@ -170,7 +182,7 @@ impl WebBoard {
             #[cfg(target_os = "macos")]
             officers: officer_code::Officers::default(),
             #[cfg(target_os = "macos")]
-            officer_menu: None,
+            native_menu: None,
             #[cfg(target_os = "macos")]
             managed_session: |_, _| None,
         }
@@ -181,6 +193,7 @@ impl WebBoard {
         &mut self,
         service: fleet_sites::Service,
         catalogue: &Catalog,
+        cx: &App,
     ) -> Option<(String, String)> {
         match service {
             fleet_sites::Service::OfficerCode => self.officers.follow(
@@ -188,7 +201,14 @@ impl WebBoard {
                     .selected()
                     .and_then(|item| item.fleet_id.as_deref()),
             ),
-            _ => fleet_site_selection(service, catalogue),
+            fleet_sites::Service::CliProxyApi => {
+                fleet_picker::Picks::selected(service, catalogue, cx)
+                    .map(|fleet| (fleet.id, fleet.address))
+                    .or_else(|| fleet_site_selection(service, catalogue))
+            }
+            fleet_sites::Service::AgentsView | fleet_sites::Service::Previews => {
+                fleet_site_selection(service, catalogue)
+            }
         }
     }
 
@@ -206,6 +226,9 @@ impl WebBoard {
         if self.selected_fleet.as_deref() == fleet
             && matches!(&self.config.source, WebBoardSource::Url(previous) if previous == address)
         {
+            if service == fleet_sites::Service::CliProxyApi {
+                cx.notify();
+            }
             return;
         }
         if let Some(session) = self.source.session() {
@@ -378,9 +401,15 @@ impl WebBoard {
         if let Some(page) = &self.page {
             let shown = self.active && !self.covered;
             #[cfg(target_os = "macos")]
-            let shown = shown && self.officer_menu.is_none();
+            let shown = shown && self.native_menu.is_none();
             page.set_shown(shown, cx);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_native_menu(&mut self, menu: Option<fleet_picker::OpenMenu>, cx: &mut Context<Self>) {
+        self.native_menu = menu;
+        self.sync_shown(cx);
     }
 
     pub(crate) fn navigate(
@@ -543,6 +572,10 @@ impl Dashboard for WebBoard {
 
     fn deactivate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.active = false;
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = self.native_menu.take() {
+            menu.dismiss(cx);
+        }
         self.sync_shown(cx);
     }
 
@@ -565,19 +598,22 @@ impl Dashboard for WebBoard {
 
     #[cfg(target_os = "macos")]
     fn commands(&self, cx: &Context<Self>) -> Vec<subspace_framework::dashboard::PaletteCommand> {
+        if self.fleet_site == Some(fleet_sites::Service::CliProxyApi) {
+            return fleet_picker::commands(fleet_sites::Service::CliProxyApi, cx);
+        }
         officer_code::commands(self, cx)
     }
 
     #[cfg(target_os = "macos")]
     fn modal(&self, _cx: &App) -> Option<subspace_framework::dashboard::Modal> {
-        self.officer_menu
+        self.native_menu
             .as_ref()
             .map(|_| subspace_framework::dashboard::Modal::Menu)
     }
 
     #[cfg(target_os = "macos")]
     fn dismiss(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(menu) = self.officer_menu.take() {
+        if let Some(menu) = self.native_menu.take() {
             menu.dismiss(cx);
             self.sync_shown(cx);
         }

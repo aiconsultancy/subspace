@@ -3,25 +3,24 @@
 mod connection;
 mod settings;
 mod state;
+mod view;
 
 use std::time::Duration;
 
 use gpui_kit::{
-    App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+    App, Context, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Window,
 };
 use subspace_api_client::initiatives::Catalog;
 use subspace_framework::dashboard::{
-    Dashboard, DashboardEvent, Services, ThemeId, Tokens,
-    action::{Intent, icon_button},
-    feedback, links,
+    Dashboard, DashboardEvent, Modal, PaletteCommand, Services, ThemeId,
     settings::{BoardSettings, SettingsEditorFactory},
-    workspace,
 };
-use subspace_framework::lucide::IconName;
 
-use crate::fleet_sites::Service;
 use crate::page::PageEvent;
+use crate::{
+    fleet_picker::{OpenMenu, Picks},
+    fleet_sites::Service,
+};
 pub(crate) use connection::Connection;
 pub(crate) use state::ConnectionEvent;
 use state::State;
@@ -34,8 +33,10 @@ pub struct AgentsView {
     state: State,
     active: bool,
     covered: bool,
+    native_menu: Option<OpenMenu>,
     _settings: Subscription,
     _initiative: Subscription,
+    _fleet_choice: Subscription,
     _theme: Subscription,
     _poll: gpui_kit::Task<()>,
     mirror: crate::mirror::Mirror,
@@ -47,10 +48,8 @@ impl AgentsView {
             .try_global::<Services>()
             .and_then(|services| services.config.board_settings.get(Self::ID));
         let empty = Default::default();
-        Connection::for_selection(
-            Service::AgentsView.selected(catalogue),
-            saved.unwrap_or(&empty),
-        )
+        let address = selected_address(catalogue, cx);
+        Connection::for_selection(address.as_deref(), saved.unwrap_or(&empty))
     }
 
     fn apply_connection(
@@ -59,12 +58,10 @@ impl AgentsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.update_connection(connection) {
-            if self.active && !self.covered {
-                self.open(window, cx);
-            }
-            cx.notify();
+        if self.update_connection(connection) && self.active && !self.covered {
+            self.open(window, cx);
         }
+        cx.notify();
     }
 
     fn update_connection(&mut self, connection: Result<Option<Connection>, &'static str>) -> bool {
@@ -73,6 +70,7 @@ impl AgentsView {
         }
         self.connection = connection;
         self.state = State::Setup;
+        self.mirror = crate::mirror::Mirror::new();
         true
     }
 
@@ -142,74 +140,28 @@ impl AgentsView {
 
     fn sync_shown(&self, cx: &mut Context<Self>) {
         if let State::Connected(page) = &self.state {
-            page.set_shown(self.active && !self.covered, cx);
+            page.set_shown(
+                self.active && !self.covered && self.native_menu.is_none(),
+                cx,
+            );
         }
     }
+
+    fn set_native_menu(&mut self, menu: Option<OpenMenu>, cx: &mut Context<Self>) {
+        self.native_menu = menu;
+        self.sync_shown(cx);
+    }
+}
+
+fn selected_address(catalogue: &Catalog, cx: &App) -> Option<String> {
+    Picks::selected(Service::AgentsView, catalogue, cx)
+        .map(|fleet| fleet.address)
+        .or_else(|| Service::AgentsView.selected(catalogue).map(str::to_owned))
 }
 
 impl Focusable for AgentsView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
-    }
-}
-
-impl Render for AgentsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = Tokens::current(cx);
-        let body = match &self.state {
-            State::Setup => feedback::configuration(
-                &tokens,
-                Self::ID,
-                "Connect to your fleet",
-                "Select an initiative with AgentsView or enter its address in Settings.",
-            )
-            .into_any_element(),
-            State::KeyRequired => feedback::configuration(
-                &tokens,
-                Self::ID,
-                "Set an AgentsView API key",
-                "Your fleet requires a valid API key. Set it in Settings to open AgentsView.",
-            )
-            .into_any_element(),
-            State::Opening { .. } => feedback::skeleton(&tokens).into_any_element(),
-            State::Connected(page) => self
-                .mirror
-                .image_over(page.view().into_element().into_any_element()),
-            State::Failed(error) => feedback::error_box_with_settings(
-                &tokens,
-                Self::ID,
-                "Cannot open AgentsView",
-                *error,
-                cx.listener(|board, _, window, cx| board.open(window, cx)),
-            )
-            .into_any_element(),
-        };
-        let pane = workspace::Pane::new("agentsview-pane").child(body);
-        let pane = if let Ok(Some(connection)) = &self.connection {
-            let address = connection.address.to_string();
-            pane.toolbar(
-                workspace::Toolbar::new("agentsview-toolbar").trailing(
-                    icon_button(
-                        "agentsview-open-browser",
-                        Intent::Quiet,
-                        IconName::ExternalLink,
-                        "Open in browser",
-                    )
-                    .label("Open in browser")
-                    .on_click(move |_, _, cx| {
-                        links::open(&address, cx);
-                    }),
-                ),
-            )
-        } else {
-            pane
-        };
-        div()
-            .id(Self::ID)
-            .track_focus(&self.focus)
-            .size_full()
-            .flex()
-            .child(pane)
     }
 }
 
@@ -234,6 +186,7 @@ impl Dashboard for AgentsView {
     }
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Picks::install(cx);
         let catalogue = Catalog::shared(cx);
         catalogue.update(cx, |catalogue, cx| catalogue.refresh(cx));
         let observe_settings = catalogue.clone();
@@ -244,6 +197,11 @@ impl Dashboard for AgentsView {
         });
         let initiative = cx.observe_in(&catalogue, window, |board, catalogue, window, cx| {
             let connection = Self::connection(catalogue.read(cx), cx);
+            board.apply_connection(connection, window, cx);
+        });
+        let observe_fleet = catalogue.clone();
+        let fleet_choice = cx.observe_global_in::<Picks>(window, move |board, window, cx| {
+            let connection = Self::connection(observe_fleet.read(cx), cx);
             board.apply_connection(connection, window, cx);
         });
         let theme = cx.observe_global::<ThemeId>(|board, cx| {
@@ -265,8 +223,10 @@ impl Dashboard for AgentsView {
             state: State::Setup,
             active: false,
             covered: false,
+            native_menu: None,
             _settings: settings,
             _initiative: initiative,
+            _fleet_choice: fleet_choice,
             _theme: theme,
             _poll: poll,
             mirror: crate::mirror::Mirror::new(),
@@ -283,7 +243,25 @@ impl Dashboard for AgentsView {
 
     fn deactivate(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.active = false;
+        if let Some(menu) = self.native_menu.take() {
+            menu.dismiss(cx);
+        }
         self.sync_shown(cx);
+    }
+
+    fn modal(&self, _: &App) -> Option<Modal> {
+        self.native_menu.as_ref().map(|_| Modal::Menu)
+    }
+
+    fn commands(&self, cx: &Context<Self>) -> Vec<PaletteCommand> {
+        crate::fleet_picker::commands(Service::AgentsView, cx)
+    }
+
+    fn dismiss(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.native_menu.take() {
+            menu.dismiss(cx);
+            self.sync_shown(cx);
+        }
     }
 
     fn covered(&mut self, covered: bool, window: &mut Window, cx: &mut Context<Self>) {

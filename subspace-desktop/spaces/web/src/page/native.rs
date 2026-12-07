@@ -179,7 +179,7 @@ impl Page {
     }
 
     pub(crate) fn url(&self, cx: &App) -> Option<String> {
-        self.view.read(cx).raw().url().ok()
+        current_url(self.view.read(cx).raw())
     }
 
     pub(crate) fn is_current(&self, epoch: u64) -> bool {
@@ -237,6 +237,23 @@ impl Page {
             .evaluate_script(script)
             .map_err(|error| error.to_string())
     }
+}
+
+#[cfg(target_os = "macos")]
+// qual:allow(unsafe) reason: "Read WebKit's optional URL on the UI thread; Wry's getter panics while a new view has no URL."
+fn current_url(view: &wry::WebView) -> Option<String> {
+    use wry::WebViewExtMacOS as _;
+
+    let view = view.webview();
+    // SAFETY: Page reads its view from GPUI's UI thread. The URL can be nil
+    // before navigation commits or when an endpoint is unreachable.
+    let url = unsafe { view.URL() }?;
+    url.absoluteString().map(|value| value.to_string())
+}
+
+#[cfg(windows)]
+fn current_url(view: &wry::WebView) -> Option<String> {
+    view.url().ok()
 }
 
 /// The folder WebView2 keeps this board's site data in.

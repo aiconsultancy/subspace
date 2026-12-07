@@ -201,7 +201,7 @@ impl InitiativeIrc {
         }
         let catalog = self.catalog.read(cx);
         let roster = Rc::new(Roster::for_catalogue(
-            &initiatives_on(
+            &fleets_on(
                 catalog.memberships(),
                 networks,
                 network,
@@ -235,24 +235,39 @@ fn unsettled(catalog: &Catalog) -> bool {
     catalog.reading() && !catalog.memberships_known() && !catalog.no_memberships()
 }
 
-/// The initiatives with a fleet whose server is `network` among `networks`.
-fn initiatives_on<'a>(
+/// The assigned fleets served by this network. An initiative's own channels
+/// still belong to its primary fleet alone.
+fn fleets_on<'a>(
     initiatives: &'a [MemberInitiative],
     networks: &[NetworkConfig],
     network: &NetworkId,
     loopback_fixture: bool,
-) -> Vec<&'a MemberInitiative> {
-    initiatives
-        .iter()
-        .filter(|initiative| {
-            Endpoint::from_fleet(initiative).is_some_and(|endpoint| {
-                eligible(networks, &endpoint, loopback_fixture)
-                    .iter()
-                    .any(|eligible| eligible.id == *network)
-            })
-        })
-        .filter(|initiative| initiative.fleet.is_some())
-        .collect()
+) -> Vec<(&'a Fleet, &'a str)> {
+    let mut served = Vec::new();
+    for initiative in initiatives {
+        for fleet in initiative.assigned_fleets() {
+            let Some(endpoint) = Endpoint::from_fleet(fleet) else {
+                continue;
+            };
+            if !eligible(networks, &endpoint, loopback_fixture)
+                .iter()
+                .any(|eligible| eligible.id == *network)
+            {
+                continue;
+            }
+            let channels = if initiative
+                .fleet
+                .as_ref()
+                .is_some_and(|primary| primary.id == fleet.id)
+            {
+                initiative.channels.as_str()
+            } else {
+                ""
+            };
+            served.push((fleet, channels));
+        }
+    }
+    served
 }
 
 pub(crate) fn loopback_fixture() -> bool {
@@ -552,6 +567,58 @@ mod tests {
     }
 
     #[test]
+    fn an_assigned_secondary_fleet_has_its_own_roster_on_the_shared_server() {
+        let primary = serde_json::json!({
+            "id": "aurora", "name": "Aurora", "ircHost": "irc.example.com",
+            "ircPort": 6697, "ircTls": true, "starbaseChannel": "#aurora-starbase"
+        });
+        let secondary = serde_json::json!({
+            "id": "borealis", "name": "Borealis", "ircHost": "irc.example.com",
+            "ircPort": 6697, "ircTls": true, "starbaseChannel": "#borealis-starbase"
+        });
+        let api = subspace_framework::client_test_support::Mock::new(move |request| match request
+            .path
+            .as_str()
+        {
+            "/api/v1/me/initiatives" => (
+                200,
+                serde_json::json!({"items": [{
+                    "id": "one", "name": "One", "channels": "#planning",
+                    "fleetId": "aurora", "fleet": primary,
+                    "effectiveFleetIds": ["aurora", "borealis"],
+                }]})
+                .to_string(),
+            ),
+            "/api/v1/fleets/borealis" => (200, secondary.to_string()),
+            _ => (404, "{}".into()),
+        });
+        let client =
+            subspace_api_client::Client::loopback(&format!("{}/api", api.base_url()), None)
+                .unwrap();
+        let initiatives = client.member_initiatives().unwrap();
+        let mut network = config();
+        network.host = "irc.example.com".into();
+        network.port = 6697;
+        network.tls = true;
+        let roster = crate::fleet::Roster::for_catalogue(
+            &super::fleets_on(
+                &initiatives,
+                std::slice::from_ref(&network),
+                &network.id,
+                false,
+            ),
+            true,
+        );
+        let [primary, secondary] = roster.fleets() else {
+            panic!("expected both assigned fleets");
+        };
+        assert_eq!((&*primary.id, &*secondary.id), ("aurora", "borealis"));
+        assert!(primary.holds("#planning"));
+        assert!(secondary.holds("#borealis-starbase"));
+        assert!(!secondary.holds("#planning"));
+    }
+
+    #[test]
     fn fleet_roles_belong_only_to_the_network_on_the_fleet_s_server() {
         let initiatives: Vec<subspace_api_client::model::MemberInitiative> =
             serde_json::from_value(serde_json::json!([
@@ -570,10 +637,9 @@ mod tests {
         local.host = "irc.example.org".into();
         let networks = [fleet.clone(), local.clone()];
         let slugs = |network: &NetworkConfig| {
-            super::initiatives_on(&initiatives, &networks, &network.id, false)
+            super::fleets_on(&initiatives, &networks, &network.id, false)
                 .iter()
-                .filter_map(|initiative| initiative.fleet.as_ref())
-                .map(|fleet| fleet.slug.clone())
+                .map(|(fleet, _)| fleet.slug.clone())
                 .collect::<Vec<_>>()
         };
         assert_eq!(slugs(&fleet), ["aurora"]);
@@ -602,9 +668,9 @@ mod tests {
         network.port = 6697;
         network.tls = true;
         let networks = [network.clone()];
-        let held = super::initiatives_on(&initiatives, &networks, &network.id, false);
+        let held = super::fleets_on(&initiatives, &networks, &network.id, false);
         assert_eq!(held.len(), 2, "one per initiative");
-        let roster = crate::fleet::Roster::for_initiatives(&held);
+        let roster = crate::fleet::Roster::for_catalogue(&held, true);
         assert_eq!(
             roster.rank("aurora-lyra"),
             Some(crate::fleet::Rank::Captain),

@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use subspace_api_client::model::{Fleet, MemberInitiative};
+use subspace_api_client::model::Fleet;
 
 use super::{ChannelKind, Names};
 use crate::initiatives::channel_names;
@@ -52,20 +52,16 @@ pub(crate) fn short_name<'a>(slug: Option<&str>, channel: &'a str) -> &'a str {
     rest.unwrap_or(if bare.is_empty() { channel } else { bare })
 }
 
-/// The fleets of `initiatives`, each once by its id in their first order,
-/// with the channels each claims alone.
-pub(super) fn places(initiatives: &[&MemberInitiative]) -> Vec<FleetPlace> {
+/// The fleets on the network, each once by ID, with the channels it alone claims.
+pub(super) fn places(fleets: &[(&Fleet, &str)]) -> Vec<FleetPlace> {
     let mut order: Vec<&Fleet> = Vec::new();
     let mut claimed: HashMap<String, Vec<String>> = HashMap::new();
-    for initiative in initiatives {
-        let Some(fleet) = initiative.fleet.as_ref() else {
-            continue;
-        };
+    for &(fleet, initiative_channels) in fleets {
         if !order.iter().any(|held| held.id == fleet.id) {
             order.push(fleet);
         }
         let own = Names::of(fleet).channels.into_iter().map(|(name, _)| name);
-        let named = channel_names(&initiative.channels);
+        let named = channel_names(initiative_channels);
         claimed
             .entry(fleet.id.clone())
             .or_default()

@@ -1,7 +1,7 @@
 //! Which IRC server an initiative's channels belong to: its fleet's, from
 //! Subspace API, or the app's default Subspace IRC server.
 
-use subspace_api_client::model::MemberInitiative;
+use subspace_api_client::model::{Fleet, MemberInitiative};
 use subspace_client_irc::NetworkConfig;
 
 /// Overrides the default Subspace IRC server, as `irc://host:port` (plain)
@@ -55,13 +55,15 @@ impl Endpoint {
     ) -> Option<Self> {
         initiative
             .filter(assigned)
-            .map_or_else(|| Some(default.clone()), Self::from_fleet)
+            .map_or_else(|| Some(default.clone()), Self::for_primary_fleet)
     }
 
-    /// The initiative's fleet server, as the API names it, with its host in
-    /// the form every comparison uses.
-    pub(crate) fn from_fleet(initiative: &MemberInitiative) -> Option<Self> {
-        let fleet = initiative.fleet.as_ref()?;
+    pub(crate) fn for_primary_fleet(initiative: &MemberInitiative) -> Option<Self> {
+        Self::from_fleet(initiative.fleet.as_ref()?)
+    }
+
+    /// The fleet's IRC server, with its host in the form used for comparison.
+    pub(crate) fn from_fleet(fleet: &Fleet) -> Option<Self> {
         Some(Self {
             host: comparable_host(fleet.irc_host.as_deref().filter(|host| !host.is_empty())?),
             port: fleet.irc_port?,
@@ -225,7 +227,7 @@ mod tests {
     #[test]
     fn hosts_compare_in_one_form_and_only_logins_need_a_valid_one() {
         let fleet = |host: &str, port: u16| {
-            Endpoint::from_fleet(&initiative(&format!(
+            Endpoint::for_primary_fleet(&initiative(&format!(
                 r#"{{"id":"f","ircHost":{},"ircPort":{port},"ircTls":true}}"#,
                 serde_json::json!(host)
             )))

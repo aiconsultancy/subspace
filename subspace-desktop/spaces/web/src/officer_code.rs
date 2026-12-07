@@ -2,26 +2,19 @@
 
 use std::collections::BTreeMap;
 
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::{
-    AnyElement, Context, DismissEvent, IntoElement as _, Subscription, WeakEntity, Window,
-};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::{AnyElement, Context, IntoElement as _, Window};
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::workspace::Toolbar;
 use subspace_framework::dashboard::{PaletteCommand, anchored};
 use subspace_framework::lucide::IconName;
 
-use crate::{NativeSession, WebBoard, fleet_sites};
+use crate::{NativeSession, WebBoard, fleet_picker, fleet_sites};
 
 #[derive(Default)]
 pub(crate) struct Officers {
     fleet: Option<String>,
     remembered: BTreeMap<String, String>,
-}
-
-pub(crate) struct OpenMenu {
-    menu: WeakEntity<PopupMenu>,
-    _dismissed: Subscription,
 }
 
 impl Officers {
@@ -39,12 +32,6 @@ impl Officers {
         let officer = fleet_sites::officers(fleet)?.get(id)?;
         self.remembered.insert(fleet.to_owned(), id.to_owned());
         Some((fleet.to_owned(), officer.url.clone()))
-    }
-}
-
-impl OpenMenu {
-    pub(crate) fn dismiss(self, cx: &mut Context<WebBoard>) {
-        let _ = self.menu.update(cx, |_, cx| cx.emit(DismissEvent));
     }
 }
 
@@ -81,7 +68,7 @@ fn picker(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<AnyElement> {
     .dropdown_caret(true);
     Some(
         anchored::dropdown_menu(button, move |menu, window, cx| {
-            cover_menu(&owner, window, cx);
+            fleet_picker::cover(&owner, WebBoard::set_native_menu, window, cx);
             roster.iter().fold(menu, |menu, (id, officer)| {
                 let (owner, fleet, id) = (owner.clone(), fleet.clone(), id.clone());
                 menu.item(
@@ -121,24 +108,6 @@ pub(crate) fn commands(board: &WebBoard, cx: &Context<WebBoard>) -> Vec<PaletteC
             )
         })
         .collect()
-}
-
-fn cover_menu(board: &WeakEntity<WebBoard>, window: &mut Window, cx: &mut Context<PopupMenu>) {
-    let menu = cx.weak_entity();
-    let board = board.clone();
-    window.defer(cx, move |_, cx| {
-        let Some(menu) = menu.upgrade() else { return };
-        let _ = board.update(cx, |board, cx| {
-            board.officer_menu = Some(OpenMenu {
-                menu: menu.downgrade(),
-                _dismissed: cx.subscribe(&menu, |board, _, _: &DismissEvent, cx| {
-                    board.officer_menu = None;
-                    board.sync_shown(cx);
-                }),
-            });
-            board.sync_shown(cx);
-        });
-    });
 }
 
 impl WebBoard {

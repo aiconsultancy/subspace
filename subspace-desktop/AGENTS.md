@@ -322,11 +322,11 @@ for the components and hooks.
 
 ## UI change evidence
 
-Every change that alters what Subspace shows needs screenshots
+Every change that alters what Subspace shows needs Capn review cards
 inline in the pull request description. This includes layout, styling,
 controls, icons, themes and interface text. A UI change without them is not
-ready for review. Headless render tests are still required; screenshots do
-not replace them. Reviewers compare the screenshots with the shell anatomy
+ready for review. Headless render tests are still required. Reviewers compare
+the screenshots with the shell anatomy
 image and the checklist in the design guide's
 [Reviewing a UI change](../subspace-framework/docs/design-guide.md#reviewing-a-ui-change);
 compare them yourself before asking for review.
@@ -404,11 +404,13 @@ compare them yourself before asking for review.
     light and dark variants.
 - Store the images as PNG under `docs/changes/<slug>/evidence/`. Make each one
   at most 1600 px wide.
-- For subtle changes, use [Capn](docs/capture.md#annotate-pr-evidence) to point
-  reviewers to the changed pixels. Put the annotated card first and keep
-  links to its unmodified captures under **Screenshots**. Inspect both before
-  pushing. Use unannotated captures when they already make the change clear.
-- Embed each image in the pull request description with a commit-pinned URL
+- Use [Capn](docs/capture.md#prepare-pr-evidence-with-capn) to turn the fixture
+  captures into review cards. A plain before-and-after card is enough when
+  the change is obvious at PR size. For changes reviewers would have to hunt
+  for, prefer numbered markers with a key.
+  Under **Screenshots**, embed the cards and link to their source captures.
+  Inspect both before pushing.
+- Embed each card in the pull request description with a commit-pinned URL
   and a one-line caption that says what it shows:
   `![caption](https://github.com/aiconsultancy/subspace/blob/<commit-sha>/subspace-desktop/docs/changes/<slug>/evidence/<file>.png?raw=true)`.
   GitHub has no API to upload pull request attachments, and relative paths do
@@ -419,7 +421,7 @@ compare them yourself before asking for review.
 - If you cannot capture a screenshot, do not mark the pull request ready. Say
   what blocks the capture and ask for help.
 - Integration merges into `main` count too: embed each included change's key
-  images, or link the pull requests that carry them. `gh pr create --body`
+  cards, or link the pull requests that carry them. `gh pr create --body`
   skips the pull request template, so copy its sections into the body.
 
 ## Branches and worktrees

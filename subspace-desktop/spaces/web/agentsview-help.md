@@ -25,6 +25,10 @@ message colours take precedence.
 
 ## Toolbar and filters
 
+When the selected initiative has several fleets with AgentsView, use the
+**Fleet** menu in the toolbar to switch between them. This keeps the current
+initiative selected. AgentsView settings apply to the fleet shown in that Space.
+
 Search and filter sessions using the embedded interface. Use Subspace's
 Reload command to reconnect to the configured server.
 

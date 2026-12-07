@@ -17,30 +17,38 @@ never reads the desktop session's windows or input. Each app window is raised
 and repainted on that private display before its pixels are read, so overlapping
 app windows are captured independently.
 
-## Annotate PR evidence
+## Prepare PR evidence with Capn
 
-After capturing a visual change, open the PNGs and decide if reviewers
-need help finding the changed pixels. When they do, run
-[Capn](../../tools/capn/README.md) from the repository root:
+Use `make capture` to take the screenshots, then use
+[Capn](../../tools/capn/README.md) to prepare the review cards for the PR.
+Run it from the repository root:
 
 ```sh
-uv run tools/capn/capn.py path/to/review.json path/to/annotated.png
+uv run tools/capn/capn.py path/to/review.json path/to/review.png
 ```
 
-Use the [before-and-after spec](../../tools/capn/examples/decision.json) as
-a starting point. For a subtle change, choose the same crop on both captures
-and point at the edge of the changed element so the arrow does not obscure
-it. Use [numbered markers](../../tools/capn/examples/markers.json) when arrows
-would crowd the UI. Choose a muted marker in the margin or a bright filled
-marker over the UI. Capn draws one spot per number, chooses a contrasting
-numeral and puts the labels and matching colours in a separate key below
-the screenshots.
+Start with a plain before-and-after card. View it at the size it will appear
+in the PR. If you can see what's changed without hunting for it, leave out
+the callouts. The [AgentsView dropdown](changes/operator-space-fleet-picker/evidence/agentsview-review.png)
+is visible in a plain comparison.
 
-Open the resulting PNG at PR size. Check that each label points to the
-intended control, that sensitive data is absent and that the text is readable.
-If the card needs annotation, embed it first and link to its unmodified
-fixture captures. Use commit-pinned URLs for both. Capn only prepares images;
-it does not capture the app, upload files or replace render tests.
+For a small alignment or wording change in a full window, try the same
+closer crop on both captures if it preserves enough context. If the change
+is still easy to miss, or reviewers need to find several separate changes,
+prefer numbered markers with a key. In the
+[Channels comparison](changes/operator-space-fleet-picker/evidence/channels-review.png),
+the number helps reviewers find the new fleet group among the other rows.
+Put each marker beside the target and keep its label short. Use a box when
+the boundary matters, or an arrow when a nearby number would leave the
+exact target unclear.
+
+Keep the spec beside the evidence so the card can be regenerated. Use one
+panel for a state with no before equivalent.
+
+Open the card and its source captures at PR size. Check that each label
+points to the intended control, that sensitive data is absent and that the
+text is readable. Embed the card under **Screenshots** and link to its
+source captures. Use commit-pinned URLs for both.
 
 ## Linux prerequisites
 
