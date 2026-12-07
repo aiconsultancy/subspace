@@ -5,7 +5,10 @@
 use std::collections::HashMap;
 use std::iter::Peekable;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use gpui::SharedString;
 use markdown::{ParseOptions, mdast::Node};
@@ -107,30 +110,133 @@ pub(crate) fn parse_editor_blocks(
     source: &str,
     extensions: Arc<MarkdownExtensions>,
 ) -> Result<(Vec<BlockNode>, usize), SharedString> {
-    let mut blocks = parse_markdown(source, extensions)?;
+    let ast = source_ast(source);
+    let mut blocks = parse_source_blocks(source, extensions.as_ref(), ast.as_ref())?;
     let mut end = blocks
         .last()
         .and_then(BlockNode::span)
         .map_or(0, |span| span.end);
-    if source.contains("[^") {
-        let mut options = ParseOptions::gfm();
-        options.constructs.math_flow = true;
-        options.constructs.math_text = true;
-        if let Ok(ast) = markdown::to_mdast(source, &options) {
-            let mut footnotes = Vec::new();
-            collect_footnotes(&ast, &mut footnotes);
-            if let Some(last) = footnotes.last() {
-                end = end.max(last.end);
-                restore_footnotes(
-                    &mut blocks,
-                    source,
-                    source.len(),
-                    &mut footnotes.into_iter().peekable(),
-                );
-            }
+    if let Some(ast) = ast.as_ref() {
+        let mut footnotes = Vec::new();
+        collect_footnotes(ast, &mut footnotes);
+        if let Some(last) = footnotes.last() {
+            end = end.max(last.end);
+            restore_footnotes(
+                &mut blocks,
+                source,
+                source.len(),
+                &mut footnotes.into_iter().peekable(),
+            );
         }
     }
     Ok((blocks, end))
+}
+
+fn source_ast(source: &str) -> Option<Node> {
+    if !source.contains("[^") && !source.contains('<') {
+        return None;
+    }
+    let mut options = ParseOptions::gfm();
+    options.constructs.math_flow = true;
+    options.constructs.math_text = true;
+    markdown::to_mdast(source, &options).ok()
+}
+
+fn parse_source_blocks(
+    source: &str,
+    extensions: &MarkdownExtensions,
+    ast: Option<&Node>,
+) -> Result<Vec<BlockNode>, SharedString> {
+    let mut tags = Vec::new();
+    if let Some(ast) = ast {
+        collect_html_tags(ast, &mut tags);
+    }
+    if !tags.is_empty() {
+        let mut masked = source.to_owned();
+        for tag in &tags {
+            masked.replace_range(tag.offset..tag.offset + 1, "z");
+        }
+        let html = Arc::new(OriginalHtml {
+            source: source.into(),
+            tags,
+        });
+        let parsers = source_atoms(
+            extensions.clone(),
+            Some(SourceText::OriginalHtml(html.clone())),
+        );
+        let parsed = parse_markdown(&masked, Arc::new(parsers));
+        // With raw HTML disabled, or with a custom parser that claims these
+        // nodes first, the placeholders may never reach the source plugin.
+        // Parse the original input in those cases to preserve its configured semantics.
+        if let Ok(blocks) = parsed
+            && html
+                .tags
+                .iter()
+                .all(|tag| tag.restored.load(Ordering::Relaxed))
+        {
+            return Ok(blocks);
+        }
+    }
+    let parsers = source_atoms(extensions.clone(), Some(SourceText::Current));
+    parse_markdown(source, Arc::new(parsers))
+}
+
+// The display parser groups these tags into styled runs before calling its
+// plugins. An unrecognised tag name reaches the source plugin, which restores
+// its original bytes. Changing one ASCII byte keeps every AST offset valid.
+fn collect_html_tags(node: &Node, tags: &mut Vec<HtmlTag>) {
+    if let Node::Html(html) = node
+        && let Some(opening) = html.value.strip_prefix('<')
+        && let Some(pos) = &html.position
+    {
+        let name = opening.trim_start_matches('/');
+        let end = name.find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-');
+        let name = name[..end.unwrap_or(name.len())].to_ascii_lowercase();
+        if matches!(
+            name.as_str(),
+            "a" | "code" | "ins" | "kbd" | "samp" | "sub" | "sup" | "tt" | "var"
+        ) {
+            tags.push(HtmlTag {
+                offset: pos.start.offset + 1 + usize::from(opening.starts_with('/')),
+                restored: AtomicBool::new(false),
+            });
+        }
+    }
+    if let Some(children) = node.children() {
+        for child in children {
+            collect_html_tags(child, tags);
+        }
+    }
+}
+
+struct HtmlTag {
+    offset: usize,
+    restored: AtomicBool,
+}
+
+struct OriginalHtml {
+    source: Arc<str>,
+    tags: Vec<HtmlTag>,
+}
+
+impl OriginalHtml {
+    fn original_source(&self, span: Range<usize>) -> Option<&str> {
+        let source = self.source.get(span.clone())?;
+        let start = self.tags.partition_point(|tag| tag.offset < span.start);
+        for tag in self.tags[start..]
+            .iter()
+            .take_while(|tag| tag.offset < span.end)
+        {
+            tag.restored.store(true, Ordering::Relaxed);
+        }
+        Some(source)
+    }
+}
+
+#[derive(Clone)]
+enum SourceText {
+    Current,
+    OriginalHtml(Arc<OriginalHtml>),
 }
 
 fn collect_footnotes(node: &Node, footnotes: &mut Vec<Range<usize>>) {
@@ -449,10 +555,15 @@ fn import_inline_node(node: &InlineNode) -> InlineText {
 /// source in opaque, selectable atoms rather than accepting the display
 /// parser's decorated-prose projection. Each atom is part of the editor document.
 pub(crate) fn preserve_source_extensions(extensions: MarkdownExtensions) -> MarkdownExtensions {
+    source_atoms(extensions, None)
+}
+
+fn source_atoms(extensions: MarkdownExtensions, input: Option<SourceText>) -> MarkdownExtensions {
     use gpui_kit::base::text::{MarkdownParseContext, MarkdownPlugin};
 
     struct SourceAtom {
         block: bool,
+        input: Option<SourceText>,
     }
     impl MarkdownPlugin for SourceAtom {
         fn name(&self) -> &str {
@@ -466,6 +577,7 @@ pub(crate) fn preserve_source_extensions(extensions: MarkdownExtensions) -> Mark
             self.block
         }
         fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+            let input = self.input.as_ref()?;
             let known_html = if let Node::Html(html) = node {
                 let lower = html.value.to_ascii_lowercase();
                 let tag = lower
@@ -488,9 +600,21 @@ pub(crate) fn preserve_source_extensions(extensions: MarkdownExtensions) -> Mark
             if !accepts {
                 return None;
             }
-            let source = cx.node_source(node)?;
+            let pos = node.position()?;
+            let (document, start, source) = match input {
+                SourceText::Current => (cx.source(), pos.start.offset, cx.node_source(node)?),
+                SourceText::OriginalHtml(html) => {
+                    let start = cx.offset() + pos.start.offset;
+                    let end = cx.offset() + pos.end.offset;
+                    (
+                        html.source.as_ref(),
+                        start,
+                        html.original_source(start..end)?,
+                    )
+                }
+            };
             let source = if self.block {
-                block_source(cx.source(), node.position()?.start.offset, source)
+                block_source(document, start, source)
             } else {
                 source.to_owned()
             };
@@ -502,6 +626,12 @@ pub(crate) fn preserve_source_extensions(extensions: MarkdownExtensions) -> Mark
         }
     }
     extensions
-        .plugin(SourceAtom { block: true })
-        .plugin(SourceAtom { block: false })
+        .plugin(SourceAtom {
+            block: true,
+            input: input.clone(),
+        })
+        .plugin(SourceAtom {
+            block: false,
+            input,
+        })
 }

@@ -296,11 +296,26 @@ fn unsupported_html_is_source_not_silently_discarded_content() {
         "<div data-custom=\"literal\">keep this</div>",
         "<script>never execute this</script>",
         "a <kbd>key</kbd> b",
+        r#"See <a id="bookmark" href="/guide">guide</a>."#,
+        "a <ins>added</ins> and <sup>up</sup> b",
+        "a `<kbd>key</kbd>` b",
     ] {
         let exported = round_trip(source);
         assert_eq!(exported, source);
         assert_eq!(round_trip(&exported), source);
     }
+}
+
+#[test]
+fn source_tags_stay_literal_when_raw_html_is_disabled() {
+    let source = "a <kbd>key</kbd> b";
+    let editor =
+        BlockEditorModel::from_markdown(source, MarkdownExtensions::default().raw_html(false))
+            .unwrap();
+    assert_eq!(
+        editor.document().leaves().next().unwrap().text(),
+        Some(source)
+    );
 }
 
 #[test]
