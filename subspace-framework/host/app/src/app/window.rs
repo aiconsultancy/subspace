@@ -31,28 +31,37 @@ pub(crate) fn open_product_window(notices: Vec<String>, name: &str, cx: &mut App
     });
     cx.spawn(async move |cx| {
         let opened = opening.await;
-        cx.update(|cx| {
-            cx.global_mut::<crate::notifications::Runtime>()
-                .opening_window = false;
-            match opened {
-                Ok(_) => {
-                    #[cfg(all(debug_assertions, feature = "capture"))]
-                    crate::capture::start(cx);
-                }
-                Err(error) => {
-                    let message = format!("{name} could not open its window: {error}");
-                    subspace_core::log::Logger::new("app").record(
-                        subspace_core::log::Level::Error,
-                        &message,
-                        &[],
-                    );
-                    eprintln!("{message}");
-                    cx.quit();
-                }
+        cx.update(|cx| match opened {
+            Ok(_) => {
+                finish_product_window_open(cx);
+                #[cfg(all(debug_assertions, feature = "capture"))]
+                crate::capture::start(cx);
+            }
+            Err(error) => {
+                cx.global_mut::<crate::notifications::Runtime>()
+                    .opening_window = false;
+                let message = format!("{name} could not open its window: {error}");
+                subspace_core::log::Logger::new("app").record(
+                    subspace_core::log::Level::Error,
+                    &message,
+                    &[],
+                );
+                eprintln!("{message}");
+                cx.quit();
             }
         });
     })
     .detach();
+}
+
+fn finish_product_window_open(cx: &mut App) {
+    let runtime = cx.global_mut::<crate::notifications::Runtime>();
+    runtime.opening_window = false;
+    // The view can consume its initial route before the native handle is
+    // registered. Deliver any click queued during the rest of the open.
+    if runtime.pending.is_some() {
+        crate::ensure_product_window(cx);
+    }
 }
 
 /// The window's stored bounds when they still fit a display, else the
