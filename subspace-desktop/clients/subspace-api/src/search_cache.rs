@@ -3,8 +3,12 @@
 //! typed record payload written together.
 
 mod documents;
+mod watching;
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 
 use gpui_kit::{App, AppContext as _, Global, Task};
@@ -44,18 +48,37 @@ const WRITE_BATCH_SIZE: usize = 8;
 
 static DESKTOP: OnceLock<Service> = OnceLock::new();
 static VERIFIED: Mutex<Option<Identity>> = Mutex::new(None);
+static ACCESS_REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// Changes when the API tells the desktop to discard the current project access.
+pub fn access_revision() -> u64 {
+    ACCESS_REVISION.load(Ordering::Acquire)
+}
+
+pub(crate) fn project_access_changed() {
+    ACCESS_REVISION.fetch_add(1, Ordering::AcqRel);
+    if let Ok(mut verified) = VERIFIED.lock() {
+        *verified = None;
+    }
+    if let Some(service) = DESKTOP.get() {
+        for board in [Source::Issues, Source::Decisions, Source::Projects] {
+            service.visibility_changed(board.id());
+        }
+    }
+}
 
 struct Identity {
     generation: u64,
-    scope: Scope,
+    revision: u64,
+    scope: Option<Scope>,
 }
 
 impl Identity {
-    fn scope(&self, source: Source) -> Scope {
-        Scope {
+    fn scope(&self, source: Source) -> Option<Scope> {
+        self.scope.as_ref().map(|scope| Scope {
             board: source.id().into(),
-            ..self.scope.clone()
-        }
+            ..scope.clone()
+        })
     }
 }
 
@@ -99,24 +122,33 @@ pub fn start(source: Source, cx: &mut App) {
         }
     });
     cx.default_global::<BindingTasks>().0.push((source, task));
+    watching::start(cx);
 }
 
 pub fn stop(source: Source, cx: &mut App) {
-    cx.default_global::<BindingTasks>()
-        .0
-        .retain(|(active, _)| *active != source);
+    let tasks = &mut cx.default_global::<BindingTasks>().0;
+    tasks.retain(|(active, _)| *active != source);
+    if tasks.is_empty() {
+        watching::stop(cx);
+        project_access_changed();
+    }
 }
 
 fn current_scope(scope: &Scope) -> bool {
     let generation = signed_in_generation();
     VERIFIED.lock().is_ok_and(|verified| {
-        verified.as_ref().is_some_and(|identity| {
-            Some(identity.generation) == generation
-                && identity.scope.app == scope.app
-                && identity.scope.endpoint == scope.endpoint
-                && identity.scope.tenant == scope.tenant
-                && identity.scope.account == scope.account
-        })
+        verified
+            .as_ref()
+            .filter(|identity| {
+                Some(identity.generation) == generation && identity.revision == access_revision()
+            })
+            .and_then(|identity| identity.scope.as_ref())
+            .is_some_and(|current| {
+                current.app == scope.app
+                    && current.endpoint == scope.endpoint
+                    && current.tenant == scope.tenant
+                    && current.account == scope.account
+            })
     })
 }
 
@@ -307,40 +339,47 @@ mod tests;
 
 fn identity(client: &Client, service: &Service, source: Source, generation: u64) -> Option<Scope> {
     client.current().ok()?;
+    let revision = access_revision();
     if let Some(identity) = VERIFIED
         .lock()
         .ok()?
         .as_ref()
-        .filter(|id| id.generation == generation)
+        .filter(|id| id.generation == generation && id.revision == revision)
     {
-        return Some(identity.scope(source));
+        return identity.scope(source);
     }
     // No lock is held over the network. The lease is checked after /me,
     // before the result can authorise this account's retained records.
     let me = client.me().ok()?;
-    let endpoint = client.api_origin().to_owned();
-    let tenant = client.organisation().unwrap_or_default().to_owned();
-    let account = me.user_id;
-    let mut verified = VERIFIED.lock().ok()?;
-    // Compute the generation outside the search service locks.
-    client.current().ok()?;
-    let scope = Scope {
+    // The scoped account is verified, but offline records cannot prove its
+    // current access. Remember the disabled cache until the next access change.
+    let scope = me.scoped_access().is_none().then(|| Scope {
         app: service.app_id().into(),
         board: source.id().into(),
-        endpoint,
-        tenant,
-        account,
+        endpoint: client.api_origin().to_owned(),
+        tenant: client.organisation().unwrap_or_default().to_owned(),
+        account: me.user_id,
+    });
+    let mut verified = VERIFIED.lock().ok()?;
+    if revision != access_revision() {
+        return None;
+    }
+    // Compute the generation outside the search service locks.
+    client.current().ok()?;
+    let identity = Identity {
+        generation,
+        revision,
+        scope,
     };
-    let identity = Identity { generation, scope };
     let binding = identity.scope(source);
     if verified
         .as_ref()
-        .is_none_or(|previous| previous.generation != generation)
+        .is_none_or(|previous| previous.generation != generation || previous.revision != revision)
     {
         *verified = Some(identity);
         for board in [Source::Issues, Source::Decisions, Source::Projects] {
             service.visibility_changed(board.id());
         }
     }
-    Some(binding)
+    binding
 }

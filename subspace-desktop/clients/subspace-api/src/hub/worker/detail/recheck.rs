@@ -34,6 +34,15 @@ pub(in crate::hub::worker) fn recheck(shared: &Shared, job: &Job, identifier: &s
         ) if shared.client.service() == crate::Backend::Nett => {
             crate::hub::renewal::stands(shared, job.generation, sent, error).then_some(error)
         }
+        Err(error @ (crate::Error::Forbidden | crate::Error::NotFound))
+            if lock(&shared.state)
+                .snapshot
+                .me
+                .as_ref()
+                .is_some_and(|me| me.scoped_access().is_some()) =>
+        {
+            Some(error)
+        }
         _ => None,
     };
     let mut state = lock(&shared.state);

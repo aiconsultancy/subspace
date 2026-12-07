@@ -2,7 +2,7 @@
 
 use gpui_kit::{Context, FocusHandle, Focusable as _, Window};
 use subspace_api_client::decision_writes::DecisionReview;
-use subspace_api_client::model::{DecisionDetail, DecisionListItem, DecisionStatus};
+use subspace_api_client::model::{DecisionDetail, DecisionListItem, DecisionStatus, Project};
 
 use super::{Draft, Editor, Mode, Phase, Target, available};
 use crate::Decisions;
@@ -18,14 +18,19 @@ fn active(detail: &DecisionListItem) -> bool {
 // qual:allow(coupling, oi) reason: "Opening a decision dialog checks the current decision, account, focus and Space state."
 impl Decisions {
     pub(crate) fn can_author(&self) -> bool {
-        available()
-            && self.session.account.is_some()
-            && self.lease.is_some()
-            && self
-                .session
-                .projects
-                .iter()
-                .any(|project| project.archived_at.is_none())
+        self.can_open_author()
+            && self.session.projects.iter().any(|project| {
+                project.can_edit_work()
+                    && self
+                        .choice
+                        .project
+                        .project_key()
+                        .is_none_or(|key| key == project.key)
+            })
+    }
+
+    fn can_open_author(&self) -> bool {
+        available() && self.session.account.is_some() && self.lease.is_some()
     }
 
     pub(crate) fn can_change(&self, detail: &DecisionListItem) -> bool {
@@ -33,10 +38,27 @@ impl Decisions {
             && detail.status == DecisionStatus::Proposed
             && active(detail)
             && detail.version.is_some()
+            && self.can_edit_project(&detail.project_id)
             && self.session.account.as_ref().is_some_and(|me| {
                 me.kind == "human"
                     || (me.kind == "agent" && me.user_id == detail.recorded_by_user_id)
             })
+    }
+
+    fn can_edit_project(&self, id: &str) -> bool {
+        self.session
+            .projects
+            .iter()
+            .find(|project| project.id == id)
+            .map_or_else(
+                || {
+                    self.session
+                        .account
+                        .as_ref()
+                        .is_some_and(|me| me.scoped_access().is_none())
+                },
+                Project::can_edit_work,
+            )
     }
 
     /// The visible selection supplies the same versioned review as the detail page.
@@ -72,9 +94,10 @@ impl Decisions {
     }
 
     pub(crate) fn can_replace(&self, detail: &DecisionDetail) -> bool {
-        self.can_author()
+        self.can_open_author()
             && detail.status == DecisionStatus::Accepted
             && active(detail)
+            && self.can_edit_project(&detail.project_id)
             && detail.superseded_by_id.is_none()
     }
 
@@ -107,7 +130,7 @@ impl Decisions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.follow_account(cx) || !self.can_author() || self.author.is_some() {
+        if self.follow_account(cx) || self.author.is_some() || (!replace && !self.can_author()) {
             return;
         }
         let replacing = self

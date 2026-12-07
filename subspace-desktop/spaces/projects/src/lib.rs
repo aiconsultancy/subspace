@@ -58,6 +58,7 @@ enum Write {
 pub struct Projects {
     focus: FocusHandle,
     account: Option<u64>,
+    access_revision: u64,
     active: bool,
     initiatives: Entity<Catalog>,
     initiative_id: Option<String>,
@@ -153,6 +154,7 @@ impl Dashboard for Projects {
         Self {
             focus: cx.focus_handle(),
             account: signed_in_generation(),
+            access_revision: subspace_api_client::search_cache::access_revision(),
             active: false,
             initiatives,
             initiative_id,

@@ -14,18 +14,23 @@ pub(super) fn editable_detail(issues: &Issues) -> Option<&IssueDetail> {
         && issues
             .projects
             .iter()
-            .any(|project| project.id == detail.fields.project_id && project.archived_at.is_none()))
+            .any(|project| project.id == detail.fields.project_id && project.can_edit_work()))
     .then_some(detail)
 }
 
 pub(super) fn chosen_project(issues: &Issues) -> Option<String> {
-    let mut active = issues
+    issues
         .projects
         .iter()
-        .filter(|project| project.archived_at.is_none());
-    active
-        .clone()
-        .find(|project| issues.project == ProjectScope::Project(project.key.clone()))
-        .or_else(|| active.next())
+        .find(|project| {
+            project.can_edit_work()
+                && match &issues.project {
+                    ProjectScope::Project(key) => project.key == *key,
+                    ProjectScope::AllProjects => crate::initiative::project_in_scope(
+                        issues,
+                        &ProjectScope::Project(project.key.clone()),
+                    ),
+                }
+        })
         .map(|project| project.id.clone())
 }

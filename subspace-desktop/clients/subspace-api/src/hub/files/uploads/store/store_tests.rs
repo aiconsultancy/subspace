@@ -310,6 +310,8 @@ fn uploads_kept_aside_are_never_shown_to_another_account() {
         display_name: "Fixture".into(),
         features: Vec::new(),
         is_admin: false,
+        initiative_access_mode: None,
+        access_status: None,
         username: None,
     });
     assert!(state.retire_if_account_changed(&Ok("second".into()), None));

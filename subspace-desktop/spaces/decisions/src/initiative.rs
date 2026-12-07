@@ -30,7 +30,8 @@ fn selected_id(catalog: &Catalog) -> Option<String> {
 }
 
 pub(crate) fn includes(project: &Project, initiative: Option<&str>) -> bool {
-    initiative.is_none_or(|id| project.initiative_id.as_deref() == Some(id))
+    project.directly_accessible()
+        || initiative.is_none_or(|id| project.initiative_id.as_deref() == Some(id))
 }
 
 pub(crate) fn rows(board: &Decisions, cx: &Context<Decisions>) -> Vec<NavRow> {

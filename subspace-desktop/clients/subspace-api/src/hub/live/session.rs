@@ -63,6 +63,7 @@ impl Session {
         };
         self.note_ready(&mut lock(&shared.state));
         drop(shared);
+        super::catalogue::request(weak, self.generation, true);
         self.forward(weak, &mut stream).await
     }
 
@@ -80,6 +81,7 @@ impl Session {
             };
             match record {
                 Some(Record::Changed(event)) => self.hint(&shared, &event),
+                Some(Record::AccessChanged) => access_changed(&shared, self.generation),
                 Some(_) => {}
                 None => self.apply(&shared),
             }
@@ -135,6 +137,15 @@ impl Session {
     }
 }
 
+fn access_changed(shared: &Shared, generation: ScopeGeneration) {
+    let mut state = lock(&shared.state);
+    if state.current(generation) {
+        shared.reload_project_access(&mut state);
+        drop(state);
+        crate::search_cache::project_access_changed();
+    }
+}
+
 async fn receive_or_tick(
     tick: &mut Interval,
     stream: &mut EventStream,
@@ -151,7 +162,7 @@ async fn await_ready(stream: &mut EventStream) -> Result<(), LiveError> {
         match stream.next().await? {
             Record::Ready => return Ok(()),
             Record::Changed(_) => return Err(LiveError::Protocol),
-            Record::Other => {}
+            Record::AccessChanged | Record::Other => {}
         }
     }
 }

@@ -29,10 +29,12 @@ impl Projects {
 
     pub(super) fn follow_account(&mut self, cx: &mut Context<Self>) {
         let account = signed_in_generation();
-        if account == self.account {
+        let revision = subspace_api_client::search_cache::access_revision();
+        if account == self.account && revision == self.access_revision {
             return;
         }
         self.account = account;
+        self.access_revision = revision;
         self.directory_task = None;
         self.record_task = None;
         self.write_task = None;
@@ -93,11 +95,12 @@ impl Projects {
     }
 
     pub(super) fn in_scope(&self, project: &PlanningProject) -> bool {
-        !self.initiative_hidden
-            && self
-                .initiative_id
-                .as_ref()
-                .is_none_or(|id| project.initiative_id.as_ref() == Some(id))
+        project.directly_accessible()
+            || (!self.initiative_hidden
+                && self
+                    .initiative_id
+                    .as_ref()
+                    .is_none_or(|id| project.initiative_id.as_ref() == Some(id)))
     }
 
     pub(super) fn visible_projects(&self) -> impl Iterator<Item = &PlanningProject> {

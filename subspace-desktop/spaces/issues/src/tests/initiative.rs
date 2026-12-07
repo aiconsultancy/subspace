@@ -248,3 +248,28 @@ fn a_nett_initiative_under_all_teams_shows_its_rows(cx: &mut TestAppContext) {
     });
     crate::initiative::initiatives_by_filter_for_test(None);
 }
+
+#[gpui_kit::test]
+fn direct_project_access_survives_an_empty_initiative_catalogue(cx: &mut TestAppContext) {
+    let (board, shared, cx) = setup(cx);
+    shared.update(cx, |catalog, cx| {
+        catalog.set_memberships_for_test(Some("ada".into()), Ok(Vec::new()), cx);
+    });
+
+    board.update(cx, |board, cx| {
+        let project = serde_json::from_value(json!({
+            "id": "project-SHR",
+            "key": "SHR",
+            "name": "Shared work",
+            "defaultStateId": "state-todo",
+            "initiativeId": null,
+            "access": { "source": "direct", "canEditWork": false, "canManageSettings": false }
+        }))
+        .unwrap();
+        board.set_projects(vec![project], cx);
+        assert!(board.not_a_member);
+        assert!(!crate::initiative::no_initiative_projects(board));
+        assert_eq!(project_keys(board), ["SHR"]);
+        assert!(!board.can_create_issue());
+    });
+}

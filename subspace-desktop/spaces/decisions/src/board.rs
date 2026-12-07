@@ -58,6 +58,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Decisions>) -> Decisions
         page_reads: 0,
         lease: None,
         account_epoch: 0,
+        access_revision: subspace_api_client::search_cache::access_revision(),
         active: false,
         tidy: false,
         folds: Folds::default(),

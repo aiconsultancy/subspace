@@ -196,3 +196,50 @@ mod tests {
         assert!(open_issue(&state, &event));
     }
 }
+
+/// An update stream accepts at most 64 projects. Keep the open issue and
+/// selected project first so they continue to receive updates.
+pub(super) fn bounded(projects: BTreeSet<String>, state: &State) -> BTreeSet<String> {
+    if projects.len() <= crate::live::MAX_PROJECTS {
+        return projects;
+    }
+    let open = state
+        .snapshot
+        .issue
+        .as_ref()
+        .and_then(|issue| issue.detail.as_ref())
+        .map(|detail| detail.fields.project_key.clone());
+    let first: Vec<String> = open
+        .into_iter()
+        .chain(state.snapshot.selected_project.clone())
+        .filter(|key| projects.contains(key))
+        .collect();
+    first
+        .iter()
+        .cloned()
+        .chain(projects.into_iter().filter(|key| !first.contains(key)))
+        .take(crate::live::MAX_PROJECTS)
+        .collect()
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::bounded;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn a_stream_keeps_the_chosen_project_within_the_limit() {
+        let mut state = crate::hub::State::new("http://127.0.0.1:9/api", "NETT");
+        state.snapshot.selected_project = Some("ZZ99".into());
+        let mut keys: BTreeSet<String> = (0..70).map(|n| format!("T{n:02}")).collect();
+        keys.insert("ZZ99".into());
+        let followed = bounded(keys, &state);
+        assert_eq!(followed.len(), 64);
+        assert!(
+            followed.contains("ZZ99"),
+            "the chosen team is always followed"
+        );
+        let few: BTreeSet<String> = ["OPS".into(), "WEB".into()].into();
+        assert_eq!(bounded(few.clone(), &state), few);
+    }
+}

@@ -5,7 +5,7 @@ use crate::{
     resolution_cache::{ResolutionCache, ResolutionScope},
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     time::{Duration, Instant},
 };
 pub(super) mod activity;
@@ -82,8 +82,7 @@ pub struct HubSnapshot {
     pub(super) issue: Option<issue::IssueSnapshot>,
     pub(super) activity: Option<activity::ActivitySnapshot>,
     pub(super) live: super::LiveStatus,
-    /// Bumped when the update stream closed and what the organisation
-    /// serves was read again: the Spaces read their initiatives again.
+    /// Changes when the update stream signals that the Spaces should reread access.
     pub(super) scope_epoch: u64,
 }
 
@@ -186,6 +185,7 @@ pub(super) struct State {
     pub snapshot: HubSnapshot,
     pub initial_access_retry: bool,
     pub api_origin: String,
+    pub member_initiatives: BTreeSet<String>,
     pub query: Option<ListQuery>,
     pub revision: u64,
     pub issue_revision: u64,
@@ -237,6 +237,7 @@ impl State {
             },
             initial_access_retry: true,
             api_origin: origin.into(),
+            member_initiatives: BTreeSet::new(),
             query: None,
             revision: 0,
             issue_revision: 0,

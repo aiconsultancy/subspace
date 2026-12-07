@@ -15,13 +15,12 @@ use super::{
     wait_for_scope_change,
 };
 use crate::backend::Feature;
-use crate::hub::{ScopeGeneration, Shared, State, lock};
-use crate::live::{self, LiveError};
+use crate::hub::{ScopeGeneration, Shared, lock};
+use crate::live::LiveError;
 use capabilities::{
     Woken, announce_if_changed, recheck_capabilities, refresh_scope, scope_epoch,
     wait_for_scope_epoch_or_capabilities, wait_for_scope_epoch_or_revision,
 };
-use std::collections::BTreeSet;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
@@ -228,7 +227,7 @@ impl Stream<'_> {
     /// account or organisation changes.
     fn stop(&mut self, generation: ScopeGeneration, error: LiveError) -> Next {
         if error == LiveError::Unavailable {
-            catalogue::request(self.weak, generation);
+            catalogue::request(self.weak, generation, false);
         }
         refresh_scope(self.weak, self.client);
         self.stopped = Some(generation);
@@ -325,52 +324,5 @@ async fn catch_up(weak: &Weak<Shared>, generation: ScopeGeneration) {
             return;
         }
         tokio::time::sleep(SLICE).await;
-    }
-}
-
-/// NETT accepts at most 64 team keys on one stream. Past that, the open
-/// issue's team and the chosen team come first, then the rest in order.
-pub(super) fn bounded(projects: BTreeSet<String>, state: &State) -> BTreeSet<String> {
-    if projects.len() <= live::MAX_PROJECTS {
-        return projects;
-    }
-    let open = state
-        .snapshot
-        .issue
-        .as_ref()
-        .and_then(|issue| issue.detail.as_ref())
-        .map(|detail| detail.fields.project_key.clone());
-    let first: Vec<String> = open
-        .into_iter()
-        .chain(state.snapshot.selected_project.clone())
-        .filter(|key| projects.contains(key))
-        .collect();
-    first
-        .iter()
-        .cloned()
-        .chain(projects.into_iter().filter(|key| !first.contains(key)))
-        .take(live::MAX_PROJECTS)
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::bounded;
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn a_nett_stream_follows_at_most_64_teams_keeping_the_chosen_one() {
-        let mut state = crate::hub::State::new("http://127.0.0.1:9/api", "NETT");
-        state.snapshot.selected_project = Some("ZZ99".into());
-        let mut keys: BTreeSet<String> = (0..70).map(|n| format!("T{n:02}")).collect();
-        keys.insert("ZZ99".into());
-        let followed = bounded(keys, &state);
-        assert_eq!(followed.len(), 64);
-        assert!(
-            followed.contains("ZZ99"),
-            "the chosen team is always followed"
-        );
-        let few: BTreeSet<String> = ["OPS".into(), "WEB".into()].into();
-        assert_eq!(bounded(few.clone(), &state), few);
     }
 }

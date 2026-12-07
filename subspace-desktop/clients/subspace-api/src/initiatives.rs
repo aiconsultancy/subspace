@@ -31,6 +31,9 @@ pub const CHECKING: &str = "Checking initiatives…";
 /// The time the request began and the API's independent identity result.
 pub type IdentityObservation = (Instant, Result<String, Error>);
 
+mod access;
+pub(crate) use access::discard_initiatives;
+
 struct Session(Entity<Catalog>);
 impl Global for Session {}
 

@@ -1654,6 +1654,7 @@ class FixtureServer(ThreadingHTTPServer):
         self.irc_credential = irc_credential
         # Off: the fixture person belongs to no initiative.
         self.memberships = memberships
+        self.direct_project_role = None
         # Seconds GET /me/initiatives waits before answering, as a waking API.
         self.initiatives_delay = initiatives_delay
         super().__init__(('127.0.0.1', port), Handler)
@@ -1760,7 +1761,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Problem(404, 'Route not found.')
         keys = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get('project', [])
         keys = [update_project_reference(key) for key in keys]
-        if not 1 <= len(keys) <= MAX_PROJECTS or any(key is None for key in keys):
+        if (not keys and not self.server.direct_project_role) or len(keys) > MAX_PROJECTS                 or any(key is None for key in keys):
             raise Problem(400, 'Specify between 1 and 64 valid project references.')
         with self.server.lock:
             references = {value.upper(): row['key'].upper() for row in self.server.fixture.projects
@@ -1837,7 +1838,9 @@ class Handler(BaseHTTPRequestHandler):
                              fleet=None, ship=None,
                              **(dict(features=['decisionLifecycle'])
                                 if self.server.decision_scenario == 'answer-notes' else {}),
-                             **(dict(isAdmin=True) if self.server.headscale_settings or self.server.fleet_checkout else {}))
+                             **(dict(isAdmin=True) if self.server.headscale_settings or self.server.fleet_checkout else {}),
+                             **(dict(initiativeAccessMode='scoped', accessStatus='available')
+                                if self.server.direct_project_role else {}))
         if method == 'GET' and self.server.headscale_settings:
             if path == '/api/v1/me/pairing':
                 return 200, dict(headscaleCoordinator='https://headscale.example.test',
@@ -2273,6 +2276,8 @@ def main():
                         help="With --fleet, advertise the local Ergo fixture on 127.0.0.1:PORT without TLS.")
     parser.add_argument('--irc-credential', action='store_true',
                         help='Issue fictional IRC sign-ins at POST /api/v1/me/irc-credential (404 without it).')
+    parser.add_argument('--direct-project-role', choices=('viewer', 'contributor'),
+                        help='Show the fictional account with access to one project and no initiative.')
     parser.add_argument('--no-memberships', action='store_true',
                         help='The fixture person belongs to no initiative: GET /api/v1/me/initiatives lists none.')
     parser.add_argument('--headscale-settings', action='store_true',
@@ -2289,6 +2294,14 @@ def main():
                        memberships=not args.no_memberships,
                        initiatives_delay=args.initiatives_delay, fleet_irc_port=args.fleet_irc_port,
                        headscale_settings=args.headscale_settings, fleet_checkout=args.fleet_checkout) as server:
+        if args.direct_project_role:
+            server.direct_project_role = args.direct_project_role
+            server.memberships = False
+            project = next(project for project in server.fixture.projects if project['key'] == 'SUB')
+            project.update(initiativeId=None, access=dict(source='direct', role=args.direct_project_role,
+                canEditWork=args.direct_project_role == 'contributor', canManageSettings=False))
+            server.fixture.projects = [project]
+            server.fixture.issues = [row for row in server.fixture.issues if row['projectKey'] == 'SUB']
         if args.shared_fleets:
             ids = ['aurora', 'borealis']
             server.fleet_initiative.update(fleetIds=ids, effectiveFleetIds=ids)

@@ -17,6 +17,9 @@ impl Listing {
 
     pub(super) fn can_edit(&self, project: &PlanningProject) -> bool {
         self.me.kind == "human"
+            && project.access.as_ref().is_none_or(|access| {
+                access.can_manage_settings || project.archived && self.me.is_admin
+            })
             && (backend() == Backend::Nett
                 || self.me.is_admin
                 || project.lead_id.as_ref() == Some(&self.me.user_id))

@@ -186,13 +186,7 @@ impl Issues {
                 self.initiatives
                     .update(cx, |catalog, cx| catalog.observe_identity(identity, cx));
             }
-            if snapshot.scope_epoch() != self.scope_epoch {
-                // The update stream closed and NETT's capability list was
-                // read again; authority may have changed with it.
-                self.scope_epoch = snapshot.scope_epoch();
-                self.initiatives
-                    .update(cx, |catalog, cx| catalog.refresh(cx));
-            }
+            self.follow_project_access(snapshot.scope_epoch(), cx);
             self.follow_editor(&snapshot, cx);
             self.follow_issue(&snapshot, cx);
             self.follow_media(&snapshot, cx);
@@ -200,6 +194,19 @@ impl Issues {
             self.apply_view(sync::view(&snapshot), cx);
         }
         self.syncing = false;
+    }
+
+    pub(crate) fn follow_project_access(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        if self.scope_epoch == epoch {
+            return;
+        }
+        self.scope_epoch = epoch;
+        // Document reads belong to the Space and can outlast the hub snapshot.
+        self.document = None;
+        self.issue_view.documents = Default::default();
+        self.initiatives
+            .update(cx, |catalog, cx| catalog.refresh(cx));
+        cx.notify();
     }
 
     /// The board's state follows one snapshot.

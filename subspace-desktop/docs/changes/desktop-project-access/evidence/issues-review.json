@@ -1,0 +1,18 @@
+{
+  "title": "Issues with direct Viewer access",
+  "description": "The project and its issues appear with an empty initiative list. Issue creation is hidden.",
+  "crop": [
+    0,
+    0,
+    1440,
+    480
+  ],
+  "panels": [
+    {
+      "image": "issues-before.png"
+    },
+    {
+      "image": "issues-viewer.png"
+    }
+  ]
+}

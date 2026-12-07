@@ -29,6 +29,7 @@ pub struct IssueChanged {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Record {
     Ready,
+    AccessChanged,
     Changed(IssueChanged),
     Other,
 }
@@ -102,6 +103,7 @@ impl Records {
         };
         match self.name.as_str() {
             "ready" => Ok(Some(Record::Ready)),
+            "accessChanged" => Ok(Some(Record::AccessChanged)),
             "issueChanged" => serde_json::from_slice(data)
                 .map(|hint| Some(Record::Changed(hint)))
                 .map_err(|_| LiveError::Protocol),

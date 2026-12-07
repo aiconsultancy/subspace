@@ -1,8 +1,8 @@
-//! A stale subscription must recover after another client archives a project.
+//! The live subscription recovers when its project catalogue becomes stale.
 use super::{DETAIL, UPDATES, api, client, server::route};
 use crate::{
     ListQuery,
-    hub::{Hub, LiveStatus},
+    hub::{Hub, HubStatus, LiveStatus},
     tests::{page, wait},
 };
 use serde_json::json;
@@ -75,5 +75,81 @@ fn an_sse_404_refreshes_an_archived_project_and_recovers_the_remaining_stream() 
     assert!(server.count("GET", DETAIL) >= 1);
     corrected.ready();
     wait(&hub, |snapshot| snapshot.live() == LiveStatus::Live);
+    hub.stop();
+}
+
+#[test]
+fn scoped_catalogue_recovers_after_a_transient_identity_failure() {
+    let unavailable = Arc::new(AtomicBool::new(false));
+    let serving = unavailable.clone();
+    let rest = api(Arc::new(AtomicI64::new(1)));
+    let server = super::Server::new(move |seen| match route(&seen.path) {
+        "/api/v1/me" if serving.load(Ordering::SeqCst) => (503, "{}".into()),
+        "/api/v1/me" => (
+            200,
+            json!({
+                "userId":"fixture","displayName":"Fixture","kind":"human",
+                "initiativeAccessMode":"scoped","accessStatus":"available"
+            })
+            .to_string(),
+        ),
+        "/api/v1/me/initiatives" => (200, page(vec![], None)),
+        _ => rest(seen),
+    });
+    let hub = Hub::from_client(client(&server), "Subspace API");
+    let mut first = server.peer();
+    super::ready_and_caught_up(&hub, &mut first);
+
+    unavailable.store(true, Ordering::SeqCst);
+    first.chunk(b"event: accessChanged\ndata: null\n\n");
+    wait(&hub, |snapshot| {
+        snapshot.me().is_none() && matches!(snapshot.status(), HubStatus::Error(_))
+    });
+    unavailable.store(false, Ordering::SeqCst);
+
+    let mut recovered = server.peer();
+    recovered.ready();
+    wait(&hub, |snapshot| {
+        snapshot.me().is_some()
+            && snapshot.status() == &HubStatus::Ready
+            && snapshot.live() == LiveStatus::Live
+    });
+    hub.stop();
+}
+
+#[test]
+fn a_verified_switch_to_scoped_access_retires_an_unavailable_catalogue() {
+    let scoped = Arc::new(AtomicBool::new(false));
+    let serving = scoped.clone();
+    let rest = api(Arc::new(AtomicI64::new(1)));
+    let server = super::Server::new(move |seen| {
+        let scoped = serving.load(Ordering::SeqCst);
+        match route(&seen.path) {
+            "/api/v1/me" => (
+                200,
+                json!({
+                    "userId":"fixture","displayName":"Fixture","kind":"human",
+                    "features":["initiativeMembershipRoles"],
+                    "initiativeAccessMode":if scoped { "scoped" } else { "organisation" },
+                    "accessStatus":"available"
+                })
+                .to_string(),
+            ),
+            PROJECTS if scoped => (503, "{}".into()),
+            PROJECTS => projects(false),
+            _ => rest(seen),
+        }
+    });
+    let hub = super::hub(&server);
+    let mut first = server.peer();
+    super::ready_and_caught_up(&hub, &mut first);
+    assert!(!hub.snapshot().projects().is_empty());
+
+    scoped.store(true, Ordering::SeqCst);
+    first.close();
+    let retired = wait(&hub, |snapshot| {
+        snapshot.me().is_none() && matches!(snapshot.status(), HubStatus::Error(_))
+    });
+    assert!(retired.projects().is_empty());
     hub.stop();
 }
