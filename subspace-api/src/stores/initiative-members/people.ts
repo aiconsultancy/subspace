@@ -40,6 +40,10 @@ export function listPeopleWith(store: RosterStore, member: Member, query: People
           yield* edits.personMemberships(organisationId, ids),
           ({ userId }) => userId,
         );
+        const projectMemberships = Map.groupBy(
+          yield* edits.personProjectMemberships(organisationId, ids),
+          ({ userId }) => userId,
+        );
         const ownerships = Map.groupBy(
           yield* edits.personOwnerships(organisationId, ids),
           ({ userId }) => userId,
@@ -53,6 +57,10 @@ export function listPeopleWith(store: RosterStore, member: Member, query: People
             kind: "human" as const,
             initiativeMemberships: (memberships.get(id) ?? []).map(({ initiativeId, role }) => ({
               initiativeId,
+              role,
+            })),
+            projectMemberships: (projectMemberships.get(id) ?? []).map(({ projectId, role }) => ({
+              projectId,
               role,
             })),
             ownedInitiativeIds: (ownerships.get(id) ?? []).map(

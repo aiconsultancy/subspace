@@ -40,7 +40,7 @@ export function problemMessage(error: ApiError, what: string) {
     }
 
     case "accessRequired": {
-      return "An administrator needs to add you to an initiative first.";
+      return "An administrator needs to grant you access first.";
     }
 
     case "forbidden": {

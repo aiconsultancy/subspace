@@ -64,8 +64,8 @@ export function issueCreateSqlite(
             inArray(sqlite.users.id, ids.map(canonicalId)),
           ),
         ),
-    requirePeople: (initiativeId, people) =>
-      sqliteInitiativeAuthorisation(tx).requirePeople(member, initiativeId, people),
+    requirePeople: (project, people) =>
+      sqliteInitiativeAuthorisation(tx).requirePeople(member, project, people),
     state: (projectId, stateId) =>
       tx
         .select()

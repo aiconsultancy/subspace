@@ -93,3 +93,60 @@ export async function changeMember(api: ApiClient, change: MemberChange) {
     }),
   );
 }
+
+async function readProjectRoster(api: ApiClient, id: string) {
+  const { items, last, more } = await collectPages(
+    async (page) =>
+      api.unwrap(
+        api.client.GET("/api/v1/projects/{id}/members", {
+          params: { path: { id }, query: page },
+        }),
+      ),
+    { limit: 100 },
+  );
+
+  if (more) throw new Error("The project roster is too large to edit here.");
+
+  return { members: items, version: last.version };
+}
+
+export async function fetchProjectRoster(
+  api: ApiClient,
+  id: string,
+  restarts = rosterRestarts,
+): ReturnType<typeof readProjectRoster> {
+  try {
+    return await readProjectRoster(api, id);
+  } catch (error) {
+    if (restarts <= 0 || !rosterMoved(error)) throw error;
+
+    return fetchProjectRoster(api, id, restarts - 1);
+  }
+}
+
+export interface ProjectMemberChange {
+  readonly projectId: string;
+  readonly userId: string;
+  readonly role: MembershipRole | null;
+  readonly version: number;
+}
+
+export async function changeProjectMember(
+  api: ApiClient,
+  change: ProjectMemberChange,
+) {
+  const path = { id: change.projectId, userId: change.userId };
+
+  return change.role === null
+    ? api.unwrap(
+        api.client.DELETE("/api/v1/projects/{id}/members/{userId}", {
+          params: { path, query: { version: String(change.version) } },
+        }),
+      )
+    : api.unwrap(
+        api.client.PUT("/api/v1/projects/{id}/members/{userId}", {
+          params: { path },
+          body: { role: change.role, version: change.version },
+        }),
+      );
+}

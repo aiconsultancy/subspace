@@ -301,7 +301,7 @@ export function reconcileCyclesWith(
 ) {
   return Effect.gen(function* () {
     yield* store.lockIssues();
-    const { project, lead, actor } = yield* store.requireProjectWrite(reference);
+    const { project, lead, actor, policy } = yield* store.requireProjectWrite(reference);
     if (project.archivedAt)
       return yield* Effect.fail(problem(409, "Unarchive the project before scheduling cycles."));
     let active = project;
@@ -335,7 +335,7 @@ export function reconcileCyclesWith(
       (active.cycleSettings.lengthWeeks !== project.cycleSettings.lengthWeeks ||
         active.cycleSettings.startDay !== project.cycleSettings.startDay);
     const changes = yield* reconcile(store, active, redated);
-    return { project: projectDto(active, lead), changes };
+    return { project: projectDto(active, lead, policy, actor), changes };
   });
 }
 

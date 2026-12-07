@@ -7,12 +7,13 @@ import {
   issues,
   organisations,
   projects,
+  projectMemberships,
   users,
 } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { initiativeAuthorisation, type InitiativePolicy } from "./policy";
-import { initiativeGrantQueries, readableIds } from "./query";
+import { initiativeGrantQueries, projectGrantQueries, readableIds } from "./query";
 
 type Reader = Pick<SqliteDatabase, "select">;
 const decodeFleetIds = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -22,6 +23,7 @@ const linkedFleetIds =
     decodeFleetIds,
   );
 const grants = initiativeGrantQueries({ initiatives, initiativeMemberships });
+const projectGrants = projectGrantQueries({ projects, projectMemberships });
 
 export function sqliteInitiativeAuthorisation(db: Reader) {
   return initiativeAuthorisation({
@@ -42,6 +44,12 @@ export function sqliteInitiativeAuthorisation(db: Reader) {
         .select(grants.memberships)
         .from(initiativeMemberships)
         .where(grants.membershipScope(organisationId, userIds)),
+    projectMemberships: (organisationId, userIds) =>
+      db
+        .select(projectGrants.selection)
+        .from(projectMemberships)
+        .innerJoin(projects, projectGrants.join)
+        .where(projectGrants.scope(organisationId, userIds)),
     actor: (member) =>
       db
         .select()

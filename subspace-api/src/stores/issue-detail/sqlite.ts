@@ -41,7 +41,7 @@ export function issueDetailSqlite(tx: SqliteIssueTransaction, member: Member, id
     // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
     const issueId = id.toLowerCase();
     const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
-    const readable = visibleProjectFilter(policy, projects.initiativeId);
+    const readable = visibleProjectFilter(policy, projects.id, projects.initiativeId);
     const [row] = yield* joinedIssuesSqlite(tx, org).where(
       and(eq(issues.organisationId, org), readable, eq(issues.id, issueId)),
     );

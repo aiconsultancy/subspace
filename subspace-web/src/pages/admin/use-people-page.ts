@@ -72,7 +72,9 @@ export function usePeoplePage() {
       exportPeople(rows, initiativeList, adminIds);
     },
     handleGive: (person: PersonRow) => {
-      grant.show(person);
+      if (identity.me.features.includes("projectMembershipRoles"))
+        change.show(person);
+      else grant.show(person);
     },
     handleCloseGrant: () => {
       grant.hide();

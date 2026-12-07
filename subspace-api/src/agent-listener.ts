@@ -39,6 +39,9 @@ export const adminOnlyEndpoints = {
     "listInitiativeMembers",
     "setInitiativeMember",
     "removeInitiativeMember",
+    "listProjectMembers",
+    "setProjectMember",
+    "removeProjectMember",
   ],
   agents: ["registerAgent", "editAgent", "deactivateAgent", "reactivateAgent"],
   github: ["githubStatus", "setFleetCheckout"],
@@ -54,6 +57,9 @@ export const adminOnlyTools: ReadonlySet<string> = new Set([
   "subspace_list_initiative_members",
   "subspace_set_initiative_member",
   "subspace_remove_initiative_member",
+  "subspace_list_project_members",
+  "subspace_set_project_member",
+  "subspace_remove_project_member",
 ]);
 
 export type AgentListener = NonNullable<Config["agent"]>;

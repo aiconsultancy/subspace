@@ -39,7 +39,7 @@ export type IssueCreateStore = ProjectReads & {
   readonly frontend: Pick<HumanApprovalReads, "frontendLabel">;
   readonly activeUsers: (ids: readonly string[]) => Query<readonly Member[]>;
   readonly requirePeople: (
-    initiativeId: string | null,
+    project: { id: string; initiativeId: string | null },
     people: readonly Member[],
   ) => Effect.Effect<void, EffectDrizzleQueryError | ReturnType<typeof problem<400 | 404>>>;
   readonly state: (

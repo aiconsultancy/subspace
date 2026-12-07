@@ -1,3 +1,9 @@
+import {
+  changeProjectMember,
+  listProjectMembers,
+  ProjectMemberChange,
+  ProjectMemberPage,
+} from "./project-members";
 import { BunHttpServer } from "@effect/platform-bun";
 import { sql } from "drizzle-orm";
 import { type Duration, Effect, Layer, Redacted, Schedule, Schema, type Types } from "effect";
@@ -352,6 +358,24 @@ const initiativeGroup = HttpApiGroup.make("initiatives")
       success: InitiativeMemberChange,
       error: endpointErrors,
     }),
+    HttpApiEndpoint.get("listProjectMembers", "/projects/:id/members", {
+      params: initiativeParams,
+      query: PageQuery,
+      success: ProjectMemberPage,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.put("setProjectMember", "/projects/:id/members/:userId", {
+      params: { ...initiativeParams, userId: Uuid },
+      payload: SetInitiativeMember,
+      success: ProjectMemberChange,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.delete("removeProjectMember", "/projects/:id/members/:userId", {
+      params: { ...initiativeParams, userId: Uuid },
+      query: versionPayload,
+      success: ProjectMemberChange,
+      error: endpointErrors,
+    }),
     HttpApiEndpoint.get("initiativeProjects", "/initiatives/:id/projects", {
       params: initiativeParams,
       query: { ...PageQuery, scope: Schema.optional(Schema.Literals(["all", "direct"])) },
@@ -629,6 +653,25 @@ const initiativeLive = HttpApiBuilder.group(api, "initiatives", (handlers) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
           changeInitiativeMember(member, params.id, params.userId, query.version, null),
+        ),
+      ),
+    )
+    .handle("listProjectMembers", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => listProjectMembers(member, params.id, query)),
+      ),
+    )
+    .handle("setProjectMember", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          changeProjectMember(member, params.id, params.userId, payload.version, payload.role),
+        ),
+      ),
+    )
+    .handle("removeProjectMember", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          changeProjectMember(member, params.id, params.userId, query.version, null),
         ),
       ),
     )

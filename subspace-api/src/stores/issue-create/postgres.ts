@@ -55,8 +55,8 @@ export function issueCreatePostgres(db: Db, member: Member): IssueCreateStore {
         .where(
           and(eq(users.organisationId, org), eq(users.active, true), inArray(users.id, [...ids])),
         ),
-    requirePeople: (initiativeId, people) =>
-      postgresInitiativeAuthorisation(db).requirePeople(member, initiativeId, people),
+    requirePeople: (project, people) =>
+      postgresInitiativeAuthorisation(db).requirePeople(member, project, people),
     state: (projectId, stateId) =>
       db
         .select()

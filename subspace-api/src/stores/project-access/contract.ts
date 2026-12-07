@@ -20,7 +20,7 @@ export type ProjectAccess = {
   /** Re-reads the actor under the write lock and requires Contributor access to the project. */
   readonly requireProjectWrite: (
     member: Member,
-    project: { readonly initiativeId: string | null },
+    project: { readonly id: string; readonly initiativeId: string | null },
   ) => Effect.Effect<Member, EffectDrizzleQueryError | ProblemError>;
 };
 

@@ -25,13 +25,18 @@ export type ApprovalCandidateReads<P extends ApprovalPerson> = {
     readonly onlyUserId?: string;
   }) => Query<readonly P[]>;
   /** The people with contributor access to the initiative under scoped access. */
-  readonly writable: (initiativeId: string, people: readonly P[]) => Query<ReadonlySet<string>>;
+  readonly writable: (
+    initiativeId: string,
+    people: readonly P[],
+    projectId?: string,
+  ) => Query<ReadonlySet<string>>;
 };
 
 export function approvalCandidatesWith<P extends ApprovalPerson>(
   reads: ApprovalCandidateReads<P>,
   initiativeId: string | null,
   onlyUserId?: string,
+  projectId?: string,
 ) {
   return Effect.gen(function* () {
     const mode = yield* reads.mode();
@@ -52,7 +57,7 @@ export function approvalCandidatesWith<P extends ApprovalPerson>(
       onlyUserId,
     });
     const writable =
-      mode === "organisation" ? undefined : yield* reads.writable(initiativeId, people);
+      mode === "organisation" ? undefined : yield* reads.writable(initiativeId, people, projectId);
     const eligible = writable ? people.filter(({ id }) => writable.has(id)) : people;
     return eligible.map(({ id, displayName }): ApprovalCandidate => ({ userId: id, displayName }));
   });
@@ -63,6 +68,7 @@ export function validateApprovalApproversWith<P extends ApprovalPerson>(
   initiativeId: string | null,
   input: Readonly<Record<string, string>>,
   enabled: ReadonlySet<string>,
+  projectId?: string,
 ) {
   return Effect.gen(function* () {
     const entries = Object.entries(input).map(
@@ -77,7 +83,9 @@ export function validateApprovalApproversWith<P extends ApprovalPerson>(
       );
     if (entries.length) {
       const candidates = new Set(
-        (yield* approvalCandidatesWith(reads, initiativeId)).map(({ userId }) => userId),
+        (yield* approvalCandidatesWith(reads, initiativeId, undefined, projectId)).map(
+          ({ userId }) => userId,
+        ),
       );
       if (entries.some(([, id]) => !candidates.has(id)))
         return yield* Effect.fail(

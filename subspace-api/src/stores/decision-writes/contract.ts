@@ -34,6 +34,7 @@ export type DecisionState = {
     ProjectRow,
     | "archivedAt"
     | "leadId"
+    | "id"
     | "initiativeId"
     | "humanApprovalApprovers"
     | "humanApprovalRules"

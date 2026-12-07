@@ -343,6 +343,7 @@ export function awaitingAccess(
       row.kind === "human" &&
       Array.isArray(row.initiativeMemberships) &&
       row.initiativeMemberships.length === 0 &&
+      (row.projectMemberships ?? []).length === 0 &&
       (row.ownedInitiativeIds ?? []).length === 0 &&
       !adminIds.has(row.id) &&
       !dismissed.has(row.id),

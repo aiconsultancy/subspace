@@ -16,6 +16,7 @@ test("a named approver is checked by custom document type and must remain eligib
   const other = { ...approver, id: crypto.randomUUID() };
   const project = {
     archivedAt: null,
+    id: crypto.randomUUID(),
     initiativeId,
     requiredHumanApprovalTypes: [documentTypeId],
     humanApprovalApprovers: { [documentTypeId]: approver.id },

@@ -142,7 +142,7 @@ function decisionConditionsSqlite(
   return and(
     decisionQueries(schema, member.organisationId).filter(
       plan,
-      visibleProjectFilter(policy, projects.initiativeId),
+      visibleProjectFilter(policy, projects.id, projects.initiativeId),
       policy ? inArray(issues.projectId, readableProjectIdsSqlite(member, policy)) : undefined,
     ),
     tag !== undefined
@@ -171,7 +171,7 @@ export function rowDataSqlite(
     decisionQueries(schema, member.organisationId).reference(
       reference,
       project,
-      visibleProjectFilter(policy, projects.initiativeId),
+      visibleProjectFilter(policy, projects.id, projects.initiativeId),
     ),
   );
 }

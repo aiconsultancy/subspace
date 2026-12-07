@@ -830,6 +830,30 @@ export const projects = sqliteTable(
   ],
 );
 
+export const projectMemberships = sqliteTable(
+  "project_memberships",
+  {
+    organisationId: organisationId(),
+    projectId: uuid("project_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    role: text({ enum: initiativeMembershipRoles }).notNull().default("contributor"),
+  },
+  (t) => [
+    ...canonicalUuids("project_memberships", t.organisationId, t.projectId, t.userId),
+    primaryKey({ columns: [t.organisationId, t.projectId, t.userId] }),
+    enumCheck("project_memberships", t.role, initiativeMembershipRoles, "project_memberships_role"),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+    index("project_memberships_organisation_id_user_id_index").on(t.organisationId, t.userId),
+  ],
+);
+
 export const states = sqliteTable(
   "workflow_states",
   {

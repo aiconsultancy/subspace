@@ -18,7 +18,7 @@ export const mediaProjectVisibilityFilter = (
 ) =>
   and(
     projectIdScope(projects, organisationId, projectId),
-    visibleProjectFilter(policy, projects.initiativeId),
+    visibleProjectFilter(policy, projects.id, projects.initiativeId),
   );
 
 export const uploaderJoin = (uploads: Uploads, users: Users) =>

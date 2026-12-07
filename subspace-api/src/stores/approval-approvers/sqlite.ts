@@ -54,16 +54,17 @@ export function approvalCandidateReadsSqlite(db: Reader, member: Member) {
           ),
         )
         .orderBy(sql`${users.displayName} collate binary`, asc(users.id)),
-    writable: (initiativeId, people) =>
+    writable: (initiativeId, people, projectId) =>
       Effect.gen(function* () {
         const { rows } = yield* access.load(member, undefined, "scoped");
         return yield* access.usersInScope(
           organisationId,
           rows,
           people,
-          new Set([canonical(initiativeId)]),
+          new Set(projectId ? [] : [canonical(initiativeId)]),
           false,
           true,
+          projectId ? [{ id: canonical(projectId), initiativeId: canonical(initiativeId) }] : [],
         );
       }),
   } satisfies ApprovalCandidateReads<typeof users.$inferSelect>;
@@ -84,8 +85,14 @@ export function approvalCandidatesSqlite(
   member: Member,
   initiativeId: string | null,
   onlyUserId?: string,
+  projectId?: string,
 ) {
-  return approvalCandidatesWith(approvalCandidateReadsSqlite(db, member), initiativeId, onlyUserId);
+  return approvalCandidatesWith(
+    approvalCandidateReadsSqlite(db, member),
+    initiativeId,
+    onlyUserId,
+    projectId,
+  );
 }
 
 export function validateApprovalApproversSqlite(
@@ -94,11 +101,13 @@ export function validateApprovalApproversSqlite(
   initiativeId: string | null,
   input: Readonly<Record<string, string>>,
   enabled: ReadonlySet<string>,
+  projectId?: string,
 ) {
   return validateApprovalApproversWith(
     approvalCandidateReadsSqlite(db, member),
     initiativeId,
     input,
     enabled,
+    projectId,
   );
 }

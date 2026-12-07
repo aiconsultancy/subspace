@@ -46,8 +46,8 @@ export function decisionApprovalReadsSqlite(
           ),
         )
         .pipe(Effect.map(([row]) => Boolean(row))),
-    isCandidate: (initiativeId, userId) =>
-      approvalCandidatesSqlite(db, member, initiativeId, userId).pipe(
+    isCandidate: (initiativeId, userId, projectId) =>
+      approvalCandidatesSqlite(db, member, initiativeId, userId, projectId).pipe(
         Effect.map((people) => people.length > 0),
       ),
     documentType: (ref) =>

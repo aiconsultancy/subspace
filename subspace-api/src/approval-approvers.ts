@@ -10,6 +10,7 @@ import {
   approvalCandidatesPostgres,
   validateApprovalApproversPostgres,
 } from "./stores/approval-approvers/postgres";
+import type { InitiativePolicy } from "./stores/initiative-access/policy";
 import { approvalCandidatesSqlite } from "./stores/approval-approvers/sqlite";
 import { Line, Uuid } from "./validation";
 
@@ -33,8 +34,9 @@ export function approvalCandidates(
   member: Member,
   initiativeId: string | null,
   onlyUserId?: string,
+  projectId?: string,
 ) {
-  return approvalCandidatesPostgres(db, member, initiativeId, onlyUserId);
+  return approvalCandidatesPostgres(db, member, initiativeId, onlyUserId, projectId);
 }
 
 export function validateApprovalApprovers(
@@ -43,12 +45,20 @@ export function validateApprovalApprovers(
   initiativeId: string | null,
   input: Readonly<Record<string, string>>,
   enabled: ReadonlySet<string>,
+  projectId?: string,
 ) {
-  return validateApprovalApproversPostgres(db, member, initiativeId, input, enabled);
+  return validateApprovalApproversPostgres(db, member, initiativeId, input, enabled, projectId);
 }
 
-function requireApprovalLead(actor: Member, project: { readonly leadId: string }) {
-  return actor.agentRank || (actor.role !== "admin" && actor.id !== project.leadId)
+function requireApprovalLead(
+  actor: Member,
+  project: { readonly leadId: string; readonly initiativeId: string | null },
+  policy: InitiativePolicy | null,
+) {
+  const seesInitiative =
+    !policy || (project.initiativeId && policy.grants.has(project.initiativeId));
+  return actor.agentRank ||
+    (actor.role !== "admin" && (actor.id !== project.leadId || !seesInitiative))
     ? Effect.fail(
         problem(403, "The human project lead or an organisation admin can list approvers."),
       )
@@ -59,9 +69,15 @@ function listApprovalCandidatesPostgres(db: Db, member: Member, reference: strin
   return db.transaction(
     (tx) =>
       Effect.gen(function* () {
-        const { project, actor } = yield* readProjectForWrite(tx, member, reference);
-        yield* requireApprovalLead(actor, project);
-        return yield* approvalCandidatesPostgres(tx, actor, project.initiativeId);
+        const { project, actor, policy } = yield* readProjectForWrite(tx, member, reference);
+        yield* requireApprovalLead(actor, project, policy);
+        return yield* approvalCandidatesPostgres(
+          tx,
+          actor,
+          project.initiativeId,
+          undefined,
+          project.id,
+        );
       }),
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
@@ -71,9 +87,15 @@ function listApprovalCandidatesSqlite(db: SqliteDatabase, member: Member, refere
   return sqliteReadSnapshot(
     db.transaction((tx) =>
       Effect.gen(function* () {
-        const { project, actor } = yield* readProjectForWriteSqlite(tx, member, reference);
-        yield* requireApprovalLead(actor, project);
-        return yield* approvalCandidatesSqlite(tx, actor, project.initiativeId);
+        const { project, actor, policy } = yield* readProjectForWriteSqlite(tx, member, reference);
+        yield* requireApprovalLead(actor, project, policy);
+        return yield* approvalCandidatesSqlite(
+          tx,
+          actor,
+          project.initiativeId,
+          undefined,
+          project.id,
+        );
       }),
     ),
   );

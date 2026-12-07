@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { column } from "../../db/column";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
@@ -6,7 +6,12 @@ import type { MembershipRole } from "./contract";
 
 type RosterTables = Pick<
   typeof postgres | typeof sqlite,
-  "users" | "initiatives" | "initiativeMemberships" | "memberActivity"
+  | "users"
+  | "initiatives"
+  | "initiativeMemberships"
+  | "memberActivity"
+  | "projects"
+  | "projectMemberships"
 >;
 
 /** The exact membership key, with native UUID codecs for either store. */
@@ -28,6 +33,8 @@ export function rosterQueries<S extends RosterTables>(tables: S) {
   const initiatives = column(tables, "initiatives");
   const memberships = column(tables, "initiativeMemberships");
   const activity = column(tables, "memberActivity");
+  const projects = column(tables, "projects");
+  const projectMemberships = column(tables, "projectMemberships");
   const membershipKey = sql.join(
     [memberships.organisationId, memberships.initiativeId, memberships.userId].map((key) =>
       sql.identifier(key.name),
@@ -103,6 +110,11 @@ export function rosterQueries<S extends RosterTables>(tables: S) {
         eq(users.organisationId, organisationId),
         eq(users.active, true),
         isNull(users.agentRank),
+        withoutAccess
+          ? sql`not exists (select 1 from ${projectMemberships}
+              inner join ${projects} on ${and(eq(projectMemberships.organisationId, projects.organisationId), eq(projectMemberships.projectId, projects.id))}
+              where ${and(eq(projectMemberships.organisationId, organisationId), eq(projectMemberships.userId, users.id), isNotNull(projects.initiativeId))})`
+          : undefined,
         withoutAccess
           ? sql`not exists (select 1 from ${memberships} where ${and(
               eq(memberships.organisationId, organisationId),

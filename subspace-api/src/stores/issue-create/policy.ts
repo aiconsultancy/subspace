@@ -54,7 +54,7 @@ export function readyForAgentsAfter(
 export function activePeopleWith(
   store: Pick<IssueCreateStore, "activeUsers" | "requirePeople">,
   fields: { ownerId?: string | null; assigneeId?: string | null },
-  initiativeId: string | null,
+  project: { id: string; initiativeId: string | null },
 ) {
   return Effect.gen(function* () {
     const ownerId = fields.ownerId?.toLowerCase();
@@ -69,7 +69,7 @@ export function activePeopleWith(
           "Owners must be active humans and assignees must be active organisation members.",
         ),
       );
-    yield* store.requirePeople(initiativeId, valid);
+    yield* store.requirePeople(project, valid);
     return valid.some((user) => user.id === assigneeId && user.agentRank !== null);
   });
 }
@@ -192,7 +192,7 @@ export function createIssueWith(
       (yield* hasFrontendLabelWith(store.frontend, labelIds ?? []))
     )
       return yield* Effect.fail(problem(409, frontendDesignApprovalRequired));
-    yield* activePeopleWith(store, editable, project.initiativeId);
+    yield* activePeopleWith(store, editable, project);
     yield* planningRefsWith(store, project.id, editable);
     const parent = yield* linkParentWith(store, member, parentId);
     const [counter] = yield* store.takeIssueNumber(project.id);

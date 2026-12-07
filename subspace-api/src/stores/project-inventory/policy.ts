@@ -1,4 +1,5 @@
 import type { SQL } from "drizzle-orm";
+import { visibleProject } from "../initiative-access/policy";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
 import { isAdministrator, memberKind, type Member } from "../../identity";
@@ -103,12 +104,7 @@ export function listUsersInScopeWith(
       mode === "scoped" && (project || !isAdministrator(member))
         ? yield* authorisation.load(member, undefined, mode)
         : null;
-    if (
-      mode === "scoped" &&
-      project &&
-      !isAdministrator(member) &&
-      (!project.initiativeId || !scope?.grants.has(project.initiativeId))
-    )
+    if (mode === "scoped" && project && !isAdministrator(member) && !visibleProject(scope, project))
       return yield* Effect.fail(problem(404, "Project not found."));
     if (query.decisionAssignees && project?.archivedAt)
       return yield* pageUsers([], org, query, project.id);
@@ -122,9 +118,10 @@ export function listUsersInScopeWith(
       org,
       scope.rows,
       rows,
-      new Set(project ? (project.initiativeId ? [project.initiativeId] : []) : scope.grants.keys()),
+      new Set(project ? [] : scope.grants.keys()),
       project?.initiativeId === null,
       Boolean(query.decisionAssignees),
+      project ? [project] : [],
     );
     return yield* pageUsers(
       rows.filter(({ id }) => allowed.has(id) || (!project && id === member.id)),

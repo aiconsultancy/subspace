@@ -72,6 +72,9 @@ const Audit = Schema.Struct({
 
 /** Membership changes are visible to administrators only. */
 const membershipActions = [
+  "project.memberAdded",
+  "project.memberRoleChanged",
+  "project.memberRemoved",
   "initiative.memberAdded",
   "initiative.memberRoleChanged",
   "initiative.memberRemoved",
@@ -117,7 +120,7 @@ function readAuditProject(
 ) {
   return Effect.gen(function* () {
     const row = yield* store.lookupProject(member.organisationId, reference);
-    if (!row || !visibleProject(policy, row.initiativeId))
+    if (!row || !visibleProject(policy, row))
       return yield* Effect.fail(problem(404, "Project not found."));
     return row.id;
   });

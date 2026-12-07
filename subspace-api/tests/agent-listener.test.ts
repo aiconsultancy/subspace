@@ -349,7 +349,12 @@ describe("requests on the agent listener", () => {
         isAdmin: false,
         role: "member",
         roleSource: "provisioned",
-        features: ["initiativeMembershipRoles", "decisionLifecycle", "fleetOfferRotation"],
+        features: [
+          "initiativeMembershipRoles",
+          "projectMembershipRoles",
+          "decisionLifecycle",
+          "fleetOfferRotation",
+        ],
         initiativeAccessMode: "organisation",
         accessStatus: "available",
       });

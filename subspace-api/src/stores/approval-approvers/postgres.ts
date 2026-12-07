@@ -45,7 +45,7 @@ export function approvalCandidateReadsPostgres(db: Db, member: Member) {
           ),
         )
         .orderBy(asc(users.displayName), asc(users.id)),
-    writable: (initiativeId, people) =>
+    writable: (initiativeId, people, projectId) =>
       loadInitiativePolicy(db, member, undefined, "scoped").pipe(
         Effect.flatMap(({ rows }) =>
           usersInInitiativeScope(
@@ -53,9 +53,10 @@ export function approvalCandidateReadsPostgres(db: Db, member: Member) {
             member.organisationId,
             rows,
             people,
-            new Set([initiativeId]),
+            new Set(projectId ? [] : [initiativeId]),
             false,
             true,
+            projectId ? [{ id: projectId, initiativeId }] : [],
           ),
         ),
       ),
@@ -75,11 +76,13 @@ export function approvalCandidatesPostgres(
   member: Member,
   initiativeId: string | null,
   onlyUserId?: string,
+  projectId?: string,
 ) {
   return approvalCandidatesWith(
     approvalCandidateReadsPostgres(db, member),
     initiativeId,
     onlyUserId,
+    projectId,
   );
 }
 
@@ -89,11 +92,13 @@ export function validateApprovalApproversPostgres(
   initiativeId: string | null,
   input: Readonly<Record<string, string>>,
   enabled: ReadonlySet<string>,
+  projectId?: string,
 ) {
   return validateApprovalApproversWith(
     approvalCandidateReadsPostgres(db, member),
     initiativeId,
     input,
     enabled,
+    projectId,
   );
 }

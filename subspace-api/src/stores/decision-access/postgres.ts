@@ -38,8 +38,8 @@ export function decisionApprovalReadsPostgres(
           ),
         )
         .pipe(Effect.map(([row]) => Boolean(row))),
-    isCandidate: (initiativeId, userId) =>
-      approvalCandidates(db, member, initiativeId, userId).pipe(
+    isCandidate: (initiativeId, userId, projectId) =>
+      approvalCandidates(db, member, initiativeId, userId, projectId).pipe(
         Effect.map((people) => people.length > 0),
       ),
     documentType: (ref) =>

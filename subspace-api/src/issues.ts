@@ -123,7 +123,7 @@ export function detailFrom(db: Db, member: Member, id: string) {
   return Effect.gen(function* () {
     const org = member.organisationId;
     const policy = yield* scopedInitiativePolicy(db, member);
-    const readable = visibleProjectFilter(policy, projects.initiativeId);
+    const readable = visibleProjectFilter(policy, projects.id, projects.initiativeId);
     const [row] = yield* joinedIssues(db, org).where(
       and(inOrg(member), readable, eq(issues.id, id)),
     );
@@ -188,7 +188,7 @@ export function issueRowsById(
     const rows = yield* joinedIssues(db, member.organisationId).where(
       and(
         inOrg(member),
-        visibleProjectFilter(policy, projects.initiativeId),
+        visibleProjectFilter(policy, projects.id, projects.initiativeId),
         inArray(issues.id, ids),
       ),
     );

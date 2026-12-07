@@ -33,6 +33,11 @@ export type PersonMembership = {
   readonly initiativeId: string;
   readonly role: MembershipRole;
 };
+export type PersonProjectMembership = {
+  readonly userId: string;
+  readonly projectId: string;
+  readonly role: MembershipRole;
+};
 export type PersonOwnership = { readonly userId: string; readonly id: string };
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
@@ -82,6 +87,10 @@ export interface RosterEdits {
     organisationId: string,
     userIds: readonly string[],
   ) => Query<readonly PersonMembership[]>;
+  readonly personProjectMemberships: (
+    organisationId: string,
+    userIds: readonly string[],
+  ) => Query<readonly PersonProjectMembership[]>;
   readonly personOwnerships: (
     organisationId: string,
     userIds: readonly string[],

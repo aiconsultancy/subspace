@@ -73,7 +73,7 @@ function readVisibleProject(
   return Effect.gen(function* () {
     const policy = yield* reads.scope(member);
     const row = yield* reads.project(member.organisationId, reference);
-    if (!row || !visibleProject(policy, row.project.initiativeId))
+    if (!row || !visibleProject(policy, row.project))
       return yield* Effect.fail(problem(404, "Project not found."));
     return row;
   });
@@ -344,7 +344,7 @@ export function repositoryProjectsWith(
       );
       return {
         ...result,
-        items: result.items.map(({ project, lead }) => projectDto(project, lead)),
+        items: result.items.map(({ project, lead }) => projectDto(project, lead, policy, member)),
       };
     }),
   );

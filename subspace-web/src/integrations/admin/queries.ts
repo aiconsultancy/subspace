@@ -1,11 +1,11 @@
-import { queryOptions, useQueries } from "@tanstack/react-query";
+import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { useLiveRefresh } from "@/integrations/live/hooks.ts";
 import { peopleKeys } from "@/integrations/people/keys.ts";
 
-import { fetchRoster } from "./api.ts";
+import { fetchProjectRoster, fetchRoster } from "./api.ts";
 import { adminKeys } from "./keys.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
@@ -50,5 +50,16 @@ export function useAdminLiveRefresh() {
         peopleKeys.all,
       ])
         void queryClient.invalidateQueries({ queryKey });
+  });
+}
+
+export function useProjectRoster(id: string) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: adminKeys.projectRoster(id),
+    queryFn: async () => fetchProjectRoster(api, id),
+    enabled: id !== "",
+    staleTime: 0,
   });
 }

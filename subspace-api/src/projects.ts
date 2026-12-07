@@ -8,7 +8,7 @@ import { cycles as sqliteCycles, projects as sqliteProjects } from "./db/sqlite-
 import { HumanApprovalApprovers, RequiredHumanApprovalTypes } from "./document-approval-policy";
 export { stateTypes } from "./schema";
 import { EstimateScale } from "./estimates";
-import { AgentRank, memberKind, type Member } from "./identity";
+import { AgentRank, isAdministrator, memberKind, type Member } from "./identity";
 import { InitiativeMemberRole, Version } from "./initiative-contract";
 import {
   readableProjectIds,
@@ -27,6 +27,11 @@ import {
   projectStatuses,
   stateTypes,
 } from "./schema";
+import {
+  projectGrant,
+  type InitiativeCaller,
+  type InitiativePolicy,
+} from "./stores/initiative-access/policy";
 import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
 import {
   readableProjectIdsSqlite,
@@ -128,7 +133,17 @@ export const CycleSettings = Schema.Struct({
   cyclesAhead: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 })),
   carryOver: Schema.Boolean,
 });
+const ProjectAccess = Schema.Struct({
+  role: Schema.NullOr(InitiativeMemberRole),
+  source: Schema.Literals(["direct", "inherited", "fleet", "organisationAdmin", "organisation"]),
+  fromInitiativeId: Schema.NullOr(Uuid),
+  canEditWork: Schema.Boolean,
+  canManageSettings: Schema.Boolean,
+  canManageMembers: Schema.Boolean,
+});
+
 export const Project = Schema.Struct({
+  access: Schema.optional(ProjectAccess),
   id: Uuid,
   key: ProjectKey,
   name: Name,
@@ -190,6 +205,9 @@ export const UserChoice = Schema.Struct({
   email: NullableString,
   initiativeMemberships: Schema.optional(
     Schema.Array(Schema.Struct({ initiativeId: Uuid, role: InitiativeMemberRole })),
+  ),
+  projectMemberships: Schema.optional(
+    Schema.Array(Schema.Struct({ projectId: Uuid, role: InitiativeMemberRole })),
   ),
   ownedInitiativeIds: Schema.optional(Schema.Array(Uuid)),
   lastActiveAt: Schema.optional(Schema.NullOr(Timestamp)),
@@ -260,7 +278,41 @@ export function person(row: Member | null | undefined) {
 
 type ProjectRow = typeof projects.$inferSelect;
 
-export function projectDto(project: ProjectRow, lead: Member) {
+export function projectDto(
+  project: ProjectRow,
+  lead: Member,
+  policy?: InitiativePolicy | null,
+  member?: InitiativeCaller,
+) {
+  const grant = policy ? projectGrant(policy, project) : undefined;
+  const admin = member !== undefined && isAdministrator(member);
+  const canEditWork =
+    !project.archivedAt &&
+    (!policy || (grant !== undefined && !grant.archived && grant.role !== "viewer"));
+  const from = grant?.fromInitiativeId;
+  const initiativeId =
+    !policy || (project.initiativeId && policy.grants.has(project.initiativeId))
+      ? project.initiativeId
+      : null;
+  const access: typeof ProjectAccess.Type | undefined = member
+    ? {
+        role: grant?.role === "owner" ? "contributor" : (grant?.role ?? null),
+        source: admin
+          ? "organisationAdmin"
+          : !policy
+            ? "organisation"
+            : policy.projectGrants.has(project.id)
+              ? "direct"
+              : grant?.source === "fleet"
+                ? "fleet"
+                : "inherited",
+        fromInitiativeId: from && policy?.grants.has(from) ? from : null,
+        canEditWork,
+        canManageSettings:
+          canEditWork && !member.agentRank && (admin || member.id === project.leadId),
+        canManageMembers: admin && !project.archivedAt && project.initiativeId !== null,
+      }
+    : undefined;
   const {
     organisationId: _,
     nextIssueNumber: _issues,
@@ -270,6 +322,8 @@ export function projectDto(project: ProjectRow, lead: Member) {
   } = project;
   return {
     ...fields,
+    ...(access ? { access } : {}),
+    initiativeId,
     leadName: lead.displayName,
     leadAvailable: lead.active,
     archived: project.archivedAt !== null,
@@ -344,6 +398,7 @@ export function projectList(
   member: Pick<Member, "organisationId">,
   query: typeof ProjectQuery.Type,
   actor?: string,
+  scope?: { policy: InitiativePolicy | null; member: Member },
 ) {
   return Effect.gen(function* () {
     const { limit, cursor, ...filters } = query;
@@ -363,7 +418,12 @@ export function projectList(
       limit,
       cursor,
     );
-    return { ...result, items: result.items.map(({ project, lead }) => projectDto(project, lead)) };
+    return {
+      ...result,
+      items: result.items.map(({ project, lead }) =>
+        projectDto(project, lead, scope?.policy, scope?.member),
+      ),
+    };
   });
 }
 
@@ -378,9 +438,12 @@ export const listProjects = (member: Member, query: typeof ProjectQuery.Type) =>
             const rows = yield* listProjectRowsPostgres(
               tx,
               member.organisationId,
-              visibleProjectFilter(policy, projects.initiativeId),
+              visibleProjectFilter(policy, projects.id, projects.initiativeId),
             );
-            return yield* projectList(rows, member, query, policy ? member.id : undefined);
+            return yield* projectList(rows, member, query, policy ? member.id : undefined, {
+              policy,
+              member,
+            });
           }),
         readOnly,
       ),
@@ -393,17 +456,20 @@ export const listProjects = (member: Member, query: typeof ProjectQuery.Type) =>
             const rows = yield* listProjectRowsSqlite(
               tx,
               member.organisationId,
-              visibleProjectFilter(policy, sqliteProjects.initiativeId),
+              visibleProjectFilter(policy, sqliteProjects.id, sqliteProjects.initiativeId),
             );
-            return yield* projectList(rows, member, query, policy ? member.id : undefined);
+            return yield* projectList(rows, member, query, policy ? member.id : undefined, {
+              policy,
+              member,
+            });
           }),
         ),
       ),
   });
 
 export const getProject = (member: Member, reference: string) =>
-  Effect.map(readSelectedProject(member, reference), ({ project, lead }) =>
-    projectDto(project, lead),
+  Effect.map(readSelectedProject(member, reference), ({ project, lead, policy }) =>
+    projectDto(project, lead, policy, member),
   );
 
 export const createProject = (member: Member, payload: typeof ProjectInput.Type) =>
