@@ -419,26 +419,25 @@ impl BlockEditorModel {
             return InlineText::plain(line, TextMark::default());
         }
         let start = line.len() - line.trim_start().len();
-        let parsed =
-            gpui_kit::base::text::editor_host::parse_markdown(core, self.doc.extensions.clone())
-                .ok()
-                .and_then(|parsed| {
-                    let mut defs = super::import::Defs::new();
-                    super::import::collect_definitions(&parsed, &mut defs);
-                    let mut blocks = Vec::new();
-                    for node in parsed.iter() {
-                        super::import::import_block(node, &defs, &mut blocks);
-                    }
-                    match (blocks.len(), blocks.pop()) {
-                        (1, Some(block)) if block.kind == BlockKindData::Paragraph => {
-                            match block.content {
-                                DetachedContent::Leaf(BlockContent::Inline(inline)) => Some(inline),
-                                _ => None,
-                            }
+        let parsed = super::import::parse_editor_blocks(core, self.doc.extensions.clone())
+            .ok()
+            .and_then(|(parsed, _)| {
+                let mut defs = super::import::Defs::new();
+                super::import::collect_definitions(&parsed, &mut defs);
+                let mut blocks = Vec::new();
+                for node in parsed.iter() {
+                    super::import::import_block(node, &defs, &mut blocks);
+                }
+                match (blocks.len(), blocks.pop()) {
+                    (1, Some(block)) if block.kind == BlockKindData::Paragraph => {
+                        match block.content {
+                            DetachedContent::Leaf(BlockContent::Inline(inline)) => Some(inline),
+                            _ => None,
                         }
-                        _ => None,
                     }
-                });
+                    _ => None,
+                }
+            });
         let Some(inline) = parsed else {
             return InlineText::plain(line, TextMark::default());
         };
@@ -1041,8 +1040,7 @@ impl BlockEditorModel {
         {
             return Ok(false);
         }
-        let Ok(parsed) =
-            gpui_kit::base::text::editor_host::parse_markdown(text, self.doc.extensions.clone())
+        let Ok((parsed, _)) = super::import::parse_editor_blocks(text, self.doc.extensions.clone())
         else {
             return Ok(false);
         };

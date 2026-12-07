@@ -3,9 +3,12 @@
 //! `markdown::parse` output (`BlockNode`) into the editor model.
 
 use std::collections::HashMap;
+use std::iter::Peekable;
+use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::SharedString;
+use markdown::{ParseOptions, mdast::Node};
 
 use super::{
     document::{AtomData, BlockContent, EditorDocument},
@@ -15,7 +18,7 @@ use super::{
     transaction::TransactionBuilder,
 };
 use gpui_kit::base::text::{
-    MarkdownExtensions,
+    MarkdownExtensions, MarkdownNode,
     editor_host::{BlockNode, InlineNode, LinkMark, Paragraph, TextMark, parse_markdown},
 };
 
@@ -23,7 +26,7 @@ pub(crate) fn parse_document(
     source: &str,
     extensions: Arc<MarkdownExtensions>,
 ) -> Result<EditorDocument, SharedString> {
-    let parsed = parse_markdown(source, extensions.clone())?;
+    let (parsed, exterior_start) = parse_editor_blocks(source, extensions.clone())?;
     let mut doc = EditorDocument::empty(extensions);
     let root = doc.root;
     // Drop the placeholder paragraph of the empty document.
@@ -50,10 +53,6 @@ pub(crate) fn parse_document(
     // boundary as real document nodes, never a mutable raw-source shadow.
     // Primary AST spans distinguish exterior footer trivia from line endings
     // owned by an unterminated code fence/body.
-    let exterior_start = parsed
-        .last()
-        .and_then(BlockNode::span)
-        .map_or(0, |span| span.end);
     let exterior = source.get(exterior_start..).unwrap_or_default();
     let trimmed_spaces = exterior.trim_end_matches([' ', '\t']);
     let stripped = trimmed_spaces.trim_end_matches(['\r', '\n']);
@@ -100,6 +99,123 @@ pub(crate) fn parse_document(
     }
     doc.revision = 0;
     Ok(doc)
+}
+
+/// Keep footnote definitions at their source positions, including when
+/// GPUI Base extracts them before it invokes the editor's block plugins.
+pub(crate) fn parse_editor_blocks(
+    source: &str,
+    extensions: Arc<MarkdownExtensions>,
+) -> Result<(Vec<BlockNode>, usize), SharedString> {
+    let mut blocks = parse_markdown(source, extensions)?;
+    let mut end = blocks
+        .last()
+        .and_then(BlockNode::span)
+        .map_or(0, |span| span.end);
+    if source.contains("[^") {
+        let mut options = ParseOptions::gfm();
+        options.constructs.math_flow = true;
+        options.constructs.math_text = true;
+        if let Ok(ast) = markdown::to_mdast(source, &options) {
+            let mut footnotes = Vec::new();
+            collect_footnotes(&ast, &mut footnotes);
+            if let Some(last) = footnotes.last() {
+                end = end.max(last.end);
+                restore_footnotes(
+                    &mut blocks,
+                    source,
+                    source.len(),
+                    &mut footnotes.into_iter().peekable(),
+                );
+            }
+        }
+    }
+    Ok((blocks, end))
+}
+
+fn collect_footnotes(node: &Node, footnotes: &mut Vec<Range<usize>>) {
+    if let Node::FootnoteDefinition(definition) = node {
+        if let Some(pos) = &definition.position {
+            footnotes.push(pos.start.offset..pos.end.offset);
+        }
+    } else if let Some(children) = node.children() {
+        for child in children {
+            collect_footnotes(child, footnotes);
+        }
+    }
+}
+
+fn restore_footnotes(
+    blocks: &mut Vec<BlockNode>,
+    source: &str,
+    end: usize,
+    footnotes: &mut Peekable<impl Iterator<Item = Range<usize>>>,
+) {
+    if footnotes.peek().is_none_or(|span| span.start >= end) {
+        return;
+    }
+    let mut restored = Vec::with_capacity(blocks.len());
+    for mut block in std::mem::take(blocks) {
+        if let Some(span) = block.span() {
+            append_footnotes(&mut restored, source, span.start, footnotes);
+            match &mut block {
+                BlockNode::Root { children, .. }
+                | BlockNode::Blockquote { children, .. }
+                | BlockNode::List { children, .. }
+                | BlockNode::ListItem { children, .. } => {
+                    restore_footnotes(children, source, span.end, footnotes);
+                }
+                // A patched parser already passes these definitions to the
+                // block plugin. Leave any source already owned by a block alone.
+                _ => while footnotes.next_if(|note| note.start < span.end).is_some() {},
+            }
+        }
+        restored.push(block);
+    }
+    append_footnotes(&mut restored, source, end, footnotes);
+    *blocks = restored;
+}
+
+fn append_footnotes(
+    blocks: &mut Vec<BlockNode>,
+    source: &str,
+    before: usize,
+    footnotes: &mut Peekable<impl Iterator<Item = Range<usize>>>,
+) {
+    while let Some(span) = footnotes.next_if(|span| span.start < before) {
+        let markdown = block_source(source, span.start, &source[span]);
+        blocks.push(BlockNode::Custom {
+            node: MarkdownNode::new("editor-source-block", ())
+                .text(markdown.clone())
+                .markdown(markdown),
+            state: Default::default(),
+        });
+    }
+}
+
+fn block_source(source: &str, start: usize, block: &str) -> String {
+    // The span starts after the first container marker. Strip matching
+    // continuation prefixes so the serializer can add the containers once.
+    let line_start = source[..start].rfind('\n').map_or(0, |ix| ix + 1);
+    let continuation: String = source[line_start..start]
+        .chars()
+        .map(|ch| if ch == '>' { '>' } else { ' ' })
+        .collect();
+    block
+        .trim_end_matches(['\r', '\n'])
+        .split('\n')
+        .enumerate()
+        .map(|(ix, line)| {
+            if ix == 0 || continuation.is_empty() {
+                line
+            } else if line.trim_end() == continuation.trim_end() {
+                ""
+            } else {
+                line.strip_prefix(&continuation).unwrap_or(line)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn leaf(kind: BlockKindData, content: BlockContent) -> DetachedBlock {
@@ -331,11 +447,9 @@ fn import_inline_node(node: &InlineNode) -> InlineText {
 
 /// Footnotes and unsupported HTML are outside the editable block vocabulary. Keep their original
 /// source in opaque, selectable atoms rather than accepting the display
-/// parser's decorated-prose projection. Uses the same AST/parser pipeline as
-/// every other editor node; no second parser or mutable source mirror.
+/// parser's decorated-prose projection. Each atom is part of the editor document.
 pub(crate) fn preserve_source_extensions(extensions: MarkdownExtensions) -> MarkdownExtensions {
-    use ::markdown::mdast::Node;
-    use gpui_kit::base::text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin};
+    use gpui_kit::base::text::{MarkdownParseContext, MarkdownPlugin};
 
     struct SourceAtom {
         block: bool,
@@ -375,40 +489,8 @@ pub(crate) fn preserve_source_extensions(extensions: MarkdownExtensions) -> Mark
                 return None;
             }
             let source = cx.node_source(node)?;
-            // Block spans may include separator line endings. The root owns
-            // those boundaries; retaining them here adds a blank line on every
-            // export/import cycle. Internal content remains verbatim.
             let source = if self.block {
-                source.trim_end_matches(['\r', '\n'])
-            } else {
-                source
-            };
-            let source = if self.block {
-                // The AST span starts after the first container marker, but
-                // later source lines still include it. Strip only matching
-                // continuation prefixes, preserving body indentation and lazy
-                // lines. The root serializer will add the containers once.
-                let start = node.position()?.start.offset;
-                let line_start = cx.source()[..start].rfind('\n').map_or(0, |ix| ix + 1);
-                let prefix = &cx.source()[line_start..start];
-                let continuation = prefix
-                    .chars()
-                    .map(|ch| if ch == '>' { '>' } else { ' ' })
-                    .collect::<String>();
-                source
-                    .split('\n')
-                    .enumerate()
-                    .map(|(ix, line)| {
-                        if ix == 0 || continuation.is_empty() {
-                            line
-                        } else if line.trim_end() == continuation.trim_end() {
-                            ""
-                        } else {
-                            line.strip_prefix(&continuation).unwrap_or(line)
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
+                block_source(cx.source(), node.position()?.start.offset, source)
             } else {
                 source.to_owned()
             };

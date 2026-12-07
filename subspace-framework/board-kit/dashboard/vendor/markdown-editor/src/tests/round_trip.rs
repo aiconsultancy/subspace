@@ -241,6 +241,11 @@ fn references_and_footnotes_retain_targets_and_source() {
     for source in [
         "text [^note]\n\n[^note]: footnote *body*",
         "text [^note]\n\n[^note]: first\n\n    second paragraph",
+        "[^note]: first\n\ntext [^note]\n\nlast",
+        "> text [^note]\n>\n> [^note]: first\n>\n>     second paragraph",
+        "- text [^note]\n\n  [^note]: first\n\n  last",
+        "text [^a] [^b]\n\n[^a]: first\n\n[^b]: second",
+        "```md\n[^note]: code\n```\n\ntext [^other]\n\n[^other]: body",
     ] {
         let exported = round_trip(source);
         assert_eq!(
@@ -248,6 +253,15 @@ fn references_and_footnotes_retain_targets_and_source() {
             "footnote/reference source must not become styled prose"
         );
     }
+}
+
+#[test]
+fn pasting_markdown_preserves_footnote_definitions() {
+    let source = "text [^note]\n\n[^note]: footnote *body*";
+    let mut editor = model("");
+    editor.select_end().unwrap();
+    assert!(editor.paste_blocks(source).unwrap());
+    assert_eq!(editor.source(), source);
 }
 
 #[test]
