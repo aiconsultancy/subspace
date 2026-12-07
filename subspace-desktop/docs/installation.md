@@ -37,7 +37,7 @@ changelogs. See [Pre-releases](#pre-releases).
 
 ## Build from source
 
-Install [mise](https://mise.jdx.dev). It pins Rust 1.99.0 with the Mr Boxington
+Install [mise](https://mise.jdx.dev). It pins Rust 1.100.0 with the Mr Boxington
 build cache.
 
 ```bash

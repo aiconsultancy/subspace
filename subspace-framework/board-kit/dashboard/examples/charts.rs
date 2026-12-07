@@ -323,17 +323,18 @@ fn main() {
                 Some("dark") => apply_theme(SOLARIZED_THEME, "dark", cx),
                 _ => apply_theme(ONE_DARK_THEME, "dark", cx),
             }
+            let bounds = WindowBounds::centered(None, size(px(WINDOW.0), px(WINDOW.1)), cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(
-                    None,
-                    size(px(WINDOW.0), px(WINDOW.1)),
-                    cx,
-                )),
+                window_bounds: Some(bounds),
                 ..Default::default()
             };
-            if let Err(error) = gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Gallery)) {
-                eprintln!("charts could not open its window: {error}");
-                cx.quit();
-            }
+            let opening = gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Gallery));
+            cx.spawn(async move |cx| {
+                if let Err(error) = opening.await {
+                    eprintln!("charts could not open its window: {error}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
 }

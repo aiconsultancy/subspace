@@ -54,6 +54,7 @@ impl Targets {
 pub(crate) struct Runtime {
     targets: Targets,
     pub(crate) window: Option<(AnyWindowHandle, WeakEntity<crate::app::SubspaceApp>)>,
+    pub(crate) opening_window: bool,
     pub(crate) pending: Option<Route>,
     _saver: Task<()>,
     _quit: Subscription,
@@ -75,6 +76,7 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(Runtime {
         targets: Targets::default(),
         window: None,
+        opening_window: false,
         pending: None,
         _saver: saver,
         _quit: quit,

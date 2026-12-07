@@ -354,8 +354,9 @@ gpui-base = { path = "../subspace-framework/vendor/gpui-base" }
 markdown = { path = "../subspace-framework/vendor/markdown" }
 ```
 
-The excluded terminal manifests use the same Framework dependency and
-vendored patches. The Framework's
+The desktop workspace also selects the [TSX window adapter](vendor/nsh-platform-gpui/SUBSPACE-PATCH.md)
+while nsh adopts GPUI Fast’s asynchronous window API. The excluded terminal
+manifests use the same Framework dependency and its patches. The Framework's
 [publishing guide](../subspace-framework/docs/publishing.md#subspace-desktop-and-the-published-crate)
 shows how to switch to a published crate, refresh the three lockfiles and
 return to the source checkout. The Markdown patch stays until upstream fixes the
@@ -674,7 +675,7 @@ Each dashboard's own keys (? lists those of the active dashboard):
 
 ## Tasks
 
-`mise` pins Rust 1.99.0 with the Mr Boxington build cache. `make` with no
+`mise` pins Rust 1.100.0 with the Mr Boxington build cache. `make` with no
 target lists the targets.
 
 | Task | Command |

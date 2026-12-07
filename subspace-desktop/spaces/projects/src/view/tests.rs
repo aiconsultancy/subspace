@@ -27,12 +27,12 @@ fn overview_and_milestones_center_the_issues_reading_width(cx: &mut TestAppConte
             ))),
             ..Default::default()
         };
-        let (window, board) = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| Projects::new(window, cx))
             })
-            .unwrap()
         });
+        let (window, board) = cx.foreground_executor().block_test(opening).unwrap();
         let view = VisualTestContext::from_window(window, cx).into_mut();
         for tab in [Tab::Overview, Tab::Milestones] {
             board.update(view, |board, cx| {
@@ -91,13 +91,13 @@ fn narrow(
         ))),
         ..Default::default()
     };
-    let (window, board) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         buttons.apply(cx);
         gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| Projects::new(window, cx))
         })
-        .unwrap()
     });
+    let (window, board) = cx.foreground_executor().block_test(opening).unwrap();
     let view = VisualTestContext::from_window(window, cx).into_mut();
     board.update(view, |board, cx| {
         let initiative = serde_json::from_value(serde_json::json!({

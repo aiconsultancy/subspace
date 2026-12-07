@@ -16,7 +16,7 @@ struct CopyFixture {
 }
 
 fn mount(cx: &mut TestAppContext) -> (Entity<CopyFixture>, VisualTestContext) {
-    let (window, fixture) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| {
                 let focus = cx.focus_handle();
@@ -29,8 +29,11 @@ fn mount(cx: &mut TestAppContext) -> (Entity<CopyFixture>, VisualTestContext) {
                 }
             })
         })
-        .expect("open copy details fixture")
     });
+    let (window, fixture) = cx
+        .foreground_executor()
+        .block_test(opening)
+        .expect("open copy details fixture");
     (fixture, VisualTestContext::from_window(window, cx))
 }
 

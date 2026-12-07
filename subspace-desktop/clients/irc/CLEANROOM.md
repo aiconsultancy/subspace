@@ -92,5 +92,5 @@ On 19 November 2026 the implementer revised the clean-room code using
   [CTCP](https://modern.ircdocs.horse/ctcp).
 - Section 7.2 clarification. The parser drops entries with an empty key and
   still accepts empty values on named tags. [IRCv3 Message Tags](https://ircv3.net/specs/extensions/message-tags#format).
-- The IRC crate inherits the desktop workspace’s declared Rust 1.99.0 floor,
+- The IRC crate inherits the desktop workspace’s declared Rust 1.100.0 floor,
   matching the mise pin.

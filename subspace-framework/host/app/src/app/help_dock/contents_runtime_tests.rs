@@ -46,7 +46,7 @@ fn open_undrawn(
     content: HelpContent,
 ) -> (AnyWindowHandle, Entity<HelpPanel>) {
     cx.update(gpui_kit::init);
-    cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -64,8 +64,8 @@ fn open_undrawn(
                 })
             },
         )
-        .unwrap()
-    })
+    });
+    cx.foreground_executor().block_test(opening).unwrap()
 }
 
 fn draw(cx: &mut TestAppContext, window: AnyWindowHandle) {

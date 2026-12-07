@@ -95,7 +95,7 @@ pub(super) fn setup(
         // so clicks must land on a settled dialog.
         cx.set_reduce_motion(true);
     });
-    let (handle, harness) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -120,8 +120,8 @@ pub(super) fn setup(
                 })
             },
         )
-        .unwrap()
     });
+    let (handle, harness) = cx.foreground_executor().block_test(opening).unwrap();
     let report = cx.update(|cx| harness.read(cx).report.clone());
     cx.update_window(handle, |_, window, cx| window.click("open-report", cx))
         .unwrap();

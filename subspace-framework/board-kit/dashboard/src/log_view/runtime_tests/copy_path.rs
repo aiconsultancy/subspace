@@ -13,12 +13,13 @@ const UNCHANGED: &str = "test-only clipboard sentinel";
 
 fn mount(cx: &mut TestAppContext, path: Option<&Path>) -> (Entity<LogView>, VisualTestContext) {
     cx.update(gpui_kit::init);
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(Default::default(), cx, |window, cx| {
+    let path = path.map(Path::to_path_buf);
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(Default::default(), cx, move |window, cx| {
             cx.new(|cx| {
                 let mut view = LogView::new(window, cx);
                 // Keep tests independent of the process-global file writer.
-                view.log_path = path.map(Path::to_path_buf);
+                view.log_path = path;
                 view.records = vec![Record {
                     seq: 1,
                     at: Utc.with_ymd_and_hms(2026, 11, 9, 12, 0, 0).unwrap(),
@@ -31,8 +32,8 @@ fn mount(cx: &mut TestAppContext, path: Option<&Path>) -> (Entity<LogView>, Visu
                 view
             })
         })
-        .unwrap()
     });
+    let (handle, view) = cx.foreground_executor().block_test(opening).unwrap();
     let mut cx = VisualTestContext::from_window(handle, cx);
     cx.simulate_resize(size(px(2400.), px(600.)));
     settle(&mut cx);

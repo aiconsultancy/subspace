@@ -1,0 +1,6 @@
+{
+  "git": {
+    "sha1": "f78eace7af23a9c1c72605c7ee46204f57f3e8e6"
+  },
+  "path_in_vcs": "crates/gpui/nsh-platform-gpui"
+}

@@ -35,7 +35,7 @@ fn open(
     });
     cx.run_until_parked();
     let page_service = service.clone();
-    let (handle, page) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -47,8 +47,8 @@ fn open(
             cx,
             |window, cx| cx.new(|cx| FleetSettings::new(page_service, window, cx)),
         )
-        .unwrap()
     });
+    let (handle, page) = cx.foreground_executor().block_test(opening).unwrap();
     cx.run_until_parked();
     (handle, service, page)
 }

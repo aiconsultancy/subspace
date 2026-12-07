@@ -101,22 +101,23 @@ mod tests {
     #[gpui_kit::test]
     fn show_log_from_the_real_about_error_reaches_the_shell_view(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
-        let (window, app) = cx.update(|cx| {
+        let root_path = root.path().to_path_buf();
+        let opening = cx.update(|cx| {
             gpui_kit::init(cx);
             // Pointer delivery renders multiple frames; keep the dialog target at rest.
             cx.set_reduce_motion(true);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                let context = context(root.path());
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let context = context(&root_path);
                 let local = super::fixture_diagnostics(&context);
                 let app =
-                    crate::test_support::offline_shell_fixture(context, root.path(), window, cx);
+                    crate::test_support::offline_shell_fixture(context, &root_path, window, cx);
                 cx.set_global(subspace_dashboard::copy_details::CopyDiagnostics::new(
                     local,
                 ));
                 app
             })
-            .unwrap()
         });
+        let (window, app) = cx.foreground_executor().block_test(opening).unwrap();
         cx.update_window(window, |_, window, cx| {
             app.update(cx, |app, cx| {
                 super::open_state(app, "update-about", window, cx)

@@ -46,16 +46,20 @@ pub fn report_startup_failure(app_name: &str, title: &str, detail: &str) -> Exit
             }),
             ..Default::default()
         };
-        let opened = gpui_kit::open_window(options, cx, |_, cx| {
-            cx.new(|_| StartupFailure::new(title.clone(), detail.clone()))
+        let opening = gpui_kit::open_window(options, cx, move |_, cx| {
+            cx.new(|_| StartupFailure::new(title, detail))
         });
-        if opened.is_err() {
-            cx.quit();
-        }
         // Closing the only window quits too, rather than leaving a process
         // with no window in the Dock.
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.activate(true);
+        cx.spawn(async move |cx| {
+            let opened = opening.await;
+            cx.update(|cx| match opened {
+                Ok(_) => cx.activate(true),
+                Err(_) => cx.quit(),
+            });
+        })
+        .detach();
     });
     ExitCode::FAILURE
 }

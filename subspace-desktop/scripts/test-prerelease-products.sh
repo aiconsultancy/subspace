@@ -130,7 +130,7 @@ EOF
     FAKE_MISSING_FORK=1 expect_packaging_failure \
         'missing licence records for fixture-linked v1.0.0 (https://example.com/fixture/fork#12345678)' "$linux" "$version"
     FAKE_NATIVE_VERSION=9.9.9 expect_packaging_failure 'onnxruntime 1.31.0 notices require ort-sys' "$linux" "$version"
-    FAKE_NATIVE_VERSION=9.9.9 expect_packaging_failure 'webview2 1.0.3650.58 notices require webview2-com-sys' "$windows" "$version"
+    FAKE_NATIVE_VERSION=9.9.9 expect_packaging_failure 'webview2 1.0.3800.47 notices require webview2-com-sys' "$windows" "$version"
     ORT_LIB_PATH=/fixture/runtime expect_packaging_failure 'ONNX Runtime release notices require the pinned download' "$linux" "$version"
     ORT_CACHE_DIR=/fixture/cache CXXSTDLIB=fixture expect_packaging_failure 'CXXSTDLIB, ORT_CACHE_DIR' "$linux" "$version"
     if [[ "$(/usr/bin/uname -s)" = Linux ]]; then
@@ -167,7 +167,7 @@ EOF
     printf 'distribution drift\n' >"$ort"
     printf 'loader drift\n' >"$loader"
     expect_packaging_failure 'onnxruntime 1.31.0 artefact mismatch: licence checksum mismatch' "$linux" "$version"
-    expect_packaging_failure 'webview2 1.0.3650.58 artefact mismatch: licence checksum mismatch' "$windows" "$version"
+    expect_packaging_failure 'webview2 1.0.3800.47 artefact mismatch: licence checksum mismatch' "$windows" "$version"
     mv "$ort.saved" "$ort"
     mv "$loader.saved" "$loader"
     local cached_archive

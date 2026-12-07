@@ -28,7 +28,7 @@ pre-0.3.12, that public function supplies `WgpuHeadlessRenderer` on Linux.
 ## Requirements
 
 - Linux native build dependencies required by the pinned GPUI Kit.
-- The Framework's pinned Rust 1.99.0 and Mr Boxington 2.0.0 through mise.
+- The Framework's pinned Rust 1.100.0 and Mr Boxington 2.0.0 through mise.
   Do not install or change tools for capture. Use one Cargo build job and
   one test thread. Wait for the coordinator to release any other native
   build or pre-push check before running these commands.
@@ -84,7 +84,7 @@ export RUST_FONTCONFIG_DLOPEN=1
 export CARGO_TARGET_DIR="$HOME/.cache/component-gallery-cargo-target"
 export CARGO_BUILD_JOBS=1
 export RUST_TEST_THREADS=1
-mise exec -- rustc --version # must report 1.99.0
+mise exec -- rustc --version # must report 1.100.0
 mise exec -- mbx --version   # must report 2.0.0
 proof=$(mktemp -d "${TMPDIR:-/tmp/opencode}/gallery-proof.XXXXXX")
 mkdir "$proof/themes"

@@ -13,12 +13,12 @@
     }
   },
   "webview2": {
-    "version": "1.0.3650.58",
+    "version": "1.0.3800.47",
     "crate": "webview2-com-sys",
-    "crate_version": "0.38.2",
+    "crate_version": "0.39.1",
     "targets": ["x86_64-pc-windows-msvc"],
     "artifacts": {
-      "x64/WebView2LoaderStatic.lib": "0659b741bde6348d4c4a6ec4ceb9af50e3d0048ed9cd3c8659bccbb61fde55ee"
+      "x64/WebView2LoaderStatic.lib": "89c6b872783b8f6c3cedbff618adb42082d455c615453ae10cfc753f1e8f25d8"
     },
     "notices": {
       "LICENSE.txt": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55",

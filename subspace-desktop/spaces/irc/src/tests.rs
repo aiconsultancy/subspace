@@ -60,12 +60,12 @@ pub(crate) fn mount_hub(
     cx.update(gpui_kit::init);
     cx.update(|cx| subspace_framework::dashboard::prefs::init_file(None, cx));
     let hub = cx.update(install);
-    let (window, board) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| Irc::new(window, cx))
         })
-        .unwrap()
     });
+    let (window, board) = cx.foreground_executor().block_test(opening).unwrap();
     let cx = VisualTestContext::from_window(window, cx).into_mut();
     cx.update(|window, cx| {
         window.activate_window();

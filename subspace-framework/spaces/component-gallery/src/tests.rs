@@ -100,12 +100,12 @@ pub(crate) fn open_gallery(
         subspace_dashboard::bind_keys(cx);
         ComponentGallery::bind_keys(cx);
     });
-    let (window, gallery) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(Default::default(), cx, |window, cx| {
             cx.new(|cx| ComponentGallery::new(window, cx))
         })
-        .unwrap()
     });
+    let (window, gallery) = cx.foreground_executor().block_test(opening).unwrap();
     let cx = VisualTestContext::from_window(window, cx);
     cx.run_until_parked();
     (gallery, cx)

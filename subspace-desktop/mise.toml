@@ -1,5 +1,5 @@
 [tools]
-rust = { version = "1.99.0", mr_boxington = true, components = "rustfmt,clippy" }
+rust = { version = "1.100.0", mr_boxington = true, components = "rustfmt,clippy" }
 mr-boxington = "2.0.0"
 "cargo:rustqual" = "1.8.3"
 "github:Boshen/cargo-shear" = "1.14.0"

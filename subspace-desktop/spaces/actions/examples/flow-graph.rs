@@ -85,7 +85,7 @@ fn main() {
                 )),
                 ..Default::default()
             };
-            if let Err(error) = gpui_kit::open_window(options, cx, |_, cx| {
+            let opening = gpui_kit::open_window(options, cx, |_, cx| {
                 cx.new(|cx| {
                     let mut graph = FlowGraph::new(cx);
                     graph.set_jobs(
@@ -105,10 +105,14 @@ fn main() {
                     );
                     graph
                 })
-            }) {
-                eprintln!("flow graph could not open its window: {error}");
-                cx.quit();
-            }
+            });
+            cx.spawn(async move |cx| {
+                if let Err(error) = opening.await {
+                    eprintln!("flow graph could not open its window: {error}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
 }
 

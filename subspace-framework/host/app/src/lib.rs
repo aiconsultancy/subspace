@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{App, AppContext as _, WindowOptions};
+use gpui_kit::App;
 use subspace_agent_tools::{ToolEnvironment, ToolHost};
 use subspace_core::config;
 use subspace_core::credentials::Credentials;
@@ -144,7 +144,7 @@ fn run_desktop(
         registry::sync_backgrounds(cx);
         mcp::init(mcp, cx);
         let name = product::desktop_name(cx).to_owned();
-        open_product_window(notices, &name, cx);
+        app::open_product_window(notices, &name, cx);
     });
     Ok(())
 }
@@ -247,30 +247,6 @@ pub(crate) fn tool_environment(
     )
 }
 
-fn open_product_window(notices: Vec<String>, name: &str, cx: &mut App) {
-    let options = WindowOptions {
-        window_bounds: Some(app::window_bounds(cx)),
-        titlebar: Some(app::titlebar::options(name.to_owned())),
-        app_owns_titlebar_drag: app::titlebar::INTEGRATED,
-        ..Default::default()
-    };
-    let opened = gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| app::SubspaceApp::new(notices, window, cx))
-    });
-    if let Err(error) = opened {
-        let message = format!("{name} could not open its window: {error}");
-        subspace_core::log::Logger::new("app").record(
-            subspace_core::log::Level::Error,
-            &message,
-            &[],
-        );
-        eprintln!("{message}");
-        cx.quit();
-    }
-    #[cfg(all(debug_assertions, feature = "capture"))]
-    capture::start(cx);
-}
-
 /// Only explicit activation (Dock or notification click) creates a replacement window.
 fn ensure_product_window(cx: &mut App) {
     let Some(runtime) = cx.try_global::<notifications::Runtime>() else {
@@ -291,5 +267,5 @@ fn ensure_product_window(cx: &mut App) {
         return;
     }
     let name = product::desktop_name(cx).to_owned();
-    open_product_window(Vec::new(), &name, cx);
+    app::open_product_window(Vec::new(), &name, cx);
 }

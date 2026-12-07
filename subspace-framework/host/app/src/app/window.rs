@@ -1,6 +1,8 @@
-//! The window's stored bounds (REQ-08).
+//! Product windows and their stored bounds (REQ-08).
 
-use gpui_kit::{App, Bounds, Pixels, WindowBounds, point, px, size};
+use gpui_kit::{
+    App, AppContext as _, Bounds, Pixels, WindowBounds, WindowOptions, point, px, size,
+};
 use subspace_dashboard::prefs;
 
 pub const WINDOW_KEY: &str = "app.window";
@@ -10,6 +12,48 @@ const DEFAULT_WIDTH: f32 = 1280.;
 const DEFAULT_HEIGHT: f32 = 800.;
 /// Stored bounds are the four numbers x, y, width and height.
 const BOUNDS_FIELDS: usize = 4;
+
+pub(crate) fn open_product_window(notices: Vec<String>, name: &str, cx: &mut App) {
+    let runtime = cx.global_mut::<crate::notifications::Runtime>();
+    if runtime.opening_window {
+        return;
+    }
+    runtime.opening_window = true;
+    let name = name.to_owned();
+    let options = WindowOptions {
+        window_bounds: Some(window_bounds(cx)),
+        titlebar: Some(super::titlebar::options(name.clone())),
+        app_owns_titlebar_drag: super::titlebar::INTEGRATED,
+        ..Default::default()
+    };
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| super::SubspaceApp::new(notices, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            cx.global_mut::<crate::notifications::Runtime>()
+                .opening_window = false;
+            match opened {
+                Ok(_) => {
+                    #[cfg(all(debug_assertions, feature = "capture"))]
+                    crate::capture::start(cx);
+                }
+                Err(error) => {
+                    let message = format!("{name} could not open its window: {error}");
+                    subspace_core::log::Logger::new("app").record(
+                        subspace_core::log::Level::Error,
+                        &message,
+                        &[],
+                    );
+                    eprintln!("{message}");
+                    cx.quit();
+                }
+            }
+        });
+    })
+    .detach();
+}
 
 /// The window's stored bounds when they still fit a display, else the
 /// default size, centred (REQ-08).

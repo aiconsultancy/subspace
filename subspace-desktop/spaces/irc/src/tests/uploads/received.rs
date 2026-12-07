@@ -189,16 +189,22 @@ fn refreshed_and_cleared_upload_cards_release_only_retired_textures(cx: &mut Tes
     cx.update(|window, _| assert!(window.has_image_atlas_entry(&first)));
 
     cache(&hub, vec![card(&next)], cx);
-    cx.run_until_parked();
-    cx.update(|window, _| assert!(!window.has_image_atlas_entry(&first)));
-
     hub.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     cx.update(|window, cx| {
+        // GPUI keeps a retired texture until the frame using it is replaced.
         window.render_frame(cx);
+        assert!(!window.has_image_atlas_entry(&first));
         assert!(window.has_image_atlas_entry(&next));
     });
-    hub.update(cx, |hub, cx| hub.uploads.clear(cx));
+
+    hub.update(cx, |hub, cx| {
+        hub.uploads.clear(cx);
+        cx.notify();
+    });
     cx.run_until_parked();
-    cx.update(|window, _| assert!(!window.has_image_atlas_entry(&next)));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(!window.has_image_atlas_entry(&next));
+    });
 }

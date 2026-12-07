@@ -33,9 +33,12 @@ class Fixture(unittest.TestCase):
         self.framework = self.root.parent / "subspace-framework"
         for name, value in (("ROOT", self.root), ("FRAMEWORK_ROOT", self.framework),
                             ("PATCHES", {
-                                name: (self.framework / "vendor" / name,
-                                       self.root / "vendor" / name)
-                                for name in ("markdown", "gpui-base")
+                                "nsh-platform-gpui": (self.root / "vendor" / "nsh-platform-gpui",),
+                                **{
+                                    name: (self.framework / "vendor" / name,
+                                           self.root / "vendor" / name)
+                                    for name in ("markdown", "gpui-base")
+                                },
                             }),
                             ("MANIFESTS", ())):
             patcher = patch.object(CHECK, name, value)
@@ -183,8 +186,11 @@ class FrameworkEdgeTests(Fixture):
             with self.subTest(name=name, vendor=vendor):
                 self.assertEqual(manifest(
                     f'[patch.crates-io]\n{name} = {{ path = "{vendor}/{name}" }}\n'), [])
+        self.assertEqual(manifest(
+            '[patch.crates-io]\nnsh-platform-gpui = { path = "vendor/nsh-platform-gpui" }\n'), [])
         for text in ('[patch.crates-io]\nmarkdown = { path = "other/markdown" }\n',
                      '[patch.crates-io]\ngpui-base = { path = "other/gpui-base" }\n',
+                     '[patch.crates-io]\nnsh-platform-gpui = { path = "../subspace-framework/vendor/nsh-platform-gpui" }\n',
                      '[patch.crates-io]\nserde = { path = "../subspace-framework/vendor/serde" }\n'):
             with self.subTest(text=text):
                 failures = manifest(text)

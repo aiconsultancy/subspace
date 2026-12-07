@@ -74,7 +74,8 @@ fn assert_single_glyph_geometry(window: &mut Window, choice: IconButtonSize) {
 async fn real_dialog_close_adapter_has_one_glyph_and_preserves_cancel(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let closed = Rc::new(Cell::new(0));
-    let (handle, _) = cx.update(|cx| {
+    let fixture_closed = closed.clone();
+    let opening = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -84,10 +85,10 @@ async fn real_dialog_close_adapter_has_one_glyph_and_preserves_cancel(cx: &mut T
                 ..Default::default()
             },
             cx,
-            |_, cx| cx.new(|_| Fixture(closed.clone())),
+            move |_, cx| cx.new(|_| Fixture(fixture_closed)),
         )
-        .unwrap()
     });
+    let (handle, _) = opening.await.unwrap();
     for (choice, loading, expected_closed) in [
         (IconButtonSize::Small, false, 1),
         (IconButtonSize::ExtraLarge, true, 2),

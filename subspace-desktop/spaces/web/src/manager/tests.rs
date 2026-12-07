@@ -36,7 +36,7 @@ pub(super) fn open_with_credentials(
     let path = root.join("config.json");
     std::fs::write(&path, "{\"futureSetting\":42}").unwrap();
     cx.update(gpui_kit::init);
-    cx.update(|cx| {
+    let opening = cx.update(|cx| {
         let config = config::load(&path).0;
         let credentials =
             credentials.unwrap_or_else(|| Arc::new(Credentials::from_system(&config)));
@@ -79,8 +79,8 @@ pub(super) fn open_with_credentials(
             cx,
             |window, cx| cx.new(|cx| Manager::new(window, cx, applied)),
         )
-        .unwrap()
-    })
+    });
+    cx.foreground_executor().block_test(opening).unwrap()
 }
 
 #[gpui_kit::test]
