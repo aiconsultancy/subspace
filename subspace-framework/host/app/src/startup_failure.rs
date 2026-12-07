@@ -8,9 +8,10 @@ use std::process::ExitCode;
 
 use gpui_kit::component::v_flex;
 use gpui_kit::{
-    AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
+    App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, SharedString, Size, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    px, size,
 };
 use subspace_dashboard::Tokens;
 use subspace_dashboard::action::{Intent, dialog_button};
@@ -28,27 +29,35 @@ const HEIGHT: f32 = 380.;
 // qual:api - a product calls it when its own start-up checks fail.
 pub fn report_startup_failure(app_name: &str, title: &str, detail: &str) -> ExitCode {
     eprintln!("{title}\n{detail}");
-    let (name, title, detail) = (
-        SharedString::from(app_name.to_owned()),
-        SharedString::from(title.to_owned()),
-        SharedString::from(detail.to_owned()),
-    );
+    let title = SharedString::from(title.to_owned());
+    let detail = SharedString::from(detail.to_owned());
+    open_startup_window(app_name, size(px(WIDTH), px(HEIGHT)), move |_, cx| {
+        cx.new(|_| StartupFailure::new(title, detail))
+    })
+}
+
+/// Opens a standalone window before the workspace starts.
+/// The caller owns the content and any continuation it offers.
+// qual:allow(test_quality, untested) reason: "The product capture launches this native event loop; shell tests run its content in a test window."
+pub fn open_startup_window<V: Render>(
+    app_name: &str,
+    size: Size<Pixels>,
+    view: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> ExitCode {
+    let name = SharedString::from(app_name.to_owned());
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(
-                None,
-                size(px(WIDTH), px(HEIGHT)),
-                cx,
-            )),
+            window_bounds: Some(WindowBounds::centered(None, size, cx)),
             titlebar: Some(TitlebarOptions {
                 title: Some(name.clone()),
                 ..Default::default()
             }),
             ..Default::default()
         };
-        let opening = gpui_kit::open_window(options, cx, move |_, cx| {
-            cx.new(|_| StartupFailure::new(title, detail))
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+            let view = view(window, cx);
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
         });
         // Closing the only window quits too, rather than leaving a process
         // with no window in the Dock.

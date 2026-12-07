@@ -54,7 +54,7 @@ pub use search_runtime::RerankerFactory;
 pub use settings::extensions::SettingsExtension;
 pub use settings::fleet_universe::enable_fleet_universe;
 pub use startup::{ProductBuild, launch, reads_configuration};
-pub use startup_failure::report_startup_failure;
+pub use startup_failure::{open_startup_window, report_startup_failure};
 pub use theme::{ProductThemes, record_new_install_theme};
 
 #[cfg(any(test, feature = "test-support"))]
