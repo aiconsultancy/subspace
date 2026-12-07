@@ -13,19 +13,7 @@
       "image": "cliproxy-before.png"
     },
     {
-      "image": "cliproxy-switched.png",
-      "callouts": [
-        {
-          "kind": "number",
-          "at": [
-            690,
-            63
-          ],
-          "number": 1,
-          "placement": "overlay",
-          "label": "Selected fleet and address"
-        }
-      ]
+      "image": "cliproxy-switched.png"
     }
   ]
 }

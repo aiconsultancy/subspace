@@ -405,7 +405,9 @@ compare them yourself before asking for review.
 - Store the images as PNG under `docs/changes/<slug>/evidence/`. Make each one
   at most 1600 px wide.
 - Use [Capn](docs/capture.md#prepare-pr-evidence-with-capn) to turn the fixture
-  captures into review cards. Add callouts when the change is hard to spot.
+  captures into review cards. A plain before-and-after card is enough when
+  the change is obvious at PR size. For changes reviewers would have to hunt
+  for, prefer numbered markers with a key.
   Under **Screenshots**, embed the cards and link to their source captures.
   Inspect both before pushing.
 - Embed each card in the pull request description with a commit-pinned URL

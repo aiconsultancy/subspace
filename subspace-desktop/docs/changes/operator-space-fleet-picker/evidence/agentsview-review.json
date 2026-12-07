@@ -13,19 +13,7 @@
       "image": "agentsview-before.png"
     },
     {
-      "image": "agentsview-picker.png",
-      "callouts": [
-        {
-          "kind": "number",
-          "at": [
-            174,
-            123
-          ],
-          "number": 1,
-          "placement": "overlay",
-          "label": "Assigned fleets"
-        }
-      ]
+      "image": "agentsview-picker.png"
     }
   ]
 }
