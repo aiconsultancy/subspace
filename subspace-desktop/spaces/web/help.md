@@ -42,6 +42,10 @@ The Space opens that officer's OpenCode sessions. See the
 [OfficerCode setup guide](../../../docs/headscale.md#officercode) for fleet
 installation and private routes.
 
+In **CLIProxyAPI**, use the **Fleet** menu to switch between fleets assigned
+to the current initiative that offer the management panel. Every fleet uses
+its own management session. Switching here leaves the initiative selected.
+
 There are three ways to add another web Space:
 
 - Add a website with its address.

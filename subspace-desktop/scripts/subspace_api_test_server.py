@@ -2292,8 +2292,12 @@ def main():
         if args.shared_fleets:
             ids = ['aurora', 'borealis']
             server.fleet_initiative.update(fleetIds=ids, effectiveFleetIds=ids)
+            primary = server.fleet_initiative['fleet']
             server.secondary_fleet = dict(id='borealis', name='Borealis',
-                                          fleetApiUrl='https://borealis.example.test')
+                                          fleetApiUrl='https://borealis.example.test',
+                                          ircHost=primary['ircHost'], ircPort=primary['ircPort'],
+                                          ircTls=primary['ircTls'],
+                                          starbaseChannel='#borealis-starbase')
         print(f'Subspace API fixture on {server.origin}', flush=True)
         print(f'SUBSPACE_API_URL={server.origin}/api', flush=True)
         server.serve_forever()

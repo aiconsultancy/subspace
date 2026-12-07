@@ -161,8 +161,10 @@ haven't joined show their user counts. A ship's conversation row ends with a
 dot: filled green while any of its crew is working and a ring while none
 is, when Subspace can read the fleet; hover the dot to see who is working
 and on what. Without the fleet's live state the dot follows the captain's
-own status. Several fleets on one server each have a group. Fleets other than
-the selected initiative's start folded. Private conversations with people
+own status. Each assigned fleet on the server has a group, even before
+its channels are listed. Expand a fleet to find and join its listed
+channels. On a shared server, fleets other than the initiative's primary
+fleet start folded. Private conversations with people
 are listed under **People**, after the fleets, each with a dot that is
 filled while that person is in a channel you share and not away. An older private conversation
 with a fleet agent stays under its network, as agents talk only in channels.

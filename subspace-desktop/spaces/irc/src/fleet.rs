@@ -25,7 +25,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-use subspace_api_client::model::{AgentRank, Fleet, FleetAgent, MemberInitiative};
+#[cfg(test)]
+use subspace_api_client::model::MemberInitiative;
+use subspace_api_client::model::{AgentRank, Fleet, FleetAgent};
 
 mod rank;
 pub(crate) use rank::Rank;
@@ -126,14 +128,17 @@ impl Roster {
         }
     }
 
-    /// The roles of `initiatives`, as [`Self::for_initiatives`], marked
+    /// The roles of the fleets on this network, marked
     /// as read while the initiatives are not `known` for the current
     /// account and organisation: then a nick it does not name is not known
     /// to be a person, whatever agents it still names.
-    pub(crate) fn for_catalogue(initiatives: &[&MemberInitiative], known: bool) -> Self {
+    pub(crate) fn for_catalogue(fleets: &[(&Fleet, &str)], known: bool) -> Self {
         Self {
             loading: !known,
-            ..Self::for_initiatives(initiatives)
+            ..Self::with_places(
+                fleets.iter().map(|(fleet, _)| *fleet),
+                places::places(fleets),
+            )
         }
     }
 
@@ -147,11 +152,15 @@ impl Roster {
     /// The roles of the fleets of `initiatives`, the initiatives whose IRC
     /// server the network is, with the channels each fleet and its
     /// initiatives name, for the navigator.
+    #[cfg(test)]
     pub(crate) fn for_initiatives(initiatives: &[&MemberInitiative]) -> Self {
-        let fleets = initiatives
+        let fleets: Vec<_> = initiatives
             .iter()
-            .filter_map(|initiative| initiative.fleet.as_ref());
-        Self::with_places(fleets, places::places(initiatives))
+            .filter_map(|initiative| {
+                Some((initiative.fleet.as_ref()?, initiative.channels.as_str()))
+            })
+            .collect();
+        Self::for_catalogue(&fleets, true)
     }
 
     /// The fleets on the network, in the catalogue's order.

@@ -7,14 +7,23 @@ use std::{
 
 use serde::Deserialize;
 use subspace_api_client::initiatives::Catalog;
+#[cfg(any(test, target_os = "macos", all(windows, feature = "agentsview")))]
+use subspace_api_client::model::Fleet;
 use url::Url;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Service {
     AgentsView,
     CliProxyApi,
     Previews,
     OfficerCode,
+}
+
+#[cfg(any(test, target_os = "macos", all(windows, feature = "agentsview")))]
+pub(crate) struct FleetSite {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) address: String,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +106,43 @@ impl Service {
             Self::AgentsView => selected.fleet.as_ref()?.agents_view_url.as_deref(),
             _ => None,
         }
+    }
+
+    #[cfg(any(target_os = "macos", all(windows, feature = "agentsview")))]
+    pub(crate) fn operator_choices(self, catalogue: &Catalog) -> Vec<FleetSite> {
+        let Some(initiative) = catalogue.selected() else {
+            return Vec::new();
+        };
+        self.choices(initiative.assigned_fleets(), FLEETS.get())
+    }
+
+    #[cfg(any(test, target_os = "macos", all(windows, feature = "agentsview")))]
+    fn choices<'a>(
+        self,
+        fleets: impl Iterator<Item = &'a Fleet>,
+        sites: Option<&BTreeMap<String, Sites>>,
+    ) -> Vec<FleetSite> {
+        let mut choices: Vec<_> = fleets
+            .filter_map(|fleet| {
+                let address = sites
+                    .and_then(|sites| sites.get(&fleet.id))
+                    .and_then(|sites| sites.url(self))
+                    .or(match self {
+                        Self::AgentsView => fleet.agents_view_url.as_deref(),
+                        Self::CliProxyApi | Self::Previews | Self::OfficerCode => None,
+                    })?;
+                let name = [&fleet.name, &fleet.slug, &fleet.id]
+                    .into_iter()
+                    .find(|name| !name.trim().is_empty())?;
+                Some(FleetSite {
+                    id: fleet.id.clone(),
+                    name: name.clone(),
+                    address: address.to_owned(),
+                })
+            })
+            .collect();
+        choices.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
+        choices
     }
 
     #[cfg(target_os = "macos")]
@@ -193,8 +239,59 @@ fn validate_address(address: &str) -> Result<Url, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Officer, valid_roster};
+    use super::{Officer, Service, Sites, valid_roster};
+    use serde_json::{from_value, json};
     use std::collections::BTreeMap;
+    use subspace_api_client::model::MemberInitiative;
+
+    #[test]
+    fn operator_spaces_offer_only_assigned_fleets_that_have_the_service() {
+        let initiative: MemberInitiative = from_value(json!({
+            "id": "initiative",
+            "name": "Initiative",
+            "channels": "#initiative",
+            "fleetId": "primary",
+            "fleet": { "id": "primary", "name": "Primary" },
+            "fleetIds": ["primary", "secondary", "other"],
+        }))
+        .unwrap();
+        let extra = [
+            from_value(json!({
+                "id": "secondary", "name": "Secondary",
+                "agentsViewUrl": "https://sessions.secondary.example.com/"
+            }))
+            .unwrap(),
+            from_value(json!({ "id": "other", "name": "Other" })).unwrap(),
+        ];
+        let sites: BTreeMap<String, Sites> = from_value(json!({
+            "primary": {
+                "agentsview": "https://sessions.primary.example.com/",
+                "cli_proxy_api": "https://proxy.primary.example.com/"
+            },
+            "secondary": { "cli_proxy_api": "https://proxy.secondary.example.com/" },
+            "unassigned": { "cli_proxy_api": "https://proxy.unassigned.example.com/" }
+        }))
+        .unwrap();
+        let fleets = initiative.fleet.iter().chain(&extra);
+        let cli = Service::CliProxyApi.choices(fleets.clone(), Some(&sites));
+        let agents = Service::AgentsView.choices(fleets, Some(&sites));
+        assert_eq!(
+            cli.iter()
+                .map(|fleet| fleet.id.as_str())
+                .collect::<Vec<_>>(),
+            ["primary", "secondary"]
+        );
+        assert_eq!(
+            agents
+                .iter()
+                .map(|fleet| fleet.address.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "https://sessions.primary.example.com/",
+                "https://sessions.secondary.example.com/",
+            ]
+        );
+    }
 
     #[test]
     fn officer_names_follow_the_installers_character_limit() {

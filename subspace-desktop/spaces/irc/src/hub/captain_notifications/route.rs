@@ -86,7 +86,7 @@ fn find(
     let initiative = initiatives
         .iter()
         .find(|initiative| Some(initiative.id.as_str()) == project.initiative_id.as_deref())?;
-    let endpoint = Endpoint::from_fleet(initiative);
+    let endpoint = Endpoint::for_primary_fleet(initiative);
     if initiative.fleet_id.is_some() && endpoint.is_none() {
         return None;
     }

@@ -17,7 +17,6 @@ use subspace_framework::dashboard::{
 use url::Url;
 
 use super::connection::{ADDRESS, Connection, FLEET_KEYS, KEY};
-use crate::fleet_sites::Service;
 
 const API_KEY: secret::SecretWords = secret::SecretWords {
     saved: "API key saved",
@@ -33,9 +32,7 @@ pub(super) fn editor(
     window: &mut Window,
     cx: &mut App,
 ) -> SettingsEditor {
-    let fleet = Service::AgentsView
-        .selected(Catalog::shared(cx).read(cx))
-        .map(str::to_owned);
+    let fleet = super::selected_address(Catalog::shared(cx).read(cx), cx);
     SettingsEditor::new(cx.new(|cx| Draft::new(saved, fleet, enabled, window, cx)))
 }
 

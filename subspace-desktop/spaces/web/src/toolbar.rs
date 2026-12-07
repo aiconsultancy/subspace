@@ -104,6 +104,10 @@ fn render_page_controls(board: &WebBoard, cx: &mut Context<WebBoard>) -> Toolbar
             toolbar.leading(control(item, enabled, cx))
         });
     let toolbar = toolbar.leading(title(board.config.title.clone().into(), cx));
+    #[cfg(target_os = "macos")]
+    let toolbar = fleet_control(board, cx)
+        .into_iter()
+        .fold(toolbar, Toolbar::leading);
     let toolbar = match place(board.state.url.as_deref(), &board.start.url) {
         Some(site) => toolbar.leading(place_label(site, cx)),
         None => toolbar,
@@ -115,6 +119,14 @@ fn render_page_controls(board: &WebBoard, cx: &mut Context<WebBoard>) -> Toolbar
             toolbar.trailing(browser_control(browser, cx))
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn fleet_control(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<AnyElement> {
+    let service = board
+        .fleet_site
+        .filter(|service| *service == crate::fleet_sites::Service::CliProxyApi)?;
+    crate::fleet_picker::button(service, WebBoard::set_native_menu, cx)
 }
 
 /// Open in browser, with its name beside its glyph.

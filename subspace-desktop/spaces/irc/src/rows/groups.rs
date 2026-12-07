@@ -71,21 +71,15 @@ fn push_groups(layout: &mut Layout, network: &Network, groups: Vec<Group>) {
     layout.groups.extend(groups);
 }
 
-/// Each fleet's group on `network`: every fleet with a row, or with
-/// `single` the network's one fleet even without one, as the network's
-/// channels join it.
+/// Each fleet gets a group on its network, even before it has channel rows.
 fn fleet_groups(
     network: &Network,
     (roster, lives): (&Roster, &Lives),
     fleets: Vec<Vec<Entry<'_>>>,
     layout: &mut Layout,
 ) -> Vec<Group> {
-    let single = roster.fleets().len() == 1;
     let mut groups = Vec::new();
     for (place, held) in roster.fleets().iter().zip(fleets) {
-        if held.is_empty() && !single {
-            continue;
-        }
         let fleet = Fleet {
             network,
             roster,

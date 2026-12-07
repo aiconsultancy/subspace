@@ -272,9 +272,9 @@ See the [change record](changes/channels-managed-networks/README.md).
 
 ## Fleet roles
 
-Channels reads fleet roles from the same memberships (`fleet.rs`). A
-connection carries a fleet's roles when it is the one an initiative of that
-fleet would use, by the rule above; any other connection, such as a
+Channels reads the roles of all assigned fleets from the same memberships
+(`fleet.rs`). A connection carries the roles of the fleets whose IRC server
+it matches; any other connection, such as a
 local-only one, has none. A fleet that several initiatives share counts once,
 by its id. The hub builds each network's `Roster` once and forgets it when
 the catalogue or the configured networks change.
@@ -341,8 +341,9 @@ fleets on one network claim belongs to neither.
   (`#aurora-lyra` shows as `lyra`); search still finds the full name. The
   captions `Ships` (above the first ship) and `Channels` (above the fleet's
   other channels after its ships) come through `ListDashboard::group_captions`.
-  A fleet with no buffer or listed channel has no group, unless it is its
-  network's only fleet. The header carries the network's connection state.
+  The group is visible before its channels are listed or joined. Expand it
+  to see listed channels and join them individually. The header carries the
+  network's connection state.
 - **A network that holds one fleet is one group** (`rows/arrange.rs`): the
   fleet's, named after the fleet, which also holds, under an `Other`
   caption, the network's channels no fleet claims and its older private

@@ -35,12 +35,13 @@ impl Server {
 /// plaintext server elsewhere is left to a saved network.
 pub(crate) fn servers(initiatives: &[MemberInitiative]) -> Vec<Server> {
     let mut servers: Vec<Server> = Vec::new();
-    for initiative in initiatives {
-        let (Some(fleet), Some(endpoint)) = (
-            initiative.fleet.as_ref(),
-            Endpoint::from_fleet(initiative)
-                .filter(|endpoint| endpoint.sendable() && (endpoint.tls || endpoint.is_loopback())),
-        ) else {
+    for fleet in initiatives
+        .iter()
+        .flat_map(MemberInitiative::assigned_fleets)
+    {
+        let Some(endpoint) = Endpoint::from_fleet(fleet)
+            .filter(|endpoint| endpoint.sendable() && (endpoint.tls || endpoint.is_loopback()))
+        else {
             continue;
         };
         let name = if fleet.name.is_empty() {

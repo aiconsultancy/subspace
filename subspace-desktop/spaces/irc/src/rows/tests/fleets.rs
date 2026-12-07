@@ -89,6 +89,24 @@ pub(super) fn owned(groups: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
 }
 
 #[test]
+fn a_fleet_appears_before_its_channels_are_listed_or_joined() {
+    let rosters = rosters(json!([
+        initiative("aurora", "Aurora", &[], ""),
+        initiative("borealis", "Borealis", &[], "")
+    ]));
+    let state = joined([channel("#aurora-starbase")]);
+    let layout = super::super::layout(&state, &rosters, &Default::default());
+    assert_eq!(
+        outline(&layout),
+        owned(&[
+            ("Aurora", &["starbase"]),
+            ("Borealis", &[]),
+            ("Acme IRC", &["Server"])
+        ]),
+    );
+}
+
+#[test]
 fn fleet_audit_sorts_after_command_and_before_ships() {
     let state = joined([
         channel("#aurora-orion"),
