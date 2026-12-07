@@ -46,6 +46,12 @@ impl Setup {
         v_flex()
             .gap_4()
             .child(plain_text("setup-reason", self.recovery.message))
+            .children(
+                self.recovery
+                    .diagnostic
+                    .as_deref()
+                    .map(|detail| plain_text("setup-diagnostic", detail)),
+            )
             .child(self.route_picker(cx))
             .child(match self.transport {
                 PairingTransport::Embedded => self.device_form(tokens, cx),
@@ -182,6 +188,10 @@ impl Setup {
             self.recovery.message,
             self.recovery.profile.display()
         );
+        if let Some(diagnostic) = &self.recovery.diagnostic {
+            detail.push_str("\n\n");
+            detail.push_str(diagnostic);
+        }
         if let Some(notice) = &self.notice {
             detail.push_str("\n\n");
             detail.push_str(notice);

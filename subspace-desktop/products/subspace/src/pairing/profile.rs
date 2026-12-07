@@ -3,9 +3,12 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Component, Path};
 
+use serde::{Deserialize, Serialize};
+use url::Url;
+
 use crate::launch::{PairingError, PairingProblem};
 
-const MAX_INVITE_FILE_BYTES: u64 = 260;
+const MAX_INVITE_FILE_BYTES: u64 = 1024;
 const PAIRING_CODE_LENGTH: usize = 64;
 const MAX_IDENTITY_STORE_BYTES: u64 = 1024 * 1024;
 #[cfg(unix)]
@@ -61,7 +64,7 @@ pub(crate) fn is_sign_in_invite(text: &str) -> bool {
     })
 }
 
-pub(super) fn read_invite(path: &Path) -> Result<String, PairingError> {
+pub(super) fn read_invite(path: &Path, api: &Url) -> Result<String, PairingError> {
     let check = || {
         PairingError::new(
             PairingProblem::InvalidInvite,
@@ -91,14 +94,57 @@ pub(super) fn read_invite(path: &Path) -> Result<String, PairingError> {
     if !info.is_file() || info.len() > MAX_INVITE_FILE_BYTES {
         return Err(check());
     }
-    let invite = fs::read_to_string(path).map_err(|_| check())?;
-    if !is_sign_in_invite(invite.trim()) {
-        return Err(PairingError::new(
+    let mut invite = String::new();
+    fs::File::open(path)
+        .and_then(|file| {
+            file.take(MAX_INVITE_FILE_BYTES + 1)
+                .read_to_string(&mut invite)
+        })
+        .map_err(|_| check())?;
+    decode_invite(&invite, api)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoundInvite {
+    origin: String,
+    code: String,
+}
+
+/// Stores the selected destination with the invite, independently of overrides.
+pub(crate) fn bind_invite(code: String, api: &Url) -> Result<String, String> {
+    let invite = BoundInvite {
+        origin: api.origin().ascii_serialization(),
+        code,
+    };
+    serde_json::to_string(&invite).map_err(|_| "Could not prepare the sign-in invite.".into())
+}
+
+fn decode_invite(contents: &str, api: &Url) -> Result<String, PairingError> {
+    let invalid = || {
+        PairingError::new(
             PairingProblem::InvalidInvite,
             "The owner pairing invite is invalid.",
+        )
+    };
+    if contents.len() as u64 > MAX_INVITE_FILE_BYTES {
+        return Err(invalid());
+    }
+    let contents = contents.trim();
+    // A headless installation may put the downloaded sign-in code here directly.
+    if is_sign_in_invite(contents) {
+        return Ok(contents.to_owned());
+    }
+    let invite: BoundInvite = serde_json::from_str(contents).map_err(|_| invalid())?;
+    if invite.origin != api.origin().ascii_serialization() {
+        return Err(PairingError::new(
+            PairingProblem::InviteDestination,
+            "The saved invite is for a different Subspace API. Choose an invite for this server.",
         ));
     }
-    Ok(invite.trim().to_owned())
+    is_sign_in_invite(&invite.code)
+        .then_some(invite.code)
+        .ok_or_else(invalid)
 }
 
 /// Refuses a saved identity store the vault would read as empty and then

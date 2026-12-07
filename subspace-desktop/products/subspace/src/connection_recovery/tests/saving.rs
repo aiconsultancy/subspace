@@ -1,10 +1,26 @@
 //! What saving writes: kept settings, backups and refused files.
 use std::fs;
 
-use super::{API, OTHER_CODE, Profile, pinned};
+use super::{API, CODE, OTHER_CODE, Profile, pinned};
 use crate::connection::PairingTransport;
 use crate::connection_recovery::{Choice, Environment, Recovery};
 use crate::launch::Failure;
+
+#[test]
+fn a_second_setup_window_cannot_replace_a_saved_setup() {
+    let profile = Profile::new();
+    let first = Recovery::fixture(&profile.path).unwrap();
+    let stale = Recovery::fixture(&profile.path).unwrap();
+    let sign_in = |text| Choice::System {
+        address: API.into(),
+        invite: Some(profile.source("sign-in", text)),
+    };
+    first.save(sign_in(CODE), false).unwrap();
+    let invite = profile.read("device-invite").unwrap();
+    let error = stale.save(sign_in(OTHER_CODE), false).unwrap_err();
+    assert!(error.contains("profile changed"), "{error}");
+    assert_eq!(profile.read("device-invite").unwrap(), invite);
+}
 
 #[test]
 fn replaced_credentials_leave_no_backup() {

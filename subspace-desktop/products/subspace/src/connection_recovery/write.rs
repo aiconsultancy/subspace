@@ -22,6 +22,8 @@ use self::settle::{finish, undo};
 const MAX_BACKUP_ATTEMPTS: u32 = 100;
 #[cfg(unix)]
 const OWNER_READ_WRITE_MODE: u32 = 0o600;
+#[cfg(unix)]
+const GROUP_OTHER_ACCESS_MODE: u32 = 0o077;
 
 /// One file to install in the profile.
 pub(super) struct File {
@@ -106,7 +108,9 @@ fn plan<'a>(profile: &Path, files: &'a [File]) -> Result<Vec<(Entry, &'a File)>,
         };
         let backup = match fs::symlink_metadata(&path) {
             Ok(info) if info.is_file() => {
-                if fs::read(&path).is_ok_and(|saved| saved == text.as_bytes()) {
+                if has_required_permissions(file.name, &info)
+                    && fs::read(&path).is_ok_and(|saved| saved == text.as_bytes())
+                {
                     continue;
                 }
                 if info.permissions().readonly() {
@@ -202,6 +206,26 @@ fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut file = options.open(path)?;
     file.write_all(data)?;
     file.sync_all()
+}
+
+/// Credential bytes are usable only when no group or other access is granted.
+fn has_required_permissions(name: &str, info: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        match name {
+            "device-invite" | "embedded-network.key" => {
+                info.permissions().mode() & GROUP_OTHER_ACCESS_MODE == 0
+            }
+            // Connection and network settings have no credential mode requirement.
+            _ => true,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (name, info);
+        true
+    }
 }
 
 pub(super) fn sync_folder(profile: &Path) {

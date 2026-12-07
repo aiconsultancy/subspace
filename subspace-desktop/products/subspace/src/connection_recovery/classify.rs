@@ -84,6 +84,9 @@ fn pairing_problem(kind: PairingProblem, environment: &Environment) -> Option<&'
         PairingProblem::InvalidInvite => {
             Some("The saved invite cannot be used. Choose the invite you were sent.")
         }
+        PairingProblem::InviteDestination => {
+            Some("Choose an invite for the Subspace API this device uses.")
+        }
         PairingProblem::InviteRefused => {
             Some("The deployment refused the invite or it has expired. Choose a fresh invite.")
         }
@@ -91,6 +94,22 @@ fn pairing_problem(kind: PairingProblem, environment: &Environment) -> Option<&'
             Some("Subspace could not reach the deployment over the current private network.")
         }
         PairingProblem::UnreadableIdentity | PairingProblem::Other => None,
+    }
+}
+
+/// Only errors with product-authored text are included. File parse errors
+/// can contain values from fields setup does not own.
+pub(super) fn diagnostic(failure: &Failure) -> Option<String> {
+    match failure {
+        Failure::HeadscaleStartup(_, message) => Some(message.clone()),
+        Failure::Pairing(_, error) if error.kind != PairingProblem::MissingInvite => {
+            Some(error.message.clone())
+        }
+        Failure::Pairing(..)
+        | Failure::MissingPairingNetwork(_)
+        | Failure::File(..)
+        | Failure::Environment(_)
+        | Failure::ConnectionSetup(..) => None,
     }
 }
 

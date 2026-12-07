@@ -14,7 +14,8 @@ network form. Both let users save and continue without editing a file.
 [Before capture](evidence/setup-before.png) ·
 [Device invite form](evidence/setup-device-invite.png) ·
 [Selected device invite](evidence/setup-device-selected.png) ·
-[Existing private network form](evidence/setup-private-network.png)
+[Existing private network form](evidence/setup-private-network.png) ·
+[Headscale failure details](evidence/setup-headscale-failure.png)
 
 ## Intent
 

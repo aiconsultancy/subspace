@@ -94,12 +94,21 @@ impl DeviceInvite {
         &self.0.api_url
     }
 
-    pub(crate) fn files(&self) -> [(&'static str, String); 3] {
-        [
-            (PAIRING_FILE, self.0.device_invite.clone()),
+    pub(crate) fn files(
+        &self,
+        api: &Url,
+        needs_invite: bool,
+    ) -> Result<Vec<(&'static str, String)>, String> {
+        let mut files = Vec::new();
+        if needs_invite {
+            let code = crate::pairing::bind_invite(self.0.device_invite.clone(), api)?;
+            files.push((PAIRING_FILE, code));
+        }
+        files.extend([
             (NETWORK_KEY, self.0.headscale_key.clone()),
             (NETWORK_FILE, self.0.network.to_string()),
-        ]
+        ]);
+        Ok(files)
     }
 }
 

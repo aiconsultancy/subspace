@@ -81,6 +81,36 @@ fn an_unreadable_device_identity_is_left_unchanged() {
     assert_eq!(fs::read_to_string(&identity).unwrap(), "{");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_saved_invite_cannot_be_used_after_the_api_override_changes() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let profile = tempfile::tempdir().unwrap();
+    let path = profile.path();
+    fs::write(
+        path.join("connection.json"),
+        r#"{"pairing_transport":"system"}"#,
+    )
+    .unwrap();
+    let invite = path.join("device-invite");
+    let original = json!({
+        "origin": "https://previous.example.test",
+        "code": format!("spair1.{}", "A".repeat(64)),
+    })
+    .to_string();
+    fs::write(&invite, &original).unwrap();
+    fs::set_permissions(&invite, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let message = startup_failure(path);
+    assert!(
+        message.contains("invite is for a different Subspace API"),
+        "{message}"
+    );
+    assert_eq!(fs::read_to_string(&invite).unwrap(), original);
+    assert!(!path.join("paired-device.json").exists());
+}
+
 #[test]
 fn startup_uses_the_previous_route_after_an_interrupted_save() {
     let profile = tempfile::tempdir().unwrap();

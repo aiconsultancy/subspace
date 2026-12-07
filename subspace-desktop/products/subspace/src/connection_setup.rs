@@ -26,6 +26,10 @@ pub(crate) fn report(descriptor: &ProductDescriptor, failure: &Failure, desktop:
     else {
         return connection::report(&descriptor.display_name, failure, desktop);
     };
+    eprintln!(
+        "Subspace cannot start: {}",
+        recovery.diagnostic.as_deref().unwrap_or(recovery.message)
+    );
     subspace_framework::shell::open_startup_window(
         &descriptor.display_name,
         size(px(WIDTH), px(HEIGHT)),
@@ -116,6 +120,7 @@ impl Setup {
                     self.transport != self.recovery.transport
                         || self.address(cx) != self.recovery.address
                         || self.confirm_replacement
+                        || self.recovery.needs_repair
                 }
             },
         }

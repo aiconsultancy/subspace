@@ -105,9 +105,61 @@ fn keyboard_can_select_the_network_route_and_save_its_invite(cx: &mut TestAppCon
     .unwrap();
     cx.run_until_parked();
     assert_eq!(read_settings(profile.path())["pairing_transport"], "system");
-    let saved = std::fs::read_to_string(profile.path().join("device-invite")).unwrap();
-    assert_eq!(saved.trim(), INVITE);
+    let saved = std::fs::read(profile.path().join("device-invite")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(
+        saved,
+        json!({ "origin": "https://api.example.com", "code": INVITE })
+    );
     assert!(!profile.path().join("embedded-network.json").exists());
+}
+
+#[gpui_kit::test]
+fn a_pinned_address_can_repair_the_profile_without_a_new_invite(cx: &mut TestAppContext) {
+    const API: &str = "https://api.example.com";
+    let profile = tempfile::tempdir().unwrap();
+    let path = profile.path();
+    std::fs::write(
+        path.join("connection.json"),
+        r#"{"api_url":false,"pairing_transport":"system"}"#,
+    )
+    .unwrap();
+    crate::pairing::save_fixture_identity(path, &url::Url::parse(API).unwrap()).unwrap();
+    let recovery = Recovery::fixture_with_pinned_address(path, API).unwrap();
+    cx.update(gpui_kit::init);
+    let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), |window, cx| {
+        Setup::new(recovery, refused_restart, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("choose-setup-invite").is_none());
+        assert_ne!(window.find("save-setup").disabled(), Some(true));
+        window.click("save-setup", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(read_settings(path)["api_url"], API);
+    assert!(!path.join("device-invite").exists());
+}
+
+#[gpui_kit::test]
+fn copy_details_keeps_the_reported_failure(cx: &mut TestAppContext) {
+    const CAUSE: &str = "The network enrolment key must be a private file.";
+    let profile = tempfile::tempdir().unwrap();
+    let mut recovery = Recovery::fixture(profile.path()).unwrap();
+    recovery.diagnostic = Some(CAUSE.into());
+    cx.update(gpui_kit::init);
+    let window = cx.open_window(size(px(WIDTH), px(HEIGHT)), |window, cx| {
+        Setup::new(recovery, refused_restart, window, cx)
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("copy-setup-details", cx);
+    })
+    .unwrap();
+    let clipboard = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert!(clipboard.unwrap().contains(CAUSE));
 }
 
 fn refused_restart() -> Result<(), String> {

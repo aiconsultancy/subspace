@@ -14,7 +14,7 @@ use subspace_framework::core::vault;
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 use url::Url;
 
-use super::{Enrollment, check_identity_store};
+use super::{Enrollment, bind_invite, check_identity_store};
 use crate::launch::PairingProblem;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -26,7 +26,12 @@ fn https_pairing_saves_the_device_only_after_api_confirmation() {
         let (base, http, server) = pairing_server(status);
         let profile = tempfile::tempdir().unwrap();
         let invite = profile.path().join("device-invite");
-        fs::write(&invite, INVITE).unwrap();
+        let contents = if paired {
+            bind_invite(INVITE.into(), &base).unwrap()
+        } else {
+            INVITE.into()
+        };
+        fs::write(&invite, contents).unwrap();
         fs::set_permissions(&invite, fs::Permissions::from_mode(0o600)).unwrap();
         let enrollment = Enrollment {
             store: vault::file(profile.path().join("paired-device.json")),

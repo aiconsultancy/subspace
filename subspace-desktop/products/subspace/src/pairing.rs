@@ -13,7 +13,7 @@ use subspace_framework::core::{Secret, vault};
 use url::Url;
 
 use self::device::{Device, Signer};
-pub(crate) use self::profile::{check_identity_store, is_sign_in_invite};
+pub(crate) use self::profile::{bind_invite, check_identity_store, is_sign_in_invite};
 use self::profile::{invite_path, lock_profile, read_invite};
 use crate::connection::{Connection, PairingTransport};
 use crate::embedded_network::{self, EmbeddedNetwork};
@@ -177,7 +177,7 @@ impl Enrollment {
         // A fresh pairing keeps no key until it holds a usable invite.
         let code = match retrying {
             true => None,
-            false => Some(read_invite(&invite)?),
+            false => Some(read_invite(&invite, &self.base)?),
         };
         let device = match prior {
             Some(device) => device,
@@ -234,7 +234,7 @@ impl Enrollment {
         let code = match code {
             Some(code) => code,
             None if verify().is_ok() => return Ok(()),
-            None => read_invite(invite)?,
+            None => read_invite(invite, &self.base)?,
         };
         let body = json!({
             "invite": code, "certificate": device.certificate, "label": "Subspace Desktop",

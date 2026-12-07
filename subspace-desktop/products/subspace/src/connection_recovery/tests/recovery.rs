@@ -37,10 +37,8 @@ fn a_missing_network_takes_a_device_invite_without_creating_an_identity() {
     );
 
     recovery.save(Choice::Embedded(invite), false).unwrap();
-    assert_eq!(
-        profile.read("device-invite").unwrap(),
-        format!("{CODE}\n").as_bytes()
-    );
+    let stored: Value = serde_json::from_slice(&profile.read("device-invite").unwrap()).unwrap();
+    assert_eq!(stored, json!({ "origin": API, "code": CODE }));
     assert_eq!(
         profile.read("embedded-network.key").unwrap(),
         format!("{HEADSCALE_KEY}\n").as_bytes()
@@ -100,6 +98,7 @@ fn an_identity_for_the_origin_needs_no_sign_in_invite() {
     assert!(profile.read("device-invite").is_none());
     assert_eq!(profile.settings()["pairing_transport"], "system");
 
+    let recovery = profile.recovery(&failure, pairing()).unwrap();
     let elsewhere = recovery.save(system("https://other.example.com", None), false);
     assert!(elsewhere.unwrap_err().contains("sign-in invite"));
 }
@@ -236,7 +235,11 @@ fn a_failed_headscale_start_offers_setup_on_a_paired_profile() {
     let profile = Profile::new();
     let path = profile.path.join("embedded-network.json");
     let failure = Failure::HeadscaleStartup(path, "Could not join the network".into());
-    assert!(profile.recovery(&failure, pinned(API)).is_some());
+    let recovery = profile.recovery(&failure, pinned(API)).unwrap();
+    assert_eq!(
+        recovery.diagnostic.as_deref(),
+        Some("Could not join the network")
+    );
     assert!(profile.recovery(&failure, Environment::default()).is_none());
 }
 

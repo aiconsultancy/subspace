@@ -4,6 +4,7 @@
 //! never treats an unreadable identity or settings file as empty, and
 //! never overrides a setting a run-time variable pins.
 mod classify;
+mod revision;
 #[cfg(test)]
 mod tests;
 mod write;
@@ -19,6 +20,7 @@ use url::Url;
 use self::classify::{
     PAIRING, Settings, effective_address, https_api, read_settings, same_origin, transport_of,
 };
+use self::revision::Revision;
 use crate::connection::{self, PairingTransport};
 pub(crate) use crate::enrolment::DeviceInvite;
 use crate::launch::{self, Failure};
@@ -61,8 +63,12 @@ pub(crate) struct Recovery {
     /// Whether saving replaces unreadable connection settings, keeping the
     /// original as a backup, which the person must confirm first.
     pub(crate) malformed: bool,
+    /// The file needs a repair even if its effective settings do not change.
+    pub(crate) needs_repair: bool,
     /// A short reason for the window, without credentials or file edits.
     pub(crate) message: &'static str,
+    pub(crate) diagnostic: Option<String>,
+    revision: Revision,
     connection: PathBuf,
     pinned: bool,
     environment: Environment,
@@ -137,8 +143,21 @@ impl Recovery {
         Self::detect(profile.join(connection::FILE_NAME), &failure, environment)
     }
 
+    #[cfg(test)]
+    pub(crate) fn fixture_with_pinned_address(profile: &Path, address: &str) -> Option<Self> {
+        let connection = profile.join(connection::FILE_NAME);
+        let failure = Failure::File(connection.clone(), "Invalid API address".into());
+        let environment = Environment {
+            api_url: Some(address.into()),
+            stamped_provider: PAIRING.into(),
+            ..Environment::default()
+        };
+        Self::detect(connection, &failure, environment)
+    }
+
     fn detect(connection: PathBuf, failure: &Failure, environment: Environment) -> Option<Self> {
         let profile = connection.parent()?.to_owned();
+        let revision = Revision::read(&profile).ok()?;
         let settings = read_settings(&connection).ok()?;
         let message = classify::problem(&profile, &connection, &settings, &environment, failure)?;
         let map = settings.map();
@@ -151,7 +170,10 @@ impl Recovery {
             transport: map.map_or(PairingTransport::Embedded, transport_of),
             address,
             malformed: matches!(settings, Settings::Malformed),
+            needs_repair: matches!(settings, Settings::Repairable(_)),
             message,
+            diagnostic: classify::diagnostic(failure),
+            revision,
             connection,
             pinned: environment.api_url.is_some(),
             environment,
@@ -167,7 +189,11 @@ impl Recovery {
     /// paired identity for its origin. An unreadable identity is an error.
     pub(crate) fn requires_sign_in_invite(&self, address: &str) -> Result<bool, String> {
         let origin = self.checked_address(address)?;
-        crate::pairing::has_identity(&self.profile, &origin)
+        self.needs_invite(&origin)
+    }
+
+    fn needs_invite(&self, origin: &Url) -> Result<bool, String> {
+        crate::pairing::has_identity(&self.profile, origin)
             .map(|paired| !paired)
             .map_err(|error| error.message)
     }
@@ -188,6 +214,7 @@ impl Recovery {
             .map_err(|_| "Could not create the profile folder.".to_owned())?;
         let _lock = crate::pairing::lock_enrolment(&self.profile)?;
         write::recover(&self.profile)?;
+        self.revision.check(Revision::read(&self.profile))?;
         crate::pairing::check_identity_store(&self.profile.join(crate::pairing::IDENTITY_STORE))
             .map_err(|error| error.message)?;
         let transport = choice.transport();
@@ -218,18 +245,16 @@ impl Recovery {
             Choice::Embedded(invite) => {
                 self.check_destination(&invite)?;
                 let address = (!self.pinned).then(|| invite.address().to_owned());
-                let needs_invite = self.requires_sign_in_invite(invite.address())?;
-                let files = invite
-                    .files()
-                    .into_iter()
-                    .filter(|(name, _)| needs_invite || *name != crate::enrolment::PAIRING_FILE)
-                    .collect();
+                let api = self.checked_address(invite.address())?;
+                let files = invite.files(&api, self.needs_invite(&api)?)?;
                 Ok((address, files))
             }
             Choice::System { address, invite } => {
-                let files = match (self.requires_sign_in_invite(&address)?, invite) {
+                let api = self.checked_address(&address)?;
+                let files = match (self.needs_invite(&api)?, invite) {
                     (true, Some(path)) => {
-                        vec![(crate::enrolment::PAIRING_FILE, read_sign_in_invite(&path)?)]
+                        let code = crate::pairing::bind_invite(read_sign_in_invite(&path)?, &api)?;
+                        vec![(crate::enrolment::PAIRING_FILE, code)]
                     }
                     (true, None) => {
                         return Err("Choose a sign-in invite for this device. Create one on a paired computer in Settings → Headscale.".into());

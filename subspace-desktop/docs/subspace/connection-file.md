@@ -95,6 +95,10 @@ details**, then quit before correcting the file. A headless command prints
 the problem instead. `subspace upgrade`, `subspace about` and
 `subspace --version` read no settings and work whatever the file holds.
 
+If Subspace cannot restore an interrupted setup, keep `connection-setup.json`
+and any backups beside it in place. Share the startup diagnostic with your
+administrator, not the backup files: they may contain credentials.
+
 ## Embedded private access
 
 On a paired computer, ask the operator to create a **device invite** in

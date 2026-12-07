@@ -44,11 +44,20 @@ settings and keeping a copy of malformed settings. A separate
 `--import-enrolment` smoke check confirmed that reimporting the same bundle
 works and that a different destination cannot overwrite the profile.
 
+An invite saved through setup stays bound to the selected API origin even
+if an environment override changes at the next launch. Tests also cover
+two setup windows saving in succession and repairing a pinned address
+without asking an already paired device for another invite. The profile
+tests exercise correcting loose permissions on an identical credential and
+restoring the original after an interrupted save.
+
 ![Startup diagnostic alongside a selected device invite](evidence/setup-review.png)
 
 The macOS fixture shows [the device invite picker](evidence/setup-device-invite.png),
 [the destination after selection](evidence/setup-device-selected.png) and
 [the existing private network form](evidence/setup-private-network.png).
+A second fixture shows the [underlying Headscale error](evidence/setup-headscale-failure.png);
+a clipboard test checks that **Copy details** keeps that error.
 These windows use GPUI Kit's early-startup theme, before the workspace theme
 loads. The baseline is the diagnostic on `origin/main`.
 

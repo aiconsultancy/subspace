@@ -102,6 +102,8 @@ pub(crate) enum PairingProblem {
     MissingInvite,
     /// The invite file is not a private, well-formed sign-in invite.
     InvalidInvite,
+    /// The saved invite names a different API origin.
+    InviteDestination,
     /// The API refused or expired the invite.
     InviteRefused,
     /// The API could not confirm pairing over the chosen route.

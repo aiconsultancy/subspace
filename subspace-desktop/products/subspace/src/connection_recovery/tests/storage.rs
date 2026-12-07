@@ -12,12 +12,128 @@ use crate::connection_recovery::write::{self, File};
 const HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 const FIXTURE_HASH: &str = "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d";
 
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
 fn files() -> [File; 3] {
     [
         File::new("device-invite", CODE.into(), false),
         File::new("embedded-network.key", HEADSCALE_KEY.into(), false),
         File::new("connection.json", "{}".into(), false),
     ]
+}
+
+#[cfg(unix)]
+#[test]
+fn repeated_import_repairs_only_credential_permissions() {
+    let profile = Profile::new();
+    write::replace(&profile.path, &files()).unwrap();
+    for name in ["device-invite", "embedded-network.key", "connection.json"] {
+        set_mode(&profile.path.join(name), 0o644);
+    }
+    write::replace(&profile.path, &files()).unwrap();
+    assert_eq!(mode(&profile.path.join("device-invite")), 0o600);
+    assert_eq!(mode(&profile.path.join("embedded-network.key")), 0o600);
+    assert_eq!(mode(&profile.connection()), 0o644);
+    assert_eq!(
+        profile.names(),
+        ["connection.json", "device-invite", "embedded-network.key"]
+    );
+    write::replace_with(&profile.path, &files(), &mut |_| {
+        panic!("identical private files must not be replaced")
+    })
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupted_permission_repair_restores_identical_original_bytes_and_modes() {
+    let profile = Profile::new();
+    for (name, contents, mode) in [
+        ("device-invite", CODE, 0o644),
+        ("embedded-network.key", HEADSCALE_KEY, 0o640),
+    ] {
+        let path = profile.path.join(name);
+        fs::write(&path, format!("{contents}\n")).unwrap();
+        set_mode(&path, mode);
+    }
+    let crashed = catch_unwind(AssertUnwindSafe(|| {
+        write::replace_with(&profile.path, &files(), &mut |path| {
+            assert!(!path.ends_with("connection.json"), "interrupted");
+            Ok(())
+        })
+    }));
+    assert!(crashed.is_err());
+    assert_eq!(mode(&profile.path.join("device-invite")), 0o600);
+    assert_eq!(mode(&profile.path.join("embedded-network.key")), 0o600);
+    guard_startup(Some(&profile.connection())).unwrap();
+    assert_eq!(mode(&profile.path.join("device-invite")), 0o644);
+    assert_eq!(mode(&profile.path.join("embedded-network.key")), 0o640);
+    assert_eq!(
+        profile.read("device-invite").unwrap(),
+        format!("{CODE}\n").as_bytes()
+    );
+    assert_eq!(
+        profile.read("embedded-network.key").unwrap(),
+        format!("{HEADSCALE_KEY}\n").as_bytes()
+    );
+    assert_eq!(profile.names(), ["device-invite", "embedded-network.key"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_recovers_identical_bytes_before_install_and_after_restore() {
+    for name in ["device-invite", "embedded-network.key"] {
+        for linked_backup in [true, false] {
+            let profile = Profile::new();
+            let path = profile.path.join(name);
+            fs::write(&path, "fixture").unwrap();
+            set_mode(&path, 0o644);
+            let backup = format!("{name}.backup-1");
+            if linked_backup {
+                fs::hard_link(&path, profile.path.join(&backup)).unwrap();
+            }
+            let journal = json!({
+                "version": 1, "committed": false,
+                "files": [{"name": name, "backup": backup, "keep": false, "sha256": FIXTURE_HASH}],
+            });
+            fs::write(profile.path.join(write::JOURNAL), journal.to_string()).unwrap();
+            guard_startup(Some(&profile.connection())).unwrap();
+            assert_eq!(profile.names(), [name]);
+            assert_eq!(profile.read(name).unwrap(), b"fixture");
+            assert_eq!(mode(&path), 0o644);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn committed_credentials_with_matching_bytes_but_public_modes_block_cleanup() {
+    for name in ["device-invite", "embedded-network.key"] {
+        let profile = Profile::new();
+        let path = profile.path.join(name);
+        fs::write(&path, "fixture").unwrap();
+        set_mode(&path, 0o640);
+        let backup = format!("{name}.backup-1");
+        fs::write(profile.path.join(&backup), "original").unwrap();
+        let journal = json!({
+            "version": 1, "committed": true,
+            "files": [{"name": name, "backup": backup, "keep": false, "sha256": FIXTURE_HASH}],
+        });
+        fs::write(profile.path.join(write::JOURNAL), journal.to_string()).unwrap();
+        assert!(guard_startup(Some(&profile.connection())).is_err());
+        assert!(profile.read(write::JOURNAL).is_some());
+        assert_eq!(profile.read(&backup).unwrap(), b"original");
+    }
 }
 
 #[test]
@@ -106,6 +222,10 @@ fn startup_finishes_a_committed_save_dropping_only_unneeded_backups() {
         "device-invite.backup-1",
     ] {
         fs::write(profile.path.join(name), "fixture").unwrap();
+        #[cfg(unix)]
+        if name == "device-invite" {
+            set_mode(&profile.path.join(name), 0o600);
+        }
     }
     let journal = json!({
         "version": 1, "committed": true,
