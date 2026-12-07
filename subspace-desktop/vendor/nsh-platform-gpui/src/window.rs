@@ -1544,7 +1544,7 @@ fn open_gpui(surface: &Rc<Surface>, w: &Rc<AppWindow>, open: &OpenWindow, cx: &m
     let options = gpui::WindowOptions {
         window_bounds: Some(window_bounds),
         titlebar,
-        // Shown with its first frame ([`first_frame`]).
+        // Shown after the native attributes and parent are applied.
         focus: false,
         show: false,
         kind: gpui_kind(w.kind),
@@ -1646,6 +1646,7 @@ fn attach_window(surface: &Rc<Surface>, w: &Rc<AppWindow>, handle: AnyWindowHand
         for r in queued {
             request(&surface, Some(&window), gw, r, cx);
         }
+        show_attached_window(&surface, &window);
         gw.refresh();
     });
 }
@@ -2306,9 +2307,6 @@ impl Element for WindowElement {
             let _in = enter(&surface, Some(w.id));
             crate::access::paint(&surface, window, cx);
         }
-        if !w.shown.get() {
-            first_frame(&surface, &w, window);
-        }
     }
 
     fn a11y_role(&self) -> Option<gpui::accesskit::Role> {
@@ -2325,37 +2323,34 @@ impl Element for WindowElement {
     }
 }
 
-/// The window's first frame is drawn: it shows (activating unless the app
-/// said not to), and the app hears its state.
-fn first_frame(surface: &Rc<Surface>, w: &Rc<AppWindow>, window: &mut Window) {
-    // GPUI draws during open, before the adapter sets the native attributes
-    // and ownership. Attach refreshes the window for its first visible frame.
-    if w.handle.get().is_none() {
+/// GPUI paints once during open. Show after attaching the native attributes
+/// and parent. A hidden platform window may never deliver another paint.
+fn show_attached_window(surface: &Rc<Surface>, w: &Rc<AppWindow>) {
+    let Some(handle) = w.handle.get() else { return };
+    if w.shown.replace(true) || w.hidden.get() {
         return;
     }
-    w.shown.set(true);
-    if w.hidden.get() {
-        return;
-    }
-    let activate = w.flag(|a| a.activate, true) && w.flag(|a| a.focusable, true);
-    let s = Rc::downgrade(surface);
-    let window_rc = w.clone();
-    let parent = w
-        .modal
-        .then(|| w.parent.and_then(|p| handle_of(surface, p)))
-        .flatten();
-    // After the frame: showing a window from its own paint would draw it
-    // again inside this one.
-    let handle = window.window_handle();
+    let surface = Rc::downgrade(surface);
+    let window = w.clone();
     crate::rt::on_app(move |cx| {
-        let _ = handle.update(cx, |_, gw, cx| {
-            show_window(gw, activate, cx);
-            if let Some(surface) = s.upgrade() {
-                report_state(&surface, &window_rc, gw, cx, true);
-            }
-        });
-        // A modal window disables its parent until it goes.
-        if let Some(parent) = parent {
+        let Some(surface) = surface.upgrade() else {
+            return;
+        };
+        if !is_registered(&surface, &window) || window.hidden.get() {
+            return;
+        }
+        let activate = window.flag(|a| a.activate, true) && window.flag(|a| a.focusable, true);
+        if handle
+            .update(cx, |_, gw, cx| {
+                show_window(gw, activate, cx);
+                report_state(&surface, &window, gw, cx, true);
+            })
+            .is_ok()
+            && window.modal
+            && !window.hidden.get()
+            && is_registered(&surface, &window)
+            && let Some(parent) = window.parent.and_then(|id| handle_of(&surface, id))
+        {
             let _ = parent.update(cx, |_, gw, _| native::enable(gw, false));
         }
     });
@@ -2398,17 +2393,18 @@ mod tests {
     #[gpui::test]
     fn opening_window_waits_for_attachment_before_showing(cx: &mut gpui::TestAppContext) {
         let _app = cx.update(crate::rt::init_test_app);
-        let cx = cx.add_empty_window();
         let surface = Surface::new(Default::default());
         let view = NshView::new(10, nsh_core::ViewKind::View);
         open(&surface, &view, &OpenWindow::default());
         let pending = get(&surface, view.id()).unwrap();
 
-        cx.update(|window, _| {
-            assert!(pending.handle.get().is_none());
-            first_frame(&surface, &pending, window);
-            assert!(!pending.shown.get());
-        });
+        assert!(pending.handle.get().is_none());
+        show_attached_window(&surface, &pending);
+        assert!(!pending.shown.get());
+
+        cx.run_until_parked();
+        assert!(pending.handle.get().is_some());
+        assert!(pending.shown.get());
         close_all(&surface);
         cx.run_until_parked();
     }
