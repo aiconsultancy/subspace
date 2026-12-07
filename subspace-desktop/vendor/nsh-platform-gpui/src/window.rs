@@ -1589,22 +1589,34 @@ fn open_gpui(surface: &Rc<Surface>, w: &Rc<AppWindow>, open: &OpenWindow, cx: &m
         cx.update(|cx| {
             let surface = surface.upgrade().filter(|s| is_registered(s, &window));
             match (result, &surface) {
-                (Ok(handle), Some(surface)) => attach_window(surface, &window, handle.into(), cx),
+                (Ok(handle), Some(surface)) => {
+                    attach_window(surface, &window, handle.into(), cx);
+                    for (child, request) in window.pending_children.take().unwrap_or_default() {
+                        open_gpui(surface, &child, &request, cx);
+                    }
+                }
                 (Ok(handle), None) => {
                     // The app or child window closed while GPUI was opening it.
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
                 }
-                (Err(err), _) => log::error!("window: cannot open a window: {err}"),
-            }
-            if let Some(surface) = surface {
-                let children = window.pending_children.take().unwrap_or_default();
-                for (child, request) in children {
-                    open_gpui(&surface, &child, &request, cx);
+                (Err(err), surface) => {
+                    log::error!("window: cannot open a window: {err}");
+                    if let Some(surface) = surface {
+                        opening_failed(surface, &window);
+                    }
                 }
             }
         });
     })
     .detach();
+}
+
+// Release a failed registration and cancel its queued children before asking
+// the app to reset its open state. A late completion cannot remove a retry.
+fn opening_failed(surface: &Surface, window: &Rc<AppWindow>) {
+    if is_registered(surface, window) && removed(surface, &window.view) {
+        report_closed(surface, window.id, WindowCloseCause::Close);
+    }
 }
 
 fn is_registered(surface: &Surface, window: &Rc<AppWindow>) -> bool {
@@ -2375,6 +2387,35 @@ mod tests {
         close_all(&surface);
         cx.run_until_parked();
         assert!(cx.windows().is_empty());
+    }
+
+    #[gpui::test]
+    fn failed_parent_open_cancels_descendants_and_allows_retry(cx: &mut gpui::TestAppContext) {
+        let _app = cx.update(crate::rt::init_test_app);
+        let surface = Surface::new(Default::default());
+        let parent = NshView::new(10, nsh_core::ViewKind::View);
+        let child = NshView::new(11, nsh_core::ViewKind::View);
+        let grandchild = NshView::new(12, nsh_core::ViewKind::View);
+        let mut request = OpenWindow::default();
+        open(&surface, &parent, &request);
+        request.parent = Some(parent.id());
+        open(&surface, &child, &request);
+        request.parent = Some(child.id());
+        open(&surface, &grandchild, &request);
+
+        let failed = get(&surface, parent.id()).unwrap();
+        opening_failed(&surface, &failed);
+        cx.run_until_parked();
+        assert!(surface.windows.borrow().is_empty());
+        assert!(cx.windows().is_empty());
+
+        open(&surface, &parent, &OpenWindow::default());
+        let retry = get(&surface, parent.id()).unwrap();
+        assert!(!Rc::ptr_eq(&failed, &retry));
+        opening_failed(&surface, &failed);
+        assert!(is_registered(&surface, &retry));
+        close_all(&surface);
+        cx.run_until_parked();
     }
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> nsh_core::Bounds<Points> {

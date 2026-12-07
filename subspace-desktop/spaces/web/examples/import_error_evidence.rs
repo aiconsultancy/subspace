@@ -48,13 +48,17 @@ fn main() -> Result<(), String> {
                 )),
                 ..Default::default()
             };
-            if let Err(error) = gpui_kit::open_window(options, cx, |window, cx| {
+            let opening = gpui_kit::open_window(options, cx, |window, cx| {
                 let view = import_error_fixture(error, directory, window, cx);
                 cx.new(|_| Evidence(view))
-            }) {
-                eprintln!("Cannot open the offline import fixture: {error}");
-                cx.quit();
-            }
+            });
+            cx.spawn(async move |cx| {
+                if let Err(error) = opening.await {
+                    eprintln!("Cannot open the offline import fixture: {error}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
     Ok(())
 }

@@ -41,7 +41,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(gpui_kit::init);
-        let (handle, manager) = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             prefs::init_file(None, cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 import_error_fixture(
@@ -53,8 +53,8 @@ mod tests {
                 .downcast::<Manager>()
                 .unwrap()
             })
-            .unwrap()
         });
+        let (handle, manager) = cx.foreground_executor().block_test(opening).unwrap();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let state = manager.read(cx);
