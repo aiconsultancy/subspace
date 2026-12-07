@@ -144,7 +144,7 @@ fn api_origin() -> Result<Url, String> {
         .ok_or_else(|| "Embedded networking requires a Subspace HTTPS API address.".into())
 }
 
-fn read_native_fleet_sites(profile: &Path) -> Result<(), Failure> {
+pub(crate) fn read_native_fleet_sites(profile: &Path) -> Result<(), Failure> {
     let file = profile.join("fleet-sites.json");
     let fail = |message: &str| Failure::File(file.clone(), message.into());
     let contents = match fs::read(&file) {

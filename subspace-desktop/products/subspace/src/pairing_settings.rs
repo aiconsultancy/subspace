@@ -55,6 +55,7 @@ struct Page {
     selection: Subscription,
 }
 
+#[derive(Clone)]
 enum InviteNetwork {
     Unavailable,
     Separate,
@@ -125,14 +126,16 @@ impl Page {
                     let member_invites = options
                         .as_ref()
                         .is_ok_and(|opts| opts.member_invite_requests);
-                    let invite_network = match options.map(|opts| opts.headscale_coordinator) {
-                        Ok(Some(origin))
-                            if crate::enrolment::coordinator().as_ref() == Some(&origin) =>
-                        {
-                            InviteNetwork::Managed(origin)
+                    let local_coordinator = crate::enrolment::coordinator();
+                    let invite_network = match (
+                        options.map(|opts| opts.headscale_coordinator),
+                        local_coordinator,
+                    ) {
+                        (Ok(Some(remote)), Some(local)) if remote == local => {
+                            InviteNetwork::Managed(remote)
                         }
-                        Ok(None) => InviteNetwork::Separate,
-                        Ok(Some(_)) | Err(_) => InviteNetwork::Unavailable,
+                        (Ok(None), _) | (Ok(Some(_)), None) => InviteNetwork::Separate,
+                        (Ok(Some(_)), Some(_)) | (Err(_), _) => InviteNetwork::Unavailable,
                     };
                     Ok::<_, Error>(InviteOptions {
                         people,

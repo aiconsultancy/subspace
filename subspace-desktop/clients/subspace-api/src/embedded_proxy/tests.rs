@@ -70,3 +70,11 @@ fn nonlocal_or_malformed_proxy_inputs_are_refused() {
     assert!(Proxy::new("127.0.0.1:0".parse().unwrap(), PASSWORD).is_err());
     assert!(Proxy::new("127.0.0.1:9876".parse().unwrap(), "bad").is_err());
 }
+
+#[test]
+fn system_pairing_keeps_https_and_never_follows_redirects() {
+    let agent = super::system_pairing_agent();
+    assert!(agent.config().https_only());
+    assert_eq!(agent.config().max_redirects(), 0);
+    assert!(agent.config().proxy().is_none());
+}

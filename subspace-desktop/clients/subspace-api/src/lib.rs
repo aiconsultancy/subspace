@@ -43,7 +43,7 @@ pub use backend::{
 pub use connection_policy::{account_connections_only, configure_account_connections_only};
 pub use dev_sign_in::{DevSignIn, DevUser};
 pub use embedded_proxy::{
-    configure_embedded_proxy, configure_embedded_proxy_with_ca, pairing_agent,
+    configure_embedded_proxy, configure_embedded_proxy_with_ca, pairing_agent, system_pairing_agent,
 };
 pub use fixture::fixture_from_env;
 pub use irc_credential::IrcCredential;

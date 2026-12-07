@@ -1,0 +1,22 @@
+{
+  "title": "Headscale settings offers two kinds of device invite",
+  "description": "The new option pairs a device that already has access to the private network.",
+  "background": "#f3f5f8",
+  "crop": [115, 91, 1385, 560],
+  "panels": [
+    { "image": "invites-before.png" },
+    {
+      "image": "invites-after.png",
+      "rail": "below",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [610, 368],
+          "placement": "overlay",
+          "number": 1,
+          "label": "Create sign-in invite adds a paired device without issuing a Headscale key."
+        }
+      ]
+    }
+  ]
+}

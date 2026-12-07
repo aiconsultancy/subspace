@@ -81,6 +81,8 @@ pub(crate) enum Failure {
     File(std::path::PathBuf, String),
     /// A run-time variable, or the build itself.
     Environment(String),
+    MissingPairingNetwork(std::path::PathBuf),
+    Pairing(std::path::PathBuf, String),
 }
 
 /// Resolves the launch from the stamped settings, the connection file, when
@@ -540,10 +542,11 @@ mod tests {
     }
 
     fn file(json: &str) -> Connection {
-        Connection {
-            path: "/fixture/subspace/connection.json".into(),
-            values: parse(json).unwrap(),
-        }
+        parse(
+            std::path::Path::new("/fixture/subspace/connection.json"),
+            json,
+        )
+        .unwrap()
     }
 
     #[test]

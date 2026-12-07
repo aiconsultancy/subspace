@@ -52,6 +52,14 @@ const FIXED: [&str; 5] = [
 pub(crate) struct Connection {
     pub path: PathBuf,
     pub values: BTreeMap<&'static str, String>,
+    pub transport: PairingTransport,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum PairingTransport {
+    #[default]
+    Embedded,
+    System,
 }
 
 impl Connection {
@@ -71,26 +79,32 @@ pub(crate) fn read(path: &Path) -> Result<Option<Connection>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("The file cannot be read: {error}.")),
     };
-    parse(&text).map(|values| {
-        Some(Connection {
-            path: path.to_owned(),
-            values,
-        })
-    })
+    parse(path, &text).map(Some)
 }
 
 /// The settings in `text`: a JSON object of strings, the redirect port also
 /// as a number. Their values are checked after the run's variables apply.
-pub(crate) fn parse(text: &str) -> Result<BTreeMap<&'static str, String>, String> {
+pub(crate) fn parse(path: &Path, text: &str) -> Result<Connection, String> {
     let value: Value = serde_json::from_str(text)
         .map_err(|error| format!("The file is not valid JSON: {error}."))?;
-    let Value::Object(entries) = value else {
+    let Value::Object(mut entries) = value else {
         return Err("The file must hold one JSON object, such as {\"api_url\": \"https://api.example.com\"}.".into());
     };
-    entries
+    let transport = match entries.remove("pairing_transport") {
+        None => PairingTransport::Embedded,
+        Some(Value::String(value)) if value == "embedded" => PairingTransport::Embedded,
+        Some(Value::String(value)) if value == "system" => PairingTransport::System,
+        Some(_) => return Err("pairing_transport must be \"embedded\" or \"system\".".into()),
+    };
+    let values = entries
         .iter()
         .map(|(key, value)| setting(key, value))
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(Connection {
+        path: path.to_owned(),
+        values,
+        transport,
+    })
 }
 
 /// One entry: its variable and its value as text, or why it is refused.
@@ -175,6 +189,19 @@ pub(crate) fn describe(failure: &Failure) -> String {
         Failure::Environment(message) => format!(
             "{message} The setting comes from a SUBSPACE_ environment variable or the app's build."
         ),
+        Failure::MissingPairingNetwork(profile) => format!(
+            "Missing Headscale profile: embedded-network.json.\n\n\
+             On a paired computer, choose Settings → Headscale → Create device invite. \
+             Run subspace --import-enrolment <file> on this device, then reopen Subspace.\n\n\
+             Already using Tailscale or Cloudflare WARP? Connect it, set \"pairing_transport\": \
+             \"system\" in connection.json, and place a sign-in invite beside it as device-invite.\n\n\
+             Missing file: {}",
+            profile.join("embedded-network.json").display(),
+        ),
+        Failure::Pairing(profile, message) => format!(
+            "Could not pair this device using the profile at {}.\n\n{message}",
+            profile.display()
+        ),
     }
 }
 
@@ -197,19 +224,25 @@ pub(crate) fn in_file_terms(message: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{in_file_terms, parse, read};
+    use super::{PairingTransport, describe, in_file_terms, parse, read};
+    use crate::launch::Failure;
+    use std::path::Path;
+
+    const FILE: &str = "/fixture/subspace/connection.json";
 
     #[test]
     fn the_file_holds_strings_under_the_build_config_names() {
         let values = parse(
+            Path::new(FILE),
             r#"{"api_url": "https://api.example.com", "identity_provider": "workos",
                 "workos_client_id": "client_01ABC", "workos_redirect_port": 8787}"#,
         )
-        .unwrap();
+        .unwrap()
+        .values;
         assert_eq!(values["SUBSPACE_API_URL"], "https://api.example.com");
         assert_eq!(values["SUBSPACE_IDENTITY_PROVIDER"], "workos");
         assert_eq!(values["SUBSPACE_WORKOS_REDIRECT_PORT"], "8787");
-        assert!(parse("{}").unwrap().is_empty());
+        assert!(parse(Path::new(FILE), "{}").unwrap().values.is_empty());
     }
 
     #[test]
@@ -228,10 +261,34 @@ mod tests {
             ),
             (r#"{"api_url": 3}"#, "api_url must be text"),
             (r#"{"workos_redirect_port": true}"#, "must be text"),
+            (
+                r#"{"pairing_transport": "auto"}"#,
+                "pairing_transport must be",
+            ),
         ] {
-            let error = parse(text).unwrap_err();
+            let error = parse(Path::new(FILE), text).unwrap_err();
             assert!(error.contains(says), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn pairing_uses_headscale_unless_the_file_explicitly_selects_system_routing() {
+        let path = Path::new(FILE);
+        assert_eq!(
+            parse(path, "{}").unwrap().transport,
+            PairingTransport::Embedded
+        );
+        assert_eq!(
+            parse(path, r#"{"pairing_transport": "system"}"#)
+                .unwrap()
+                .transport,
+            PairingTransport::System,
+        );
+        let message = describe(&Failure::MissingPairingNetwork("/fixture/subspace".into()));
+        assert!(message.contains("/fixture/subspace/embedded-network.json"));
+        assert!(message.contains("--import-enrolment"));
+        assert!(message.contains("Cloudflare WARP"));
+        assert!(!message.contains("Correct or remove"));
     }
 
     #[test]

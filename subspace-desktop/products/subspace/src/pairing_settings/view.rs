@@ -131,6 +131,16 @@ impl Page {
         )
         .disabled(!available || unavailable)
         .on_click(cx.listener(|this, _, _, cx| this.create_invite(cx)));
+        let sign_in = managed.then(|| {
+            action_button(
+                "create-sign-in-invite",
+                Intent::Neutral,
+                Some(IconName::KeyRound),
+                "Create sign-in invite…",
+            )
+            .disabled(!available)
+            .on_click(cx.listener(|this, _, _, cx| this.create_sign_in_invite(cx)))
+        });
         let refresh = action_button("refresh-devices", Intent::Quiet, None, "Refresh devices")
             .disabled(!available)
             .on_click(cx.listener(|this, _, _, cx| {
@@ -138,13 +148,13 @@ impl Page {
                 this.load_members(cx);
             }));
         v_flex().gap_2()
-            .child(h_flex().flex_wrap().gap_2().child(create).child(refresh))
+            .child(h_flex().flex_wrap().gap_2().child(create).children(sign_in).child(refresh))
             .child(fields::note(tokens, if unavailable {
                 "Could not verify the Headscale coordinator. Refresh before creating an invite."
             } else if managed {
-                "A device invite joins Headscale and pairs Subspace once. Creating a new invite replaces any pending invite for that person."
+                "A device invite joins Headscale and pairs Subspace. Use a sign-in invite for a device already on a private network. A new invite replaces any pending invite for that person."
             } else {
-                "This fleet supplies Headscale enrolment keys separately. Creating a sign-in invite replaces any pending invite for that person."
+                "A sign-in invite pairs Subspace on a device that already has private network access. A new invite replaces any pending invite for that person."
             }))
     }
 }

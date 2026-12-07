@@ -42,7 +42,16 @@ pub(super) fn lock_profile(profile: &Path) -> Result<fs::File, String> {
 
 pub(super) fn read_invite(path: &Path) -> Result<String, String> {
     let check = || "The owner pairing invite must be a private file in this profile.".to_owned();
-    let info = fs::symlink_metadata(path).map_err(|_| check())?;
+    let info = fs::symlink_metadata(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!(
+                "No sign-in invite was found at {}. On a paired computer, open Settings → Headscale and create a sign-in invite for a device on an existing private network, or a device invite for embedded Headscale.",
+                path.display()
+            )
+        } else {
+            check()
+        }
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
