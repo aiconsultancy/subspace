@@ -1,0 +1,31 @@
+{
+  "title": "AgentsView offers both assigned fleets",
+  "description": "Choose Borealis without changing the active initiative.",
+  "background": "#212730",
+  "crop": [
+    0,
+    0,
+    1040,
+    195
+  ],
+  "panels": [
+    {
+      "image": "agentsview-before.png"
+    },
+    {
+      "image": "agentsview-picker.png",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            174,
+            123
+          ],
+          "number": 1,
+          "placement": "overlay",
+          "label": "Assigned fleets"
+        }
+      ]
+    }
+  ]
+}

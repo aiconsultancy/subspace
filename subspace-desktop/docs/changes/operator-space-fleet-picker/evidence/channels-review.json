@@ -1,0 +1,31 @@
+{
+  "title": "Channels shows each assigned fleet",
+  "description": "Borealis has its own group and a joinable Starbase on the shared IRC server.",
+  "background": "#212730",
+  "crop": [
+    0,
+    39,
+    660,
+    465
+  ],
+  "panels": [
+    {
+      "image": "channels-before.png"
+    },
+    {
+      "image": "channels-secondary-joined.png",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            284,
+            288
+          ],
+          "number": 1,
+          "placement": "overlay",
+          "label": "Borealis and its Starbase"
+        }
+      ]
+    }
+  ]
+}

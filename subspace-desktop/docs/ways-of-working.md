@@ -69,8 +69,8 @@ footer what a person must do after upgrading.
   ([AGENTS.md](../AGENTS.md#conventions)).
 - Record each change under `docs/changes/<slug>/`; see
   [change records](changes/README.md).
-- A change that alters what Subspace shows needs screenshots in the pull
-  request; follow [UI change evidence](../AGENTS.md#ui-change-evidence).
+- A change that alters what Subspace shows needs Capn review cards in the
+  pull request; follow [UI change evidence](../AGENTS.md#ui-change-evidence).
 
 ## Before opening or merging a pull request
 
@@ -86,8 +86,8 @@ it. The repository's pull request template
 - [ ] New or moved pages under `docs/` are linked from the
   [documentation index](README.md). Board guides, [MCP server](../../subspace-framework/docs/mcp.md) and
   [Command-line interface](../../subspace-framework/docs/cli.md) match the behaviour.
-- [ ] Every pull request that changes what Subspace shows embeds its
-  screenshots in the description, with commit-pinned URLs, as
+- [ ] Every pull request that changes what Subspace shows embeds Capn review
+  cards and links to the source captures, with commit-pinned URLs, as
   [UI change evidence](../AGENTS.md#ui-change-evidence) describes. This
   includes integration merges into `main`, which embed each included
   change's key images or link the pull requests that carry them. Without

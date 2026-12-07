@@ -1,0 +1,31 @@
+{
+  "title": "CLIProxyAPI follows the selected fleet",
+  "description": "The panel now targets Borealis. This fixture does not issue a paired session.",
+  "background": "#212730",
+  "crop": [
+    0,
+    0,
+    740,
+    120
+  ],
+  "panels": [
+    {
+      "image": "cliproxy-before.png"
+    },
+    {
+      "image": "cliproxy-switched.png",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            690,
+            63
+          ],
+          "number": 1,
+          "placement": "overlay",
+          "label": "Selected fleet and address"
+        }
+      ]
+    }
+  ]
+}

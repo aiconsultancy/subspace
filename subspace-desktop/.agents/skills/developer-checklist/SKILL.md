@@ -38,8 +38,8 @@ Tick every kind that applies, then read the linked rules before finishing.
   builds leave it out). Capture screenshots as
   [UI change evidence](../../../AGENTS.md#ui-change-evidence) requires
   (Twilight Two with `CAPTURE_THEME="Twilight Two"`, before and after,
-  fixture data, at most 1600 px), only with `make capture`, never a capture
-  launched by hand.
+  fixture data, at most 1600 px) with `make capture`. Prepare the review
+  cards with [Capn](../../../docs/capture.md#prepare-pr-evidence-with-capn).
 - [ ] **New or changed Space** (a board; the same rules): complete the
   Framework's [board checklist](../../../../subspace-framework/docs/board-checklist.md) in the change
   record, using [What the Framework gives a board](../../../../subspace-framework/docs/board-integration.md);
@@ -97,9 +97,10 @@ Tick every kind that applies, then read the linked rules before finishing.
 ## 5. Pull request
 
 - [ ] Use the template's sections (`gh pr create --body` skips it).
-- [ ] Visual changes embed commit-pinned screenshots; integration merges into
-  `main` embed each included change's key images or link the PRs that carry
-  them ([Before opening or merging a pull request](../../../docs/ways-of-working.md#before-opening-or-merging-a-pull-request)).
+- [ ] Visual changes embed commit-pinned Capn cards and link to their source
+  captures; integration merges into `main` embed each included change's key
+  cards or link the PRs that carry them
+  ([Before opening or merging a pull request](../../../docs/ways-of-working.md#before-opening-or-merging-a-pull-request)).
 - [ ] Merge `feat/subspace-desktop` into `main` through a temporary
   `merge/feat-to-main` branch, never the integration branch itself
   ([Integration merges](../../../docs/ways-of-working.md#integration-merges-into-main)).

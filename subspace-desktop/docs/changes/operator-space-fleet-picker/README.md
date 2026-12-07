@@ -39,14 +39,17 @@ while the initiative stayed on Fallow Reach. The web fixtures used fictional
 addresses and did not exercise live services. See the
 [board checklist](tasks.md).
 
-![AgentsView before fleet switching](evidence/agentsview-before.png)
+![AgentsView fleet picker before and after](evidence/agentsview-review.png)
 
-![AgentsView offering both assigned fleets](evidence/agentsview-picker.png)
+[Before capture](evidence/agentsview-before.png) ·
+[After capture](evidence/agentsview-picker.png)
 
-![CLIProxyAPI before fleet switching](evidence/cliproxy-before.png)
+![CLIProxyAPI fleet selection before and after](evidence/cliproxy-review.png)
 
-![CLIProxyAPI after switching to Borealis](evidence/cliproxy-switched.png)
+[Before capture](evidence/cliproxy-before.png) ·
+[After capture](evidence/cliproxy-switched.png)
 
-![Channels before showing the secondary fleet](evidence/channels-before.png)
+![Channels navigator before and after](evidence/channels-review.png)
 
-![Channels after joining the secondary fleet's Starbase](evidence/channels-secondary-joined.png)
+[Before capture](evidence/channels-before.png) ·
+[After capture](evidence/channels-secondary-joined.png)
