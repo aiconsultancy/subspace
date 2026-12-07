@@ -1646,6 +1646,7 @@ fn attach_window(surface: &Rc<Surface>, w: &Rc<AppWindow>, handle: AnyWindowHand
         for r in queued {
             request(&surface, Some(&window), gw, r, cx);
         }
+        gw.refresh();
     });
 }
 
@@ -2327,6 +2328,11 @@ impl Element for WindowElement {
 /// The window's first frame is drawn: it shows (activating unless the app
 /// said not to), and the app hears its state.
 fn first_frame(surface: &Rc<Surface>, w: &Rc<AppWindow>, window: &mut Window) {
+    // GPUI draws during open, before the adapter sets the native attributes
+    // and ownership. Attach refreshes the window for its first visible frame.
+    if w.handle.get().is_none() {
+        return;
+    }
     w.shown.set(true);
     if w.hidden.get() {
         return;
@@ -2387,6 +2393,24 @@ mod tests {
         close_all(&surface);
         cx.run_until_parked();
         assert!(cx.windows().is_empty());
+    }
+
+    #[gpui::test]
+    fn opening_window_waits_for_attachment_before_showing(cx: &mut gpui::TestAppContext) {
+        let _app = cx.update(crate::rt::init_test_app);
+        let cx = cx.add_empty_window();
+        let surface = Surface::new(Default::default());
+        let view = NshView::new(10, nsh_core::ViewKind::View);
+        open(&surface, &view, &OpenWindow::default());
+        let pending = get(&surface, view.id()).unwrap();
+
+        cx.update(|window, _| {
+            assert!(pending.handle.get().is_none());
+            first_frame(&surface, &pending, window);
+            assert!(!pending.shown.get());
+        });
+        close_all(&surface);
+        cx.run_until_parked();
     }
 
     #[gpui::test]

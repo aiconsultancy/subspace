@@ -12,7 +12,8 @@ later. The adapter awaits each open on GPUI's foreground
 executor and attaches the native window only while its owner is mounted.
 Nested windows wait for the parent opening to finish so placement and
 modality can use its native handle. A failed open cancels queued descendants
-and releases the failed window ID before reporting closure. The standalone
+and releases the failed window ID before reporting closure. Windows show after
+native attachment applies their attributes and ownership. The standalone
 launcher and the embedding test await the same API.
 
 The [Pacifico test font](tests/fonts/Pacifico-Regular.ttf) and its [OFL](tests/fonts/OFL.txt)
