@@ -22,6 +22,38 @@ fn a_second_setup_window_cannot_replace_a_saved_setup() {
     assert_eq!(profile.read("device-invite").unwrap(), invite);
 }
 
+#[cfg(unix)]
+#[test]
+fn system_setup_leaves_an_unreadable_headscale_key_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let profile = Profile::new();
+    let key = profile.path.join("embedded-network.key");
+    fs::write(&key, "fixture-headscale-key").unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o000)).unwrap();
+    let recovery = Recovery::fixture(&profile.path).unwrap();
+    let device = recovery
+        .read_device_invite(&profile.device_invite(API))
+        .unwrap();
+    let refused = recovery.save(Choice::Embedded(device), false).unwrap_err();
+    assert!(
+        refused.contains("could not check embedded-network.key"),
+        "{refused}"
+    );
+    let sign_in = profile.source("sign-in", CODE);
+    recovery
+        .save(
+            Choice::System {
+                address: API.into(),
+                invite: Some(sign_in),
+            },
+            false,
+        )
+        .unwrap();
+    assert_eq!(profile.settings()["pairing_transport"], "system");
+    assert_eq!(fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0);
+}
+
 #[test]
 fn replaced_credentials_leave_no_backup() {
     let profile = Profile::new();

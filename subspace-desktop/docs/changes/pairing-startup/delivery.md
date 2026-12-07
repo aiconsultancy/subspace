@@ -49,7 +49,9 @@ if an environment override changes at the next launch. Tests also cover
 two setup windows saving in succession and repairing a pinned address
 without asking an already paired device for another invite. The profile
 tests exercise correcting loose permissions on an identical credential and
-restoring the original after an interrupted save.
+restoring the original after an interrupted save. The system route leaves
+an unreadable Headscale key untouched, and recovery of a pending pairing
+keeps any invite that this attempt did not submit.
 
 ![Startup diagnostic alongside a selected device invite](evidence/setup-review.png)
 

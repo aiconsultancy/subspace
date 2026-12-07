@@ -157,7 +157,7 @@ impl Recovery {
 
     fn detect(connection: PathBuf, failure: &Failure, environment: Environment) -> Option<Self> {
         let profile = connection.parent()?.to_owned();
-        let revision = Revision::read(&profile).ok()?;
+        let revision = Revision::read(&profile);
         let settings = read_settings(&connection).ok()?;
         let message = classify::problem(&profile, &connection, &settings, &environment, failure)?;
         let map = settings.map();
@@ -214,7 +214,6 @@ impl Recovery {
             .map_err(|_| "Could not create the profile folder.".to_owned())?;
         let _lock = crate::pairing::lock_enrolment(&self.profile)?;
         write::recover(&self.profile)?;
-        self.revision.check(Revision::read(&self.profile))?;
         crate::pairing::check_identity_store(&self.profile.join(crate::pairing::IDENTITY_STORE))
             .map_err(|error| error.message)?;
         let transport = choice.transport();
@@ -233,6 +232,8 @@ impl Recovery {
             .map(|(name, contents)| write::File::new(name, contents, false))
             .collect();
         files.push(write::File::new(connection::FILE_NAME, text, malformed));
+        self.revision
+            .check(&Revision::read(&self.profile), &files)?;
         write::replace(&self.profile, &files)
     }
 

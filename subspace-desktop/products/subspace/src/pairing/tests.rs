@@ -10,11 +10,11 @@ use std::thread;
 use std::time::Duration;
 
 use rustls::pki_types::PrivatePkcs8KeyDer;
-use subspace_framework::core::vault;
+use subspace_framework::core::{Secret, vault};
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 use url::Url;
 
-use super::{Enrollment, bind_invite, check_identity_store};
+use super::{Device, Enrollment, bind_invite, check_identity_store};
 use crate::launch::PairingProblem;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -23,7 +23,10 @@ const INVITE: &str = "spair1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 #[test]
 fn https_pairing_saves_the_device_only_after_api_confirmation() {
     for (status, paired) in [("200 OK", true), ("302 Found", false)] {
-        let (base, http, server) = pairing_server(status);
+        let (base, http, server) = pairing_server(&[
+            ("POST /api/v1/pairing/redeem", "200 OK"),
+            ("GET /api/v1/me", status),
+        ]);
         let profile = tempfile::tempdir().unwrap();
         let invite = profile.path().join("device-invite");
         let contents = if paired {
@@ -50,6 +53,36 @@ fn https_pairing_saves_the_device_only_after_api_confirmation() {
         }
         server.recv_timeout(TIMEOUT).unwrap();
     }
+}
+
+#[test]
+fn confirming_a_pending_device_preserves_an_unused_invite() {
+    let (base, http, server) = pairing_server(&[("GET /api/v1/me", "200 OK")]);
+    let profile = tempfile::tempdir().unwrap();
+    let invite = profile.path().join("device-invite");
+    let other = Url::parse("https://other.example.com").unwrap();
+    let contents = bind_invite(INVITE.into(), &other).unwrap();
+    fs::write(&invite, &contents).unwrap();
+    fs::set_permissions(&invite, fs::Permissions::from_mode(0o600)).unwrap();
+    let enrollment = Enrollment {
+        store: vault::file(profile.path().join("paired-device.json")),
+        active: "active".into(),
+        pending: "pending".into(),
+        base,
+        http,
+    };
+    let device = serde_json::to_string(&Device::generate().unwrap()).unwrap();
+    enrollment
+        .store
+        .save(&enrollment.pending, &Secret::new(device))
+        .unwrap();
+
+    enrollment
+        .enroll(profile.path(), Some("device-invite"))
+        .unwrap();
+    assert!(enrollment.saved("active").unwrap().is_some());
+    assert_eq!(fs::read_to_string(&invite).unwrap(), contents);
+    server.recv_timeout(TIMEOUT).unwrap();
 }
 
 #[test]
@@ -90,7 +123,7 @@ fn an_unreadable_identity_store_is_never_read_as_empty() {
     assert!(check_identity_store(&store).is_ok());
 }
 
-fn pairing_server(status: &'static str) -> (Url, ureq::Agent, Receiver<()>) {
+fn pairing_server(exchanges: &[(&'static str, &'static str)]) -> (Url, ureq::Agent, Receiver<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = Url::parse(&format!("https://{}/api", listener.local_addr().unwrap())).unwrap();
     let rcgen::CertifiedKey { cert, signing_key } =
@@ -122,12 +155,10 @@ fn pairing_server(status: &'static str) -> (Url, ureq::Agent, Receiver<()>) {
     )
     .unwrap();
     let (done, server) = mpsc::channel();
+    let exchanges = exchanges.to_vec();
     thread::spawn(move || {
         let config = Arc::new(config);
-        for (method, response) in [
-            ("POST /api/v1/pairing/redeem", "200 OK"),
-            ("GET /api/v1/me", status),
-        ] {
+        for (method, response) in exchanges {
             let (socket, _) = listener.accept().unwrap();
             socket.set_read_timeout(Some(TIMEOUT)).unwrap();
             socket.set_write_timeout(Some(TIMEOUT)).unwrap();

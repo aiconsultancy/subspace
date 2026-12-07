@@ -1,5 +1,6 @@
 //! A setup window may only replace the profile it inspected.
 use std::{
+    collections::BTreeMap,
     fs::{self, Metadata},
     io::{self, Read as _},
     path::Path,
@@ -7,6 +8,7 @@ use std::{
 
 use ring::digest::{Digest, SHA256, digest};
 
+use super::write::File;
 use crate::connection::FILE_NAME;
 use crate::enrolment::{NETWORK_FILE, NETWORK_KEY, PAIRING_FILE};
 
@@ -14,24 +16,39 @@ const PROFILE_FILES: [&str; 4] = [FILE_NAME, NETWORK_FILE, NETWORK_KEY, PAIRING_
 const MAX_PROFILE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone)]
-pub(super) struct Revision(Vec<FileVersion>);
+pub(super) struct Revision(BTreeMap<&'static str, FileVersion>);
 
 impl Revision {
-    pub(super) fn read(profile: &Path) -> io::Result<Self> {
-        PROFILE_FILES
-            .iter()
-            .map(|name| file_version(&profile.join(name)))
-            .collect::<io::Result<_>>()
-            .map(Self)
+    pub(super) fn read(profile: &Path) -> Self {
+        Self(
+            PROFILE_FILES
+                .into_iter()
+                .map(|name| {
+                    (
+                        name,
+                        file_version(&profile.join(name)).unwrap_or(FileVersion::Unreadable),
+                    )
+                })
+                .collect(),
+        )
     }
 
-    pub(super) fn check(&self, current: io::Result<Self>) -> Result<(), String> {
-        match current {
-            Ok(current) if current.0 == self.0 => Ok(()),
-            Ok(_) | Err(_) => Err(
+    pub(super) fn check(&self, current: &Self, files: &[File]) -> Result<(), String> {
+        for file in files {
+            let old = self.0.get(file.name);
+            if matches!(old, None | Some(FileVersion::Unreadable)) {
+                return Err(format!(
+                    "Subspace could not check {} in this profile and left it unchanged.",
+                    file.name
+                ));
+            }
+            if old != current.0.get(file.name) {
+                return Err(
                 "The profile changed while setup was open. Subspace left it unchanged. Open Subspace again to use the latest settings.".into(),
-            ),
+                );
+            }
         }
+        Ok(())
     }
 }
 
@@ -39,6 +56,7 @@ impl Revision {
 enum FileVersion {
     Missing,
     NotRegular,
+    Unreadable,
     Regular { hash: Vec<u8>, mode: u32 },
 }
 

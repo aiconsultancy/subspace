@@ -27,7 +27,7 @@ const GROUP_OTHER_ACCESS_MODE: u32 = 0o077;
 
 /// One file to install in the profile.
 pub(super) struct File {
-    name: &'static str,
+    pub(super) name: &'static str,
     contents: String,
     /// Whether a replaced original stays as a backup after success. Only
     /// unreadable connection settings the person agreed to replace do.

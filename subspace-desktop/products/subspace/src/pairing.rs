@@ -156,6 +156,11 @@ struct Enrollment {
     http: ureq::Agent,
 }
 
+enum Confirmation {
+    Existing,
+    SubmittedInvite,
+}
+
 impl Enrollment {
     fn saved(&self, name: &str) -> Result<Option<Device>, PairingError> {
         self.store
@@ -193,15 +198,17 @@ impl Enrollment {
                 PairingError::other("Could not keep the device key before pairing.")
             })?;
         }
-        self.confirm_pairing(&signer, &device, &invite, code)?;
+        let confirmation = self.confirm_pairing(&signer, &device, &invite, code)?;
         self.store
             .save(&self.active, &secret)
             .map_err(|_| PairingError::other("Could not save the paired device."))?;
         self.store
             .delete(&self.pending)
             .map_err(|_| PairingError::other("Could not clear the pending device."))?;
-        fs::remove_file(invite)
-            .map_err(|_| PairingError::other("Could not clear the redeemed pairing invite."))?;
+        if let Confirmation::SubmittedInvite = confirmation {
+            fs::remove_file(invite)
+                .map_err(|_| PairingError::other("Could not clear the redeemed pairing invite."))?;
+        }
         Ok(signer)
     }
 
@@ -213,7 +220,7 @@ impl Enrollment {
         device: &Device,
         invite: &Path,
         code: Option<String>,
-    ) -> Result<(), PairingError> {
+    ) -> Result<Confirmation, PairingError> {
         let endpoint = |path: &str| format!("{}{path}", self.base.as_str());
         let verify = || -> Result<(), ureq::Error> {
             let token = signer
@@ -233,7 +240,7 @@ impl Enrollment {
         };
         let code = match code {
             Some(code) => code,
-            None if verify().is_ok() => return Ok(()),
+            None if verify().is_ok() => return Ok(Confirmation::Existing),
             None => read_invite(invite, &self.base)?,
         };
         let body = json!({
@@ -245,7 +252,9 @@ impl Enrollment {
             .post(endpoint("/v1/pairing/redeem"))
             .header("Content-Type", "application/json")
             .send(body.as_bytes());
-        verify().map_err(|_| pairing_failure(&redeemed))
+        verify()
+            .map(|()| Confirmation::SubmittedInvite)
+            .map_err(|_| pairing_failure(&redeemed))
     }
 }
 
