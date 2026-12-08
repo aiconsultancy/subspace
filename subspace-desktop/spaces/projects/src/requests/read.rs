@@ -9,10 +9,11 @@ use subspace_api_client::{
 use crate::{Projects, Record};
 
 pub(crate) fn transient_read(error: Error) -> bool {
-    matches!(
-        error,
-        Error::Network | Error::InvalidResponse | Error::UnexpectedStatus(408 | 429 | 500..=599)
-    )
+    error.is_unreachable()
+        || matches!(
+            error,
+            Error::InvalidResponse | Error::UnexpectedStatus(408 | 429 | 500..=599)
+        )
 }
 
 // qual:allow(coupling, oi) reason: "Reads coordinate the live and retained records for the selected project."

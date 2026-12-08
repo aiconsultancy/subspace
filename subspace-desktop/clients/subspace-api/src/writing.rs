@@ -133,9 +133,15 @@ impl Client {
             .max_redirects_will_error(false)
             .build()
             .send(body.to_string().as_bytes())
-            .map_err(|_| WriteError::Unclear {
-                status: None,
-                retry_after: 0,
+            .map_err(|error| {
+                if crate::route::proxy_refused(&error) {
+                    WriteError::NotSent
+                } else {
+                    WriteError::Unclear {
+                        status: None,
+                        retry_after: 0,
+                    }
+                }
             })?;
         comment_response(self, response)
     }

@@ -12,11 +12,16 @@ use tokio_rustls::TlsConnector;
 
 use super::ConnectError;
 use crate::model::NetworkConfig;
+use subspace_client_route::Route;
 
 pub(super) async fn prepare(
     config: &NetworkConfig,
 ) -> Result<(TlsConnector, ServerName<'static>), ConnectError> {
-    let name = ServerName::try_from(config.host.clone()).map_err(configuration)?;
+    let name = match config.route {
+        Route::Socks5 { .. } => subspace_client_route::tls::server_name(&config.host)
+            .ok_or_else(|| configuration("invalid DNS name or IP address"))?,
+        Route::Direct => ServerName::try_from(config.host.clone()).map_err(configuration)?,
+    };
     let provider = Arc::new(crypto::aws_lc_rs::default_provider());
     let verifier = server_verifier(config, &provider).await?;
     let builder = ClientConfig::builder_with_provider(provider)
@@ -43,6 +48,19 @@ async fn server_verifier(
     config: &NetworkConfig,
     provider: &Arc<CryptoProvider>,
 ) -> Result<Arc<dyn ServerCertVerifier>, ConnectError> {
+    if let Route::Socks5 { ca, .. } = &config.route {
+        // A pinned CA is the only trust, so the CA file is not even read.
+        let extra_roots = match (ca, &config.ca_cert) {
+            (None, Some(path)) => certificates(path).await?,
+            _ => Vec::new(),
+        };
+        return subspace_client_route::tls::server_verifier(
+            ca.as_ref(),
+            extra_roots,
+            Arc::clone(provider),
+        )
+        .map_err(configuration);
+    }
     if let Some(ca) = super::proxy::local_ca(config) {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(ca).map_err(configuration)?;

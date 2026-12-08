@@ -10201,6 +10201,9 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "gpui-kit",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "image",
  "log",
  "markdown",
@@ -10213,9 +10216,12 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "subspace-api-client",
+ "subspace-client-route",
  "subspace-framework",
+ "subspace-proxy-fixture",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "unicode-general-category",
  "ureq",
  "url",
@@ -10314,10 +10320,27 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "subspace-client-route",
+ "subspace-proxy-fixture",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "subspace-client-route"
+version = "0.15.0"
+dependencies = [
+ "core-foundation 0.10.1",
+ "rustls",
+ "rustls-platform-verifier",
+ "security-framework",
+ "security-framework-sys",
+ "sha2 0.11.1",
+ "subspace-proxy-fixture",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -10641,6 +10664,17 @@ dependencies = [
  "serde_json",
  "subspace-api-client",
  "subspace-framework",
+]
+
+[[package]]
+name = "subspace-proxy-fixture"
+version = "0.15.0"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "sha2 0.11.1",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

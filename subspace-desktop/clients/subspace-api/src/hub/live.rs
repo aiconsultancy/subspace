@@ -88,7 +88,7 @@ async fn run(weak: &Weak<Shared>, client: &crate::Client) {
     }
 }
 
-async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &reqwest::Client) {
+async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &crate::live::Http) {
     let mut backoff = Backoff::default();
     while let Some(scope) = settled_scope(weak).await {
         let mut session = Session::new(scope.generation);
@@ -109,7 +109,9 @@ async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &reqwes
         if session.stable() {
             backoff.reset();
         }
-        if !set_status(weak, retry_status(error), Some(scope.generation)) {
+        if !set_status(weak, retry_status(error), Some(scope.generation))
+            || matches!(error, LiveError::ProxyRefused | LiveError::NotCarried)
+        {
             return;
         }
         if error == LiveError::Unavailable {
@@ -130,7 +132,10 @@ async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &reqwes
 
 fn retry_status(error: LiveError) -> LiveStatus {
     match error {
-        LiveError::Unavailable | LiveError::Refused => LiveStatus::Polling,
+        LiveError::Unavailable
+        | LiveError::Refused
+        | LiveError::ProxyRefused
+        | LiveError::NotCarried => LiveStatus::Polling,
         _ => LiveStatus::Reconnecting,
     }
 }

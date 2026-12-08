@@ -3,6 +3,7 @@
 use gpui_kit::App;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use subspace_client_route::Route;
 use subspace_framework::core::Secret;
 use ureq::http::{HeaderValue, Request, Response, StatusCode, Uri, header::AUTHORIZATION};
 use ureq::middleware::MiddlewareNext;
@@ -212,31 +213,69 @@ pub(crate) fn generation() -> Option<u64> {
     })
 }
 
-pub(crate) fn agent(lease: Option<u64>) -> ureq::Agent {
-    agent_with(lease, crate::backend::backend() == crate::Backend::Nett)
+/// A SOCKS5 route carries only the Subspace API on an HTTPS origin.
+pub(crate) fn check_route(
+    route: &Route,
+    backend: crate::Backend,
+    origin: Option<&Url>,
+) -> Result<(), Error> {
+    let private =
+        backend == crate::Backend::Subspace && origin.is_some_and(|url| url.scheme() == "https");
+    if matches!(route, Route::Socks5 { .. }) && !private {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(())
 }
 
-/// The native agent, with NETT's flow control when `nett`.
-fn agent_with(lease: Option<u64>, nett: bool) -> ureq::Agent {
-    let proxy = (!nett).then(crate::embedded_proxy::blocking).flatten();
-    ureq::Agent::config_builder()
-        .tls_config(if proxy.is_some() {
-            crate::embedded_proxy::tls()
-        } else {
-            subspace_framework::core::http::agent()
-                .config()
-                .tls_config()
-                .clone()
-        })
-        .proxy(proxy)
-        .https_only(origin().is_some_and(|base| base.scheme() == "https"))
+pub(crate) fn agent(lease: Option<u64>, route: &Route) -> Result<ureq::Agent, Error> {
+    agent_with(
+        lease,
+        crate::backend::backend() == crate::Backend::Nett,
+        route,
+    )
+}
+
+/// The native agent on `route`, with NETT's flow control when `nett`.
+fn agent_with(lease: Option<u64>, nett: bool, route: &Route) -> Result<ureq::Agent, Error> {
+    let mut builder = ureq::Agent::config_builder();
+    if let Route::Socks5 { proxy, .. } = route {
+        builder = crate::route::gated(builder, proxy);
+    }
+    let builder = builder
         .http_status_as_error(false)
         .max_redirects(0)
         .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
             authenticate(request, next, lease, nett)
-        })
+        });
+    routed(builder, route, nett)
+}
+
+/// `builder`'s agent on `route`: through the proxy and its own TLS on a
+/// SOCKS5 route, where `builder` is already [`gated`](crate::route::gated),
+/// otherwise Desktop's transport as it has always been.
+pub(crate) fn routed(
+    builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+    route: &Route,
+    nett: bool,
+) -> Result<ureq::Agent, Error> {
+    if let Route::Socks5 { proxy, ca } = route {
+        return crate::route::agent(builder, proxy, ca.as_ref());
+    }
+    let proxy = (!nett).then(crate::embedded_proxy::blocking).flatten();
+    let tls = if proxy.is_some() {
+        crate::embedded_proxy::tls()
+    } else {
+        subspace_framework::core::http::agent()
+            .config()
+            .tls_config()
+            .clone()
+    };
+    Ok(builder
+        .tls_config(tls)
+        .proxy(proxy)
+        .https_only(origin().is_some_and(|base| base.scheme() == "https"))
         .build()
-        .into()
+        .into())
 }
 
 fn authenticate(
@@ -373,7 +412,8 @@ mod tests {
             .map(|_| crate::nett::flow::acquire(1).unwrap())
             .collect();
         let queued = std::thread::spawn(move || {
-            super::agent_with(lease, true)
+            super::agent_with(lease, true, &subspace_client_route::Route::Direct)
+                .unwrap()
                 .get(format!("{FIXTURE_ORIGIN}/v1/me"))
                 .call()
                 .map(|response| response.status().as_u16())
@@ -427,7 +467,8 @@ mod tests {
         let after = crate::nett::snapshot();
         assert!(after.organisations.is_empty() && after.selected.is_none());
         assert!(!crate::nett::scope::select(FIXTURE_ORG));
-        let result = agent(lease)
+        let result = agent(lease, &subspace_client_route::Route::Direct)
+            .unwrap()
             .get(format!("{FIXTURE_ORIGIN}/v1/me"))
             .call()
             .unwrap();

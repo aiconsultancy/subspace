@@ -79,7 +79,7 @@ impl Cards {
         // Retain a card on a temporary transport failure. A refusal drops it.
         match result {
             Ok(preview) => card.preview = Some(preview),
-            Err(Error::Network) => {}
+            Err(error) if error.is_unreachable() => {}
             Err(_) => card.preview = None,
         }
     }

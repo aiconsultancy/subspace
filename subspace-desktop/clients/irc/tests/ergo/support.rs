@@ -36,5 +36,6 @@ pub(super) fn config(id: &str, nick: &str, (host, port): &(String, u16)) -> Netw
         ca_cert: None,
         client_cert: None,
         client_key: None,
+        route: Default::default(),
     }
 }

@@ -111,7 +111,7 @@ impl ServerLogin {
             }
         }
         let answer = client.irc_credential(&self.host, self.port);
-        let reached = !matches!(answer, Err(Error::Network));
+        let reached = !answer.as_ref().is_err_and(Error::is_unreachable);
         (self.held().take(answer, now, Instant::now()), Some(reached))
     }
 

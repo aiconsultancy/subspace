@@ -8,11 +8,13 @@ use crate::{Client, Error, NativeLease, fixture, native, pacing, transport};
 use protocol::Records;
 use reqwest::{
     StatusCode,
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue},
+    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue},
     redirect::Policy,
 };
 use rustls_platform_verifier::BuilderVerifierExt as _;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use subspace_client_route::Route;
+use url::Url;
 
 const MEDIA_TYPE: &str = "text/event-stream";
 pub(crate) const MAX_PROJECTS: usize = 64;
@@ -31,6 +33,14 @@ pub(crate) enum LiveError {
     Refused,
     #[error("The issue update stream could not be reached.")]
     Network,
+    /// The private network's proxy refused this route; the stream stops
+    /// until the host builds a client on a new one.
+    #[error("The private network refused the issue update stream.")]
+    ProxyRefused,
+    /// The private network's proxy will never carry this stream, such as a
+    /// destination its rules forbid; it stops, and the route stays usable.
+    #[error("The private network does not carry the issue update stream.")]
+    NotCarried,
     #[error("The issue update stream sent an invalid message.")]
     Protocol,
     #[error("The issue update stream closed.")]
@@ -50,21 +60,48 @@ pub(crate) enum LiveError {
     Forbidden,
 }
 
-pub(crate) fn http_client(client: &Client) -> Result<reqwest::Client, LiveError> {
+/// The update stream's HTTP client, on the route its API client was built with.
+pub(crate) enum Http {
+    Direct(reqwest::Client),
+    Socks5(crate::route::stream::Stream),
+}
+
+pub(crate) fn http_client(client: &Client) -> Result<Http, LiveError> {
+    if let Route::Socks5 { proxy, ca } = &client.route {
+        return crate::route::stream::Stream::new(proxy.clone(), ca.as_ref()).map(Http::Socks5);
+    }
     let proxy = (client.native_lease.is_some() && client.backend == crate::Backend::Subspace)
         .then(crate::embedded_proxy::streaming)
         .flatten();
-    http_client_with_proxy(proxy)
+    http_client_with_proxy(proxy).map(Http::Direct)
 }
 
 pub(crate) fn http_client_with_proxy(
     proxy: Option<reqwest::Proxy>,
 ) -> Result<reqwest::Client, LiveError> {
+    let ca = proxy.as_ref().and_then(|_| crate::embedded_proxy::ca());
+    let mut builder = reqwest::Client::builder()
+        .user_agent(transport::USER_AGENT)
+        .redirect(Policy::none())
+        .no_proxy()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(IDLE_TIMEOUT)
+        .tls_backend_preconfigured(tls(ca)?);
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy);
+    }
+    builder.build().map_err(|_| LiveError::Network)
+}
+
+/// Desktop's trust: its private CA alone, or system trust.
+fn tls(
+    ca: Option<rustls::pki_types::CertificateDer<'static>>,
+) -> Result<rustls::ClientConfig, LiveError> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|_| LiveError::Network)?;
-    let tls = if let Some(ca) = proxy.as_ref().and_then(|_| crate::embedded_proxy::ca()) {
+    let tls = if let Some(ca) = ca {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(ca).map_err(|_| LiveError::Network)?;
         tls.with_root_certificates(roots)
@@ -73,21 +110,57 @@ pub(crate) fn http_client_with_proxy(
             .map_err(|_| LiveError::Network)?
     }
     .with_no_client_auth();
-    let mut builder = reqwest::Client::builder()
-        .user_agent(transport::USER_AGENT)
-        .redirect(Policy::none())
-        .no_proxy()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .read_timeout(IDLE_TIMEOUT)
-        .tls_backend_preconfigured(tls);
-    if let Some(proxy) = proxy {
-        builder = builder.proxy(proxy);
+    Ok(tls)
+}
+
+impl Http {
+    async fn get(&self, url: Url, headers: HeaderMap) -> Result<Response, LiveError> {
+        match self {
+            Self::Direct(http) => http
+                .get(url)
+                .headers(headers)
+                .send()
+                .await
+                .map(Response::Direct)
+                .map_err(|_| LiveError::Network),
+            Self::Socks5(stream) => stream
+                .get(&url, headers, (CONNECT_TIMEOUT, IDLE_TIMEOUT))
+                .await
+                .map(Response::Socks5),
+        }
     }
-    builder.build().map_err(|_| LiveError::Network)
+}
+
+enum Response {
+    Direct(reqwest::Response),
+    Socks5(hyper::Response<crate::route::stream::Body>),
+}
+
+impl Response {
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::Direct(response) => response.status(),
+            Self::Socks5(response) => response.status(),
+        }
+    }
+
+    fn headers(&self) -> &HeaderMap {
+        match self {
+            Self::Direct(response) => response.headers(),
+            Self::Socks5(response) => response.headers(),
+        }
+    }
+}
+
+async fn chunk(response: &mut Response) -> Result<Option<hyper::body::Bytes>, LiveError> {
+    match response {
+        Response::Direct(response) => response.chunk().await.map_err(|_| LiveError::Network),
+        Response::Socks5(response) => response.body_mut().chunk().await,
+    }
 }
 
 pub(crate) async fn connect(
-    http: &reqwest::Client,
+    http: &Http,
     client: &Client,
     projects: &BTreeSet<String>,
 ) -> Result<EventStream, LiveError> {
@@ -103,23 +176,30 @@ pub(crate) async fn connect(
     let url =
         transport::endpoint(&client.base, &["updates"], &query).map_err(|_| LiveError::Refused)?;
     pacing::wait_async(&url).await;
-    let mut request = http.get(url.clone()).header(ACCEPT, MEDIA_TYPE);
+    let mut headers = HeaderMap::new();
+    headers.insert(ACCEPT, HeaderValue::from_static(MEDIA_TYPE));
     if client.backend == crate::Backend::Nett {
         // NETT serves the same stream; project keys are its team keys, which
         // are unique only inside the organisation the header names.
         let org = client.org.as_deref().ok_or(LiveError::Refused)?;
-        request = request.header("x-org-id", org);
+        headers.insert(
+            "x-org-id",
+            HeaderValue::from_str(org).map_err(|_| LiveError::Network)?,
+        );
     }
     if let Some(NativeLease(generation)) = client.native_lease {
-        request = request.header(AUTHORIZATION, private_bearer(url, generation).await?);
+        headers.insert(
+            AUTHORIZATION,
+            private_bearer(url.clone(), generation).await?,
+        );
     } else if let Some(jwt) = &client.access_jwt {
         fixture::loopback_url(client.base.as_str()).map_err(|_| LiveError::Refused)?;
         let mut value = HeaderValue::from_str(&format!("Bearer {}", jwt.expose()))
             .map_err(|_| LiveError::Refused)?;
         value.set_sensitive(true);
-        request = request.header(AUTHORIZATION, value);
+        headers.insert(AUTHORIZATION, value);
     }
-    let response = request.send().await.map_err(|_| LiveError::Network)?;
+    let response = http.get(url, headers).await?;
     if client.account_changed() {
         return Err(LiveError::Refused);
     }
@@ -144,7 +224,7 @@ async fn private_bearer(url: url::Url, lease: Option<u64>) -> Result<HeaderValue
 
 /// Subspace API's refusals keep their meaning; NETT's also say why, so the
 /// hub can wait as asked, renew the bearer or check access again.
-fn check_response(response: &reqwest::Response, nett: bool) -> Result<(), LiveError> {
+fn check_response(response: &Response, nett: bool) -> Result<(), LiveError> {
     match response.status() {
         StatusCode::OK => {}
         StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => {
@@ -178,19 +258,14 @@ fn check_response(response: &reqwest::Response, nett: bool) -> Result<(), LiveEr
 }
 
 pub(crate) struct EventStream {
-    response: reqwest::Response,
+    response: Response,
     records: Records,
 }
 
 impl EventStream {
     pub(crate) async fn next(&mut self) -> Result<Record, LiveError> {
         while self.records.ready.is_empty() {
-            let chunk = self
-                .response
-                .chunk()
-                .await
-                .map_err(|_| LiveError::Network)?
-                .ok_or(LiveError::Closed)?;
+            let chunk = chunk(&mut self.response).await?.ok_or(LiveError::Closed)?;
             self.records.push(&chunk)?;
         }
         self.records.ready.pop_front().ok_or(LiveError::Protocol)

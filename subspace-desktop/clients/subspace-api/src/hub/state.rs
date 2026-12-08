@@ -44,7 +44,7 @@ impl From<crate::Error> for ReadError {
         match error {
             crate::Error::SignInNeeded => Self::SignInNeeded,
             crate::Error::Forbidden => Self::Forbidden,
-            crate::Error::Network => Self::Network,
+            crate::Error::Network | crate::Error::ProxyRefused => Self::Network,
             crate::Error::OrganisationNeeded => Self::OrganisationNeeded,
             crate::Error::NotFound => Self::Response {
                 status: Some(ureq::http::StatusCode::NOT_FOUND.as_u16()),

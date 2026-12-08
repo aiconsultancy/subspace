@@ -211,7 +211,8 @@ impl Client {
             body["headscaleCoordinator"] = json!(coordinator);
         }
         let url = self.endpoint(path, &[])?;
-        transport::post_json(self, &url, &body, transport::READ_TIMEOUT).map_err(|_| Error::Network)
+        transport::post_json(self, &url, &body, transport::READ_TIMEOUT)
+            .map_err(|error| crate::route::blocking_failure(&error))
     }
 
     fn read_invite(
@@ -254,8 +255,8 @@ impl Client {
             ),
             None => self.endpoint(&["me", "devices", &device_id], &[]),
         }?;
-        let response =
-            transport::delete(self, &url, transport::READ_TIMEOUT).map_err(|_| Error::Network)?;
+        let response = transport::delete(self, &url, transport::READ_TIMEOUT)
+            .map_err(|error| crate::route::blocking_failure(&error))?;
         let device: Device = self.read(transport::check_response(response)?)?;
         (device.id == id && device.revoked_at.is_some())
             .then_some(())

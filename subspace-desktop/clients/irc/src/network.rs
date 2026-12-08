@@ -24,6 +24,7 @@ use crate::connection::{self, BoxStream, Timeouts};
 use crate::model::{Command, ConnectionStatus, Event, NetworkConfig, Update};
 use crate::proto::{self, Message};
 use crate::session::{self, Carry, Ending, Output, Session};
+use subspace_client_route::Route;
 
 const TICK: Duration = Duration::from_secs(10);
 const IDLE_LIMIT: Duration = Duration::from_secs(120);
@@ -35,6 +36,9 @@ const MAX_RETRY_DELAY_SECS: u64 = 60;
 #[derive(Debug)]
 pub(crate) enum NetCommand {
     Connect,
+    /// The owner gave the network a new route: a network that failed or is
+    /// waiting to retry dials again at once.
+    RouteChanged,
     Session(Command),
     Shutdown,
 }
@@ -72,22 +76,46 @@ pub(crate) fn into_event(update: Update) -> Option<Event> {
     }
 }
 
+/// The route a network's next dial takes, which its owner may change while
+/// a link is up without ending it.
+pub(crate) type SharedRoute = Arc<Mutex<Route>>;
+
+pub(crate) fn set_route(shared: &SharedRoute, route: Route) {
+    if let Ok(mut current) = shared.lock() {
+        *current = route;
+    }
+}
+
 pub(crate) async fn run(
     config: NetworkConfig,
     commands: UnboundedReceiver<NetCommand>,
     events: EventSink,
+    route: SharedRoute,
 ) {
-    run_with(config, commands, events, Timeouts::default()).await;
+    run_routed(config, commands, events, Timeouts::default(), route).await;
 }
 
+#[cfg(test)]
 async fn run_with(
     config: NetworkConfig,
     commands: UnboundedReceiver<NetCommand>,
     events: EventSink,
     timeouts: Timeouts,
 ) {
+    let route = Arc::new(Mutex::new(config.route.clone()));
+    run_routed(config, commands, events, timeouts, route).await;
+}
+
+async fn run_routed(
+    config: NetworkConfig,
+    commands: UnboundedReceiver<NetCommand>,
+    events: EventSink,
+    timeouts: Timeouts,
+    route: SharedRoute,
+) {
     let connect_now = config.auto_connect;
     let mut network = Network {
+        route,
         config,
         commands,
         events,
@@ -142,6 +170,7 @@ enum Waiting {
 }
 
 struct Network {
+    route: SharedRoute,
     config: NetworkConfig,
     commands: UnboundedReceiver<NetCommand>,
     events: EventSink,
@@ -184,6 +213,14 @@ impl Network {
             match command {
                 None | Some(NetCommand::Shutdown) => return false,
                 Some(NetCommand::Connect) => return true,
+                Some(NetCommand::RouteChanged) => {
+                    if self.config.auto_connect
+                        && matches!(waiting, Waiting::Failed | Waiting::RetryAt(_))
+                    {
+                        self.attempt = 0;
+                        return true;
+                    }
+                }
                 Some(NetCommand::Session(Command::Disconnect { .. })) => {
                     self.attempt = 0;
                     waiting = Waiting::Disconnected;
@@ -208,7 +245,7 @@ impl Network {
             match command {
                 None | Some(NetCommand::Shutdown) => return Err(End::Shutdown),
                 Some(NetCommand::Session(Command::Disconnect { .. })) => return Err(End::Quit),
-                Some(NetCommand::Connect) => {}
+                Some(NetCommand::Connect | NetCommand::RouteChanged) => {}
                 Some(NetCommand::Session(command)) => {
                     answer_offline(&self.config, &self.events, &mut self.carry, &command);
                 }
@@ -216,8 +253,11 @@ impl Network {
         }
     }
 
-    async fn connect(&mut self, timeouts: Timeouts) -> Result<(BoxStream, IpAddr), End> {
+    async fn connect(&mut self, timeouts: Timeouts) -> Result<(BoxStream, Option<IpAddr>), End> {
         self.status(ConnectionStatus::Connecting);
+        if let Ok(route) = self.route.lock() {
+            self.config.route = route.clone();
+        }
         let config = self.config.clone();
         self.while_waiting(connection::connect_to(&config, timeouts))
             .await?
@@ -240,9 +280,12 @@ impl Network {
         }
     }
 
-    async fn run_link(&mut self, stream: BoxStream, peer: IpAddr) -> End {
+    /// `peer` is unknown only on a TLS link, which never exposes a login.
+    async fn run_link(&mut self, stream: BoxStream, peer: Option<IpAddr>) -> End {
         self.status(ConnectionStatus::Registering);
-        if exposes_login(&self.config, peer) {
+        if let Some(peer) = peer
+            && exposes_login(&self.config, peer)
+        {
             return End::Fatal(format!(
                 "Not signing in without TLS: {peer} is not this computer"
             ));
@@ -412,7 +455,7 @@ impl Link {
                 let output = self.session.command(command, Utc::now());
                 self.deliver(output).await
             }
-            Some(NetCommand::Connect) => None,
+            Some(NetCommand::Connect | NetCommand::RouteChanged) => None,
             None | Some(NetCommand::Shutdown) => {
                 let output = self.session.command(
                     Command::Disconnect {

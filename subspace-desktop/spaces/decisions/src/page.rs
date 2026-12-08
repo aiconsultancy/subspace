@@ -196,7 +196,9 @@ impl Decisions {
         let Some(page) = self.page.as_mut() else {
             return;
         };
-        if matches!(result, Err(Error::Network)) && matches!(page.state, PageState::Loaded(_)) {
+        if result.as_ref().is_err_and(Error::is_unreachable)
+            && matches!(page.state, PageState::Loaded(_))
+        {
             return;
         }
         page.state = page_state(result);

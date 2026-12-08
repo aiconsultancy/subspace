@@ -55,6 +55,7 @@ pub(super) fn config() -> NetworkConfig {
         ca_cert: None,
         client_cert: None,
         client_key: None,
+        route: Default::default(),
     }
 }
 

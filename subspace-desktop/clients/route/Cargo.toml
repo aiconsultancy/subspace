@@ -1,0 +1,30 @@
+[package]
+name = "subspace-client-route"
+description = "How the IRC and API clients reach their servers: directly, or through a host's authenticated SOCKS5 proxy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustls.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }
+
+# System trust without network fetches on a SOCKS5 route; see src/tls.rs.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+core-foundation = "0.10"
+security-framework = "3"
+security-framework-sys = "2"
+
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+rustls-platform-verifier.workspace = true
+
+[dev-dependencies]
+subspace-proxy-fixture = { path = "../proxy-fixture" }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

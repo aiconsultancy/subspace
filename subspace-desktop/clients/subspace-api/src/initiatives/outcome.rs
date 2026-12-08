@@ -31,7 +31,7 @@ impl Outcome {
         result: &Result<Vec<MemberInitiative>, Error>,
     ) {
         self.failed = matches!(result, Err(error) if !settles(error));
-        self.unreachable = matches!(result, Err(Error::Network));
+        self.unreachable = result.as_ref().is_err_and(Error::is_unreachable);
         self.sign_in_needed = matches!(result, Err(Error::SignInNeeded));
         self.known = result.is_ok().then_some(scope);
         match result {

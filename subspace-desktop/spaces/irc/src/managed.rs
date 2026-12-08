@@ -233,7 +233,7 @@ impl Managed {
             self.schedule.running = false;
             return false;
         }
-        self.note_reach(matches!(checked.result, Err(Error::Network)));
+        self.note_reach(checked.result.as_ref().is_err_and(Error::is_unreachable));
         self.checked = Some(checked.generation);
         match account::outcome(checked.result) {
             account::Outcome::Settled(account) => {

@@ -174,7 +174,7 @@ fn resolve_issues(
     refs.into_iter()
         .map(|key| {
             let issue = client.issue(&key).map_err(|error| match error {
-                Error::Network | Error::UnexpectedStatus(_) => {
+                Error::Network | Error::ProxyRefused | Error::UnexpectedStatus(_) => {
                     Problem::Write(DecisionWriteError::NotSent)
                 }
                 Error::SignInNeeded | Error::OrganisationNeeded => {
