@@ -6,7 +6,7 @@
 //! that arrives for an attempt that has ended, or that cannot be shown, is
 //! handed back for cancelling, and so is any invite the API has not yet said
 //! is unusable when the screen closes or a new attempt replaces it.
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use subspace_api_client::pairing::InviteRecord;
 use subspace_framework::core::Secret;
@@ -15,7 +15,7 @@ use uuid::Uuid;
 mod clock;
 mod link;
 
-pub(in crate::pairing_settings) use clock::{Deadline, Moment};
+pub(in crate::pairing_settings) use clock::{Deadline, Moment, cancel_until};
 pub(in crate::pairing_settings) use link::{issued, pairing_root};
 
 /// How often a shown invite's status is read.
@@ -182,12 +182,12 @@ pub(super) fn retry_delay(tries: u32) -> Duration {
     Duration::from_secs(2u64.saturating_pow(tries.saturating_sub(1))).min(MAX_CANCEL_DELAY)
 }
 
-/// An invite to cancel, and until when cancelling is worth retrying: its
-/// expiry by the API's clock plus a margin, on either clock.
+/// An invite to cancel, and until when cancelling is worth retrying, on the
+/// monotonic clock; see [`cancel_until`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Unused {
     pub(super) id: Uuid,
-    pub(super) until: Deadline,
+    pub(super) until: Instant,
 }
 
 #[derive(Default)]
@@ -197,7 +197,7 @@ pub(super) struct PhonePairing {
     attempt: u64,
     account: Option<u64>,
     /// Until when the current attempt's invite is worth cancelling.
-    retained_until: Option<Deadline>,
+    retained_until: Option<Instant>,
 }
 
 impl PhonePairing {
@@ -245,7 +245,7 @@ impl PhonePairing {
     ) -> Option<Unused> {
         let current = attempt == self.attempt && matches!(self.state, State::Creating);
         let deadline = Deadline::after(received, issued.time_left);
-        let until = Deadline::cancel_by(received, issued.time_left);
+        let until = cancel_until(received.instant, issued.time_left);
         match (current, issued.invite, issued.link) {
             (true, Some(id), Ok(link)) => {
                 self.state = State::Showing(Shown {

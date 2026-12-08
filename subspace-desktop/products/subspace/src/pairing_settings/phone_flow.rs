@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use gpui_kit::{
     App, AppContext as _, AsyncApp, ClipboardItem, Context, Entity, EventEmitter, Global, Image,
+    WeakEntity,
 };
 use subspace_api_client::signed_in_generation;
 use uuid::Uuid;
@@ -226,6 +227,8 @@ impl PhonePairings {
         self.paired_reported = false;
         cx.notify();
         let Some(api) = (self.connect)() else {
+            // The invite this would have replaced is cancelled all the same.
+            self.close(cx);
             self.machine.fail(account, Failure::Issue);
             return;
         };
@@ -235,7 +238,7 @@ impl PhonePairings {
             return;
         };
         if let (Some(unused), Some(issuer)) = (replaced, previous) {
-            cancel(issuer, unused, self.wall, cx);
+            cancel(issuer, unused, cx);
         }
         self.admit_waiting(cx);
     }
@@ -253,7 +256,7 @@ impl PhonePairings {
         if let Some(unused) = self.machine.close()
             && let Some(api) = self.api.clone()
         {
-            cancel(api, unused, self.wall, cx);
+            cancel(api, unused, cx);
         }
         self.qr = None;
         self.copied = false;
@@ -308,7 +311,7 @@ impl PhonePairings {
         self.gate.release(Request::Phone(attempt));
         let received = self.now(cx);
         if let Some(unused) = self.machine.finished(attempt, issued, received) {
-            cancel(issuer.clone(), unused, self.wall, cx);
+            cancel(issuer.clone(), unused, cx);
         }
         self.admit_waiting(cx);
         self.show(attempt, issuer, cx);
@@ -437,29 +440,21 @@ impl PhonePairings {
 
 /// Cancels an invite in the background until the API settles it: cancelled,
 /// used, expired (409) or unknown (404). Network and server failures are
-/// retried with backoff, not until this device's display deadline but
-/// until the invite's expiry by the API's clock plus a margin, on whichever
-/// clock reaches it first.
-fn cancel(api: Arc<dyn PairingApi>, unused: Unused, wall: Wall, cx: &mut App) {
+/// retried with backoff until the invite's retry budget runs out on the
+/// executor's monotonic clock; the wall clock plays no part, so setting it
+/// forward cannot end the retries early.
+fn cancel(api: Arc<dyn PairingApi>, unused: Unused, cx: &mut App) {
     let executor = cx.background_executor().clone();
     cx.background_spawn(async move {
-        let now = || Moment {
-            instant: executor.now(),
-            wall: wall(),
-        };
         for tries in 1.. {
             if api.cancel(unused.id) != Cancelled::Retry {
                 return;
             }
             let delay = phone::retry_delay(tries);
-            if unused.until.remaining(now()) <= delay {
+            if unused.until.saturating_duration_since(executor.now()) <= delay {
                 return;
             }
             executor.timer(delay).await;
-            // The Mac may have slept through the wait.
-            if unused.until.has_passed(now()) {
-                return;
-            }
         }
     })
     .detach();
@@ -476,11 +471,29 @@ pub(super) async fn self_invite<R: Send + 'static>(
     request: impl FnOnce() -> R + Send + 'static,
 ) -> Option<R> {
     let ticket = pairings.update(cx, PhonePairings::admit_self_invite)?;
-    let result = cx.background_spawn(async move { request() }).await;
-    pairings.update(cx, |pairings, cx| {
-        pairings.release(Request::Other(ticket), cx)
-    });
-    Some(result)
+    let _slot = Slot {
+        pairings: pairings.downgrade(),
+        cx: cx.clone(),
+        ticket,
+    };
+    Some(cx.background_spawn(async move { request() }).await)
+}
+
+/// A self-invite slot, freed when dropped: after the request returns, or
+/// if the task running it is dropped first.
+struct Slot {
+    pairings: WeakEntity<PhonePairings>,
+    cx: AsyncApp,
+    ticket: u64,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let ticket = self.ticket;
+        _ = self.pairings.update(&mut self.cx, |pairings, cx| {
+            pairings.release(Request::Other(ticket), cx);
+        });
+    }
 }
 
 #[cfg(test)]

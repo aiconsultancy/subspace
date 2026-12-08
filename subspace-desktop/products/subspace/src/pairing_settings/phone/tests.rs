@@ -1,6 +1,6 @@
 use super::{
-    Cancelled, Deadline, Failure, Issued, LIFETIME, Link, Moment, PhonePairing, State, Status,
-    Unused, countdown, retry_delay,
+    Cancelled, Failure, Issued, LIFETIME, Link, Moment, PhonePairing, State, Status, Unused,
+    cancel_until, countdown, retry_delay,
 };
 use serde_json::{Value, json};
 use std::time::{Duration, Instant, SystemTime};
@@ -60,7 +60,7 @@ fn showing() -> (PhonePairing, u64, Moment) {
 fn unused(id: Uuid, received: Moment) -> Option<Unused> {
     Some(Unused {
         id,
-        until: Deadline::cancel_by(received, LIFETIME),
+        until: cancel_until(received.instant, LIFETIME),
     })
 }
 

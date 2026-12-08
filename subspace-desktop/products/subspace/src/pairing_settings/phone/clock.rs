@@ -7,8 +7,20 @@ use std::time::{Duration, Instant, SystemTime};
 use super::LIFETIME;
 
 /// How long after the API's expiry an invite is still worth cancelling, in
-/// case either clock here is wrong.
+/// case the clocks disagree.
 const CANCEL_MARGIN: Duration = Duration::from_secs(600);
+/// The longest an invite is worth cancelling after it was issued, however
+/// much time the API's response claimed, such as without a `Date` header.
+pub(in crate::pairing_settings) const MAX_CANCEL_BUDGET: Duration = Duration::from_secs(900);
+
+/// Until when cancelling an invite received at `received`, with
+/// `time_left` by the API's clock, is worth retrying: that plus a margin,
+/// at most 15 minutes. Only the monotonic clock measures it: setting the
+/// wall clock forward cannot shorten it, and sleep, which pauses the
+/// monotonic clock, only lengthens it.
+pub(in crate::pairing_settings) fn cancel_until(received: Instant, time_left: Duration) -> Instant {
+    received + (time_left + CANCEL_MARGIN).min(MAX_CANCEL_BUDGET)
+}
 
 /// One reading of both clocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,17 +48,6 @@ impl Deadline {
         }
     }
 
-    /// Until when cancelling an invite received at `received` is worth
-    /// retrying: the time the API gave it, uncapped, plus a margin. Retries
-    /// stop at whichever clock reaches it first.
-    pub(in crate::pairing_settings) fn cancel_by(received: Moment, time_left: Duration) -> Self {
-        let left = time_left + CANCEL_MARGIN;
-        Self {
-            instant: received.instant + left,
-            wall: received.wall + left,
-        }
-    }
-
     /// The time left by whichever clock says less.
     pub(in crate::pairing_settings) fn remaining(&self, now: Moment) -> Duration {
         let monotonic = self.instant.saturating_duration_since(now.instant);
@@ -61,7 +62,7 @@ impl Deadline {
 
 #[cfg(test)]
 mod tests {
-    use super::{Deadline, LIFETIME, Moment};
+    use super::{Deadline, LIFETIME, MAX_CANCEL_BUDGET, Moment, cancel_until};
     use std::time::{Duration, Instant, SystemTime};
 
     fn moment() -> Moment {
@@ -82,15 +83,21 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_is_worth_retrying_ten_minutes_past_the_api_expiry() {
-        let received = moment();
-        let until = Deadline::cancel_by(received, Duration::from_secs(300));
-        assert_eq!(until.remaining(received), Duration::from_secs(900));
-        let woken = Moment {
-            instant: received.instant + Duration::from_secs(1),
-            wall: received.wall + Duration::from_secs(901),
-        };
-        assert!(until.has_passed(woken), "either clock ends it");
+    fn cancelling_is_worth_retrying_ten_minutes_past_the_api_expiry_at_most_fifteen() {
+        let received = Instant::now();
+        let minute = Duration::from_secs(60);
+        assert_eq!(cancel_until(received, 2 * minute), received + 12 * minute);
+        assert_eq!(
+            cancel_until(received, 5 * minute),
+            received + MAX_CANCEL_BUDGET
+        );
+        for claimed in [Duration::from_secs(86_400), Duration::MAX / 2] {
+            assert_eq!(
+                cancel_until(received, claimed),
+                received + MAX_CANCEL_BUDGET,
+                "an inflated time left never stretches it"
+            );
+        }
     }
 
     #[test]

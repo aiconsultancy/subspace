@@ -21,6 +21,8 @@ pub(super) struct Fake {
     pub(super) failure: Mutex<Option<Failure>>,
     /// The next requests fail before the API creates an invite.
     pub(super) post_fails: Mutex<bool>,
+    /// The time left the API claims, when not the usual lifetime.
+    pub(super) claimed: Mutex<Option<Duration>>,
 }
 
 struct Api(Arc<Fake>);
@@ -36,7 +38,7 @@ impl PairingApi for Api {
         let time_left = if *self.0.expired.lock().unwrap() {
             Duration::ZERO
         } else {
-            LIFETIME
+            self.0.claimed.lock().unwrap().unwrap_or(LIFETIME)
         };
         Issued {
             invite: Some(id),

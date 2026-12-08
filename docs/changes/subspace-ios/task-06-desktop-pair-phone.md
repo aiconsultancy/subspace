@@ -46,7 +46,9 @@ Desktop Pair a phone or tablet. Covers REQ-01.
   pending is cancelled on **Close**, and when a new invite replaces it.
   Cancelling retries network and server failures until the API answers (an
   expired invite answers 409), but no longer than ten minutes past the
-  invite's expiry by the API's clock, on either local clock.
+  invite's expiry by the API's clock and never more than 15 minutes after
+  it was issued, measured on the monotonic clock only, so setting the wall
+  clock forward cannot cut the retries short.
 - Quitting the app sends one cancellation, which the app waits for only
   within its quit timeout (200 ms). An invite it misses stays usable until
   it expires, within 5 minutes.
