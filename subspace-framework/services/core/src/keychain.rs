@@ -1,16 +1,31 @@
 //! The system credential store: the macOS Keychain, Windows Credential
-//! Manager or the Secret Service. Never a file fallback, and no error carries
-//! the provider's details.
+//! Manager or the Secret Service. On iOS it is the protected data store, the
+//! only secure store there. Never a file fallback, and no error carries the
+//! provider's details.
 //!
 //! One Windows credential holds at most 1,280 UTF-16 code units, so on Windows
 //! a longer secret is split across several credentials (the private `split`
 //! module describes how). A secret that fits is still one credential under
 //! the account's name, as earlier builds wrote it. The other stores have no
 //! such limit and keep every secret as one item, unchanged.
+//!
+//! A signed-app round trip on iOS is still unverified: the simulator and a
+//! host build prove only that the protected-store code compiles.
 
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(not(target_os = "ios"))]
+mod native;
 mod split;
 
+#[cfg(target_os = "ios")]
+use ios as platform;
+#[cfg(not(target_os = "ios"))]
+use native as platform;
+
+#[cfg(not(target_os = "ios"))]
 use std::collections::HashMap;
+
 use std::sync::{Mutex, MutexGuard};
 
 use zeroize::Zeroizing;
@@ -89,6 +104,32 @@ trait Store {
     fn find(&self, pattern: &str) -> Result<Vec<String>, KeychainError>;
 }
 
+/// Which keyring backend a build installs: iOS has only the protected store;
+/// keyring's v1 stores serve the other platforms.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoreKind {
+    V1,
+    Protected,
+}
+
+#[cfg(test)]
+const fn store_kind(ios: bool) -> StoreKind {
+    if ios {
+        StoreKind::Protected
+    } else {
+        StoreKind::V1
+    }
+}
+
+/// An error from the platform store, reduced to what the keychain reports.
+#[derive(Debug)]
+enum StoreError {
+    NoEntry,
+    BadEncoding(Vec<u8>),
+    Other,
+}
+
 /// The system credential store, under one service name.
 struct System<'a>(&'a str);
 
@@ -98,65 +139,47 @@ impl Store for System<'_> {
     }
 
     fn get(&self, account: &str) -> Result<Option<Item>, KeychainError> {
-        item(entry(self.0, account)?.get_password())
+        item(platform::get(self.0, account))
     }
 
     fn set_text(&self, account: &str, value: &str) -> Result<(), KeychainError> {
-        entry(self.0, account)?
-            .set_password(value)
-            .map_err(|_| KeychainError)
+        platform::set_text(self.0, account, value).map_err(|_| KeychainError)
     }
 
     fn set_bytes(&self, account: &str, value: &[u8]) -> Result<(), KeychainError> {
-        entry(self.0, account)?
-            .set_secret(value)
-            .map_err(|_| KeychainError)
+        platform::set_bytes(self.0, account, value).map_err(|_| KeychainError)
     }
 
     fn delete(&self, account: &str) -> Result<(), KeychainError> {
-        optional(entry(self.0, account)?.delete_credential()).map(|_| ())
+        optional(platform::delete(self.0, account)).map(|_| ())
     }
 
-    /// Windows Credential Manager only, the one store whose secrets are
-    /// split: its search matches `pattern` against every target name. A found
-    /// credential whose name cannot be read is left out.
     fn find(&self, pattern: &str) -> Result<Vec<String>, KeychainError> {
-        keyring::v1::Entry::store_status()
-            .as_ref()
-            .map_err(|_| KeychainError)?;
-        let found = keyring_core::Entry::search(&HashMap::from([("pattern", pattern)]))
-            .map_err(|_| KeychainError)?;
-        Ok(found
-            .iter()
-            .filter_map(|entry| target_of(entry.get_attributes()))
-            .collect())
+        platform::find(pattern)
     }
-}
-
-fn entry(service: &str, account: &str) -> Result<keyring::v1::Entry, KeychainError> {
-    keyring::v1::Entry::new(service, account).map_err(|_| KeychainError)
 }
 
 /// A read item: text, or bytes the store could not read as text.
-fn item(result: keyring::v1::Result<String>) -> Result<Option<Item>, KeychainError> {
+fn item(result: Result<String, StoreError>) -> Result<Option<Item>, KeychainError> {
     match result {
         Ok(text) => Ok(Some(Item::Text(text))),
-        Err(keyring::v1::Error::BadEncoding(bytes)) => Ok(Some(Item::Bytes(Zeroizing::new(bytes)))),
-        Err(keyring::v1::Error::NoEntry) => Ok(None),
-        Err(_) => Err(KeychainError),
+        Err(StoreError::BadEncoding(bytes)) => Ok(Some(Item::Bytes(Zeroizing::new(bytes)))),
+        Err(StoreError::NoEntry) => Ok(None),
+        Err(StoreError::Other) => Err(KeychainError),
     }
 }
 
-fn optional<T>(result: keyring::v1::Result<T>) -> Result<Option<T>, KeychainError> {
+fn optional<T>(result: Result<T, StoreError>) -> Result<Option<T>, KeychainError> {
     match result {
         Ok(value) => Ok(Some(value)),
-        Err(keyring::v1::Error::NoEntry) => Ok(None),
-        Err(_) => Err(KeychainError),
+        Err(StoreError::NoEntry) => Ok(None),
+        Err(StoreError::Other | StoreError::BadEncoding(_)) => Err(KeychainError),
     }
 }
 
 /// A found credential's target name, unless it cannot be read.
-fn target_of(attributes: keyring::v1::Result<HashMap<String, String>>) -> Option<String> {
+#[cfg(not(target_os = "ios"))]
+fn target_of(attributes: Result<HashMap<String, String>, StoreError>) -> Option<String> {
     attributes.ok()?.remove("target_name")
 }
 
