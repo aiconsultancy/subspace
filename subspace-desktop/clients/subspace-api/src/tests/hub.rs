@@ -142,43 +142,40 @@ fn startup_access_recovers_when_the_account_is_ready() {
 
 #[test]
 fn readiness_arriving_during_bootstrap_is_retried_once_it_settles() {
-    use std::sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
-    };
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let gate = super::gate();
     let handler_gate = gate.clone();
     let first = AtomicBool::new(true);
     let mock = Mock::new(move |request| {
         if first.swap(false, Ordering::SeqCst) {
-            let (lock, condvar) = &*handler_gate;
-            let mut state = lock.lock().unwrap();
-            state.0 = true;
-            condvar.notify_all();
-            while !state.1 {
-                state = condvar.wait(state).unwrap();
-            }
-            (401, String::new())
+            super::blocked_response(&handler_gate, 401)
         } else {
             common(request)
         }
     });
     let hub = Hub::from_client(client(&mock), crate::PROFILE_NAME);
-    let (lock, condvar) = &*gate;
-    let state = lock.lock().unwrap();
-    let (mut state, timeout) = condvar
-        .wait_timeout_while(state, std::time::Duration::from_secs(10), |state| !state.0)
-        .unwrap();
-    assert!(!timeout.timed_out(), "bootstrap did not start");
-    // Startup is still running, so the signal must be held rather than lost.
-    hub.reconnect_when(|| true);
-    state.1 = true;
-    drop(state);
-    condvar.notify_all();
+    super::latch_while_starting(&hub, &gate, || true);
 
     let connected = wait(&hub, |snapshot| snapshot.status() == &HubStatus::Ready);
     assert_eq!(connected.me().unwrap().display_name, "Ada Fixture");
+    hub.stop();
+}
+
+#[test]
+fn readiness_callback_may_read_the_hub_snapshot() {
+    let mock = Mock::new(|_| (401, String::new()));
+    let hub = Hub::from_client(client(&mock), crate::PROFILE_NAME);
+    let blocked = HubStatus::Error(crate::hub::ReadError::SignInNeeded);
+    wait(&hub, |snapshot| snapshot.status() == &blocked);
+
+    let reading = hub.clone();
+    let expected = blocked.clone();
+    hub.reconnect_when(move || {
+        assert_eq!(reading.snapshot().status(), &expected);
+        false
+    });
+    assert_eq!(hub.snapshot().status(), &blocked);
     hub.stop();
 }
 

@@ -112,7 +112,7 @@ impl Hub {
         Ok(hub)
     }
 
-    #[cfg_attr(not(feature = "gpui"), allow(dead_code))]
+    #[cfg(feature = "gpui")]
     pub(crate) fn is_running(&self) -> bool {
         shared_running(&self.0)
     }

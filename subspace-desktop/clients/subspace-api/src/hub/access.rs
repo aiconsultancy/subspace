@@ -30,11 +30,17 @@ impl Hub {
     /// A signal that arrives while startup is still running is held until
     /// bootstrap settles, so a one-shot readiness callback is not lost.
     pub fn reconnect_when(&self, ready: impl FnOnce() -> bool) {
-        let mut state = lock(&self.0.state);
-        if !state.initial_access_retry {
+        let retry_available = lock(&self.0.state).initial_access_retry;
+        if !retry_available {
             return;
         }
+        // The callback may read the hub (for example its snapshot), so run it
+        // without holding the state lock and recheck the flag after taking it.
         if !ready() {
+            return;
+        }
+        let mut state = lock(&self.0.state);
+        if !state.initial_access_retry {
             return;
         }
         if state.snapshot.status == HubStatus::Error(ReadError::SignInNeeded) {
