@@ -233,6 +233,8 @@ class NoRedirect(HTTPRedirectHandler):
 def api_administrators(answers):
     """The IRC hook is scoped to one organisation and returns only account names."""
     if not answers.get("authApiUrl"):
+        require("hqAdmins" in answers,
+                "Run shared IRC setup with --admin and the existing administrator account names to enable HQ.")
         return set()
     url, token, ca = auth_api(answers)
     request = Request(f"{url}/api/v1/irc/org-hq/admins", headers={"Authorization": f"Bearer {token}"})
@@ -471,9 +473,16 @@ def remove(slug):
     answers = read_json(STATE / "answers.json")
     fleet_count = len(list((STATE / "fleets").glob("*.json"))) - 1
     api_admins = api_administrators(answers) if hq_enabled(answers, fleet_count) else None
+    previous = path.read_text()
     path.unlink()
-    render(answers, database(answers), api_admins)
-    restart()
+    try:
+        render(answers, database(answers), api_admins)
+        restart()
+    except SetupError:
+        write_private(path, previous)
+        render(answers, database(answers), api_admins)
+        restart()
+        raise
     say(f"fleet {slug} removed from the seed list. Its accounts remain in Ergo until you drop them with NickServ.")
 
 

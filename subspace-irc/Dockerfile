@@ -10,7 +10,7 @@ RUN apk add --no-cache curl jq openssl python3 \
 
 COPY --chmod=0755 entrypoint.sh /ircd-bin/subspace-entrypoint.sh
 COPY --chmod=0755 subspace-auth.sh /ircd-bin/subspace-auth
-COPY ircd.yaml.tmpl seed-channels.py subspace.motd /ircd-bin/
+COPY ircd.yaml.tmpl seed-channels.py check-api-accounts.py subspace.motd /ircd-bin/
 
 USER 10001:10001
 EXPOSE 6667/tcp 6697/tcp 8097/tcp

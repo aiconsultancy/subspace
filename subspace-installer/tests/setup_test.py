@@ -5131,10 +5131,21 @@ class IrcServerTests(unittest.TestCase):
                     with self.assertRaisesRegex(fleet_setup.SetupError, "Admin roster unavailable"):
                         irc_server.remove("two")
                     self.assertTrue((state / "fleets/two.json").exists())
+                with patch.object(irc_server, "restart",
+                                  side_effect=[fleet_setup.SetupError("Restart failed"), None]):
+                    with self.assertRaisesRegex(fleet_setup.SetupError, "Restart failed"):
+                        irc_server.remove("two")
+                self.assertTrue((state / "fleets/two.json").exists())
+                self.assertEqual(next(row for row in seed() if row["name"] == "#org-hq"), rows[0])
                 irc_server.remove("two")
                 irc_server.remove("three")
                 hq = next(row for row in seed() if row["name"] == "#org-hq")
                 self.assertEqual(hq["privateAccounts"], ["admin", "one-admiral"])
+
+    def test_upgrading_a_local_irc_server_requires_its_legacy_admin_roster(self):
+        import irc_server
+        with self.assertRaisesRegex(fleet_setup.SetupError, "--admin and the existing administrator"):
+            irc_server.api_administrators({"humans": ["admin", "operator"]})
 
     def test_fleet_bundles_carry_the_standard_channels(self):
         import irc_server

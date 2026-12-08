@@ -884,7 +884,11 @@ The fleet bundles supply the rear admirals. A configured Subspace IRC auth
 hook supplies the active organisation administrators who have IRC usernames.
 Update the API to a release with the HQ admin roster before upgrading the
 managed IRC server. On a server with local sign-in,
-`irc-server --admin` supplies the administrator IRC accounts. Run the
+`irc-server --admin` supplies the administrator IRC accounts. When upgrading
+a local server that predates HQ, supply its administrator accounts again.
+If an API administrator's IRC name matches a retained account with local
+password or certificate credentials, resolve the name conflict before
+applying the roster. Run the
 shared server setup with `--hq-all-operators` to also admit all human IRC
 accounts provisioned by the installer. Use `--no-hq-all-operators` to return
 to the default. The shared server applies roster changes when setup or an

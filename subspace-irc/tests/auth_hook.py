@@ -417,6 +417,13 @@ def smoke():
             print("Passed an API-only server with an empty local-only list")
 
             compose("stop", "irc")
+            fails_to_start(
+                f"IRC account {AGENT} has local credentials",
+                IRC_ACCOUNTS_JSON="[]",
+                IRC_CHANNELS_JSON=json.dumps([{
+                    "name": "#org-hq", "privateAccounts": [AGENT], "apiAccounts": [AGENT],
+                }]),
+            )
             fails_to_start("IRC_AUTH_API_URL needs the hook token", IRC_AUTH_API_TOKEN_FILE="")
             fails_to_start("Set only one of IRC_AUTH_API_TOKEN and IRC_AUTH_API_TOKEN_FILE",
                            IRC_AUTH_API_TOKEN=hook_token)

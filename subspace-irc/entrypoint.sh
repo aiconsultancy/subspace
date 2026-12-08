@@ -376,6 +376,13 @@ provision() {
     printf '%s' "$inventory" | jq -e '.success and (.accounts | type == "array")' >/dev/null ||
         die 'Ergo returned an invalid account inventory'
     printf '%s' "$inventory" | jq -r '.accounts[].accountName | ascii_downcase' > "$temporary/existing"
+    if [ -s "$temporary/api-accounts" ]; then
+        awk 'NR == FNR { existing[$0]; next } $0 in existing' \
+            "$temporary/existing" "$temporary/api-accounts" > "$temporary/existing-api-accounts"
+        if [ -s "$temporary/existing-api-accounts" ]; then
+            python3 -I /ircd-bin/check-api-accounts.py /ircd/ircd.db "$temporary/existing-api-accounts"
+        fi
+    fi
     jq -c 'sort_by(has("fingerprint")) | .[] | if .fingerprint then {accountName: .name, certfp: .fingerprint}
                 else {accountName: .name, passphrase: .password} end' "$temporary/seed" > "$temporary/requests"
 
