@@ -42,7 +42,8 @@ clients, before the Swift work depends on them.
       `Error::Network`; only a refused SOCKS5 route has its own
       `Error::ProxyRefused`. Give the host a failure kind that tells
       unreachable (DNS, connect, timeout), certificate and proxy refusal
-      apart, on both API transports and the IRC connection.
+      apart, on reads and writes over both API transports and on the IRC
+      connection.
 
 ## Acceptance and verification
 

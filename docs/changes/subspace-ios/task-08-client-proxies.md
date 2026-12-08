@@ -65,12 +65,18 @@ side of REQ-05.
   its own TLS in ureq's connector chain.
 - **A refused route stays refused.** When the proxy refuses the
   credentials or answers outside the protocol, the route's `Socks5` value
-  and its clones fail at once from then on, without contacting the proxy:
-  IRC stops retrying, API reads return `Error::ProxyRefused`, and the
-  update stream stops. The host supplies a new route, as after a node
-  restart, and builds new clients on it.
+  and its clones fail at once from then on, without contacting the proxy,
+  pooled connections included: IRC stops retrying, API reads return
+  `Error::ProxyRefused` (`Error::is_unreachable` covers it with
+  `Network`), comment and issue writes report that nothing was sent, and
+  the update stream stops. The host supplies a new route, as after a node
+  restart, and builds new clients on it. A stream the proxy will never
+  carry (RFC 1928 replies 2, 7 and 8) stops and gives way to polling
+  without refusing the route.
 - **Route changes keep IRC links.** Configuring a network again with only
   a new route keeps its current link; the next dial takes the new route.
+  A network that failed or is waiting to retry, and connects
+  automatically, dials at once; one the user disconnected stays so.
 
 ## Work
 
@@ -79,8 +85,10 @@ side of REQ-05.
 - [x] Tests against a local SOCKS5 fixture: host names and IPv6 addresses,
       a pinned private CA, a certificate for another host, refused and
       skipped credentials, plaintext and unverified certificates, a refused
-      route not retried, a stream that goes silent, a slow proxy within the
-      request budget, and a route change that keeps an IRC link.
+      route not retried (a pooled connection included), writes on a refused
+      route, a stream the proxy will not carry, a stream that goes silent,
+      a slow proxy within the request budget, a route change that keeps an
+      IRC link, and one that wakes a failed network.
 - [ ] Deferred to task 10: a routed pairing agent, and a typed failure
       kind for Automatic. See
       [task 10](task-10-ios-network.md#rust-follow-ups-from-task-08).
