@@ -241,8 +241,19 @@ impl Issues {
         if adopted.list_changed {
             self.invalidate_search_result();
         }
-        let nothing_asked = adopted.first_pages.is_empty();
-        for group in adopted.first_pages {
+        self.read_after_groups(adopted.first_pages, ask, cx);
+    }
+
+    /// Ask for the first pages a list read opened, then the next search page or
+    /// the redraw.
+    pub(crate) fn read_after_groups(
+        &mut self,
+        first_pages: Vec<String>,
+        ask: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let nothing_asked = first_pages.is_empty();
+        for group in first_pages {
             self.request(Request::Group { group }, cx);
         }
         let next = (ask && nothing_asked)
@@ -287,35 +298,6 @@ impl Issues {
         self.listing.clear();
         self.read_visible(cx);
         self.sync_lines(cx);
-    }
-
-    /// Read first pages for open groups, and for folded groups in the nested
-    /// view since they can contain children of an open group’s parents.
-    #[cfg(test)]
-    pub(crate) fn show_groups(
-        &mut self,
-        groups: Vec<subspace_issues_core::listing::IssueGroup>,
-        ask: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let nested = self.sub_issues == crate::model::SubIssues::Nested;
-        let query = &self.query;
-        let folds = &self.folds;
-        let search_folds = &self.search_folds;
-        let waiting = self.listing.show_groups(groups, query, |group| {
-            ask && (nested || !crate::board::group_folded(folds, search_folds, query, group))
-        });
-        let next = (ask && waiting.is_empty())
-            .then(|| self.next_search_page())
-            .flatten();
-        for group in waiting {
-            self.request(Request::Group { group }, cx);
-        }
-        if let Some(group) = next {
-            self.read_more(&group, cx);
-        } else {
-            self.sync_lines(cx);
-        }
     }
 
     pub(crate) fn show_failure(&mut self, failure: Failure, cx: &mut Context<Self>) {

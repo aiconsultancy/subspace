@@ -14,7 +14,7 @@
 #![warn(unnameable_types)]
 
 pub mod filters;
-mod groups;
+mod list_parts;
 pub mod listing;
 pub mod markdown;
 pub mod model;

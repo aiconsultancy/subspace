@@ -282,19 +282,16 @@ impl Issues {
         let found = self
             .listing
             .groups()
-            .and_then(|groups| groups.iter().find(|found| found.key == group));
-        let Some((kind, unread)) = found.map(|found| (found.kind, found.more == More::Unread))
-        else {
-            return;
-        };
-        let first_read = !folding && ask && unread;
-        if first_read {
-            self.listing.read_first_page(group);
-        }
-        self.record_fold(group, kind, folding, cx);
-        if first_read {
-            let group = group.to_owned();
-            self.request(Request::Group { group }, cx);
+            .and_then(|groups| groups.iter().find(|found| found.key == group))
+            .map(|found| (found.kind, found.more == More::Unread));
+        if let Some((kind, unread)) = found {
+            let first_read = !folding && ask && unread;
+            let reading = first_read && self.listing.read_first_page(group);
+            self.record_fold(group, kind, folding, cx);
+            if reading {
+                let group = group.to_owned();
+                self.request(Request::Group { group }, cx);
+            }
         }
         if self.sub_issues == SubIssues::Nested {
             self.sync_lines(cx);

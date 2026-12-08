@@ -246,3 +246,22 @@ fn reload_reads_a_once_empty_group_again(cx: &mut TestAppContext) {
     settle_board(&board, cx, |board| done_rows(board) == Some(1));
     cx.update(|_, cx| assert!(!board.read(cx).busy(cx)));
 }
+
+#[gpui_kit::test]
+fn a_nested_empty_first_page_is_not_asked_again_on_the_next_snapshot(cx: &mut TestAppContext) {
+    let offline = offline();
+    offline.switches.empty_pages.store(true, Ordering::Relaxed);
+    let (board, cx) = board_with_hub(&offline, cx);
+    settle_board(&board, cx, |board| board.listing.content().is_some());
+    board.update(cx, |board, cx| board.toggle_sub_issues(cx));
+    settle_board(&board, cx, |board| {
+        board.listing.content().is_some_and(|content| {
+            content.groups()[1].more == subspace_issues_core::listing::More::None
+        })
+    });
+    assert_eq!(
+        done_reads(&offline),
+        1,
+        "the empty first page was asked for once"
+    );
+}

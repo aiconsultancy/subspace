@@ -72,7 +72,7 @@ fn an_exact_match_in_done_replaces_other_results_once_its_page_loads(cx: &mut Te
     requests(&board, cx);
     board.update(cx, |board, cx| {
         board.query = "sub-131".into();
-        board.show_groups(groups.clone(), true, cx);
+        super::show_groups(board, groups.clone(), true, cx);
         assert!(!board.list().is_folded("group:state-done"));
     });
     assert!(requests(&board, cx).contains(&Request::Group {
@@ -87,7 +87,7 @@ fn an_exact_match_in_done_replaces_other_results_once_its_page_loads(cx: &mut Te
     ));
     done.more = More::Available;
     board.update(cx, |board, cx| {
-        board.show_groups(groups, true, cx);
+        super::show_groups(board, groups, true, cx);
         assert_eq!(board.listing.issue_count(), Some(1));
         assert_eq!(board.list().groups().len(), 1);
         assert_eq!(
@@ -108,12 +108,12 @@ fn searching_opens_populated_groups_without_changing_list_preferences(cx: &mut T
     board.update(cx, |board, cx| {
         board.folds.record("state-started", groups[0].kind, true);
         board.query = "fixture words".into();
-        board.show_groups(groups.clone(), true, cx);
+        super::show_groups(board, groups.clone(), true, cx);
         assert!(!board.list().is_folded("group:state-started"));
         assert!(board.list().is_folded("group:state-done"));
         assert_eq!(board.listing.issue_count(), Some(32));
         board.query.clear();
-        board.show_groups(groups, true, cx);
+        super::show_groups(board, groups, true, cx);
         assert!(board.list().is_folded("group:state-started"));
     });
 }
@@ -129,12 +129,12 @@ fn identifier_search_checks_later_pages_once_while_text_search_keeps_normal_pagi
     requests(&board, cx);
     board.update(cx, |board, cx| {
         board.query = "reference words".into();
-        board.show_groups(groups.clone(), true, cx);
+        super::show_groups(board, groups.clone(), true, cx);
     });
     assert!(requests(&board, cx).is_empty());
     board.update(cx, |board, cx| {
         board.query = "sub-131".into();
-        board.show_groups(groups.clone(), true, cx);
+        super::show_groups(board, groups.clone(), true, cx);
     });
     assert_eq!(
         requests(&board, cx),
@@ -142,7 +142,7 @@ fn identifier_search_checks_later_pages_once_while_text_search_keeps_normal_pagi
             group: "state-todo".into()
         }]
     );
-    board.update(cx, |board, cx| board.show_groups(groups, true, cx));
+    board.update(cx, |board, cx| super::show_groups(board, groups, true, cx));
     assert!(
         requests(&board, cx).is_empty(),
         "the earlier page made no progress"

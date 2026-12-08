@@ -62,7 +62,7 @@ fn unfolding_done_reads_its_rows_and_remembers_the_fold(cx: &mut TestAppContext)
             serde_json::json!({}),
         )];
         groups[2].more = More::None;
-        board.show_groups(groups, true, cx);
+        super::show_groups(board, groups, true, cx);
     });
     render(cx);
     assert_eq!(
@@ -91,7 +91,7 @@ fn selecting_near_a_groups_end_reads_its_next_page(cx: &mut TestAppContext) {
         let mut groups = design_groups();
         groups[1].more = More::Failed;
         groups[2].more = More::None;
-        board.show_groups(groups, true, cx);
+        super::show_groups(board, groups, true, cx);
     });
     render(cx);
     cx.update(|_, cx| {
@@ -172,9 +172,10 @@ fn activation_reads_again_only_after_a_minute(cx: &mut TestAppContext) {
     cx.update(|window, cx| board.update(cx, |board, cx| board.activate(window, cx)));
     assert!(requests(&board, cx).is_empty(), "read moments ago");
     board.update(cx, |board, _| {
-        board
-            .listing
-            .set_read_at(Instant::now() - Duration::from_secs(61));
+        subspace_issues_core::test_support::set_read_at(
+            &mut board.listing,
+            Instant::now() - Duration::from_secs(61),
+        );
     });
     cx.update(|window, cx| board.update(cx, |board, cx| board.activate(window, cx)));
     assert_eq!(

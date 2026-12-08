@@ -205,7 +205,7 @@ fn empty_filtered_lists_describe_the_filters(cx: &mut TestAppContext) {
                 board.filters = Default::default();
                 board.filters.pick(choice);
                 board.query = query.into();
-                board.show_groups(Vec::new(), true, cx);
+                super::show_groups(board, Vec::new(), true, cx);
             });
             render(cx);
             cx.update(|_, cx| {

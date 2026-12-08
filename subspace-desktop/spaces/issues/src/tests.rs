@@ -22,6 +22,7 @@ mod storage;
 mod timeline;
 mod workspace;
 
+use gpui_kit::Context;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AppContext as _, Bounds, Entity, TestAppContext, VisualTestContext, WindowBounds,
@@ -38,6 +39,27 @@ use crate::view::lanes::lead_id;
 use subspace_issues_core::listing::{IssueGroup, More};
 use subspace_issues_core::scope::Access;
 use subspace_issues_core::test_support::{issue, person};
+
+/// Stores groups as a test list read, through the transition the hub's
+/// snapshot uses.
+pub(crate) fn show_groups(
+    board: &mut Issues,
+    groups: Vec<IssueGroup>,
+    ask: bool,
+    cx: &mut Context<Issues>,
+) {
+    let nested = board.sub_issues == SubIssues::Nested;
+    let query = &board.query;
+    let folds = &board.folds;
+    let search_folds = &board.search_folds;
+    let waiting = subspace_issues_core::test_support::show_groups(
+        &mut board.listing,
+        groups,
+        query,
+        |group| ask && (nested || !crate::board::group_folded(folds, search_folds, query, group)),
+    );
+    board.read_after_groups(waiting, ask, cx);
+}
 
 /// The design's capture size.
 const WIDTH: f32 = 1440.;
@@ -222,7 +244,7 @@ pub(crate) fn listed_at(
         );
         board.set_access(connected(), cx);
         board.set_project(ProjectScope::Project("SUB".into()), cx);
-        board.show_groups(design_groups(), true, cx);
+        show_groups(board, design_groups(), true, cx);
     });
     render(cx);
     (board, cx)

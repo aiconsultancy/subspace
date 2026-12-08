@@ -5,10 +5,9 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-pub use crate::groups::{
+pub use crate::list_parts::{
     Content, Failure, IssueGroup, ListId, More, exact_search_match, prepare_search_groups, updated,
 };
-use crate::model::StateKind;
 pub use crate::snapshot::{AdoptedList, ListSnapshot};
 
 /// Activating the board reads the list again once its last read is older.
@@ -91,7 +90,7 @@ impl Listing {
 
     /// The hub's groups belong to `list`: a new list may read every first
     /// page again.
-    pub fn follow_list(&mut self, list: Option<ListId>) -> bool {
+    pub(crate) fn follow_list(&mut self, list: Option<ListId>) -> bool {
         if self.paged_for == list {
             return false;
         }
@@ -101,7 +100,7 @@ impl Listing {
         true
     }
 
-    pub fn follow_request(&mut self, revision: u64) {
+    pub(crate) fn follow_request(&mut self, revision: u64) {
         if self.request_revision != revision {
             self.pending.clear();
             self.request_revision = revision;
@@ -109,7 +108,7 @@ impl Listing {
     }
 
     /// The counts the hub read with this list.
-    pub fn set_counts(
+    pub(crate) fn set_counts(
         &mut self,
         hidden_subissues_count: Option<u32>,
         my_issues_count: Option<u32>,
@@ -119,13 +118,13 @@ impl Listing {
     }
 
     /// When the rows were read, as the hub reports it.
-    pub fn set_read_at(&mut self, read_at: Instant) {
+    pub(crate) fn set_read_at(&mut self, read_at: Instant) {
         if let Some(content) = &mut self.content {
             content.read_at = read_at;
         }
     }
 
-    pub fn loaded(&mut self, groups: Vec<IssueGroup>, now: Instant) {
+    pub(crate) fn loaded(&mut self, groups: Vec<IssueGroup>, now: Instant) {
         self.content = Some(Content {
             groups,
             read_at: now,
@@ -150,7 +149,7 @@ impl Listing {
 
     /// The hub carried no groups for this list: the rows go, and the counts
     /// and status stay for the caller's own transition.
-    pub fn forget_groups(&mut self) {
+    pub(crate) fn forget_groups(&mut self) {
         self.content = None;
     }
 
@@ -164,13 +163,13 @@ impl Listing {
     }
 
     /// Records that the group's first page was asked for.
-    pub fn asked_first_page(&mut self, group: &str) {
+    pub(crate) fn asked_first_page(&mut self, group: &str) {
         self.pending.insert(group.to_owned());
     }
 
     /// A group with nothing read yet: a first page to ask for, unless one
     /// was asked for already and came back empty.
-    pub fn settle_unread(&mut self, groups: &mut [IssueGroup]) {
+    pub(crate) fn settle_unread(&mut self, groups: &mut [IssueGroup]) {
         for group in groups {
             if group.more != More::Loading
                 && self.pending.remove(&group.key)
@@ -222,16 +221,18 @@ impl Listing {
     }
 
     /// Begin reading a group's first page: an unread group becomes Loading and
-    /// records that its page was asked for, in one step. Returns the group's
-    /// kind, when the group exists.
-    pub fn read_first_page(&mut self, key: &str) -> Option<StateKind> {
-        let group = self.group_mut(key)?;
-        let kind = group.kind;
-        if group.more == More::Unread {
-            group.more = More::Loading;
-            self.asked_first_page(key);
+    /// records that its page was asked for, in one step. Returns whether a read
+    /// began.
+    pub fn read_first_page(&mut self, key: &str) -> bool {
+        let Some(group) = self.group_mut(key) else {
+            return false;
+        };
+        if group.more != More::Unread {
+            return false;
         }
-        Some(kind)
+        group.more = More::Loading;
+        self.asked_first_page(key);
+        true
     }
 
     /// Begin reading a group's next page, when one waits or failed. Returns
@@ -249,9 +250,11 @@ impl Listing {
 
     /// Store the groups the hub read, shaped for `query`: empty groups during a
     /// search give way, an exact match is preferred, and the first pages of the
-    /// groups `may_read` opens become Loading. Returns the groups whose first
-    /// page the caller must read.
-    pub fn show_groups(
+    /// groups `may_read` opens become Loading. A first page it opens is
+    /// recorded as asked for, so an empty answer ends it rather than asking
+    /// again on every snapshot. Returns the groups whose first page the caller
+    /// must read.
+    pub(crate) fn show_groups(
         &mut self,
         mut groups: Vec<IssueGroup>,
         query: &str,
@@ -263,6 +266,7 @@ impl Listing {
         for group in &mut groups {
             if may_read(group) && group.more == More::Unread {
                 group.more = More::Loading;
+                self.pending.insert(group.key.clone());
                 first_pages.push(group.key.clone());
             }
         }
@@ -271,9 +275,11 @@ impl Listing {
     }
 
     /// Adopt one snapshot's list: reconcile the list identity, request revision
-    /// and counts, shape and store its groups, and set the read time. A new
-    /// list or revision resets paging before the groups are settled, so the
-    /// snapshot's groups are never kept against another snapshot's paging.
+    /// and counts, shape and store its groups, set the read time, and apply how
+    /// the read ended. A new list or revision resets paging before the groups
+    /// are settled, so the snapshot's groups are never kept against another
+    /// snapshot's paging. A lost connection keeps the rows under the Offline
+    /// banner; every other failure clears them.
     pub fn apply_snapshot(
         &mut self,
         snapshot: ListSnapshot,
@@ -293,9 +299,22 @@ impl Listing {
         if let Some(read_at) = snapshot.read_at {
             self.set_read_at(read_at);
         }
+        self.apply_status(snapshot.status);
         AdoptedList {
             list_changed,
             first_pages,
+        }
+    }
+
+    /// How the snapshot's read ended, as the list shows it.
+    fn apply_status(&mut self, status: Status) {
+        match status {
+            Status::Idle => self.idle(),
+            Status::Loading => self.start_read(),
+            Status::Failed(Failure::Network) if self.content.is_some() => {
+                self.failed(Failure::Offline);
+            }
+            Status::Failed(failure) => self.failed(failure),
         }
     }
 }

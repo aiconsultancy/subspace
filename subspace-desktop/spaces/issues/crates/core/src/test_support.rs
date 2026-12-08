@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use subspace_api_client::hub::LiveStatus;
 use subspace_api_client::model::{IssueListItem, Project};
 
-use crate::listing::{IssueGroup, ListSnapshot, More, Status};
+use crate::listing::{IssueGroup, ListSnapshot, Listing, More, Status};
 use crate::model::StateKind;
 use crate::scope::Access;
 use crate::sync::HubView;
@@ -106,4 +106,30 @@ pub fn view(access: Access, projects: Vec<Project>, groups: Option<Vec<IssueGrou
             my_issues_count: None,
         },
     }
+}
+
+/// A test list read: store these groups as the list's rows, shaped for
+/// `query`, and return the first pages the caller must ask for.
+pub fn show_groups(
+    listing: &mut Listing,
+    groups: Vec<IssueGroup>,
+    query: &str,
+    may_read: impl Fn(&IssueGroup) -> bool,
+) -> Vec<String> {
+    listing.show_groups(groups, query, may_read)
+}
+
+/// The counts the hub reports for the list, as a test saves them.
+pub fn set_counts(listing: &mut Listing, hidden: Option<u32>, my: Option<u32>) {
+    listing.set_counts(hidden, my);
+}
+
+/// When the list was read, as a test ages it.
+pub fn set_read_at(listing: &mut Listing, read_at: std::time::Instant) {
+    listing.set_read_at(read_at);
+}
+
+/// Forget the rows while keeping what the list remembers of its paging.
+pub fn forget_groups(listing: &mut Listing) {
+    listing.forget_groups();
 }

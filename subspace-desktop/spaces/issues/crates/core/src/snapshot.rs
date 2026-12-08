@@ -2,7 +2,8 @@
 
 use std::time::Instant;
 
-use crate::listing::{IssueGroup, ListId, Status};
+use crate::list_parts::{IssueGroup, ListId};
+use crate::listing::Status;
 
 /// The list parts of one hub snapshot: the groups read, the list and request
 /// revision they belong to, and how that read ended. Only [`crate::sync::view`]

@@ -91,7 +91,7 @@ fn failed_counts_are_omitted_without_hiding_the_list(cx: &mut TestAppContext) {
 fn changing_the_list_clears_old_counts_and_status_filters(cx: &mut TestAppContext) {
     let (board, cx) = listed(cx);
     board.update(cx, |board, cx| {
-        board.listing.set_counts(Some(12), Some(8));
+        subspace_issues_core::test_support::set_counts(&mut board.listing, Some(12), Some(8));
         board.filters.states = vec!["state-started".into()];
         board.set_tab(crate::model::Tab::Backlog, cx);
     });
@@ -109,9 +109,8 @@ fn my_issues_count_shows_on_its_navigator_row(cx: &mut TestAppContext) {
     let (board, cx) = listed(cx);
     for count in [0, 1, 2] {
         board.update(cx, |board, cx| {
-            board
-                .listing
-                .set_counts(board.listing.hidden_subissues_count(), Some(count));
+            let hidden = board.listing.hidden_subissues_count();
+            subspace_issues_core::test_support::set_counts(&mut board.listing, hidden, Some(count));
             cx.notify();
         });
         render(cx);
@@ -248,18 +247,17 @@ fn a_new_filter_waits_for_its_own_hidden_count(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn hidden_count_only_offers_recovery_for_a_settled_list(cx: &mut TestAppContext) {
-    use std::time::Instant;
-
     use subspace_issues_core::listing::Failure;
 
     let (board, cx) = listed(cx);
     board.update(cx, |board, _| {
-        board.listing.loaded(Vec::new(), Instant::now());
+        subspace_issues_core::test_support::show_groups(&mut board.listing, Vec::new(), "", |_| {
+            false
+        });
         assert_eq!(board.hidden_subissue_recovery(), None);
 
-        board
-            .listing
-            .set_counts(Some(1), board.listing.my_issues_count());
+        let my_issues = board.listing.my_issues_count();
+        subspace_issues_core::test_support::set_counts(&mut board.listing, Some(1), my_issues);
         assert_eq!(board.hidden_subissue_recovery(), Some(1));
 
         board.listing.start_read();

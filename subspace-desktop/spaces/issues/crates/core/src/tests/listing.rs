@@ -243,3 +243,59 @@ fn a_snapshot_for_the_same_list_keeps_the_paging_it_completed() {
     listing.settle_unread(std::slice::from_mut(&mut again));
     assert_eq!(again.more, More::None, "the completed page still stands");
 }
+
+#[test]
+fn an_opened_first_page_is_recorded_and_asked_only_once() {
+    let list = ListId {
+        generation: ScopeGeneration::default(),
+        installation: 1,
+    };
+    let mut listing = Listing::default();
+    let mut done = group("done", "Done", StateKind::Completed, 0);
+    done.total = Some(3);
+    done.more = More::Unread;
+
+    let first = listing.apply_snapshot(snapshot(Some(list), 1, vec![done.clone()]), "", |_| true);
+
+    assert_eq!(first.first_pages, ["done"], "the open page is asked for");
+    assert_eq!(listing.groups().unwrap()[0].more, More::Loading);
+
+    // The hub reports the same group unread again: its page came back empty.
+    let second = listing.apply_snapshot(snapshot(Some(list), 1, vec![done]), "", |_| true);
+
+    assert!(
+        second.first_pages.is_empty(),
+        "the empty page is not asked for again"
+    );
+    assert_eq!(
+        listing.groups().unwrap()[0].more,
+        More::None,
+        "the empty page ended the group"
+    );
+}
+
+#[test]
+fn a_snapshot_applies_its_own_status() {
+    let mut listing = Listing::default();
+    listing.start_read();
+    let mut failed = snapshot(None, 1, Vec::new());
+    failed.groups = None;
+    failed.status = Status::Failed(Failure::Forbidden);
+    listing.apply_snapshot(failed, "", |_| false);
+    assert_eq!(
+        listing.status(),
+        &Status::Failed(Failure::Forbidden),
+        "a failed snapshot without groups still ends loading"
+    );
+    assert!(listing.content().is_none());
+
+    let mut offline = snapshot(None, 2, vec![group("s1", "Started", StateKind::Started, 1)]);
+    offline.status = Status::Failed(Failure::Network);
+    listing.apply_snapshot(offline, "", |_| false);
+    assert_eq!(
+        listing.status(),
+        &Status::Failed(Failure::Offline),
+        "a lost connection keeps the rows under the Offline banner"
+    );
+    assert!(listing.content().is_some());
+}
