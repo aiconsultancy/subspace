@@ -1,0 +1,16 @@
+{
+  "title": "Pair a phone or tablet: creating the invite",
+  "description": "The screen replaces the device list while Desktop asks the API for a 5-minute invite.",
+  "background": "#212730",
+  "crop": [
+    516,
+    200,
+    1566,
+    860
+  ],
+  "panels": [
+    {
+      "image": "phone-pair-creating.png"
+    }
+  ]
+}
