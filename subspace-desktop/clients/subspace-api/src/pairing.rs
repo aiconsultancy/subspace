@@ -42,6 +42,9 @@ pub struct Invite {
     member_id: Option<Uuid>,
     expires_at: DateTime<Utc>,
     network: Option<NetworkInvite>,
+    /// The API's clock when it answered, from the response's `Date` header.
+    #[serde(skip)]
+    server_date: Option<DateTime<Utc>>,
 }
 
 #[derive(Deserialize)]
@@ -82,8 +85,15 @@ impl NetworkInvite {
 }
 
 impl Invite {
+    /// Judged by the API's clock when it sent one, so a fresh invite is not
+    /// refused because this device's clock runs ahead.
     fn is_expired(&self) -> bool {
-        self.expires_at <= Utc::now()
+        self.expires_at <= self.server_date.unwrap_or_else(Utc::now)
+    }
+
+    /// The API's clock when it issued the invite, if its response said.
+    pub fn server_date(&self) -> Option<DateTime<Utc>> {
+        self.server_date
     }
     pub fn expires_at(&self) -> DateTime<Utc> {
         self.expires_at
@@ -148,7 +158,8 @@ impl Client {
         self.get(&["me", "pairing", "invites", &id.to_string()], &[])
     }
 
-    /// Cancels a pending invite. Already-final invites are successful no-ops.
+    /// Cancels a pending invite. A 200 cancelled it, whatever its body; 404 and
+    /// 409 mean it was already final or not the caller's, so they succeed too.
     pub fn cancel_own_pairing_invite(&self, id: Uuid) -> Result<(), Error> {
         self.pairing_available()?;
         let url = self.endpoint(&["me", "pairing", "invites", &id.to_string()], &[])?;
@@ -160,8 +171,7 @@ impl Client {
         ) {
             return Ok(());
         }
-        self.read::<serde_json::Value>(transport::check_response(response)?)?;
-        Ok(())
+        transport::check_response(response).map(|_| ())
     }
 
     /// Issues a sign-in invite once. Only the issuing response contains its code.
@@ -171,12 +181,11 @@ impl Client {
 
     /// Issues a 5-minute invite for pairing a phone or tablet.
     pub fn issue_phone_invite(&self, coordinator: Option<&str>) -> Result<Invite, Error> {
-        let response = self.post_invite(
+        self.request_invite(
             &["me", "pairing", "invites"],
             json!({ "expiresInSeconds": 300 }),
             coordinator,
-        )?;
-        self.read_invite(response, coordinator)
+        )
     }
 
     pub fn issue_headscale_invite(
@@ -255,7 +264,14 @@ impl Client {
         response: Response<Body>,
         coordinator: Option<&str>,
     ) -> Result<Invite, Error> {
-        let invite: Invite = self.read(transport::check_response(response)?)?;
+        let server_date = response
+            .headers()
+            .get("date")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| DateTime::parse_from_rfc2822(value).ok())
+            .map(|date| date.with_timezone(&Utc));
+        let mut invite: Invite = self.read(transport::check_response(response)?)?;
+        invite.server_date = server_date;
         let valid = invite
             .invite
             .expose()

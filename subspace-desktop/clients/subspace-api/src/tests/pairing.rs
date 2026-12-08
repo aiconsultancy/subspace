@@ -148,6 +148,42 @@ fn a_redeemed_device_without_a_label_still_reads() {
 }
 
 #[test]
+fn a_fresh_invite_is_judged_by_the_api_clock() {
+    let issued = |date: &'static str| {
+        let server = Mock::with_headers(move |_| {
+            (
+                201,
+                vec![("Date".into(), date.into())],
+                json!({
+                    "inviteId": Uuid::from_u128(3),
+                    "invite": format!("spair1.{}", "a".repeat(64)),
+                    "expiresAt": "2020-01-01T00:05:00Z"
+                })
+                .to_string(),
+            )
+        });
+        super::client(&server)
+            .issue_phone_invite(None)
+            .map(|invite| invite.server_date())
+    };
+    // This device's clock is years ahead of the API's: the invite is fresh.
+    let date = issued("Wed, 01 Jan 2020 00:00:00 GMT").unwrap();
+    assert_eq!(date, Some("2020-01-01T00:00:00Z".parse().unwrap()));
+    // By the API's own clock it has already expired.
+    assert!(issued("Wed, 01 Jan 2020 00:06:00 GMT").is_err());
+}
+
+#[test]
+fn cancelling_an_invite_needs_no_response_body() {
+    let server = Mock::new(|_| (200, String::new()));
+    let result = super::client(&server).cancel_own_pairing_invite(Uuid::from_u128(8));
+    assert!(result.is_ok());
+    let server = Mock::new(|_| (503, "{}".into()));
+    let result = super::client(&server).cancel_own_pairing_invite(Uuid::from_u128(8));
+    assert_eq!(result.err(), Some(Error::UnexpectedStatus(503)));
+}
+
+#[test]
 fn cancelling_an_invite_ignores_not_found_and_conflict() {
     for status in [404, 409] {
         let server = Mock::new(move |_| (status, "{}".into()));
