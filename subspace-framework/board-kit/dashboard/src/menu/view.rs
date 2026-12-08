@@ -86,9 +86,7 @@ impl Menu {
             .when(option.checked, |row| {
                 row.child(div().text_color(tokens.accent).child("✓"))
             })
-            .when(row.shows_badge(), |el| {
-                el.child(Self::badge(tokens, position))
-            })
+            .children(row.badge().map(|badge| Self::badge(tokens, badge)))
     }
 
     /// holds the shell and dashboard keys off while the menu is open.
@@ -102,7 +100,7 @@ impl Menu {
     /// Body styling and selection keys. The retained host owns dismissal.
     fn popup(
         tokens: &Tokens,
-        active: usize,
+        active: Option<usize>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + ParentElement + use<> {
         v_flex()
@@ -111,7 +109,11 @@ impl Menu {
             .key_context(Self::key_context(cx.platform_info().os))
             .on_action(cx.listener(|menu, _: &MenuNext, _, cx| menu.step(1, cx)))
             .on_action(cx.listener(|menu, _: &MenuPrevious, _, cx| menu.step(-1, cx)))
-            .on_action(cx.listener(move |menu, _: &MenuPick, _, cx| menu.pick(active, cx)))
+            .on_action(cx.listener(move |menu, _: &MenuPick, _, cx| {
+                if let Some(active) = active {
+                    menu.pick(active, cx);
+                }
+            }))
             .on_action(cx.listener(|_, _: &MenuClose, _, cx| cx.emit(MenuEvent::Close)))
             .on_action(cx.listener(|m, _: &MenuPick1, _, cx| m.pick_digit(MenuPick1::DIGIT, cx)))
             .on_action(cx.listener(|m, _: &MenuPick2, _, cx| m.pick_digit(MenuPick2::DIGIT, cx)))
@@ -165,19 +167,25 @@ impl Render for Menu {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = Tokens::current(cx);
         let shown = self.shown(cx);
-        let active = self.active.min(shown.len().saturating_sub(1));
+        let active = self.active_position(&shown);
         let numbered = self.input.read(cx).value().is_empty();
         let headings = super::headings(&self.options, &shown);
+        let mut next_shortcut = 0;
         let rows: Vec<AnyElement> = shown
             .iter()
             .zip(headings)
             .enumerate()
             .map(|(position, (&index, heading))| {
+                let shortcut = (numbered && self.is_primary(index)).then(|| {
+                    let shortcut = next_shortcut;
+                    next_shortcut += 1;
+                    shortcut
+                });
                 let row = RowAt {
                     index,
                     position,
                     active,
-                    numbered,
+                    shortcut,
                 };
                 v_flex()
                     .children(heading.map(|title| Self::section_heading(&tokens, index, title)))

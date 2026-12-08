@@ -30,9 +30,36 @@ fn organisation_search_filters_the_full_inventory_and_reuses_it() {
             .map(|index| format!("example-org/repo-{index:02}"))
             .collect())
     }));
-    assert_eq!(search.search("").unwrap().len(), 30);
+    assert_eq!(search.search("").unwrap().len(), 40);
     assert_eq!(search.search(" REPO-39 ").unwrap(), ["example-org/repo-39"]);
     assert!(search.search("outside-org").unwrap().is_empty());
+    assert_eq!(*loads.lock().unwrap(), 1);
+}
+
+#[test]
+fn starred_repositories_do_not_use_the_organisation_result_limit() {
+    let repositories: Vec<String> = (0..35)
+        .map(|index| format!("example-org/repo-{index:02}"))
+        .collect();
+    let view = PickerView {
+        favourites: repositories[..30].to_vec(),
+        results: Some(repositories),
+        ..PickerView::default()
+    };
+    let scoped = super::picker_options(&view, Some(false));
+    assert_eq!(scoped.last().unwrap().label, "example-org/repo-34");
+}
+
+#[test]
+fn a_failed_organisation_load_does_not_repeat_as_the_user_types() {
+    let loads = Arc::new(Mutex::new(0));
+    let calls = loads.clone();
+    let search = OrganisationSearch::new(Arc::new(move || {
+        *calls.lock().unwrap() += 1;
+        Err("GitHub is unavailable".into())
+    }));
+    assert!(search.search("").is_err());
+    assert!(search.search("web").is_err());
     assert_eq!(*loads.lock().unwrap(), 1);
 }
 

@@ -16,10 +16,14 @@ use gpui_kit::{
 };
 
 use crate::anchored::Anchor;
-use crate::menu::{Menu, MenuAnchors, MenuContents, MenuEvent, MenuOption};
+use crate::menu::{Menu, MenuAnchors, MenuContents, MenuEvent};
 use crate::services;
 
+mod rows;
 mod scope;
+
+pub use rows::options;
+use rows::picker_options;
 use scope::OrganisationSearch;
 pub use scope::{OrganisationRepositories, ScopedPickerSetup};
 
@@ -98,55 +102,6 @@ pub struct PickerView {
     pub results: Option<Vec<String>>,
     pub query: String,
     pub filter: Option<bool>,
-}
-
-/// The options in order: the filter, the favourites that match the query,
-/// then the results that are not favourites yet.
-pub fn options(view: &PickerView) -> Vec<MenuOption> {
-    picker_options(view, None)
-}
-
-fn picker_options(view: &PickerView, search_all: Option<bool>) -> Vec<MenuOption> {
-    let query = view.query.trim().to_lowercase();
-    let mut options: Vec<MenuOption> = view
-        .filter
-        .map(|on| MenuOption {
-            section: Some(FILTER_SECTION.into()),
-            ..MenuOption::new(FILTER_VALUE, FILTER_LABEL).checked(on)
-        })
-        .into_iter()
-        .collect();
-    options.extend(search_all.map(|on| MenuOption {
-        section: Some("Search scope".into()),
-        ..MenuOption::new(SEARCH_ALL_VALUE, SEARCH_ALL_LABEL).checked(on)
-    }));
-    options.extend(
-        view.favourites
-            .iter()
-            .filter(|repo| query.is_empty() || repo.to_lowercase().contains(&query))
-            .map(|repo| repo_option(repo, true, "Favourites")),
-    );
-    let found = match (search_all, query.is_empty()) {
-        (Some(false), _) => "Organisation repositories",
-        (_, true) => "Your repositories",
-        (_, false) => "GitHub results",
-    };
-    options.extend(
-        view.results
-            .iter()
-            .flatten()
-            .filter(|repo| !is_favourite(&view.favourites, repo))
-            .map(|repo| repo_option(repo, false, found)),
-    );
-    options
-}
-
-fn repo_option(repo: &str, starred: bool, section: &'static str) -> MenuOption {
-    MenuOption {
-        starred: Some(starred),
-        section: Some(section.into()),
-        ..MenuOption::new(format!("{REPO_PREFIX}{repo}"), repo.to_owned())
-    }
 }
 
 /// What a pick in the picker asks of its owner.
@@ -243,6 +198,11 @@ impl RepositoryPicker {
         .keep_open(true)
         .owner_filtered(true);
         let menu = anchors.open(anchor, contents, window, cx)?;
+        if organisations.is_some() {
+            menu.update(cx, |menu, cx| {
+                menu.set_secondary_choice(SEARCH_ALL_VALUE, cx)
+            });
+        }
         let picker = cx.new(|cx| {
             let subscription = cx.subscribe(&menu, |picker: &mut Self, _, event, cx| {
                 picker.on_menu(event, cx);
@@ -343,6 +303,9 @@ impl RepositoryPicker {
                 let none = found.is_empty();
                 self.view.results = Some(found);
                 none.then(|| "No repositories found".into())
+            }
+            Err(error) if self.organisation_search.is_some() && !self.search_all => {
+                Some(format!("{error} Reopen the picker to retry.").into())
             }
             Err(error) => Some(format!("Search failed: {error}").into()),
         };

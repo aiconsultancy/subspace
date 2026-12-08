@@ -93,13 +93,21 @@ fn initialize(root: &Path, cx: &mut App) {
 }
 
 pub(super) fn open(root: &Path, cx: &mut TestAppContext) -> WindowHandle<Settings> {
+    open_with_token(root, Some(SAVED), cx)
+}
+
+pub(super) fn open_with_token(
+    root: &Path,
+    token: Option<&str>,
+    cx: &mut TestAppContext,
+) -> WindowHandle<Settings> {
     cx.update(|cx| initialize(root, cx));
     let path = root.join("config.json");
-    std::fs::write(
-        &path,
-        serde_json::json!({"github": {"token": SAVED}}).to_string(),
-    )
-    .unwrap();
+    let config = match token {
+        Some(token) => serde_json::json!({"github": {"token": token}}),
+        None => serde_json::json!({}),
+    };
+    std::fs::write(&path, config.to_string()).unwrap();
     let file = SettingsFile::open(&path).unwrap();
     let accounts = GitHubAccounts {
         logins: vec![INITIAL.into(), OTHER.into()],

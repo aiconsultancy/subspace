@@ -4,7 +4,7 @@
 //! PRs board's own Repositories control, which saves each star at once,
 //! these edits stay in the draft until Save.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::{App, Context, Entity, Subscription, Window};
 use subspace_client_github::Client;
@@ -104,17 +104,24 @@ fn github_search(
 ) -> Option<(RepositorySearch, OrganisationRepositories)> {
     let services = cx.try_global::<subspace_dashboard::Services>()?;
     let client = Arc::new(Client::new(services.credentials.clone()));
+    let lookup_client = client.clone();
+    let login = OnceLock::new();
+    let resolve = Arc::new(move || {
+        login
+            .get_or_init(|| repository_login(&lookup_client, account.as_deref()))
+            .clone()
+    });
     let all_client = client.clone();
-    let all_account = account.clone();
+    let all_login = resolve.clone();
     let search: RepositorySearch = Arc::new(move |text: &str| {
-        let login = repository_login(&all_client, all_account.as_deref())?;
+        let login = all_login()?;
         all_client
             .repositories(&login, text)
             .map(|found| found.into_iter().map(|repo| repo.full_name).collect())
             .map_err(|error| error.to_string())
     });
     let organisations: OrganisationRepositories = Arc::new(move || {
-        let login = repository_login(&client, account.as_deref())?;
+        let login = resolve()?;
         client
             .organisation_repositories(&login)
             .map(|found| found.into_iter().map(|repo| repo.full_name).collect())

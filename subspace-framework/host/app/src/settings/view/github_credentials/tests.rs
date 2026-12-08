@@ -7,7 +7,9 @@ use subspace_core::settings::{SettingsFile, TokenEdit};
 use subspace_dashboard::prefs;
 
 use crate::settings::{Settings, SettingsPage, form::GITHUB_TOKEN};
-use fixture::{INITIAL, OTHER, REPLACEMENT, identities, navigate, open, page, rendered};
+use fixture::{
+    INITIAL, OTHER, REPLACEMENT, identities, navigate, open, open_with_token, page, rendered,
+};
 
 /// The Account page's GitHub draft: the account select and the masked saved
 /// token under Advanced, open because a token is saved.
@@ -37,11 +39,8 @@ fn assert_account_controls(window: &mut Window) {
 
 /// A Space or extension page's one GitHub line: the active account and Go
 /// to Account, with no account select or token of its own.
-fn assert_summary(window: &mut Window, active: &str, repositories: bool) {
-    assert_eq!(
-        window.find("settings-github-summary").label(),
-        Some(format!("GitHub account {active}").as_str())
-    );
+fn assert_summary(window: &mut Window, label: &str, repositories: bool) {
+    assert_eq!(window.find("settings-github-summary").label(), Some(label));
     assert!(window.find("settings-github-open-account").visible());
     assert!(window.try_find("settings-github-account").is_none());
     assert!(window.try_find("secret-input").is_none());
@@ -52,7 +51,7 @@ fn assert_summary(window: &mut Window, active: &str, repositories: bool) {
 }
 
 #[gpui_kit::test]
-fn space_pages_show_the_active_account_and_go_to_account_which_holds_the_one_draft(
+fn space_pages_show_the_saved_token_override_and_open_the_one_account_draft(
     cx: &mut TestAppContext,
 ) {
     let root = tempfile::tempdir().unwrap();
@@ -66,7 +65,11 @@ fn space_pages_show_the_active_account_and_go_to_account_which_holds_the_one_dra
     ] {
         navigate(settings, destination, cx);
         rendered(settings, cx, |window, _| {
-            assert_summary(window, INITIAL, destination.starts_with("board:"))
+            assert_summary(
+                window,
+                "GitHub uses a saved token",
+                destination.starts_with("board:"),
+            )
         });
         rendered(settings, cx, |window, cx| {
             window.click("settings-github-open-account", cx)
@@ -116,7 +119,7 @@ fn account_selection_restores_focus_and_every_space_follows_the_draft_until_save
     cx: &mut TestAppContext,
 ) {
     let root = tempfile::tempdir().unwrap();
-    let settings = open(root.path(), cx);
+    let settings = open_with_token(root.path(), None, cx);
     navigate(settings, "app:account", cx);
     choose_other(settings, cx);
     settings
@@ -139,7 +142,11 @@ fn account_selection_restores_focus_and_every_space_follows_the_draft_until_save
     for destination in ["board:github", "board:actions", "extension:fixture-import"] {
         navigate(settings, destination, cx);
         rendered(settings, cx, |window, _| {
-            assert_summary(window, OTHER, destination.starts_with("board:"))
+            assert_summary(
+                window,
+                &format!("GitHub account {OTHER}"),
+                destination.starts_with("board:"),
+            )
         });
     }
     navigate(settings, "app:account", cx);

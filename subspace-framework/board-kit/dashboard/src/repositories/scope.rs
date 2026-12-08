@@ -7,8 +7,6 @@ use super::PickerSetup;
 /// Loads the active account's organisation repositories in display order.
 pub type OrganisationRepositories = Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync>;
 
-const MAX_RESULTS: usize = 30;
-
 /// Adds an organisation-only default to the standard repository search.
 pub struct ScopedPickerSetup {
     pub(super) setup: PickerSetup,
@@ -30,7 +28,7 @@ impl PickerSetup {
 /// One membership inventory per open picker, reused while the user types.
 pub(super) struct OrganisationSearch {
     load: OrganisationRepositories,
-    repositories: Mutex<Option<Vec<String>>>,
+    repositories: Mutex<Option<Result<Vec<String>, String>>>,
 }
 
 impl OrganisationSearch {
@@ -46,15 +44,14 @@ impl OrganisationSearch {
             .repositories
             .lock()
             .map_err(|_| "Could not read organisation repositories.")?;
-        if repositories.is_none() {
-            *repositories = Some((self.load)()?);
-        }
+        let repositories = repositories
+            .get_or_insert_with(|| (self.load)())
+            .as_ref()
+            .map_err(Clone::clone)?;
         let query = query.trim().to_lowercase();
         Ok(repositories
             .iter()
-            .flatten()
             .filter(|repo| repo.to_lowercase().contains(&query))
-            .take(MAX_RESULTS)
             .cloned()
             .collect())
     }

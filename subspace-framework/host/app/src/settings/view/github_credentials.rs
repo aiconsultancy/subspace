@@ -113,8 +113,10 @@ fn advanced(settings: &Settings, tokens: &Tokens, cx: &mut Context<Settings>) ->
 /// button to Application › Account, where GitHub is signed in.
 pub(super) fn summary(settings: &Settings, tokens: &Tokens, cx: &mut Context<Settings>) -> Div {
     let active = active_account(settings, cx);
-    let account = match &active {
-        Some(login) => h_flex()
+    let saved_token = settings.file.token_present("github");
+    let account = match (saved_token, &active) {
+        (true, _) => h_flex().child("Using saved token"),
+        (false, Some(login)) => h_flex()
             .gap_2()
             .min_w_0()
             .child(div().min_w_0().text_color(tokens.fg).child(login.clone()))
@@ -123,7 +125,7 @@ pub(super) fn summary(settings: &Settings, tokens: &Tokens, cx: &mut Context<Set
                     .text_color(tokens.muted)
                     .child(settings.github.accounts.source(login).label()),
             ),
-        None => h_flex()
+        (false, None) => h_flex()
             .min_w_0()
             .text_color(tokens.muted)
             .child(text::NO_ACTIVE_ACCOUNT),
@@ -141,7 +143,11 @@ pub(super) fn summary(settings: &Settings, tokens: &Tokens, cx: &mut Context<Set
             .id("settings-github-summary")
             .test_support()
             .role(Role::Group)
-            .aria_label(summary_label(active.as_deref()))
+            .aria_label(if saved_token {
+                "GitHub uses a saved token".into()
+            } else {
+                summary_label(active.as_deref())
+            })
             .w_full()
             .gap_3()
             .min_h_6()
