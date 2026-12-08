@@ -210,9 +210,8 @@ impl Issues {
         self.set_access(parts.access, cx);
         let previous = self.project.clone();
         self.set_projects(parts.projects, cx);
-        let status = parts.list.status().clone();
         if crate::initiative::no_initiative_projects(self) {
-            self.show_status(status, cx);
+            self.show_status(parts.list.status().clone(), cx);
             return;
         }
         // The hub names no team for All teams, as the list query does.
@@ -225,7 +224,6 @@ impl Issues {
             return;
         }
         self.apply_list(parts.list, cx);
-        self.show_status(status, cx);
         self.check_hidden_matches(cx);
     }
 
@@ -257,15 +255,8 @@ impl Issues {
         self.sync_lines(cx);
     }
 
-    fn show_status(&mut self, status: Status, cx: &mut Context<Self>) {
-        match status {
-            Status::Failed(Failure::Network) if self.listing.content().is_some() => {
-                return self.show_failure(Failure::Offline, cx);
-            }
-            Status::Failed(failure) => return self.show_failure(failure, cx),
-            Status::Loading => self.listing.start_read(),
-            Status::Idle => self.listing.idle(),
-        }
+    pub(crate) fn show_status(&mut self, status: Status, cx: &mut Context<Self>) {
+        self.listing.apply_status(status);
         self.sync_lines(cx);
     }
 
@@ -288,11 +279,6 @@ impl Issues {
         self.search_pages.clear();
         self.listing.clear();
         self.read_visible(cx);
-        self.sync_lines(cx);
-    }
-
-    pub(crate) fn show_failure(&mut self, failure: Failure, cx: &mut Context<Self>) {
-        self.listing.failed(failure);
         self.sync_lines(cx);
     }
 }

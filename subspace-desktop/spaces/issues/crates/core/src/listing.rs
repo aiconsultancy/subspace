@@ -355,8 +355,9 @@ impl Listing {
         }
     }
 
-    /// How the snapshot's read ended, as the list shows it.
-    fn apply_status(&mut self, status: Status) {
+    /// How a read ended, as the list shows it: a lost connection keeps the
+    /// rows under the Offline banner; every other failure clears them.
+    pub fn apply_status(&mut self, status: Status) {
         match status {
             Status::Idle => self.idle(),
             Status::Loading => self.start_read(),
