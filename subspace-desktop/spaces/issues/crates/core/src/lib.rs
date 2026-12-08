@@ -5,6 +5,13 @@
 //!
 //! The views, their GPUI types and the board stay in `spaces/issues`. Nothing
 //! here reads or writes the network; the Space owns the hub and its reads.
+//!
+//! The public surface is what the Space uses: no item is exported in
+//! anticipation of another caller, and no signature names a type the crate
+//! itself cannot be used to write down.
+
+#![warn(unreachable_pub)]
+#![warn(unnameable_types)]
 
 pub mod filters;
 pub mod listing;

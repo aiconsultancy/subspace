@@ -1,5 +1,4 @@
 //! Synthetic numeric-loopback Subspace API for board interaction tests.
-pub(crate) use crate::fixtures::row;
 use crate::{Issues, fixture, link};
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
@@ -11,6 +10,7 @@ use std::time::{Duration, Instant};
 use subspace_api_client::hub::Hub;
 use subspace_framework::client_test_support::{Mock, Request};
 use subspace_framework::dashboard::Dashboard as _;
+pub(crate) use subspace_issues_core::test_support::row;
 pub(crate) const TITLE: &str = "Fixture sample tracker";
 pub(crate) const LATER_TITLE: &str = "Fixture later sample";
 pub(crate) const CURSOR: &str = "fixture-cursor-secret";

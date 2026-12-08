@@ -9,11 +9,11 @@ use gpui_kit::test::TestWindowExt as _;
 use subspace_framework::dashboard::{Dashboard as _, ListDashboard as _};
 
 use super::{choice, connected, design_groups, listed, mount, press, render, requests, selected};
-use crate::fixtures::{issue, project};
 use crate::model::{ProjectScope, SubIssues, Tab};
 use crate::requests::Request;
 use crate::view::lanes::more_retry_id;
 use subspace_issues_core::listing::More;
+use subspace_issues_core::test_support::{issue, project};
 
 #[gpui_kit::test]
 fn a_ready_profile_reads_the_active_list_with_the_default_project(cx: &mut TestAppContext) {

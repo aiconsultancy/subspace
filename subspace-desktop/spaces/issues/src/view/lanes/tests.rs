@@ -3,9 +3,9 @@ use subspace_framework::dashboard::Tone;
 use subspace_framework::lucide::IconName;
 
 use super::{Lanes, label_rgb, short_date, state_icon};
-use crate::fixtures::issue;
 use crate::model::{IssuePriority, StateKind};
 use crate::view::progress::{Figure, shown_progress};
+use subspace_issues_core::test_support::issue;
 
 #[gpui_kit::test]
 fn identifiers_use_the_code_font_role(cx: &mut gpui_kit::TestAppContext) {
@@ -118,8 +118,9 @@ fn issue_rows_name_both_roles_and_empty_slots(cx: &mut gpui_kit::TestAppContext)
 
     let (board, cx) = listed(cx);
     let mut groups = design_groups();
-    groups[0].rows[0].fields.owner =
-        Some(serde_json::from_value(crate::fixtures::person("Rosa Fixture")).unwrap());
+    groups[0].rows[0].fields.owner = Some(
+        serde_json::from_value(subspace_issues_core::test_support::person("Rosa Fixture")).unwrap(),
+    );
     board.update(cx, |board, cx| board.show_groups(groups, true, cx));
     render(cx);
 

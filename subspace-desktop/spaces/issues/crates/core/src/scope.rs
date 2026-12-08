@@ -29,20 +29,20 @@ impl NoOrganisation {
     pub fn current() -> Self {
         Self::from_status(&nett::snapshot().status)
     }
-    pub fn from_status(status: &nett::Status) -> Self {
+    pub(crate) fn from_status(status: &nett::Status) -> Self {
         if *status == nett::Status::None {
             Self::NoneEligible
         } else {
             Self::Choose
         }
     }
-    pub fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Choose => "Choose an organisation",
             Self::NoneEligible => "No organisation available",
         }
     }
-    pub fn message(self) -> &'static str {
+    pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Choose => "Choose the organisation to work in from the Organisation menu.",
             Self::NoneEligible => {
@@ -57,7 +57,7 @@ impl NoOrganisation {
             Self::NoneEligible => "No organisation available",
         }
     }
-    pub fn actions(self) -> Vec<ScreenAction> {
+    pub(crate) fn actions(self) -> Vec<ScreenAction> {
         match self {
             Self::Choose => Vec::new(),
             Self::NoneEligible => vec![ScreenAction::Retry],
@@ -183,7 +183,7 @@ pub fn scope_line(profile: &str, access: &Access) -> String {
 }
 /// How changes made elsewhere arrive, or nothing before the board is
 /// signed in.
-pub fn live_line(access: &Access, live: LiveStatus) -> Option<&'static str> {
+pub(crate) fn live_line(access: &Access, live: LiveStatus) -> Option<&'static str> {
     if !matches!(access, Access::Ready { .. }) {
         return None;
     }

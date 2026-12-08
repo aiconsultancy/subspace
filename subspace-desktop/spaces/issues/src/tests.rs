@@ -32,12 +32,12 @@ use subspace_framework::dashboard::workspace::{SpaceDock, SpaceDocks};
 use subspace_framework::dashboard::{Dashboard as _, ListDashboard as _};
 
 use crate::Issues;
-use crate::fixtures::{issue, person};
 use crate::model::{ProjectScope, StateKind, SubIssues, Tab};
 use crate::requests::{ListChoice, Request};
 use crate::view::lanes::lead_id;
 use subspace_issues_core::listing::{IssueGroup, More};
 use subspace_issues_core::scope::Access;
+use subspace_issues_core::test_support::{issue, person};
 
 /// The design's capture size.
 const WIDTH: f32 = 1440.;
@@ -214,7 +214,12 @@ pub(crate) fn listed_at(
 ) -> (Entity<Issues>, &mut VisualTestContext) {
     let (board, cx) = mount_at(cx, width);
     board.update(cx, |board, cx| {
-        board.set_projects(vec![crate::fixtures::project("SUB", "Subspace", false)], cx);
+        board.set_projects(
+            vec![subspace_issues_core::test_support::project(
+                "SUB", "Subspace", false,
+            )],
+            cx,
+        );
         board.set_access(connected(), cx);
         board.set_project(ProjectScope::Project("SUB".into()), cx);
         board.show_groups(design_groups(), true, cx);

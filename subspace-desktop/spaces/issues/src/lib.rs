@@ -32,8 +32,6 @@ mod view;
 mod view_menu;
 
 #[cfg(test)]
-mod fixtures;
-#[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;

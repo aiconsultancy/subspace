@@ -81,7 +81,7 @@ pub fn access(status: &HubStatus, me: Option<&subspace_api_client::model::Me>) -
 
 /// The list's read status: reading, a read error that keeps the list in
 /// view, or settled.
-pub fn list_status(status: &HubStatus, loading: bool) -> Status {
+pub(crate) fn list_status(status: &HubStatus, loading: bool) -> Status {
     if loading {
         return Status::Loading;
     }
@@ -93,7 +93,7 @@ pub fn list_status(status: &HubStatus, loading: bool) -> Status {
 
 /// The hub's groups as the board draws them. A project's group takes its
 /// workflow state's name; a state type's takes Subspace API's default name.
-pub fn groups(
+pub(crate) fn groups(
     list: &IssueGroups,
     projects: &[Project],
     pages: impl Fn(usize) -> (bool, bool),
@@ -134,7 +134,7 @@ fn group_name(group: &subspace_api_client::model::IssueGroup, projects: &[Projec
 }
 
 /// What lies past a group's loaded rows, as the hub's `load_more` reads it.
-pub fn more(
+pub(crate) fn more(
     group: &subspace_api_client::model::IssueGroup,
     (loading, failed): (bool, bool),
 ) -> More {

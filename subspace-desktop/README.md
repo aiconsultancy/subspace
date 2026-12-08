@@ -384,11 +384,11 @@ spaces/space-lab            subspace-space-lab-board       alpha native dashboar
 spaces/space-lab/crates/mxc-worker subspace-mxc-worker     MXC Seatbelt worker adapter; unsupported platforms fail closed
 spaces/irc                  subspace-irc-board             IRC networks, channels and private messages ([docs](docs/irc.md))
 spaces/issues               subspace-issues-board          Subspace issues, activity, comments and attachments
+spaces/issues/crates/core   subspace-issues-core           the Issues Space's logic without a UI, shared with the app
 spaces/decisions            subspace-decisions-board       Subspace decisions and revision history
 spaces/web                  subspace-web-board             web pages and installed web Spaces in a native web view
 clients/irc                 subspace-client-irc            IRC and IRCv3 protocol, connections and runtime
 clients/subspace-api        subspace-api-client            Subspace API reads, writes, live updates and development sign-in
-clients/issues-core         subspace-issues-core           the Issues Space's logic without a UI, shared with the app
 clients/fleet               subspace-client-fleet          Stargate Fleet API reads and stream, per-fleet tokens and the fleet service ([docs](docs/fleet-api.md))
 terminal/panel              subspace-terminal-panel        the docked terminal panel (excluded Zig workspace, feature `terminal`; [docs](docs/terminal.md))
 terminal/runtime            subspace-terminal              PTY/ConPTY sessions with libghostty VT emulation (excluded Zig workspace)

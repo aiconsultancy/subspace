@@ -13,7 +13,11 @@ there is no organisation selection. The
 `subspace_api_client`) owns transport, wire models, queries, the shared hub,
 reference resolution and memory-only state. It has no GPUI dependency.
 `spaces/issues` owns presentation, navigation and the contract responder.
-Blocking client calls run in the hub or `cx.background_spawn`, never in render.
+Its GPUI-free logic (the list, filters, scope wording, Markdown and property
+choices) lives in `spaces/issues/crates/core` (package
+`subspace-issues-core`, Rust import `subspace_issues_core`), which the app
+shares too. Blocking client calls run in the hub or `cx.background_spawn`,
+never in render.
 
 The only built-in profile has id `subspace-api`, name **Subspace API**, and
 the base URL the build config or `SUBSPACE_API_URL` names, normalised to

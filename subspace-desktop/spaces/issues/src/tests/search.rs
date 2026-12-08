@@ -7,8 +7,9 @@ use gpui_kit::{AnyView, Context, Focusable as _, IntoElement, Render, TestAppCon
 use subspace_framework::dashboard::{DashboardHandle, ListDashboard as _, secondary};
 
 use super::{design_groups, listed, requests};
-use crate::{fixtures::issue, requests::Request};
+use crate::requests::Request;
 use subspace_issues_core::listing::More;
+use subspace_issues_core::test_support::issue;
 
 struct FindView(AnyView);
 

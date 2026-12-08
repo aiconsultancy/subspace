@@ -5,8 +5,8 @@ use subspace_api_client::initiatives::Catalog;
 
 use super::{connected, has, mount, render, requests};
 use crate::docks::Dock;
-use crate::fixtures::project;
 use crate::model::ProjectScope;
+use subspace_issues_core::test_support::project;
 
 fn selected_initiative(shared: &Entity<Catalog>, cx: &mut VisualTestContext) -> Option<String> {
     shared.read_with(cx, |catalog, _| {

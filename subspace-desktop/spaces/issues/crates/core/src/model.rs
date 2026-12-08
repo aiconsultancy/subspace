@@ -141,7 +141,7 @@ impl ProjectScope {
 const ALL_PROJECTS_KEY: &str = "*";
 
 /// Prefer the only active project; otherwise show all projects.
-pub fn default_project(projects: &[Project]) -> ProjectScope {
+pub(crate) fn default_project(projects: &[Project]) -> ProjectScope {
     let mut active = projects
         .iter()
         .filter(|project| project.archived_at.is_none());
@@ -205,7 +205,7 @@ impl StateKind {
 
     /// A group's name when the list is grouped by state type, for All
     /// projects, and no workflow names it.
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         STATE_LABELS[self as usize]
     }
 }

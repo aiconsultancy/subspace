@@ -79,3 +79,8 @@ pub fn group(key: &str, name: &str, kind: StateKind, rows: usize) -> IssueGroup 
         more: More::None,
     }
 }
+
+/// A fictional person, as a record names an owner, assignee or creator.
+pub fn person(name: &str) -> Value {
+    json!({"userId": format!("user-{name}"), "displayName": name, "isFormerMember": false, "kind": "human"})
+}

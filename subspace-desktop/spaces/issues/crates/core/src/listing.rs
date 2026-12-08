@@ -11,7 +11,7 @@ use subspace_api_client::model::IssueListItem;
 use crate::model::StateKind;
 
 /// Activating the board reads the list again once its last read is older.
-pub const STALE_AFTER: Duration = Duration::from_secs(60);
+pub(crate) const STALE_AFTER: Duration = Duration::from_secs(60);
 
 /// One state group of the list, from the grouped read: a workflow state of
 /// one project, or a state type for All projects.
@@ -61,13 +61,13 @@ pub enum Failure {
 impl Failure {
     /// Only losing the connection keeps what this session already read,
     /// under the Offline banner; any other failure stands in for the list.
-    pub fn keeps_content(&self) -> bool {
+    pub(crate) fn keeps_content(&self) -> bool {
         *self == Failure::Offline
     }
 
     /// States about the account rather than the list hide the tabs and
     /// toolbar, which can't help.
-    pub fn is_account_level(&self) -> bool {
+    pub(crate) fn is_account_level(&self) -> bool {
         matches!(
             self,
             Failure::Edge | Failure::Forbidden | Failure::Organisation
@@ -94,8 +94,8 @@ pub enum Status {
 /// Reload, a stale activation or a cursor's recovery, has another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListId {
-    pub generation: ScopeGeneration,
-    pub installation: u64,
+    pub(crate) generation: ScopeGeneration,
+    pub(crate) installation: u64,
 }
 
 /// The list's content and read status for the current scope.
@@ -284,4 +284,4 @@ pub fn updated(read_at: Instant, now: Instant) -> String {
 
 #[cfg(test)]
 #[path = "tests/listing.rs"]
-pub mod tests;
+pub(crate) mod tests;
