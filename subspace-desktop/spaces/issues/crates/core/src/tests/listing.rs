@@ -2,7 +2,9 @@ use std::time::{Duration, Instant};
 
 use subspace_api_client::hub::ScopeGeneration;
 
-use super::{Failure, ListId, Listing, More, STALE_AFTER, Status, updated};
+use super::{
+    Failure, IssueGroup, ListId, ListSnapshot, Listing, More, STALE_AFTER, Status, updated,
+};
 use crate::model::StateKind;
 use crate::test_support::group;
 
@@ -147,4 +149,97 @@ fn a_group_without_a_total_counts_its_rows() {
     assert_eq!(listing.issue_count(), Some(7));
     assert!(listing.group_mut("s2").is_some());
     assert!(listing.group_mut("s9").is_none());
+}
+
+/// One snapshot's list with every part set, for the transition tests.
+fn snapshot(list: Option<ListId>, revision: u64, groups: Vec<IssueGroup>) -> ListSnapshot {
+    ListSnapshot {
+        groups: Some(groups),
+        list_project: Some("SUB".into()),
+        read_at: Some(Instant::now()),
+        list,
+        request_revision: revision,
+        status: Status::Idle,
+        hidden_subissues_count: Some(2),
+        my_issues_count: Some(3),
+    }
+}
+
+#[test]
+fn a_snapshot_from_another_list_replaces_its_rows_paging_and_counts_together() {
+    let first = ListId {
+        generation: ScopeGeneration::default(),
+        installation: 1,
+    };
+    let second = ListId {
+        installation: 2,
+        ..first
+    };
+    let mut listing = Listing::default();
+    listing.follow_list(Some(first));
+    listing.asked_first_page("done");
+    let mut done = group("done", "Done", StateKind::Completed, 0);
+    done.more = More::Unread;
+    listing.settle_unread(std::slice::from_mut(&mut done));
+    assert_eq!(
+        done.more,
+        More::None,
+        "the first list completed its empty first page"
+    );
+
+    let adopted = listing.apply_snapshot(
+        snapshot(
+            Some(second),
+            1,
+            vec![group("s2", "Todo", StateKind::Unstarted, 1)],
+        ),
+        "",
+        |_| false,
+    );
+
+    assert!(adopted.list_changed, "the snapshot named another list");
+    assert!(adopted.first_pages.is_empty());
+    assert_eq!(
+        listing.groups().unwrap()[0].key,
+        "s2",
+        "the rows are the snapshot's own"
+    );
+    assert_eq!(listing.hidden_subissues_count(), Some(2));
+    assert_eq!(listing.my_issues_count(), Some(3));
+    assert_eq!(listing.status(), &Status::Idle);
+    let mut again = group("done", "Done", StateKind::Completed, 0);
+    again.more = More::Unread;
+    listing.settle_unread(std::slice::from_mut(&mut again));
+    assert_eq!(again.more, More::Unread, "the new list asks again");
+}
+
+#[test]
+fn a_snapshot_for_the_same_list_keeps_the_paging_it_completed() {
+    let list = ListId {
+        generation: ScopeGeneration::default(),
+        installation: 1,
+    };
+    let mut listing = Listing::default();
+    listing.follow_list(Some(list));
+    listing.asked_first_page("done");
+    let mut done = group("done", "Done", StateKind::Completed, 0);
+    done.more = More::Unread;
+    listing.settle_unread(std::slice::from_mut(&mut done));
+    assert_eq!(done.more, More::None);
+
+    let adopted = listing.apply_snapshot(
+        snapshot(
+            Some(list),
+            1,
+            vec![group("s1", "Started", StateKind::Started, 1)],
+        ),
+        "",
+        |_| false,
+    );
+
+    assert!(!adopted.list_changed, "the snapshot names the same list");
+    let mut again = group("done", "Done", StateKind::Completed, 0);
+    again.more = More::Unread;
+    listing.settle_unread(std::slice::from_mut(&mut again));
+    assert_eq!(again.more, More::None, "the completed page still stands");
 }

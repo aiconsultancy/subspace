@@ -18,7 +18,7 @@ use subspace_issues_core::listing::{Listing, More, Status};
 use subspace_issues_core::scope::Access;
 
 mod search;
-pub(crate) use search::SearchFallback;
+pub(crate) use search::{SearchFallback, group_folded};
 
 /// Selecting a row this close to its group's end reads the next page.
 const NEAR_END_ROWS: usize = 3;
@@ -279,18 +279,22 @@ impl Issues {
         let key = lines::group_key(group);
         let folding = !self.list.is_folded(&key);
         let ask = *self.listing.status() != Status::Loading;
-        if let Some(found) = self.listing.group_mut(group) {
-            let kind = found.kind;
-            let first_read = !folding && ask && found.more == More::Unread;
-            if first_read {
-                found.more = More::Loading;
-            }
-            self.record_fold(group, kind, folding, cx);
-            if first_read {
-                self.listing.asked_first_page(group);
-                let group = group.to_owned();
-                self.request(Request::Group { group }, cx);
-            }
+        let found = self
+            .listing
+            .groups()
+            .and_then(|groups| groups.iter().find(|found| found.key == group));
+        let Some((kind, unread)) = found.map(|found| (found.kind, found.more == More::Unread))
+        else {
+            return;
+        };
+        let first_read = !folding && ask && unread;
+        if first_read {
+            self.listing.read_first_page(group);
+        }
+        self.record_fold(group, kind, folding, cx);
+        if first_read {
+            let group = group.to_owned();
+            self.request(Request::Group { group }, cx);
         }
         if self.sub_issues == SubIssues::Nested {
             self.sync_lines(cx);
@@ -301,13 +305,9 @@ impl Issues {
 
     /// Reads a group's next page when it waits or failed.
     pub(crate) fn read_more(&mut self, group: &str, cx: &mut Context<Self>) {
-        let Some(found) = self.listing.group_mut(group) else {
-            return;
-        };
-        if !matches!(found.more, More::Available | More::Failed) {
+        if !self.listing.read_more(group) {
             return;
         }
-        found.more = More::Loading;
         let group = group.to_owned();
         self.request(Request::More { group }, cx);
         self.sync_lines(cx);

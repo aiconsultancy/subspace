@@ -8,7 +8,7 @@ use gpui_kit::Context;
 use crate::Issues;
 use crate::link::{self, Link};
 use crate::requests::Request;
-use subspace_issues_core::listing::{Failure, IssueGroup, More, Status};
+use subspace_issues_core::listing::{Failure, ListSnapshot, Status};
 use subspace_issues_core::scope::Access;
 use subspace_issues_core::sync::{self, HubView};
 
@@ -204,17 +204,13 @@ impl Issues {
 
     /// The board's state follows one snapshot.
     pub(crate) fn apply_view(&mut self, view: HubView, cx: &mut Context<Self>) {
-        let profile_name = view.profile_name().to_owned();
-        let access = view.access().clone();
-        let projects = view.projects().to_vec();
-        let live = view.live();
-        let list = view.into_list();
-        self.profile_label = Some(profile_name);
-        self.live = live;
-        self.set_access(access, cx);
+        let parts = view.into_parts();
+        self.profile_label = Some(parts.profile_name);
+        self.live = parts.live;
+        self.set_access(parts.access, cx);
         let previous = self.project.clone();
-        self.set_projects(projects, cx);
-        let status = list.status().clone();
+        self.set_projects(parts.projects, cx);
+        let status = parts.list.status().clone();
         if crate::initiative::no_initiative_projects(self) {
             self.show_status(status, cx);
             return;
@@ -224,26 +220,39 @@ impl Issues {
             crate::model::ProjectScope::Project(key) => Some(key.as_str()),
             crate::model::ProjectScope::AllProjects => None,
         };
-        let previous_list = list.has_groups() && list.list_project() != listed;
+        let previous_list = parts.list.has_groups() && parts.list.list_project() != listed;
         if self.initiative_id.is_some() && (self.project != previous || previous_list) {
             return;
         }
-        if self.listing.follow_list(list.list_id()) {
-            self.invalidate_search_result();
-        }
-        self.listing.follow_request(list.request_revision());
-        self.listing
-            .set_counts(list.hidden_subissues_count(), list.my_issues_count());
-        let read_at = list.read_at();
-        match list.into_groups() {
-            Some(groups) => self.show_groups(groups, status != Status::Loading, cx),
-            None => self.listing.forget_groups(),
-        }
-        if let Some(read_at) = read_at {
-            self.listing.set_read_at(read_at);
-        }
+        self.apply_list(parts.list, status != Status::Loading, cx);
         self.show_status(status, cx);
         self.check_hidden_matches(cx);
+    }
+
+    /// Adopt one snapshot's list and ask for what it leaves to read.
+    fn apply_list(&mut self, list: ListSnapshot, ask: bool, cx: &mut Context<Self>) {
+        let nested = self.sub_issues == crate::model::SubIssues::Nested;
+        let query = &self.query;
+        let folds = &self.folds;
+        let search_folds = &self.search_folds;
+        let adopted = self.listing.apply_snapshot(list, query, |group| {
+            ask && (nested || !crate::board::group_folded(folds, search_folds, query, group))
+        });
+        if adopted.list_changed {
+            self.invalidate_search_result();
+        }
+        let nothing_asked = adopted.first_pages.is_empty();
+        for group in adopted.first_pages {
+            self.request(Request::Group { group }, cx);
+        }
+        let next = (ask && nothing_asked)
+            .then(|| self.next_search_page())
+            .flatten();
+        if let Some(group) = next {
+            self.read_more(&group, cx);
+        } else {
+            self.sync_lines(cx);
+        }
     }
 
     fn show_status(&mut self, status: Status, cx: &mut Context<Self>) {
@@ -282,28 +291,24 @@ impl Issues {
 
     /// Read first pages for open groups, and for folded groups in the nested
     /// view since they can contain children of an open group’s parents.
+    #[cfg(test)]
     pub(crate) fn show_groups(
         &mut self,
-        mut groups: Vec<IssueGroup>,
+        groups: Vec<subspace_issues_core::listing::IssueGroup>,
         ask: bool,
         cx: &mut Context<Self>,
     ) {
-        subspace_issues_core::listing::prepare_search_groups(&mut groups, &self.query);
-        self.listing.settle_unread(&mut groups);
-        let mut waiting = Vec::new();
         let nested = self.sub_issues == crate::model::SubIssues::Nested;
-        for group in &mut groups {
-            if ask && group.more == More::Unread && (nested || !self.group_folded(group)) {
-                group.more = More::Loading;
-                waiting.push(group.key.clone());
-            }
-        }
+        let query = &self.query;
+        let folds = &self.folds;
+        let search_folds = &self.search_folds;
+        let waiting = self.listing.show_groups(groups, query, |group| {
+            ask && (nested || !crate::board::group_folded(folds, search_folds, query, group))
+        });
         let next = (ask && waiting.is_empty())
-            .then(|| self.next_search_page(&groups))
+            .then(|| self.next_search_page())
             .flatten();
-        self.listing.loaded(groups, Instant::now());
         for group in waiting {
-            self.listing.asked_first_page(&group);
             self.request(Request::Group { group }, cx);
         }
         if let Some(group) = next {

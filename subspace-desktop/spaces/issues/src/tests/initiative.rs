@@ -227,7 +227,7 @@ fn a_nett_initiative_under_all_teams_shows_its_rows(cx: &mut TestAppContext) {
         board.set_project(ProjectScope::AllProjects, cx);
         board.initiative_id = Some("ops".into());
         board.listing.forget_groups();
-        let view = subspace_issues_core::sync::HubView::fixture(
+        let view = subspace_issues_core::test_support::view(
             connected(),
             board.projects.clone(),
             Some(Vec::new()),

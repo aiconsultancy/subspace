@@ -3,10 +3,13 @@
 //! through its `test-support` feature, so a fixture has one definition.
 
 use serde_json::{Value, json};
+use subspace_api_client::hub::LiveStatus;
 use subspace_api_client::model::{IssueListItem, Project};
 
-use crate::listing::{IssueGroup, More};
+use crate::listing::{IssueGroup, ListSnapshot, More, Status};
 use crate::model::StateKind;
+use crate::scope::Access;
+use crate::sync::HubView;
 
 pub fn project(key: &str, name: &str, archived: bool) -> Project {
     serde_json::from_value(json!({
@@ -83,4 +86,24 @@ pub fn group(key: &str, name: &str, kind: StateKind, rows: usize) -> IssueGroup 
 /// A fictional person, as a record names an owner, assignee or creator.
 pub fn person(name: &str) -> Value {
     json!({"userId": format!("user-{name}"), "displayName": name, "isFormerMember": false, "kind": "human"})
+}
+
+/// A hub view carrying only this list, for the Space's tests.
+pub fn view(access: Access, projects: Vec<Project>, groups: Option<Vec<IssueGroup>>) -> HubView {
+    HubView {
+        profile_name: "Fixture".into(),
+        access,
+        projects,
+        live: LiveStatus::Off,
+        list: ListSnapshot {
+            groups,
+            list_project: None,
+            read_at: None,
+            list: None,
+            request_revision: 0,
+            status: Status::Idle,
+            hidden_subissues_count: None,
+            my_issues_count: None,
+        },
+    }
 }

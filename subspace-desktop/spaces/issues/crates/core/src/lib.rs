@@ -14,11 +14,13 @@
 #![warn(unnameable_types)]
 
 pub mod filters;
+mod groups;
 pub mod listing;
 pub mod markdown;
 pub mod model;
 pub mod properties;
 pub mod scope;
+mod snapshot;
 pub mod sync;
 
 #[cfg(any(test, feature = "test-support"))]

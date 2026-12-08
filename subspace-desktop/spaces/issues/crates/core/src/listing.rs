@@ -5,107 +5,20 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use subspace_api_client::hub::ScopeGeneration;
-use subspace_api_client::model::IssueListItem;
-
+pub use crate::groups::{
+    Content, Failure, IssueGroup, ListId, More, exact_search_match, prepare_search_groups, updated,
+};
 use crate::model::StateKind;
+pub use crate::snapshot::{AdoptedList, ListSnapshot};
 
 /// Activating the board reads the list again once its last read is older.
 pub(crate) const STALE_AFTER: Duration = Duration::from_secs(60);
-
-/// One state group of the list, from the grouped read: a workflow state of
-/// one project, or a state type for All projects.
-#[derive(Debug, Clone)]
-pub struct IssueGroup {
-    /// The group's position in the hub's list, which its pages name.
-    pub index: usize,
-    /// The workflow state's id, or the state type for All projects.
-    pub key: String,
-    pub name: String,
-    pub kind: StateKind,
-    /// Subspace API's total for the group, when the read gives one.
-    pub total: Option<u32>,
-    pub rows: Vec<IssueListItem>,
-    pub more: More,
-}
-
-/// The rows past the loaded ones.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum More {
-    /// Every row is loaded.
-    None,
-    /// A cursor waits: the next page is read near the group's end.
-    Available,
-    /// A folded Done, Cancelled or Duplicate group, read when unfolded.
-    Unread,
-    Loading,
-    /// *Couldn't load more*, with Retry.
-    Failed,
-}
-
-/// Why a read gave no list. Only the board's own wording reaches the
-/// screen; nothing from a response body does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Failure {
-    Edge,
-    Forbidden,
-    /// A NETT account with several organisations must choose one.
-    Organisation,
-    Unexpected {
-        status: Option<u16>,
-    },
-    Network,
-    Offline,
-}
-
-impl Failure {
-    /// Only losing the connection keeps what this session already read,
-    /// under the Offline banner; any other failure stands in for the list.
-    pub(crate) fn keeps_content(&self) -> bool {
-        *self == Failure::Offline
-    }
-
-    /// States about the account rather than the list hide the tabs and
-    /// toolbar, which can't help.
-    pub(crate) fn is_account_level(&self) -> bool {
-        matches!(
-            self,
-            Failure::Edge | Failure::Forbidden | Failure::Organisation
-        )
-    }
-}
-
-/// What the list read, and when.
-#[derive(Debug, Clone)]
-pub struct Content {
-    groups: Vec<IssueGroup>,
-    read_at: Instant,
-}
-
-impl Content {
-    pub fn groups(&self) -> &[IssueGroup] {
-        &self.groups
-    }
-
-    pub fn read_at(&self) -> Instant {
-        self.read_at
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Idle,
     Loading,
     Failed(Failure),
-}
-
-/// One grouped list as the hub read it: its scope and installation counter.
-/// Its groups' pages leave it as it is; any replacement list, from a
-/// Reload, a stale activation or a cursor's recovery, has another.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ListId {
-    pub(crate) generation: ScopeGeneration,
-    pub(crate) installation: u64,
 }
 
 /// The list's content and read status for the current scope.
@@ -300,51 +213,90 @@ impl Listing {
         )
     }
 
-    pub fn group_mut(&mut self, key: &str) -> Option<&mut IssueGroup> {
+    fn group_mut(&mut self, key: &str) -> Option<&mut IssueGroup> {
         self.content
             .as_mut()?
             .groups
             .iter_mut()
             .find(|group| group.key == key)
     }
-}
 
-/// Hide empty groups during search and prefer an exact issue identifier.
-pub fn prepare_search_groups(groups: &mut Vec<IssueGroup>, query: &str) {
-    if query.is_empty() {
-        return;
+    /// Begin reading a group's first page: an unread group becomes Loading and
+    /// records that its page was asked for, in one step. Returns the group's
+    /// kind, when the group exists.
+    pub fn read_first_page(&mut self, key: &str) -> Option<StateKind> {
+        let group = self.group_mut(key)?;
+        let kind = group.kind;
+        if group.more == More::Unread {
+            group.more = More::Loading;
+            self.asked_first_page(key);
+        }
+        Some(kind)
     }
-    groups.retain(|group| !group.rows.is_empty() || group.total != Some(0));
-    if let Some((index, row)) = exact_search_match(groups, query) {
-        let mut group = groups.swap_remove(index);
-        group.rows = vec![group.rows.swap_remove(row)];
-        group.total = Some(1);
-        group.more = More::None;
-        groups.clear();
-        groups.push(group);
+
+    /// Begin reading a group's next page, when one waits or failed. Returns
+    /// whether a read should be asked for.
+    pub fn read_more(&mut self, key: &str) -> bool {
+        let Some(group) = self.group_mut(key) else {
+            return false;
+        };
+        if !matches!(group.more, More::Available | More::Failed) {
+            return false;
+        }
+        group.more = More::Loading;
+        true
     }
-}
 
-pub fn exact_search_match(groups: &[IssueGroup], query: &str) -> Option<(usize, usize)> {
-    groups.iter().enumerate().find_map(|(index, group)| {
-        let row = group
-            .rows
-            .iter()
-            .position(|item| item.fields.identifier.eq_ignore_ascii_case(query))?;
-        Some((index, row))
-    })
-}
+    /// Store the groups the hub read, shaped for `query`: empty groups during a
+    /// search give way, an exact match is preferred, and the first pages of the
+    /// groups `may_read` opens become Loading. Returns the groups whose first
+    /// page the caller must read.
+    pub fn show_groups(
+        &mut self,
+        mut groups: Vec<IssueGroup>,
+        query: &str,
+        may_read: impl Fn(&IssueGroup) -> bool,
+    ) -> Vec<String> {
+        prepare_search_groups(&mut groups, query);
+        self.settle_unread(&mut groups);
+        let mut first_pages = Vec::new();
+        for group in &mut groups {
+            if may_read(group) && group.more == More::Unread {
+                group.more = More::Loading;
+                first_pages.push(group.key.clone());
+            }
+        }
+        self.loaded(groups, Instant::now());
+        first_pages
+    }
 
-const SECONDS_PER_MINUTE: u64 = 60;
-const MINUTES_PER_HOUR: u64 = 60;
-
-/// *updated n min ago*, from the last read.
-pub fn updated(read_at: Instant, now: Instant) -> String {
-    let minutes = now.saturating_duration_since(read_at).as_secs() / SECONDS_PER_MINUTE;
-    match minutes {
-        0 => "updated just now".to_owned(),
-        1..MINUTES_PER_HOUR => format!("updated {minutes} min ago"),
-        _ => format!("updated {} h ago", minutes / MINUTES_PER_HOUR),
+    /// Adopt one snapshot's list: reconcile the list identity, request revision
+    /// and counts, shape and store its groups, and set the read time. A new
+    /// list or revision resets paging before the groups are settled, so the
+    /// snapshot's groups are never kept against another snapshot's paging.
+    pub fn apply_snapshot(
+        &mut self,
+        snapshot: ListSnapshot,
+        query: &str,
+        may_read: impl Fn(&IssueGroup) -> bool,
+    ) -> AdoptedList {
+        let list_changed = self.follow_list(snapshot.list);
+        self.follow_request(snapshot.request_revision);
+        self.set_counts(snapshot.hidden_subissues_count, snapshot.my_issues_count);
+        let first_pages = match snapshot.groups {
+            Some(groups) => self.show_groups(groups, query, may_read),
+            None => {
+                self.forget_groups();
+                Vec::new()
+            }
+        };
+        if let Some(read_at) = snapshot.read_at {
+            self.set_read_at(read_at);
+        }
+        AdoptedList {
+            list_changed,
+            first_pages,
+        }
     }
 }
 

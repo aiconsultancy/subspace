@@ -10564,6 +10564,7 @@ dependencies = [
  "markdown",
  "serde_json",
  "subspace-api-client",
+ "subspace-framework",
  "url",
 ]
 

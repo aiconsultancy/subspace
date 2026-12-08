@@ -18,6 +18,9 @@ url.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+# The offline hub fixture and loopback client the snapshot tests read through.
+subspace-api-client = { workspace = true, features = ["test-support"] }
+subspace-framework = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

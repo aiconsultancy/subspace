@@ -9,12 +9,14 @@ implementation.
   workflow-state and priority vocabularies.
 - `listing` — what the list has read this session, its groups and paging, and
   why a read gave no list. Its rows and status are private: callers change them
-  through its transitions, and only the Offline failure keeps rows.
+  through its transitions, and only the Offline failure keeps rows. A
+  snapshot's list parts are taken whole by `apply_snapshot`, which reconciles
+  paging first.
 - `filters` — the toolbar's memory-only choices, applied to the hub's query.
 - `scope` — the words for connection, loading and failed-read states.
-- `sync` — what a hub snapshot means: access, projects, groups and status. A
-  snapshot's list parts travel together, so groups cannot be paired with
-  another snapshot's paging identity.
+- `sync` — what a hub snapshot means: access, projects, groups and status. Its
+  parts are taken by `HubView::into_parts`, and the list parts travel together,
+  so groups cannot be paired with another snapshot's paging identity.
 - `markdown` — Subspace API Markdown prepared for display, with no I/O.
 - `properties` — sparse property selections for an issue edit; names stay in
   the view and only ids go to the API.
