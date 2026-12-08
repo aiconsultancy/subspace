@@ -37,8 +37,9 @@ The work lands as a series of pull requests, each leaving `main` working.
      Markdown rewriting from `spaces/issues`. Desktop's Issues Space uses it.
    - The pairing link of REQ-02 is encoded and parsed in shared Rust, with
      tests, so Desktop and the app agree on it.
-   - The IRC and API clients accept a SOCKS5 proxy, or a connection the app
-     opens, as well as today's HTTP CONNECT proxy.
+   - The IRC and API clients accept a SOCKS5 route for each connection or
+     client, as well as today's HTTP CONNECT proxy. A connection the app
+     opens itself is deferred: the embedded node offers SOCKS5.
 2. **Desktop pairing.** Desktop's Pair a phone or tablet screen (REQ-01) uses
    the shared link encoder and a QR code crate.
 3. **Mobile core.** A `subspace-mobile-core` crate exposes the shared Rust to
@@ -92,7 +93,7 @@ The work lands as a series of pull requests, each leaving `main` working.
 | [05 Scaffold the app](task-05-ios-scaffold.md) | REQ-10 | |
 | [06 Desktop Pair a phone or tablet](task-06-desktop-pair-phone.md) | REQ-01 | 02, 15 |
 | [07 Mobile core and XCFramework](task-07-mobile-core.md) | REQ-11 | 01, 02, 03, 04 |
-| [08 SOCKS5 and supplied connections](task-08-client-proxies.md) | REQ-05 | 01 |
+| [08 SOCKS5 routes for the clients](task-08-client-proxies.md) | REQ-05 | 01 |
 | [09 Pair the app with a sign-in invite](task-09-ios-pairing.md) | REQ-04 steps 2 to 5, REQ-09 except leaving the tailnet, REQ-12 | 05, 07, 15 |
 | [10 Network modes, TailscaleKit and embedded pairing](task-10-ios-network.md) | REQ-04 step 1, REQ-05, REQ-09 leaving the tailnet | 08, 09 |
 | [11 Issues in the app](task-11-ios-issues.md) | REQ-06 | 07, 09 |
