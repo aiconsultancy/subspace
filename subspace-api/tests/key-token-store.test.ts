@@ -109,6 +109,11 @@ const claimFailure = () =>
     }),
   );
 
+const failureType = (error: unknown): string =>
+  typeof error === "object" && error !== null && "type" in error && typeof error.type === "string"
+    ? error.type
+    : "about:blank";
+
 function verdict(
   check: Effect.Effect<KeyPrincipal, { readonly status: number }>,
 ): Effect.Effect<Verdict, never> {
@@ -118,7 +123,7 @@ function verdict(
       : {
           ok: false as const,
           status: result.failure.status,
-          type: (result.failure as { readonly type?: string }).type ?? "about:blank",
+          type: failureType(result.failure),
         },
   );
 }
@@ -454,8 +459,15 @@ function keyTokenTests(open: () => Promise<Backend>) {
 
   test("a device token that verifies under a revoked key names revocation; expired and forged ones do not", async () => {
     const device = () => deviceToken(fixture.deviceKey, audience);
-    expect((await backend.verify(await device())).ok).toBe(true);
+    const accepted = await device();
+    expect((await backend.verify(accepted)).ok).toBe(true);
     await backend.revoke(fixture.deviceCredential);
+    // The exact token accepted before revocation is a replay, not a fresh revocation signal.
+    expect(await backend.verify(accepted)).toEqual({
+      ok: false,
+      status: 401,
+      type: "about:blank",
+    });
     expect(await backend.verify(await device())).toEqual({
       ok: false,
       status: 401,
@@ -478,6 +490,15 @@ function keyTokenTests(open: () => Promise<Backend>) {
         }),
       ),
     ).toEqual({ ok: false, status: 401, type: "about:blank" });
+  });
+
+  test("a revoked agent key signing a device token stays the generic 401", async () => {
+    await backend.revoke(fixture.credential);
+    expect(await backend.verify(await deviceToken(fixture.key, audience))).toEqual({
+      ok: false,
+      status: 401,
+      type: "about:blank",
+    });
   });
 
   test("an inactive member is forbidden before anything is recorded", async () => {
