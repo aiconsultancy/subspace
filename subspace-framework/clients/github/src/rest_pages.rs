@@ -4,7 +4,7 @@ use serde_json::Value;
 use subspace_core::http::{Error, send_with_retry};
 use url::Url;
 
-use crate::{Client, MAX_BODY_BYTES, transport, validate};
+use crate::{Client, MAX_BODY_BYTES, model::GhRepository, transport, validate};
 
 const MAX_PAGES: usize = 10;
 
@@ -31,6 +31,27 @@ impl Client {
     pub fn rest_pages(&self, login: &str, path: &str, max_pages: usize) -> Result<RestPage, Error> {
         validate::check_login(login)?;
         validate_request(path, max_pages)?;
+        self.collect_rest_pages(login, path, max_pages)
+    }
+
+    /// Repositories accessible through the account's organisation memberships,
+    /// most recently pushed first. Follows all pages before the picker filters.
+    pub fn organisation_repositories(&self, login: &str) -> Result<Vec<GhRepository>, Error> {
+        validate::check_login(login)?;
+        let path = "/user/repos?affiliation=organization_member&sort=pushed&per_page=100";
+        self.collect_rest_pages(login, path, usize::MAX)?
+            .items
+            .into_iter()
+            .map(|row| serde_json::from_value(row).map_err(|_| transport::unexpected("response")))
+            .collect()
+    }
+
+    fn collect_rest_pages(
+        &self,
+        login: &str,
+        path: &str,
+        max_pages: usize,
+    ) -> Result<RestPage, Error> {
         let base = Url::parse(&format!("{}/", self.api_url.trim_end_matches('/')))
             .map_err(|_| transport::unexpected("GitHub API URL"))?;
         let mut next = Some(format!("{}{}", self.api_url.trim_end_matches('/'), path));

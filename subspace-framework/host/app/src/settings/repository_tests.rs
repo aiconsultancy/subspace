@@ -131,7 +131,7 @@ fn add_repository_searches_and_stars_into_the_draft(cx: &mut TestAppContext) {
             settings
                 .form
                 .repos
-                .update(cx, |list, cx| list.open_search(search, window, cx));
+                .update(cx, |list, cx| list.open_search(search, None, window, cx));
         })
         .unwrap();
     draw(settings, cx);
