@@ -187,7 +187,8 @@ if [ "$(uname -s)" != "Darwin" ]; then
   echo "iOS check skipped: macOS is required"
   exit 0
 fi
-if ! rustup target list --installed | grep -qx aarch64-apple-ios; then
+installed="$(rustup target list --installed)"
+if ! grep -qx aarch64-apple-ios <<<"$installed"; then
   echo "aarch64-apple-ios is not installed; run: mise install (or rustup target add aarch64-apple-ios)" >&2
   exit 1
 fi
