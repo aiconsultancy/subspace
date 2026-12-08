@@ -54,11 +54,11 @@ fn states() -> [(State, &'static [&'static str], &'static [&'static str]); 7] {
         (State::Confirming(Uuid::from_u128(1)), &[], &[QR, COPY]),
         (
             State::Unconfirmed(Uuid::from_u128(1)),
-            &[CHECK],
-            &[QR, COPY, RENEW],
+            &[CHECK, RENEW],
+            &[QR, COPY],
         ),
         (
-            State::Expired(Uuid::from_u128(1)),
+            State::Expired(Some(Uuid::from_u128(1))),
             &[RENEW],
             &[QR, COPY, CHECK],
         ),

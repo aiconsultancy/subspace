@@ -136,6 +136,9 @@ impl Page {
     }
 
     fn issue_browser_invite(&mut self, action: BrowserAction, url: Url, cx: &mut Context<Self>) {
+        let Some((pairings, request)) = self.begin_self_invite(cx) else {
+            return;
+        };
         let generation = signed_in_generation();
         self.working = true;
         self.browser_invite = BrowserInvite::Issuing;
@@ -151,6 +154,7 @@ impl Page {
                     api.issue_device_invite(None)
                 })
                 .await;
+            pairings.update(cx, |pairings, cx| pairings.end_self_invite(request, cx));
             _ = page.update(cx, |page, cx| {
                 page.working = false;
                 if generation == signed_in_generation() {

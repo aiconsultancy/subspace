@@ -1,6 +1,6 @@
 //! The countdown, sleep and the last status read.
 use super::super::{PhonePairings, Screen, Showing};
-use super::{LINK, open, screen, sleep_for, start};
+use super::{FIRST, LINK, cancels, close, open, screen, sleep_for, start};
 use crate::pairing_settings::phone::Status;
 use gpui_kit::{Entity, TestAppContext};
 use std::time::Duration;
@@ -87,4 +87,23 @@ fn a_successful_pending_read_at_the_deadline_expires(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert!(matches!(screen(&pairings, cx), Some(Screen::Expired)));
+}
+
+#[gpui_kit::test]
+fn an_invite_expired_by_this_clock_is_still_cancelled_on_close(cx: &mut TestAppContext) {
+    let (fake, pairings) = start(cx);
+    open(&pairings, cx);
+    cx.run_until_parked();
+    sleep_for(Duration::from_secs(600));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(matches!(screen(&pairings, cx), Some(Screen::Expired)));
+    assert!(cancels(&fake).is_empty());
+    close(&pairings, cx);
+    cx.run_until_parked();
+    assert_eq!(
+        cancels(&fake),
+        [FIRST],
+        "only the API can say it is unusable"
+    );
 }

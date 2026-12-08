@@ -10,7 +10,7 @@ use subspace_api_client::signed_in_generation;
 use uuid::Uuid;
 
 use super::phone::{
-    self, Cancelled, Deadline, Failure, Finished, Issued, Moment, PhonePairing, State, Status,
+    self, Cancelled, Failure, Finished, Issued, Moment, PhonePairing, State, Status,
 };
 use super::phone_api::{self, Connect, PairingApi};
 
@@ -54,6 +54,10 @@ pub(super) struct Showing {
     pub(super) copied: bool,
 }
 
+/// A self-invite request admitted by the coordinator. It is not `Clone`, so
+/// it ends once.
+pub(super) struct SelfInvite(u64);
+
 /// Emitted when a shown invite has paired a device.
 pub(super) struct Paired;
 
@@ -63,12 +67,13 @@ struct Coordinator(Entity<PhonePairings>);
 
 impl Global for Coordinator {}
 
-/// The app's coordinator, created on first use.
+/// The app's coordinator, created on first use with its quit handler.
 pub(super) fn coordinator(cx: &mut App) -> Entity<PhonePairings> {
-    match cx.try_global::<Coordinator>() {
-        Some(coordinator) => coordinator.0.clone(),
-        None => install(phone_api::connect, SystemTime::now, cx),
+    if let Some(coordinator) = cx.try_global::<Coordinator>() {
+        return coordinator.0.clone();
     }
+    cx.on_app_quit(cancel_on_quit).detach();
+    install(phone_api::connect, SystemTime::now, cx)
 }
 
 /// Replaces the coordinator, connecting through `connect` and reading the
@@ -86,13 +91,13 @@ pub(super) fn install(connect: Connect, wall: Wall, cx: &mut App) -> Entity<Phon
         paired_reported: false,
     });
     cx.set_global(Coordinator(pairings.clone()));
-    cx.on_app_quit(cancel_on_quit).detach();
     pairings
 }
 
-/// Cancels a shown invite as the app quits, with one request that the app
-/// waits for only as long as it waits for any quit handler. An invite this
-/// misses stays usable until it expires, within 5 minutes.
+/// Cancels an invite that may still be unused as the app quits, with one
+/// request that the app waits for only as long as it waits for any quit
+/// handler. An invite this misses stays usable until it expires, within 5
+/// minutes.
 fn cancel_on_quit(cx: &mut App) -> impl Future<Output = ()> + use<> {
     let pairings = cx
         .try_global::<Coordinator>()
@@ -156,9 +161,27 @@ impl PhonePairings {
         cx.notify();
     }
 
-    /// Whether an invite request is in flight; see [`PhonePairing::is_issuing`].
-    pub(super) fn is_issuing(&self) -> bool {
-        self.machine.is_issuing()
+    /// Whether a new invite for the signed-in person must wait for a
+    /// request of that person's in flight; see the gate in `phone`.
+    pub(super) fn self_invites_wait(&self) -> bool {
+        self.machine.waits(signed_in_generation())
+    }
+
+    /// Admits a self-invite request other than a phone's for the signed-in
+    /// person, unless one is in flight. The caller must end it with
+    /// [`Self::end_self_invite`] whatever the request's outcome.
+    pub(super) fn begin_self_invite(&mut self, cx: &mut Context<Self>) -> Option<SelfInvite> {
+        let ticket = self.machine.begin_other(signed_in_generation())?;
+        cx.notify();
+        Some(SelfInvite(ticket))
+    }
+
+    /// Ends a self-invite request, letting a waiting phone invite go.
+    pub(super) fn end_self_invite(&mut self, request: SelfInvite, cx: &mut Context<Self>) {
+        if let Some(attempt) = self.machine.end_other(request.0) {
+            self.issue(attempt, cx);
+        }
+        cx.notify();
     }
 
     /// Whether an attempt, of any account, is under way.
@@ -195,11 +218,10 @@ impl PhonePairings {
     }
 
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
-        let now = self.now(cx);
-        if let Some((id, until)) = self.machine.close(now)
+        if let Some(id) = self.machine.close()
             && let Some(api) = self.api.clone()
         {
-            cancel(api, id, until, self.wall, cx);
+            cancel(api, id, cx);
         }
         self.qr = None;
         self.copied = false;
@@ -208,9 +230,8 @@ impl PhonePairings {
 
     /// Closes the screen for good, returning an invite that may still be
     /// unused and the client that issued it.
-    fn take_unused(&mut self, cx: &mut Context<Self>) -> Option<(Arc<dyn PairingApi>, Uuid)> {
-        let now = self.now(cx);
-        let (id, _) = self.machine.close(now)?;
+    fn take_unused(&mut self, _: &mut Context<Self>) -> Option<(Arc<dyn PairingApi>, Uuid)> {
+        let id = self.machine.close()?;
         Some((self.api.clone()?, id))
     }
 
@@ -272,8 +293,8 @@ impl PhonePairings {
         issuer: &Arc<dyn PairingApi>,
         cx: &mut Context<Self>,
     ) {
-        if let Some((id, until)) = finished.cancel {
-            cancel(issuer.clone(), id, until, self.wall, cx);
+        if let Some(id) = finished.cancel {
+            cancel(issuer.clone(), id, cx);
         }
         if let Some(next) = finished.issue {
             self.issue(next, cx);
@@ -325,9 +346,10 @@ impl PhonePairings {
         .detach();
     }
 
-    /// Advances the countdown; returns whether the attempt goes on.
+    /// Advances the countdown; returns whether it goes on, which it does
+    /// only while the invite is shown or being confirmed.
     fn tick(&mut self, attempt: u64, cx: &mut Context<Self>) -> bool {
-        if !self.machine.is_live(attempt) {
+        if !self.machine.is_counting(attempt) {
             return false;
         }
         if !self.machine.belongs_to(signed_in_generation()) {
@@ -392,24 +414,18 @@ impl PhonePairings {
     }
 }
 
-/// Cancels an invite in the background until the API settles it, retrying
-/// with backoff, and gives up once the invite would have expired anyway.
-fn cancel(api: Arc<dyn PairingApi>, id: Uuid, until: Deadline, wall: Wall, cx: &mut App) {
+/// Cancels an invite in the background until the API settles it: cancelled,
+/// used, expired (409) or unknown (404). Network and server failures are
+/// retried with backoff, whatever this device's clock says, since only the
+/// API knows whether the invite is still usable.
+fn cancel(api: Arc<dyn PairingApi>, id: Uuid, cx: &mut App) {
     let executor = cx.background_executor().clone();
     cx.background_spawn(async move {
         for tries in 1.. {
             if api.cancel(id) != Cancelled::Retry {
                 return;
             }
-            let delay = phone::retry_delay(tries);
-            let now = Moment {
-                instant: executor.now(),
-                wall: wall(),
-            };
-            if until.remaining(now) <= delay {
-                return;
-            }
-            executor.timer(delay).await;
+            executor.timer(phone::retry_delay(tries)).await;
         }
     })
     .detach();

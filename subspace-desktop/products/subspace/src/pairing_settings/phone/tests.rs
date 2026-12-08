@@ -1,6 +1,6 @@
 use super::{
-    Cancelled, Deadline, Failure, Finished, Issued, LIFETIME, Link, Moment, PhonePairing, State,
-    Status, countdown, retry_delay,
+    Cancelled, Failure, Finished, Issued, LIFETIME, Link, Moment, PhonePairing, State, Status,
+    countdown, retry_delay,
 };
 use serde_json::{Value, json};
 use std::time::{Duration, Instant, SystemTime};
@@ -66,7 +66,7 @@ fn opening_binds_one_attempt_to_its_account() {
     assert!(pairing.is_live(attempt));
     assert!(pairing.open(Some(9)).is_none(), "one attempt at a time");
     assert!(pairing.belongs_to(ACCOUNT));
-    assert!(pairing.close(start()).is_none());
+    assert!(pairing.close().is_none());
     assert!(!pairing.belongs_to(ACCOUNT));
 }
 
@@ -74,25 +74,22 @@ fn opening_binds_one_attempt_to_its_account() {
 fn a_new_request_waits_until_the_previous_one_has_finished() {
     let mut pairing = PhonePairing::default();
     let first = pairing.open(ACCOUNT).unwrap();
-    assert!(pairing.is_issuing());
-    pairing.close(start());
-    assert!(pairing.is_issuing(), "a closed request may still commit");
+    assert!(pairing.waits(ACCOUNT));
+    pairing.close();
+    assert!(pairing.waits(ACCOUNT), "a closed request may still commit");
     assert!(pairing.open(ACCOUNT).is_none());
     assert!(matches!(&pairing.state, State::Creating));
     let received = start();
     let finished = pairing.finished(first, ok(INVITE, LIFETIME), received);
     let second = finished.issue.unwrap();
-    assert_eq!(
-        finished.cancel,
-        Some((INVITE, Deadline::after(received, LIFETIME)))
-    );
-    assert!(pairing.is_issuing());
+    assert_eq!(finished.cancel, Some(INVITE));
+    assert!(pairing.waits(ACCOUNT));
     let next = Uuid::from_u128(8);
     assert_eq!(
         pairing.finished(second, ok(next, LIFETIME), received),
         Finished::default()
     );
-    assert!(!pairing.is_issuing());
+    assert!(!pairing.waits(ACCOUNT));
     assert_eq!(pairing.shown_invite(second), Some(next));
 }
 
@@ -100,9 +97,9 @@ fn a_new_request_waits_until_the_previous_one_has_finished() {
 fn an_invite_for_a_closed_attempt_is_cancelled() {
     let mut pairing = PhonePairing::default();
     let attempt = pairing.open(ACCOUNT).unwrap();
-    pairing.close(start());
+    pairing.close();
     let finished = pairing.finished(attempt, ok(INVITE, LIFETIME), start());
-    assert_eq!(finished.cancel.map(|(id, _)| id), Some(INVITE));
+    assert_eq!(finished.cancel, Some(INVITE));
     assert!(finished.issue.is_none());
     assert!(matches!(&pairing.state, State::Closed));
 }
@@ -117,31 +114,63 @@ fn an_invite_that_cannot_be_shown_is_cancelled() {
         link: Err(Failure::MissingKey),
     };
     let finished = pairing.finished(attempt, issued, start());
-    assert_eq!(finished.cancel.map(|(id, _)| id), Some(INVITE));
+    assert_eq!(finished.cancel, Some(INVITE));
     assert!(matches!(&pairing.state, State::Failed(Failure::MissingKey)));
     assert!(pairing.open(ACCOUNT).is_some(), "a failure can be retried");
 }
 
 #[test]
 fn closing_cancels_an_invite_that_may_still_be_unused() {
-    let (mut pairing, attempt, received) = showing();
-    assert_eq!(
-        pairing.close(received),
-        Some((INVITE, Deadline::after(received, LIFETIME)))
-    );
+    let (mut pairing, attempt, _) = showing();
+    assert_eq!(pairing.close(), Some(INVITE));
     assert!(!pairing.is_live(attempt));
-    assert!(pairing.close(received).is_none());
+    assert!(pairing.close().is_none());
 
-    let (mut ending, deadline) = confirming();
-    assert_eq!(ending.close(deadline).map(|(id, _)| id), Some(INVITE));
+    let (mut ending, _) = confirming();
+    assert_eq!(ending.close(), Some(INVITE));
 
     let (mut unconfirmed, _) = confirming();
     unconfirmed.confirmed(INVITE, Status::Unknown);
-    assert_eq!(unconfirmed.close(deadline).map(|(id, _)| id), Some(INVITE));
+    assert_eq!(unconfirmed.close(), Some(INVITE));
 
+    // Expired by this device's clock only: the API still calls it pending.
     let (mut expired, _) = confirming();
     expired.confirmed(INVITE, Status::Pending);
-    assert!(expired.close(deadline).is_none());
+    assert!(matches!(&expired.state, State::Expired(Some(INVITE))));
+    assert_eq!(expired.close(), Some(INVITE));
+
+    // The API said it is unusable, so there is nothing to cancel.
+    let (mut gone, _) = confirming();
+    gone.confirmed(INVITE, Status::Gone);
+    assert!(gone.close().is_none());
+
+    let (mut paired, _) = confirming();
+    paired.confirmed(INVITE, Status::Redeemed { label: None });
+    assert!(paired.close().is_none());
+}
+
+#[test]
+fn a_phone_request_waits_for_another_self_invite_of_its_account() {
+    let mut pairing = PhonePairing::default();
+    let workstation = pairing.begin_other(ACCOUNT).unwrap();
+    assert!(pairing.waits(ACCOUNT));
+    assert!(pairing.open(ACCOUNT).is_none(), "the phone request waits");
+    assert!(
+        pairing.begin_other(ACCOUNT).is_none(),
+        "so does a browser invite"
+    );
+    assert!(
+        pairing.begin_other(Some(9)).is_some(),
+        "another account does not"
+    );
+    let attempt = pairing.end_other(workstation).unwrap();
+    assert!(pairing.waits(ACCOUNT));
+    assert!(
+        pairing.begin_other(ACCOUNT).is_none(),
+        "the phone request is in flight"
+    );
+    pairing.finished(attempt, ok(INVITE, LIFETIME), start());
+    assert!(pairing.begin_other(ACCOUNT).is_some());
 }
 
 #[test]
@@ -167,7 +196,7 @@ fn the_deadline_hides_the_link_and_asks_once_more() {
         "a read from before the deadline does not decide"
     );
     pairing.confirmed(INVITE, Status::Pending);
-    assert!(matches!(&pairing.state, State::Expired(INVITE)));
+    assert!(matches!(&pairing.state, State::Expired(Some(INVITE))));
     assert!(
         pairing.open(ACCOUNT).is_some(),
         "an expired invite can be renewed"
@@ -203,7 +232,7 @@ fn a_failed_last_read_leaves_the_invite_unconfirmed_until_checked_again() {
     assert!(matches!(&pairing.state, State::Confirming(INVITE)));
     assert!(pairing.recheck().is_none());
     pairing.confirmed(INVITE, Status::Gone);
-    assert!(matches!(&pairing.state, State::Expired(INVITE)));
+    assert!(matches!(&pairing.state, State::Expired(None)));
 }
 
 #[test]

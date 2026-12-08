@@ -138,7 +138,7 @@ impl Page {
 
     fn invite_section(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let available = !self.working && !self.loading;
-        let can_invite = available && !self.self_invites_wait(cx);
+        let can_invite = available && !self.device_invites_wait(cx);
         let managed = matches!(self.invite_network, InviteNetwork::Managed(_));
         let unavailable = matches!(self.invite_network, InviteNetwork::Unavailable);
         let create = action_button(

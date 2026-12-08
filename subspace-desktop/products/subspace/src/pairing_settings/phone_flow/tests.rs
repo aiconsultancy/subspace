@@ -113,11 +113,11 @@ pub(super) fn cancels(fake: &Fake) -> Vec<Uuid> {
     fake.cancels.lock().unwrap().clone()
 }
 
-const FIRST: Uuid = Uuid::from_u128(1);
+pub(super) const FIRST: Uuid = Uuid::from_u128(1);
 const SECOND: Uuid = Uuid::from_u128(2);
 
 #[gpui_kit::test]
-pub(super) fn close_cancels_the_shown_invite(cx: &mut TestAppContext) {
+fn close_cancels_the_shown_invite(cx: &mut TestAppContext) {
     let (fake, pairings) = start(cx);
     open(&pairings, cx);
     cx.run_until_parked();
@@ -281,6 +281,7 @@ fn the_coordinator_is_shared_across_pages(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn quitting_cancels_the_shown_invite(cx: &mut TestAppContext) {
     let (fake, pairings) = start(cx);
+    cx.update(|cx| cx.on_app_quit(super::cancel_on_quit).detach());
     open(&pairings, cx);
     cx.run_until_parked();
     cx.quit();

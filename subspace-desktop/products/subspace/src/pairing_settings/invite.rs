@@ -77,7 +77,6 @@ impl Page {
         if self.working
             || self.loading
             || (matches!(target, Recipient::NewMember { .. }) && !self.member_invites)
-            || (matches!(target, Recipient::Device(None)) && self.self_invites_wait(cx))
         {
             return;
         }
@@ -86,6 +85,15 @@ impl Page {
             InviteNetwork::Unavailable => return,
             InviteNetwork::Separate => None,
             InviteNetwork::Managed(origin) => Some(origin),
+        };
+        // An invite for the signed-in person waits for any of their invite
+        // requests in flight, and holds the next one off until it is done.
+        let self_invite = match target {
+            Recipient::Device(None) => match self.begin_self_invite(cx) {
+                Some(request) => Some(request),
+                None => return,
+            },
+            _ => None,
         };
         self.message = None;
         self.working = true;
@@ -110,6 +118,9 @@ impl Page {
                 Ok(Ok(None)) => None,
                 _ => Some(Err("Could not open the save dialog. Try again.".into())),
             };
+            if let Some((pairings, request)) = self_invite {
+                pairings.update(cx, |pairings, cx| pairings.end_self_invite(request, cx));
+            }
             _ = page.update(cx, |page, cx| page.finish_invite(result, new_member, cx));
         })
         .detach();

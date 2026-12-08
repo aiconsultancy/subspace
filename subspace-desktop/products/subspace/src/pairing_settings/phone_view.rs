@@ -1,8 +1,8 @@
-use super::phone_flow::{Screen, Showing};
+use super::phone_flow::{PhonePairings, Screen, SelfInvite, Showing};
 use super::{InviteNetwork, Page};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    AnyElement, App, Context, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement,
     ParentElement as _, Styled as _, TestSupportExt as _, div, img,
 };
 use std::sync::Arc;
@@ -24,20 +24,46 @@ const COPIED: &str =
 impl Page {
     /// Whether this page may start pairing: only for the signed-in person's
     /// own devices, once the invite network is known, and not while an
-    /// attempt, perhaps another account's, is under way.
+    /// attempt, perhaps another account's, or another self-invite request
+    /// is under way.
     pub(super) fn can_pair_phone(&self, cx: &App) -> bool {
         !self.working
             && !self.loading
             && self.selected.is_none()
             && !matches!(self.invite_network, InviteNetwork::Unavailable)
             && !self.phone.read(cx).is_under_way()
+            && !self.self_invites_wait(cx)
     }
 
-    /// Whether a new invite for the signed-in person must wait: a phone
-    /// invite request in flight would revoke it when it commits. Invites
-    /// for another member are not affected.
+    /// Whether a new invite for the signed-in person must wait for one of
+    /// that person's invite requests in flight, of any kind, which would
+    /// revoke it when it commits. Browser invites are always the signed-in
+    /// person's, whoever is selected.
     pub(super) fn self_invites_wait(&self, cx: &App) -> bool {
-        self.selected.is_none() && self.phone.read(cx).is_issuing()
+        self.phone.read(cx).self_invites_wait()
+    }
+
+    /// Whether the device and sign-in invite actions must wait: they invite
+    /// the signed-in person only while no other member is selected.
+    pub(super) fn device_invites_wait(&self, cx: &App) -> bool {
+        self.selected.is_none() && self.self_invites_wait(cx)
+    }
+
+    /// Admits a self-invite request with the app's coordinator. Returns it
+    /// with the coordinator, which must end it whatever happens to the page.
+    pub(super) fn begin_self_invite(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<PhonePairings>, SelfInvite)> {
+        let pairings = self.phone.clone();
+        let request = pairings.update(cx, |pairings, cx| pairings.begin_self_invite(cx))?;
+        Some((pairings, request))
+    }
+
+    /// Replaces an invite that could not be confirmed with a new one.
+    pub(super) fn restart_phone_pairing(&mut self, cx: &mut Context<Self>) {
+        self.phone.update(cx, |pairings, cx| pairings.close(cx));
+        self.start_phone_pairing(cx);
     }
 
     pub(super) fn start_phone_pairing(&mut self, cx: &mut Context<Self>) {
@@ -169,17 +195,28 @@ fn unconfirmed(tokens: &Tokens, cx: &mut Context<Page>) -> AnyElement {
             "Couldn't confirm whether the invite was used. Check your connection, then check again.",
         ))
         .child(
-            h_flex().child(
-                action_button(
-                    "check-phone-invite",
-                    Intent::Primary,
-                    Some(IconName::RefreshCw),
-                    "Check again",
+            h_flex()
+                .gap_2()
+                .child(
+                    action_button(
+                        "check-phone-invite",
+                        Intent::Primary,
+                        Some(IconName::RefreshCw),
+                        "Check again",
+                    )
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.phone.update(cx, |pairings, cx| pairings.recheck(cx));
+                    })),
                 )
-                .on_click(cx.listener(|page, _, _, cx| {
-                    page.phone.update(cx, |pairings, cx| pairings.recheck(cx));
-                })),
-            ),
+                .child(
+                    action_button(
+                        "renew-phone-invite",
+                        Intent::Neutral,
+                        Some(IconName::Plus),
+                        "Create a new invite",
+                    )
+                    .on_click(cx.listener(|page, _, _, cx| page.restart_phone_pairing(cx))),
+                ),
         )
         .into_any_element()
 }
