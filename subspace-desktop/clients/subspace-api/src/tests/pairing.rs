@@ -87,6 +87,57 @@ fn creates_one_invite_against_the_correct_member_or_self_route() {
 }
 
 #[test]
+fn phone_invite_requests_five_minutes_and_reads_the_redeemed_label() {
+    let id = Uuid::from_u128(3);
+    let server = Mock::new(move |request| match request.method.as_str() {
+        "POST" => (
+            201,
+            json!({
+                "inviteId": id,
+                "invite": format!("spair1.{}", "a".repeat(64)),
+                "expiresAt": "2090-01-01T00:05:00Z"
+            })
+            .to_string(),
+        ),
+        _ => (
+            200,
+            json!({
+                "redeemedAt": "2090-01-01T00:01:00Z",
+                "revokedAt": null,
+                "redeemedDevice": {"id": DEVICE, "label": "Test phone"}
+            })
+            .to_string(),
+        ),
+    });
+    let client = super::client(&server);
+    let invite = client.issue_phone_invite(None).unwrap();
+    assert_eq!(invite.id(), Some(id));
+    assert_eq!(
+        serde_json::from_str::<Value>(&server.requests()[0].body).unwrap(),
+        json!({"expiresInSeconds": 300})
+    );
+    let status = client.own_pairing_invite(id).unwrap();
+    assert_eq!(
+        status.redeemed_device.map(|device| device.label).as_deref(),
+        Some("Test phone")
+    );
+}
+
+#[test]
+fn cancelling_an_invite_ignores_not_found_and_conflict() {
+    for status in [404, 409] {
+        let server = Mock::new(move |_| (status, "{}".into()));
+        let result = super::client(&server).cancel_own_pairing_invite(Uuid::from_u128(8));
+        assert!(result.is_ok());
+        assert_eq!(server.requests()[0].method, "DELETE");
+        assert_eq!(
+            server.requests()[0].path,
+            "/api/v1/me/pairing/invites/00000000-0000-0000-0000-000000000008"
+        );
+    }
+}
+
+#[test]
 fn refuses_invalid_invite_text_without_retrying() {
     let server = Mock::new(|_| {
         (

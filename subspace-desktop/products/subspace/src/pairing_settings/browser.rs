@@ -292,6 +292,7 @@ mod tests {
         let record = InviteRecord {
             redeemed_at: Some("2026-01-01T00:00:00Z".parse().unwrap()),
             revoked_at: None,
+            redeemed_device: None,
         };
         let used = pending.resolved(id, Ok(record)).unwrap();
         assert_eq!(used.note().as_deref(), Some("Invite used. Browser paired."));

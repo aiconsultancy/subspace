@@ -30,6 +30,7 @@ uuid.workspace = true
 ureq.workspace = true
 subspace-terminal-panel = { path = "../../terminal/panel", optional = true }
 url.workspace = true
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 # Reads the connection file, `src/connection.rs`.
 serde_json.workspace = true
 serde.workspace = true

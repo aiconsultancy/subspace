@@ -1,8 +1,8 @@
 use super::{InviteNetwork, Page, browser::BrowserAction};
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window,
-    div,
+    Context, Image, ImageFormat, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    Styled as _, Window, div, img,
 };
 use subspace_api_client::pairing::{Device, HeadscaleState};
 use subspace_framework::dashboard::{
@@ -44,6 +44,10 @@ impl Render for Page {
                 (!self.unavailable && !self.loading).then(|| self.invite_section(&tokens, cx)),
             )
             .children(
+                (!matches!(self.phone, super::phone::State::Cancelled))
+                    .then(|| self.phone_section(&tokens, cx)),
+            )
+            .children(
                 self.loading
                     .then(|| fields::note(&tokens, "Loading devices…")),
             )
@@ -63,6 +67,93 @@ impl Render for Page {
 }
 
 impl Page {
+    fn phone_section(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use super::phone::State;
+
+        let close = action_button("close-phone-pairing", Intent::Quiet, None, "Close")
+            .on_click(cx.listener(|page, _, _, cx| page.close_phone_pairing(cx)));
+        let content = match &self.phone {
+            State::Creating => {
+                fields::note(tokens, "Creating a pairing invite…").into_any_element()
+            }
+            State::Showing { link, .. } => {
+                let svg = qrcode::QrCode::new(link.expose())
+                    .map(|code| code.render::<qrcode::render::svg::Color>().build())
+                    .unwrap_or_default();
+                let image = Image::from_bytes(ImageFormat::Svg, svg.into_bytes());
+                let seconds = self
+                    .phone
+                    .remaining_seconds(super::phone::unix_now())
+                    .unwrap_or_default();
+                let countdown = format!("Invite expires in {}:{:02}.", seconds / 60, seconds % 60);
+                v_flex()
+                    .gap_2()
+                    .child(img(std::sync::Arc::new(image)).size_48())
+                    .child(fields::note(tokens, &countdown))
+                    .child(
+                        action_button(
+                            "copy-phone-link",
+                            Intent::Neutral,
+                            Some(IconName::Copy),
+                            "Copy link",
+                        )
+                        .on_click(cx.listener(|page, _, _, cx| page.copy_phone_link(cx))),
+                    )
+                    .children(
+                        matches!(self.invite_network, super::InviteNetwork::Separate).then(|| {
+                            fields::note(
+                                tokens,
+                                "The phone or tablet must already reach the private network.",
+                            )
+                        }),
+                    )
+                    .into_any_element()
+            }
+            State::Expired => v_flex()
+                .gap_2()
+                .child(fields::note(tokens, "Pairing invite expired."))
+                .child(
+                    action_button(
+                        "renew-phone-invite",
+                        Intent::Primary,
+                        None,
+                        "Create a new invite",
+                    )
+                    .on_click(cx.listener(|page, _, _, cx| page.renew_phone_invite(cx))),
+                )
+                .into_any_element(),
+            State::Paired { .. } => fields::note(
+                tokens,
+                format!("Paired with {}.", self.phone.label().unwrap_or("device")),
+            )
+            .into_any_element(),
+            State::Failed { .. } => v_flex()
+                .gap_2()
+                .child(fields::note(
+                    tokens,
+                    self.phone
+                        .error()
+                        .unwrap_or("Could not create a pairing invite."),
+                ))
+                .child(
+                    action_button("retry-phone-invite", Intent::Primary, None, "Try again")
+                        .on_click(cx.listener(|page, _, _, cx| page.renew_phone_invite(cx))),
+                )
+                .into_any_element(),
+            State::Cancelled => div().into_any_element(),
+        };
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(fields::heading("Pair a phone or tablet", cx))
+                    .child(close),
+            )
+            .child(content)
+    }
+
     fn message_text(&self, message: &super::Message) -> String {
         let text = message.text();
         if self.admin
@@ -147,8 +238,16 @@ impl Page {
                 this.message = None;
                 this.load_members(cx);
             }));
+        let phone = action_button(
+            "pair-phone-or-tablet",
+            Intent::Neutral,
+            None,
+            "Pair a phone or tablet",
+        )
+        .disabled(!available || unavailable)
+        .on_click(cx.listener(|page, _, _, cx| page.start_phone_pairing(cx)));
         v_flex().gap_2()
-            .child(h_flex().flex_wrap().gap_2().child(create).children(sign_in).child(refresh))
+            .child(h_flex().flex_wrap().gap_2().child(create).children(sign_in).child(phone).child(refresh))
             .child(fields::note(tokens, if unavailable {
                 "Could not verify the Headscale coordinator. Refresh before creating an invite."
             } else if managed {

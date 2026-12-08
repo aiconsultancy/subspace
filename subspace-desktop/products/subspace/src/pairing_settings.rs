@@ -3,6 +3,7 @@ mod browser;
 mod invite;
 mod lifecycle;
 mod member_invite;
+mod phone;
 mod view;
 
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
@@ -46,6 +47,8 @@ struct Page {
     invite_network: InviteNetwork,
     browser_url: Option<url::Url>,
     browser_invite: browser::BrowserInvite,
+    phone: phone::State,
+    phone_invite_id: Option<Uuid>,
     selected: Option<Uuid>,
     devices: Vec<Device>,
     loading: bool,
@@ -79,6 +82,8 @@ impl Page {
             invite_network: InviteNetwork::Unavailable,
             browser_url: None,
             browser_invite: browser::BrowserInvite::None,
+            phone: phone::State::Cancelled,
+            phone_invite_id: None,
             selected,
             devices: Vec::new(),
             loading: true,
