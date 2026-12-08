@@ -1637,8 +1637,10 @@ alike, and so does every retry: a token is accepted once.
   revoked is the one exception: it is 401 with
   `urn:subspace:problem:device-revoked`, so the app can discard the identity and
   pair again. The token is checked cryptographically first, so a token that only
-  names a revoked key is refused like any other invalid token. The client never
-  retries with the same token. For a pending device, follow the recovery steps in
+  names a revoked key is refused like any other invalid token. A token already
+  accepted before the revocation is a replay, not a fresh revocation signal, and
+  keeps the generic 401. The client never retries with the same token. For a
+  pending device, follow the recovery steps in
   [Redeeming an invite](#redeeming-an-invite); repeated 401s alone do not settle an
   in-flight redemption. 403 means the token is good but the member may not do
   this: a deactivated member
@@ -1758,11 +1760,13 @@ pending invite that the caller issued, from any of their devices or their
 provider account, and answers 200 with the revoked record. An invite that is
 already redeemed, revoked or expired receives 409 and is unchanged, so an invite
 that was just redeemed leaves its new device working. Another member's invite,
-an agent, or an unknown ID receives 404, which does not reveal whether it
-exists. The cancellation shares the redemption's transaction, so if both race,
-exactly one commits; a cancellation is audited as `pairingInviteRevoked`.
-Cancelling is for the caller's own invite only: an administrator uses
-`DELETE /api/v1/pairing/invites/{inviteId}`.
+an invite an administrator issued for the caller, an agent caller, or an unknown
+ID receives 404, which does not reveal whether it exists. The cancellation
+shares the redemption's transaction, so if both race, exactly one commits; a
+cancellation is audited as `pairingInviteRevoked`. Cancelling is for the caller's
+own invite only: an administrator uses
+`DELETE /api/v1/pairing/invites/{inviteId}`. Bearer authentication can return a
+typed 401 such as `urn:subspace:problem:device-revoked` before the route runs.
 
 ### Devices
 
