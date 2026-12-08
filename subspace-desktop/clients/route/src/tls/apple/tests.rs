@@ -35,3 +35,16 @@ async fn trusts_an_added_root_for_its_name_only_and_nothing_unknown() {
         "system trust does not know the test CA, and fetches nothing to find it"
     );
 }
+
+#[test]
+fn trust_failures_keep_their_kind() {
+    use super::certificate_error;
+    assert_eq!(certificate_error(-67602), CertificateError::NotValidForName);
+    assert_eq!(certificate_error(-25318), CertificateError::UnknownIssuer);
+    assert_eq!(certificate_error(-67609), CertificateError::InvalidPurpose);
+    assert_eq!(certificate_error(-67820), CertificateError::Revoked);
+    assert_eq!(
+        certificate_error(-1),
+        CertificateError::ApplicationVerificationFailure
+    );
+}

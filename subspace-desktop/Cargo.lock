@@ -10336,6 +10336,7 @@ dependencies = [
  "rustls",
  "rustls-platform-verifier",
  "security-framework",
+ "security-framework-sys",
  "sha2 0.11.1",
  "subspace-proxy-fixture",
  "thiserror 2.0.21",

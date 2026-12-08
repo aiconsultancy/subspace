@@ -38,6 +38,36 @@ pub enum Answer {
     /// Picks "no authentication" whatever the client offered, as a proxy
     /// that ignores credentials would.
     NoAuthentication,
+    /// Takes these credentials on the first connection only, then refuses
+    /// them, as a proxy whose node restarted would.
+    CredentialsOnce(&'static str, &'static str),
+    /// Takes these credentials, then answers every request with this
+    /// RFC 1928 reply code instead of connecting.
+    Replying(&'static str, &'static str, u8),
+}
+
+/// A username no client sends, so the proxy refuses whoever asks.
+const NOBODY: &str = "\u{0}";
+
+impl Answer {
+    fn for_connection(self, index: usize) -> Self {
+        match self {
+            Self::CredentialsOnce(username, password) if index == 0 => {
+                Self::Credentials(username, password)
+            }
+            Self::CredentialsOnce(..) => Self::Credentials(NOBODY, NOBODY),
+            answer => answer,
+        }
+    }
+
+    fn credentials(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Credentials(username, password)
+            | Self::CredentialsOnce(username, password)
+            | Self::Replying(username, password, _) => Some((username, password)),
+            Self::NoAuthentication => None,
+        }
+    }
 }
 
 /// A RFC 1928 server that tunnels accepted requests to `destination`.
@@ -51,8 +81,11 @@ pub async fn socks5_proxy(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
+        let mut index = 0;
         while let Ok((socket, _)) = listener.accept().await {
             let requests = requests.clone();
+            let answer = answer.for_connection(index);
+            index += 1;
             tokio::spawn(async move {
                 let _ = tunnel(socket, destination, answer, requests).await;
             });
@@ -73,6 +106,11 @@ async fn tunnel(
     }
     let request = read_request(&mut socket).await?;
     requests.lock().unwrap().push(request);
+    if let Answer::Replying(_, _, code) = answer {
+        let mut reply = REPLY_SUCCEEDED;
+        reply[1] = code;
+        return socket.write_all(&reply).await;
+    }
     socket.write_all(&REPLY_SUCCEEDED).await?;
     let mut upstream = TcpStream::connect(destination).await?;
     tokio::io::copy_bidirectional(&mut socket, &mut upstream).await?;
@@ -82,7 +120,7 @@ async fn tunnel(
 async fn authenticate(socket: &mut TcpStream, answer: Answer) -> io::Result<bool> {
     let [_, methods] = read_array::<2>(socket).await?;
     let offered = read_bytes(socket, methods.into()).await?;
-    let Answer::Credentials(username, password) = answer else {
+    let Some((username, password)) = answer.credentials() else {
         socket
             .write_all(&[VERSION, METHOD_NO_AUTHENTICATION])
             .await?;

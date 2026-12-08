@@ -17,6 +17,7 @@ tokio = { workspace = true, features = ["io-util", "net"] }
 [target.'cfg(target_vendor = "apple")'.dependencies]
 core-foundation = "0.10"
 security-framework = "3"
+security-framework-sys = "2"
 
 [target.'cfg(not(target_vendor = "apple"))'.dependencies]
 rustls-platform-verifier.workspace = true

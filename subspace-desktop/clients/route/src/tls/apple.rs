@@ -12,14 +12,13 @@ use security_framework::{
     certificate::SecCertificate, policy::SecPolicy, secure_transport::SslProtocolSide,
     trust::SecTrust,
 };
+use security_framework_sys::base;
 
 #[cfg(test)]
 mod tests;
 
 /// Seconds from the Unix epoch to Core Foundation's, 2001-01-01.
 const APPLE_EPOCH_OFFSET_SECS: u64 = 978_307_200;
-/// `errSecHostNameMismatch`.
-const HOST_NAME_MISMATCH: isize = -67602;
 
 #[derive(Debug)]
 pub(super) struct OfflineVerifier {
@@ -71,13 +70,20 @@ impl OfflineVerifier {
                 .set_trust_anchor_certificates_only(false)
                 .map_err(other)?;
         }
-        trust.evaluate_with_error().map_err(|error| {
-            Error::InvalidCertificate(if error.code() == HOST_NAME_MISMATCH {
-                CertificateError::NotValidForName
-            } else {
-                CertificateError::ApplicationVerificationFailure
-            })
-        })
+        trust
+            .evaluate_with_error()
+            .map_err(|error| Error::InvalidCertificate(certificate_error(error.code())))
+    }
+}
+
+/// The trust failures rustls-platform-verifier 0.7 also tells apart.
+fn certificate_error(code: isize) -> CertificateError {
+    match i32::try_from(code) {
+        Ok(base::errSecHostNameMismatch) => CertificateError::NotValidForName,
+        Ok(base::errSecCreateChainFailed) => CertificateError::UnknownIssuer,
+        Ok(base::errSecInvalidExtendedKeyUsage) => CertificateError::InvalidPurpose,
+        Ok(base::errSecCertificateRevoked) => CertificateError::Revoked,
+        _ => CertificateError::ApplicationVerificationFailure,
     }
 }
 

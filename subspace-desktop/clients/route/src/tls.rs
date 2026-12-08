@@ -5,9 +5,11 @@
 //! - With a pinned CA, only that root is trusted (webpki), as on Desktop's
 //!   private route.
 //! - Otherwise, on Apple platforms, the system trust store decides, with
-//!   network fetching turned off (`SecTrustSetNetworkFetchAllowed`): no
-//!   missing intermediates, no OCSP or CRL requests. A server that does not
-//!   send its whole chain fails rather than leaking a request off the route.
+//!   network fetching turned off (`SecTrustSetNetworkFetchAllowed`), so no
+//!   missing intermediate is fetched and a server that does not send its
+//!   whole chain fails rather than leaking a request off the route. No
+//!   revocation policy is added; an OCSP response the server staples is
+//!   checked offline.
 //!   rustls-platform-verifier has no switch for this, so the evaluation is
 //!   done here. Elsewhere, where SOCKS5 routes are not used today, the
 //!   platform verifier applies.
